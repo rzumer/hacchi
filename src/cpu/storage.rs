@@ -365,6 +365,11 @@ mod tests {
     }
 
     #[test]
+    fn read_wz() {
+        read_register_pair(WZ)
+    }
+
+    #[test]
     fn read_af_() {
         read_register_pair(AF_)
     }
@@ -427,6 +432,11 @@ mod tests {
     #[test]
     fn write_ir() {
         write_register_pair(IR)
+    }
+
+    #[test]
+    fn write_wz() {
+        write_register_pair(WZ)
     }
 
     #[test]
