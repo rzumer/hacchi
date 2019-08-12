@@ -19,23 +19,23 @@ impl CPU {
         use RegisterPairType::*;
 
         let registers = &mut self.registers;
-        registers.write_pair(AF, 0xFFFF);
-        registers.write_pair(BC, 0xFFFF);
-        registers.write_pair(DE, 0xFFFF);
-        registers.write_pair(HL, 0xFFFF);
+        registers.set_pair(AF, 0xFFFF);
+        registers.set_pair(BC, 0xFFFF);
+        registers.set_pair(DE, 0xFFFF);
+        registers.set_pair(HL, 0xFFFF);
 
-        registers.write_pair(IX, 0xFFFF);
-        registers.write_pair(IY, 0xFFFF);
+        registers.set_pair(IX, 0xFFFF);
+        registers.set_pair(IY, 0xFFFF);
 
-        registers.write_pair(PC, 0x0000);
-        registers.write_pair(SP, 0xFFFF);
+        registers.set_pair(PC, 0x0000);
+        registers.set_pair(SP, 0xFFFF);
 
-        registers.write_pair(IR, 0xFFFF);
+        registers.set_pair(IR, 0xFFFF);
 
-        registers.write_pair(AF_, 0xFFFF);
-        registers.write_pair(BC_, 0xFFFF);
-        registers.write_pair(DE_, 0xFFFF);
-        registers.write_pair(HL_, 0xFFFF);
+        registers.set_pair(AF_, 0xFFFF);
+        registers.set_pair(BC_, 0xFFFF);
+        registers.set_pair(DE_, 0xFFFF);
+        registers.set_pair(HL_, 0xFFFF);
 
         self.work_queue.clear();
         self.queued_cycles = 0;

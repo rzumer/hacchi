@@ -99,6 +99,118 @@ pub struct RegisterSet {
 }
 
 impl RegisterSet {
+    fn register(&self, register: SingleRegisterType) -> &Register {
+        use self::SingleRegisterType::*;
+
+        match register {
+            A => &self.af.high,
+            F => &self.af.low,
+            B => &self.bc.high,
+            C => &self.bc.low,
+            D => &self.de.high,
+            E => &self.de.low,
+            H => &self.hl.high,
+            L => &self.hl.low,
+            IXH => &self.ix.high,
+            IXL => &self.ix.low,
+            IYH => &self.iy.high,
+            IYL => &self.iy.low,
+            PCH => &self.pc.high,
+            PCL => &self.pc.low,
+            SPH => &self.sp.high,
+            SPL => &self.sp.low,
+            I => &self.ir.high,
+            R => &self.ir.low,
+            W => &self.wz.high,
+            Z => &self.wz.low,
+            A_ => &self.af_.high,
+            F_ => &self.af_.low,
+            B_ => &self.bc_.high,
+            C_ => &self.bc_.low,
+            D_ => &self.de_.high,
+            E_ => &self.de_.low,
+            H_ => &self.hl_.high,
+            L_ => &self.hl_.low,
+        }
+    }
+
+    fn register_mut(&mut self, register: SingleRegisterType) -> &mut Register {
+        use self::SingleRegisterType::*;
+
+        match register {
+            A => &mut self.af.high,
+            F => &mut self.af.low,
+            B => &mut self.bc.high,
+            C => &mut self.bc.low,
+            D => &mut self.de.high,
+            E => &mut self.de.low,
+            H => &mut self.hl.high,
+            L => &mut self.hl.low,
+            IXH => &mut self.ix.high,
+            IXL => &mut self.ix.low,
+            IYH => &mut self.iy.high,
+            IYL => &mut self.iy.low,
+            PCH => &mut self.pc.high,
+            PCL => &mut self.pc.low,
+            SPH => &mut self.sp.high,
+            SPL => &mut self.sp.low,
+            I => &mut self.ir.high,
+            R => &mut self.ir.low,
+            W => &mut self.wz.high,
+            Z => &mut self.wz.low,
+            A_ => &mut self.af_.high,
+            F_ => &mut self.af_.low,
+            B_ => &mut self.bc_.high,
+            C_ => &mut self.bc_.low,
+            D_ => &mut self.de_.high,
+            E_ => &mut self.de_.low,
+            H_ => &mut self.hl_.high,
+            L_ => &mut self.hl_.low,
+        }
+    }
+
+    fn register_pair(&self, register_pair: RegisterPairType) -> &RegisterPair {
+        use self::RegisterPairType::*;
+
+        match register_pair {
+            AF => &self.af,
+            BC => &self.bc,
+            DE => &self.de,
+            HL => &self.hl,
+            IX => &self.ix,
+            IY => &self.iy,
+            PC => &self.pc,
+            SP => &self.sp,
+            IR => &self.ir,
+            WZ => &self.wz,
+            AF_ => &self.af_,
+            BC_ => &self.bc_,
+            DE_ => &self.de_,
+            HL_ => &self.hl_,
+        }
+    }
+
+    fn register_pair_mut(&mut self, register_pair: RegisterPairType) -> &mut RegisterPair {
+        use self::RegisterPairType::*;
+
+        match register_pair {
+            AF => &mut self.af,
+            BC => &mut self.bc,
+            DE => &mut self.de,
+            HL => &mut self.hl,
+            IX => &mut self.ix,
+            IY => &mut self.iy,
+            PC => &mut self.pc,
+            SP => &mut self.sp,
+            IR => &mut self.ir,
+            WZ => &mut self.wz,
+            AF_ => &mut self.af_,
+            BC_ => &mut self.bc_,
+            DE_ => &mut self.de_,
+            HL_ => &mut self.hl_,
+        }
+    }
+
     pub fn flags(&self) -> FlagSet {
         (&self.af.low).into()
     }
@@ -108,121 +220,49 @@ impl RegisterSet {
     }
 
     pub fn read(&self, register: SingleRegisterType) -> u8 {
-        use self::SingleRegisterType::*;
-
-        match register {
-            A => self.af.high,
-            F => self.af.low,
-            B => self.bc.high,
-            C => self.bc.low,
-            D => self.de.high,
-            E => self.de.low,
-            H => self.hl.high,
-            L => self.hl.low,
-            IXH => self.ix.high,
-            IXL => self.ix.low,
-            IYH => self.iy.high,
-            IYL => self.iy.low,
-            PCH => self.pc.high,
-            PCL => self.pc.low,
-            SPH => self.sp.high,
-            SPL => self.sp.low,
-            I => self.ir.high,
-            R => self.ir.low,
-            W => self.wz.high,
-            Z => self.wz.low,
-            A_ => self.af_.high,
-            F_ => self.af_.low,
-            B_ => self.bc_.high,
-            C_ => self.bc_.low,
-            D_ => self.de_.high,
-            E_ => self.de_.low,
-            H_ => self.hl_.high,
-            L_ => self.hl_.low,
-        }
+        *self.register(register)
     }
 
     pub fn read_pair(&self, register_pair: RegisterPairType) -> u16 {
-        use self::RegisterPairType::*;
-
-        match register_pair {
-            AF => self.af.full(),
-            BC => self.bc.full(),
-            DE => self.de.full(),
-            HL => self.hl.full(),
-            IX => self.ix.full(),
-            IY => self.iy.full(),
-            PC => self.pc.full(),
-            SP => self.sp.full(),
-            IR => self.ir.full(),
-            WZ => self.wz.full(),
-            AF_ => self.af_.full(),
-            BC_ => self.bc_.full(),
-            DE_ => self.de_.full(),
-            HL_ => self.hl_.full(),
-        }
+        self.register_pair(register_pair).full()
     }
 
-    pub fn write(&mut self, register: SingleRegisterType, value: u8) {
-        use self::SingleRegisterType::*;
-
-        match register {
-            A => self.af.high = value,
-            F => self.af.low = value,
-            B => self.bc.high = value,
-            C => self.bc.low = value,
-            D => self.de.high = value,
-            E => self.de.low = value,
-            H => self.hl.high = value,
-            L => self.hl.low = value,
-            IXH => self.ix.high = value,
-            IXL => self.ix.low = value,
-            IYH => self.iy.high = value,
-            IYL => self.iy.low = value,
-            PCH => self.pc.high = value,
-            PCL => self.pc.low = value,
-            SPH => self.sp.high = value,
-            SPL => self.sp.low = value,
-            I => self.ir.high = value,
-            R => self.ir.low = value,
-            W => self.wz.high = value,
-            Z => self.wz.low = value,
-            A_ => self.af_.high = value,
-            F_ => self.af_.low = value,
-            B_ => self.bc_.high = value,
-            C_ => self.bc_.low = value,
-            D_ => self.de_.high = value,
-            E_ => self.de_.low = value,
-            H_ => self.hl_.high = value,
-            L_ => self.hl_.low = value,
-        }
+    pub fn set(&mut self, register: SingleRegisterType, value: u8) {
+        *self.register_mut(register) = value
     }
 
-    pub fn write_pair(&mut self, register_pair: RegisterPairType, value: u16) {
-        use self::RegisterPairType::*;
-
-        match register_pair {
-            AF => self.af.set_full(value),
-            BC => self.bc.set_full(value),
-            DE => self.de.set_full(value),
-            HL => self.hl.set_full(value),
-            IX => self.ix.set_full(value),
-            IY => self.iy.set_full(value),
-            PC => self.pc.set_full(value),
-            SP => self.sp.set_full(value),
-            IR => self.ir.set_full(value),
-            WZ => self.wz.set_full(value),
-            AF_ => self.af_.set_full(value),
-            BC_ => self.bc_.set_full(value),
-            DE_ => self.de_.set_full(value),
-            HL_ => self.hl_.set_full(value),
-        }
+    pub fn set_pair(&mut self, register_pair: RegisterPairType, value: u16) {
+        self.register_pair_mut(register_pair).set_full(value)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use RegisterPairType::*;
+    use SingleRegisterType::*;
+
+    fn read_register_pair(register_pair: RegisterPairType) {
+        let mut registers = RegisterSet::default();
+        registers.register_pair_mut(register_pair).set_full(0xF00F);
+
+        let (high, low) = register_pair.to_single_register_types();
+        assert_eq!(0xF0, registers.read(high));
+        assert_eq!(0x0F, registers.read(low));
+        assert_eq!(0xF00F, registers.read_pair(register_pair));
+    }
+
+    fn write_register_pair(register_pair: RegisterPairType) {
+        let mut registers = RegisterSet::default();
+        let (high, low) = register_pair.to_single_register_types();
+
+        registers.set(high, 0xF0);
+        registers.set(low, 0x0F);
+        assert_eq!(0xF00F, registers.read_pair(register_pair));
+
+        registers.set_pair(register_pair, 0x0FF0);
+        assert_eq!(0x0FF0, registers.read_pair(register_pair));
+    }
 
     #[test]
     fn set_full_register_pair() {
@@ -272,7 +312,7 @@ mod tests {
     #[test]
     fn set_register_set_flags() {
         let mut registers = RegisterSet::default();
-        registers.write(SingleRegisterType::F, 0xF0);
+        registers.set(F, 0xF0);
 
         let mut flags = registers.flags_mut();
         flags.set_flag(Flag::CARRY, true);
@@ -281,263 +321,131 @@ mod tests {
 
     #[test]
     fn read_af() {
-        let mut registers = RegisterSet::default();
-        registers.af.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::A));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::F));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::AF));
+        read_register_pair(AF)
     }
 
     #[test]
     fn read_bc() {
-        let mut registers = RegisterSet::default();
-        registers.bc.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::B));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::C));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::BC));
+        read_register_pair(BC)
     }
 
     #[test]
     fn read_de() {
-        let mut registers = RegisterSet::default();
-        registers.de.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::D));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::E));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::DE));
+        read_register_pair(DE)
     }
 
     #[test]
     fn read_hl() {
-        let mut registers = RegisterSet::default();
-        registers.hl.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::H));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::L));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::HL));
+        read_register_pair(HL)
     }
 
     #[test]
     fn read_ix() {
-        let mut registers = RegisterSet::default();
-        registers.ix.set_full(0xF00F);
-
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::IX));
+        read_register_pair(IX)
     }
 
     #[test]
     fn read_iy() {
-        let mut registers = RegisterSet::default();
-        registers.iy.set_full(0xF00F);
-
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::IY));
+        read_register_pair(IY)
     }
 
     #[test]
     fn read_pc() {
-        let mut registers = RegisterSet::default();
-        registers.pc.set_full(0xF00F);
-
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::PC));
+        read_register_pair(PC)
     }
 
     #[test]
     fn read_sp() {
-        let mut registers = RegisterSet::default();
-        registers.sp.set_full(0xF00F);
-
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::SP));
+        read_register_pair(SP)
     }
 
     #[test]
     fn read_ir() {
-        let mut registers = RegisterSet::default();
-        registers.ir.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::I));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::R));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::IR));
+        read_register_pair(IR)
     }
 
     #[test]
     fn read_af_() {
-        let mut registers = RegisterSet::default();
-        registers.af_.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::A_));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::F_));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::AF_));
+        read_register_pair(AF_)
     }
 
     #[test]
     fn read_bc_() {
-        let mut registers = RegisterSet::default();
-        registers.bc_.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::B_));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::C_));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::BC_));
+        read_register_pair(BC_)
     }
 
     #[test]
     fn read_de_() {
-        let mut registers = RegisterSet::default();
-        registers.de_.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::D_));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::E_));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::DE_));
+        read_register_pair(DE_)
     }
 
     #[test]
     fn read_hl_() {
-        let mut registers = RegisterSet::default();
-        registers.hl_.set_full(0xF00F);
-
-        assert_eq!(0xF0, registers.read(SingleRegisterType::H_));
-        assert_eq!(0x0F, registers.read(SingleRegisterType::L_));
-        assert_eq!(0xF00F, registers.read_pair(RegisterPairType::HL_));
+        read_register_pair(HL_)
     }
 
     #[test]
     fn write_af() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::A, 0xF0);
-        registers.write(SingleRegisterType::F, 0x0F);
-        assert_eq!(0xF00F, registers.af.full());
-
-        registers.write_pair(RegisterPairType::AF, 0x0FF0);
-        assert_eq!(0x0FF0, registers.af.full());
+        write_register_pair(AF)
     }
 
     #[test]
     fn write_bc() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::B, 0xF0);
-        registers.write(SingleRegisterType::C, 0x0F);
-        assert_eq!(0xF00F, registers.bc.full());
-
-        registers.write_pair(RegisterPairType::BC, 0x0FF0);
-        assert_eq!(0x0FF0, registers.bc.full());
+        write_register_pair(BC)
     }
 
     #[test]
     fn write_de() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::D, 0xF0);
-        registers.write(SingleRegisterType::E, 0x0F);
-        assert_eq!(0xF00F, registers.de.full());
-
-        registers.write_pair(RegisterPairType::DE, 0x0FF0);
-        assert_eq!(0x0FF0, registers.de.full());
+        write_register_pair(DE)
     }
 
     #[test]
     fn write_hl() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::H, 0xF0);
-        registers.write(SingleRegisterType::L, 0x0F);
-        assert_eq!(0xF00F, registers.hl.full());
-
-        registers.write_pair(RegisterPairType::HL, 0x0FF0);
-        assert_eq!(0x0FF0, registers.hl.full());
+        write_register_pair(HL)
     }
 
     #[test]
     fn write_ix() {
-        let mut registers = RegisterSet::default();
-
-        registers.write_pair(RegisterPairType::IX, 0xF00F);
-        assert_eq!(0xF00F, registers.ix.full());
+        write_register_pair(IX)
     }
 
     #[test]
     fn write_iy() {
-        let mut registers = RegisterSet::default();
-
-        registers.write_pair(RegisterPairType::IY, 0xF00F);
-        assert_eq!(0xF00F, registers.iy.full());
+        write_register_pair(IY)
     }
 
     #[test]
     fn write_pc() {
-        let mut registers = RegisterSet::default();
-
-        registers.write_pair(RegisterPairType::PC, 0xF00F);
-        assert_eq!(0xF00F, registers.pc.full());
+        write_register_pair(PC)
     }
 
     #[test]
     fn write_sp() {
-        let mut registers = RegisterSet::default();
-
-        registers.write_pair(RegisterPairType::SP, 0xF00F);
-        assert_eq!(0xF00F, registers.sp.full());
+        write_register_pair(SP)
     }
 
     #[test]
     fn write_ir() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::I, 0xF0);
-        registers.write(SingleRegisterType::R, 0x0F);
-        assert_eq!(0xF00F, registers.ir.full());
-
-        registers.write_pair(RegisterPairType::IR, 0x0FF0);
-        assert_eq!(0x0FF0, registers.ir.full());
+        write_register_pair(IR)
     }
 
     #[test]
     fn write_af_() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::A_, 0xF0);
-        registers.write(SingleRegisterType::F_, 0x0F);
-        assert_eq!(0xF00F, registers.af_.full());
-
-        registers.write_pair(RegisterPairType::AF_, 0x0FF0);
-        assert_eq!(0x0FF0, registers.af_.full());
+        write_register_pair(AF_)
     }
 
     #[test]
     fn write_bc_() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::B_, 0xF0);
-        registers.write(SingleRegisterType::C_, 0x0F);
-        assert_eq!(0xF00F, registers.bc_.full());
-
-        registers.write_pair(RegisterPairType::BC_, 0x0FF0);
-        assert_eq!(0x0FF0, registers.bc_.full());
+        write_register_pair(BC_)
     }
 
     #[test]
     fn write_de_() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::D_, 0xF0);
-        registers.write(SingleRegisterType::E_, 0x0F);
-        assert_eq!(0xF00F, registers.de_.full());
-
-        registers.write_pair(RegisterPairType::DE_, 0x0FF0);
-        assert_eq!(0x0FF0, registers.de_.full());
+        write_register_pair(DE_)
     }
 
     #[test]
     fn write_hl_() {
-        let mut registers = RegisterSet::default();
-
-        registers.write(SingleRegisterType::H_, 0xF0);
-        registers.write(SingleRegisterType::L_, 0x0F);
-        assert_eq!(0xF00F, registers.hl_.full());
-
-        registers.write_pair(RegisterPairType::HL_, 0x0FF0);
-        assert_eq!(0x0FF0, registers.hl_.full());
+        write_register_pair(HL_)
     }
 }
