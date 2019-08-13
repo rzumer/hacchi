@@ -1,4 +1,4 @@
-use crate::register::*;
+use super::register::*;
 
 /// Represents a single-byte register.
 /// This type is not inherently bound to a `SingleSingleRegisterType`,

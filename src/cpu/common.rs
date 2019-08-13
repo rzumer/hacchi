@@ -1,5 +1,5 @@
+use super::instruction::Condition;
 use super::storage::RegisterSet;
-use crate::instruction::Condition;
 
 pub trait ConditionExt {
     fn evaluate(self, registers: &RegisterSet) -> bool;

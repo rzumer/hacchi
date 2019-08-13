@@ -1,8 +1,9 @@
 mod common;
 pub mod storage;
 
-use crate::instruction::Instruction;
-use crate::register::*;
+pub use dez80::*;
+use instruction::Instruction;
+use register::*;
 use std::collections::VecDeque;
 use storage::*;
 
@@ -69,8 +70,6 @@ mod tests {
 
     #[test]
     fn queue_cycles() {
-        use crate::instruction::*;
-
         let nop = Instruction::from_bytes(&mut <&[u8]>::from(&[0x00]))[0];
 
         let mut cpu: CPU = CPU::default();
