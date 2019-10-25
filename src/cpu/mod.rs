@@ -42,9 +42,14 @@ impl CPU {
         self.queued_cycles = 0;
     }
 
+    /// Runs the CPU through *at most* the target number of cycles.
+    /// If an operation requires more cycles to complete, execution
+    /// stops any the remaining cycles are queued for the next call.
     pub fn run(&mut self, mut target_cycles: usize) {
+        // add cycles that were not processed in the last loop
         target_cycles += self.queued_cycles;
         self.queued_cycles = 0;
+
         let mut elapsed_cycles = 0;
 
         while let Some(_) = self.work_queue.get(0) {
