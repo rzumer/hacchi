@@ -2,8 +2,7 @@ mod common;
 pub mod storage;
 
 pub use dez80::*;
-use instruction::Instruction;
-use register::*;
+use instruction::{Instruction, InstructionType};
 use std::collections::VecDeque;
 use storage::*;
 
@@ -52,7 +51,12 @@ impl CPU {
 
         let mut elapsed_cycles = 0;
 
-        while let Some(_) = self.work_queue.get(0) {
+        while let Some(instruction) = self.work_queue.get(0) {
+            match instruction.r#type {
+                InstructionType::Nop => {}
+                _ => unimplemented!(),
+            };
+
             // Dummy no-op process
             let operation_cycles = 4;
 
