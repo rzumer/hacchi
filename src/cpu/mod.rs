@@ -62,6 +62,16 @@ impl CPU {
 
         self.queued_cycles += target_cycles - elapsed_cycles;
     }
+
+    /// Runs the CPU until its work queue is empty, then
+    /// clears its cycle queue to reset its work state.
+    pub fn flush(&mut self) {
+        while !self.work_queue.is_empty() {
+            self.run(std::usize::MAX);
+        }
+
+        self.queued_cycles = 0;
+    }
 }
 
 #[cfg(test)]
