@@ -8,8 +8,8 @@ pub trait ConditionExt {
 impl ConditionExt for Condition {
     fn evaluate(self, registers: &RegisterSet) -> bool {
         match self {
-            Condition::FlagSet(f) => registers.flags().flag(f),
-            Condition::FlagNotSet(f) => !registers.flags().flag(f),
+            Condition::FlagSet(f) => registers.read_flag(f),
+            Condition::FlagNotSet(f) => !registers.read_flag(f),
             Condition::RegisterZero(r) => registers.read(r) == 0,
             Condition::RegisterPairZero(r) => registers.read_pair(r) == 0,
         }
