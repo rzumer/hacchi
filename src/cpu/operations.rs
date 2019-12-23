@@ -1,0 +1,140 @@
+//! Implements basic operations of a Z80 CPU.
+
+use super::instruction::Operand;
+use super::register::RegisterPairType;
+use super::*;
+
+impl CPU {
+    fn memory_at(&self, _address: u16) -> &[u8] {
+        unimplemented!();
+    }
+
+    fn memory_at_mut(&mut self, _address: u16) -> &mut [u8] {
+        unimplemented!();
+    }
+
+    fn read_port(&self, _address: u8) -> u8 {
+        unimplemented!();
+    }
+
+    fn write_port(&mut self, _address: u8, _value: u8) {
+        unimplemented!();
+    }
+
+    fn read_operand(&self, operand: Operand) -> u16 {
+        use Operand::*;
+
+        match operand {
+            OctetImmediate(val) => val as u16,
+            DoubletImmediate(val) => val,
+            RegisterImplied(reg) => self.registers[reg] as u16,
+            RegisterPairImplied(reg) => self.registers[reg].full(),
+            RegisterBitImplied(reg, bit) => ((self.registers[reg] >> bit) & 1) as u16,
+            MemoryDirect(val) => {
+                let memory = self.memory_at(val);
+                u16::from_le_bytes([memory[0], memory[1]])
+            }
+            MemoryRelative(val) => {
+                let memory = self.memory_at(
+                    (self.registers[RegisterPairType::SP].full() as i32 + val as i32) as u16,
+                );
+                u16::from_le_bytes([memory[0], memory[1]])
+            }
+            MemoryIndirect(reg) => {
+                let memory = self.memory_at(self.registers[reg].full());
+                u16::from_le_bytes([memory[0], memory[1]])
+            }
+            MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
+                let memory =
+                    self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
+                u16::from_le_bytes([memory[0], memory[1]])
+            }
+            MemoryIndirectBit(reg, bit) => {
+                let memory = self.memory_at(self.registers[reg].full());
+                (u16::from_le_bytes([memory[0], memory[1]]) >> bit) & 1
+            }
+            MemoryIndexedBit(reg, idx, bit) | MemoryIndexedBitAndRegister(reg, idx, bit, _) => {
+                let memory =
+                    self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
+                (u16::from_le_bytes([memory[0], memory[1]]) >> bit) & 1
+            }
+            PortDirect(val) => self.read_port(val) as u16,
+            PortIndirect(reg) => self.read_port(self.registers[reg]) as u16,
+        }
+    }
+
+    fn write_operand(&mut self, operand: Operand, value: u16) {
+        use Operand::*;
+
+        match operand {
+            OctetImmediate(_) | DoubletImmediate(_) => {}
+            RegisterImplied(reg) => self.registers[reg] = value as u8,
+            RegisterPairImplied(reg) => self.registers[reg].set_full(value),
+            RegisterBitImplied(reg, bit) => {
+                let mask = ((value as u8) & 1) << bit;
+                if value & 1 == 1 {
+                    self.registers[reg] |= mask
+                } else {
+                    self.registers[reg] &= !mask
+                }
+            }
+            MemoryDirect(val) => {
+                let memory = self.memory_at_mut(val);
+                memory[0] = value as u8;
+                memory[1] = (value >> 8) as u8;
+            }
+            MemoryRelative(val) => {
+                let memory = self.memory_at_mut(
+                    (self.registers[RegisterPairType::SP].full() as i32 + val as i32) as u16,
+                );
+                memory[0] = value as u8;
+                memory[1] = (value >> 8) as u8;
+            }
+            MemoryIndirect(reg) => {
+                let memory = self.memory_at_mut(self.registers[reg].full());
+                memory[0] = value as u8;
+                memory[1] = (value >> 8) as u8;
+            }
+            MemoryIndexed(reg, idx) => {
+                let memory =
+                    self.memory_at_mut((self.registers[reg].full() as i32 + idx as i32) as u16);
+                memory[0] = value as u8;
+                memory[1] = (value >> 8) as u8;
+            }
+            MemoryIndexedAndRegister(reg_in, idx, reg_out) => {
+                self.write_operand(MemoryIndexed(reg_in, idx), value);
+                self.write_operand(RegisterImplied(reg_out), value);
+            }
+            MemoryIndirectBit(reg, bit) => {
+                let mask = ((value as u8) & 1) << bit;
+                let memory = self.memory_at_mut(self.registers[reg].full());
+                if value & 1 == 1 {
+                    memory[0] |= mask
+                } else {
+                    memory[0] &= !mask
+                }
+            }
+            MemoryIndexedBit(reg, idx, bit) => {
+                let mask = ((value as u8) & 1) << bit;
+                let memory =
+                    self.memory_at_mut((self.registers[reg].full() as i32 + idx as i32) as u16);
+                if value & 1 == 1 {
+                    memory[0] |= mask
+                } else {
+                    memory[0] &= !mask
+                }
+            }
+            MemoryIndexedBitAndRegister(reg_in, idx, bit, reg_out) => {
+                self.write_operand(MemoryIndexedBit(reg_in, idx, bit), value);
+                self.write_operand(RegisterImplied(reg_out), value);
+            }
+            PortDirect(val) => self.write_port(val, value as u8),
+            PortIndirect(reg) => self.write_port(self.registers[reg], value as u8),
+        }
+    }
+
+    pub fn add(&mut self, source: Operand, destination: Operand) {
+        let current_value = self.read_operand(destination);
+        self.write_operand(destination, current_value + self.read_operand(source));
+    }
+}

@@ -1,6 +1,10 @@
 use super::instruction::Condition;
 use super::storage::RegisterSet;
 
+pub trait OperandExt {
+    fn size(self) -> u8;
+}
+
 pub trait ConditionExt {
     fn evaluate(self, registers: &RegisterSet) -> bool;
 }

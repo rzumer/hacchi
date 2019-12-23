@@ -1,4 +1,5 @@
 mod common;
+mod operations;
 pub mod storage;
 
 pub use dez80::*;
