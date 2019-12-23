@@ -57,7 +57,7 @@ pub struct RegisterSet {
 }
 
 impl RegisterSet {
-    pub fn read_flag(&self, flag: Flag) -> bool {
+    pub fn flag(&self, flag: Flag) -> bool {
         self.af.low & (flag as u8) > 0
     }
 
@@ -67,22 +67,6 @@ impl RegisterSet {
         } else {
             self.af.low & !(flag as u8)
         }
-    }
-
-    pub fn read(&self, register: SingleRegisterType) -> u8 {
-        self[register]
-    }
-
-    pub fn read_pair(&self, register_pair: RegisterPairType) -> u16 {
-        self[register_pair].full()
-    }
-
-    pub fn set(&mut self, register: SingleRegisterType, value: u8) {
-        self[register] = value
-    }
-
-    pub fn set_pair(&mut self, register_pair: RegisterPairType, value: u16) {
-        self[register_pair].set_full(value)
     }
 }
 
@@ -221,21 +205,21 @@ mod tests {
         registers[register_pair].set_full(0xF00F);
 
         let (high, low) = register_pair.to_single_register_types();
-        assert_eq!(0xF0, registers.read(high));
-        assert_eq!(0x0F, registers.read(low));
-        assert_eq!(0xF00F, registers.read_pair(register_pair));
+        assert_eq!(0xF0, registers[high]);
+        assert_eq!(0x0F, registers[low]);
+        assert_eq!(0xF00F, registers[register_pair].full());
     }
 
     fn write_register_pair(register_pair: RegisterPairType) {
         let mut registers = RegisterSet::default();
         let (high, low) = register_pair.to_single_register_types();
 
-        registers.set(high, 0xF0);
-        registers.set(low, 0x0F);
-        assert_eq!(0xF00F, registers.read_pair(register_pair));
+        registers[high] = 0xF0;
+        registers[low] = 0x0F;
+        assert_eq!(0xF00F, registers[register_pair].full());
 
-        registers.set_pair(register_pair, 0x0FF0);
-        assert_eq!(0x0FF0, registers.read_pair(register_pair));
+        registers[register_pair].set_full(0x0FF0);
+        assert_eq!(0x0FF0, registers[register_pair].full());
     }
 
     #[test]
@@ -263,28 +247,28 @@ mod tests {
     #[test]
     fn set_disjoint_flags() {
         let mut r = RegisterSet::default();
-        r.set(SingleRegisterType::F, 0b10101010);
-        assert_eq!(true, r.read_flag(Flag::S));
-        assert_eq!(false, r.read_flag(Flag::Z));
-        assert_eq!(true, r.read_flag(Flag::F5));
-        assert_eq!(false, r.read_flag(Flag::H));
-        assert_eq!(true, r.read_flag(Flag::F3));
-        assert_eq!(false, r.read_flag(Flag::PV));
-        assert_eq!(true, r.read_flag(Flag::N));
-        assert_eq!(false, r.read_flag(Flag::C));
+        r[SingleRegisterType::F] = 0b10101010;
+        assert_eq!(true, r.flag(Flag::S));
+        assert_eq!(false, r.flag(Flag::Z));
+        assert_eq!(true, r.flag(Flag::F5));
+        assert_eq!(false, r.flag(Flag::H));
+        assert_eq!(true, r.flag(Flag::F3));
+        assert_eq!(false, r.flag(Flag::PV));
+        assert_eq!(true, r.flag(Flag::N));
+        assert_eq!(false, r.flag(Flag::C));
     }
 
     #[test]
     fn set_overlapping_flag() {
         let mut r = RegisterSet::default();
         r.set_flag(Flag::PARITY, true);
-        assert_eq!(Flag::OVERFLOW as u8, r.read(SingleRegisterType::F));
+        assert_eq!(Flag::OVERFLOW as u8, r[SingleRegisterType::F]);
     }
 
     #[test]
     fn set_register_set_flags() {
         let mut registers = RegisterSet::default();
-        registers.set(F, 0xF0);
+        registers[F] = 0xF0;
 
         registers.set_flag(Flag::CARRY, true);
         assert_eq!(0xF0 | Flag::CARRY as u8, registers.af.low);
