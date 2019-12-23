@@ -1,3 +1,4 @@
+use std::ops::{Index, IndexMut};
 use super::register::*;
 
 /// Represents a single-byte register.
@@ -99,10 +100,38 @@ pub struct RegisterSet {
 }
 
 impl RegisterSet {
-    fn register(&self, register: SingleRegisterType) -> &Register {
+    pub fn flags(&self) -> FlagSet {
+        (&self.af.low).into()
+    }
+
+    pub fn flags_mut(&mut self) -> FlagSetMut {
+        (&mut self.af.low).into()
+    }
+
+    pub fn read(&self, register: SingleRegisterType) -> u8 {
+        self[register]
+    }
+
+    pub fn read_pair(&self, register_pair: RegisterPairType) -> u16 {
+        self[register_pair].full()
+    }
+
+    pub fn set(&mut self, register: SingleRegisterType, value: u8) {
+        self[register] = value
+    }
+
+    pub fn set_pair(&mut self, register_pair: RegisterPairType, value: u16) {
+        self[register_pair].set_full(value)
+    }
+}
+
+impl Index<SingleRegisterType> for RegisterSet {
+    type Output = Register;
+
+    fn index(&self, r#type: SingleRegisterType) -> &Self::Output {
         use self::SingleRegisterType::*;
 
-        match register {
+        match r#type {
             A => &self.af.high,
             F => &self.af.low,
             B => &self.bc.high,
@@ -133,11 +162,13 @@ impl RegisterSet {
             L_ => &self.hl_.low,
         }
     }
+}
 
-    fn register_mut(&mut self, register: SingleRegisterType) -> &mut Register {
+impl IndexMut<SingleRegisterType> for RegisterSet {
+    fn index_mut(&mut self, r#type: SingleRegisterType) -> &mut Self::Output {
         use self::SingleRegisterType::*;
 
-        match register {
+        match r#type {
             A => &mut self.af.high,
             F => &mut self.af.low,
             B => &mut self.bc.high,
@@ -168,11 +199,15 @@ impl RegisterSet {
             L_ => &mut self.hl_.low,
         }
     }
+}
 
-    fn register_pair(&self, register_pair: RegisterPairType) -> &RegisterPair {
+impl Index<RegisterPairType> for RegisterSet {
+    type Output = RegisterPair;
+
+    fn index(&self, r#type: RegisterPairType) -> &Self::Output {
         use self::RegisterPairType::*;
 
-        match register_pair {
+        match r#type {
             AF => &self.af,
             BC => &self.bc,
             DE => &self.de,
@@ -189,11 +224,13 @@ impl RegisterSet {
             HL_ => &self.hl_,
         }
     }
+}
 
-    fn register_pair_mut(&mut self, register_pair: RegisterPairType) -> &mut RegisterPair {
+impl IndexMut<RegisterPairType> for RegisterSet {
+    fn index_mut(&mut self, r#type: RegisterPairType) -> &mut Self::Output {
         use self::RegisterPairType::*;
 
-        match register_pair {
+        match r#type {
             AF => &mut self.af,
             BC => &mut self.bc,
             DE => &mut self.de,
@@ -210,30 +247,6 @@ impl RegisterSet {
             HL_ => &mut self.hl_,
         }
     }
-
-    pub fn flags(&self) -> FlagSet {
-        (&self.af.low).into()
-    }
-
-    pub fn flags_mut(&mut self) -> FlagSetMut {
-        (&mut self.af.low).into()
-    }
-
-    pub fn read(&self, register: SingleRegisterType) -> u8 {
-        *self.register(register)
-    }
-
-    pub fn read_pair(&self, register_pair: RegisterPairType) -> u16 {
-        self.register_pair(register_pair).full()
-    }
-
-    pub fn set(&mut self, register: SingleRegisterType, value: u8) {
-        *self.register_mut(register) = value
-    }
-
-    pub fn set_pair(&mut self, register_pair: RegisterPairType, value: u16) {
-        self.register_pair_mut(register_pair).set_full(value)
-    }
 }
 
 #[cfg(test)]
@@ -244,7 +257,7 @@ mod tests {
 
     fn read_register_pair(register_pair: RegisterPairType) {
         let mut registers = RegisterSet::default();
-        registers.register_pair_mut(register_pair).set_full(0xF00F);
+        registers[register_pair].set_full(0xF00F);
 
         let (high, low) = register_pair.to_single_register_types();
         assert_eq!(0xF0, registers.read(high));
