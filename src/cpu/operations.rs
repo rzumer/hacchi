@@ -1,5 +1,6 @@
 //! Implements basic operations of a Z80 CPU.
 
+use std::num::Wrapping;
 use super::instruction::Operand;
 use super::register::RegisterPairType;
 use super::*;
@@ -135,7 +136,7 @@ impl CPU {
 
     pub fn add(&mut self, source: Operand, destination: Operand, prefixed: bool) -> usize {
         let current_value = self.read_operand(destination);
-        self.write_operand(destination, current_value + self.read_operand(source));
+        self.write_operand(destination, (Wrapping(current_value) + Wrapping(self.read_operand(source))).0);
 
         match destination {
             Operand::RegisterImplied(_) => match source {
@@ -164,7 +165,7 @@ impl CPU {
         let current_value = self.read_operand(Operand::RegisterImplied(SingleRegisterType::A));
         self.write_operand(
             Operand::RegisterImplied(SingleRegisterType::A),
-            current_value - self.read_operand(source),
+            (Wrapping(current_value) - Wrapping(self.read_operand(source))).0,
         );
 
         match source {
@@ -184,5 +185,63 @@ impl CPU {
 
     pub fn nop(&self) -> usize {
         4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu::SingleRegisterType::*;
+
+    #[test]
+    fn add_register_to_register() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x01;
+        cpu.registers[B] = 0x10;
+
+        let add = Instruction::from_bytes(&mut <&[u8]>::from(&[0x80]))[0]; // ADD A, B
+        cpu.work_queue.push_back(add);
+        cpu.run(4);
+
+        assert_eq!(0x11, cpu.registers[A]);
+    }
+
+    #[test]
+    fn add_register_to_register_wrapping() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0xFE;
+        cpu.registers[B] = 0x10;
+
+        let add = Instruction::from_bytes(&mut <&[u8]>::from(&[0x80]))[0]; // ADD A, B
+        cpu.work_queue.push_back(add);
+        cpu.run(4);
+
+        assert_eq!(0x10 - (0xFF - 0xFE + 1), cpu.registers[A]);
+    }
+
+    #[test]
+    fn sub_register_from_register() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x10;
+        cpu.registers[B] = 0x01;
+
+        let sub = Instruction::from_bytes(&mut <&[u8]>::from(&[0x90]))[0]; // SUB B
+        cpu.work_queue.push_back(sub);
+        cpu.run(4);
+
+        assert_eq!(0x0F, cpu.registers[A]);
+    }
+
+    #[test]
+    fn sub_register_from_register_wrapping() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x01;
+        cpu.registers[B] = 0x10;
+
+        let sub = Instruction::from_bytes(&mut <&[u8]>::from(&[0x90]))[0]; // SUB B
+        cpu.work_queue.push_back(sub);
+        cpu.run(4);
+
+        assert_eq!(0xFF - 0x10 + 0x01 + 1, cpu.registers[A]);
     }
 }
