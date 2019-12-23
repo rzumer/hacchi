@@ -47,8 +47,6 @@ impl CPU {
     /// If an operation requires more cycles to complete, execution
     /// stops any the remaining cycles are queued for the next call.
     pub fn run(&mut self, target_cycles: usize) {
-        assert!(target_cycles % 4 == 0); // requested cycles must be an integer number of machine cycles
-
         // add cycles that were not processed in the last loop
         let actual_target_cycles = target_cycles as isize + self.queued_cycles;
 
@@ -107,15 +105,15 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.work_queue.push_back(nop);
 
-        cpu.run(4);
-        assert_eq!(0, cpu.queued_cycles);
+        cpu.run(2);
+        assert_eq!(2, cpu.queued_cycles);
 
         cpu.run(4);
-        assert_eq!(4, cpu.queued_cycles);
+        assert_eq!(2, cpu.queued_cycles);
 
         cpu.work_queue.push_back(nop);
 
-        cpu.run(0);
+        cpu.run(2);
         assert_eq!(0, cpu.queued_cycles);
     }
 }
