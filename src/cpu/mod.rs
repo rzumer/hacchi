@@ -2,6 +2,7 @@ mod common;
 mod operations;
 pub mod storage;
 
+use common::InstructionExt;
 pub use dez80::*;
 use instruction::{Instruction, InstructionType, Operand};
 use std::collections::VecDeque;
@@ -53,29 +54,32 @@ impl CPU {
 
         let mut elapsed_cycles = 0;
 
-        while let Some(instruction) = self.work_queue.pop_front() {
+        while let Some(instruction) = self.work_queue.get(0) {
             let (src, dst) = (
                 instruction.source.unwrap_or(Operand::OctetImmediate(0)),
                 instruction
                     .destination
                     .unwrap_or(Operand::OctetImmediate(0)),
             );
-            let prefixed = instruction.opcode.prefix.is_some();
+
+            // Round up the number of cycles (T-states) to the next full machine cycle's worth
+            let operation_cycles = (instruction.length() + 2) / 4 * 4;
+
+            if operation_cycles as isize > actual_target_cycles {
+                break;
+            }
 
             // Run supported instructions
-            let operation_cycles = (match instruction.r#type {
+            match instruction.r#type {
+                InstructionType::Add => self.add(src, dst),
+                InstructionType::Sub => self.sub(src),
                 InstructionType::Nop => self.nop(),
-                InstructionType::Add => self.add(src, dst, prefixed),
-                InstructionType::Sub => self.sub(src, prefixed),
                 _ => unimplemented!(),
-            } + 2)
-                / 4 * 4; // round up to the closest machine cycle
+            };
 
             elapsed_cycles += operation_cycles;
 
-            if elapsed_cycles as isize >= actual_target_cycles {
-                break;
-            }
+            self.work_queue.remove(0);
         }
 
         self.queued_cycles = actual_target_cycles - elapsed_cycles as isize;

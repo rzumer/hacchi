@@ -1,8 +1,44 @@
-use super::instruction::Condition;
+use super::instruction::*;
+use super::register::*;
 use super::storage::RegisterSet;
 
-pub trait OperandExt {
-    fn size(self) -> u8;
+pub trait InstructionExt {
+    fn length(&self) -> usize;
+}
+
+impl InstructionExt for Instruction {
+    fn length(&self) -> usize {
+        use InstructionType::*;
+        use Operand::*;
+        use RegisterPairType::*;
+        use SingleRegisterType::*;
+
+        match self.r#type {
+            Add | Sub => match self.destination.unwrap_or(RegisterImplied(A)) {
+                RegisterImplied(_) => match self.source.unwrap() {
+                    RegisterImplied(_) => {
+                        if self.opcode.prefix.is_some() {
+                            8
+                        } else {
+                            4
+                        }
+                    }
+                    OctetImmediate(_) => 7,
+                    MemoryIndirect(_) => 7,
+                    MemoryIndexed(_, _) => 19,
+                    _ => unreachable!(),
+                },
+                RegisterPairImplied(reg) => match reg {
+                    HL => 11,
+                    IX | IY => 15,
+                    _ => unreachable!(),
+                },
+                _ => unreachable!(),
+            },
+            Nop => 4,
+            _ => unimplemented!(),
+        }
+    }
 }
 
 pub trait ConditionExt {

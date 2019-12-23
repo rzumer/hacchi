@@ -1,9 +1,9 @@
 //! Implements basic operations of a Z80 CPU.
 
-use std::num::Wrapping;
 use super::instruction::Operand;
 use super::register::RegisterPairType;
 use super::*;
+use std::num::Wrapping;
 
 impl CPU {
     fn memory_at(&self, _address: u16) -> &[u8] {
@@ -134,58 +134,23 @@ impl CPU {
         }
     }
 
-    pub fn add(&mut self, source: Operand, destination: Operand, prefixed: bool) -> usize {
+    pub fn add(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
-        self.write_operand(destination, (Wrapping(current_value) + Wrapping(self.read_operand(source))).0);
-
-        match destination {
-            Operand::RegisterImplied(_) => match source {
-                Operand::RegisterImplied(_) => {
-                    if prefixed {
-                        8
-                    } else {
-                        4
-                    }
-                }
-                Operand::OctetImmediate(_) => 7,
-                Operand::MemoryIndirect(_) => 7,
-                Operand::MemoryIndexed(_, _) => 19,
-                _ => unreachable!(),
-            },
-            Operand::RegisterPairImplied(reg) => match reg {
-                RegisterPairType::HL => 11,
-                RegisterPairType::IX | RegisterPairType::IY => 15,
-                _ => unreachable!(),
-            },
-            _ => unreachable!(),
-        }
+        self.write_operand(
+            destination,
+            (Wrapping(current_value) + Wrapping(self.read_operand(source))).0,
+        );
     }
 
-    pub fn sub(&mut self, source: Operand, prefixed: bool) -> usize {
+    pub fn sub(&mut self, source: Operand) {
         let current_value = self.read_operand(Operand::RegisterImplied(SingleRegisterType::A));
         self.write_operand(
             Operand::RegisterImplied(SingleRegisterType::A),
             (Wrapping(current_value) - Wrapping(self.read_operand(source))).0,
         );
-
-        match source {
-            Operand::RegisterImplied(_) => {
-                if prefixed {
-                    8
-                } else {
-                    4
-                }
-            }
-            Operand::MemoryIndirect(_) => 7,
-            Operand::OctetImmediate(_) => 7,
-            Operand::MemoryIndexed(_, _) => 19,
-            _ => unreachable!(),
-        }
     }
 
-    pub fn nop(&self) -> usize {
-        4
-    }
+    pub fn nop(&self) {}
 }
 
 #[cfg(test)]
