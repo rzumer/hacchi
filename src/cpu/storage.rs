@@ -2,7 +2,7 @@ use super::register::*;
 use std::ops::{Index, IndexMut};
 
 /// Represents a single-byte register.
-/// This type is not inherently bound to a `SingleSingleRegisterType`,
+/// This type is not inherently bound to a `SingleRegisterType`,
 /// so that implementations may lay out their internal storage as desired.
 pub type Register = u8;
 
@@ -61,8 +61,8 @@ impl RegisterSet {
         self.af.low & (flag as u8) > 0
     }
 
-    pub fn set_flag(&mut self, flag: Flag, value: bool) {
-        self.af.low = if value == true {
+    pub fn set_flag(&mut self, flag: Flag, on: bool) {
+        self.af.low = if on {
             self.af.low | flag as u8
         } else {
             self.af.low & !(flag as u8)
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn set_disjoint_flags() {
         let mut r = RegisterSet::default();
-        r[SingleRegisterType::F] = 0b10101010;
+        r[F] = 0b10101010;
         assert_eq!(true, r.flag(Flag::S));
         assert_eq!(false, r.flag(Flag::Z));
         assert_eq!(true, r.flag(Flag::F5));
@@ -262,7 +262,7 @@ mod tests {
     fn set_overlapping_flag() {
         let mut r = RegisterSet::default();
         r.set_flag(Flag::PARITY, true);
-        assert_eq!(Flag::OVERFLOW as u8, r[SingleRegisterType::F]);
+        assert_eq!(Flag::OVERFLOW as u8, r[F]);
     }
 
     #[test]
