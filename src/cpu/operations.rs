@@ -93,7 +93,7 @@ impl CPU {
             MemoryIndirect(reg) => {
                 let memory = self.memory_at_mut(self.registers[reg].full());
                 memory[0] = value as u8;
-                memory[1] = (value >> 8) as u8;
+                memory[1] = (value >> 8) as u8; // TODO likely incorrect for indirect access through HL
             }
             MemoryIndexed(reg, idx) => {
                 let memory =
@@ -133,8 +133,56 @@ impl CPU {
         }
     }
 
-    pub fn add(&mut self, source: Operand, destination: Operand) {
+    pub fn add(&mut self, source: Operand, destination: Operand, prefixed: bool) -> usize {
         let current_value = self.read_operand(destination);
         self.write_operand(destination, current_value + self.read_operand(source));
+
+        match destination {
+            Operand::RegisterImplied(_) => match source {
+                Operand::RegisterImplied(_) => {
+                    if prefixed {
+                        8
+                    } else {
+                        4
+                    }
+                }
+                Operand::OctetImmediate(_) => 7,
+                Operand::MemoryIndirect(_) => 7,
+                Operand::MemoryIndexed(_, _) => 19,
+                _ => unreachable!(),
+            },
+            Operand::RegisterPairImplied(reg) => match reg {
+                RegisterPairType::HL => 11,
+                RegisterPairType::IX | RegisterPairType::IY => 15,
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn sub(&mut self, source: Operand, prefixed: bool) -> usize {
+        let current_value = self.read_operand(Operand::RegisterImplied(SingleRegisterType::A));
+        self.write_operand(
+            Operand::RegisterImplied(SingleRegisterType::A),
+            current_value - self.read_operand(source),
+        );
+
+        match source {
+            Operand::RegisterImplied(_) => {
+                if prefixed {
+                    8
+                } else {
+                    4
+                }
+            }
+            Operand::MemoryIndirect(_) => 7,
+            Operand::OctetImmediate(_) => 7,
+            Operand::MemoryIndexed(_, _) => 19,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn nop(&self) -> usize {
+        4
     }
 }

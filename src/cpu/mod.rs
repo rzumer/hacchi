@@ -3,7 +3,7 @@ mod operations;
 pub mod storage;
 
 pub use dez80::*;
-use instruction::{Instruction, InstructionType};
+use instruction::{Instruction, InstructionType, Operand};
 use std::collections::VecDeque;
 use storage::*;
 
@@ -12,7 +12,7 @@ use storage::*;
 pub struct CPU {
     registers: RegisterSet,
     work_queue: VecDeque<Instruction>,
-    queued_cycles: usize,
+    queued_cycles: isize,
 }
 
 impl CPU {
@@ -45,32 +45,40 @@ impl CPU {
     /// Runs the CPU through *at most* the target number of cycles.
     /// If an operation requires more cycles to complete, execution
     /// stops any the remaining cycles are queued for the next call.
-    pub fn run(&mut self, mut target_cycles: usize) {
+    pub fn run(&mut self, target_cycles: usize) {
+        assert!(target_cycles % 4 == 0); // requested cycles must be an integer number of machine cycles
+
         // add cycles that were not processed in the last loop
-        target_cycles += self.queued_cycles;
-        self.queued_cycles = 0;
+        let actual_target_cycles = target_cycles as isize + self.queued_cycles;
 
         let mut elapsed_cycles = 0;
 
-        while let Some(instruction) = self.work_queue.get(0) {
-            match instruction.r#type {
-                InstructionType::Nop => {}
+        while let Some(instruction) = self.work_queue.pop_front() {
+            let (src, dst) = (
+                instruction.source.unwrap_or(Operand::OctetImmediate(0)),
+                instruction
+                    .destination
+                    .unwrap_or(Operand::OctetImmediate(0)),
+            );
+            let prefixed = instruction.opcode.prefix.is_some();
+
+            // Run supported instructions
+            let operation_cycles = (match instruction.r#type {
+                InstructionType::Nop => self.nop(),
+                InstructionType::Add => self.add(src, dst, prefixed),
+                InstructionType::Sub => self.sub(src, prefixed),
                 _ => unimplemented!(),
-            };
+            } + 2)
+                / 4 * 4; // round up to the closest machine cycle
 
-            // Dummy no-op process
-            let operation_cycles = 4;
+            elapsed_cycles += operation_cycles;
 
-            if operation_cycles > target_cycles {
+            if elapsed_cycles as isize >= actual_target_cycles {
                 break;
-            } else {
-                elapsed_cycles += operation_cycles;
             }
-
-            self.work_queue.remove(0);
         }
 
-        self.queued_cycles += target_cycles - elapsed_cycles;
+        self.queued_cycles = actual_target_cycles - elapsed_cycles as isize;
     }
 
     /// Runs the CPU until its work queue is empty, then
@@ -95,15 +103,15 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.work_queue.push_back(nop);
 
-        cpu.run(2);
-        assert_eq!(2, cpu.queued_cycles);
+        cpu.run(4);
+        assert_eq!(0, cpu.queued_cycles);
 
         cpu.run(4);
-        assert_eq!(2, cpu.queued_cycles);
+        assert_eq!(4, cpu.queued_cycles);
 
         cpu.work_queue.push_back(nop);
 
-        cpu.run(2);
+        cpu.run(0);
         assert_eq!(0, cpu.queued_cycles);
     }
 }
