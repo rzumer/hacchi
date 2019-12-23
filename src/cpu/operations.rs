@@ -165,8 +165,7 @@ mod tests {
         cpu.registers[B] = 0x10;
 
         let add = Instruction::from_bytes(&mut <&[u8]>::from(&[0x80]))[0]; // ADD A, B
-        cpu.work_queue.push_back(add);
-        cpu.run(4);
+        cpu.add(add.source.unwrap(), add.destination.unwrap());
 
         assert_eq!(0x11, cpu.registers[A]);
     }
@@ -178,8 +177,7 @@ mod tests {
         cpu.registers[B] = 0x10;
 
         let add = Instruction::from_bytes(&mut <&[u8]>::from(&[0x80]))[0]; // ADD A, B
-        cpu.work_queue.push_back(add);
-        cpu.run(4);
+        cpu.add(add.source.unwrap(), add.destination.unwrap());
 
         assert_eq!(0x10 - (0xFF - 0xFE + 1), cpu.registers[A]);
     }
@@ -191,8 +189,7 @@ mod tests {
         cpu.registers[B] = 0x01;
 
         let sub = Instruction::from_bytes(&mut <&[u8]>::from(&[0x90]))[0]; // SUB B
-        cpu.work_queue.push_back(sub);
-        cpu.run(4);
+        cpu.sub(sub.source.unwrap());
 
         assert_eq!(0x0F, cpu.registers[A]);
     }
@@ -204,8 +201,7 @@ mod tests {
         cpu.registers[B] = 0x10;
 
         let sub = Instruction::from_bytes(&mut <&[u8]>::from(&[0x90]))[0]; // SUB B
-        cpu.work_queue.push_back(sub);
-        cpu.run(4);
+        cpu.sub(sub.source.unwrap());
 
         assert_eq!(0xFF - 0x10 + 0x01 + 1, cpu.registers[A]);
     }
