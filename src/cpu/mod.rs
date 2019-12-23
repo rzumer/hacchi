@@ -69,9 +69,12 @@ impl CPU {
 
             // Run supported instructions
             match instruction.r#type {
+                InstructionType::Nop => self.nop(),
+                InstructionType::Ld => self.ld(src, dst),
+                InstructionType::Inc => self.inc(dst),
+                InstructionType::Dec => self.dec(dst),
                 InstructionType::Add => self.add(src, dst),
                 InstructionType::Sub => self.sub(src),
-                InstructionType::Nop => self.nop(),
                 _ => unimplemented!(),
             };
 

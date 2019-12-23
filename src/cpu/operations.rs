@@ -134,6 +134,27 @@ impl CPU {
         }
     }
 
+    // Operation implementations
+    // TODO: flags
+
+    pub fn nop(&self) {}
+
+    pub fn ld(&mut self, source: Operand, destination: Operand) {
+        self.write_operand(destination, self.read_operand(source));
+    }
+
+    pub fn inc(&mut self, destination: Operand) {
+        let current_value = self.read_operand(destination);
+        self.write_operand(destination, (Wrapping(current_value) + Wrapping(1)).0);
+    }
+
+    pub fn dec(&mut self, destination: Operand) {
+        let current_value = self.read_operand(destination);
+        self.write_operand(destination, (Wrapping(current_value) - Wrapping(1)).0);
+    }
+
+    // TODO
+
     pub fn add(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
         self.write_operand(
@@ -149,14 +170,46 @@ impl CPU {
             (Wrapping(current_value) - Wrapping(self.read_operand(source))).0,
         );
     }
-
-    pub fn nop(&self) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cpu::SingleRegisterType::*;
+
+    #[test]
+    fn ld_register_to_register() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x01;
+        cpu.registers[B] = 0x10;
+
+        let ld = Instruction::from_bytes(&mut <&[u8]>::from(&[0x78]))[0]; // LD A, B
+        cpu.ld(ld.source.unwrap(), ld.destination.unwrap());
+
+        assert_eq!(0x10, cpu.registers[A]);
+    }
+
+    #[test]
+    fn inc_register() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x01;
+
+        let inc = Instruction::from_bytes(&mut <&[u8]>::from(&[0x3C]))[0]; // INC A
+        cpu.inc(inc.destination.unwrap());
+
+        assert_eq!(0x02, cpu.registers[A]);
+    }
+
+    #[test]
+    fn dec_register() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x01;
+
+        let dec = Instruction::from_bytes(&mut <&[u8]>::from(&[0x3D]))[0]; // DEC A
+        cpu.dec(dec.destination.unwrap());
+
+        assert_eq!(0x00, cpu.registers[A]);
+    }
 
     #[test]
     fn add_register_to_register() {
