@@ -40,32 +40,20 @@ impl RegisterPair {
 /// register pair available.
 #[derive(Default)]
 pub struct RegisterSet {
-    af: RegisterPair,
-    bc: RegisterPair,
-    de: RegisterPair,
-    hl: RegisterPair,
-    ix: RegisterPair,
-    iy: RegisterPair,
-    pc: RegisterPair,
-    sp: RegisterPair,
-    ir: RegisterPair,
-    wz: RegisterPair,
-    af_: RegisterPair,
-    bc_: RegisterPair,
-    de_: RegisterPair,
-    hl_: RegisterPair,
+    /// All Z80 register pairs, indexed by their order in `dez80::register::RegisterPairType`.
+    registers: [RegisterPair; 14]
 }
 
 impl RegisterSet {
     pub fn flag(&self, flag: Flag) -> bool {
-        self.af.low & (flag as u8) > 0
+        self[RegisterPairType::AF].low & (flag as u8) > 0
     }
 
     pub fn set_flag(&mut self, flag: Flag, on: bool) {
-        self.af.low = if on {
-            self.af.low | flag as u8
+        self[RegisterPairType::AF].low = if on {
+            self[RegisterPairType::AF].low | flag as u8
         } else {
-            self.af.low & !(flag as u8)
+            self[RegisterPairType::AF].low & !(flag as u8)
         }
     }
 }
@@ -74,74 +62,76 @@ impl Index<SingleRegisterType> for RegisterSet {
     type Output = Register;
 
     fn index(&self, r#type: SingleRegisterType) -> &Self::Output {
+        use self::RegisterPairType::*;
         use self::SingleRegisterType::*;
 
         match r#type {
-            A => &self.af.high,
-            F => &self.af.low,
-            B => &self.bc.high,
-            C => &self.bc.low,
-            D => &self.de.high,
-            E => &self.de.low,
-            H => &self.hl.high,
-            L => &self.hl.low,
-            IXH => &self.ix.high,
-            IXL => &self.ix.low,
-            IYH => &self.iy.high,
-            IYL => &self.iy.low,
-            PCH => &self.pc.high,
-            PCL => &self.pc.low,
-            SPH => &self.sp.high,
-            SPL => &self.sp.low,
-            I => &self.ir.high,
-            R => &self.ir.low,
-            W => &self.wz.high,
-            Z => &self.wz.low,
-            A_ => &self.af_.high,
-            F_ => &self.af_.low,
-            B_ => &self.bc_.high,
-            C_ => &self.bc_.low,
-            D_ => &self.de_.high,
-            E_ => &self.de_.low,
-            H_ => &self.hl_.high,
-            L_ => &self.hl_.low,
+            A => &self[AF].high,
+            F => &self[AF].low,
+            B => &self[BC].high,
+            C => &self[BC].low,
+            D => &self[DE].high,
+            E => &self[DE].low,
+            H => &self[HL].high,
+            L => &self[HL].low,
+            IXH => &self[IX].high,
+            IXL => &self[IX].low,
+            IYH => &self[IY].high,
+            IYL => &self[IY].low,
+            PCH => &self[PC].high,
+            PCL => &self[PC].low,
+            SPH => &self[SP].high,
+            SPL => &self[SP].low,
+            I => &self[IR].high,
+            R => &self[IR].low,
+            W => &self[WZ].high,
+            Z => &self[WZ].low,
+            A_ => &self[AF_].high,
+            F_ => &self[AF_].low,
+            B_ => &self[BC_].high,
+            C_ => &self[BC_].low,
+            D_ => &self[DE_].high,
+            E_ => &self[DE_].low,
+            H_ => &self[HL_].high,
+            L_ => &self[HL_].low,
         }
     }
 }
 
 impl IndexMut<SingleRegisterType> for RegisterSet {
     fn index_mut(&mut self, r#type: SingleRegisterType) -> &mut Self::Output {
+        use self::RegisterPairType::*;
         use self::SingleRegisterType::*;
 
         match r#type {
-            A => &mut self.af.high,
-            F => &mut self.af.low,
-            B => &mut self.bc.high,
-            C => &mut self.bc.low,
-            D => &mut self.de.high,
-            E => &mut self.de.low,
-            H => &mut self.hl.high,
-            L => &mut self.hl.low,
-            IXH => &mut self.ix.high,
-            IXL => &mut self.ix.low,
-            IYH => &mut self.iy.high,
-            IYL => &mut self.iy.low,
-            PCH => &mut self.pc.high,
-            PCL => &mut self.pc.low,
-            SPH => &mut self.sp.high,
-            SPL => &mut self.sp.low,
-            I => &mut self.ir.high,
-            R => &mut self.ir.low,
-            W => &mut self.wz.high,
-            Z => &mut self.wz.low,
-            A_ => &mut self.af_.high,
-            F_ => &mut self.af_.low,
-            B_ => &mut self.bc_.high,
-            C_ => &mut self.bc_.low,
-            D_ => &mut self.de_.high,
-            E_ => &mut self.de_.low,
-            H_ => &mut self.hl_.high,
-            L_ => &mut self.hl_.low,
+            A => &mut self[AF].high,
+            F => &mut self[AF].low,
+            B => &mut self[BC].high,
+            C => &mut self[BC].low,
+            D => &mut self[DE].high,
+            E => &mut self[DE].low,
+            H => &mut self[HL].high,
+            L => &mut self[HL].low,
+            IXH => &mut self[IX].high,
+            IXL => &mut self[IX].low,
+            IYH => &mut self[IY].high,
+            IYL => &mut self[IY].low,
+            PCH => &mut self[PC].high,
+            PCL => &mut self[PC].low,
+            SPH => &mut self[SP].high,
+            SPL => &mut self[SP].low,
+            I => &mut self[IR].high,
+            R => &mut self[IR].low,
+            W => &mut self[WZ].high,
+            Z => &mut self[WZ].low,
+            A_ => &mut self[AF_].high,
+            F_ => &mut self[AF_].low,
+            B_ => &mut self[BC_].high,
+            C_ => &mut self[BC_].low,
+            D_ => &mut self[DE_].high,
+            E_ => &mut self[DE_].low,
+            H_ => &mut self[HL_].high,
+            L_ => &mut self[HL_].low,
         }
     }
 }
@@ -150,47 +140,13 @@ impl Index<RegisterPairType> for RegisterSet {
     type Output = RegisterPair;
 
     fn index(&self, r#type: RegisterPairType) -> &Self::Output {
-        use self::RegisterPairType::*;
-
-        match r#type {
-            AF => &self.af,
-            BC => &self.bc,
-            DE => &self.de,
-            HL => &self.hl,
-            IX => &self.ix,
-            IY => &self.iy,
-            PC => &self.pc,
-            SP => &self.sp,
-            IR => &self.ir,
-            WZ => &self.wz,
-            AF_ => &self.af_,
-            BC_ => &self.bc_,
-            DE_ => &self.de_,
-            HL_ => &self.hl_,
-        }
+        &self.registers[r#type as usize]
     }
 }
 
 impl IndexMut<RegisterPairType> for RegisterSet {
     fn index_mut(&mut self, r#type: RegisterPairType) -> &mut Self::Output {
-        use self::RegisterPairType::*;
-
-        match r#type {
-            AF => &mut self.af,
-            BC => &mut self.bc,
-            DE => &mut self.de,
-            HL => &mut self.hl,
-            IX => &mut self.ix,
-            IY => &mut self.iy,
-            PC => &mut self.pc,
-            SP => &mut self.sp,
-            IR => &mut self.ir,
-            WZ => &mut self.wz,
-            AF_ => &mut self.af_,
-            BC_ => &mut self.bc_,
-            DE_ => &mut self.de_,
-            HL_ => &mut self.hl_,
-        }
+        &mut self.registers[r#type as usize]
     }
 }
 
@@ -271,7 +227,7 @@ mod tests {
         registers[F] = 0xF0;
 
         registers.set_flag(Flag::CARRY, true);
-        assert_eq!(0xF0 | Flag::CARRY as u8, registers.af.low);
+        assert_eq!(0xF0 | Flag::CARRY as u8, registers[RegisterPairType::AF].low);
     }
 
     #[test]
