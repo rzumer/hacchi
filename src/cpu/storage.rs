@@ -62,76 +62,18 @@ impl Index<SingleRegisterType> for RegisterSet {
     type Output = Register;
 
     fn index(&self, r#type: SingleRegisterType) -> &Self::Output {
-        use self::RegisterPairType::*;
-        use self::SingleRegisterType::*;
-
-        match r#type {
-            A => &self[AF].high,
-            F => &self[AF].low,
-            B => &self[BC].high,
-            C => &self[BC].low,
-            D => &self[DE].high,
-            E => &self[DE].low,
-            H => &self[HL].high,
-            L => &self[HL].low,
-            IXH => &self[IX].high,
-            IXL => &self[IX].low,
-            IYH => &self[IY].high,
-            IYL => &self[IY].low,
-            PCH => &self[PC].high,
-            PCL => &self[PC].low,
-            SPH => &self[SP].high,
-            SPL => &self[SP].low,
-            I => &self[IR].high,
-            R => &self[IR].low,
-            W => &self[WZ].high,
-            Z => &self[WZ].low,
-            A_ => &self[AF_].high,
-            F_ => &self[AF_].low,
-            B_ => &self[BC_].high,
-            C_ => &self[BC_].low,
-            D_ => &self[DE_].high,
-            E_ => &self[DE_].low,
-            H_ => &self[HL_].high,
-            L_ => &self[HL_].low,
+        match r#type.to_register_pair_type() {
+            (reg, RegisterOrder::High) => &self[reg].high,
+            (reg, RegisterOrder::Low) => &self[reg].low,
         }
     }
 }
 
 impl IndexMut<SingleRegisterType> for RegisterSet {
     fn index_mut(&mut self, r#type: SingleRegisterType) -> &mut Self::Output {
-        use self::RegisterPairType::*;
-        use self::SingleRegisterType::*;
-
-        match r#type {
-            A => &mut self[AF].high,
-            F => &mut self[AF].low,
-            B => &mut self[BC].high,
-            C => &mut self[BC].low,
-            D => &mut self[DE].high,
-            E => &mut self[DE].low,
-            H => &mut self[HL].high,
-            L => &mut self[HL].low,
-            IXH => &mut self[IX].high,
-            IXL => &mut self[IX].low,
-            IYH => &mut self[IY].high,
-            IYL => &mut self[IY].low,
-            PCH => &mut self[PC].high,
-            PCL => &mut self[PC].low,
-            SPH => &mut self[SP].high,
-            SPL => &mut self[SP].low,
-            I => &mut self[IR].high,
-            R => &mut self[IR].low,
-            W => &mut self[WZ].high,
-            Z => &mut self[WZ].low,
-            A_ => &mut self[AF_].high,
-            F_ => &mut self[AF_].low,
-            B_ => &mut self[BC_].high,
-            C_ => &mut self[BC_].low,
-            D_ => &mut self[DE_].high,
-            E_ => &mut self[DE_].low,
-            H_ => &mut self[HL_].high,
-            L_ => &mut self[HL_].low,
+        match r#type.to_register_pair_type() {
+            (reg, RegisterOrder::High) => &mut self[reg].high,
+            (reg, RegisterOrder::Low) => &mut self[reg].low,
         }
     }
 }
