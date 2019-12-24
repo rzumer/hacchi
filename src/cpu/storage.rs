@@ -9,7 +9,7 @@ pub type Register = u8;
 /// Represents a pair of single-byte registers.
 /// This type is not inherently bound to a `RegisterPairType`,
 /// so that implementations may lay out their internal storage as desired.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RegisterPair {
     pub high: Register,
     pub low: Register,
@@ -156,217 +156,72 @@ mod tests {
     use RegisterPairType::*;
     use SingleRegisterType::*;
 
-    fn read_register_pair(register_pair: RegisterPairType) {
-        let mut registers = RegisterSet::default();
-        registers[register_pair].set_full(0xF00F);
-
-        let (high, low) = register_pair.to_single_register_types();
-        assert_eq!(0xF0, registers[high]);
-        assert_eq!(0x0F, registers[low]);
-        assert_eq!(0xF00F, registers[register_pair].full());
-    }
-
-    fn write_register_pair(register_pair: RegisterPairType) {
-        let mut registers = RegisterSet::default();
-        let (high, low) = register_pair.to_single_register_types();
-
-        registers[high] = 0xF0;
-        registers[low] = 0x0F;
-        assert_eq!(0xF00F, registers[register_pair].full());
-
-        registers[register_pair].set_full(0x0FF0);
-        assert_eq!(0x0FF0, registers[register_pair].full());
-    }
-
-    #[test]
-    fn set_full_register_pair() {
-        let mut r = RegisterPair::from_u16(0);
-        r.set_full(0xF00F);
-        assert_eq!(0xF0, r.high);
-        assert_eq!(0x0F, r.low);
-    }
-
     #[test]
     fn set_high_register_pair() {
-        let mut r = RegisterPair::from_u16(0);
-        r.high = 0x0F;
-        assert_eq!(0x0F00, r.full());
+        let mut rp = RegisterPair::from_u16(0);
+        rp.high = 0x0F;
+        assert_eq!(0x0F00, rp.full());
     }
 
     #[test]
     fn set_low_register_pair() {
-        let mut r = RegisterPair::from_u16(0);
-        r.low = 0xF0;
-        assert_eq!(0x00F0, r.full());
+        let mut rp = RegisterPair::from_u16(0);
+        rp.low = 0xF0;
+        assert_eq!(0x00F0, rp.full());
+    }
+
+    #[test]
+    fn set_full_register_pair() {
+        let mut rp = RegisterPair::from_u16(0);
+        rp.set_full(0xF00F);
+        assert_eq!(0xF0, rp.high);
+        assert_eq!(0x0F, rp.low);
+    }
+
+    #[test]
+    fn set_register_set_pair() {
+        let mut rs = RegisterSet::default();
+        // Write to one register pair in the set.
+        rs[AF].set_full(0x0FF0);
+
+        // Ensure that the BC register pair neighbours AF as expected.
+        assert_eq!((AF as usize) + 1, BC as usize);
+        // Ensure that the written pair's neighbour is untouched.
+        assert_eq!(RegisterPair::default(), rs[BC]);
+
+        // Ensure that the written pair's high and low registers were changed.
+        assert_eq!(0x0F, rs[AF].high);
+        assert_eq!(0xF0, rs[AF].low);
     }
 
     #[test]
     fn set_disjoint_flags() {
-        let mut r = RegisterSet::default();
-        r[F] = 0b10101010;
-        assert_eq!(true, r.flag(Flag::S));
-        assert_eq!(false, r.flag(Flag::Z));
-        assert_eq!(true, r.flag(Flag::F5));
-        assert_eq!(false, r.flag(Flag::H));
-        assert_eq!(true, r.flag(Flag::F3));
-        assert_eq!(false, r.flag(Flag::PV));
-        assert_eq!(true, r.flag(Flag::N));
-        assert_eq!(false, r.flag(Flag::C));
+        let mut rs = RegisterSet::default();
+        rs[F] = 0b10101010;
+
+        assert_eq!(true, rs.flag(Flag::S));
+        assert_eq!(false, rs.flag(Flag::Z));
+        assert_eq!(true, rs.flag(Flag::F5));
+        assert_eq!(false, rs.flag(Flag::H));
+        assert_eq!(true, rs.flag(Flag::F3));
+        assert_eq!(false, rs.flag(Flag::PV));
+        assert_eq!(true, rs.flag(Flag::N));
+        assert_eq!(false, rs.flag(Flag::C));
     }
 
     #[test]
     fn set_overlapping_flag() {
-        let mut r = RegisterSet::default();
-        r.set_flag(Flag::PARITY, true);
-        assert_eq!(Flag::OVERFLOW as u8, r[F]);
+        let mut rs = RegisterSet::default();
+        rs.set_flag(Flag::PARITY, true);
+        assert_eq!(Flag::OVERFLOW as u8, rs[F]);
     }
 
     #[test]
     fn set_register_set_flags() {
-        let mut registers = RegisterSet::default();
-        registers[F] = 0xF0;
+        let mut rs = RegisterSet::default();
+        rs[F] = 0xF0;
 
-        registers.set_flag(Flag::CARRY, true);
-        assert_eq!(0xF0 | Flag::CARRY as u8, registers[RegisterPairType::AF].low);
-    }
-
-    #[test]
-    fn read_af() {
-        read_register_pair(AF)
-    }
-
-    #[test]
-    fn read_bc() {
-        read_register_pair(BC)
-    }
-
-    #[test]
-    fn read_de() {
-        read_register_pair(DE)
-    }
-
-    #[test]
-    fn read_hl() {
-        read_register_pair(HL)
-    }
-
-    #[test]
-    fn read_ix() {
-        read_register_pair(IX)
-    }
-
-    #[test]
-    fn read_iy() {
-        read_register_pair(IY)
-    }
-
-    #[test]
-    fn read_pc() {
-        read_register_pair(PC)
-    }
-
-    #[test]
-    fn read_sp() {
-        read_register_pair(SP)
-    }
-
-    #[test]
-    fn read_ir() {
-        read_register_pair(IR)
-    }
-
-    #[test]
-    fn read_wz() {
-        read_register_pair(WZ)
-    }
-
-    #[test]
-    fn read_af_() {
-        read_register_pair(AF_)
-    }
-
-    #[test]
-    fn read_bc_() {
-        read_register_pair(BC_)
-    }
-
-    #[test]
-    fn read_de_() {
-        read_register_pair(DE_)
-    }
-
-    #[test]
-    fn read_hl_() {
-        read_register_pair(HL_)
-    }
-
-    #[test]
-    fn write_af() {
-        write_register_pair(AF)
-    }
-
-    #[test]
-    fn write_bc() {
-        write_register_pair(BC)
-    }
-
-    #[test]
-    fn write_de() {
-        write_register_pair(DE)
-    }
-
-    #[test]
-    fn write_hl() {
-        write_register_pair(HL)
-    }
-
-    #[test]
-    fn write_ix() {
-        write_register_pair(IX)
-    }
-
-    #[test]
-    fn write_iy() {
-        write_register_pair(IY)
-    }
-
-    #[test]
-    fn write_pc() {
-        write_register_pair(PC)
-    }
-
-    #[test]
-    fn write_sp() {
-        write_register_pair(SP)
-    }
-
-    #[test]
-    fn write_ir() {
-        write_register_pair(IR)
-    }
-
-    #[test]
-    fn write_wz() {
-        write_register_pair(WZ)
-    }
-
-    #[test]
-    fn write_af_() {
-        write_register_pair(AF_)
-    }
-
-    #[test]
-    fn write_bc_() {
-        write_register_pair(BC_)
-    }
-
-    #[test]
-    fn write_de_() {
-        write_register_pair(DE_)
-    }
-
-    #[test]
-    fn write_hl_() {
-        write_register_pair(HL_)
+        rs.set_flag(Flag::CARRY, true);
+        assert_eq!(0xF0 | Flag::CARRY as u8, rs[AF].low);
     }
 }
