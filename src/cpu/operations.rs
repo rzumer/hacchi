@@ -189,6 +189,7 @@ impl CPU {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::Operand::*;
     use crate::cpu::SingleRegisterType::*;
 
     #[test]
@@ -197,10 +198,10 @@ mod tests {
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x10;
 
-        let ld = Instruction::from_bytes(&mut <&[u8]>::from(&[0x78]))[0]; // LD A, B
-        cpu.ld(ld.source.unwrap(), ld.destination.unwrap());
+        cpu.ld(RegisterImplied(B), RegisterImplied(A));
 
         assert_eq!(0x10, cpu.registers[A]);
+        assert_eq!(0x10, cpu.registers[B]);
     }
 
     #[test]
@@ -208,8 +209,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0x01;
 
-        let inc = Instruction::from_bytes(&mut <&[u8]>::from(&[0x3C]))[0]; // INC A
-        cpu.inc(inc.destination.unwrap());
+        cpu.inc(RegisterImplied(A));
 
         assert_eq!(0x02, cpu.registers[A]);
     }
@@ -219,8 +219,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0x01;
 
-        let dec = Instruction::from_bytes(&mut <&[u8]>::from(&[0x3D]))[0]; // DEC A
-        cpu.dec(dec.destination.unwrap());
+        cpu.dec(RegisterImplied(A));
 
         assert_eq!(0x00, cpu.registers[A]);
     }
@@ -230,8 +229,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0b01000001;
 
-        let rlc = Instruction::from_bytes(&mut <&[u8]>::from(&[0xCB, 0x07]))[0]; // RLC A
-        cpu.rlc(rlc.destination.unwrap());
+        cpu.rlc(RegisterImplied(A));
 
         assert_eq!(0b10000010, cpu.registers[A]);
         assert_eq!(false, cpu.registers.flag(Flag::CARRY));
@@ -242,8 +240,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0b10000001;
 
-        let rlca = Instruction::from_bytes(&mut <&[u8]>::from(&[0xCB, 0x07]))[0]; // RLC A
-        cpu.rlc(rlca.destination.unwrap());
+        cpu.rlc(RegisterImplied(A));
 
         assert_eq!(0b00000011, cpu.registers[A]);
         assert_eq!(true, cpu.registers.flag(Flag::CARRY));
@@ -254,8 +251,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0b10000010;
 
-        let rrc = Instruction::from_bytes(&mut <&[u8]>::from(&[0xCB, 0x0F]))[0]; // RRC A
-        cpu.rrc(rrc.destination.unwrap());
+        cpu.rrc(RegisterImplied(A));
 
         assert_eq!(0b01000001, cpu.registers[A]);
         assert_eq!(false, cpu.registers.flag(Flag::CARRY));
@@ -266,8 +262,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0b10000001;
 
-        let rrc = Instruction::from_bytes(&mut <&[u8]>::from(&[0xCB, 0x0F]))[0]; // RRC A
-        cpu.rrc(rrc.destination.unwrap());
+        cpu.rrc(RegisterImplied(A));
 
         assert_eq!(0b11000000, cpu.registers[A]);
         assert_eq!(true, cpu.registers.flag(Flag::CARRY));
@@ -279,8 +274,7 @@ mod tests {
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x10;
 
-        let add = Instruction::from_bytes(&mut <&[u8]>::from(&[0x80]))[0]; // ADD A, B
-        cpu.add(add.source.unwrap(), add.destination.unwrap());
+        cpu.add(RegisterImplied(B), RegisterImplied(A));
 
         assert_eq!(0x11, cpu.registers[A]);
     }
@@ -291,8 +285,7 @@ mod tests {
         cpu.registers[A] = 0xFE;
         cpu.registers[B] = 0x10;
 
-        let add = Instruction::from_bytes(&mut <&[u8]>::from(&[0x80]))[0]; // ADD A, B
-        cpu.add(add.source.unwrap(), add.destination.unwrap());
+        cpu.add(RegisterImplied(B), RegisterImplied(A));
 
         assert_eq!(0x10 - (0xFF - 0xFE + 1), cpu.registers[A]);
     }
@@ -303,8 +296,7 @@ mod tests {
         cpu.registers[A] = 0x10;
         cpu.registers[B] = 0x01;
 
-        let sub = Instruction::from_bytes(&mut <&[u8]>::from(&[0x90]))[0]; // SUB B
-        cpu.sub(sub.source.unwrap());
+        cpu.sub(RegisterImplied(B));
 
         assert_eq!(0x0F, cpu.registers[A]);
     }
@@ -315,8 +307,7 @@ mod tests {
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x10;
 
-        let sub = Instruction::from_bytes(&mut <&[u8]>::from(&[0x90]))[0]; // SUB B
-        cpu.sub(sub.source.unwrap());
+        cpu.sub(RegisterImplied(B));
 
         assert_eq!(0xFF - 0x10 + 0x01 + 1, cpu.registers[A]);
     }
