@@ -41,7 +41,7 @@ impl RegisterPair {
 #[derive(Default)]
 pub struct RegisterSet {
     /// All Z80 register pairs, indexed by their order in `dez80::register::RegisterPairType`.
-    registers: [RegisterPair; 14]
+    registers: [RegisterPair; 14],
 }
 
 impl RegisterSet {
@@ -61,8 +61,8 @@ impl RegisterSet {
 impl Index<SingleRegisterType> for RegisterSet {
     type Output = Register;
 
-    fn index(&self, r#type: SingleRegisterType) -> &Self::Output {
-        match r#type.to_register_pair_type() {
+    fn index(&self, register: SingleRegisterType) -> &Self::Output {
+        match register.to_register_pair_type() {
             (reg, RegisterOrder::High) => &self[reg].high,
             (reg, RegisterOrder::Low) => &self[reg].low,
         }
@@ -70,8 +70,8 @@ impl Index<SingleRegisterType> for RegisterSet {
 }
 
 impl IndexMut<SingleRegisterType> for RegisterSet {
-    fn index_mut(&mut self, r#type: SingleRegisterType) -> &mut Self::Output {
-        match r#type.to_register_pair_type() {
+    fn index_mut(&mut self, register: SingleRegisterType) -> &mut Self::Output {
+        match register.to_register_pair_type() {
             (reg, RegisterOrder::High) => &mut self[reg].high,
             (reg, RegisterOrder::Low) => &mut self[reg].low,
         }
@@ -81,14 +81,14 @@ impl IndexMut<SingleRegisterType> for RegisterSet {
 impl Index<RegisterPairType> for RegisterSet {
     type Output = RegisterPair;
 
-    fn index(&self, r#type: RegisterPairType) -> &Self::Output {
-        &self.registers[r#type as usize]
+    fn index(&self, register_pair: RegisterPairType) -> &Self::Output {
+        &self.registers[register_pair as usize]
     }
 }
 
 impl IndexMut<RegisterPairType> for RegisterSet {
-    fn index_mut(&mut self, r#type: RegisterPairType) -> &mut Self::Output {
-        &mut self.registers[r#type as usize]
+    fn index_mut(&mut self, register_pair: RegisterPairType) -> &mut Self::Output {
+        &mut self.registers[register_pair as usize]
     }
 }
 
