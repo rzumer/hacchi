@@ -90,8 +90,10 @@ impl ConditionExt for Condition {
         match self {
             Condition::FlagSet(f) => registers.flag(f),
             Condition::FlagNotSet(f) => !registers.flag(f),
-            Condition::RegisterZero(r) => registers[r] == 0,
-            Condition::RegisterPairZero(r) => registers[r].full() == 0,
+            Condition::RegisterValue(r, v) => registers[r] == v,
+            Condition::RegisterNotValue(r, v) => registers[r] != v,
+            Condition::RegisterPairValue(r, v) => registers[r].full() == v,
+            Condition::RegisterPairNotValue(r, v) => registers[r].full() != v,
         }
     }
 }
