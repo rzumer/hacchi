@@ -7,116 +7,66 @@ pub trait InstructionExt {
 }
 
 impl InstructionExt for Instruction {
+    /// Returns the time taken by an instruction in clock cycles.
     fn length(&self) -> usize {
         use InstructionType::*;
         use Operand::*;
-        use RegisterPairType::*;
         use SingleRegisterType::*;
 
-        let prefixed = self.opcode.prefix.is_some();
+        // Every instruction lasts at least 4 cycles,
+        // or 8 when prefixed.
+        let base = if self.opcode.prefix.is_some() { 8 } else { 4 };
 
-        match self.r#type {
-            Nop => 4,
+        // Add cycles to the base length based on
+        // the instruction parameters, and return.
+        base + match self.r#type {
+            Nop => 0,
             Ld => match self.destination.unwrap() {
                 RegisterImplied(_) => match self.source.unwrap() {
                     RegisterImplied(_) => match self.opcode.prefix {
-                        Some(OpcodePrefix::Extended) => 9,
-                        Some(_) => 8,
-                        None => 4,
+                        Some(OpcodePrefix::Extended) => 1,
+                        _ => 0,
                     },
-                    OctetImmediate(_) => {
-                        if prefixed {
-                            11
-                        } else {
-                            7
-                        }
-                    }
-                    DoubletImmediate(_) => 13,
-                    MemoryIndirect(_) => 7,
-                    MemoryIndexed(_, _) => 19,
+                    OctetImmediate(_) => 3,
+                    MemoryDirect(_) => 9,
+                    MemoryIndirect(_) => 3,
+                    MemoryIndexed(_, _) => 15,
                     _ => unreachable!(),
                 },
                 RegisterPairImplied(_) => match self.source.unwrap() {
-                    RegisterPairImplied(_) => {
-                        if prefixed {
-                            10
-                        } else {
-                            6
-                        }
-                    }
-                    DoubletImmediate(_) => {
-                        if prefixed {
-                            14
-                        } else {
-                            10
-                        }
-                    }
-                    MemoryDirect(_) => {
-                        if prefixed {
-                            20
-                        } else {
-                            16
-                        }
-                    }
+                    RegisterPairImplied(_) => 2,
+                    DoubletImmediate(_) => 6,
+                    MemoryDirect(_) => 12,
                     _ => unreachable!(),
                 },
                 MemoryDirect(_) => match self.source.unwrap() {
-                    RegisterImplied(_) => 13,
-                    RegisterPairImplied(_) => {
-                        if prefixed {
-                            20
-                        } else {
-                            16
-                        }
-                    }
+                    RegisterImplied(_) => 9,
+                    RegisterPairImplied(_) => 12,
                     _ => unreachable!(),
                 },
                 MemoryIndirect(_) => match self.source.unwrap() {
-                    RegisterImplied(_) => 7,
-                    OctetImmediate(_) => 10,
+                    RegisterImplied(_) => 3,
+                    OctetImmediate(_) => 6,
                     _ => unreachable!(),
                 },
-                MemoryIndexed(_, _) => 19,
+                MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 11,
                 _ => unreachable!(),
             },
             Inc | Dec => match self.destination.unwrap() {
-                RegisterImplied(_) => {
-                    if prefixed {
-                        8
-                    } else {
-                        4
-                    }
-                }
-                RegisterPairImplied(_) => {
-                    if prefixed {
-                        10
-                    } else {
-                        6
-                    }
-                }
-                MemoryIndirect(_) => 11,
-                MemoryIndexed(_, _) => 23,
+                RegisterImplied(_) => 0,
+                RegisterPairImplied(_) => 2,
+                MemoryIndirect(_) => 7,
+                MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
                 _ => unreachable!(),
             },
             Add | Sub => match self.destination.unwrap_or(RegisterImplied(A)) {
                 RegisterImplied(_) => match self.source.unwrap() {
-                    RegisterImplied(_) => {
-                        if prefixed {
-                            8
-                        } else {
-                            4
-                        }
-                    }
-                    OctetImmediate(_) => 7,
-                    MemoryIndirect(_) => 7,
-                    MemoryIndexed(_, _) => 19,
+                    RegisterImplied(_) => 0,
+                    OctetImmediate(_) | MemoryIndirect(_) => 3,
+                    MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 11,
                     _ => unreachable!(),
                 },
-                RegisterPairImplied(reg) => match reg {
-                    HL => 11,
-                    IX | IY => 15,
-                    _ => unreachable!(),
-                },
+                RegisterPairImplied(_) => 7,
                 _ => unreachable!(),
             },
             _ => unimplemented!(),
