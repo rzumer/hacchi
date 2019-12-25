@@ -153,6 +153,20 @@ impl CPU {
         self.write_operand(destination, (Wrapping(current_value) - Wrapping(1)).0);
     }
 
+    pub fn rlc(&mut self, destination: Operand) {
+        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let new_value = (current_value << 1 | current_value >> 7) as u16;
+        self.write_operand(destination, new_value);
+        self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
+    }
+
+    pub fn rrc(&mut self, destination: Operand) {
+        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let new_value = (current_value >> 1 | (current_value & 1) << 7) as u16;
+        self.write_operand(destination, new_value);
+        self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+    }
+
     // TODO
 
     pub fn add(&mut self, source: Operand, destination: Operand) {
@@ -209,6 +223,54 @@ mod tests {
         cpu.dec(dec.destination.unwrap());
 
         assert_eq!(0x00, cpu.registers[A]);
+    }
+
+    #[test]
+    fn rlc_register_without_carry() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0b01000001;
+
+        let rlc = Instruction::from_bytes(&mut <&[u8]>::from(&[0xCB, 0x07]))[0]; // RLC A
+        cpu.rlc(rlc.destination.unwrap());
+
+        assert_eq!(0b10000010, cpu.registers[A]);
+        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+    }
+
+    #[test]
+    fn rlc_register_with_carry() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0b10000001;
+
+        let rlca = Instruction::from_bytes(&mut <&[u8]>::from(&[0xCB, 0x07]))[0]; // RLC A
+        cpu.rlc(rlca.destination.unwrap());
+
+        assert_eq!(0b00000011, cpu.registers[A]);
+        assert_eq!(true, cpu.registers.flag(Flag::CARRY));
+    }
+
+    #[test]
+    fn rrc_register_without_carry() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0b10000010;
+
+        let rrc = Instruction::from_bytes(&mut <&[u8]>::from(&[0xCB, 0x0F]))[0]; // RRC A
+        cpu.rrc(rrc.destination.unwrap());
+
+        assert_eq!(0b01000001, cpu.registers[A]);
+        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+    }
+
+    #[test]
+    fn rrc_register_with_carry() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0b10000001;
+
+        let rrc = Instruction::from_bytes(&mut <&[u8]>::from(&[0xCB, 0x0F]))[0]; // RRC A
+        cpu.rrc(rrc.destination.unwrap());
+
+        assert_eq!(0b11000000, cpu.registers[A]);
+        assert_eq!(true, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
