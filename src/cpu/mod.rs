@@ -94,6 +94,8 @@ impl CPU {
                 InstructionType::Rrc => self.rrc(dst),
                 InstructionType::Add => self.add(src, dst),
                 InstructionType::Sub => self.sub(src),
+                InstructionType::Ex => self.ex(src, dst),
+                InstructionType::Exx => self.exx(),
                 InstructionType::Djnz => self.djnz(src),
                 _ => unimplemented!(),
             };

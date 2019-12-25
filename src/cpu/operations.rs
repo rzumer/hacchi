@@ -167,7 +167,20 @@ impl CPU {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
     }
 
-    // TODO
+    pub fn ex(&mut self, source: Operand, destination: Operand) {
+        let values = (self.read_operand(source), self.read_operand(destination));
+        self.write_operand(destination, values.0);
+        self.write_operand(source, values.1);
+    }
+
+    pub fn exx(&mut self) {
+        use Operand::*;
+        use RegisterPairType::*;
+
+        self.ex(RegisterPairImplied(BC_), RegisterPairImplied(BC));
+        self.ex(RegisterPairImplied(DE_), RegisterPairImplied(DE));
+        self.ex(RegisterPairImplied(HL_), RegisterPairImplied(HL));
+    }
 
     pub fn add(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
@@ -328,6 +341,47 @@ mod tests {
         cpu.sub(RegisterImplied(B));
 
         assert_eq!(0xFF - 0x10 + 0x01 + 1, cpu.registers[A]);
+    }
+
+    #[test]
+    fn ex_register_pairs() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[AF].set_full(0x0FF0);
+        cpu.registers[AF_].set_full(0xF00F);
+
+        cpu.ex(RegisterPairImplied(AF_), RegisterPairImplied(AF));
+
+        assert_eq!(0xF00F, cpu.registers[AF].full());
+        assert_eq!(0x0FF0, cpu.registers[AF_].full());
+    }
+
+    #[test]
+    fn exx() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[BC].set_full(0x8000);
+        cpu.registers[BC_].set_full(0xF000);
+        cpu.registers[DE].set_full(0x0800);
+        cpu.registers[DE_].set_full(0x0F00);
+        cpu.registers[HL].set_full(0x0080);
+        cpu.registers[HL_].set_full(0x00F0);
+        cpu.registers[AF].set_full(0x0008);
+        cpu.registers[AF_].set_full(0x000F);
+
+        cpu.exx();
+
+        // Ensure that changes have been made to all
+        // targeted register pairs.
+        assert_eq!(0xF000, cpu.registers[BC].full());
+        assert_eq!(0x8000, cpu.registers[BC_].full());
+        assert_eq!(0x0F00, cpu.registers[DE].full());
+        assert_eq!(0x0800, cpu.registers[DE_].full());
+        assert_eq!(0x00F0, cpu.registers[HL].full());
+        assert_eq!(0x0080, cpu.registers[HL_].full());
+
+        // Ensure that register pairs that should not be
+        // modified, like AF, do not change in value.
+        assert_eq!(0x0008, cpu.registers[AF].full());
+        assert_eq!(0x000F, cpu.registers[AF_].full());
     }
 
     #[test]

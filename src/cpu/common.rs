@@ -94,6 +94,12 @@ impl InstructionExt for Instruction {
                     RegisterPairImplied(_) => 7,
                     _ => unreachable!(),
                 },
+                Ex => match self.destination.unwrap() {
+                    RegisterPairImplied(_) => 0,
+                    MemoryIndirect(_) => 15,
+                    _ => unreachable!(),
+                },
+                Exx => 0,
                 Djnz => {
                     // Note: this is not ideal, but we set the extension
                     // condition to be that which must be true immediately
@@ -112,7 +118,7 @@ impl InstructionExt for Instruction {
                         base: base + 4,
                         condition: Condition::RegisterNotValue(B, 1),
                         extra: 5,
-                    }
+                    };
                 }
                 _ => unimplemented!(),
             },
