@@ -2,7 +2,7 @@ mod common;
 mod operations;
 pub mod storage;
 
-use common::InstructionExt;
+use common::*;
 pub use dez80::*;
 use instruction::{Instruction, InstructionType, Operand};
 use std::collections::VecDeque;
@@ -61,7 +61,22 @@ impl CPU {
             );
 
             // Round up the number of cycles (T-states) to the next full machine cycle's worth
-            let operation_cycles = (instruction.length() + 2) / 4 * 4;
+            let operation_cycles = (match instruction.length() {
+                InstructionRuntime::Static(val) => val,
+                InstructionRuntime::Variable {
+                    base,
+                    condition,
+                    extra,
+                } => {
+                    base + if condition.evaluate(&self.registers) {
+                        extra
+                    } else {
+                        0
+                    }
+                }
+            } + 2)
+                / 4
+                * 4;
 
             if operation_cycles as isize > actual_target_cycles {
                 break;
@@ -79,6 +94,7 @@ impl CPU {
                 InstructionType::Rrc => self.rrc(dst),
                 InstructionType::Add => self.add(src, dst),
                 InstructionType::Sub => self.sub(src),
+                InstructionType::Djnz => self.djnz(src),
                 _ => unimplemented!(),
             };
 

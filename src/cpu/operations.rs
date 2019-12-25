@@ -184,12 +184,30 @@ impl CPU {
             (Wrapping(current_value) - Wrapping(self.read_operand(source))).0,
         );
     }
+
+    pub fn djnz(&mut self, source: Operand) {
+        if let Operand::MemoryRelative(val) = source {
+            // Decrement B. In case flags may conflict (TODO: confirm whether this is the case),
+            // instead of calling `self.dec()`, we copy the function body.
+            let b_operand = Operand::RegisterImplied(SingleRegisterType::B);
+            let b_value = self.read_operand(b_operand);
+            self.write_operand(b_operand, (Wrapping(b_value) - Wrapping(1)).0);
+
+            if self.registers[SingleRegisterType::B] != 0 {
+                let pc = &mut self.registers[RegisterPairType::PC];
+                pc.set_full(pc.full().wrapping_add(val as u16));
+            }
+        } else {
+            unreachable!();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cpu::Operand::*;
+    use crate::cpu::RegisterPairType::*;
     use crate::cpu::SingleRegisterType::*;
 
     #[test]
@@ -310,5 +328,59 @@ mod tests {
         cpu.sub(RegisterImplied(B));
 
         assert_eq!(0xFF - 0x10 + 0x01 + 1, cpu.registers[A]);
+    }
+
+    #[test]
+    fn djnz_positive_operand() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[B] = 2;
+        cpu.registers[PC].set_full(10);
+
+        cpu.djnz(Operand::MemoryRelative(5));
+
+        assert_eq!(15, cpu.registers[PC].full());
+    }
+
+    #[test]
+    fn djnz_negative_operand() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[B] = 2;
+        cpu.registers[PC].set_full(10);
+
+        cpu.djnz(Operand::MemoryRelative(-5));
+
+        assert_eq!(5, cpu.registers[PC].full());
+    }
+
+    #[test]
+    fn djnz_no_op() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[B] = 1;
+
+        cpu.djnz(Operand::MemoryRelative(10));
+
+        assert_eq!(0, cpu.registers[PC].full());
+    }
+
+    #[test]
+    fn djnz_with_overflow() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[B] = 2;
+        cpu.registers[PC].set_full(0xFFFE);
+
+        cpu.djnz(Operand::MemoryRelative(5));
+
+        assert_eq!(3, cpu.registers[PC].full());
+    }
+
+    #[test]
+    fn djnz_with_underflow() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[B] = 2;
+        cpu.registers[PC].set_full(1);
+
+        cpu.djnz(Operand::MemoryRelative(-5));
+
+        assert_eq!(0xFFFC, cpu.registers[PC].full());
     }
 }
