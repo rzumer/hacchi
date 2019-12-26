@@ -60,6 +60,8 @@ impl CPU {
     /// If an operation requires more cycles to complete, execution
     /// stops any the remaining cycles are queued for the next call.
     pub fn run(&mut self, target_cycles: usize) {
+        use InstructionType::*;
+
         // add cycles that were not processed in the last loop
         let actual_target_cycles = target_cycles as isize + self.queued_cycles;
 
@@ -101,21 +103,23 @@ impl CPU {
 
             // Run supported instructions
             match instruction.r#type {
-                InstructionType::Nop => self.nop(),
-                InstructionType::Ld => self.ld(src, dst),
-                InstructionType::Inc => self.inc(dst),
-                InstructionType::Dec => self.dec(dst),
-                InstructionType::Rl | InstructionType::Rla => self.rl(dst),
-                InstructionType::Rlc | InstructionType::Rlca => self.rlc(dst),
-                InstructionType::Rr | InstructionType::Rra => self.rr(dst),
-                InstructionType::Rrc | InstructionType::Rrca => self.rrc(dst),
-                InstructionType::Add => self.add(src, dst),
-                InstructionType::Sub => self.sub(src),
-                InstructionType::Ex => self.ex(src, dst),
-                InstructionType::Exx => self.exx(),
-                InstructionType::Jp(cond) | InstructionType::Jr(cond) => self.jp(src, cond),
-                InstructionType::Daa => self.daa(),
-                InstructionType::Djnz => self.djnz(src),
+                Nop => self.nop(),
+                Ld => self.ld(src, dst),
+                Inc => self.inc(dst),
+                Dec => self.dec(dst),
+                Rl | Rla => self.rl(dst),
+                Rlc | Rlca => self.rlc(dst),
+                Rr | Rra => self.rr(dst),
+                Rrc | Rrca => self.rrc(dst),
+                Add => self.add(src, dst),
+                Sub => self.sub(src),
+                Ex => self.ex(src, dst),
+                Exx => self.exx(),
+                Jp(cond) | Jr(cond) => self.jp(src, cond),
+                Daa => self.daa(),
+                Djnz => self.djnz(src),
+                Scf => self.scf(),
+                Ccf => self.ccf(),
                 _ => unimplemented!(),
             };
 

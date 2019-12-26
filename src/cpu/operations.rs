@@ -1,8 +1,8 @@
 //! Implements basic operations of a Z80 CPU.
 
-use super::register::RegisterPairType;
+use super::register::{RegisterPairType::*, SingleRegisterType::*};
 use super::*;
-use dez80::instruction::{Condition, Operand};
+use dez80::instruction::{Condition, Operand::*};
 use std::num::Wrapping;
 
 impl CPU {
@@ -32,8 +32,6 @@ impl CPU {
     }
 
     fn read_operand(&self, operand: Operand) -> u16 {
-        use Operand::*;
-
         match operand {
             OctetImmediate(val) => val as u16,
             DoubletImmediate(val) => val,
@@ -62,17 +60,13 @@ impl CPU {
                     self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
                 (u16::from_le_bytes([memory[0], memory[1]]) >> bit) & 1
             }
-            ProgramCounterRelative(val) => self.registers[RegisterPairType::PC]
-                .full()
-                .wrapping_add(val as u16),
+            ProgramCounterRelative(val) => self.registers[PC].full().wrapping_add(val as u16),
             PortDirect(val) => self.read_port(val) as u16,
             PortIndirect(reg) => self.read_port(self.registers[reg]) as u16,
         }
     }
 
     fn write_operand(&mut self, operand: Operand, value: u16) {
-        use Operand::*;
-
         match operand {
             OctetImmediate(_) | DoubletImmediate(_) | ProgramCounterRelative(_) => {}
             RegisterImplied(reg) => self.registers[reg] = value as u8,
@@ -144,8 +138,7 @@ impl CPU {
 
         // TODO: handle the "LD A, [I|R] quirk" described in MAME for NMOS Z80"
         match source {
-            Operand::RegisterImplied(SingleRegisterType::I)
-            | Operand::RegisterImplied(SingleRegisterType::R) => {
+            RegisterImplied(I) | RegisterImplied(R) => {
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers.set_flag(Flag::HALF_CARRY, false);
                 self.registers.set_flag(Flag::PV, self.iff2);
@@ -162,7 +155,7 @@ impl CPU {
         self.write_operand(destination, new_value);
 
         match destination {
-            Operand::RegisterPairImplied(_) => {}
+            RegisterPairImplied(_) => {}
             _ => {
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers
@@ -184,7 +177,7 @@ impl CPU {
         self.write_operand(destination, new_value);
 
         match destination {
-            Operand::RegisterPairImplied(_) => {}
+            RegisterPairImplied(_) => {}
             _ => {
                 self.registers.set_flag(Flag::SUBTRACT, true);
                 self.registers
@@ -254,8 +247,8 @@ impl CPU {
     pub fn ex(&mut self, source: Operand, destination: Operand) {
         let values = (self.read_operand(source), self.read_operand(destination));
 
-        if let Operand::MemoryIndirect(RegisterPairType::SP) = destination {
-            self.registers[RegisterPairType::WZ].set_full(values.1)
+        if let MemoryIndirect(SP) = destination {
+            self.registers[WZ].set_full(values.1)
         }
 
         self.write_operand(destination, values.0);
@@ -263,9 +256,6 @@ impl CPU {
     }
 
     pub fn exx(&mut self) {
-        use Operand::*;
-        use RegisterPairType::*;
-
         self.ex(RegisterPairImplied(BC_), RegisterPairImplied(BC));
         self.ex(RegisterPairImplied(DE_), RegisterPairImplied(DE));
         self.ex(RegisterPairImplied(HL_), RegisterPairImplied(HL));
@@ -277,7 +267,7 @@ impl CPU {
         self.write_operand(destination, new_value);
 
         match destination {
-            Operand::RegisterImplied(_) => {
+            RegisterImplied(_) => {
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
@@ -304,9 +294,9 @@ impl CPU {
     }
 
     pub fn sub(&mut self, source: Operand) {
-        let current_value = self.read_operand(Operand::RegisterImplied(SingleRegisterType::A));
+        let current_value = self.read_operand(RegisterImplied(A));
         let new_value = (Wrapping(current_value) - Wrapping(self.read_operand(source))).0;
-        self.write_operand(Operand::RegisterImplied(SingleRegisterType::A), new_value);
+        self.write_operand(RegisterImplied(A), new_value);
 
         self.registers.set_flag(
             Flag::HALF_CARRY,
@@ -324,7 +314,7 @@ impl CPU {
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
         let value = self.read_operand(source);
-        self.registers[RegisterPairType::WZ].set_full(value);
+        self.registers[WZ].set_full(value);
 
         if let Some(condition) = condition {
             if !condition.evaluate(&self.registers) {
@@ -332,25 +322,22 @@ impl CPU {
             }
         }
 
-        self.write_operand(
-            Operand::RegisterPairImplied(RegisterPairType::PC),
-            self.read_operand(source),
-        );
+        self.write_operand(RegisterPairImplied(PC), self.read_operand(source));
     }
 
     pub fn djnz(&mut self, source: Operand) {
         // B is decremented without affecting flags.
-        let b_operand = Operand::RegisterImplied(SingleRegisterType::B);
+        let b_operand = RegisterImplied(B);
         let b_value = self.read_operand(b_operand);
         self.write_operand(b_operand, (Wrapping(b_value) - Wrapping(1)).0);
 
-        if self.registers[SingleRegisterType::B] != 0 {
+        if self.registers[B] != 0 {
             self.jp(source, None);
         }
     }
 
     pub fn daa(&mut self) {
-        let a_operand = Operand::RegisterImplied(SingleRegisterType::A);
+        let a_operand = RegisterImplied(A);
         let current_value = self.read_operand(a_operand);
         let mut new_value = current_value;
 
@@ -387,14 +374,33 @@ impl CPU {
         self.set_parity_flag(new_value);
         self.set_bit_flags(new_value);
     }
+
+    pub fn scf(&mut self) {
+        self.registers.set_flag(Flag::CARRY, true);
+
+        // According to MAME, registers A and F are ORed to compute
+        // bit 3 and 5 flags on most Z80 NMOS models, except for the
+        // NEC NMOS, for which the exact behavior remains unknown.
+
+        // TODO: handle the NEC variant somehow
+        let bit_flags_mask = self.registers[A] | self.registers[F];
+        self.set_bit_flags(bit_flags_mask as u16);
+    }
+
+    pub fn ccf(&mut self) {
+        self.registers
+            .set_flag(Flag::HALF_CARRY, self.registers.flag(Flag::CARRY));
+        self.registers.set_flag(Flag::CARRY, false);
+
+        // TODO: handle the NEC variant somehow
+        let bit_flags_mask = self.registers[A] | self.registers[F];
+        self.set_bit_flags(bit_flags_mask as u16);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cpu::Operand::*;
-    use crate::cpu::RegisterPairType::*;
-    use crate::cpu::SingleRegisterType::*;
 
     #[test]
     fn ld_register_to_register() {
@@ -611,7 +617,7 @@ mod tests {
         cpu.registers[PC].set_full(10);
         cpu.registers[BC].set_full(0xF00F);
 
-        cpu.jp(Operand::RegisterPairImplied(BC), None);
+        cpu.jp(RegisterPairImplied(BC), None);
 
         assert_eq!(cpu.registers[PC].full(), 0xF00F);
     }
@@ -623,7 +629,7 @@ mod tests {
         cpu.registers[BC].set_full(0xF00F);
 
         cpu.jp(
-            Operand::RegisterPairImplied(BC),
+            RegisterPairImplied(BC),
             Some(Condition::FlagNotSet(Flag::CARRY)),
         );
 
@@ -637,7 +643,7 @@ mod tests {
         cpu.registers[BC].set_full(0xF00F);
 
         cpu.jp(
-            Operand::RegisterPairImplied(BC),
+            RegisterPairImplied(BC),
             Some(Condition::FlagSet(Flag::CARRY)),
         );
 
@@ -649,7 +655,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[PC].set_full(10);
 
-        cpu.jp(Operand::ProgramCounterRelative(5), None);
+        cpu.jp(ProgramCounterRelative(5), None);
 
         assert_eq!(cpu.registers[PC].full(), 15);
     }
@@ -659,7 +665,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[PC].set_full(10);
 
-        cpu.jp(Operand::ProgramCounterRelative(-5), None);
+        cpu.jp(ProgramCounterRelative(-5), None);
 
         assert_eq!(cpu.registers[PC].full(), 5);
     }
@@ -669,7 +675,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[PC].set_full(0xFFFE);
 
-        cpu.jp(Operand::ProgramCounterRelative(0x10), None);
+        cpu.jp(ProgramCounterRelative(0x10), None);
 
         assert_eq!(cpu.registers[PC].full(), 0x0E);
     }
@@ -679,7 +685,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[PC].set_full(1);
 
-        cpu.jp(Operand::ProgramCounterRelative(-0x10), None);
+        cpu.jp(ProgramCounterRelative(-0x10), None);
 
         assert_eq!(cpu.registers[PC].full(), 0xFFF1);
     }
@@ -746,7 +752,7 @@ mod tests {
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(10);
 
-        cpu.djnz(Operand::ProgramCounterRelative(5));
+        cpu.djnz(ProgramCounterRelative(5));
 
         assert_eq!(15, cpu.registers[PC].full());
     }
@@ -757,7 +763,7 @@ mod tests {
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(10);
 
-        cpu.djnz(Operand::ProgramCounterRelative(-5));
+        cpu.djnz(ProgramCounterRelative(-5));
 
         assert_eq!(5, cpu.registers[PC].full());
     }
@@ -767,7 +773,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[B] = 1;
 
-        cpu.djnz(Operand::ProgramCounterRelative(10));
+        cpu.djnz(ProgramCounterRelative(10));
 
         assert_eq!(0, cpu.registers[PC].full());
     }
@@ -778,7 +784,7 @@ mod tests {
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(0xFFFE);
 
-        cpu.djnz(Operand::ProgramCounterRelative(5));
+        cpu.djnz(ProgramCounterRelative(5));
 
         assert_eq!(3, cpu.registers[PC].full());
     }
@@ -789,7 +795,7 @@ mod tests {
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(1);
 
-        cpu.djnz(Operand::ProgramCounterRelative(-5));
+        cpu.djnz(ProgramCounterRelative(-5));
 
         assert_eq!(0xFFFC, cpu.registers[PC].full());
     }
