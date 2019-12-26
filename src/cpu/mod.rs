@@ -151,4 +151,32 @@ mod tests {
         cpu.run(2);
         assert_eq!(0, cpu.queued_cycles);
     }
+
+    #[test]
+    fn run_instruction() {
+        let inc = Instruction::from_bytes(&mut <&[u8]>::from(&[0x04]))[0]; // INC B
+
+        let mut cpu: CPU = CPU::default();
+        cpu.work_queue.push_back(inc);
+
+        while !cpu.work_queue.is_empty() {
+            cpu.run(4);
+        }
+
+        assert_eq!(cpu.registers[RegisterPairType::PC].full() as usize, inc.to_bytes().len());
+    }
+
+    #[test]
+    fn run_infinite_loop() {
+        let jr = Instruction::from_bytes(&mut <&[u8]>::from(&[0x18, 0xFE]))[0]; // JR -2
+
+        let mut cpu: CPU = CPU::default();
+        cpu.work_queue.push_back(jr);
+
+        while !cpu.work_queue.is_empty() {
+            cpu.run(4);
+        }
+
+        assert_eq!(cpu.registers[RegisterPairType::PC].full(), 0);
+    }
 }
