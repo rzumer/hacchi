@@ -6,6 +6,23 @@ use dez80::instruction::{Condition, Operand};
 use std::num::Wrapping;
 
 impl CPU {
+    fn set_sign_flag(&mut self, value: u16) {
+        self.registers.set_flag(Flag::SIGN, value >> 7 != 0);
+    }
+
+    fn set_zero_flag(&mut self, value: u16) {
+        self.registers.set_flag(Flag::ZERO, value == 0);
+    }
+
+    fn set_parity_flag(&mut self, value: u16) {
+        self.registers.set_flag(Flag::PARITY, value % 2 == 0);
+    }
+
+    fn set_bit_flags(&mut self, value: u16) {
+        self.registers.set_flag(Flag::BIT5, value >> 5 & 1 != 0);
+        self.registers.set_flag(Flag::BIT3, value >> 3 & 1 != 0);
+    }
+
     fn memory_at(&self, _address: u16) -> &[u8] {
         unimplemented!();
     }
@@ -125,22 +142,69 @@ impl CPU {
     }
 
     // Operation implementations
-    // TODO: flags
+    // TODO: flags, interrupts, etc.
 
     pub fn nop(&self) {}
 
     pub fn ld(&mut self, source: Operand, destination: Operand) {
-        self.write_operand(destination, self.read_operand(source));
+        let new_value = self.read_operand(source);
+        self.write_operand(destination, new_value);
+
+        // TODO: handle the "LD A, [I|R] quirk" described in MAME for NMOS Z80"
+        match source {
+            Operand::RegisterImplied(SingleRegisterType::I) | Operand::RegisterImplied(SingleRegisterType::R) => {
+                self.registers.set_flag(Flag::SUBTRACT, false);
+                self.registers.set_flag(Flag::HALF_CARRY, false);
+                self.registers.set_flag(Flag::PV, false /* TODO: IFF2 */);
+                self.set_zero_flag(new_value);
+                self.set_sign_flag(new_value);
+            },
+            _ => {}
+        }
     }
 
     pub fn inc(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination);
-        self.write_operand(destination, (Wrapping(current_value) + Wrapping(1)).0);
+        let new_value = (Wrapping(current_value) + Wrapping(1)).0;
+        self.write_operand(destination, new_value);
+
+        match destination {
+            Operand::RegisterPairImplied(_) => {}
+            _ => {
+                self.registers.set_flag(Flag::SUBTRACT, false);
+                self.registers
+                    .set_flag(Flag::OVERFLOW, new_value < current_value);
+                self.registers.set_flag(
+                    Flag::HALF_CARRY,
+                    new_value & 0b0000_1000 < current_value & 0b0000_1000,
+                );
+                self.set_sign_flag(new_value);
+                self.set_zero_flag(new_value);
+                self.set_bit_flags(new_value);
+            }
+        }
     }
 
     pub fn dec(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination);
-        self.write_operand(destination, (Wrapping(current_value) - Wrapping(1)).0);
+        let new_value = (Wrapping(current_value) - Wrapping(1)).0;
+        self.write_operand(destination, new_value);
+
+        match destination {
+            Operand::RegisterPairImplied(_) => {}
+            _ => {
+                self.registers.set_flag(Flag::SUBTRACT, true);
+                self.registers
+                    .set_flag(Flag::OVERFLOW, new_value > current_value);
+                self.registers.set_flag(
+                    Flag::HALF_CARRY,
+                    new_value & 0b0000_1000 > current_value & 0b0000_1000,
+                );
+                self.set_sign_flag(new_value);
+                self.set_zero_flag(new_value);
+                self.set_bit_flags(new_value);
+            }
+        }
     }
 
     pub fn rl(&mut self, destination: Operand) {
@@ -268,11 +332,10 @@ impl CPU {
             self.write_operand(a_operand, new_value);
         }
 
-        self.registers.set_flag(Flag::SIGN, new_value >> 7 != 0);
-        self.registers.set_flag(Flag::ZERO, new_value == 0);
-        self.registers.set_flag(Flag::PARITY, new_value % 2 == 0);
-        self.registers.set_flag(Flag::BIT5, new_value >> 5 & 1 != 0);
-        self.registers.set_flag(Flag::BIT3, new_value >> 3 & 1 != 0);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 }
 
