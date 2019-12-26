@@ -77,8 +77,8 @@ impl InstructionExt for Instruction {
                     MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
                     _ => unreachable!(),
                 },
-                Rlca | Rrca => 0,
-                Rlc | Rrc => match self.destination.unwrap() {
+                Rla | Rra | Rlca | Rrca => 0,
+                Rl | Rr | Rlc | Rrc => match self.destination.unwrap() {
                     RegisterImplied(_) => 4,
                     MemoryIndirect(_) => 11,
                     MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,

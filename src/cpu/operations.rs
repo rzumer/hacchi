@@ -153,11 +153,25 @@ impl CPU {
         self.write_operand(destination, (Wrapping(current_value) - Wrapping(1)).0);
     }
 
+    pub fn rl(&mut self, destination: Operand) {
+        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_carry = self.registers.flag(Flag::CARRY);
+        self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.write_operand(destination, (current_value << 1 | current_carry as u8) as u16);
+    }
+
     pub fn rlc(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination) as u8; // always 8-bit
         let new_value = (current_value << 1 | current_value >> 7) as u16;
         self.write_operand(destination, new_value);
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
+    }
+
+    pub fn rr(&mut self, destination: Operand) {
+        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_carry = self.registers.flag(Flag::CARRY);
+        self.registers.set_flag(Flag::CARRY, (current_value & 1) != 0);
+        self.write_operand(destination, (current_value >> 1 | ((current_carry as u8) << 7)) as u16);
     }
 
     pub fn rrc(&mut self, destination: Operand) {
@@ -256,6 +270,30 @@ mod tests {
     }
 
     #[test]
+    fn rl_register_with_carry_on_to_off() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0b01000001;
+        cpu.registers.set_flag(Flag::CARRY, true);
+
+        cpu.rl(RegisterImplied(A));
+
+        assert_eq!(0b10000011, cpu.registers[A]);
+        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+    }
+
+    #[test]
+    fn rl_register_with_carry_off_to_on() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0b10000001;
+        cpu.registers.set_flag(Flag::CARRY, false);
+
+        cpu.rl(RegisterImplied(A));
+
+        assert_eq!(0b00000010, cpu.registers[A]);
+        assert_eq!(true, cpu.registers.flag(Flag::CARRY));
+    }
+
+    #[test]
     fn rlc_register_without_carry() {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0b01000001;
@@ -274,6 +312,30 @@ mod tests {
         cpu.rlc(RegisterImplied(A));
 
         assert_eq!(0b00000011, cpu.registers[A]);
+        assert_eq!(true, cpu.registers.flag(Flag::CARRY));
+    }
+
+    #[test]
+    fn rr_register_with_carry_on_to_off() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0b10000010;
+        cpu.registers.set_flag(Flag::CARRY, true);
+
+        cpu.rr(RegisterImplied(A));
+
+        assert_eq!(0b11000001, cpu.registers[A]);
+        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+    }
+
+    #[test]
+    fn rr_register_with_carry_off_to_on() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0b10000001;
+        cpu.registers.set_flag(Flag::CARRY, false);
+
+        cpu.rr(RegisterImplied(A));
+
+        assert_eq!(0b01000000, cpu.registers[A]);
         assert_eq!(true, cpu.registers.flag(Flag::CARRY));
     }
 
