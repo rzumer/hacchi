@@ -10,7 +10,7 @@ fn bdos_syscall(cpu: &mut CPU) {
         2 => {
             // output a character
             print!("{}", cpu.registers[SingleRegisterType::E] as char);
-        },
+        }
         9 => {
             // output a string
             let mut addr = cpu.registers[RegisterPairType::DE].full();
@@ -20,14 +20,16 @@ fn bdos_syscall(cpu: &mut CPU) {
                 addr = addr.wrapping_add(1);
                 if c != b'$' {
                     print!("{}", c as char);
-                }
-                else {
+                } else {
                     break;
                 }
             }
-        },
+        }
         _ => {
-            panic!("unknown CP/M BDOS system call: 0x{:02X}", cpu.registers[SingleRegisterType::C]);
+            panic!(
+                "unknown CP/M BDOS system call: 0x{:02X}",
+                cpu.registers[SingleRegisterType::C]
+            );
         }
     }
 
@@ -39,6 +41,7 @@ fn run_exerciser(input_bytes: &[u8]) {
     cpu.reset();
 
     let mut input_at_pc = &input_bytes[0..]; // TODO: find a better way to traverse the ROM
+
     // TODO: load the ROM in memory at 0x0100, set PC to it and SP to 0xF000
 
     while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes().peekable()) {

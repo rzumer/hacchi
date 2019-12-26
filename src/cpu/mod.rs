@@ -175,7 +175,10 @@ mod tests {
             cpu.run(4);
         }
 
-        assert_eq!(cpu.registers[RegisterPairType::PC].full() as usize, inc.to_bytes().len());
+        assert_eq!(
+            cpu.registers[RegisterPairType::PC].full() as usize,
+            inc.to_bytes().len()
+        );
     }
 
     #[test]

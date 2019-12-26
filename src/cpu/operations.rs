@@ -166,10 +166,10 @@ impl CPU {
             _ => {
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers
-                    .set_flag(Flag::OVERFLOW, new_value < current_value);
+                    .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    new_value & 0b0000_1000 < current_value & 0b0000_1000,
+                    ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
                 );
                 self.set_sign_flag(new_value);
                 self.set_zero_flag(new_value);
@@ -188,10 +188,10 @@ impl CPU {
             _ => {
                 self.registers.set_flag(Flag::SUBTRACT, true);
                 self.registers
-                    .set_flag(Flag::OVERFLOW, new_value > current_value);
+                    .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    new_value & 0b0000_1000 > current_value & 0b0000_1000,
+                    ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
                 );
                 self.set_sign_flag(new_value);
                 self.set_zero_flag(new_value);
@@ -203,37 +203,52 @@ impl CPU {
     pub fn rl(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination) as u8; // always 8-bit
         let current_carry = self.registers.flag(Flag::CARRY);
+        let new_value = (current_value << 1 | current_carry as u8) as u16;
+        self.write_operand(destination, new_value);
+
         self.registers
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
-        self.write_operand(
-            destination,
-            (current_value << 1 | current_carry as u8) as u16,
-        );
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rlc(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination) as u8; // always 8-bit
         let new_value = (current_value << 1 | current_value >> 7) as u16;
         self.write_operand(destination, new_value);
+
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rr(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination) as u8; // always 8-bit
         let current_carry = self.registers.flag(Flag::CARRY);
-        self.registers
-            .set_flag(Flag::CARRY, (current_value & 1) != 0);
-        self.write_operand(
-            destination,
-            (current_value >> 1 | ((current_carry as u8) << 7)) as u16,
-        );
+        let new_value = (current_value >> 1 | ((current_carry as u8) << 7)) as u16;
+        self.write_operand(destination, new_value);
+
+        self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rrc(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination) as u8; // always 8-bit
         let new_value = (current_value >> 1 | (current_value & 1) << 7) as u16;
         self.write_operand(destination, new_value);
+
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn ex(&mut self, source: Operand, destination: Operand) {
@@ -258,18 +273,53 @@ impl CPU {
 
     pub fn add(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
-        self.write_operand(
-            destination,
-            (Wrapping(current_value) + Wrapping(self.read_operand(source))).0,
-        );
+        let new_value = (Wrapping(current_value) + Wrapping(self.read_operand(source))).0;
+        self.write_operand(destination, new_value);
+
+        match destination {
+            Operand::RegisterImplied(_) => {
+                self.registers.set_flag(
+                    Flag::HALF_CARRY,
+                    ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
+                );
+                self.registers
+                    .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
+                self.set_zero_flag(new_value);
+                self.set_sign_flag(new_value);
+            }
+            _ => {
+                self.registers.set_flag(
+                    Flag::HALF_CARRY,
+                    ((current_value & 0x0F00) + (new_value & 0x0F00))
+                        & ((Flag::HALF_CARRY as u16) << 8)
+                        != 0,
+                );
+            }
+        }
+
+        self.registers
+            .set_flag(Flag::CARRY, new_value < current_value);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.set_bit_flags(new_value);
     }
 
     pub fn sub(&mut self, source: Operand) {
         let current_value = self.read_operand(Operand::RegisterImplied(SingleRegisterType::A));
-        self.write_operand(
-            Operand::RegisterImplied(SingleRegisterType::A),
-            (Wrapping(current_value) - Wrapping(self.read_operand(source))).0,
+        let new_value = (Wrapping(current_value) - Wrapping(self.read_operand(source))).0;
+        self.write_operand(Operand::RegisterImplied(SingleRegisterType::A), new_value);
+
+        self.registers.set_flag(
+            Flag::HALF_CARRY,
+            ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
         );
+        self.registers
+            .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
+        self.set_zero_flag(new_value);
+        self.set_sign_flag(new_value);
+        self.registers
+            .set_flag(Flag::CARRY, new_value < current_value);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.set_bit_flags(new_value);
     }
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
