@@ -115,6 +115,7 @@ impl InstructionExt for Instruction {
                     }
                     None => 8,
                 },
+                Daa => 0,
                 Djnz => {
                     // Note: this is not ideal, but we set the extension
                     // condition to be that which must be true immediately

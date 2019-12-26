@@ -99,6 +99,7 @@ impl CPU {
                 InstructionType::Ex => self.ex(src, dst),
                 InstructionType::Exx => self.exx(),
                 InstructionType::Jp(cond) | InstructionType::Jr(cond) => self.jp(src, cond),
+                InstructionType::Daa => self.daa(),
                 InstructionType::Djnz => self.djnz(src),
                 _ => unimplemented!(),
             };

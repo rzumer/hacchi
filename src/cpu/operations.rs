@@ -234,6 +234,46 @@ impl CPU {
             self.jp(source, None);
         }
     }
+
+    pub fn daa(&mut self) {
+        let a_operand = Operand::RegisterImplied(SingleRegisterType::A);
+        let current_value = self.read_operand(a_operand);
+        let mut new_value = current_value;
+
+        let subtract = self.registers.flag(Flag::SUBTRACT);
+
+        if current_value & 0x0F > 0x09 || self.registers.flag(Flag::HALF_CARRY) {
+            new_value = if subtract {
+                (Wrapping(new_value) - Wrapping(0x06)).0
+            } else {
+                (Wrapping(new_value) + Wrapping(0x06)).0
+            };
+        }
+
+        if current_value > 0x99 || self.registers.flag(Flag::CARRY) {
+            new_value = if subtract {
+                (Wrapping(new_value) - Wrapping(0x60)).0
+            } else {
+                (Wrapping(new_value) + Wrapping(0x60)).0
+            };
+            self.registers.set_flag(Flag::CARRY, true);
+        }
+
+        self.registers.set_flag(
+            Flag::HALF_CARRY,
+            current_value ^ new_value & (Flag::HALF_CARRY as u16) != 0,
+        );
+
+        if current_value != new_value {
+            self.write_operand(a_operand, new_value);
+        }
+
+        self.registers.set_flag(Flag::SIGN, new_value >> 7 != 0);
+        self.registers.set_flag(Flag::ZERO, new_value == 0);
+        self.registers.set_flag(Flag::PARITY, new_value % 2 == 0);
+        self.registers.set_flag(Flag::BIT5, new_value >> 5 & 1 != 0);
+        self.registers.set_flag(Flag::BIT3, new_value >> 3 & 1 != 0);
+    }
 }
 
 #[cfg(test)]
@@ -529,6 +569,62 @@ mod tests {
         cpu.jp(Operand::ProgramCounterRelative(-0x10), None);
 
         assert_eq!(cpu.registers[PC].full(), 0xFFF1);
+    }
+
+    #[test]
+    fn daa() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x1A;
+
+        cpu.daa();
+
+        assert_eq!(cpu.registers[A], 0x20);
+        assert_eq!(cpu.registers.flag(Flag::CARRY), false);
+    }
+
+    #[test]
+    fn daa_no_op() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x98;
+
+        cpu.daa();
+
+        assert_eq!(cpu.registers[A], 0x98);
+    }
+
+    #[test]
+    fn daa_with_overflow() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0xA1;
+
+        cpu.daa();
+
+        assert_eq!(cpu.registers[A], 0x01);
+        assert_eq!(cpu.registers.flag(Flag::CARRY), true);
+    }
+
+    #[test]
+    fn daa_with_underflow() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x12;
+        cpu.registers.set_flag(Flag::CARRY, true);
+        cpu.registers.set_flag(Flag::SUBTRACT, true);
+
+        cpu.daa();
+
+        assert_eq!(cpu.registers[A], 0xB2);
+    }
+
+    #[test]
+    fn daa_from_carry() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x23;
+        cpu.registers.set_flag(Flag::CARRY, true);
+
+        cpu.daa();
+
+        assert_eq!(cpu.registers[A], 0x83);
+        assert_eq!(cpu.registers.flag(Flag::CARRY), true); // should be unaffected
     }
 
     #[test]
