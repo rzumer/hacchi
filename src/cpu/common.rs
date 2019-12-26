@@ -101,8 +101,8 @@ impl InstructionExt for Instruction {
                 },
                 Exx => 0,
                 Jp(_) => match self.source.unwrap() {
-                    MemoryDirect(_) => 6,
-                    MemoryIndirect(_) => 0,
+                    DoubletImmediate(_) => 6,
+                    RegisterPairImplied(_) => 0,
                     _ => unreachable!(),
                 },
                 Jr(cond) => match cond {
