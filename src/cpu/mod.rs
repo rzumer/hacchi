@@ -54,10 +54,12 @@ impl CPU {
 
         while let Some(instruction) = self.work_queue.get(0) {
             let (src, dst) = (
-                instruction.source.unwrap_or(Operand::OctetImmediate(0)),
+                instruction
+                    .source
+                    .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
                 instruction
                     .destination
-                    .unwrap_or(Operand::OctetImmediate(0)),
+                    .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
             );
 
             // Round up the number of cycles (T-states) to the next full machine cycle's worth
@@ -88,14 +90,10 @@ impl CPU {
                 InstructionType::Ld => self.ld(src, dst),
                 InstructionType::Inc => self.inc(dst),
                 InstructionType::Dec => self.dec(dst),
-                InstructionType::Rla => self.rl(Operand::RegisterImplied(SingleRegisterType::A)),
-                InstructionType::Rl => self.rl(dst),
-                InstructionType::Rlca => self.rlc(Operand::RegisterImplied(SingleRegisterType::A)),
-                InstructionType::Rlc => self.rlc(dst),
-                InstructionType::Rra => self.rr(Operand::RegisterImplied(SingleRegisterType::A)),
-                InstructionType::Rr => self.rr(dst),
-                InstructionType::Rrca => self.rrc(Operand::RegisterImplied(SingleRegisterType::A)),
-                InstructionType::Rrc => self.rrc(dst),
+                InstructionType::Rl | InstructionType::Rla => self.rl(dst),
+                InstructionType::Rlc | InstructionType::Rlca => self.rlc(dst),
+                InstructionType::Rr | InstructionType::Rra => self.rr(dst),
+                InstructionType::Rrc | InstructionType::Rrca => self.rrc(dst),
                 InstructionType::Add => self.add(src, dst),
                 InstructionType::Sub => self.sub(src),
                 InstructionType::Ex => self.ex(src, dst),
