@@ -247,11 +247,8 @@ impl CPU {
     pub fn ex(&mut self, source: Operand, destination: Operand) {
         let values = (self.read_operand(source), self.read_operand(destination));
 
-        match destination {
-            Operand::MemoryIndirect(RegisterPairType::SP) => {
-                self.registers[RegisterPairType::WZ].set_full(values.1)
-            }
-            _ => {}
+        if let Operand::MemoryIndirect(RegisterPairType::SP) = destination {
+            self.registers[RegisterPairType::WZ].set_full(values.1)
         }
 
         self.write_operand(destination, values.0);
