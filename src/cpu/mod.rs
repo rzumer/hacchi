@@ -18,6 +18,16 @@ pub struct CPU {
 }
 
 impl CPU {
+    /// Returns a slice of mapped memory at the given address.
+    pub fn memory_at(&self, _address: u16) -> &[u8] {
+        unimplemented!();
+    }
+
+    /// Returns a mutable slice of mapped memory at the given address.
+    pub fn memory_at_mut(&mut self, _address: u16) -> &mut [u8] {
+        unimplemented!();
+    }
+
     pub fn reset(&mut self) {
         use RegisterPairType::*;
 

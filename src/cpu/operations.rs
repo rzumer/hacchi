@@ -23,14 +23,6 @@ impl CPU {
         self.registers.set_flag(Flag::BIT3, value >> 3 & 1 != 0);
     }
 
-    fn memory_at(&self, _address: u16) -> &[u8] {
-        unimplemented!();
-    }
-
-    fn memory_at_mut(&mut self, _address: u16) -> &mut [u8] {
-        unimplemented!();
-    }
-
     fn read_port(&self, _address: u8) -> u8 {
         unimplemented!();
     }
