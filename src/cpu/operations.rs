@@ -37,7 +37,7 @@ impl CPU {
             }
             MemoryRelative(val) => {
                 let memory = self.memory_at(
-                    (self.registers[RegisterPairType::SP].full() as i32 + val as i32) as u16,
+                    (self.registers[RegisterPairType::PC].full() as i32 + val as i32) as u16,
                 );
                 u16::from_le_bytes([memory[0], memory[1]])
             }
@@ -86,7 +86,7 @@ impl CPU {
             }
             MemoryRelative(val) => {
                 let memory = self.memory_at_mut(
-                    (self.registers[RegisterPairType::SP].full() as i32 + val as i32) as u16,
+                    (self.registers[RegisterPairType::PC].full() as i32 + val as i32) as u16,
                 );
                 memory[0] = value as u8;
                 memory[1] = (value >> 8) as u8;
