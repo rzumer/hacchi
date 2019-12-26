@@ -142,7 +142,7 @@ impl CPU {
     }
 
     // Operation implementations
-    // TODO: flags, interrupts, etc.
+    // TODO: flags, interrupts, program counter adjustments, etc.
 
     pub fn nop(&self) {}
 
@@ -152,13 +152,14 @@ impl CPU {
 
         // TODO: handle the "LD A, [I|R] quirk" described in MAME for NMOS Z80"
         match source {
-            Operand::RegisterImplied(SingleRegisterType::I) | Operand::RegisterImplied(SingleRegisterType::R) => {
+            Operand::RegisterImplied(SingleRegisterType::I)
+            | Operand::RegisterImplied(SingleRegisterType::R) => {
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers.set_flag(Flag::HALF_CARRY, false);
                 self.registers.set_flag(Flag::PV, false /* TODO: IFF2 */);
                 self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
-            },
+            }
             _ => {}
         }
     }
@@ -245,6 +246,14 @@ impl CPU {
 
     pub fn ex(&mut self, source: Operand, destination: Operand) {
         let values = (self.read_operand(source), self.read_operand(destination));
+
+        match destination {
+            Operand::MemoryIndirect(RegisterPairType::SP) => {
+                self.registers[RegisterPairType::WZ].set_full(values.1)
+            }
+            _ => {}
+        }
+
         self.write_operand(destination, values.0);
         self.write_operand(source, values.1);
     }
@@ -275,6 +284,9 @@ impl CPU {
     }
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
+        let value = self.read_operand(source);
+        self.registers[RegisterPairType::WZ].set_full(value);
+
         if let Some(condition) = condition {
             if !condition.evaluate(&self.registers) {
                 return;
@@ -288,8 +300,7 @@ impl CPU {
     }
 
     pub fn djnz(&mut self, source: Operand) {
-        // Decrement B. In case flags may conflict (TODO: confirm whether this is the case),
-        // instead of calling `self.dec()`, we copy the function body.
+        // B is decremented without affecting flags.
         let b_operand = Operand::RegisterImplied(SingleRegisterType::B);
         let b_value = self.read_operand(b_operand);
         self.write_operand(b_operand, (Wrapping(b_value) - Wrapping(1)).0);

@@ -11,8 +11,8 @@ use storage::*;
 /// Represents a Z80 CPU in the NEC µPD780 family.
 #[derive(Default)]
 pub struct CPU {
-    registers: RegisterSet,
-    work_queue: VecDeque<Instruction>,
+    pub work_queue: VecDeque<Instruction>,
+    pub registers: RegisterSet,
     queued_cycles: isize,
 }
 
