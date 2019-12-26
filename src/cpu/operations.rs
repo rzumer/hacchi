@@ -35,9 +35,6 @@ impl CPU {
                 let memory = self.memory_at(val);
                 u16::from_le_bytes([memory[0], memory[1]])
             }
-            MemoryRelative(val) => self.registers[RegisterPairType::PC]
-                .full()
-                .wrapping_add(val as u16),
             MemoryIndirect(reg) => {
                 let memory = self.memory_at(self.registers[reg].full());
                 u16::from_le_bytes([memory[0], memory[1]])
@@ -56,6 +53,9 @@ impl CPU {
                     self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
                 (u16::from_le_bytes([memory[0], memory[1]]) >> bit) & 1
             }
+            ProgramCounterRelative(val) => self.registers[RegisterPairType::PC]
+                .full()
+                .wrapping_add(val as u16),
             PortDirect(val) => self.read_port(val) as u16,
             PortIndirect(reg) => self.read_port(self.registers[reg]) as u16,
         }
@@ -65,7 +65,7 @@ impl CPU {
         use Operand::*;
 
         match operand {
-            OctetImmediate(_) | DoubletImmediate(_) | MemoryRelative(_) => {}
+            OctetImmediate(_) | DoubletImmediate(_) | ProgramCounterRelative(_) => {}
             RegisterImplied(reg) => self.registers[reg] = value as u8,
             RegisterPairImplied(reg) => self.registers[reg].set_full(value),
             RegisterBitImplied(reg, bit) => {
@@ -224,19 +224,14 @@ impl CPU {
     }
 
     pub fn djnz(&mut self, source: Operand) {
-        if let Operand::MemoryRelative(val) = source {
-            // Decrement B. In case flags may conflict (TODO: confirm whether this is the case),
-            // instead of calling `self.dec()`, we copy the function body.
-            let b_operand = Operand::RegisterImplied(SingleRegisterType::B);
-            let b_value = self.read_operand(b_operand);
-            self.write_operand(b_operand, (Wrapping(b_value) - Wrapping(1)).0);
+        // Decrement B. In case flags may conflict (TODO: confirm whether this is the case),
+        // instead of calling `self.dec()`, we copy the function body.
+        let b_operand = Operand::RegisterImplied(SingleRegisterType::B);
+        let b_value = self.read_operand(b_operand);
+        self.write_operand(b_operand, (Wrapping(b_value) - Wrapping(1)).0);
 
-            if self.registers[SingleRegisterType::B] != 0 {
-                let pc = &mut self.registers[RegisterPairType::PC];
-                pc.set_full(pc.full().wrapping_add(val as u16));
-            }
-        } else {
-            unreachable!();
+        if self.registers[SingleRegisterType::B] != 0 {
+            self.jp(source, None);
         }
     }
 }
@@ -501,7 +496,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[PC].set_full(10);
 
-        cpu.jp(Operand::MemoryRelative(5), None);
+        cpu.jp(Operand::ProgramCounterRelative(5), None);
 
         assert_eq!(cpu.registers[PC].full(), 15);
     }
@@ -511,7 +506,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[PC].set_full(10);
 
-        cpu.jp(Operand::MemoryRelative(-5), None);
+        cpu.jp(Operand::ProgramCounterRelative(-5), None);
 
         assert_eq!(cpu.registers[PC].full(), 5);
     }
@@ -521,7 +516,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[PC].set_full(0xFFFE);
 
-        cpu.jp(Operand::MemoryRelative(0x10), None);
+        cpu.jp(Operand::ProgramCounterRelative(0x10), None);
 
         assert_eq!(cpu.registers[PC].full(), 0x0E);
     }
@@ -531,7 +526,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[PC].set_full(1);
 
-        cpu.jp(Operand::MemoryRelative(-0x10), None);
+        cpu.jp(Operand::ProgramCounterRelative(-0x10), None);
 
         assert_eq!(cpu.registers[PC].full(), 0xFFF1);
     }
@@ -542,7 +537,7 @@ mod tests {
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(10);
 
-        cpu.djnz(Operand::MemoryRelative(5));
+        cpu.djnz(Operand::ProgramCounterRelative(5));
 
         assert_eq!(15, cpu.registers[PC].full());
     }
@@ -553,7 +548,7 @@ mod tests {
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(10);
 
-        cpu.djnz(Operand::MemoryRelative(-5));
+        cpu.djnz(Operand::ProgramCounterRelative(-5));
 
         assert_eq!(5, cpu.registers[PC].full());
     }
@@ -563,7 +558,7 @@ mod tests {
         let mut cpu: CPU = CPU::default();
         cpu.registers[B] = 1;
 
-        cpu.djnz(Operand::MemoryRelative(10));
+        cpu.djnz(Operand::ProgramCounterRelative(10));
 
         assert_eq!(0, cpu.registers[PC].full());
     }
@@ -574,7 +569,7 @@ mod tests {
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(0xFFFE);
 
-        cpu.djnz(Operand::MemoryRelative(5));
+        cpu.djnz(Operand::ProgramCounterRelative(5));
 
         assert_eq!(3, cpu.registers[PC].full());
     }
@@ -585,7 +580,7 @@ mod tests {
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(1);
 
-        cpu.djnz(Operand::MemoryRelative(-5));
+        cpu.djnz(Operand::ProgramCounterRelative(-5));
 
         assert_eq!(0xFFFC, cpu.registers[PC].full());
     }
