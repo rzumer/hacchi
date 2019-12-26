@@ -1,8 +1,8 @@
 //! Implements basic operations of a Z80 CPU.
 
-use super::instruction::Operand;
 use super::register::RegisterPairType;
 use super::*;
+use dez80::instruction::{Condition, Operand};
 use std::num::Wrapping;
 
 impl CPU {
@@ -35,12 +35,9 @@ impl CPU {
                 let memory = self.memory_at(val);
                 u16::from_le_bytes([memory[0], memory[1]])
             }
-            MemoryRelative(val) => {
-                let memory = self.memory_at(
-                    (self.registers[RegisterPairType::PC].full() as i32 + val as i32) as u16,
-                );
-                u16::from_le_bytes([memory[0], memory[1]])
-            }
+            MemoryRelative(val) => self.registers[RegisterPairType::PC]
+                .full()
+                .wrapping_add(val as u16),
             MemoryIndirect(reg) => {
                 let memory = self.memory_at(self.registers[reg].full());
                 u16::from_le_bytes([memory[0], memory[1]])
@@ -68,7 +65,7 @@ impl CPU {
         use Operand::*;
 
         match operand {
-            OctetImmediate(_) | DoubletImmediate(_) => {}
+            OctetImmediate(_) | DoubletImmediate(_) | MemoryRelative(_) => {}
             RegisterImplied(reg) => self.registers[reg] = value as u8,
             RegisterPairImplied(reg) => self.registers[reg].set_full(value),
             RegisterBitImplied(reg, bit) => {
@@ -81,13 +78,6 @@ impl CPU {
             }
             MemoryDirect(val) => {
                 let memory = self.memory_at_mut(val);
-                memory[0] = value as u8;
-                memory[1] = (value >> 8) as u8;
-            }
-            MemoryRelative(val) => {
-                let memory = self.memory_at_mut(
-                    (self.registers[RegisterPairType::PC].full() as i32 + val as i32) as u16,
-                );
                 memory[0] = value as u8;
                 memory[1] = (value >> 8) as u8;
             }
@@ -156,8 +146,12 @@ impl CPU {
     pub fn rl(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination) as u8; // always 8-bit
         let current_carry = self.registers.flag(Flag::CARRY);
-        self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
-        self.write_operand(destination, (current_value << 1 | current_carry as u8) as u16);
+        self.registers
+            .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.write_operand(
+            destination,
+            (current_value << 1 | current_carry as u8) as u16,
+        );
     }
 
     pub fn rlc(&mut self, destination: Operand) {
@@ -170,8 +164,12 @@ impl CPU {
     pub fn rr(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination) as u8; // always 8-bit
         let current_carry = self.registers.flag(Flag::CARRY);
-        self.registers.set_flag(Flag::CARRY, (current_value & 1) != 0);
-        self.write_operand(destination, (current_value >> 1 | ((current_carry as u8) << 7)) as u16);
+        self.registers
+            .set_flag(Flag::CARRY, (current_value & 1) != 0);
+        self.write_operand(
+            destination,
+            (current_value >> 1 | ((current_carry as u8) << 7)) as u16,
+        );
     }
 
     pub fn rrc(&mut self, destination: Operand) {
@@ -209,6 +207,19 @@ impl CPU {
         self.write_operand(
             Operand::RegisterImplied(SingleRegisterType::A),
             (Wrapping(current_value) - Wrapping(self.read_operand(source))).0,
+        );
+    }
+
+    pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
+        if let Some(condition) = condition {
+            if !condition.evaluate(&self.registers) {
+                return;
+            }
+        }
+
+        self.write_operand(
+            Operand::RegisterPairImplied(RegisterPairType::PC),
+            self.read_operand(source),
         );
     }
 
@@ -444,6 +455,85 @@ mod tests {
         // modified, like AF, do not change in value.
         assert_eq!(0x0008, cpu.registers[AF].full());
         assert_eq!(0x000F, cpu.registers[AF_].full());
+    }
+
+    #[test]
+    fn jp_unconditional() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[PC].set_full(10);
+        cpu.registers[BC].set_full(0xF00F);
+
+        cpu.jp(Operand::RegisterPairImplied(BC), None);
+
+        assert_eq!(cpu.registers[PC].full(), 0xF00F);
+    }
+
+    #[test]
+    fn jp_conditional() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[PC].set_full(10);
+        cpu.registers[BC].set_full(0xF00F);
+
+        cpu.jp(
+            Operand::RegisterPairImplied(BC),
+            Some(Condition::FlagNotSet(Flag::CARRY)),
+        );
+
+        assert_eq!(cpu.registers[PC].full(), 0xF00F);
+    }
+
+    #[test]
+    fn jp_no_op() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[PC].set_full(10);
+        cpu.registers[BC].set_full(0xF00F);
+
+        cpu.jp(
+            Operand::RegisterPairImplied(BC),
+            Some(Condition::FlagSet(Flag::CARRY)),
+        );
+
+        assert_eq!(cpu.registers[PC].full(), 10);
+    }
+
+    #[test]
+    fn jr_positive_operand() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[PC].set_full(10);
+
+        cpu.jp(Operand::MemoryRelative(5), None);
+
+        assert_eq!(cpu.registers[PC].full(), 15);
+    }
+
+    #[test]
+    fn jr_negative_operand() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[PC].set_full(10);
+
+        cpu.jp(Operand::MemoryRelative(-5), None);
+
+        assert_eq!(cpu.registers[PC].full(), 5);
+    }
+
+    #[test]
+    fn jr_with_overflow() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[PC].set_full(0xFFFE);
+
+        cpu.jp(Operand::MemoryRelative(0x10), None);
+
+        assert_eq!(cpu.registers[PC].full(), 0x0E);
+    }
+
+    #[test]
+    fn jr_with_underflow() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[PC].set_full(1);
+
+        cpu.jp(Operand::MemoryRelative(-0x10), None);
+
+        assert_eq!(cpu.registers[PC].full(), 0xFFF1);
     }
 
     #[test]

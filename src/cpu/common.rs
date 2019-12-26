@@ -100,6 +100,21 @@ impl InstructionExt for Instruction {
                     _ => unreachable!(),
                 },
                 Exx => 0,
+                Jp(_) => match self.source.unwrap() {
+                    MemoryDirect(_) => 6,
+                    MemoryIndirect(_) => 0,
+                    _ => unreachable!(),
+                },
+                Jr(cond) => match cond {
+                    Some(cond) => {
+                        return InstructionRuntime::Variable {
+                            base: base + 3,
+                            condition: cond,
+                            extra: 5,
+                        }
+                    }
+                    None => 8,
+                },
                 Djnz => {
                     // Note: this is not ideal, but we set the extension
                     // condition to be that which must be true immediately
