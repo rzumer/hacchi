@@ -148,7 +148,7 @@ impl CPU {
             | Operand::RegisterImplied(SingleRegisterType::R) => {
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers.set_flag(Flag::HALF_CARRY, false);
-                self.registers.set_flag(Flag::PV, false /* TODO: IFF2 */);
+                self.registers.set_flag(Flag::PV, self.iff2);
                 self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
             }

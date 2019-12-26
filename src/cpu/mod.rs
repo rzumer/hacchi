@@ -14,6 +14,8 @@ use storage::*;
 pub struct CPU {
     pub work_queue: VecDeque<Instruction>,
     pub registers: RegisterSet,
+    pub iff1: bool, // Interrupt flip-flop IFF1
+    pub iff2: bool, // Interrupt flip-flop IFF2
     queued_cycles: isize,
 }
 
