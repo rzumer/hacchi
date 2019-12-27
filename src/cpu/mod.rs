@@ -68,6 +68,10 @@ impl CPU {
         let mut elapsed_cycles = 0;
 
         while let Some(instruction) = self.work_queue.get(0) {
+            // TODO: while in many cases, falling back to A when no operand
+            // is present for an instruction that expects one is correct, some
+            // unofficial instructions actually do not have operands, but need
+            // to affect flags. This should be handled properly. Example: 0xED70
             let (src, dst) = (
                 instruction
                     .source
@@ -137,6 +141,8 @@ impl CPU {
                 Rst(addr) => self.rst(addr),
                 Call(cond) => self.call(src, cond),
                 Ret(cond) => self.ret(cond),
+                In => self.r#in(src, dst),
+                Out => self.out(src, dst),
                 _ => unimplemented!(),
             };
 

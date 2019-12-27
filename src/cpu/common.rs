@@ -171,6 +171,11 @@ impl InstructionExt for Instruction {
                         }
                     }
                 },
+                In | Out => match self.source.unwrap() {
+                    PortDirect(_) => 7,
+                    PortIndirect(_) => 4,
+                    _ => unreachable!(),
+                },
                 Retn | Reti => 6,
                 _ => unimplemented!(),
             },

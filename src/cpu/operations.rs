@@ -552,7 +552,6 @@ impl CPU {
         self.set_bit_flags(new_value);
     }
 
-    // IN, OUT
     // DI, EI
     // IM
     // RETI, RETN
@@ -659,7 +658,7 @@ impl CPU {
 
     pub fn halt(&mut self) {
         // From MAME: this sends the CPU into an infinite loop.
-        // TODO: find a better system
+        // TODO: verify correctness?
         let pc_value = (Wrapping(self.registers[PC].full()) - Wrapping(1)).0;
         self.registers[PC].set_full(pc_value);
     }
@@ -710,6 +709,22 @@ impl CPU {
         self.pop(RegisterPairImplied(PC));
         let pc_value = self.registers[PC].full();
         self.registers[WZ].set_full(pc_value);
+    }
+
+    pub fn r#in(&mut self, source: Operand, destination: Operand) {
+        let port_value = self.read_operand(source);
+        self.write_operand(destination, port_value);
+
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.set_sign_flag(port_value);
+        self.set_zero_flag(port_value);
+        self.set_parity_flag(port_value);
+        self.set_bit_flags(port_value);
+    }
+
+    pub fn out(&mut self, source: Operand, destination: Operand) {
+        self.write_operand(destination, self.read_operand(source));
     }
 }
 
