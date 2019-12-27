@@ -128,7 +128,9 @@ impl CPU {
     }
 
     // Operation implementations
-    // TODO: flags, interrupts, program counter adjustments, etc.
+    // Based largely on MAME
+    // TODO: more complete tests, WZ, flags, interrupts, program counter adjustments, etc.
+    // TODO: properly reset the N (subtract) flag in most instructions
 
     pub fn nop(&self) {}
 
@@ -454,6 +456,89 @@ impl CPU {
             .set_flag(Flag::CARRY, new_value < current_value);
         self.registers.set_flag(Flag::SUBTRACT, false);
     }
+
+    pub fn and(&mut self, source: Operand) {
+        let values = (self.read_operand(source) as u8, self.read_operand(RegisterImplied(A)) as u8); // 8-bit only
+        let new_value = (values.0 & values.1) as u16;
+        self.write_operand(RegisterImplied(A), new_value);
+
+        self.registers.set_flag(Flag::HALF_CARRY, true);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
+    }
+
+    pub fn or(&mut self, source: Operand) {
+        let values = (self.read_operand(source) as u8, self.read_operand(RegisterImplied(A)) as u8); // 8-bit only
+        let new_value = (values.0 | values.1) as u16;
+        self.write_operand(RegisterImplied(A), new_value);
+
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
+    }
+
+    pub fn xor(&mut self, source: Operand) {
+        let values = (self.read_operand(source) as u8, self.read_operand(RegisterImplied(A)) as u8); // 8-bit only
+        let new_value = (values.0 ^ values.1) as u16;
+        self.write_operand(RegisterImplied(A), new_value);
+
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
+    }
+
+    pub fn cp(&mut self, source: Operand) {
+        let values = (self.read_operand(source) as u8, self.read_operand(RegisterImplied(A)) as u8); // 8-bit only
+        let new_value = (Wrapping(values.1) - Wrapping(values.0)).0 as u16;
+        self.write_operand(RegisterImplied(A), new_value);
+
+        // TODO: flag setting is based on the MAME implementation, but it could probably be simplified.
+        let flag_value = values.1 as u16 | new_value;
+        self.registers
+            .set_flag(Flag::CARRY, flag_value < values.1 as u16);
+        self.registers.set_flag(
+            Flag::HALF_CARRY,
+            ((flag_value & 0x0F) + (flag_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
+        );
+        self.registers
+            .set_flag(Flag::OVERFLOW, flag_value >> 7 != flag_value >> 7);
+        self.set_sign_flag(flag_value);
+        self.set_zero_flag(flag_value);
+        self.set_bit_flags(values.0 as u16);
+    }
+
+    pub fn cpl(&mut self) {
+        let current_value = self.read_operand(RegisterImplied(A));
+        let new_value = current_value ^ 0xFF;
+        self.write_operand(RegisterImplied(A), new_value);
+
+        self.registers.set_flag(Flag::HALF_CARRY, true);
+        self.registers.set_flag(Flag::SUBTRACT, true);
+        self.set_bit_flags(new_value);
+    }
+
+    // RET, CALL
+    // POP, PUSH
+    // RST
+    // IN, OUT
+    // DI, EI
+    // IM
+    // RETI, RETN
+    // RLD, RRD
+    // OUTD, OTDR
+    // IND, INDR
+    // CPD, CPDR
+    // LDD, LDDR
+    // OUTI, OTIR
+    // INI, INIR
+    // CPI, CPIR
+    // LDI, LDIR
+    // NEG
+    // BIT, RES, SET
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
         let value = self.read_operand(source);

@@ -69,14 +69,14 @@ impl InstructionExt for Instruction {
                         OctetImmediate(_) => 6,
                         _ => unreachable!(),
                     },
-                    MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 11,
+                    MemoryIndexed(_, _) => 11,
                     _ => unreachable!(),
                 },
                 Inc | Dec => match self.destination.unwrap() {
                     RegisterImplied(_) => 0,
                     RegisterPairImplied(_) => 2,
                     MemoryIndirect(_) => 7,
-                    MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
+                    MemoryIndexed(_, _) => 15,
                     _ => unreachable!(),
                 },
                 Rl | Rla | Rr | Rra | Rlc | Rlca | Rrc | Rrca | Sla | Sll | Sra | Srl => {
@@ -91,12 +91,19 @@ impl InstructionExt for Instruction {
                     RegisterImplied(_) => match self.source.unwrap() {
                         RegisterImplied(_) => 0,
                         OctetImmediate(_) | MemoryIndirect(_) => 3,
-                        MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 11,
+                        MemoryIndexed(_, _) => 11,
                         _ => unreachable!(),
                     },
                     RegisterPairImplied(_) => 7,
                     _ => unreachable!(),
                 },
+                And | Or | Xor | Cp => match self.source.unwrap() {
+                    RegisterImplied(_) => 0,
+                    OctetImmediate(_) | MemoryIndirect(_) => 3,
+                    MemoryIndexed(_, _) => 11,
+                    _ => unreachable!(),
+                }
+                Cpl => 0,
                 Ex => match self.destination.unwrap() {
                     RegisterPairImplied(_) => 0,
                     MemoryIndirect(_) => 15,
