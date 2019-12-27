@@ -3,7 +3,6 @@
 use super::register::{RegisterPairType::*, SingleRegisterType::*};
 use super::*;
 use dez80::instruction::{Condition, Operand::*};
-use std::num::Wrapping;
 
 impl CPU {
     fn set_sign_flag(&mut self, value: u16) {
@@ -151,7 +150,7 @@ impl CPU {
 
     pub fn inc(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = (Wrapping(current_value) + Wrapping(1)).0;
+        let new_value = current_value.wrapping_add(1);
         self.write_operand(destination, new_value);
 
         match destination {
@@ -173,7 +172,7 @@ impl CPU {
 
     pub fn dec(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = (Wrapping(current_value) - Wrapping(1)).0;
+        let new_value = current_value.wrapping_sub(1);
         self.write_operand(destination, new_value);
 
         match destination {
@@ -332,7 +331,7 @@ impl CPU {
 
     pub fn add(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = (Wrapping(current_value) + Wrapping(self.read_operand(source))).0;
+        let new_value = current_value.wrapping_add(self.read_operand(source));
         self.write_operand(destination, new_value);
 
         match destination {
@@ -365,10 +364,9 @@ impl CPU {
 
     pub fn adc(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = (Wrapping(current_value)
-            + Wrapping(self.read_operand(source))
-            + Wrapping(self.registers.flag(Flag::CARRY) as u16))
-        .0;
+        let new_value = current_value
+            .wrapping_add(self.read_operand(source))
+            .wrapping_add(self.registers.flag(Flag::CARRY) as u16);
         self.write_operand(destination, new_value);
 
         match destination {
@@ -409,7 +407,7 @@ impl CPU {
     pub fn sub(&mut self, source: Operand) {
         // 8 bits only
         let current_value = self.read_operand(RegisterImplied(A));
-        let new_value = (Wrapping(current_value) - Wrapping(self.read_operand(source))).0;
+        let new_value = current_value.wrapping_sub(self.read_operand(source));
         self.write_operand(RegisterImplied(A), new_value);
 
         self.registers.set_flag(
@@ -428,10 +426,9 @@ impl CPU {
 
     pub fn sbc(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = (Wrapping(current_value)
-            - Wrapping(self.read_operand(source))
-            - Wrapping(self.registers.flag(Flag::CARRY) as u16))
-        .0;
+        let new_value = current_value
+            .wrapping_sub(self.read_operand(source))
+            .wrapping_sub(self.registers.flag(Flag::CARRY) as u16);
         self.write_operand(destination, new_value);
 
         match destination {
@@ -521,7 +518,7 @@ impl CPU {
             self.read_operand(source) as u8,
             self.read_operand(RegisterImplied(A)) as u8,
         ); // 8-bit only
-        let new_value = (Wrapping(values.1) - Wrapping(values.0)).0 as u16;
+        let new_value = values.1.wrapping_sub(values.0) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
         // TODO: flag setting is based on the MAME implementation, but it could probably be simplified.
@@ -567,7 +564,7 @@ impl CPU {
         // B is decremented without affecting flags.
         let b_operand = RegisterImplied(B);
         let b_value = self.read_operand(b_operand);
-        self.write_operand(b_operand, (Wrapping(b_value) - Wrapping(1)).0);
+        self.write_operand(b_operand, b_value.wrapping_sub(1));
 
         if self.registers[B] != 0 {
             self.jp(source, None);
@@ -583,17 +580,17 @@ impl CPU {
 
         if current_value & 0x0F > 0x09 || self.registers.flag(Flag::HALF_CARRY) {
             new_value = if subtract {
-                (Wrapping(new_value) - Wrapping(0x06)).0
+                new_value.wrapping_sub(0x06)
             } else {
-                (Wrapping(new_value) + Wrapping(0x06)).0
+                new_value.wrapping_add(0x06)
             };
         }
 
         if current_value > 0x99 || self.registers.flag(Flag::CARRY) {
             new_value = if subtract {
-                (Wrapping(new_value) - Wrapping(0x60)).0
+                new_value.wrapping_sub(0x60)
             } else {
-                (Wrapping(new_value) + Wrapping(0x60)).0
+                new_value.wrapping_add(0x60)
             };
             self.registers.set_flag(Flag::CARRY, true);
         }
@@ -642,13 +639,13 @@ impl CPU {
     pub fn halt(&mut self) {
         // From MAME: this sends the CPU into an infinite loop.
         // TODO: verify correctness?
-        let pc_value = (Wrapping(self.registers[PC].full()) - Wrapping(1)).0;
+        let pc_value = self.registers[PC].full().wrapping_sub(1);
         self.registers[PC].set_full(pc_value);
     }
 
     pub fn push(&mut self, source: Operand) {
         let current_sp = self.registers[SP].full();
-        self.registers[SP].set_full((Wrapping(current_sp) - Wrapping(2)).0);
+        self.registers[SP].set_full(current_sp.wrapping_sub(2));
 
         self.write_operand(MemoryIndirect(SP), self.read_operand(source));
     }
