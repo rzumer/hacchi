@@ -40,7 +40,6 @@ impl InstructionExt for Instruction {
         // no extra cycles to the `_` branch
         InstructionRuntime::Static(
             base + match self.r#type {
-                Nop => 0,
                 Ld => match self.destination.unwrap() {
                     RegisterImplied(_) => match self.source.unwrap() {
                         RegisterImplied(_) => match self.opcode.prefix {
@@ -72,21 +71,13 @@ impl InstructionExt for Instruction {
                     MemoryIndexed(_, _) => 11,
                     _ => unreachable!(),
                 },
-                Inc | Dec => match self.destination.unwrap() {
+                Inc | Dec | Rl | Rla | Rr | Rra | Rlc | Rlca | Rrc | Rrca | Sla | Sll | Sra
+                | Srl => match self.destination.unwrap() {
                     RegisterImplied(_) => 0,
-                    RegisterPairImplied(_) => 2,
                     MemoryIndirect(_) => 7,
-                    MemoryIndexed(_, _) => 15,
+                    MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
                     _ => unreachable!(),
                 },
-                Rl | Rla | Rr | Rra | Rlc | Rlca | Rrc | Rrca | Sla | Sll | Sra | Srl => {
-                    match self.destination.unwrap() {
-                        RegisterImplied(_) => 0,
-                        MemoryIndirect(_) => 7,
-                        MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
-                        _ => unreachable!(),
-                    }
-                }
                 Add | Sub | Adc | Sbc => match self.destination.unwrap_or(RegisterImplied(A)) {
                     RegisterImplied(_) => match self.source.unwrap() {
                         RegisterImplied(_) => 0,
@@ -103,13 +94,11 @@ impl InstructionExt for Instruction {
                     MemoryIndexed(_, _) => 11,
                     _ => unreachable!(),
                 },
-                Cpl => 0,
                 Ex => match self.destination.unwrap() {
                     RegisterPairImplied(_) => 0,
                     MemoryIndirect(_) => 15,
                     _ => unreachable!(),
                 },
-                Exx => 0,
                 Jp(_) => match self.source.unwrap() {
                     DoubletImmediate(_) => 6,
                     RegisterPairImplied(_) => 0,
@@ -125,7 +114,6 @@ impl InstructionExt for Instruction {
                     }
                     None => 8,
                 },
-                Daa => 0,
                 Djnz => {
                     // Note: this is not ideal, but we set the extension
                     // condition to be that which must be true immediately
@@ -146,8 +134,6 @@ impl InstructionExt for Instruction {
                         extra: 5,
                     };
                 }
-                Scf | Ccf => 0,
-                Halt => 0,
                 Push => 7,
                 Pop => 6,
                 Rst(_) => 7,
@@ -176,10 +162,8 @@ impl InstructionExt for Instruction {
                     PortIndirect(_) => 4,
                     _ => unreachable!(),
                 },
-                Di | Ei => 0,
-                Im(_) => 0,
-                Neg => 0,
                 Retn | Reti => 6,
+                Nop | Daa | Scf | Ccf | Halt | Di | Ei | Im(_) | Neg | Cpl | Exx => 0,
                 _ => unimplemented!(),
             },
         )
