@@ -540,8 +540,6 @@ impl CPU {
     }
 
     // RET, CALL
-    // POP, PUSH
-    // RST
     // IN, OUT
     // DI, EI
     // IM
@@ -628,7 +626,8 @@ impl CPU {
 
         // According to MAME, registers A and F are ORed to compute
         // bit 3 and 5 flags on most Z80 NMOS models, except for the
-        // NEC NMOS, for which the exact behavior remains unknown.
+        // NEC NMOS, for which the exact behavior remains unknown,
+        // but is thought to usually correspond to ANDing A and F.
 
         // TODO: handle the NEC variant somehow
         let bit_flags_mask = self.registers[A] | self.registers[F];
@@ -651,6 +650,28 @@ impl CPU {
         // TODO: find a better system
         let pc_value = (Wrapping(self.registers[PC].full()) - Wrapping(1)).0;
         self.registers[PC].set_full(pc_value);
+    }
+
+    pub fn push(&mut self, source: Operand) {
+        let current_sp = self.registers[SP].full();
+        self.registers[SP].set_full((Wrapping(current_sp) - Wrapping(2)).0);
+
+        self.write_operand(MemoryIndirect(SP), self.read_operand(source));
+    }
+
+    pub fn pop(&mut self, destination: Operand) {
+        self.write_operand(destination, self.read_operand(MemoryIndirect(SP)));
+
+        let current_sp = self.registers[SP].full();
+        self.registers[SP].set_full(current_sp.wrapping_add(2));
+    }
+
+    pub fn rst(&mut self, source: Operand) {
+        self.push(RegisterPairImplied(PC));
+
+        let current_pc = self.registers[PC].full();
+        self.registers[WZ].set_full(current_pc);
+        self.write_operand(RegisterPairImplied(PC), self.read_operand(source));
     }
 }
 

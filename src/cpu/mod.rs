@@ -132,6 +132,9 @@ impl CPU {
                 Scf => self.scf(),
                 Ccf => self.ccf(),
                 Halt => self.halt(),
+                Push => self.push(src),
+                Pop => self.pop(dst),
+                Rst(dest) => self.rst(Operand::DoubletImmediate(dest as u16)),
                 _ => unimplemented!(),
             };
 

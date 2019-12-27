@@ -148,6 +148,9 @@ impl InstructionExt for Instruction {
                 }
                 Scf | Ccf => 0,
                 Halt => 0,
+                Push => 7,
+                Pop => 6,
+                Rst(_) => 7,
                 _ => unimplemented!(),
             },
         )
