@@ -120,7 +120,8 @@ impl CPU {
             }
             MemoryIndexedBitAndRegister(reg_in, idx, bit, reg_out) => {
                 self.write_operand(MemoryIndexedBit(reg_in, idx, bit), value);
-                self.write_operand(RegisterImplied(reg_out), value);
+                let new_value = self.read_operand(MemoryIndexed(reg_in, idx));
+                self.write_operand(RegisterImplied(reg_out), new_value);
             }
             PortDirect(val) => self.write_port(val, value as u8),
             PortIndirect(reg) => self.write_port(self.registers[reg], value as u8),
