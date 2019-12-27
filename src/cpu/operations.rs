@@ -552,8 +552,6 @@ impl CPU {
         self.set_bit_flags(new_value);
     }
 
-    // DI, EI
-    // IM
     // RETI, RETN
     // RLD, RRD
     // OUTD, OTDR
@@ -564,7 +562,6 @@ impl CPU {
     // INI, INIR
     // CPI, CPIR
     // LDI, LDIR
-    // NEG
     // BIT, RES, SET
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
@@ -725,6 +722,31 @@ impl CPU {
 
     pub fn out(&mut self, source: Operand, destination: Operand) {
         self.write_operand(destination, self.read_operand(source));
+    }
+
+    pub fn di(&mut self) {
+        self.iff1 = false;
+        self.iff2 = false;
+    }
+
+    pub fn ei(&mut self) {
+        self.iff1 = true;
+        self.iff2 = true;
+
+        // Note: according to the ClrHome Z80 instruction table,
+        // interrupts cannot trigger following this instruction,
+        // until after the next instruction has run.
+        // TODO: handle this behavior
+    }
+
+    pub fn im(&mut self, mode: u8) {
+        self.interrupt_mode = mode;
+    }
+
+    pub fn neg(&mut self) {
+        let a_value = self.registers[A];
+        self.registers[A] = 0;
+        self.sub(OctetImmediate(a_value));
     }
 }
 

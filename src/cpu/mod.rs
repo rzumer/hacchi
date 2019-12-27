@@ -14,8 +14,9 @@ use storage::*;
 pub struct CPU {
     pub work_queue: VecDeque<Instruction>,
     pub registers: RegisterSet,
-    pub iff1: bool, // Interrupt flip-flop IFF1
-    pub iff2: bool, // Interrupt flip-flop IFF2
+    pub iff1: bool,         // Interrupt flip-flop IFF1
+    pub iff2: bool,         // Interrupt flip-flop IFF2
+    pub interrupt_mode: u8, // Affected by the IM instruction, valid at 0..=2
     queued_cycles: isize,
 }
 
@@ -143,6 +144,10 @@ impl CPU {
                 Ret(cond) => self.ret(cond),
                 In => self.r#in(src, dst),
                 Out => self.out(src, dst),
+                Di => self.di(),
+                Ei => self.ei(),
+                Im(mode) => self.im(mode),
+                Neg => self.neg(),
                 _ => unimplemented!(),
             };
 
