@@ -37,7 +37,7 @@ impl CPU {
             DoubletImmediate(val) => val,
             RegisterImplied(reg) => self.registers[reg] as u16,
             RegisterPairImplied(reg) => self.registers[reg].full(),
-            RegisterBitImplied(reg, bit) => ((self.registers[reg] >> bit) & 1) as u16,
+            RegisterBitImplied(reg, bit) => (self.registers[reg] & (1 << bit)) as u16,
             MemoryDirect(val) => {
                 let memory = self.memory_at(val);
                 u16::from_le_bytes([memory[0], memory[1]])
@@ -53,12 +53,12 @@ impl CPU {
             }
             MemoryIndirectBit(reg, bit) => {
                 let memory = self.memory_at(self.registers[reg].full());
-                (u16::from_le_bytes([memory[0], memory[1]]) >> bit) & 1
+                u16::from_le_bytes([memory[0], memory[1]]) & (1 << bit)
             }
             MemoryIndexedBit(reg, idx, bit) | MemoryIndexedBitAndRegister(reg, idx, bit, _) => {
                 let memory =
                     self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
-                (u16::from_le_bytes([memory[0], memory[1]]) >> bit) & 1
+                u16::from_le_bytes([memory[0], memory[1]]) & (1 << bit)
             }
             ProgramCounterRelative(val) => self.registers[PC].full().wrapping_add(val as u16),
             PortDirect(val) => self.read_port(val) as u16,
@@ -72,11 +72,10 @@ impl CPU {
             RegisterImplied(reg) => self.registers[reg] = value as u8,
             RegisterPairImplied(reg) => self.registers[reg].set_full(value),
             RegisterBitImplied(reg, bit) => {
-                let mask = ((value as u8) & 1) << bit;
-                if value & 1 == 1 {
-                    self.registers[reg] |= mask
+                if value != 0 {
+                    self.registers[reg] |= 1 << bit
                 } else {
-                    self.registers[reg] &= !mask
+                    self.registers[reg] &= !(1 << bit)
                 }
             }
             MemoryDirect(val) => {
@@ -100,22 +99,20 @@ impl CPU {
                 self.write_operand(RegisterImplied(reg_out), value);
             }
             MemoryIndirectBit(reg, bit) => {
-                let mask = ((value as u8) & 1) << bit;
                 let memory = self.memory_at_mut(self.registers[reg].full());
-                if value & 1 == 1 {
-                    memory[0] |= mask
+                if value != 0 {
+                    memory[0] |= 1 << bit
                 } else {
-                    memory[0] &= !mask
+                    memory[0] &= !(1 << bit)
                 }
             }
             MemoryIndexedBit(reg, idx, bit) => {
-                let mask = ((value as u8) & 1) << bit;
                 let memory =
                     self.memory_at_mut((self.registers[reg].full() as i32 + idx as i32) as u16);
-                if value & 1 == 1 {
-                    memory[0] |= mask
+                if value != 0 {
+                    memory[0] |= 1 << bit
                 } else {
-                    memory[0] &= !mask
+                    memory[0] &= !(1 << bit)
                 }
             }
             MemoryIndexedBitAndRegister(reg_in, idx, bit, reg_out) => {
@@ -563,7 +560,6 @@ impl CPU {
     // INI, INIR
     // CPI, CPIR
     // LDI, LDIR
-    // BIT, RES, SET
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
         let value = self.read_operand(source);
@@ -748,6 +744,34 @@ impl CPU {
         let a_value = self.registers[A];
         self.registers[A] = 0;
         self.sub(OctetImmediate(a_value));
+    }
+
+    pub fn bit(&mut self, destination: Operand) {
+        let bit_flags_mask = match destination {
+            RegisterBitImplied(reg, _) => self.read_operand(RegisterImplied(reg)),
+            MemoryIndirectBit(_, _) => self.registers[WZ].full(),
+            MemoryIndexedBit(reg, idx, _) | MemoryIndexedBitAndRegister(reg, idx, _, _) => {
+                ((self.registers[reg].full() as i32 + idx as i32) as u16) >> 8
+            }
+            _ => unreachable!(),
+        };
+
+        let bit_value = self.read_operand(destination);
+
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.registers.set_flag(Flag::HALF_CARRY, true);
+        self.set_zero_flag(bit_value);
+        self.set_sign_flag(bit_value);
+        self.registers.set_flag(Flag::PV, false);
+        self.set_bit_flags(bit_flags_mask);
+    }
+
+    pub fn res(&mut self, destination: Operand) {
+        self.write_operand(destination, 0);
+    }
+
+    pub fn set(&mut self, destination: Operand) {
+        self.write_operand(destination, 1);
     }
 }
 

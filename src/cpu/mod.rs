@@ -148,6 +148,9 @@ impl CPU {
                 Ei => self.ei(),
                 Im(mode) => self.im(mode),
                 Neg => self.neg(),
+                Bit => self.bit(dst),
+                Set => self.bit(dst),
+                Res => self.res(dst),
                 _ => unimplemented!(),
             };
 

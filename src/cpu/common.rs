@@ -72,7 +72,7 @@ impl InstructionExt for Instruction {
                     _ => unreachable!(),
                 },
                 Inc | Dec | Rl | Rla | Rr | Rra | Rlc | Rlca | Rrc | Rrca | Sla | Sll | Sra
-                | Srl => match self.destination.unwrap() {
+                | Srl | Bit | Set | Res => match self.destination.unwrap() {
                     RegisterImplied(_) => 0,
                     MemoryIndirect(_) => 7,
                     MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
