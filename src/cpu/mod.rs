@@ -151,6 +151,8 @@ impl CPU {
                 Bit => self.bit(dst),
                 Set => self.bit(dst),
                 Res => self.res(dst),
+                Rld => self.rld(),
+                Rrd => self.rrd(),
                 _ => unimplemented!(),
             };
 

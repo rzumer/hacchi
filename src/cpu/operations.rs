@@ -550,17 +550,6 @@ impl CPU {
         self.set_bit_flags(new_value);
     }
 
-    // RETI, RETN
-    // RLD, RRD
-    // OUTD, OTDR
-    // IND, INDR
-    // CPD, CPDR
-    // LDD, LDDR
-    // OUTI, OTIR
-    // INI, INIR
-    // CPI, CPIR
-    // LDI, LDIR
-
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
         let value = self.read_operand(source);
         self.registers[WZ].set_full(value);
@@ -773,6 +762,70 @@ impl CPU {
     pub fn set(&mut self, destination: Operand) {
         self.write_operand(destination, 1);
     }
+
+    pub fn reti(&mut self) {
+        self.pop(RegisterPairImplied(PC));
+        let pc_value = self.registers[PC].full();
+        self.registers[WZ].set_full(pc_value);
+        self.iff1 = self.iff2;
+        // TODO: a device must be signalled (see MAME)
+    }
+
+    pub fn retn(&mut self) {
+        self.pop(RegisterPairImplied(PC));
+        let pc_value = self.registers[PC].full();
+        self.registers[WZ].set_full(pc_value);
+        self.iff1 = self.iff2;
+    }
+
+    pub fn rld(&mut self) {
+        let mem_value = self.read_operand(MemoryIndirect(HL));
+        let hl_value = self.registers[HL].full();
+        self.registers[WZ].set_full(hl_value.wrapping_add(1));
+
+        // Only the first byte in memory needs to be modified.
+        let new_value =
+            ((mem_value as u8) << 4 | self.registers[A] & 0x0F) as u16 | mem_value & 0xFF00;
+        self.write_operand(MemoryIndirect(HL), new_value);
+
+        self.registers[A] = self.registers[A] & 0xF0 | mem_value as u8 >> 4;
+
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.set_zero_flag(self.registers[A] as u16);
+        self.set_sign_flag(self.registers[A] as u16);
+        self.set_parity_flag(self.registers[A] as u16);
+        self.set_bit_flags(self.registers[A] as u16);
+    }
+
+    pub fn rrd(&mut self) {
+        let mem_value = self.read_operand(MemoryIndirect(HL));
+        let hl_value = self.registers[HL].full();
+        self.registers[WZ].set_full(hl_value.wrapping_add(1));
+
+        // Only the first byte in memory needs to be modified.
+        let new_value =
+            ((mem_value as u8) >> 4 | self.registers[A] << 4) as u16 | mem_value & 0xFF00;
+        self.write_operand(MemoryIndirect(HL), new_value);
+
+        self.registers[A] = self.registers[A] & 0xF0 | mem_value as u8 & 0x0F;
+
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.set_zero_flag(self.registers[A] as u16);
+        self.set_sign_flag(self.registers[A] as u16);
+        self.set_parity_flag(self.registers[A] as u16);
+        self.set_bit_flags(self.registers[A] as u16);
+    }
+
+    // OUTD, OTDR
+    // IND, INDR
+    // CPD, CPDR
+    // LDD, LDDR
+    // OUTI, OTIR
+    // INI, INIR
+    // CPI, CPIR
+    // LDI, LDIR
 }
 
 #[cfg(test)]

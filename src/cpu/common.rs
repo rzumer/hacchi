@@ -134,9 +134,6 @@ impl InstructionExt for Instruction {
                         extra: 5,
                     };
                 }
-                Push => 7,
-                Pop => 6,
-                Rst(_) => 7,
                 Call(cond) => match cond {
                     None => 13,
                     Some(cond) => {
@@ -162,7 +159,9 @@ impl InstructionExt for Instruction {
                     PortIndirect(_) => 4,
                     _ => unreachable!(),
                 },
-                Retn | Reti => 6,
+                Pop | Retn | Reti => 6,
+                Push | Rst(_) => 7,
+                Rld | Rrd => 10,
                 Nop | Daa | Scf | Ccf | Halt | Di | Ei | Im(_) | Neg | Cpl | Exx => 0,
                 _ => unimplemented!(),
             },
