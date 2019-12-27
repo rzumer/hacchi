@@ -112,7 +112,9 @@ impl CPU {
                 Rr | Rra => self.rr(dst),
                 Rrc | Rrca => self.rrc(dst),
                 Add => self.add(src, dst),
+                Adc => self.adc(src, dst),
                 Sub => self.sub(src),
+                Sbc => self.sbc(src, dst),
                 Ex => self.ex(src, dst),
                 Exx => self.exx(),
                 Jp(cond) | Jr(cond) => self.jp(src, cond),
@@ -120,6 +122,7 @@ impl CPU {
                 Djnz => self.djnz(src),
                 Scf => self.scf(),
                 Ccf => self.ccf(),
+                Halt => self.halt(),
                 _ => unimplemented!(),
             };
 

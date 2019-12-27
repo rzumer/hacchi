@@ -86,7 +86,7 @@ impl InstructionExt for Instruction {
                     MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
                     _ => unreachable!(),
                 },
-                Add | Sub => match self.destination.unwrap_or(RegisterImplied(A)) {
+                Add | Sub | Adc | Sbc => match self.destination.unwrap_or(RegisterImplied(A)) {
                     RegisterImplied(_) => match self.source.unwrap() {
                         RegisterImplied(_) => 0,
                         OctetImmediate(_) | MemoryIndirect(_) => 3,
@@ -139,6 +139,7 @@ impl InstructionExt for Instruction {
                     };
                 }
                 Scf | Ccf => 0,
+                Halt => 0,
                 _ => unimplemented!(),
             },
         )
