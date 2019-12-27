@@ -678,12 +678,12 @@ impl CPU {
         self.registers[SP].set_full(current_sp.wrapping_add(2));
     }
 
-    pub fn rst(&mut self, source: Operand) {
+    pub fn rst(&mut self, source: u8) {
         self.push(RegisterPairImplied(PC));
 
         let current_pc = self.registers[PC].full();
         self.registers[WZ].set_full(current_pc);
-        self.write_operand(RegisterPairImplied(PC), self.read_operand(source));
+        self.write_operand(RegisterPairImplied(PC), source as u16);
     }
 
     pub fn call(&mut self, source: Operand, condition: Option<Condition>) {
