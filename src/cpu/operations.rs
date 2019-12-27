@@ -522,7 +522,7 @@ impl CPU {
             ((flag_value & 0x0F) + (flag_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
         );
         self.registers
-            .set_flag(Flag::OVERFLOW, flag_value >> 7 != flag_value >> 7);
+            .set_flag(Flag::OVERFLOW, (values.1 as u16) >> 7 != flag_value >> 7);
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(flag_value);
         self.set_zero_flag(flag_value);
