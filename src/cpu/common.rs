@@ -79,13 +79,14 @@ impl InstructionExt for Instruction {
                     MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
                     _ => unreachable!(),
                 },
-                Rla | Rra | Rlca | Rrca => 0,
-                Rl | Rr | Rlc | Rrc => match self.destination.unwrap() {
-                    RegisterImplied(_) => 4,
-                    MemoryIndirect(_) => 11,
-                    MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
-                    _ => unreachable!(),
-                },
+                Rl | Rla | Rr | Rra | Rlc | Rlca | Rrc | Rrca | Sla | Sll | Sra | Srl => {
+                    match self.destination.unwrap() {
+                        RegisterImplied(_) => 0,
+                        MemoryIndirect(_) => 7,
+                        MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
+                        _ => unreachable!(),
+                    }
+                }
                 Add | Sub | Adc | Sbc => match self.destination.unwrap_or(RegisterImplied(A)) {
                     RegisterImplied(_) => match self.source.unwrap() {
                         RegisterImplied(_) => 0,

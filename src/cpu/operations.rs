@@ -244,6 +244,60 @@ impl CPU {
         self.set_bit_flags(new_value);
     }
 
+    pub fn sla(&mut self, destination: Operand) {
+        // SLA: bit 0 is left at 0 after shifting
+        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let new_value = (current_value << 1) as u16;
+        self.write_operand(destination, new_value);
+
+        self.registers
+            .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
+    }
+
+    pub fn sll(&mut self, destination: Operand) {
+        // SLL: bit 0 is set to 1 after shifting
+        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let new_value = (current_value << 1) as u16 | 1;
+        self.write_operand(destination, new_value);
+
+        self.registers
+            .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
+    }
+
+    pub fn sra(&mut self, destination: Operand) {
+        // SRA: bit 7 is set to its previous value after shifting
+        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let new_value = ((current_value >> 1) | current_value & 0b1000_0000) as u16;
+        self.write_operand(destination, new_value);
+
+        self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
+    }
+
+    pub fn srl(&mut self, destination: Operand) {
+        // SRL: bit 7 is left at 0 after shifting
+        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let new_value = (current_value >> 1) as u16;
+        self.write_operand(destination, new_value);
+
+        self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
+    }
+
     pub fn ex(&mut self, source: Operand, destination: Operand) {
         let values = (self.read_operand(source), self.read_operand(destination));
 
