@@ -130,6 +130,7 @@ impl CPU {
     // Operation implementations
     // Based largely on MAME
     // TODO: more complete tests, WZ, flags, interrupts, program counter adjustments, etc.
+    // TODO: consider merging some functions and using logical names instead of mnemonics
 
     pub fn nop(&self) {}
 
@@ -472,7 +473,10 @@ impl CPU {
     }
 
     pub fn and(&mut self, source: Operand) {
-        let values = (self.read_operand(source) as u8, self.read_operand(RegisterImplied(A)) as u8); // 8-bit only
+        let values = (
+            self.read_operand(source) as u8,
+            self.read_operand(RegisterImplied(A)) as u8,
+        ); // 8-bit only
         let new_value = (values.0 & values.1) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
@@ -485,7 +489,10 @@ impl CPU {
     }
 
     pub fn or(&mut self, source: Operand) {
-        let values = (self.read_operand(source) as u8, self.read_operand(RegisterImplied(A)) as u8); // 8-bit only
+        let values = (
+            self.read_operand(source) as u8,
+            self.read_operand(RegisterImplied(A)) as u8,
+        ); // 8-bit only
         let new_value = (values.0 | values.1) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
@@ -497,7 +504,10 @@ impl CPU {
     }
 
     pub fn xor(&mut self, source: Operand) {
-        let values = (self.read_operand(source) as u8, self.read_operand(RegisterImplied(A)) as u8); // 8-bit only
+        let values = (
+            self.read_operand(source) as u8,
+            self.read_operand(RegisterImplied(A)) as u8,
+        ); // 8-bit only
         let new_value = (values.0 ^ values.1) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
@@ -509,7 +519,10 @@ impl CPU {
     }
 
     pub fn cp(&mut self, source: Operand) {
-        let values = (self.read_operand(source) as u8, self.read_operand(RegisterImplied(A)) as u8); // 8-bit only
+        let values = (
+            self.read_operand(source) as u8,
+            self.read_operand(RegisterImplied(A)) as u8,
+        ); // 8-bit only
         let new_value = (Wrapping(values.1) - Wrapping(values.0)).0 as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
@@ -539,7 +552,6 @@ impl CPU {
         self.set_bit_flags(new_value);
     }
 
-    // RET, CALL
     // IN, OUT
     // DI, EI
     // IM
@@ -672,6 +684,32 @@ impl CPU {
         let current_pc = self.registers[PC].full();
         self.registers[WZ].set_full(current_pc);
         self.write_operand(RegisterPairImplied(PC), self.read_operand(source));
+    }
+
+    pub fn call(&mut self, source: Operand, condition: Option<Condition>) {
+        let new_value = self.read_operand(source);
+        self.registers[WZ].set_full(new_value);
+
+        if let Some(condition) = condition {
+            if !condition.evaluate(&self.registers) {
+                return;
+            }
+        }
+
+        self.push(RegisterPairImplied(PC));
+        self.write_operand(RegisterPairImplied(PC), new_value);
+    }
+
+    pub fn ret(&mut self, condition: Option<Condition>) {
+        if let Some(condition) = condition {
+            if !condition.evaluate(&self.registers) {
+                return;
+            }
+        }
+
+        self.pop(RegisterPairImplied(PC));
+        let pc_value = self.registers[PC].full();
+        self.registers[WZ].set_full(pc_value);
     }
 }
 

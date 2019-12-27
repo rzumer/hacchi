@@ -33,7 +33,7 @@ fn bdos_syscall(cpu: &mut CPU) {
         }
     }
 
-    //cpu.ret(); (to implement)
+    cpu.ret(None);
 }
 
 fn run_exerciser(input_bytes: &[u8]) {

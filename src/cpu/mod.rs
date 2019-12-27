@@ -135,6 +135,8 @@ impl CPU {
                 Push => self.push(src),
                 Pop => self.pop(dst),
                 Rst(dest) => self.rst(Operand::DoubletImmediate(dest as u16)),
+                Call(cond) => self.call(src, cond),
+                Ret(cond) => self.ret(cond),
                 _ => unimplemented!(),
             };
 

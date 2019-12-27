@@ -102,7 +102,7 @@ impl InstructionExt for Instruction {
                     OctetImmediate(_) | MemoryIndirect(_) => 3,
                     MemoryIndexed(_, _) => 11,
                     _ => unreachable!(),
-                }
+                },
                 Cpl => 0,
                 Ex => match self.destination.unwrap() {
                     RegisterPairImplied(_) => 0,
@@ -151,6 +151,27 @@ impl InstructionExt for Instruction {
                 Push => 7,
                 Pop => 6,
                 Rst(_) => 7,
+                Call(cond) => match cond {
+                    None => 13,
+                    Some(cond) => {
+                        return InstructionRuntime::Variable {
+                            base: base + 6,
+                            condition: cond,
+                            extra: 7,
+                        }
+                    }
+                },
+                Ret(cond) => match cond {
+                    None => 6,
+                    Some(cond) => {
+                        return InstructionRuntime::Variable {
+                            base: base + 1,
+                            condition: cond,
+                            extra: 6,
+                        }
+                    }
+                },
+                Retn | Reti => 6,
                 _ => unimplemented!(),
             },
         )
