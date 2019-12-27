@@ -130,7 +130,6 @@ impl CPU {
     // Operation implementations
     // Based largely on MAME
     // TODO: more complete tests, WZ, flags, interrupts, program counter adjustments, etc.
-    // TODO: properly reset the N (subtract) flag in most instructions
 
     pub fn nop(&self) {}
 
@@ -181,7 +180,6 @@ impl CPU {
         match destination {
             RegisterPairImplied(_) => {}
             _ => {
-                self.registers.set_flag(Flag::SUBTRACT, true);
                 self.registers
                     .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
                 self.registers.set_flag(
@@ -203,6 +201,8 @@ impl CPU {
 
         self.registers
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -215,6 +215,8 @@ impl CPU {
         self.write_operand(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -228,6 +230,8 @@ impl CPU {
         self.write_operand(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -240,6 +244,8 @@ impl CPU {
         self.write_operand(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -254,6 +260,8 @@ impl CPU {
 
         self.registers
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -268,6 +276,8 @@ impl CPU {
 
         self.registers
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -281,6 +291,8 @@ impl CPU {
         self.write_operand(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -294,6 +306,8 @@ impl CPU {
         self.write_operand(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -409,7 +423,7 @@ impl CPU {
         self.set_sign_flag(new_value);
         self.registers
             .set_flag(Flag::CARRY, new_value < current_value);
-        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.registers.set_flag(Flag::SUBTRACT, true);
         self.set_bit_flags(new_value);
     }
 
@@ -454,7 +468,7 @@ impl CPU {
 
         self.registers
             .set_flag(Flag::CARRY, new_value < current_value);
-        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.registers.set_flag(Flag::SUBTRACT, true);
     }
 
     pub fn and(&mut self, source: Operand) {
@@ -463,6 +477,7 @@ impl CPU {
         self.write_operand(RegisterImplied(A), new_value);
 
         self.registers.set_flag(Flag::HALF_CARRY, true);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -474,6 +489,7 @@ impl CPU {
         let new_value = (values.0 | values.1) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -485,6 +501,7 @@ impl CPU {
         let new_value = (values.0 ^ values.1) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
@@ -506,6 +523,7 @@ impl CPU {
         );
         self.registers
             .set_flag(Flag::OVERFLOW, flag_value >> 7 != flag_value >> 7);
+        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(flag_value);
         self.set_zero_flag(flag_value);
         self.set_bit_flags(values.0 as u16);
@@ -605,6 +623,8 @@ impl CPU {
 
     pub fn scf(&mut self) {
         self.registers.set_flag(Flag::CARRY, true);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
 
         // According to MAME, registers A and F are ORed to compute
         // bit 3 and 5 flags on most Z80 NMOS models, except for the
@@ -619,6 +639,7 @@ impl CPU {
         self.registers
             .set_flag(Flag::HALF_CARRY, self.registers.flag(Flag::CARRY));
         self.registers.set_flag(Flag::CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
 
         // TODO: handle the NEC variant somehow
         let bit_flags_mask = self.registers[A] | self.registers[F];
