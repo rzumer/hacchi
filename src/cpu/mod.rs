@@ -245,6 +245,7 @@ mod tests {
         let inc = Instruction::from_bytes(&mut <&[u8]>::from(&[0x04]))[0]; // INC B
 
         let mut cpu: CPU = CPU::default();
+        cpu.reset();
         cpu.work_queue.push_back(inc);
 
         while !cpu.work_queue.is_empty() {

@@ -56,7 +56,10 @@ fn run_exerciser(input_bytes: &[u8]) {
         match cpu.registers[RegisterPairType::PC].full() {
             5 => bdos_syscall(&mut cpu),
             0 => break,
-            _ => {}
+            val => assert!(
+                val > 0x100,
+                "infinite loop detected (jump before the program)"
+            ),
         };
 
         input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC].full() as usize..];
