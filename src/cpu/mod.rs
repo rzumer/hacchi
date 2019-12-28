@@ -84,11 +84,11 @@ impl CPU {
     /// Runs the CPU through *at most* the target number of cycles.
     /// If an operation requires more cycles to complete, execution
     /// stops any the remaining cycles are queued for the next call.
-    pub fn run(&mut self, target_cycles: usize) {
+    pub fn run(&mut self, target_cycles: isize) {
         use InstructionType::*;
 
         // add cycles that were not processed in the last loop
-        let actual_target_cycles = target_cycles as isize + self.queued_cycles;
+        let actual_target_cycles = target_cycles.min(std::isize::MAX - self.queued_cycles) + self.queued_cycles;
 
         let mut elapsed_cycles = 0;
 
@@ -198,19 +198,19 @@ impl CPU {
                 _ => unimplemented!(),
             };
 
-            elapsed_cycles += operation_cycles;
+            elapsed_cycles += operation_cycles as isize;
 
             self.work_queue.remove(0);
         }
 
-        self.queued_cycles = actual_target_cycles - elapsed_cycles as isize;
+        self.queued_cycles = actual_target_cycles - elapsed_cycles;
     }
 
     /// Runs the CPU until its work queue is empty, then
     /// clears its cycle queue to reset its work state.
     pub fn flush(&mut self) {
         while !self.work_queue.is_empty() {
-            self.run(std::usize::MAX);
+            self.run(std::isize::MAX);
         }
 
         self.queued_cycles = 0;
