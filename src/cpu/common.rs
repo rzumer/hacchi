@@ -161,6 +161,21 @@ impl InstructionExt for Instruction {
                 },
                 Pop | Retn | Reti => 6,
                 Push | Rst(_) => 7,
+                Ini | Ind | Outi | Outd => 8,
+                Inir | Indr | Otir | Otdr => {
+                    // Note: based on the ClrHome Z80 instruction table,
+                    // interrupts can trigger during the execution of
+                    // this instruction. Breaking down instructions into
+                    // atomic units of operation would enable us to check
+                    // for interrupts between those units without requiring
+                    // any hacks to keep track of what should happen during
+                    // the execution of an instruction before or after it.
+                    return InstructionRuntime::Variable {
+                        base: base + 8,
+                        condition: Condition::RegisterNotValue(B, 1),
+                        extra: 5,
+                    };
+                }
                 Rld | Rrd => 10,
                 Nop | Daa | Scf | Ccf | Halt | Di | Ei | Im(_) | Neg | Cpl | Exx => 0,
                 _ => unimplemented!(),

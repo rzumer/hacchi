@@ -815,12 +815,160 @@ impl CPU {
         self.set_bit_flags(self.registers[A] as u16);
     }
 
-    // OUTD, OTDR
-    // IND, INDR
+    pub fn outd(&mut self) {
+        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+
+        self.registers[B] -= 1;
+
+        let bc_value = self.registers[BC].full();
+        self.registers[WZ].set_full(bc_value.wrapping_sub(1));
+
+        self.write_operand(
+            OctetImmediate(mem_value),
+            self.read_operand(PortIndirect(C)),
+        );
+
+        let hl_value = self.registers[HL].full();
+        self.registers[HL].set_full(hl_value.wrapping_sub(1));
+
+        self.set_zero_flag(self.registers[B] as u16);
+        self.set_sign_flag(self.registers[B] as u16);
+        self.set_bit_flags(self.registers[B] as u16);
+
+        let t = (mem_value as u16) + (self.registers[L] as u16); // from MAME (TODO: document)
+        let set_carry_flags = t & 0x100 != 0;
+        self.registers
+            .set_flag(Flag::SUBTRACT, mem_value & 0x80 != 0);
+        self.registers.set_flag(Flag::CARRY, set_carry_flags);
+        self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
+        self.set_parity_flag((t & 7) ^ self.registers[B] as u16);
+    }
+
+    pub fn otdr(&mut self) {
+        self.outd();
+
+        if self.registers[B] != 0 {
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            self.otdr();
+        }
+    }
+
+    pub fn ind(&mut self) {
+        let port_value = self.read_operand(PortIndirect(C)) as u8;
+
+        let bc_value = self.registers[BC].full();
+        self.registers[WZ].set_full(bc_value.wrapping_sub(1));
+
+        self.registers[B] -= 1;
+
+        let mem_value = self.read_operand(MemoryIndirect(HL));
+        self.write_operand(MemoryIndirect(HL), mem_value | (port_value as u16));
+
+        let hl_value = self.registers[HL].full();
+        self.registers[HL].set_full(hl_value.wrapping_sub(1));
+
+        self.set_zero_flag(self.registers[B] as u16);
+        self.set_sign_flag(self.registers[B] as u16);
+        self.set_bit_flags(self.registers[B] as u16);
+
+        let t = (self.registers[C].wrapping_sub(1)) as u16 + port_value as u16; // from MAME (TODO: document)
+        let set_carry_flags = t & 0x100 != 0;
+        self.registers
+            .set_flag(Flag::SUBTRACT, port_value & 0x80 != 0);
+        self.registers.set_flag(Flag::CARRY, set_carry_flags);
+        self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
+        self.set_parity_flag((t & 7) ^ self.registers[B] as u16);
+    }
+
+    pub fn indr(&mut self) {
+        self.ind();
+
+        if self.registers[B] != 0 {
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            self.indr();
+        }
+    }
+
+    pub fn outi(&mut self) {
+        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+
+        self.registers[B] -= 1;
+
+        let bc_value = self.registers[BC].full();
+        self.registers[WZ].set_full(bc_value.wrapping_add(1));
+
+        self.write_operand(
+            OctetImmediate(mem_value),
+            self.read_operand(PortIndirect(C)),
+        );
+
+        let hl_value = self.registers[HL].full();
+        self.registers[HL].set_full(hl_value.wrapping_add(1));
+
+        self.set_zero_flag(self.registers[B] as u16);
+        self.set_sign_flag(self.registers[B] as u16);
+        self.set_bit_flags(self.registers[B] as u16);
+
+        let t = (mem_value as u16) + (self.registers[L] as u16); // from MAME (TODO: document)
+        let set_carry_flags = t & 0x100 != 0;
+        self.registers
+            .set_flag(Flag::SUBTRACT, mem_value & 0x80 != 0);
+        self.registers.set_flag(Flag::CARRY, set_carry_flags);
+        self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
+        self.set_parity_flag((t & 7) ^ self.registers[B] as u16);
+    }
+
+    pub fn otir(&mut self) {
+        self.outi();
+
+        if self.registers[B] != 0 {
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            self.otir();
+        }
+    }
+
+    pub fn ini(&mut self) {
+        let port_value = self.read_operand(PortIndirect(C)) as u8;
+
+        let bc_value = self.registers[BC].full();
+        self.registers[WZ].set_full(bc_value.wrapping_add(1));
+
+        self.registers[B] -= 1;
+
+        let mem_value = self.read_operand(MemoryIndirect(HL));
+        self.write_operand(MemoryIndirect(HL), mem_value | (port_value as u16));
+
+        let hl_value = self.registers[HL].full();
+        self.registers[HL].set_full(hl_value.wrapping_add(1));
+
+        self.set_zero_flag(self.registers[B] as u16);
+        self.set_sign_flag(self.registers[B] as u16);
+        self.set_bit_flags(self.registers[B] as u16);
+
+        let t = (self.registers[C].wrapping_sub(1)) as u16 + port_value as u16; // from MAME (TODO: document)
+        let set_carry_flags = t & 0x100 != 0;
+        self.registers
+            .set_flag(Flag::SUBTRACT, port_value & 0x80 != 0);
+        self.registers.set_flag(Flag::CARRY, set_carry_flags);
+        self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
+        self.set_parity_flag((t & 7) ^ self.registers[B] as u16);
+    }
+
+    pub fn inir(&mut self) {
+        self.ini();
+
+        if self.registers[B] != 0 {
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            self.inir();
+        }
+    }
+
     // CPD, CPDR
     // LDD, LDDR
-    // OUTI, OTIR
-    // INI, INIR
     // CPI, CPIR
     // LDI, LDIR
 }

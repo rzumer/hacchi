@@ -153,6 +153,14 @@ impl CPU {
                 Res => self.res(dst),
                 Rld => self.rld(),
                 Rrd => self.rrd(),
+                Ini => self.ini(),
+                Outi => self.outi(),
+                Ind => self.ind(),
+                Outd => self.outd(),
+                Inir => self.inir(),
+                Otir => self.otir(),
+                Indr => self.indr(),
+                Otdr => self.otdr(),
                 _ => unimplemented!(),
             };
 
