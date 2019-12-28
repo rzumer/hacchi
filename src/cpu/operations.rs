@@ -532,22 +532,20 @@ impl CPU {
             self.read_operand(source) as u8,
             self.read_operand(RegisterImplied(A)) as u8,
         ); // 8-bit only
-        let new_value = values.1.wrapping_sub(values.0) as u16;
-        self.write_operand(RegisterImplied(A), new_value);
 
         // TODO: flag setting is based on the MAME implementation, but it could probably be simplified.
-        let flag_value = values.1 as u16 | new_value;
+        let flag_value = values.1 | values.1.wrapping_sub(values.0);
         self.registers
-            .set_flag(Flag::CARRY, flag_value < values.1 as u16);
+            .set_flag(Flag::CARRY, flag_value < values.1);
         self.registers.set_flag(
             Flag::HALF_CARRY,
-            ((flag_value & 0x0F) + (flag_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
+            ((flag_value & 0x0F) + (flag_value & 0x0F)) & (Flag::HALF_CARRY as u8) != 0,
         );
         self.registers
-            .set_flag(Flag::OVERFLOW, (values.1 as u16) >> 7 != flag_value >> 7);
+            .set_flag(Flag::OVERFLOW, values.1 >> 7 != flag_value >> 7);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(flag_value);
-        self.set_zero_flag(flag_value);
+        self.set_sign_flag(flag_value as u16);
+        self.set_zero_flag(flag_value as u16);
         self.set_bit_flags(values.0 as u16);
     }
 
