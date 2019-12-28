@@ -143,45 +143,58 @@ impl CPU {
 
     pub fn inc(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = current_value.wrapping_add(1);
-        self.write_operand(destination, new_value);
+        let mut new_value = current_value.wrapping_add(1);
 
         match destination {
-            RegisterPairImplied(_) => {}
-            _ => {
-                self.registers.set_flag(Flag::SUBTRACT, false);
-                self.registers
-                    .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
-                self.registers.set_flag(
-                    Flag::HALF_CARRY,
-                    ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
-                );
-                self.set_sign_flag(new_value);
-                self.set_zero_flag(new_value);
-                self.set_bit_flags(new_value);
+            RegisterPairImplied(_) => {
+                self.write_operand(destination, new_value);
+                return;
             }
+            RegisterImplied(_) => {
+                new_value = (current_value as u8).wrapping_add(1) as u16;
+            }
+            _ => {}
         }
+
+        self.write_operand(destination, new_value);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.registers
+            .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
+        self.registers.set_flag(
+            Flag::HALF_CARRY,
+            ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
+        );
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn dec(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = current_value.wrapping_sub(1);
-        self.write_operand(destination, new_value);
+        let mut new_value = current_value.wrapping_sub(1);
 
         match destination {
-            RegisterPairImplied(_) => {}
-            _ => {
-                self.registers
-                    .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
-                self.registers.set_flag(
-                    Flag::HALF_CARRY,
-                    ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
-                );
-                self.set_sign_flag(new_value);
-                self.set_zero_flag(new_value);
-                self.set_bit_flags(new_value);
+            RegisterPairImplied(_) => {
+                self.write_operand(destination, new_value);
+                return;
             }
+            RegisterImplied(_) => {
+                new_value = (current_value as u8).wrapping_sub(1) as u16;
+            }
+            _ => {}
         }
+
+        self.write_operand(destination, new_value);
+
+        self.registers
+            .set_flag(Flag::OVERFLOW, current_value >> 7 != new_value >> 7);
+        self.registers.set_flag(
+            Flag::HALF_CARRY,
+            ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
+        );
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rl(&mut self, destination: Operand) {
@@ -340,11 +353,13 @@ impl CPU {
 
     pub fn add(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = current_value.wrapping_add(self.read_operand(source));
-        self.write_operand(destination, new_value);
+        let new_value;
 
         match destination {
             RegisterImplied(_) => {
+                new_value =
+                    (current_value as u8).wrapping_add(self.read_operand(source) as u8) as u16;
+                self.write_operand(destination, new_value);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
@@ -356,6 +371,8 @@ impl CPU {
                 self.set_bit_flags(new_value);
             }
             _ => {
+                new_value = current_value.wrapping_add(self.read_operand(source));
+                self.write_operand(destination, new_value);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((current_value & 0x0F00) + (new_value & 0x0F00))
@@ -373,13 +390,16 @@ impl CPU {
 
     pub fn adc(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = current_value
-            .wrapping_add(self.read_operand(source))
-            .wrapping_add(self.registers.flag(Flag::CARRY) as u16);
-        self.write_operand(destination, new_value);
+        let new_value;
 
         match destination {
             RegisterImplied(_) => {
+                new_value = (current_value as u8)
+                    .wrapping_add(self.read_operand(source) as u8)
+                    .wrapping_add(self.registers.flag(Flag::CARRY) as u8)
+                    as u16;
+                self.write_operand(destination, new_value);
+
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((current_value & 0x0F) + (new_value & 0x0F)) & (Flag::HALF_CARRY as u16) != 0,
@@ -390,6 +410,11 @@ impl CPU {
                 self.set_bit_flags(new_value);
             }
             _ => {
+                new_value = current_value
+                    .wrapping_add(self.read_operand(source))
+                    .wrapping_add(self.registers.flag(Flag::CARRY) as u16);
+                self.write_operand(destination, new_value);
+
                 self.registers[WZ].set_full(current_value.wrapping_add(1));
 
                 self.registers.set_flag(
@@ -409,14 +434,14 @@ impl CPU {
 
         self.registers
             .set_flag(Flag::CARRY, new_value < current_value);
-        self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_zero_flag(new_value);
+        self.registers.set_flag(Flag::SUBTRACT, false);
     }
 
     pub fn sub(&mut self, source: Operand) {
         // 8 bits only
         let current_value = self.read_operand(RegisterImplied(A));
-        let new_value = current_value.wrapping_sub(self.read_operand(source));
+        let new_value = (current_value as u8).wrapping_sub(self.read_operand(source) as u8) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
         self.registers.set_flag(
@@ -435,13 +460,15 @@ impl CPU {
 
     pub fn sbc(&mut self, source: Operand, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let new_value = current_value
-            .wrapping_sub(self.read_operand(source))
-            .wrapping_sub(self.registers.flag(Flag::CARRY) as u16);
-        self.write_operand(destination, new_value);
+        let new_value;
 
         match destination {
             RegisterImplied(_) => {
+                new_value = (current_value as u8)
+                    .wrapping_sub(self.read_operand(source) as u8)
+                    .wrapping_sub(self.registers.flag(Flag::CARRY) as u8)
+                    as u16;
+                self.write_operand(destination, new_value);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((current_value & 0x0F00) + (new_value & 0x0F00))
@@ -455,6 +482,10 @@ impl CPU {
                 self.set_bit_flags(new_value);
             }
             _ => {
+                new_value = current_value
+                    .wrapping_sub(self.read_operand(source))
+                    .wrapping_sub(self.registers.flag(Flag::CARRY) as u16);
+                self.write_operand(destination, new_value);
                 self.registers[WZ].set_full(current_value.wrapping_add(1));
 
                 self.registers.set_flag(
@@ -534,8 +565,7 @@ impl CPU {
         ); // 8-bit only
 
         let result = values.1.wrapping_sub(values.0);
-        self.registers
-            .set_flag(Flag::CARRY, result < values.1);
+        self.registers.set_flag(Flag::CARRY, result < values.1);
         self.registers.set_flag(
             Flag::HALF_CARRY,
             values.1 ^ result & (Flag::HALF_CARRY as u8) != 0,
