@@ -40,9 +40,11 @@ fn run_exerciser(input_bytes: &[u8]) {
     let mut cpu: CPU = CPU::default();
     cpu.reset();
 
-    let mut input_at_pc = &input_bytes[0..]; // TODO: find a better way to traverse the ROM
+    cpu.memory[0x100..input_bytes.len() + 0x100].copy_from_slice(input_bytes);
+    cpu.registers[RegisterPairType::PC].set_full(0x100);
+    cpu.registers[RegisterPairType::SP].set_full(0xF000);
 
-    // TODO: load the ROM in memory at 0x0100, set PC to it and SP to 0xF000
+    let mut input_at_pc = &cpu.memory[0x100..];
 
     while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes().peekable()) {
         cpu.work_queue.push_back(instruction);
@@ -57,7 +59,7 @@ fn run_exerciser(input_bytes: &[u8]) {
             _ => {}
         };
 
-        input_at_pc = &input_bytes[cpu.registers[RegisterPairType::PC].full() as usize..];
+        input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC].full() as usize..];
     }
 }
 
