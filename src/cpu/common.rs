@@ -161,8 +161,8 @@ impl InstructionExt for Instruction {
                 },
                 Pop | Retn | Reti => 6,
                 Push | Rst(_) => 7,
-                Ini | Ind | Outi | Outd => 8,
-                Inir | Indr | Otir | Otdr => {
+                Ini | Ind | Outi | Outd | Cpi | Cpd | Ldi | Ldd => 8,
+                Inir | Indr | Otir | Otdr | Cpir | Cpdr | Ldir | Lddr => {
                     // Note: based on the ClrHome Z80 instruction table,
                     // interrupts can trigger during the execution of
                     // this instruction. Breaking down instructions into

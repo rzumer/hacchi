@@ -161,6 +161,14 @@ impl CPU {
                 Otir => self.otir(),
                 Indr => self.indr(),
                 Otdr => self.otdr(),
+                Ldd => self.ldd(),
+                Cpd => self.cpd(),
+                Ldi => self.ldi(),
+                Cpi => self.cpi(),
+                Lddr => self.lddr(),
+                Cpdr => self.cpdr(),
+                Ldir => self.ldir(),
+                Cpir => self.cpir(),
                 _ => unimplemented!(),
             };
 

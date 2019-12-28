@@ -128,6 +128,7 @@ impl CPU {
     // Based largely on MAME
     // TODO: more complete tests, WZ, flags, interrupts, program counter adjustments, etc.
     // TODO: consider merging some functions and using logical names instead of mnemonics
+    // TODO: make 16- to 8-bit truncations endian-independent?
 
     pub fn nop(&self) {}
 
@@ -848,6 +849,7 @@ impl CPU {
         self.outd();
 
         if self.registers[B] != 0 {
+            // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
             self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.otdr();
@@ -885,6 +887,7 @@ impl CPU {
         self.ind();
 
         if self.registers[B] != 0 {
+            // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
             self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.indr();
@@ -924,6 +927,7 @@ impl CPU {
         self.outi();
 
         if self.registers[B] != 0 {
+            // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
             self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.otir();
@@ -961,16 +965,156 @@ impl CPU {
         self.ini();
 
         if self.registers[B] != 0 {
+            // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
             self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.inir();
         }
     }
 
-    // CPD, CPDR
-    // LDD, LDDR
-    // CPI, CPIR
-    // LDI, LDIR
+    pub fn cpd(&mut self) {
+        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        let mut new_value = self.registers[A].wrapping_sub(mem_value);
+
+        let wz_value = self.registers[WZ].full();
+        self.registers[WZ].set_full(wz_value.wrapping_sub(1));
+        let hl_value = self.registers[HL].full();
+        self.registers[HL].set_full(hl_value.wrapping_sub(1));
+        let bc_value = self.registers[BC].full();
+        self.registers[BC].set_full(bc_value.wrapping_sub(1));
+
+        self.set_sign_flag(new_value as u16);
+        self.set_zero_flag(new_value as u16);
+        let set_half_carry = (self.registers[A] ^ mem_value ^ new_value) != 0;
+        self.registers.set_flag(Flag::HALF_CARRY, set_half_carry);
+        self.registers.set_flag(Flag::SUBTRACT, true);
+
+        if set_half_carry {
+            new_value -= 1;
+        }
+
+        self.set_bit_flags((new_value & 0b0000_1000 | (new_value & 0b0000_0010 << 4)) as u16);
+        self.registers
+            .set_flag(Flag::OVERFLOW, self.registers[BC].full() != 0);
+    }
+
+    pub fn cpdr(&mut self) {
+        self.cpd();
+
+        if self.registers[BC].full() != 0 && !self.registers.flag(Flag::ZERO) {
+            // TODO: can be interrupted during execution
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            self.registers[WZ].set_full(pc_value.wrapping_sub(1));
+            self.cpdr();
+        }
+    }
+
+    pub fn ldd(&mut self) {
+        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        self.registers[E] = mem_value;
+
+        let bit_flags_mask = self.registers[A] + mem_value;
+        self.set_bit_flags(
+            (bit_flags_mask & 0b0000_1000 | (bit_flags_mask & 0b0000_0010 << 4)) as u16,
+        );
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+
+        let hl_value = self.registers[HL].full();
+        self.registers[HL].set_full(hl_value.wrapping_sub(1));
+        let de_value = self.registers[DE].full();
+        self.registers[DE].set_full(de_value.wrapping_sub(1));
+        let bc_value = self.registers[BC].full();
+        self.registers[BC].set_full(bc_value.wrapping_sub(1));
+
+        self.registers
+            .set_flag(Flag::OVERFLOW, self.registers[BC].full() != 0);
+    }
+
+    pub fn lddr(&mut self) {
+        self.ldd();
+
+        if self.registers[BC].full() != 0 {
+            // TODO: can be interrupted during execution
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            self.registers[WZ].set_full(pc_value.wrapping_sub(1));
+            self.lddr();
+        }
+    }
+
+    pub fn cpi(&mut self) {
+        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        let mut new_value = self.registers[A].wrapping_sub(mem_value);
+
+        let wz_value = self.registers[WZ].full();
+        self.registers[WZ].set_full(wz_value.wrapping_add(1));
+        let hl_value = self.registers[HL].full();
+        self.registers[HL].set_full(hl_value.wrapping_add(1));
+        let bc_value = self.registers[BC].full();
+        self.registers[BC].set_full(bc_value.wrapping_sub(1));
+
+        self.set_sign_flag(new_value as u16);
+        self.set_zero_flag(new_value as u16);
+        let set_half_carry = (self.registers[A] ^ mem_value ^ new_value) != 0;
+        self.registers.set_flag(Flag::HALF_CARRY, set_half_carry);
+        self.registers.set_flag(Flag::SUBTRACT, true);
+
+        if set_half_carry {
+            new_value -= 1;
+        }
+
+        self.set_bit_flags((new_value & 0b0000_1000 | (new_value & 0b0000_0010 << 4)) as u16);
+        self.registers
+            .set_flag(Flag::OVERFLOW, self.registers[BC].full() != 0);
+    }
+
+    pub fn cpir(&mut self) {
+        self.cpi();
+
+        if self.registers[BC].full() != 0 && !self.registers.flag(Flag::ZERO) {
+            // TODO: can be interrupted during execution
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            self.registers[WZ].set_full(pc_value.wrapping_sub(1));
+            self.cpir();
+        }
+    }
+
+    pub fn ldi(&mut self) {
+        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        self.registers[E] = mem_value;
+
+        let bit_flags_mask = self.registers[A] + mem_value;
+        self.set_bit_flags(
+            (bit_flags_mask & 0b0000_1000 | (bit_flags_mask & 0b0000_0010 << 4)) as u16,
+        );
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+
+        let hl_value = self.registers[HL].full();
+        self.registers[HL].set_full(hl_value.wrapping_add(1));
+        let de_value = self.registers[DE].full();
+        self.registers[DE].set_full(de_value.wrapping_add(1));
+        let bc_value = self.registers[BC].full();
+        self.registers[BC].set_full(bc_value.wrapping_sub(1));
+
+        self.registers
+            .set_flag(Flag::OVERFLOW, self.registers[BC].full() != 0);
+    }
+
+    pub fn ldir(&mut self) {
+        self.ldi();
+
+        if self.registers[BC].full() != 0 {
+            // TODO: can be interrupted during execution
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            self.registers[WZ].set_full(pc_value.wrapping_sub(1));
+            self.ldir();
+        }
+    }
 }
 
 #[cfg(test)]
