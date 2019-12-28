@@ -39,8 +39,6 @@ fn bdos_syscall(cpu: &mut CPU) {
             );
         }
     }
-
-    cpu.ret(None);
 }
 
 fn run_exerciser(input_bytes: &[u8]) {
@@ -48,8 +46,9 @@ fn run_exerciser(input_bytes: &[u8]) {
     cpu.reset();
 
     cpu.memory[0x100..input_bytes.len() + 0x100].copy_from_slice(input_bytes);
+    cpu.memory[5] = 0xC9; // set the RET opcode at the system call memory location so the program can resume
     cpu.registers[RegisterPairType::PC].set_full(0x100);
-    cpu.registers[RegisterPairType::SP].set_full(0xF000);
+    cpu.registers[RegisterPairType::SP].set_full(0xFFFE);
 
     let mut input_at_pc = &cpu.memory[0x100..];
     let mut seen_instructions: HashMap<String, usize> = HashMap::new();
@@ -72,9 +71,7 @@ fn run_exerciser(input_bytes: &[u8]) {
             println!("Decoded new instruction: {}", instruction.r#type);
         }
 
-        while !cpu.work_queue.is_empty() {
-            cpu.run(4);
-        }
+        cpu.flush();
 
         match cpu.registers[RegisterPairType::PC].full() {
             5 => bdos_syscall(&mut cpu),
