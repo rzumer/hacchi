@@ -1114,6 +1114,28 @@ mod tests {
     }
 
     #[test]
+    fn ld_single_register_to_pair() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0xF0;
+        cpu.registers[BC].set_full(0x0F0F);
+
+        cpu.ld(RegisterImplied(A), RegisterPairImplied(BC));
+
+        assert_eq!(0xF0, cpu.registers[BC].full());
+    }
+
+    #[test]
+    fn ld_register_pair_to_single() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x11;
+        cpu.registers[BC].set_full(0x0FF0);
+
+        cpu.ld(RegisterPairImplied(BC), RegisterImplied(A));
+
+        assert_eq!(0xF0, cpu.registers[A]);
+    }
+
+    #[test]
     fn inc_register() {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0x01;
