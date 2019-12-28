@@ -22,14 +22,6 @@ impl CPU {
         self.registers.set_flag(Flag::BIT3, value >> 3 & 1 != 0);
     }
 
-    fn read_port(&self, _address: u8) -> u8 {
-        unimplemented!();
-    }
-
-    fn write_port(&mut self, _address: u8, _value: u8) {
-        unimplemented!();
-    }
-
     fn read_operand(&self, operand: Operand) -> u16 {
         match operand {
             OctetImmediate(val) => val as u16,

@@ -10,25 +10,49 @@ use std::num::Wrapping;
 use storage::*;
 
 /// Represents a Z80 CPU in the NEC µPD780 family.
-#[derive(Default)]
 pub struct CPU {
     pub work_queue: VecDeque<Instruction>,
     pub registers: RegisterSet,
-    pub iff1: bool,         // Interrupt flip-flop IFF1
-    pub iff2: bool,         // Interrupt flip-flop IFF2
-    pub interrupt_mode: u8, // Affected by the IM instruction, valid at 0..=2
+    pub iff1: bool,            // Interrupt flip-flop IFF1
+    pub iff2: bool,            // Interrupt flip-flop IFF2
+    pub interrupt_mode: u8,    // Affected by the IM instruction, valid at 0..=2
+    pub ports: [u8; 0x100],    // TODO: move this out and into a more sensible structur
+    pub memory: [u8; 0x10000], // TODO: move this out and into a more sensible structur
     queued_cycles: isize,
+}
+
+impl Default for CPU {
+    fn default() -> Self {
+        CPU {
+            work_queue: Default::default(),
+            registers: Default::default(),
+            iff1: false,
+            iff2: false,
+            interrupt_mode: 0,
+            ports: [0u8; 0x100],
+            memory: [0u8; 0x10000],
+            queued_cycles: 0,
+        }
+    }
 }
 
 impl CPU {
     /// Returns a slice of mapped memory at the given address.
-    pub fn memory_at(&self, _address: u16) -> &[u8] {
-        unimplemented!();
+    pub fn memory_at(&self, address: u16) -> &[u8] {
+        &self.memory[address as usize..]
     }
 
     /// Returns a mutable slice of mapped memory at the given address.
-    pub fn memory_at_mut(&mut self, _address: u16) -> &mut [u8] {
-        unimplemented!();
+    pub fn memory_at_mut(&mut self, address: u16) -> &mut [u8] {
+        &mut self.memory[address as usize..]
+    }
+
+    fn read_port(&self, address: u8) -> u8 {
+        self.ports[address as usize]
+    }
+
+    fn write_port(&mut self, address: u8, value: u8) {
+        self.ports[address as usize] = value;
     }
 
     pub fn reset(&mut self) {
