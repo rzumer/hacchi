@@ -15,15 +15,21 @@ fn bdos_syscall(cpu: &mut CPU) {
         9 => {
             // output a string
             let mut addr = cpu.registers[RegisterPairType::DE].full();
+            let mut string = String::new();
 
             loop {
-                let c = cpu.memory_at(addr)[0];
+                let c = cpu.memory_at(addr)[0] as char;
                 addr = addr.wrapping_add(1);
-                if c != b'$' {
-                    print!("{}", c as char);
+                if c != '$' {
+                    print!("{}", c);
+                    string.push(c);
                 } else {
                     break;
                 }
+            }
+
+            if string.trim().is_empty() {
+                panic!("error detected");
             }
         }
         _ => {
