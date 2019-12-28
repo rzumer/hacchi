@@ -129,6 +129,8 @@ impl CPU {
             }
 
             let instruction_bytes = instruction.to_bytes().len();
+            let pc = &mut self.registers[RegisterPairType::PC];
+            pc.set_full((Wrapping(pc.full()) + Wrapping(instruction_bytes as u16)).0);
 
             // Run supported instructions
             match instruction.r#type {
@@ -195,9 +197,6 @@ impl CPU {
                 Cpir => self.cpir(),
                 _ => unimplemented!(),
             };
-
-            let pc = &mut self.registers[RegisterPairType::PC];
-            pc.set_full((Wrapping(pc.full()) + Wrapping(instruction_bytes as u16)).0);
 
             elapsed_cycles += operation_cycles;
 
