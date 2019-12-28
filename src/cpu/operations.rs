@@ -842,8 +842,6 @@ impl CPU {
 
         if self.registers[B] != 0 {
             // TODO: can be interrupted during execution
-            let pc_value = self.registers[PC].full();
-            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.otdr();
         }
     }
@@ -880,8 +878,6 @@ impl CPU {
 
         if self.registers[B] != 0 {
             // TODO: can be interrupted during execution
-            let pc_value = self.registers[PC].full();
-            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.indr();
         }
     }
@@ -920,8 +916,6 @@ impl CPU {
 
         if self.registers[B] != 0 {
             // TODO: can be interrupted during execution
-            let pc_value = self.registers[PC].full();
-            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.otir();
         }
     }
@@ -958,8 +952,6 @@ impl CPU {
 
         if self.registers[B] != 0 {
             // TODO: can be interrupted during execution
-            let pc_value = self.registers[PC].full();
-            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.inir();
         }
     }
@@ -996,7 +988,6 @@ impl CPU {
         if self.registers[BC].full() != 0 && !self.registers.flag(Flag::ZERO) {
             // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
-            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.registers[WZ].set_full(pc_value.wrapping_sub(1));
             self.cpdr();
         }
@@ -1030,7 +1021,6 @@ impl CPU {
         if self.registers[BC].full() != 0 {
             // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
-            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.registers[WZ].set_full(pc_value.wrapping_sub(1));
             self.lddr();
         }
@@ -1068,7 +1058,6 @@ impl CPU {
         if self.registers[BC].full() != 0 && !self.registers.flag(Flag::ZERO) {
             // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
-            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.registers[WZ].set_full(pc_value.wrapping_sub(1));
             self.cpir();
         }
@@ -1102,7 +1091,6 @@ impl CPU {
         if self.registers[BC].full() != 0 {
             // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
-            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.registers[WZ].set_full(pc_value.wrapping_sub(1));
             self.ldir();
         }
