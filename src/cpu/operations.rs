@@ -14,7 +14,7 @@ impl CPU {
     }
 
     fn set_parity_flag(&mut self, value: u16) {
-        self.registers.set_flag(Flag::PARITY, value % 2 == 0);
+        self.registers.set_flag(Flag::PARITY, value.count_ones() % 2 == 0);
     }
 
     fn set_bit_flags(&mut self, value: u16) {
@@ -337,7 +337,7 @@ impl CPU {
     pub fn ex(&mut self, source: Operand, destination: Operand) {
         let values = (self.read_operand(source), self.read_operand(destination));
 
-        if let MemoryIndirect(SP) = destination {
+        if destination == MemoryIndirect(SP) {
             self.registers[WZ].set_full(values.1)
         }
 
