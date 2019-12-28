@@ -194,9 +194,13 @@ impl CPU {
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
+
+        if destination != RegisterImplied(A) {
+            self.set_sign_flag(new_value);
+            self.set_zero_flag(new_value);
+            self.set_parity_flag(new_value);
+        }
+
         self.set_bit_flags(new_value);
     }
 
@@ -208,9 +212,13 @@ impl CPU {
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
+
+        if destination != RegisterImplied(A) {
+            self.set_sign_flag(new_value);
+            self.set_zero_flag(new_value);
+            self.set_parity_flag(new_value);
+        }
+
         self.set_bit_flags(new_value);
     }
 
@@ -223,9 +231,13 @@ impl CPU {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
+
+        if destination != RegisterImplied(A) {
+            self.set_sign_flag(new_value);
+            self.set_zero_flag(new_value);
+            self.set_parity_flag(new_value);
+        }
+
         self.set_bit_flags(new_value);
     }
 
@@ -237,9 +249,13 @@ impl CPU {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
+
+        if destination != RegisterImplied(A) {
+            self.set_sign_flag(new_value);
+            self.set_zero_flag(new_value);
+            self.set_parity_flag(new_value);
+        }
+
         self.set_bit_flags(new_value);
     }
 
@@ -468,6 +484,7 @@ impl CPU {
         let new_value = (values.0 & values.1) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
+        self.registers.set_flag(Flag::CARRY, false);
         self.registers.set_flag(Flag::HALF_CARRY, true);
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
@@ -484,6 +501,8 @@ impl CPU {
         let new_value = (values.0 | values.1) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
+        self.registers.set_flag(Flag::CARRY, false);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
@@ -499,6 +518,8 @@ impl CPU {
         let new_value = (values.0 ^ values.1) as u16;
         self.write_operand(RegisterImplied(A), new_value);
 
+        self.registers.set_flag(Flag::CARRY, false);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
@@ -550,7 +571,7 @@ impl CPU {
             }
         }
 
-        self.write_operand(RegisterPairImplied(PC), self.read_operand(source));
+        self.write_operand(RegisterPairImplied(PC), value);
     }
 
     pub fn djnz(&mut self, source: Operand) {
@@ -997,7 +1018,7 @@ impl CPU {
         let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
         self.registers[E] = mem_value;
 
-        let bit_flags_mask = self.registers[A] + mem_value;
+        let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
         self.set_bit_flags(
             (bit_flags_mask & 0b0000_1000 | (bit_flags_mask & 0b0000_0010 << 4)) as u16,
         );
@@ -1067,7 +1088,7 @@ impl CPU {
         let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
         self.registers[E] = mem_value;
 
-        let bit_flags_mask = self.registers[A] + mem_value;
+        let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
         self.set_bit_flags(
             (bit_flags_mask & 0b0000_1000 | (bit_flags_mask & 0b0000_0010 << 4)) as u16,
         );
