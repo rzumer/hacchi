@@ -2352,4 +2352,69 @@ mod tests {
 
         assert_eq!(0xFFFC, cpu.registers[PC].full());
     }
+
+    #[test]
+    fn cpl() {
+        let mut cpu = CPU::default();
+
+        // Set Z and N flags to ensure that they are not cleared.
+        cpu.registers.set_flag(Flag::Z, true);
+        cpu.registers.set_flag(Flag::N, true);
+
+        cpu.cpl();
+        assert_eq!(0xFF, cpu.registers[A]);
+        assert_eq!(Flag::Z as u8 | Flag::H as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.cpl();
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(Flag::Z as u8 | Flag::H as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.registers[A] += 0xAA;
+
+        // Set the S flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::Z, false);
+        cpu.registers.set_flag(Flag::S, true);
+
+        cpu.cpl();
+        assert_eq!(0x55, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::H as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.cpl();
+        assert_eq!(0xAA, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::H as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn scf() {
+        let mut cpu = CPU::default();
+        cpu.registers.set_flag(Flag::N, true);
+
+        // Set the Z flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::Z, true);
+
+        cpu.scf();
+        assert_eq!(Flag::Z as u8 | Flag::C as u8, cpu.registers[F]);
+
+        cpu.registers.set_flag(Flag::Z, false);
+        cpu.registers.set_flag(Flag::H, true);
+
+        cpu.scf();
+        assert_eq!(Flag::C as u8, cpu.registers[F]);
+    }
+
+    #[test]
+    fn ccf() {
+        let mut cpu = CPU::default();
+        cpu.registers.set_flag(Flag::Z, true);
+        cpu.registers.set_flag(Flag::C, true);
+
+        cpu.ccf();
+        assert_eq!(Flag::Z as u8 | Flag::H as u8, cpu.registers[F]);
+
+        cpu.registers.set_flag(Flag::Z, false);
+        cpu.registers.set_flag(Flag::N, true);
+
+        cpu.ccf();
+        assert_eq!(0, cpu.registers[F]);
+    }
 }
