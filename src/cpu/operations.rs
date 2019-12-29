@@ -585,7 +585,7 @@ impl CPU {
             }
         }
 
-        self.write_operand(RegisterPairImplied(PC), value);
+        self.registers[PC].set_full(value);
     }
 
     pub fn djnz(&mut self, source: Operand) {
@@ -2108,7 +2108,8 @@ mod tests {
 
         cpu.jp(RegisterPairImplied(BC), None);
 
-        assert_eq!(cpu.registers[PC].full(), 0xF00F);
+        assert_eq!(0xF00F, cpu.registers[PC].full());
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -2122,7 +2123,8 @@ mod tests {
             Some(Condition::FlagNotSet(Flag::CARRY)),
         );
 
-        assert_eq!(cpu.registers[PC].full(), 0xF00F);
+        assert_eq!(0xF00F, cpu.registers[PC].full());
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -2136,27 +2138,55 @@ mod tests {
             Some(Condition::FlagSet(Flag::CARRY)),
         );
 
-        assert_eq!(cpu.registers[PC].full(), 10);
+        assert_eq!(10, cpu.registers[PC].full());
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
-    fn jr_positive_operand() {
+    fn jr() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[PC].set_full(10);
+        cpu.registers.set_flag(Flag::Z, true);
 
-        cpu.jp(ProgramCounterRelative(5), None);
+        cpu.jp(
+            ProgramCounterRelative(5),
+            Some(Condition::FlagNotSet(Flag::Z)),
+        );
+        assert_eq!(0, cpu.registers[PC].full());
+        cpu.jp(ProgramCounterRelative(5), Some(Condition::FlagSet(Flag::Z)));
+        assert_eq!(5, cpu.registers[PC].full());
 
-        assert_eq!(cpu.registers[PC].full(), 15);
-    }
+        cpu.registers.set_flag(Flag::Z, false);
 
-    #[test]
-    fn jr_negative_operand() {
-        let mut cpu: CPU = CPU::default();
-        cpu.registers[PC].set_full(10);
+        cpu.jp(
+            ProgramCounterRelative(10),
+            Some(Condition::FlagSet(Flag::Z)),
+        );
+        assert_eq!(5, cpu.registers[PC].full());
+        cpu.jp(
+            ProgramCounterRelative(10),
+            Some(Condition::FlagNotSet(Flag::Z)),
+        );
+        assert_eq!(15, cpu.registers[PC].full());
 
-        cpu.jp(ProgramCounterRelative(-5), None);
+        cpu.registers.set_flag(Flag::C, true);
 
-        assert_eq!(cpu.registers[PC].full(), 5);
+        cpu.jp(
+            ProgramCounterRelative(15),
+            Some(Condition::FlagNotSet(Flag::C)),
+        );
+        assert_eq!(15, cpu.registers[PC].full());
+        cpu.jp(
+            ProgramCounterRelative(15),
+            Some(Condition::FlagSet(Flag::C)),
+        );
+        assert_eq!(30, cpu.registers[PC].full());
+
+        cpu.registers.set_flag(Flag::C, false);
+
+        cpu.jp(ProgramCounterRelative(-30), None);
+        assert_eq!(0, cpu.registers[PC].full());
+
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -2166,17 +2196,19 @@ mod tests {
 
         cpu.jp(ProgramCounterRelative(0x10), None);
 
-        assert_eq!(cpu.registers[PC].full(), 0x0E);
+        assert_eq!(0x000E, cpu.registers[PC].full());
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
     fn jr_with_underflow() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[PC].set_full(1);
+        cpu.registers[PC].set_full(0x0001);
 
         cpu.jp(ProgramCounterRelative(-0x10), None);
 
-        assert_eq!(cpu.registers[PC].full(), 0xFFF1);
+        assert_eq!(0xFFF1, cpu.registers[PC].full());
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
