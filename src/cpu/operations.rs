@@ -1462,6 +1462,38 @@ mod tests {
     }
 
     #[test]
+    fn rotate_register_without_carry() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0xA0;
+        cpu.registers[F] = 0xFF;
+
+        cpu.rl(RegisterImplied(A));
+        assert_eq!(0x41, cpu.registers[A]);
+        cpu.rl(RegisterImplied(A));
+        assert_eq!(0x83, cpu.registers[A]);
+        cpu.rr(RegisterImplied(A));
+        assert_eq!(0x41, cpu.registers[A]);
+        cpu.rr(RegisterImplied(A));
+        assert_eq!(0xA0, cpu.registers[A]);
+    }
+
+    #[test]
+    fn rotate_register_with_carry() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0xA0;
+        cpu.registers[F] = 0xFF;
+
+        cpu.rlc(RegisterImplied(A));
+        assert_eq!(0x41, cpu.registers[A]);
+        cpu.rlc(RegisterImplied(A));
+        assert_eq!(0x82, cpu.registers[A]);
+        cpu.rrc(RegisterImplied(A));
+        assert_eq!(0x41, cpu.registers[A]);
+        cpu.rrc(RegisterImplied(A));
+        assert_eq!(0xA0, cpu.registers[A]);
+    }
+
+    #[test]
     fn rl_register_with_carry_on_to_off() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b01000001;
