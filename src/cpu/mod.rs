@@ -88,7 +88,8 @@ impl CPU {
         use InstructionType::*;
 
         // add cycles that were not processed in the last loop
-        let actual_target_cycles = target_cycles.min(std::isize::MAX - self.queued_cycles) + self.queued_cycles;
+        let actual_target_cycles =
+            target_cycles.min(std::isize::MAX - self.queued_cycles) + self.queued_cycles;
 
         let mut elapsed_cycles = 0;
 
