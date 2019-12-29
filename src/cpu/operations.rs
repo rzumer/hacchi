@@ -616,42 +616,43 @@ impl CPU {
     }
 
     pub fn daa(&mut self) {
-        let a_operand = RegisterImplied(A);
-        let current_value = self.read_operand(a_operand);
+        let current_value = self.registers[A];
         let mut new_value = current_value;
 
         let subtract = self.registers.flag(Flag::SUBTRACT);
 
         if current_value & 0x0F > 0x09 || self.registers.flag(Flag::HALF_CARRY) {
             new_value = if subtract {
-                new_value.wrapping_sub(0x06)
+                current_value.wrapping_sub(0x06)
             } else {
-                new_value.wrapping_add(0x06)
+                current_value.wrapping_add(0x06)
             };
         }
 
         if current_value > 0x99 || self.registers.flag(Flag::CARRY) {
             new_value = if subtract {
-                new_value.wrapping_sub(0x60)
+                current_value.wrapping_sub(0x60)
             } else {
-                new_value.wrapping_add(0x60)
+                current_value.wrapping_add(0x60)
             };
+        }
+
+        // set the carry flag if needed, but do not clear it otherwise
+        if current_value > 0x99 {
             self.registers.set_flag(Flag::CARRY, true);
         }
 
         self.registers.set_flag(
             Flag::HALF_CARRY,
-            current_value ^ new_value & (Flag::HALF_CARRY as u16) != 0,
+            (current_value ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
         );
 
-        if current_value != new_value {
-            self.write_operand(a_operand, new_value);
-        }
+        self.registers[A] = new_value;
 
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
+        self.set_sign_flag(new_value as u16);
+        self.set_zero_flag(new_value as u16);
+        self.set_parity_flag(new_value as u16);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn scf(&mut self) {
@@ -1846,57 +1847,64 @@ mod tests {
     #[test]
     fn daa() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0x1A;
+        cpu.registers[A] = 0x15;
+        cpu.registers[B] = 0x27;
 
+        cpu.add(RegisterImplied(B), RegisterImplied(A));
         cpu.daa();
 
-        assert_eq!(cpu.registers[A], 0x20);
-        assert_eq!(cpu.registers.flag(Flag::CARRY), false);
+        assert_eq!(0x42, cpu.registers[A]);
+        assert_eq!(Flag::H as u8 | Flag::PV as u8, cpu.registers[F]);
+
+        cpu.sub(RegisterImplied(B));
+        cpu.daa();
+
+        assert_eq!(0x15, cpu.registers[A]);
+        assert_eq!(Flag::N as u8, cpu.registers[F]);
     }
 
     #[test]
-    fn daa_no_op() {
+    fn daa_already_bcd() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0x98;
+        cpu.registers[A] = 0x90;
 
         cpu.daa();
 
-        assert_eq!(cpu.registers[A], 0x98);
+        // Since flags are cleared before the DAA call, and A is
+        // already a valid BCD value, only flags are affected.
+        assert_eq!(0x90, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F]);
     }
 
     #[test]
     fn daa_with_overflow() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0xA1;
+        cpu.registers[A] = 0x90;
+        cpu.registers[B] = 0x15;
 
+        cpu.add(RegisterImplied(B), RegisterImplied(A));
         cpu.daa();
 
-        assert_eq!(cpu.registers[A], 0x01);
-        assert_eq!(cpu.registers.flag(Flag::CARRY), true);
+        assert_eq!(0x05, cpu.registers[A]);
+        assert_eq!(Flag::PV as u8 | Flag::C as u8, cpu.registers[F]);
+
+        cpu.sub(RegisterImplied(B));
+        cpu.daa();
+
+        assert_eq!(0x90, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8, cpu.registers[F]);
     }
 
     #[test]
-    fn daa_with_underflow() {
-        let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0x12;
-        cpu.registers.set_flag(Flag::CARRY, true);
-        cpu.registers.set_flag(Flag::SUBTRACT, true);
-
-        cpu.daa();
-
-        assert_eq!(cpu.registers[A], 0xB2);
-    }
-
-    #[test]
-    fn daa_from_carry() {
+    fn daa_with_carry() {
         let mut cpu: CPU = CPU::default();
         cpu.registers[A] = 0x23;
         cpu.registers.set_flag(Flag::CARRY, true);
 
         cpu.daa();
 
-        assert_eq!(cpu.registers[A], 0x83);
-        assert_eq!(cpu.registers.flag(Flag::CARRY), true); // should be unaffected
+        assert_eq!(0x83, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::C as u8, cpu.registers[F]);
     }
 
     #[test]
