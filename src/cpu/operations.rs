@@ -509,61 +509,49 @@ impl CPU {
     }
 
     pub fn and(&mut self, source: Operand) {
-        let values = (
-            self.read_operand(source) as u8,
-            self.read_operand(RegisterImplied(A)) as u8,
-        ); // 8-bit only
-        let new_value = (values.0 & values.1) as u16;
-        self.write_operand(RegisterImplied(A), new_value);
+        let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
+        let new_value = values.0 & values.1;
+        self.registers[A] = new_value;
 
         self.registers.set_flag(Flag::CARRY, false);
         self.registers.set_flag(Flag::HALF_CARRY, true);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
+        self.set_sign_flag(new_value as u16);
+        self.set_zero_flag(new_value as u16);
+        self.set_parity_flag(new_value as u16);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn or(&mut self, source: Operand) {
-        let values = (
-            self.read_operand(source) as u8,
-            self.read_operand(RegisterImplied(A)) as u8,
-        ); // 8-bit only
-        let new_value = (values.0 | values.1) as u16;
-        self.write_operand(RegisterImplied(A), new_value);
+        let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
+        let new_value = values.0 | values.1;
+        self.registers[A] = new_value;
 
         self.registers.set_flag(Flag::CARRY, false);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
+        self.set_sign_flag(new_value as u16);
+        self.set_zero_flag(new_value as u16);
+        self.set_parity_flag(new_value as u16);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn xor(&mut self, source: Operand) {
-        let values = (
-            self.read_operand(source) as u8,
-            self.read_operand(RegisterImplied(A)) as u8,
-        ); // 8-bit only
-        let new_value = (values.0 ^ values.1) as u16;
-        self.write_operand(RegisterImplied(A), new_value);
+        let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
+        let new_value = values.0 ^ values.1;
+        self.registers[A] = new_value;
 
         self.registers.set_flag(Flag::CARRY, false);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
+        self.set_sign_flag(new_value as u16);
+        self.set_zero_flag(new_value as u16);
+        self.set_parity_flag(new_value as u16);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn cp(&mut self, source: Operand) {
-        let values = (
-            self.read_operand(source) as u8,
-            self.read_operand(RegisterImplied(A)) as u8,
-        ); // 8-bit only
+        let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
 
         let result = values.1.wrapping_sub(values.0);
         self.registers.set_flag(Flag::CARRY, result > values.1);
@@ -1725,6 +1713,186 @@ mod tests {
     }
 
     #[test]
+    fn and() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[B] = 0x01;
+        cpu.registers[C] = 0x03;
+        cpu.registers[D] = 0x04;
+        cpu.registers[E] = 0x08;
+        cpu.memory[0x00FF] = 0x20;
+        cpu.memory[0xFF00] = 0x10;
+        cpu.registers[IX].set_full(0x00FF);
+        cpu.registers[HL].set_full(0xFF00);
+
+        // Test non-bit flags only.
+        let mask = !(Flag::F3 as u8 | Flag::F5 as u8);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        // Set the N flag to ensure that it is cleared.
+        cpu.registers.set_flag(Flag::SUBTRACT, true);
+
+        cpu.registers[A] = 0xFF;
+        cpu.and(RegisterImplied(A));
+        assert_eq!(0xFF, cpu.registers[A]);
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::PV as u8,
+            cpu.registers[F] & mask
+        );
+
+        cpu.registers[A] = 0xFF;
+        cpu.and(RegisterImplied(B));
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(Flag::H as u8, cpu.registers[F] & mask);
+
+        cpu.registers[A] = 0xFF;
+        cpu.and(RegisterImplied(C));
+        assert_eq!(0x03, cpu.registers[A]);
+        assert_eq!(Flag::H as u8 | Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.registers[A] = 0xFF;
+        cpu.and(RegisterImplied(D));
+        assert_eq!(0x04, cpu.registers[A]);
+        assert_eq!(Flag::H as u8, cpu.registers[F] & mask);
+
+        cpu.registers[A] = 0xFF;
+        cpu.and(RegisterImplied(E));
+        assert_eq!(0x08, cpu.registers[A]);
+        assert_eq!(Flag::H as u8, cpu.registers[F] & mask);
+
+        cpu.registers[A] = 0xFF;
+        cpu.and(MemoryIndirect(HL));
+        assert_eq!(0x10, cpu.registers[A]);
+        assert_eq!(Flag::H as u8, cpu.registers[F] & mask);
+
+        cpu.registers[A] = 0xFF;
+        cpu.and(MemoryIndexed(IX, 0));
+        assert_eq!(0x20, cpu.registers[A]);
+        assert_eq!(Flag::H as u8, cpu.registers[F] & mask);
+
+        cpu.registers[A] = 0xFF;
+        cpu.and(OctetImmediate(0xAA));
+        assert_eq!(0xAA, cpu.registers[A]);
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::PV as u8,
+            cpu.registers[F] & mask
+        );
+    }
+
+    #[test]
+    fn or() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x00;
+        cpu.registers[B] = 0x01;
+        cpu.registers[C] = 0x02;
+        cpu.registers[D] = 0x04;
+        cpu.registers[E] = 0x08;
+        cpu.memory[0x00FF] = 0x20;
+        cpu.memory[0xFF00] = 0x10;
+        cpu.registers[IX].set_full(0x00FF);
+        cpu.registers[HL].set_full(0xFF00);
+
+        // Test non-bit flags only.
+        let mask = !(Flag::F3 as u8 | Flag::F5 as u8);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        // Set the N flag to ensure that it is cleared.
+        cpu.registers.set_flag(Flag::SUBTRACT, true);
+
+        cpu.or(RegisterImplied(A));
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(Flag::Z as u8 | Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.or(RegisterImplied(B));
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.or(RegisterImplied(C));
+        assert_eq!(0x03, cpu.registers[A]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.or(RegisterImplied(D));
+        assert_eq!(0x07, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.or(RegisterImplied(E));
+        assert_eq!(0x0F, cpu.registers[A]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.or(MemoryIndirect(HL));
+        assert_eq!(0x1F, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.or(MemoryIndexed(IX, 0));
+        assert_eq!(0x3F, cpu.registers[A]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.or(OctetImmediate(0x40));
+        assert_eq!(0x7F, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.or(OctetImmediate(0x80));
+        assert_eq!(0xFF, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & mask);
+    }
+
+    #[test]
+    fn xor() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[A] = 0x00;
+        cpu.registers[B] = 0x01;
+        cpu.registers[C] = 0x03;
+        cpu.registers[D] = 0x07;
+        cpu.registers[E] = 0x0F;
+        cpu.memory[0x00FF] = 0x3F;
+        cpu.memory[0xFF00] = 0x1F;
+        cpu.registers[IX].set_full(0x00FF);
+        cpu.registers[HL].set_full(0xFF00);
+
+        // Test non-bit flags only.
+        let mask = !(Flag::F3 as u8 | Flag::F5 as u8);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        // Set the N flag to ensure that it is cleared.
+        cpu.registers.set_flag(Flag::SUBTRACT, true);
+
+        cpu.xor(RegisterImplied(A));
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(Flag::Z as u8 | Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.xor(RegisterImplied(B));
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.xor(RegisterImplied(C));
+        assert_eq!(0x02, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.xor(RegisterImplied(D));
+        assert_eq!(0x05, cpu.registers[A]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.xor(RegisterImplied(E));
+        assert_eq!(0x0A, cpu.registers[A]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.xor(MemoryIndirect(HL));
+        assert_eq!(0x15, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.xor(MemoryIndexed(IX, 0));
+        assert_eq!(0x2A, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.xor(OctetImmediate(0x7F));
+        assert_eq!(0x55, cpu.registers[A]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & mask);
+
+        cpu.xor(OctetImmediate(0xFF));
+        assert_eq!(0xAA, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & mask);
+    }
+
+    #[test]
     fn ex_register_pairs() {
         let mut cpu: CPU = CPU::default();
         cpu.registers[AF].set_full(0x0FF0);
@@ -1892,7 +2060,10 @@ mod tests {
         cpu.daa();
 
         assert_eq!(0x90, cpu.registers[A]);
-        assert_eq!(Flag::S as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8, cpu.registers[F]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F]
+        );
     }
 
     #[test]
