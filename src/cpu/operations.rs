@@ -1152,7 +1152,6 @@ mod tests {
     #[test]
     fn ld_register_to_register() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x10;
 
         cpu.ld(RegisterImplied(B), RegisterImplied(A));
@@ -1162,25 +1161,141 @@ mod tests {
     }
 
     #[test]
-    fn ld_single_register_to_pair() {
+    fn ld_register_pair_to_pair() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0xF0;
-        cpu.registers[BC].set_full(0x0F0F);
+        cpu.registers[BC].set_full(0x0FF0);
 
-        cpu.ld(RegisterImplied(A), RegisterPairImplied(BC));
+        cpu.ld(RegisterPairImplied(BC), RegisterPairImplied(DE));
 
-        assert_eq!(0xF0, cpu.registers[BC].full());
+        assert_eq!(0x0FF0, cpu.registers[BC].full());
+        assert_eq!(0x0FF0, cpu.registers[DE].full());
     }
 
     #[test]
-    fn ld_register_pair_to_single() {
+    fn ld_register_to_memory_indirect() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0x11;
-        cpu.registers[BC].set_full(0x0FF0);
+        cpu.registers[A] = 0x10;
 
-        cpu.ld(RegisterPairImplied(BC), RegisterImplied(A));
+        cpu.ld(RegisterImplied(A), MemoryIndirect(HL));
+
+        assert_eq!(0x10, cpu.registers[A]);
+        assert_eq!(0x10, cpu.memory_at(cpu.registers[HL].full())[0]);
+    }
+
+    #[test]
+    fn ld_memory_indirect_to_register() {
+        let mut cpu: CPU = CPU::default();
+        cpu.memory[0xFF] = 0x10;
+        cpu.registers[HL].set_full(0xFF);
+
+        cpu.ld(MemoryIndirect(HL), RegisterImplied(A));
+
+        assert_eq!(0x10, cpu.memory[cpu.registers[HL].full() as usize]);
+        assert_eq!(0x10, cpu.registers[A]);
+    }
+
+    #[test]
+    fn ld_octet_immediate_to_memory_indexed() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[IX].set_full(0x1010);
+
+        cpu.ld(OctetImmediate(0x10), MemoryIndexed(IX, -5));
+
+        assert_eq!(0x10, cpu.memory[0x1010 - 5]);
+    }
+
+    #[test]
+    fn ld_memory_direct_to_register_pair() {
+        let mut cpu: CPU = CPU::default();
+        cpu.memory[0xFF] = 0x0F;
+        cpu.memory[0xFF + 1] = 0xF0;
+
+        cpu.ld(MemoryDirect(0xFF), RegisterPairImplied(HL));
+
+        assert_eq!(0xF00F, cpu.registers[HL].full());
+    }
+
+    #[test]
+    fn ld_octet_immediate_to_register() {
+        let mut cpu: CPU = CPU::default();
+
+        cpu.ld(OctetImmediate(0xF0), RegisterImplied(A));
 
         assert_eq!(0xF0, cpu.registers[A]);
+    }
+
+    #[test]
+    fn ld_doublet_immediate_to_register_pair() {
+        let mut cpu: CPU = CPU::default();
+
+        cpu.ld(DoubletImmediate(0xF00F), RegisterPairImplied(BC));
+
+        assert_eq!(0xF00F, cpu.registers[BC].full());
+    }
+
+    #[test]
+    fn ld_memory_indexed_to_register() {
+        let mut cpu: CPU = CPU::default();
+        cpu.memory[0xFF] = 0x0F;
+        cpu.registers[IX].set_full(0xFF - 5);
+
+        cpu.ld(MemoryIndexed(IX, 5), RegisterImplied(B));
+
+        assert_eq!(0x0F, cpu.registers[B]);
+    }
+
+    #[test]
+    fn ld_register_to_memory_indexed() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[B] = 0x0F;
+        cpu.registers[IX].set_full(0xFF - 5);
+
+        cpu.ld(RegisterImplied(B), MemoryIndexed(IX, 5));
+
+        assert_eq!(0x0F, cpu.memory[0xFF]);
+    }
+
+    #[test]
+    fn push_register_pairs() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[HL].set_full(0x0FF0);
+        cpu.registers[AF].set_full(0xF00F);
+
+        cpu.push(RegisterPairImplied(AF));
+        cpu.push(RegisterPairImplied(HL));
+
+        // The stack pointer, 0 by default, wraps back around,
+        // decreasing by 2 per pushed register pair.
+        assert_eq!(0xFFFC, cpu.registers[SP].full());
+        assert_eq!(0x0FF0, cpu.registers[HL].full());
+        assert_eq!(0xF00F, cpu.registers[AF].full());
+        assert_eq!(
+            0xF00F,
+            (cpu.memory[0xFFFF] as u16) << 8 | (cpu.memory[0xFFFE] as u16)
+        );
+        assert_eq!(
+            0x0FF0,
+            (cpu.memory[0xFFFD] as u16) << 8 | (cpu.memory[0xFFFC] as u16)
+        );
+    }
+
+    #[test]
+    fn pop_register_pairs() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[SP].set_full(0xFFFC);
+        cpu.memory[0xFFFC] = 0xF0;
+        cpu.memory[0xFFFD] = 0x0F;
+        cpu.memory[0xFFFE] = 0x0F;
+        cpu.memory[0xFFFF] = 0xF0;
+
+        cpu.pop(RegisterPairImplied(AF));
+        cpu.pop(RegisterPairImplied(HL));
+
+        // The stack pointer increases by 2 per popped
+        // register pair and wraps back around to 0.
+        assert_eq!(0x0000, cpu.registers[SP].full());
+        assert_eq!(0xF00F, cpu.registers[HL].full());
+        assert_eq!(0x0FF0, cpu.registers[AF].full());
     }
 
     #[test]
@@ -1296,25 +1411,58 @@ mod tests {
     }
 
     #[test]
-    fn add_register_to_register() {
+    fn add_to_register() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0x01;
-        cpu.registers[B] = 0x10;
+        cpu.registers[A] = 0x0F;
+        cpu.registers[B] = 0xE0;
+        cpu.registers[C] = 0x80;
+        cpu.registers[D] = 0xFF;
+        cpu.registers[E] = 0x40;
+        cpu.memory[0x00FF] = 0x33;
+        cpu.memory[0xFF00] = 0x80;
+        cpu.registers[IX].set_full(0x00FF);
+        cpu.registers[HL].set_full(0xFF00);
+
+        // Test non-bit flags only.
+        let mask = !(Flag::F3 as u8 | Flag::F5 as u8);
+        assert_eq!(0, cpu.registers[F] & mask);
+
+        cpu.add(RegisterImplied(A), RegisterImplied(A));
+        assert_eq!(0x1E, cpu.registers[A]);
+        assert_eq!(Flag::H as u8, cpu.registers[F] & mask);
 
         cpu.add(RegisterImplied(B), RegisterImplied(A));
+        assert_eq!(0xFE, cpu.registers[A]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & mask);
 
-        assert_eq!(0x11, cpu.registers[A]);
-    }
+        cpu.registers[A] = 0x81;
+        cpu.add(RegisterImplied(C), RegisterImplied(A));
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(Flag::C as u8 | Flag::PV as u8, cpu.registers[F] & mask);
 
-    #[test]
-    fn add_register_to_register_wrapping() {
-        let mut cpu: CPU = CPU::default();
-        cpu.registers[A] = 0xFE;
-        cpu.registers[B] = 0x10;
+        cpu.add(RegisterImplied(D), RegisterImplied(A));
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(
+            Flag::C as u8 | Flag::H as u8 | Flag::Z as u8,
+            cpu.registers[F] & mask
+        );
 
-        cpu.add(RegisterImplied(B), RegisterImplied(A));
+        cpu.add(RegisterImplied(E), RegisterImplied(A));
+        assert_eq!(0x40, cpu.registers[A]);
+        assert_eq!(0x00, cpu.registers[F]);
+        assert_eq!(0, cpu.registers[F] & mask);
 
-        assert_eq!(0x10 - (0xFF - 0xFE + 1), cpu.registers[A]);
+        cpu.add(MemoryIndirect(HL), RegisterImplied(A));
+        assert_eq!(0xC0, cpu.registers[A]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & mask);
+
+        cpu.add(MemoryIndexed(IX, 0), RegisterImplied(A));
+        assert_eq!(0xF3, cpu.registers[A]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & mask);
+
+        cpu.add(OctetImmediate(0x44), RegisterImplied(A));
+        assert_eq!(0x37, cpu.registers[A]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & mask);
     }
 
     #[test]
@@ -1337,6 +1485,34 @@ mod tests {
         cpu.sub(RegisterImplied(B));
 
         assert_eq!(0xFF - 0x10 + 0x01 + 1, cpu.registers[A]);
+    }
+
+    #[test]
+    fn adc_register_pair_to_pair_without_carry() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[BC].set_full(0x2389);
+        cpu.registers[HL].set_full(0x10F1);
+
+        cpu.adc(RegisterPairImplied(BC), RegisterPairImplied(HL));
+
+        assert_eq!(0x2389_u16.wrapping_add(0x10F1), cpu.registers[HL].full());
+        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+    }
+
+    #[test]
+    fn adc_register_pair_to_pair_with_carry() {
+        let mut cpu: CPU = CPU::default();
+        cpu.registers[BC].set_full(0x2389);
+        cpu.registers[HL].set_full(0x10F1);
+        cpu.registers.set_flag(Flag::CARRY, true);
+
+        cpu.adc(RegisterPairImplied(BC), RegisterPairImplied(HL));
+
+        assert_eq!(
+            0x2389_u16.wrapping_add(0x10F1 + 1),
+            cpu.registers[HL].full()
+        );
+        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
