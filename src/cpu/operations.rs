@@ -590,9 +590,7 @@ impl CPU {
 
     pub fn djnz(&mut self, source: Operand) {
         // B is decremented without affecting flags.
-        let b_operand = RegisterImplied(B);
-        let b_value = self.read_operand(b_operand);
-        self.write_operand(b_operand, b_value.wrapping_sub(1));
+        self.registers[B] = self.registers[B].wrapping_sub(1);
 
         if self.registers[B] != 0 {
             self.jp(source, None);
@@ -2248,35 +2246,25 @@ mod tests {
     }
 
     #[test]
-    fn djnz_positive_operand() {
+    fn djnz() {
         let mut cpu: CPU = CPU::default();
-        cpu.registers[B] = 2;
-        cpu.registers[PC].set_full(10);
+        cpu.registers[A] = 0;
+        cpu.registers[B] = 3;
 
-        cpu.djnz(ProgramCounterRelative(5));
+        while cpu.registers[B] > 1 {
+            cpu.djnz(ProgramCounterRelative(1));
+            cpu.registers[A] += 1;
 
-        assert_eq!(15, cpu.registers[PC].full());
-    }
+            assert_eq!(3 - cpu.registers[B] as u16, cpu.registers[PC].full());
+            assert_eq!(3 - cpu.registers[B], cpu.registers[A]);
+            assert_eq!(0, cpu.registers[F]);
+        }
 
-    #[test]
-    fn djnz_negative_operand() {
-        let mut cpu: CPU = CPU::default();
-        cpu.registers[B] = 2;
-        cpu.registers[PC].set_full(10);
-
-        cpu.djnz(ProgramCounterRelative(-5));
-
-        assert_eq!(5, cpu.registers[PC].full());
-    }
-
-    #[test]
-    fn djnz_no_op() {
-        let mut cpu: CPU = CPU::default();
-        cpu.registers[B] = 1;
-
-        cpu.djnz(ProgramCounterRelative(10));
-
-        assert_eq!(0, cpu.registers[PC].full());
+        cpu.djnz(ProgramCounterRelative(1));
+        assert_eq!(2, cpu.registers[PC].full());
+        assert_eq!(2, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[B]);
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
