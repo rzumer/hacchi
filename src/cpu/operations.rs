@@ -1140,7 +1140,7 @@ mod tests {
 
     #[test]
     fn ld_register_to_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[B] = 0x10;
 
         cpu.ld(RegisterImplied(B), RegisterImplied(A));
@@ -1151,7 +1151,7 @@ mod tests {
 
     #[test]
     fn ld_register_pair_to_pair() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[BC].set_full(0x0FF0);
 
         cpu.ld(RegisterPairImplied(BC), RegisterPairImplied(DE));
@@ -1162,7 +1162,7 @@ mod tests {
 
     #[test]
     fn ld_register_to_memory_indirect() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x10;
 
         cpu.ld(RegisterImplied(A), MemoryIndirect(HL));
@@ -1173,7 +1173,7 @@ mod tests {
 
     #[test]
     fn ld_memory_indirect_to_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.memory[0xFF] = 0x10;
         cpu.registers[HL].set_full(0xFF);
 
@@ -1185,7 +1185,7 @@ mod tests {
 
     #[test]
     fn ld_octet_immediate_to_memory_indexed() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[IX].set_full(0x1010);
 
         cpu.ld(OctetImmediate(0x10), MemoryIndexed(IX, -5));
@@ -1195,7 +1195,7 @@ mod tests {
 
     #[test]
     fn ld_memory_direct_to_register_pair() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.memory[0xFF] = 0x0F;
         cpu.memory[0xFF + 1] = 0xF0;
 
@@ -1206,7 +1206,7 @@ mod tests {
 
     #[test]
     fn ld_octet_immediate_to_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
 
         cpu.ld(OctetImmediate(0xF0), RegisterImplied(A));
 
@@ -1215,7 +1215,7 @@ mod tests {
 
     #[test]
     fn ld_doublet_immediate_to_register_pair() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
 
         cpu.ld(DoubletImmediate(0xF00F), RegisterPairImplied(BC));
 
@@ -1224,7 +1224,7 @@ mod tests {
 
     #[test]
     fn ld_memory_indexed_to_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.memory[0xFF] = 0x0F;
         cpu.registers[IX].set_full(0xFF - 5);
 
@@ -1235,7 +1235,7 @@ mod tests {
 
     #[test]
     fn ld_register_to_memory_indexed() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[B] = 0x0F;
         cpu.registers[IX].set_full(0xFF - 5);
 
@@ -1246,7 +1246,7 @@ mod tests {
 
     #[test]
     fn push_register_pairs() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[HL].set_full(0x0FF0);
         cpu.registers[AF].set_full(0xF00F);
 
@@ -1270,7 +1270,7 @@ mod tests {
 
     #[test]
     fn pop_register_pairs() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[SP].set_full(0xFFFC);
         cpu.memory[0xFFFC] = 0xF0;
         cpu.memory[0xFFFD] = 0x0F;
@@ -1289,7 +1289,7 @@ mod tests {
 
     #[test]
     fn inc_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x00;
         cpu.registers[B] = 0x0F;
         cpu.registers[C] = 0x7F;
@@ -1312,7 +1312,7 @@ mod tests {
 
     #[test]
     fn inc_register_pair() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[HL].set_full(0x1111);
         cpu.registers[IX].set_full(0x0FFF);
 
@@ -1327,7 +1327,7 @@ mod tests {
 
     #[test]
     fn inc_register_with_overflow() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0xFF;
 
         cpu.inc(RegisterImplied(A));
@@ -1337,7 +1337,7 @@ mod tests {
 
     #[test]
     fn inc_register_with_carry() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x00;
 
         // Set the carry flag to ensure that it is not reset.
@@ -1350,7 +1350,7 @@ mod tests {
 
     #[test]
     fn inc_memory() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.memory[0x00FF] = 0x7F;
         cpu.memory[0xFF00] = 0x3E;
         cpu.registers[IX].set_full(0x00FF);
@@ -1370,7 +1370,7 @@ mod tests {
 
     #[test]
     fn dec_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x10;
         cpu.registers[C] = 0x80;
@@ -1399,7 +1399,7 @@ mod tests {
 
     #[test]
     fn dec_register_pair() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[HL].set_full(0x1112);
         cpu.registers[IX].set_full(0x1000);
 
@@ -1414,7 +1414,7 @@ mod tests {
 
     #[test]
     fn dec_register_with_overflow() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x00;
 
         cpu.dec(RegisterImplied(A));
@@ -1427,7 +1427,7 @@ mod tests {
 
     #[test]
     fn dec_register_with_carry() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x01;
 
         // Set the carry flag to ensure that it is not reset.
@@ -1443,7 +1443,7 @@ mod tests {
 
     #[test]
     fn dec_memory() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.memory[0x00FF] = 0x80;
         cpu.memory[0xFF00] = 0x3F;
         cpu.registers[IX].set_full(0x00FF);
@@ -1463,7 +1463,7 @@ mod tests {
 
     #[test]
     fn rl_register_with_carry_on_to_off() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0b01000001;
         cpu.registers.set_flag(Flag::CARRY, true);
 
@@ -1475,7 +1475,7 @@ mod tests {
 
     #[test]
     fn rl_register_with_carry_off_to_on() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000001;
         cpu.registers.set_flag(Flag::CARRY, false);
 
@@ -1487,7 +1487,7 @@ mod tests {
 
     #[test]
     fn rlc_register_without_carry() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0b01000001;
 
         cpu.rlc(RegisterImplied(A));
@@ -1498,7 +1498,7 @@ mod tests {
 
     #[test]
     fn rlc_register_with_carry() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000001;
 
         cpu.rlc(RegisterImplied(A));
@@ -1509,7 +1509,7 @@ mod tests {
 
     #[test]
     fn rr_register_with_carry_on_to_off() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000010;
         cpu.registers.set_flag(Flag::CARRY, true);
 
@@ -1521,7 +1521,7 @@ mod tests {
 
     #[test]
     fn rr_register_with_carry_off_to_on() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000001;
         cpu.registers.set_flag(Flag::CARRY, false);
 
@@ -1533,7 +1533,7 @@ mod tests {
 
     #[test]
     fn rrc_register_without_carry() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000010;
 
         cpu.rrc(RegisterImplied(A));
@@ -1544,7 +1544,7 @@ mod tests {
 
     #[test]
     fn rrc_register_with_carry() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000001;
 
         cpu.rrc(RegisterImplied(A));
@@ -1555,7 +1555,7 @@ mod tests {
 
     #[test]
     fn add_to_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x0F;
         cpu.registers[B] = 0xE0;
         cpu.registers[C] = 0x80;
@@ -1608,7 +1608,7 @@ mod tests {
 
     #[test]
     fn adc_to_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x00;
         cpu.registers[B] = 0x41;
         cpu.registers[C] = 0x61;
@@ -1666,7 +1666,7 @@ mod tests {
 
     #[test]
     fn sub_from_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x04;
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0xF8;
@@ -1737,7 +1737,7 @@ mod tests {
 
     #[test]
     fn sbc_from_register() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x04;
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0xF8;
@@ -1811,7 +1811,7 @@ mod tests {
 
     #[test]
     fn cp() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x04;
         cpu.registers[B] = 0x05;
         cpu.registers[C] = 0x03;
@@ -1878,7 +1878,7 @@ mod tests {
 
     #[test]
     fn and() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0x03;
         cpu.registers[D] = 0x04;
@@ -1943,7 +1943,7 @@ mod tests {
 
     #[test]
     fn or() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x00;
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0x02;
@@ -2002,7 +2002,7 @@ mod tests {
 
     #[test]
     fn xor() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x00;
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0x03;
@@ -2061,7 +2061,7 @@ mod tests {
 
     #[test]
     fn ex_register_pairs() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[AF].set_full(0x0FF0);
         cpu.registers[AF_].set_full(0xF00F);
 
@@ -2073,7 +2073,7 @@ mod tests {
 
     #[test]
     fn exx() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[BC].set_full(0x8000);
         cpu.registers[BC_].set_full(0xF000);
         cpu.registers[DE].set_full(0x0800);
@@ -2102,7 +2102,7 @@ mod tests {
 
     #[test]
     fn jp_unconditional() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[PC].set_full(10);
         cpu.registers[BC].set_full(0xF00F);
 
@@ -2114,7 +2114,7 @@ mod tests {
 
     #[test]
     fn jp_conditional() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[PC].set_full(10);
         cpu.registers[BC].set_full(0xF00F);
 
@@ -2129,7 +2129,7 @@ mod tests {
 
     #[test]
     fn jp_no_op() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[PC].set_full(10);
         cpu.registers[BC].set_full(0xF00F);
 
@@ -2144,7 +2144,7 @@ mod tests {
 
     #[test]
     fn jr() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers.set_flag(Flag::Z, true);
 
         cpu.jp(
@@ -2191,7 +2191,7 @@ mod tests {
 
     #[test]
     fn jr_with_overflow() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[PC].set_full(0xFFFE);
 
         cpu.jp(ProgramCounterRelative(0x10), None);
@@ -2202,7 +2202,7 @@ mod tests {
 
     #[test]
     fn jr_with_underflow() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[PC].set_full(0x0001);
 
         cpu.jp(ProgramCounterRelative(-0x10), None);
@@ -2213,7 +2213,7 @@ mod tests {
 
     #[test]
     fn daa() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x15;
         cpu.registers[B] = 0x27;
 
@@ -2232,7 +2232,7 @@ mod tests {
 
     #[test]
     fn daa_already_bcd() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x90;
 
         cpu.daa();
@@ -2245,7 +2245,7 @@ mod tests {
 
     #[test]
     fn daa_with_overflow() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x90;
         cpu.registers[B] = 0x15;
 
@@ -2267,7 +2267,7 @@ mod tests {
 
     #[test]
     fn daa_with_carry() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0x23;
         cpu.registers.set_flag(Flag::CARRY, true);
 
@@ -2279,7 +2279,7 @@ mod tests {
 
     #[test]
     fn djnz() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[A] = 0;
         cpu.registers[B] = 3;
 
@@ -2301,7 +2301,7 @@ mod tests {
 
     #[test]
     fn djnz_with_overflow() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(0xFFFE);
 
@@ -2312,7 +2312,7 @@ mod tests {
 
     #[test]
     fn djnz_with_underflow() {
-        let mut cpu: CPU = CPU::default();
+        let mut cpu = CPU::default();
         cpu.registers[B] = 2;
         cpu.registers[PC].set_full(1);
 
