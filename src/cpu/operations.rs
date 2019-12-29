@@ -1003,7 +1003,8 @@ impl CPU {
 
         self.set_sign_flag(new_value as u16);
         self.set_zero_flag(new_value as u16);
-        let set_half_carry = (self.registers[A] ^ mem_value ^ new_value) != 0;
+        let set_half_carry =
+            (self.registers[A] ^ mem_value ^ new_value) & (Flag::HALF_CARRY as u8) != 0;
         self.registers.set_flag(Flag::HALF_CARRY, set_half_carry);
         self.registers.set_flag(Flag::SUBTRACT, true);
 
@@ -1075,7 +1076,8 @@ impl CPU {
 
         self.set_sign_flag(new_value as u16);
         self.set_zero_flag(new_value as u16);
-        let set_half_carry = (self.registers[A] ^ mem_value ^ new_value) != 0;
+        let set_half_carry =
+            (self.registers[A] ^ mem_value ^ new_value) & (Flag::HALF_CARRY as u8) != 0;
         self.registers.set_flag(Flag::HALF_CARRY, set_half_carry);
         self.registers.set_flag(Flag::SUBTRACT, true);
 
@@ -2576,5 +2578,156 @@ mod tests {
         assert_eq!(0x02, cpu.memory[0x2001]);
         assert_eq!(0x03, cpu.memory[0x2002]);
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn cpi() {
+        let mut cpu = CPU::default();
+        cpu.memory[0x1000] = 0x01;
+        cpu.memory[0x1001] = 0x02;
+        cpu.memory[0x1002] = 0x03;
+        cpu.memory[0x1003] = 0x04;
+
+        cpu.registers[HL].set_full(0x1000);
+        cpu.registers[BC].set_full(0x0004);
+        cpu.registers[A] = 0x03;
+
+        cpu.cpi();
+        assert_eq!(0x1001, cpu.registers[HL].full());
+        assert_eq!(0x0003, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::PV as u8 | Flag::N as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        // Set the C flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::C, true);
+
+        cpu.cpi();
+        assert_eq!(0x1002, cpu.registers[HL].full());
+        assert_eq!(0x0002, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::PV as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.cpi();
+        assert_eq!(0x1003, cpu.registers[HL].full());
+        assert_eq!(0x0001, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.cpi();
+        assert_eq!(0x1004, cpu.registers[HL].full());
+        assert_eq!(0x0000, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn cpir() {
+        let mut cpu = CPU::default();
+        cpu.memory[0x1000] = 0x01;
+        cpu.memory[0x1001] = 0x02;
+        cpu.memory[0x1002] = 0x03;
+        cpu.memory[0x1003] = 0x04;
+
+        cpu.registers[HL].set_full(0x1000);
+        cpu.registers[BC].set_full(0x0004);
+        cpu.registers[A] = 0x03;
+
+        cpu.cpir();
+        assert_eq!(0x1003, cpu.registers[HL].full());
+        assert_eq!(0x0001, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::N as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.cpir();
+        assert_eq!(0x1004, cpu.registers[HL].full());
+        assert_eq!(0x0000, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::N as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn cpd() {
+        let mut cpu = CPU::default();
+        cpu.memory[0x1000] = 0x01;
+        cpu.memory[0x1001] = 0x02;
+        cpu.memory[0x1002] = 0x03;
+        cpu.memory[0x1003] = 0x04;
+
+        cpu.registers[HL].set_full(0x1003);
+        cpu.registers[BC].set_full(0x0004);
+        cpu.registers[A] = 0x02;
+
+        cpu.cpd();
+        assert_eq!(0x1002, cpu.registers[HL].full());
+        assert_eq!(0x0003, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::PV as u8 | Flag::N as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        // Set the C flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::C, true);
+
+        cpu.cpd();
+        assert_eq!(0x1001, cpu.registers[HL].full());
+        assert_eq!(0x0002, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.cpd();
+        assert_eq!(0x1000, cpu.registers[HL].full());
+        assert_eq!(0x0001, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.cpd();
+        assert_eq!(0x0FFF, cpu.registers[HL].full());
+        assert_eq!(0x0000, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn cpdr() {
+        let mut cpu = CPU::default();
+        cpu.memory[0x1000] = 0x01;
+        cpu.memory[0x1001] = 0x02;
+        cpu.memory[0x1002] = 0x03;
+        cpu.memory[0x1003] = 0x04;
+
+        cpu.registers[HL].set_full(0x1003);
+        cpu.registers[BC].set_full(0x0004);
+        cpu.registers[A] = 0x02;
+
+        cpu.cpdr();
+        assert_eq!(0x1000, cpu.registers[HL].full());
+        assert_eq!(0x0001, cpu.registers[BC].full());
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::N as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.cpdr();
+        assert_eq!(0x0FFF, cpu.registers[HL].full());
+        assert_eq!(0x0000, cpu.registers[BC].full());
+        assert_eq!(Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 }
