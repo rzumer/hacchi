@@ -3236,4 +3236,74 @@ mod tests {
             cpu.registers[F] & DOCUMENTED_FLAGS
         );
     }
+
+    #[test]
+    fn rld() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0x14;
+        cpu.registers[HL].set_full(0x1000);
+        cpu.memory[0x1000] = 0x23;
+
+        cpu.rld();
+        assert_eq!(0x12, cpu.registers[A]);
+        assert_eq!(0x34, cpu.memory[0x1000]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.registers[A] = 0xFE;
+        cpu.memory[0x1000] = 0x00;
+
+        cpu.rld();
+        assert_eq!(0xF0, cpu.registers[A]);
+        assert_eq!(0x0E, cpu.memory[0x1000]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.registers[A] = 0x01;
+        cpu.memory[0x1000] = 0x00;
+
+        // Set the C flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::C, true);
+
+        cpu.rld();
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(0x01, cpu.memory[0x1000]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn rrd() {
+        let mut cpu = CPU::default();
+        cpu.registers[HL].set_full(0x1000);
+        cpu.registers[A] = 0x12;
+        cpu.memory[0x1000] = 0x34;
+
+        cpu.rrd();
+        assert_eq!(0x14, cpu.registers[A]);
+        assert_eq!(0x23, cpu.memory[0x1000]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.registers[A] = 0xF0;
+        cpu.memory[0x1000] = 0x0E;
+
+        cpu.rrd();
+        assert_eq!(0xFE, cpu.registers[A]);
+        assert_eq!(0x00, cpu.memory[0x1000]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.registers[A] = 0x00;
+        cpu.memory[0x1000] = 0x01;
+
+        // Set the C flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::C, true);
+
+        cpu.rrd();
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(0x00, cpu.memory[0x1000]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
 }
