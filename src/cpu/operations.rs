@@ -41,16 +41,18 @@ impl CPU {
             MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
                 let memory =
                     self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
-                    u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
+                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
             }
             MemoryIndirectBit(reg, bit) => {
                 let memory = self.memory_at(self.registers[reg].full());
-                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])]) & (1 << bit)
+                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
+                    & (1 << bit)
             }
             MemoryIndexedBit(reg, idx, bit) | MemoryIndexedBitAndRegister(reg, idx, bit, _) => {
                 let memory =
                     self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
-                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])]) & (1 << bit)
+                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
+                    & (1 << bit)
             }
             ProgramCounterRelative(val) => self.registers[PC].full().wrapping_add(val as u16),
             PortDirect(val) => self.read_port(val) as u16,
@@ -84,21 +86,20 @@ impl CPU {
                 let memory = self.memory_at_mut(self.registers[reg].full());
 
                 memory[0] = value as u8;
-                if memory.len() == 1 {
-                    self.memory[0] = (value >> 8) as u8;
-                } else {
-                    memory[1] = (value >> 8) as u8;
+
+                if reg != HL {
+                    if memory.len() == 1 {
+                        self.memory[0] = (value >> 8) as u8;
+                    } else {
+                        memory[1] = (value >> 8) as u8;
+                    }
                 }
             }
             MemoryIndexed(reg, idx) => {
                 let memory =
                     self.memory_at_mut((self.registers[reg].full() as i32 + idx as i32) as u16);
+                // Indexed memory writes are 8-bit only.
                 memory[0] = value as u8;
-                if memory.len() == 1 {
-                    self.memory[0] = (value >> 8) as u8;
-                } else {
-                    memory[1] = (value >> 8) as u8;
-                }
             }
             MemoryIndexedAndRegister(reg_in, idx, reg_out) => {
                 self.write_operand(MemoryIndexed(reg_in, idx), value);
@@ -141,7 +142,17 @@ impl CPU {
 
     pub fn ld(&mut self, source: Operand, destination: Operand) {
         let new_value = self.read_operand(source);
-        self.write_operand(destination, new_value);
+
+        match destination {
+            MemoryIndirect(_) => {
+                // Only the first byte in memory needs to be modified.
+                let current_value = self.read_operand(destination);
+                self.write_operand(destination, current_value & 0xFF00 | new_value & 0x00FF);
+            }
+            _ => {
+                self.write_operand(destination, new_value);
+            }
+        }
 
         // TODO: handle the "LD A, [I|R] quirk" described in MAME for NMOS Z80"
         match source {
@@ -1233,11 +1244,15 @@ mod tests {
     fn ld_register_to_memory_indirect() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0x10;
+        cpu.registers[HL].set_full(0x1111);
+        cpu.memory[0x1111] = 0x0F;
+        cpu.memory[0x1112] = 0xF0;
 
         cpu.ld(RegisterImplied(A), MemoryIndirect(HL));
 
         assert_eq!(0x10, cpu.registers[A]);
-        assert_eq!(0x10, cpu.memory_at(cpu.registers[HL].full())[0]);
+        assert_eq!(0x10, cpu.memory[0x1111]);
+        assert_eq!(0xF0, cpu.memory[0x1112]);
         assert_eq!(0, cpu.registers[F]);
     }
 
@@ -1471,16 +1486,20 @@ mod tests {
     fn inc_memory() {
         let mut cpu = CPU::default();
         cpu.memory[0x00FF] = 0x7F;
+        cpu.memory[0x0100] = 0xF7;
         cpu.memory[0xFF00] = 0x3E;
+        cpu.memory[0xFF01] = 0xE3;
         cpu.registers[IX].set_full(0x00FF);
         cpu.registers[HL].set_full(0xFF00);
 
         cpu.inc(MemoryIndirect(HL));
         assert_eq!(0x3F, cpu.memory[0xFF00]);
+        assert_eq!(0xE3, cpu.memory[0xFF01]);
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.inc(MemoryIndexed(IX, 0));
         assert_eq!(0x80, cpu.memory[0x00FF]);
+        assert_eq!(0xF7, cpu.memory[0x0100]);
         assert_eq!(
             Flag::S as u8 | Flag::H as u8 | Flag::PV as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -1564,16 +1583,20 @@ mod tests {
     fn dec_memory() {
         let mut cpu = CPU::default();
         cpu.memory[0x00FF] = 0x80;
+        cpu.memory[0x0100] = 0x08;
         cpu.memory[0xFF00] = 0x3F;
+        cpu.memory[0xFF01] = 0xF3;
         cpu.registers[IX].set_full(0x00FF);
         cpu.registers[HL].set_full(0xFF00);
 
         cpu.dec(MemoryIndirect(HL));
         assert_eq!(0x3E, cpu.memory[0xFF00]);
+        assert_eq!(0xF3, cpu.memory[0xFF01]);
         assert_eq!(Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.dec(MemoryIndexed(IX, 0));
         assert_eq!(0x7F, cpu.memory[0x00FF]);
+        assert_eq!(0x08, cpu.memory[0x0100]);
         assert_eq!(
             Flag::H as u8 | Flag::PV as u8 | Flag::N as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
