@@ -197,6 +197,19 @@ impl CPU {
         self.set_bit_flags(new_value);
     }
 
+    pub fn rla(&mut self) {
+        let current_value = self.registers[A];
+        let current_carry = self.registers.flag(Flag::CARRY);
+        let new_value = current_value << 1 | current_carry as u8;
+        self.registers[A] = new_value;
+
+        self.registers
+            .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.set_bit_flags(new_value as u16);
+    }
+
     pub fn rl(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination) as u8; // always 8-bit
         let current_carry = self.registers.flag(Flag::CARRY);
@@ -208,13 +221,22 @@ impl CPU {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        if destination != RegisterImplied(A) {
-            self.set_sign_flag(new_value);
-            self.set_zero_flag(new_value);
-            self.set_parity_flag(new_value);
-        }
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
 
         self.set_bit_flags(new_value);
+    }
+
+    pub fn rlca(&mut self) {
+        let current_value = self.registers[A];
+        let new_value = current_value << 1 | current_value >> 7;
+        self.registers[A] = new_value;
+
+        self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn rlc(&mut self, destination: Operand) {
@@ -226,13 +248,23 @@ impl CPU {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        if destination != RegisterImplied(A) {
-            self.set_sign_flag(new_value);
-            self.set_zero_flag(new_value);
-            self.set_parity_flag(new_value);
-        }
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
 
         self.set_bit_flags(new_value);
+    }
+
+    pub fn rra(&mut self) {
+        let current_value = self.registers[A];
+        let current_carry = self.registers.flag(Flag::CARRY);
+        let new_value = current_value >> 1 | ((current_carry as u8) << 7);
+        self.registers[A] = new_value;
+
+        self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn rr(&mut self, destination: Operand) {
@@ -245,13 +277,22 @@ impl CPU {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        if destination != RegisterImplied(A) {
-            self.set_sign_flag(new_value);
-            self.set_zero_flag(new_value);
-            self.set_parity_flag(new_value);
-        }
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
 
         self.set_bit_flags(new_value);
+    }
+
+    pub fn rrca(&mut self) {
+        let current_value = self.registers[A];
+        let new_value = current_value >> 1 | (current_value & 1) << 7;
+        self.registers[A] = new_value;
+
+        self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn rrc(&mut self, destination: Operand) {
@@ -263,11 +304,9 @@ impl CPU {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        if destination != RegisterImplied(A) {
-            self.set_sign_flag(new_value);
-            self.set_zero_flag(new_value);
-            self.set_parity_flag(new_value);
-        }
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
 
         self.set_bit_flags(new_value);
     }
@@ -1528,122 +1567,288 @@ mod tests {
     #[test]
     fn rotate_register_without_carry() {
         let mut cpu = CPU::default();
-        cpu.registers[A] = 0xA0;
-        cpu.registers[F] = 0xFF;
+        cpu.registers[A] = 0x01;
+        cpu.registers[B] = 0xFF;
+        cpu.registers[C] = 0x03;
+        cpu.registers[D] = 0xFE;
+        cpu.registers[E] = 0x11;
+        cpu.registers[H] = 0x3F;
+        cpu.registers[L] = 0x70;
+
+        cpu.rr(RegisterImplied(A));
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
 
         cpu.rl(RegisterImplied(A));
-        assert_eq!(0x41, cpu.registers[A]);
-        cpu.rl(RegisterImplied(A));
-        assert_eq!(0x83, cpu.registers[A]);
-        cpu.rr(RegisterImplied(A));
-        assert_eq!(0x41, cpu.registers[A]);
-        cpu.rr(RegisterImplied(A));
-        assert_eq!(0xA0, cpu.registers[A]);
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rr(RegisterImplied(B));
+        assert_eq!(0x7F, cpu.registers[B]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rl(RegisterImplied(B));
+        assert_eq!(0xFF, cpu.registers[B]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rl(RegisterImplied(C));
+        assert_eq!(0x06, cpu.registers[C]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rr(RegisterImplied(C));
+        assert_eq!(0x03, cpu.registers[C]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rl(RegisterImplied(D));
+        assert_eq!(0xFC, cpu.registers[D]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rr(RegisterImplied(D));
+        assert_eq!(0xFE, cpu.registers[D]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rr(RegisterImplied(E));
+        assert_eq!(0x08, cpu.registers[E]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rl(RegisterImplied(E));
+        assert_eq!(0x11, cpu.registers[E]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rl(RegisterImplied(H));
+        assert_eq!(0x7E, cpu.registers[H]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rr(RegisterImplied(H));
+        assert_eq!(0x3F, cpu.registers[H]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rl(RegisterImplied(L));
+        assert_eq!(0xE0, cpu.registers[L]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rr(RegisterImplied(L));
+        assert_eq!(0x70, cpu.registers[L]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
     fn rotate_register_with_carry() {
         let mut cpu = CPU::default();
-        cpu.registers[A] = 0xA0;
-        cpu.registers[F] = 0xFF;
+        cpu.registers[A] = 0x01;
+        cpu.registers[B] = 0xFF;
+        cpu.registers[C] = 0x03;
+        cpu.registers[D] = 0xFE;
+        cpu.registers[E] = 0x11;
+        cpu.registers[H] = 0x3F;
+        cpu.registers[L] = 0x70;
+
+        cpu.rrc(RegisterImplied(A));
+        assert_eq!(0x80, cpu.registers[A]);
+        assert_eq!(
+            Flag::S as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
 
         cpu.rlc(RegisterImplied(A));
-        assert_eq!(0x41, cpu.registers[A]);
-        cpu.rlc(RegisterImplied(A));
-        assert_eq!(0x82, cpu.registers[A]);
-        cpu.rrc(RegisterImplied(A));
-        assert_eq!(0x41, cpu.registers[A]);
-        cpu.rrc(RegisterImplied(A));
-        assert_eq!(0xA0, cpu.registers[A]);
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rrc(RegisterImplied(B));
+        assert_eq!(0xFF, cpu.registers[B]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rlc(RegisterImplied(B));
+        assert_eq!(0xFF, cpu.registers[B]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rlc(RegisterImplied(C));
+        assert_eq!(0x06, cpu.registers[C]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rrc(RegisterImplied(C));
+        assert_eq!(0x03, cpu.registers[C]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rlc(RegisterImplied(D));
+        assert_eq!(0xFD, cpu.registers[D]);
+        assert_eq!(
+            Flag::S as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rrc(RegisterImplied(D));
+        assert_eq!(0xFE, cpu.registers[D]);
+        assert_eq!(
+            Flag::S as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rrc(RegisterImplied(E));
+        assert_eq!(0x88, cpu.registers[E]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rlc(RegisterImplied(E));
+        assert_eq!(0x11, cpu.registers[E]);
+        assert_eq!(
+            Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rlc(RegisterImplied(H));
+        assert_eq!(0x7E, cpu.registers[H]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rrc(RegisterImplied(H));
+        assert_eq!(0x3F, cpu.registers[H]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rlc(RegisterImplied(L));
+        assert_eq!(0xE0, cpu.registers[L]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rrc(RegisterImplied(L));
+        assert_eq!(0x70, cpu.registers[L]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
-    fn rl_register_with_carry_on_to_off() {
+    fn rotate_accumulator_without_carry() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0x01;
+
+        cpu.rra();
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rla();
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn rotate_accumulator_with_carry() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0x01;
+
+        // Set the N and H flags to ensure that they are cleared.
+        cpu.registers.set_flag(Flag::N, true);
+        cpu.registers.set_flag(Flag::H, true);
+
+        cpu.rrca();
+        assert_eq!(0x80, cpu.registers[A]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rlca();
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn rla_with_carry_on_to_off() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b01000001;
         cpu.registers.set_flag(Flag::CARRY, true);
 
-        cpu.rl(RegisterImplied(A));
+        cpu.rla();
 
         assert_eq!(0b10000011, cpu.registers[A]);
         assert_eq!(false, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
-    fn rl_register_with_carry_off_to_on() {
+    fn rla_with_carry_off_to_on() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000001;
         cpu.registers.set_flag(Flag::CARRY, false);
 
-        cpu.rl(RegisterImplied(A));
+        cpu.rla();
 
         assert_eq!(0b00000010, cpu.registers[A]);
         assert_eq!(true, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
-    fn rlc_register_without_carry() {
+    fn rlca_without_carry() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b01000001;
 
-        cpu.rlc(RegisterImplied(A));
+        cpu.rlca();
 
         assert_eq!(0b10000010, cpu.registers[A]);
         assert_eq!(false, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
-    fn rlc_register_with_carry() {
+    fn rlca_with_carry() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000001;
 
-        cpu.rlc(RegisterImplied(A));
+        cpu.rlca();
 
         assert_eq!(0b00000011, cpu.registers[A]);
         assert_eq!(true, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
-    fn rr_register_with_carry_on_to_off() {
+    fn rra_with_carry_on_to_off() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000010;
         cpu.registers.set_flag(Flag::CARRY, true);
 
-        cpu.rr(RegisterImplied(A));
+        cpu.rra();
 
         assert_eq!(0b11000001, cpu.registers[A]);
         assert_eq!(false, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
-    fn rr_register_with_carry_off_to_on() {
+    fn rra_with_carry_off_to_on() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000001;
         cpu.registers.set_flag(Flag::CARRY, false);
 
-        cpu.rr(RegisterImplied(A));
+        cpu.rra();
 
         assert_eq!(0b01000000, cpu.registers[A]);
         assert_eq!(true, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
-    fn rrc_register_without_carry() {
+    fn rrca_without_carry() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000010;
 
-        cpu.rrc(RegisterImplied(A));
+        cpu.rrca();
 
         assert_eq!(0b01000001, cpu.registers[A]);
         assert_eq!(false, cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
-    fn rrc_register_with_carry() {
+    fn rrca_with_carry() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0b10000001;
 
-        cpu.rrc(RegisterImplied(A));
+        cpu.rrca();
 
         assert_eq!(0b11000000, cpu.registers[A]);
         assert_eq!(true, cpu.registers.flag(Flag::CARRY));
