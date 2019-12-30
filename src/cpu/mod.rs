@@ -183,6 +183,8 @@ impl CPU {
                 Rst(addr) => self.rst(addr),
                 Call(cond) => self.call(src, cond),
                 Ret(cond) => self.ret(cond),
+                Reti => self.reti(),
+                Retn => self.retn(),
                 In => self.r#in(src, unwrapped_dst),
                 Out => self.out(src, dst),
                 Di => self.di(),
