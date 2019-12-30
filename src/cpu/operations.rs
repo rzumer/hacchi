@@ -2771,4 +2771,32 @@ mod tests {
         assert_eq!(0x0000, cpu.registers[BC].full());
         assert_eq!(Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
+
+    #[test]
+    fn neg() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0x01;
+
+        cpu.neg();
+        assert_eq!(0xFF, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::H as u8 | Flag::N as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.registers[A] = 0x00;
+
+        cpu.neg();
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.registers[A] = 0x80;
+
+        cpu.neg();
+        assert_eq!(0x80, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.registers[A] = 0xC0;
+
+        cpu.neg();
+        assert_eq!(0x40, cpu.registers[A]);
+        assert_eq!(Flag::N as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
 }
