@@ -161,10 +161,11 @@ impl CPU {
 
     pub fn inc(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let mut new_value = current_value.wrapping_add(1);
+        let new_value;
 
         match destination {
             RegisterPairImplied(_) => {
+                new_value = current_value.wrapping_add(1);
                 self.write_operand(destination, new_value);
                 return;
             }
@@ -187,10 +188,11 @@ impl CPU {
 
     pub fn dec(&mut self, destination: Operand) {
         let current_value = self.read_operand(destination);
-        let mut new_value = current_value.wrapping_sub(1);
+        let new_value;
 
         match destination {
             RegisterPairImplied(_) => {
+                new_value = current_value.wrapping_sub(1);
                 self.write_operand(destination, new_value);
                 return;
             }
@@ -604,8 +606,8 @@ impl CPU {
 
     pub fn cp(&mut self, source: Operand) {
         let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
-
         let result = values.1.wrapping_sub(values.0);
+
         self.registers.set_flag(Flag::CARRY, result > values.1);
         self.registers.set_flag(
             Flag::HALF_CARRY,
