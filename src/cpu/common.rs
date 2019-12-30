@@ -190,8 +190,8 @@ impl InstructionExt for Instruction {
                     };
                 }
                 Rld | Rrd => 10,
-                Nop | Daa | Scf | Ccf | Halt | Di | Ei | Im(_) | Neg | Cpl | Exx => 0,
-                _ => unimplemented!(),
+                Inva => 4, // Note: INVA should be implemented as NONI followed by NOP.
+                Nop | Noni | Daa | Scf | Ccf | Halt | Di | Ei | Im(_) | Neg | Cpl | Exx => 0,
             },
         )
     }
