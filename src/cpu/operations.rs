@@ -433,22 +433,25 @@ impl CPU {
                     Flag::OVERFLOW,
                     ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
                 );
-                self.set_zero_flag(new_value & 0xFF);
+                self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
+                self.registers
+                    .set_flag(Flag::CARRY, (values.0 as u32 + values.1 as u32) > 0xFF);
                 self.set_bit_flags(new_value);
             }
             _ => {
-                new_value = values.1.wrapping_add(self.read_operand(source));
+                new_value = values.1.wrapping_add(values.0);
                 self.write_operand(destination, new_value);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    ((values.1 & 0x0F00) + (values.0 & 0x0F00)) & 0x1000 != 0,
+                    ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
                 );
+                self.registers
+                    .set_flag(Flag::CARRY, (values.0 as u32 + values.1 as u32) > 0xFFFF);
                 self.set_bit_flags(new_value >> 8);
             }
         }
 
-        self.registers.set_flag(Flag::CARRY, new_value < values.1);
         self.registers.set_flag(Flag::SUBTRACT, false);
     }
 
@@ -472,13 +475,21 @@ impl CPU {
                     Flag::OVERFLOW,
                     ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
                 );
+                self.registers.set_flag(
+                    Flag::CARRY,
+                    (values.0 as u32
+                        + values.1 as u32
+                        + if self.registers.flag(Flag::C) { 1 } else { 0 })
+                        > 0xFF,
+                );
+                self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
                 self.set_bit_flags(new_value);
             }
             _ => {
                 new_value = values
                     .1
-                    .wrapping_add(self.read_operand(source))
+                    .wrapping_add(values.0)
                     .wrapping_add(self.registers.flag(Flag::CARRY) as u16);
                 self.write_operand(destination, new_value);
 
@@ -486,17 +497,25 @@ impl CPU {
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    ((values.1 & 0x0F00) + (values.0 & 0x0F00)) & 0x1000 != 0,
+                    ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
                 );
-                self.registers
-                    .set_flag(Flag::OVERFLOW, values.1 >> (7 + 8) != new_value >> (7 + 8));
+                self.registers.set_flag(
+                    Flag::OVERFLOW,
+                    (values.0 ^ values.1 ^ 0x8000) & (values.0 ^ new_value) & 0x8000 != 0,
+                );
+                self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value >> 8);
                 self.set_bit_flags(new_value >> 8);
+                self.registers.set_flag(
+                    Flag::CARRY,
+                    (values.0 as u32
+                        + values.1 as u32
+                        + if self.registers.flag(Flag::C) { 1 } else { 0 })
+                        > 0xFFFF,
+                );
             }
         }
 
-        self.registers.set_flag(Flag::CARRY, new_value < values.1);
-        self.set_zero_flag(new_value);
         self.registers.set_flag(Flag::SUBTRACT, false);
     }
 
@@ -519,7 +538,8 @@ impl CPU {
         );
         self.set_zero_flag(new_value);
         self.set_sign_flag(new_value);
-        self.registers.set_flag(Flag::CARRY, new_value > values.1);
+        self.registers
+            .set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
         self.registers.set_flag(Flag::SUBTRACT, true);
         self.set_bit_flags(new_value);
     }
@@ -543,7 +563,7 @@ impl CPU {
                     Flag::OVERFLOW,
                     (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0,
                 );
-                self.set_zero_flag(new_value & 0xFF);
+                self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
                 self.set_bit_flags(new_value);
             }
@@ -557,19 +577,23 @@ impl CPU {
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value) & ((Flag::HALF_CARRY as u16) << 8) != 0,
+                    ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
                 );
                 self.registers.set_flag(
                     Flag::OVERFLOW,
                     (values.0 ^ values.1) & (values.1 ^ new_value) & 0x8000 != 0,
                 );
-                self.set_zero_flag(new_value >> 8);
+                self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value >> 8);
                 self.set_bit_flags(new_value >> 8);
             }
         };
 
-        self.registers.set_flag(Flag::CARRY, new_value > values.1);
+        self.registers.set_flag(
+            Flag::CARRY,
+            (values.1 as i32 - values.0 as i32 - if self.registers.flag(Flag::C) { 1 } else { 0 })
+                < 0,
+        );
         self.registers.set_flag(Flag::SUBTRACT, true);
     }
 
@@ -619,7 +643,8 @@ impl CPU {
         let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
         let result = values.1.wrapping_sub(values.0);
 
-        self.registers.set_flag(Flag::CARRY, result > values.1);
+        self.registers
+            .set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
         self.registers.set_flag(
             Flag::HALF_CARRY,
             (values.0 ^ values.1 ^ result) & (Flag::HALF_CARRY as u8) != 0,
