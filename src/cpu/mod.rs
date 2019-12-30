@@ -39,11 +39,13 @@ impl Default for CPU {
 impl CPU {
     /// Returns a slice of mapped memory at the given address.
     pub fn memory_at(&self, address: u16) -> &[u8] {
+        // TODO: make memory access wrap around the buffer
         &self.memory[address as usize..]
     }
 
     /// Returns a mutable slice of mapped memory at the given address.
     pub fn memory_at_mut(&mut self, address: u16) -> &mut [u8] {
+        // TODO: make memory access wrap around the buffer
         &mut self.memory[address as usize..]
     }
 

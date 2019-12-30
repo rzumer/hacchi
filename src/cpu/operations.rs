@@ -32,25 +32,25 @@ impl CPU {
             RegisterBitImplied(reg, bit) => (self.registers[reg] & (1 << bit)) as u16,
             MemoryDirect(val) => {
                 let memory = self.memory_at(val);
-                u16::from_le_bytes([memory[0], memory[1]])
+                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
             }
             MemoryIndirect(reg) => {
                 let memory = self.memory_at(self.registers[reg].full());
-                u16::from_le_bytes([memory[0], memory[1]])
+                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
             }
             MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
                 let memory =
                     self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
-                u16::from_le_bytes([memory[0], memory[1]])
+                    u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
             }
             MemoryIndirectBit(reg, bit) => {
                 let memory = self.memory_at(self.registers[reg].full());
-                u16::from_le_bytes([memory[0], memory[1]]) & (1 << bit)
+                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])]) & (1 << bit)
             }
             MemoryIndexedBit(reg, idx, bit) | MemoryIndexedBitAndRegister(reg, idx, bit, _) => {
                 let memory =
                     self.memory_at((self.registers[reg].full() as i32 + idx as i32) as u16);
-                u16::from_le_bytes([memory[0], memory[1]]) & (1 << bit)
+                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])]) & (1 << bit)
             }
             ProgramCounterRelative(val) => self.registers[PC].full().wrapping_add(val as u16),
             PortDirect(val) => self.read_port(val) as u16,
@@ -72,19 +72,33 @@ impl CPU {
             }
             MemoryDirect(val) => {
                 let memory = self.memory_at_mut(val);
+
                 memory[0] = value as u8;
-                memory[1] = (value >> 8) as u8;
+                if memory.len() == 1 {
+                    self.memory[0] = (value >> 8) as u8;
+                } else {
+                    memory[1] = (value >> 8) as u8;
+                }
             }
             MemoryIndirect(reg) => {
                 let memory = self.memory_at_mut(self.registers[reg].full());
+
                 memory[0] = value as u8;
-                memory[1] = (value >> 8) as u8; // TODO likely incorrect for indirect access through HL
+                if memory.len() == 1 {
+                    self.memory[0] = (value >> 8) as u8;
+                } else {
+                    memory[1] = (value >> 8) as u8;
+                }
             }
             MemoryIndexed(reg, idx) => {
                 let memory =
                     self.memory_at_mut((self.registers[reg].full() as i32 + idx as i32) as u16);
                 memory[0] = value as u8;
-                memory[1] = (value >> 8) as u8;
+                if memory.len() == 1 {
+                    self.memory[0] = (value >> 8) as u8;
+                } else {
+                    memory[1] = (value >> 8) as u8;
+                }
             }
             MemoryIndexedAndRegister(reg_in, idx, reg_out) => {
                 self.write_operand(MemoryIndexed(reg_in, idx), value);
