@@ -72,11 +72,23 @@ impl InstructionExt for Instruction {
                     _ => unreachable!(),
                 },
                 Inc | Dec | Rl | Rla | Rr | Rra | Rlc | Rlca | Rrc | Rrca | Sla | Sll | Sra
-                | Srl | Bit | Set | Res => match self.destination.unwrap_or(RegisterImplied(A)) {
+                | Srl => match self.destination.unwrap_or(RegisterImplied(A)) {
                     RegisterImplied(_) => 0,
                     RegisterPairImplied(_) => 2,
                     MemoryIndirect(_) => 7,
                     MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => 15,
+                    _ => unreachable!(),
+                },
+                Bit => match self.destination.unwrap() {
+                    RegisterBitImplied(_, _) => 0,
+                    MemoryIndirectBit(_, _) => 4,
+                    MemoryIndexedBit(_, _, _) => 12,
+                    _ => unreachable!(),
+                },
+                Res | Set => match self.destination.unwrap() {
+                    RegisterBitImplied(_, _) => 0,
+                    MemoryIndirectBit(_, _) => 7,
+                    MemoryIndexedBit(_, _, _) | MemoryIndexedBitAndRegister(_, _, _, _) => 15,
                     _ => unreachable!(),
                 },
                 Add | Sub | Adc | Sbc => match self.destination.unwrap_or(RegisterImplied(A)) {
