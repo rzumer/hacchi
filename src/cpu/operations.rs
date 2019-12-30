@@ -3077,4 +3077,163 @@ mod tests {
             cpu.registers[F] & DOCUMENTED_FLAGS
         );
     }
+
+    #[test]
+    fn sla() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0x01;
+        cpu.registers[B] = 0x80;
+        cpu.registers[C] = 0xAA;
+        cpu.registers[D] = 0xFE;
+        cpu.registers[E] = 0x7F;
+        cpu.registers[HL].set_full(0x1001);
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.memory[0x1001] = 0x11;
+        cpu.memory[0x0FF0] = 0x00;
+
+        cpu.sla(RegisterImplied(A));
+        assert_eq!(0x02, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.sla(RegisterImplied(B));
+        assert_eq!(0x00, cpu.registers[B]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.sla(RegisterImplied(C));
+        assert_eq!(0x54, cpu.registers[C]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.sla(RegisterImplied(D));
+        assert_eq!(0xFC, cpu.registers[D]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.sla(RegisterImplied(E));
+        assert_eq!(0xFE, cpu.registers[E]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.sla(MemoryIndirect(HL));
+        assert_eq!(0x22, cpu.memory_at(cpu.registers[HL].full())[0]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.sla(MemoryIndexed(IX, 0));
+        assert_eq!(0x00, cpu.memory_at(cpu.registers[IX].full())[0]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn sra() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0x01;
+        cpu.registers[B] = 0x80;
+        cpu.registers[C] = 0xAA;
+        cpu.registers[D] = 0xFE;
+        cpu.registers[E] = 0x7F;
+        cpu.registers[HL].set_full(0x1001);
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.memory[0x1001] = 0x11;
+        cpu.memory[0x0FF0] = 0x00;
+
+        cpu.sra(RegisterImplied(A));
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.sra(RegisterImplied(B));
+        assert_eq!(0xC0, cpu.registers[B]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.sra(RegisterImplied(C));
+        assert_eq!(0xD5, cpu.registers[C]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.sra(RegisterImplied(D));
+        assert_eq!(0xFF, cpu.registers[D]);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.sra(RegisterImplied(E));
+        assert_eq!(0x3F, cpu.registers[E]);
+        assert_eq!(
+            Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.sra(MemoryIndirect(HL));
+        assert_eq!(0x08, cpu.memory_at(cpu.registers[HL].full())[0]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.sra(MemoryIndexed(IX, 0));
+        assert_eq!(0x00, cpu.memory_at(cpu.registers[IX].full())[0]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn srl() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0x01;
+        cpu.registers[B] = 0x80;
+        cpu.registers[C] = 0xAA;
+        cpu.registers[D] = 0xFE;
+        cpu.registers[E] = 0x7F;
+        cpu.registers[HL].set_full(0x1001);
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.memory[0x1001] = 0x11;
+        cpu.memory[0x0FF0] = 0x00;
+
+        cpu.srl(RegisterImplied(A));
+        assert_eq!(0x00, cpu.registers[A]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.srl(RegisterImplied(B));
+        assert_eq!(0x40, cpu.registers[B]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.srl(RegisterImplied(C));
+        assert_eq!(0x55, cpu.registers[C]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.srl(RegisterImplied(D));
+        assert_eq!(0x7F, cpu.registers[D]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.srl(RegisterImplied(E));
+        assert_eq!(0x3F, cpu.registers[E]);
+        assert_eq!(
+            Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.srl(MemoryIndirect(HL));
+        assert_eq!(0x08, cpu.memory_at(cpu.registers[HL].full())[0]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.srl(MemoryIndexed(IX, 0));
+        assert_eq!(0x00, cpu.memory_at(cpu.registers[IX].full())[0]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
 }
