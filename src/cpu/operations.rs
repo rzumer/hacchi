@@ -1645,6 +1645,34 @@ mod tests {
     }
 
     #[test]
+    fn add_to_register_pair() {
+        let mut cpu = CPU::default();
+        cpu.registers[HL].set_full(0x00FC);
+        cpu.registers[BC].set_full(0x0008);
+        cpu.registers[DE].set_full(0xFFFF);
+
+        cpu.add(RegisterPairImplied(BC), RegisterPairImplied(HL));
+        assert_eq!(0x0104, cpu.registers[HL].full());
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.add(RegisterPairImplied(DE), RegisterPairImplied(HL));
+        assert_eq!(0x0103, cpu.registers[HL].full());
+        assert_eq!(Flag::H as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn adc_to_register_pair() {
+        let mut cpu = CPU::default();
+        cpu.registers[HL].set_full(0x0103);
+        cpu.registers[BC].set_full(0x0008);
+        cpu.registers.set_flag(Flag::CARRY, true);
+
+        cpu.adc(RegisterPairImplied(BC), RegisterPairImplied(HL));
+        assert_eq!(0x010C, cpu.registers[HL].full());
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
     fn adc_to_register() {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0x00;
@@ -1845,6 +1873,19 @@ mod tests {
             Flag::S as u8 | Flag::H as u8 | Flag::N as u8 | Flag::C as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
         );
+    }
+
+    #[test]
+    fn sbc_from_register_pair() {
+        let mut cpu = CPU::default();
+        cpu.registers[HL].set_full(0x0217);
+        cpu.registers[BC].set_full(0x0008);
+        cpu.registers.set_flag(Flag::HALF_CARRY, true);
+        cpu.registers.set_flag(Flag::CARRY, true);
+
+        cpu.sbc(RegisterPairImplied(BC), RegisterPairImplied(HL));
+        assert_eq!(0x020E, cpu.registers[HL].full());
+        assert_eq!(Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
