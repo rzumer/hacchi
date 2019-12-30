@@ -138,7 +138,10 @@ impl CPU {
                 self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
             }
-            _ => {}
+            _ => {
+                // TODO: keep bit 7 of R when loading A into R,
+                // and restore it when loading R into A?
+            }
         }
     }
 
@@ -1153,6 +1156,7 @@ mod tests {
 
         assert_eq!(0x10, cpu.registers[A]);
         assert_eq!(0x10, cpu.registers[B]);
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1164,6 +1168,7 @@ mod tests {
 
         assert_eq!(0x0FF0, cpu.registers[BC].full());
         assert_eq!(0x0FF0, cpu.registers[DE].full());
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1175,6 +1180,7 @@ mod tests {
 
         assert_eq!(0x10, cpu.registers[A]);
         assert_eq!(0x10, cpu.memory_at(cpu.registers[HL].full())[0]);
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1187,6 +1193,7 @@ mod tests {
 
         assert_eq!(0x10, cpu.memory[cpu.registers[HL].full() as usize]);
         assert_eq!(0x10, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1197,6 +1204,7 @@ mod tests {
         cpu.ld(OctetImmediate(0x10), MemoryIndexed(IX, -5));
 
         assert_eq!(0x10, cpu.memory[0x1010 - 5]);
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1208,6 +1216,7 @@ mod tests {
         cpu.ld(MemoryDirect(0xFF), RegisterPairImplied(HL));
 
         assert_eq!(0xF00F, cpu.registers[HL].full());
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1217,6 +1226,7 @@ mod tests {
         cpu.ld(OctetImmediate(0xF0), RegisterImplied(A));
 
         assert_eq!(0xF0, cpu.registers[A]);
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1226,6 +1236,7 @@ mod tests {
         cpu.ld(DoubletImmediate(0xF00F), RegisterPairImplied(BC));
 
         assert_eq!(0xF00F, cpu.registers[BC].full());
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1237,6 +1248,7 @@ mod tests {
         cpu.ld(MemoryIndexed(IX, 5), RegisterImplied(B));
 
         assert_eq!(0x0F, cpu.registers[B]);
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1248,6 +1260,49 @@ mod tests {
         cpu.ld(RegisterImplied(B), MemoryIndexed(IX, 5));
 
         assert_eq!(0x0F, cpu.memory[0xFF]);
+        assert_eq!(0, cpu.registers[F]);
+    }
+
+    #[test]
+    fn ld_ir_register_to_accumulator() {
+        let mut cpu = CPU::default();
+        cpu.registers[R] = 0x34;
+        cpu.registers[I] = 0x01;
+        cpu.iff2 = true;
+
+        // Set the C flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::C, true);
+
+        cpu.ld(RegisterImplied(I), RegisterImplied(A));
+
+        assert_eq!(0x01, cpu.registers[A]);
+        assert_eq!(
+            Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        // Set the Z and N flags to ensure that they are cleared.
+        cpu.registers[F] = Flag::Z as u8 | Flag::N as u8;
+        cpu.registers[A] = 0x00;
+
+        cpu.ld(RegisterImplied(R), RegisterImplied(A));
+
+        assert_eq!(0x34, cpu.registers[A]);
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn ld_accumulator_to_ir_register() {
+        let mut cpu = CPU::default();
+        cpu.registers[A] = 0x45;
+
+        cpu.ld(RegisterImplied(A), RegisterImplied(I));
+        assert_eq!(0x45, cpu.registers[I]);
+        assert_eq!(0, cpu.registers[F]);
+
+        cpu.ld(RegisterImplied(A), RegisterImplied(R));
+        assert_eq!(0x45, cpu.registers[R]);
+        assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
@@ -1346,7 +1401,7 @@ mod tests {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0x00;
 
-        // Set the carry flag to ensure that it is not reset.
+        // Set the carry flag to ensure that it is not cleared.
         cpu.registers.set_flag(Flag::CARRY, true);
 
         cpu.inc(RegisterImplied(A));
@@ -1436,7 +1491,7 @@ mod tests {
         let mut cpu = CPU::default();
         cpu.registers[A] = 0x01;
 
-        // Set the carry flag to ensure that it is not reset.
+        // Set the carry flag to ensure that it is not cleared.
         cpu.registers.set_flag(Flag::CARRY, true);
 
         cpu.dec(RegisterImplied(A));
@@ -1657,7 +1712,10 @@ mod tests {
 
         cpu.add(RegisterPairImplied(DE), RegisterPairImplied(HL));
         assert_eq!(0x0103, cpu.registers[HL].full());
-        assert_eq!(Flag::H as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+        assert_eq!(
+            Flag::H as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
     }
 
     #[test]
@@ -2779,24 +2837,36 @@ mod tests {
 
         cpu.neg();
         assert_eq!(0xFF, cpu.registers[A]);
-        assert_eq!(Flag::S as u8 | Flag::H as u8 | Flag::N as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
 
         cpu.registers[A] = 0x00;
 
         cpu.neg();
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+        assert_eq!(
+            Flag::Z as u8 | Flag::N as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
 
         cpu.registers[A] = 0x80;
 
         cpu.neg();
         assert_eq!(0x80, cpu.registers[A]);
-        assert_eq!(Flag::S as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+        assert_eq!(
+            Flag::S as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
 
         cpu.registers[A] = 0xC0;
 
         cpu.neg();
         assert_eq!(0x40, cpu.registers[A]);
-        assert_eq!(Flag::N as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+        assert_eq!(
+            Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
     }
 }
