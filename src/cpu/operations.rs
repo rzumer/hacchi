@@ -721,9 +721,12 @@ impl CPU {
         self.registers[WZ].set_full(pc_value);
     }
 
-    pub fn r#in(&mut self, source: Operand, destination: Operand) {
+    pub fn r#in(&mut self, source: Operand, destination: Option<Operand>) {
         let port_value = self.read_operand(source);
-        self.write_operand(destination, port_value);
+
+        if let Some(dst) = destination {
+            self.write_operand(dst, port_value);
+        }
 
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);

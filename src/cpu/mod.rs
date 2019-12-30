@@ -94,10 +94,8 @@ impl CPU {
         let mut elapsed_cycles = 0;
 
         while let Some(instruction) = self.work_queue.get(0) {
-            // TODO: while in many cases, falling back to A when no operand
-            // is present for an instruction that expects one is correct, some
-            // unofficial instructions actually do not have operands, but need
-            // to affect flags. This should be handled properly. Example: 0xED70
+            // TODO: we should try not to rely on this fallback, as it could
+            // have unintended consequences, especially on unofficial instructions.
             let (src, dst) = (
                 instruction
                     .source
@@ -106,6 +104,7 @@ impl CPU {
                     .destination
                     .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
             );
+            let unwrapped_dst = instruction.destination; // for IN (C)
 
             // Round up the number of cycles (T-states) to the next full machine cycle's worth
             let operation_cycles = (match instruction.length() {
@@ -178,7 +177,7 @@ impl CPU {
                 Rst(addr) => self.rst(addr),
                 Call(cond) => self.call(src, cond),
                 Ret(cond) => self.ret(cond),
-                In => self.r#in(src, dst),
+                In => self.r#in(src, unwrapped_dst),
                 Out => self.out(src, dst),
                 Di => self.di(),
                 Ei => self.ei(),
