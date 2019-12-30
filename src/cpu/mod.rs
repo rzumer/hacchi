@@ -133,6 +133,15 @@ impl CPU {
             let pc = &mut self.registers[RegisterPairType::PC];
             pc.set_full((Wrapping(pc.full()) + Wrapping(instruction_bytes as u16)).0);
 
+            let instruction_refresh_count = 1 + if let Some(prefix) = instruction.opcode.prefix {
+                prefix.to_bytes().len() as u8
+            } else {
+                0
+            };
+
+            let r = &mut self.registers[SingleRegisterType::R];
+            *r = *r & 0x80 | (*r).wrapping_add(instruction_refresh_count) & 0x7F;
+
             // Run supported instructions
             match instruction.r#type {
                 Nop => self.nop(),
