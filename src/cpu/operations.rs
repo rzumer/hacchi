@@ -889,9 +889,12 @@ impl CPU {
     pub fn bit(&mut self, destination: Operand) {
         let bit_flags_mask = match destination {
             RegisterBitImplied(reg, _) => self.read_operand(RegisterImplied(reg)),
-            MemoryIndirectBit(_, _) => self.registers[WZ].full(),
-            MemoryIndexedBit(reg, idx, _) | MemoryIndexedBitAndRegister(reg, idx, _, _) => {
-                ((self.registers[reg].full() as i32 + idx as i32) as u16) >> 8
+            MemoryIndirectBit(_, _)
+            | MemoryIndexedBit(_, _, _)
+            | MemoryIndexedBitAndRegister(_, _, _, _) => {
+                // TODO: MAME uses another variable to handle the indexed case.
+                // Is it needed for accuracy?
+                self.registers[W] as u16
             }
             _ => unreachable!(),
         };
@@ -902,7 +905,7 @@ impl CPU {
         self.registers.set_flag(Flag::HALF_CARRY, true);
         self.set_zero_flag(bit_value);
         self.set_sign_flag(bit_value);
-        self.registers.set_flag(Flag::PV, false);
+        self.set_parity_flag(bit_value);
         self.set_bit_flags(bit_flags_mask);
     }
 
