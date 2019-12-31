@@ -156,11 +156,14 @@ impl CPU {
                     RegisterImplied(_) => {
                         // Only the first byte in memory needs to be modified.
                         let current_value = self.read_operand(destination);
-                        self.write_operand(destination, current_value & 0xFF00 | new_value & 0x00FF);
-                    },
+                        self.write_operand(
+                            destination,
+                            current_value & 0xFF00 | new_value & 0x00FF,
+                        );
+                    }
                     _ => self.write_operand(destination, new_value),
                 }
-            },
+            }
             _ => {
                 self.write_operand(destination, new_value);
             }
@@ -3412,5 +3415,41 @@ mod tests {
         assert_eq!(0x01, cpu.registers[A]);
         assert_eq!(0x00, cpu.memory[0x1000]);
         assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn rotate_indexed_memory_and_register() {
+        let mut cpu = CPU::default();
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.memory[0x0FEF] = 0x7F;
+
+        cpu.rl(MemoryIndexedAndRegister(IX, -1, B));
+        assert_eq!(0xFE, cpu.registers[B]);
+        assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rr(MemoryIndexedAndRegister(IX, -1, B));
+        assert_eq!(0x7F, cpu.registers[B]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.rrc(MemoryIndexedAndRegister(IX, -1, B));
+        assert_eq!(0xBF, cpu.registers[B]);
+        assert_eq!(
+            Flag::S as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rr(MemoryIndexedAndRegister(IX, -1, B));
+        assert_eq!(0xDF, cpu.registers[B]);
+        assert_eq!(
+            Flag::S as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.rlc(MemoryIndexedAndRegister(IX, -1, B));
+        assert_eq!(0xBF, cpu.registers[B]);
+        assert_eq!(
+            Flag::S as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
     }
 }
