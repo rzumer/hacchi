@@ -6,7 +6,7 @@ use dez80::instruction::{Condition, Operand::*};
 
 impl CPU {
     fn set_sign_flag(&mut self, value: u16) {
-        self.registers.set_flag(Flag::SIGN, value >> 7 != 0);
+        self.registers.set_flag(Flag::SIGN, value >> 7 & 1 != 0);
     }
 
     fn set_zero_flag(&mut self, value: u16) {
@@ -15,12 +15,14 @@ impl CPU {
 
     fn set_parity_flag(&mut self, value: u16) {
         self.registers
-            .set_flag(Flag::PARITY, value.count_ones() % 2 == 0);
+            .set_flag(Flag::PARITY, value.count_ones() & 1 == 0);
     }
 
     fn set_bit_flags(&mut self, value: u16) {
-        self.registers.set_flag(Flag::BIT5, value >> 5 & 1 != 0);
-        self.registers.set_flag(Flag::BIT3, value >> 3 & 1 != 0);
+        self.registers
+            .set_flag(Flag::BIT5, value & (Flag::F5 as u16) != 0);
+        self.registers
+            .set_flag(Flag::BIT3, value & (Flag::F3 as u16) != 0);
     }
 
     fn read_operand(&self, operand: Operand) -> u16 {
@@ -435,8 +437,10 @@ impl CPU {
                 );
                 self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
-                self.registers
-                    .set_flag(Flag::CARRY, (values.0 as u32 + values.1 as u32) > 0xFF);
+                self.registers.set_flag(
+                    Flag::CARRY,
+                    ((values.0 & 0xFF) as u32 + values.1 as u32) > 0xFF,
+                );
                 self.set_bit_flags(new_value);
             }
             _ => {
@@ -477,7 +481,7 @@ impl CPU {
                 );
                 self.registers.set_flag(
                     Flag::CARRY,
-                    (values.0 as u32
+                    ((values.0 & 0xFF) as u32
                         + values.1 as u32
                         + if self.registers.flag(Flag::C) { 1 } else { 0 })
                         > 0xFF,
@@ -521,27 +525,24 @@ impl CPU {
 
     pub fn sub(&mut self, source: Operand) {
         // 8 bits only
-        let values = (
-            self.read_operand(source),
-            self.read_operand(RegisterImplied(A)),
-        );
-        let new_value = (values.1 as u8).wrapping_sub(values.0 as u8) as u16;
-        self.write_operand(RegisterImplied(A), new_value);
+        let values = (self.read_operand(source) as u8, self.registers[A]);
+        let new_value = values.1.wrapping_sub(values.0);
+        self.registers[A] = new_value;
 
         self.registers.set_flag(
             Flag::HALF_CARRY,
-            (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
+            (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
         );
         self.registers.set_flag(
             Flag::OVERFLOW,
             (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0,
         );
-        self.set_zero_flag(new_value);
-        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value as u16);
+        self.set_sign_flag(new_value as u16);
         self.registers
             .set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
         self.registers.set_flag(Flag::SUBTRACT, true);
-        self.set_bit_flags(new_value);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn sbc(&mut self, source: Operand, destination: Operand) {
@@ -555,6 +556,14 @@ impl CPU {
                     .wrapping_sub(self.registers.flag(Flag::CARRY) as u8)
                     as u16;
                 self.write_operand(destination, new_value);
+
+                self.registers.set_flag(
+                    Flag::CARRY,
+                    (values.1 as i32
+                        - (values.0 & 0xFF) as i32
+                        - if self.registers.flag(Flag::C) { 1 } else { 0 })
+                        < 0,
+                );
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
@@ -576,6 +585,13 @@ impl CPU {
                 self.registers[WZ].set_full(values.1.wrapping_add(1));
 
                 self.registers.set_flag(
+                    Flag::CARRY,
+                    (values.1 as i32
+                        - values.0 as i32
+                        - if self.registers.flag(Flag::C) { 1 } else { 0 })
+                        < 0,
+                );
+                self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
                 );
@@ -589,11 +605,6 @@ impl CPU {
             }
         };
 
-        self.registers.set_flag(
-            Flag::CARRY,
-            (values.1 as i32 - values.0 as i32 - if self.registers.flag(Flag::C) { 1 } else { 0 })
-                < 0,
-        );
         self.registers.set_flag(Flag::SUBTRACT, true);
     }
 
