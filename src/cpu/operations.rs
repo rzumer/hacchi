@@ -427,7 +427,7 @@ impl CPU {
                 self.write_operand(destination, new_value);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    ((values.1 & 0x0F) + (values.0 & 0x0F)) & 0x10 != 0,
+                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
                 );
                 self.registers.set_flag(
                     Flag::OVERFLOW,
@@ -469,7 +469,7 @@ impl CPU {
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    ((values.1 & 0x0F) + (values.0 & 0x0F)) & 0x10 != 0,
+                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
                 );
                 self.registers.set_flag(
                     Flag::OVERFLOW,
