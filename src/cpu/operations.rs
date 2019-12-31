@@ -1016,8 +1016,10 @@ impl CPU {
         self.outd();
 
         if self.registers[B] != 0 {
-            // TODO: can be interrupted during execution
-            self.otdr();
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            let otdr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xBB]))[0];
+            self.work_queue.push_front(otdr);
         }
     }
 
@@ -1052,8 +1054,10 @@ impl CPU {
         self.ind();
 
         if self.registers[B] != 0 {
-            // TODO: can be interrupted during execution
-            self.indr();
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            let indr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xBA]))[0];
+            self.work_queue.push_front(indr);
         }
     }
 
@@ -1090,8 +1094,10 @@ impl CPU {
         self.outi();
 
         if self.registers[B] != 0 {
-            // TODO: can be interrupted during execution
-            self.otir();
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            let otir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB3]))[0];
+            self.work_queue.push_front(otir);
         }
     }
 
@@ -1126,8 +1132,10 @@ impl CPU {
         self.ini();
 
         if self.registers[B] != 0 {
-            // TODO: can be interrupted during execution
-            self.inir();
+            let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
+            let inir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB2]))[0];
+            self.work_queue.push_front(inir);
         }
     }
 
@@ -1162,10 +1170,11 @@ impl CPU {
         self.cpd();
 
         if self.registers[BC].full() != 0 && !self.registers.flag(Flag::ZERO) {
-            // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.registers[WZ].set_full(pc_value.wrapping_sub(1));
-            self.cpdr();
+            let cpdr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB9]))[0];
+            self.work_queue.push_front(cpdr);
         }
     }
 
@@ -1197,10 +1206,11 @@ impl CPU {
         self.ldd();
 
         if self.registers[BC].full() != 0 {
-            // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.registers[WZ].set_full(pc_value.wrapping_sub(1));
-            self.lddr();
+            let lddr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB8]))[0];
+            self.work_queue.push_front(lddr);
         }
     }
 
@@ -1235,10 +1245,11 @@ impl CPU {
         self.cpi();
 
         if self.registers[BC].full() != 0 && !self.registers.flag(Flag::ZERO) {
-            // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.registers[WZ].set_full(pc_value.wrapping_sub(1));
-            self.cpir();
+            let cpir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB1]))[0];
+            self.work_queue.push_front(cpir);
         }
     }
 
@@ -1270,10 +1281,11 @@ impl CPU {
         self.ldi();
 
         if self.registers[BC].full() != 0 {
-            // TODO: can be interrupted during execution
             let pc_value = self.registers[PC].full();
+            self.registers[PC].set_full(pc_value.wrapping_sub(2));
             self.registers[WZ].set_full(pc_value.wrapping_sub(1));
-            self.ldir();
+            let ldir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB0]))[0];
+            self.work_queue.push_front(ldir);
         }
     }
 }
@@ -2932,6 +2944,8 @@ mod tests {
         cpu.registers[BC].set_full(0x0003);
 
         cpu.ldir();
+        cpu.ldir();
+        cpu.ldir();
         assert_eq!(0x1003, cpu.registers[HL].full());
         assert_eq!(0x2003, cpu.registers[DE].full());
         assert_eq!(0x0000, cpu.registers[BC].full());
@@ -2985,6 +2999,8 @@ mod tests {
         cpu.registers[DE].set_full(0x2002);
         cpu.registers[BC].set_full(0x0003);
 
+        cpu.lddr();
+        cpu.lddr();
         cpu.lddr();
         assert_eq!(0x0FFF, cpu.registers[HL].full());
         assert_eq!(0x1FFF, cpu.registers[DE].full());
@@ -3051,13 +3067,17 @@ mod tests {
         cpu.memory[0x1002] = 0x03;
         cpu.memory[0x1003] = 0x04;
 
+        cpu.registers[PC].set_full(0x1000);
         cpu.registers[HL].set_full(0x1000);
         cpu.registers[BC].set_full(0x0004);
         cpu.registers[A] = 0x03;
 
         cpu.cpir();
+        cpu.cpir();
+        cpu.cpir();
         assert_eq!(0x1003, cpu.registers[HL].full());
         assert_eq!(0x0001, cpu.registers[BC].full());
+        assert_eq!(0x0FFC, cpu.registers[PC].full());
         assert_eq!(
             Flag::Z as u8 | Flag::PV as u8 | Flag::N as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -3066,6 +3086,7 @@ mod tests {
         cpu.cpir();
         assert_eq!(0x1004, cpu.registers[HL].full());
         assert_eq!(0x0000, cpu.registers[BC].full());
+        assert_eq!(0x0FFC, cpu.registers[PC].full());
         assert_eq!(
             Flag::S as u8 | Flag::H as u8 | Flag::N as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -3128,13 +3149,17 @@ mod tests {
         cpu.memory[0x1002] = 0x03;
         cpu.memory[0x1003] = 0x04;
 
+        cpu.registers[PC].set_full(0x1000);
         cpu.registers[HL].set_full(0x1003);
         cpu.registers[BC].set_full(0x0004);
         cpu.registers[A] = 0x02;
 
         cpu.cpdr();
+        cpu.cpdr();
+        cpu.cpdr();
         assert_eq!(0x1000, cpu.registers[HL].full());
         assert_eq!(0x0001, cpu.registers[BC].full());
+        assert_eq!(0x0FFC, cpu.registers[PC].full());
         assert_eq!(
             Flag::Z as u8 | Flag::PV as u8 | Flag::N as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -3143,6 +3168,7 @@ mod tests {
         cpu.cpdr();
         assert_eq!(0x0FFF, cpu.registers[HL].full());
         assert_eq!(0x0000, cpu.registers[BC].full());
+        assert_eq!(0x0FFC, cpu.registers[PC].full());
         assert_eq!(Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
