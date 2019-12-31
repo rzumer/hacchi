@@ -6,3 +6,6 @@ edition = "2018"
 
 [dependencies]
 dez80 = { git = "https://github.com/rzumer/dez80.git" }
+
+[profile.release]
+lto = true
