@@ -3452,4 +3452,176 @@ mod tests {
             cpu.registers[F] & DOCUMENTED_FLAGS
         );
     }
+
+    #[test]
+    fn bit_memory() {
+        let mut cpu = CPU::default();
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.registers[HL].set_full(0xF00F);
+        cpu.memory[0x0FEF] = 0x7F;
+        cpu.memory[0x0FF0] = 0xF7;
+        cpu.memory[0xF00F] = 0x80;
+        cpu.memory[0xF010] = 0x08;
+
+        // Set the C flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::C, true);
+
+        cpu.bit(MemoryIndexedBit(IX, -1, 0));
+        assert_eq!(
+            Flag::H as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.bit(MemoryIndexedBit(IX, -1, 7));
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::H as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.bit(MemoryIndirectBit(HL, 0));
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::H as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+
+        cpu.bit(MemoryIndirectBit(HL, 7));
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn set_memory_bit() {
+        let mut cpu = CPU::default();
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.registers[HL].set_full(0xF00F);
+        cpu.memory[0x0FEF] = 0x7F;
+        cpu.memory[0x0FF0] = 0xF7;
+        cpu.memory[0xF00F] = 0x80;
+        cpu.memory[0xF010] = 0x08;
+
+        cpu.set(MemoryIndexedBit(IX, -1, 0));
+        assert_eq!(0x7F, cpu.memory[0x0FEF]);
+        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.set(MemoryIndexedBit(IX, -1, 7));
+        assert_eq!(0xFF, cpu.memory[0x0FEF]);
+        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.set(MemoryIndirectBit(HL, 0));
+        assert_eq!(0x81, cpu.memory[0xF00F]);
+        assert_eq!(0x08, cpu.memory[0xF010]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.set(MemoryIndirectBit(HL, 7));
+        assert_eq!(0x81, cpu.memory[0xF00F]);
+        assert_eq!(0x08, cpu.memory[0xF010]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn set_memory_bit_and_register() {
+        let mut cpu = CPU::default();
+        cpu.registers[B] = 0b1010_1010;
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.memory[0x0FEF] = 0x7F;
+        cpu.memory[0x0FF0] = 0xF7;
+
+        cpu.set(MemoryIndexedBitAndRegister(IX, -1, 0, B));
+        assert_eq!(0x7F, cpu.memory[0x0FEF]);
+        assert_eq!(0x7F, cpu.registers[B]);
+        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.set(MemoryIndexedBitAndRegister(IX, -1, 7, B));
+        assert_eq!(0xFF, cpu.memory[0x0FEF]);
+        assert_eq!(0xFF, cpu.registers[B]);
+        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.memory[0x0FEF] = 0x80;
+        cpu.memory[0x0FF0] = 0x08;
+
+        cpu.set(MemoryIndexedBitAndRegister(IX, -1, 0, B));
+        assert_eq!(0x81, cpu.memory[0x0FEF]);
+        assert_eq!(0x81, cpu.registers[B]);
+        assert_eq!(0x08, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.set(MemoryIndexedBitAndRegister(IX, -1, 7, B));
+        assert_eq!(0x81, cpu.memory[0x0FEF]);
+        assert_eq!(0x81, cpu.registers[B]);
+        assert_eq!(0x08, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn res_memory_bit() {
+        let mut cpu = CPU::default();
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.registers[HL].set_full(0xF00F);
+        cpu.memory[0x0FEF] = 0x7F;
+        cpu.memory[0x0FF0] = 0xF7;
+        cpu.memory[0xF00F] = 0x80;
+        cpu.memory[0xF010] = 0x08;
+
+        cpu.res(MemoryIndexedBit(IX, -1, 0));
+        assert_eq!(0x7E, cpu.memory[0x0FEF]);
+        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.res(MemoryIndexedBit(IX, -1, 7));
+        assert_eq!(0x7E, cpu.memory[0x0FEF]);
+        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.res(MemoryIndirectBit(HL, 0));
+        assert_eq!(0x80, cpu.memory[0xF00F]);
+        assert_eq!(0x08, cpu.memory[0xF010]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.res(MemoryIndirectBit(HL, 7));
+        assert_eq!(0x00, cpu.memory[0xF00F]);
+        assert_eq!(0x08, cpu.memory[0xF010]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn res_memory_bit_and_register() {
+        let mut cpu = CPU::default();
+        cpu.registers[B] = 0b1010_1010;
+        cpu.registers[IX].set_full(0x0FF0);
+        cpu.memory[0x0FEF] = 0x7F;
+        cpu.memory[0x0FF0] = 0xF7;
+
+        cpu.res(MemoryIndexedBitAndRegister(IX, -1, 0, B));
+        assert_eq!(0x7E, cpu.memory[0x0FEF]);
+        assert_eq!(0x7E, cpu.registers[B]);
+        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.res(MemoryIndexedBitAndRegister(IX, -1, 7, B));
+        assert_eq!(0x7E, cpu.memory[0x0FEF]);
+        assert_eq!(0x7E, cpu.registers[B]);
+        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.memory[0x0FEF] = 0x80;
+        cpu.memory[0x0FF0] = 0x08;
+
+        cpu.res(MemoryIndexedBitAndRegister(IX, -1, 0, B));
+        assert_eq!(0x80, cpu.memory[0x0FEF]);
+        assert_eq!(0x80, cpu.registers[B]);
+        assert_eq!(0x08, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        cpu.res(MemoryIndexedBitAndRegister(IX, -1, 7, B));
+        assert_eq!(0x00, cpu.memory[0x0FEF]);
+        assert_eq!(0x00, cpu.registers[B]);
+        assert_eq!(0x08, cpu.memory[0x0FF0]);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
 }
