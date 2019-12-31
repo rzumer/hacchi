@@ -6,7 +6,6 @@ use common::*;
 pub use dez80::*;
 use instruction::{Instruction, InstructionType, Operand};
 use std::collections::VecDeque;
-use std::num::Wrapping;
 use storage::*;
 
 /// Represents a Z80 CPU in the NEC µPD780 family.
@@ -131,8 +130,8 @@ impl CPU {
             }
 
             let instruction_bytes = instruction.to_bytes().len();
-            let pc = &mut self.registers[RegisterPairType::PC];
-            pc.set_full((Wrapping(pc.full()) + Wrapping(instruction_bytes as u16)).0);
+            let pc = self.registers[RegisterPairType::PC].full();
+            self.registers[RegisterPairType::PC].set_full(pc.wrapping_add(instruction_bytes as u16));
 
             let instruction_refresh_count = 1 + if let Some(prefix) = instruction.opcode.prefix {
                 prefix.to_bytes().len() as u8
