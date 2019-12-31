@@ -31,7 +31,7 @@ impl CPU {
             DoubletImmediate(val) => val,
             RegisterImplied(reg) => self.registers[reg] as u16,
             RegisterPairImplied(reg) => self.registers[reg].full(),
-            RegisterBitImplied(reg, bit) => (self.registers[reg] & (1 << bit)) as u16,
+            RegisterImpliedBit(reg, bit) => (self.registers[reg] & (1 << bit)) as u16,
             MemoryDirect(val) => {
                 let memory = self.memory_at(val);
                 u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
@@ -67,7 +67,7 @@ impl CPU {
             OctetImmediate(_) | DoubletImmediate(_) | ProgramCounterRelative(_) => {}
             RegisterImplied(reg) => self.registers[reg] = value as u8,
             RegisterPairImplied(reg) => self.registers[reg].set_full(value),
-            RegisterBitImplied(reg, bit) => {
+            RegisterImpliedBit(reg, bit) => {
                 if value != 0 {
                     self.registers[reg] |= 1 << bit
                 } else {
@@ -899,7 +899,7 @@ impl CPU {
 
     pub fn bit(&mut self, destination: Operand) {
         let bit_flags_mask = match destination {
-            RegisterBitImplied(reg, _) => self.read_operand(RegisterImplied(reg)),
+            RegisterImpliedBit(reg, _) => self.read_operand(RegisterImplied(reg)),
             MemoryIndirectBit(_, _)
             | MemoryIndexedBit(_, _, _)
             | MemoryIndexedBitAndRegister(_, _, _, _) => {

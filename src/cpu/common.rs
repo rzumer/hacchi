@@ -80,13 +80,13 @@ impl InstructionExt for Instruction {
                     _ => unreachable!(),
                 },
                 Bit => match self.destination.unwrap() {
-                    RegisterBitImplied(_, _) => 0,
+                    RegisterImpliedBit(_, _) => 0,
                     MemoryIndirectBit(_, _) => 4,
                     MemoryIndexedBit(_, _, _) => 12,
                     _ => unreachable!(),
                 },
                 Res | Set => match self.destination.unwrap() {
-                    RegisterBitImplied(_, _) => 0,
+                    RegisterImpliedBit(_, _) => 0,
                     MemoryIndirectBit(_, _) => 7,
                     MemoryIndexedBit(_, _, _) | MemoryIndexedBitAndRegister(_, _, _, _) => 15,
                     _ => unreachable!(),
