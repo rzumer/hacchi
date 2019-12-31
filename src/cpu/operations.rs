@@ -1161,7 +1161,8 @@ impl CPU {
             new_value -= 1;
         }
 
-        self.set_bit_flags((new_value & 0b0000_1000 | (new_value & 0b0000_0010 << 4)) as u16);
+        self.registers.set_flag(Flag::BIT5, new_value & 0x02 != 0);
+        self.registers.set_flag(Flag::BIT3, new_value & 0x08 != 0);
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC].full() != 0);
     }
@@ -1236,7 +1237,8 @@ impl CPU {
             new_value -= 1;
         }
 
-        self.set_bit_flags((new_value & 0b0000_1000 | (new_value & 0b0000_0010 << 4)) as u16);
+        self.registers.set_flag(Flag::BIT5, new_value & 0x02 != 0);
+        self.registers.set_flag(Flag::BIT3, new_value & 0x08 != 0);
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC].full() != 0);
     }
