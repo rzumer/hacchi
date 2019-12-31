@@ -165,6 +165,25 @@ impl CPU {
                 self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
             }
+            RegisterImplied(A) => match destination {
+                MemoryDirect(addr) => {
+                    self.registers[W] = self.registers[A];
+                    self.registers[Z] = addr.wrapping_add(1) as u8;
+                }
+                _ => {}
+            },
+            MemoryDirect(addr) => match destination {
+                RegisterPairImplied(_) | RegisterImplied(A) => {
+                    self.registers[WZ].set_full(addr.wrapping_add(1));
+                }
+                _ => {}
+            },
+            RegisterPairImplied(_) => match destination {
+                MemoryDirect(addr) => {
+                    self.registers[WZ].set_full(addr.wrapping_add(1));
+                }
+                _ => {}
+            },
             _ => {
                 // TODO: keep bit 7 of R when loading A into R,
                 // and restore it when loading R into A?
