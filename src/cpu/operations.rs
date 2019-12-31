@@ -701,13 +701,13 @@ impl CPU {
     }
 
     pub fn cpl(&mut self) {
-        let current_value = self.read_operand(RegisterImplied(A));
+        let current_value = self.registers[A];
         let new_value = current_value ^ 0xFF;
-        self.write_operand(RegisterImplied(A), new_value);
+        self.registers[A] = new_value;
 
         self.registers.set_flag(Flag::HALF_CARRY, true);
         self.registers.set_flag(Flag::SUBTRACT, true);
-        self.set_bit_flags(new_value);
+        self.set_bit_flags(new_value as u16);
     }
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
@@ -788,9 +788,10 @@ impl CPU {
     }
 
     pub fn ccf(&mut self) {
+        let current_carry = self.registers.flag(Flag::CARRY);
         self.registers
-            .set_flag(Flag::HALF_CARRY, self.registers.flag(Flag::CARRY));
-        self.registers.set_flag(Flag::CARRY, false);
+            .set_flag(Flag::HALF_CARRY, current_carry);
+        self.registers.set_flag(Flag::CARRY, !current_carry);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
         // TODO: handle the NEC variant somehow
@@ -2862,7 +2863,7 @@ mod tests {
         cpu.registers.set_flag(Flag::N, true);
 
         cpu.ccf();
-        assert_eq!(0, cpu.registers[F]);
+        assert_eq!(Flag::C as u8, cpu.registers[F]);
     }
 
     #[test]
