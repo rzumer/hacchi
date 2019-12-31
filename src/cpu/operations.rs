@@ -1187,9 +1187,8 @@ impl CPU {
         self.write_operand(MemoryIndirect(DE), new_value);
 
         let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
-        self.set_bit_flags(
-            (bit_flags_mask & 0b0000_1000 | (bit_flags_mask & 0b0000_0010 << 4)) as u16,
-        );
+        self.registers.set_flag(Flag::BIT5, bit_flags_mask & 0x02 != 0);
+        self.registers.set_flag(Flag::BIT3, bit_flags_mask & 0x08 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -1263,9 +1262,8 @@ impl CPU {
         self.write_operand(MemoryIndirect(DE), new_value);
 
         let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
-        self.set_bit_flags(
-            (bit_flags_mask & 0b0000_1000 | (bit_flags_mask & 0b0000_0010 << 4)) as u16,
-        );
+        self.registers.set_flag(Flag::BIT5, bit_flags_mask & 0x02 != 0);
+        self.registers.set_flag(Flag::BIT3, bit_flags_mask & 0x08 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
