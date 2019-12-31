@@ -191,7 +191,7 @@ impl CPU {
                 Im(mode) => self.im(mode),
                 Neg => self.neg(),
                 Bit => self.bit(dst),
-                Set => self.bit(dst),
+                Set => self.set(dst),
                 Res => self.res(dst),
                 Rld => self.rld(),
                 Rrd => self.rrd(),
