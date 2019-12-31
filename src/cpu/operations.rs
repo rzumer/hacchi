@@ -151,6 +151,16 @@ impl CPU {
                 let current_value = self.read_operand(destination);
                 self.write_operand(destination, current_value & 0xFF00 | new_value & 0x00FF);
             }
+            MemoryDirect(_) => {
+                match source {
+                    RegisterImplied(_) => {
+                        // Only the first byte in memory needs to be modified.
+                        let current_value = self.read_operand(destination);
+                        self.write_operand(destination, current_value & 0xFF00 | new_value & 0x00FF);
+                    },
+                    _ => self.write_operand(destination, new_value),
+                }
+            },
             _ => {
                 self.write_operand(destination, new_value);
             }
