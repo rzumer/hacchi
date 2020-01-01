@@ -740,17 +740,17 @@ impl CPU {
 
         if current_value & 0x0F > 0x09 || self.registers.flag(Flag::HALF_CARRY) {
             new_value = if subtract {
-                current_value.wrapping_sub(0x06)
+                new_value.wrapping_sub(0x06)
             } else {
-                current_value.wrapping_add(0x06)
+                new_value.wrapping_add(0x06)
             };
         }
 
         if current_value > 0x99 || self.registers.flag(Flag::CARRY) {
             new_value = if subtract {
-                current_value.wrapping_sub(0x60)
+                new_value.wrapping_sub(0x60)
             } else {
-                current_value.wrapping_add(0x60)
+                new_value.wrapping_add(0x60)
             };
         }
 
@@ -2680,20 +2680,20 @@ mod tests {
     #[test]
     fn daa() {
         let mut cpu = CPU::default();
-        cpu.registers[A] = 0x15;
+        cpu.registers[A] = 0x95;
         cpu.registers[B] = 0x27;
 
         cpu.add(RegisterImplied(B), RegisterImplied(A));
         cpu.daa();
 
-        assert_eq!(0x42, cpu.registers[A]);
-        assert_eq!(Flag::H as u8 | Flag::PV as u8, cpu.registers[F]);
+        assert_eq!(0x22, cpu.registers[A]);
+        assert_eq!(Flag::H as u8 | Flag::PV as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sub(RegisterImplied(B));
         cpu.daa();
 
-        assert_eq!(0x15, cpu.registers[A]);
-        assert_eq!(Flag::N as u8, cpu.registers[F]);
+        assert_eq!(0x95, cpu.registers[A]);
+        assert_eq!(Flag::S as u8 | Flag::N as u8 | Flag::PV as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
