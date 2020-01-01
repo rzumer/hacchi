@@ -1,7 +1,6 @@
 use dez80::instruction::Instruction;
 use dez80::register::{RegisterPairType, SingleRegisterType};
 use hacchi::cpu::CPU;
-use std::collections::HashMap;
 use std::io::Read;
 
 /// Emulates CP/M BDOS calls needed by the Z80 instruction exerciser.
@@ -51,26 +50,9 @@ fn run_exerciser(input_bytes: &[u8]) {
     cpu.registers[RegisterPairType::SP].set_full(0xFFFE);
 
     let mut input_at_pc = &cpu.memory[0x100..];
-    let mut seen_instructions: HashMap<String, usize> = HashMap::new();
 
     while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes()) {
         cpu.work_queue.push_back(instruction);
-        let instruction_str = format!("{}", instruction.r#type);
-
-        if seen_instructions.contains_key(&instruction_str) {
-            *seen_instructions.get_mut(&instruction_str).unwrap() += 1;
-            let times_seen = seen_instructions.get(&instruction_str).unwrap();
-            if times_seen % 100000 == 0 {
-                println!(
-                    "Decoded instruction {} times: {}",
-                    times_seen, instruction.r#type
-                );
-            }
-        } else {
-            seen_instructions.insert(instruction_str, 0);
-            println!("Decoded new instruction: {}", instruction.r#type);
-        }
-
         cpu.flush();
 
         match cpu.registers[RegisterPairType::PC].full() {
