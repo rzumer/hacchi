@@ -789,8 +789,7 @@ impl CPU {
 
     pub fn ccf(&mut self) {
         let current_carry = self.registers.flag(Flag::CARRY);
-        self.registers
-            .set_flag(Flag::HALF_CARRY, current_carry);
+        self.registers.set_flag(Flag::HALF_CARRY, current_carry);
         self.registers.set_flag(Flag::CARRY, !current_carry);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -1187,8 +1186,10 @@ impl CPU {
         self.write_operand(MemoryIndirect(DE), new_value);
 
         let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
-        self.registers.set_flag(Flag::BIT5, bit_flags_mask & 0x02 != 0);
-        self.registers.set_flag(Flag::BIT3, bit_flags_mask & 0x08 != 0);
+        self.registers
+            .set_flag(Flag::BIT5, bit_flags_mask & 0x02 != 0);
+        self.registers
+            .set_flag(Flag::BIT3, bit_flags_mask & 0x08 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -1262,8 +1263,10 @@ impl CPU {
         self.write_operand(MemoryIndirect(DE), new_value);
 
         let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
-        self.registers.set_flag(Flag::BIT5, bit_flags_mask & 0x02 != 0);
-        self.registers.set_flag(Flag::BIT3, bit_flags_mask & 0x08 != 0);
+        self.registers
+            .set_flag(Flag::BIT5, bit_flags_mask & 0x02 != 0);
+        self.registers
+            .set_flag(Flag::BIT3, bit_flags_mask & 0x08 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -2687,13 +2690,19 @@ mod tests {
         cpu.daa();
 
         assert_eq!(0x22, cpu.registers[A]);
-        assert_eq!(Flag::H as u8 | Flag::PV as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+        assert_eq!(
+            Flag::H as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
 
         cpu.sub(RegisterImplied(B));
         cpu.daa();
 
         assert_eq!(0x95, cpu.registers[A]);
-        assert_eq!(Flag::S as u8 | Flag::N as u8 | Flag::PV as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+        assert_eq!(
+            Flag::S as u8 | Flag::N as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
     }
 
     #[test]

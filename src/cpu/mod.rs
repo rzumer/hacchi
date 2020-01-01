@@ -131,7 +131,8 @@ impl CPU {
 
             let instruction_bytes = instruction.to_bytes().len();
             let pc = self.registers[RegisterPairType::PC].full();
-            self.registers[RegisterPairType::PC].set_full(pc.wrapping_add(instruction_bytes as u16));
+            self.registers[RegisterPairType::PC]
+                .set_full(pc.wrapping_add(instruction_bytes as u16));
 
             let instruction_refresh_count = 1 + if let Some(prefix) = instruction.opcode.prefix {
                 prefix.to_bytes().len() as u8
