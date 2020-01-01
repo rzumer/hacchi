@@ -211,8 +211,7 @@ impl CPU {
                 Cpdr => self.cpdr(),
                 Ldir => self.ldir(),
                 Cpir => self.cpir(),
-                Noni => self.nop(), // TODO: should block interrupts until the next instruction
-                Inva => self.nop(), // TODO: should be implemented as NONI followed by NOP
+                Inva => self.nop(),
             };
 
             elapsed_cycles += operation_cycles as isize;
