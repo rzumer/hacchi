@@ -8,7 +8,12 @@ edition = "2018"
 dez80 = { git = "https://github.com/rzumer/dez80.git" }
 
 [dev-dependencies]
+criterion = "0.3"
 test-case = { git = "https://github.com/rzumer/test-case.git", branch = "keep-trailing-underscores" }
 
 [profile.release]
 lto = true
+
+[[bench]]
+name = "bench"
+harness = false
