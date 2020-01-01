@@ -53,7 +53,7 @@ fn run_exerciser(input_bytes: &[u8]) {
     let mut input_at_pc = &cpu.memory[0x100..];
     let mut seen_instructions: HashMap<String, usize> = HashMap::new();
 
-    while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes().peekable()) {
+    while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes()) {
         cpu.work_queue.push_back(instruction);
         let instruction_str = format!("{}", instruction.r#type);
 
