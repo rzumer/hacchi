@@ -5,30 +5,22 @@ use std::io::Read;
 
 /// Emulates CP/M BDOS calls needed by the Z80 instruction exerciser.
 /// Reference: [rz80](https://docs.rs/crate/rz80/0.1.1/source/tests/test_zex.rs)
-fn bdos_syscall(cpu: &mut CPU) {
+fn bdos_syscall(cpu: &mut CPU) -> String {
+    let mut string = String::new();
+
     match cpu.registers[SingleRegisterType::C] {
         2 => {
             // output a character
-            print!("{}", cpu.registers[SingleRegisterType::E] as char);
+            let character = cpu.registers[SingleRegisterType::E] as char;
+            string.push(character);
         }
         9 => {
             // output a string
-            let mut addr = cpu.registers[RegisterPairType::DE].full();
-            let mut string = String::new();
+            let mut mem = cpu.memory_at(cpu.registers[RegisterPairType::DE].full());
 
-            loop {
-                let c = cpu.memory_at(addr)[0] as char;
-                addr = addr.wrapping_add(1);
-                if c != '$' {
-                    print!("{}", c);
-                    string.push(c);
-                } else {
-                    break;
-                }
-            }
-
-            if string.trim().is_empty() {
-                panic!("error detected");
+            while mem[0] as char != '$' {
+                string.push(mem[0] as char); // add a character to the string
+                mem = &mem[1..]; // move to the next character
             }
         }
         _ => {
@@ -38,6 +30,9 @@ fn bdos_syscall(cpu: &mut CPU) {
             );
         }
     }
+
+    print!("{}", string);
+    string
 }
 
 fn run_exerciser(input_bytes: &[u8]) {
@@ -56,7 +51,17 @@ fn run_exerciser(input_bytes: &[u8]) {
         cpu.flush();
 
         match cpu.registers[RegisterPairType::PC].full() {
-            5 => bdos_syscall(&mut cpu),
+            5 => {
+                if bdos_syscall(&mut cpu).trim().is_empty() {
+                    // This behavior is unique to ZEXDOC/ZEXALL tests.
+                    // A whitespace-only string is output after printing
+                    // checksums following an error. We could detect
+                    // strings that contain "ERROR" as well, but this
+                    // would not allow the rest of the line, including
+                    // checksums, to be displayed.
+                    panic!("error detected");
+                }
+            }
             0 => break,
             val => assert!(
                 val > 0x100,
