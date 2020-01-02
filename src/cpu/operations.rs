@@ -6,7 +6,7 @@ use dez80::instruction::{Condition, Operand::*};
 
 impl CPU {
     fn set_sign_flag(&mut self, value: u16) {
-        self.registers.set_flag(Flag::SIGN, value >> 7 & 1 != 0);
+        self.registers.set_flag(Flag::SIGN, value & 0x80 != 0);
     }
 
     fn set_zero_flag(&mut self, value: u16) {
@@ -19,10 +19,8 @@ impl CPU {
     }
 
     fn set_bit_flags(&mut self, value: u16) {
-        self.registers
-            .set_flag(Flag::BIT5, value & (Flag::F5 as u16) != 0);
-        self.registers
-            .set_flag(Flag::BIT3, value & (Flag::F3 as u16) != 0);
+        self.registers.set_flag(Flag::BIT5, value & 0x20 != 0);
+        self.registers.set_flag(Flag::BIT3, value & 0x08 != 0);
     }
 
     fn read_operand(&self, operand: Operand) -> u16 {
