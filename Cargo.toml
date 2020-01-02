@@ -12,6 +12,11 @@ criterion = "0.3"
 test-case = { git = "https://github.com/rzumer/test-case.git", branch = "keep-trailing-underscores" }
 
 [profile.release]
+opt-level = 3
+lto = true
+
+[profile.bench]
+opt-level = 3
 lto = true
 
 [[bench]]
