@@ -318,7 +318,6 @@ impl CPU {
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
-
         self.set_bit_flags(new_value);
     }
 
@@ -345,7 +344,6 @@ impl CPU {
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
-
         self.set_bit_flags(new_value);
     }
 
@@ -430,37 +428,32 @@ impl CPU {
 
     pub fn add(&mut self, source: Operand, destination: Operand) {
         let values = (self.read_operand(source), self.read_operand(destination));
-        let new_value;
 
         match destination {
             RegisterImplied(_) => {
-                new_value = (values.1 as u8).wrapping_add(values.0 as u8) as u16;
-                self.write_operand(destination, new_value);
+                let (new_value, overflow) = (values.1 as u8).overflowing_add(values.0 as u8);
+                self.write_operand(destination, new_value as u16);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
+                    (values.0 ^ values.1 ^ new_value as u16) & (Flag::HALF_CARRY as u16) != 0,
                 );
                 self.registers.set_flag(
                     Flag::OVERFLOW,
-                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
+                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value as u16) & 0x80) != 0,
                 );
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value);
-                self.registers.set_flag(
-                    Flag::CARRY,
-                    ((values.0 & 0xFF) as u32 + values.1 as u32) > 0xFF,
-                );
-                self.set_bit_flags(new_value);
+                self.set_zero_flag(new_value as u16);
+                self.set_sign_flag(new_value as u16);
+                self.registers.set_flag(Flag::CARRY, overflow);
+                self.set_bit_flags(new_value as u16);
             }
             _ => {
-                new_value = values.1.wrapping_add(values.0);
+                let (new_value, overflow) = values.1.overflowing_add(values.0);
                 self.write_operand(destination, new_value);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
                 );
-                self.registers
-                    .set_flag(Flag::CARRY, (values.0 as u32 + values.1 as u32) > 0xFFFF);
+                self.registers.set_flag(Flag::CARRY, overflow);
                 self.set_bit_flags(new_value >> 8);
             }
         }
@@ -470,40 +463,40 @@ impl CPU {
 
     pub fn adc(&mut self, source: Operand, destination: Operand) {
         let values = (self.read_operand(source), self.read_operand(destination));
-        let new_value;
 
         match destination {
             RegisterImplied(_) => {
-                new_value = (values.1 as u8)
-                    .wrapping_add(values.0 as u8)
-                    .wrapping_add(self.registers.flag(Flag::CARRY) as u8)
-                    as u16;
-                self.write_operand(destination, new_value);
+                let (new_value, mut overflow) = (values.1 as u8).overflowing_add(
+                    (values.0 as u8).wrapping_add(self.registers.flag(Flag::CARRY) as u8),
+                );
+                if new_value as u16 == values.1 && self.registers.flag(Flag::C) {
+                    overflow = true;
+                }
+
+                self.write_operand(destination, new_value as u16);
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
+                    (values.0 ^ values.1 ^ new_value as u16) & (Flag::HALF_CARRY as u16) != 0,
                 );
                 self.registers.set_flag(
                     Flag::OVERFLOW,
-                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
+                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value as u16) & 0x80) != 0,
                 );
-                self.registers.set_flag(
-                    Flag::CARRY,
-                    ((values.0 & 0xFF) as u32
-                        + values.1 as u32
-                        + if self.registers.flag(Flag::C) { 1 } else { 0 })
-                        > 0xFF,
-                );
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value);
-                self.set_bit_flags(new_value);
+                self.registers.set_flag(Flag::CARRY, overflow);
+                self.set_zero_flag(new_value as u16);
+                self.set_sign_flag(new_value as u16);
+                self.set_bit_flags(new_value as u16);
             }
             _ => {
-                new_value = values
-                    .1
-                    .wrapping_add(values.0)
-                    .wrapping_add(self.registers.flag(Flag::CARRY) as u16);
+                let (new_value, mut overflow) = values.1.overflowing_add(
+                    values
+                        .0
+                        .wrapping_add(self.registers.flag(Flag::CARRY) as u16),
+                );
+                if new_value == values.1 && self.registers.flag(Flag::C) {
+                    overflow = true;
+                }
                 self.write_operand(destination, new_value);
 
                 self.registers[WZ].set_full(values.1.wrapping_add(1));
@@ -519,13 +512,7 @@ impl CPU {
                 self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value >> 8);
                 self.set_bit_flags(new_value >> 8);
-                self.registers.set_flag(
-                    Flag::CARRY,
-                    (values.0 as u32
-                        + values.1 as u32
-                        + if self.registers.flag(Flag::C) { 1 } else { 0 })
-                        > 0xFFFF,
-                );
+                self.registers.set_flag(Flag::CARRY, overflow);
             }
         }
 
