@@ -2,9 +2,9 @@ mod common;
 mod operations;
 pub mod storage;
 
-use common::*;
-pub use dez80::*;
-use instruction::{Instruction, InstructionType, Operand};
+pub use common::*;
+use dez80::instruction::*;
+use dez80::*;
 use std::collections::VecDeque;
 use storage::*;
 

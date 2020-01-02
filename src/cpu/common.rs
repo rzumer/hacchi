@@ -167,7 +167,12 @@ impl InstructionExt for Instruction {
                         }
                     }
                 },
-                In | Out => match self.source.unwrap() {
+                In => match self.source.unwrap() {
+                    PortDirect(_) => 7,
+                    PortIndirect(_) => 4,
+                    _ => unreachable!(),
+                },
+                Out => match self.destination.unwrap() {
                     PortDirect(_) => 7,
                     PortIndirect(_) => 4,
                     _ => unreachable!(),
