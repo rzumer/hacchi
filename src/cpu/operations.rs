@@ -143,63 +143,44 @@ impl CPU {
     pub fn nop(&self) {}
 
     pub fn ld(&mut self, source: Operand, destination: Operand) {
-        let new_value = self.read_operand(source);
+        let mut new_value = self.read_operand(source);
 
-        match destination {
-            MemoryIndirect(_) => {
+        match (source, destination) {
+            (_, MemoryIndirect(_)) => {
                 // Only the first byte in memory needs to be modified.
+                // For writes to indexed memory, this is done in `write_operand()`.
                 let current_value = self.read_operand(destination);
-                self.write_operand(destination, current_value & 0xFF00 | new_value & 0x00FF);
+                new_value = current_value & 0xFF00 | new_value & 0x00FF;
             }
-            MemoryDirect(_) => {
-                match source {
-                    RegisterImplied(_) => {
-                        // Only the first byte in memory needs to be modified.
-                        let current_value = self.read_operand(destination);
-                        self.write_operand(
-                            destination,
-                            current_value & 0xFF00 | new_value & 0x00FF,
-                        );
-                    }
-                    _ => self.write_operand(destination, new_value),
-                }
-            }
-            _ => {
-                self.write_operand(destination, new_value);
-            }
-        }
-
-        // TODO: handle the "LD A, [I|R] quirk" described in MAME for NMOS Z80"
-        match source {
-            RegisterImplied(I) | RegisterImplied(R) => {
+            (RegisterImplied(I), _) | (RegisterImplied(R), _) => {
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers.set_flag(Flag::HALF_CARRY, false);
                 self.registers.set_flag(Flag::PV, self.iff2);
                 self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
             }
-            RegisterImplied(A) => {
-                if let MemoryDirect(addr) = destination {
-                    self.registers[W] = self.registers[A];
-                    self.registers[Z] = addr.wrapping_add(1) as u8;
-                }
+            (RegisterImplied(_), MemoryDirect(addr)) => {
+                // Only the first byte in memory needs to be modified.
+                let current_value = self.read_operand(destination);
+                new_value = current_value & 0xFF00 | new_value & 0x00FF;
+
+                self.registers[W] = self.registers[A];
+                self.registers[Z] = addr.wrapping_add(1) as u8;
             }
-            MemoryDirect(addr) => match destination {
-                RegisterPairImplied(_) | RegisterImplied(A) => {
-                    self.registers[WZ].set_full(addr.wrapping_add(1));
-                }
-                _ => {}
-            },
-            RegisterPairImplied(_) => {
-                if let MemoryDirect(addr) = destination {
-                    self.registers[WZ].set_full(addr.wrapping_add(1));
-                }
+            (RegisterPairImplied(_), MemoryDirect(addr)) => {
+                self.registers[WZ].set_full(addr.wrapping_add(1));
+            }
+            (MemoryDirect(addr), RegisterImplied(_))
+            | (MemoryDirect(addr), RegisterPairImplied(_)) => {
+                self.registers[WZ].set_full(addr.wrapping_add(1));
             }
             _ => {
-                // TODO: keep bit 7 of R when loading A into R,
-                // and restore it when loading R into A?
+                // TODO: handle the "LD A, [I|R] quirk" described in MAME for NMOS Z80"
+                // TODO: keep bit 7 of R on LD R, A, and restore it on LD A, R?
             }
         }
+
+        self.write_operand(destination, new_value);
     }
 
     pub fn inc(&mut self, destination: Operand) {
