@@ -36,8 +36,6 @@ impl InstructionExt for Instruction {
 
         // Add cycles to the base length based on
         // the instruction parameters, and return.
-        // TODO: once all instructions are handled, move those with
-        // no extra cycles to the `_` branch
         InstructionRuntime::Static(
             base + match self.r#type {
                 Ld => match self.destination.unwrap() {
