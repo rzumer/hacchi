@@ -9,7 +9,7 @@ dez80 = { git = "https://github.com/rzumer/dez80.git" }
 
 [dev-dependencies]
 criterion = "0.3"
-test-case = { git = "https://github.com/rzumer/test-case.git", branch = "keep-trailing-underscores" }
+test-case = "1.0"
 
 [profile.release]
 opt-level = 3
