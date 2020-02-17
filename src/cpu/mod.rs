@@ -60,23 +60,23 @@ impl CPU {
         use RegisterPairType::*;
 
         let registers = &mut self.registers;
-        registers[AF].set_full(0xFFFF);
-        registers[BC].set_full(0xFFFF);
-        registers[DE].set_full(0xFFFF);
-        registers[HL].set_full(0xFFFF);
+        registers[AF] = 0xFFFF;
+        registers[BC] = 0xFFFF;
+        registers[DE] = 0xFFFF;
+        registers[HL] = 0xFFFF;
 
-        registers[IX].set_full(0xFFFF);
-        registers[IY].set_full(0xFFFF);
+        registers[IX] = 0xFFFF;
+        registers[IY] = 0xFFFF;
 
-        registers[PC].set_full(0x0000);
-        registers[SP].set_full(0xFFFF);
+        registers[PC] = 0x0000;
+        registers[SP] = 0xFFFF;
 
-        registers[IR].set_full(0xFFFF);
+        registers[IR] = 0xFFFF;
 
-        registers[AF_].set_full(0xFFFF);
-        registers[BC_].set_full(0xFFFF);
-        registers[DE_].set_full(0xFFFF);
-        registers[HL_].set_full(0xFFFF);
+        registers[AF_] = 0xFFFF;
+        registers[BC_] = 0xFFFF;
+        registers[DE_] = 0xFFFF;
+        registers[HL_] = 0xFFFF;
 
         self.work_queue.clear();
         self.queued_cycles = 0;
@@ -130,9 +130,8 @@ impl CPU {
             }
 
             let instruction_bytes = instruction.to_bytes().len();
-            let pc = self.registers[RegisterPairType::PC].full();
-            self.registers[RegisterPairType::PC]
-                .set_full(pc.wrapping_add(instruction_bytes as u16));
+            let pc = self.registers[RegisterPairType::PC];
+            self.registers[RegisterPairType::PC] = pc.wrapping_add(instruction_bytes as u16);
 
             let instruction_refresh_count = 1 + if let Some(prefix) = instruction.opcode.prefix {
                 prefix.to_bytes().len() as u8
@@ -270,7 +269,7 @@ mod tests {
         }
 
         assert_eq!(
-            cpu.registers[RegisterPairType::PC].full() as usize,
+            cpu.registers[RegisterPairType::PC] as usize,
             inc.to_bytes().len()
         );
     }
@@ -286,6 +285,6 @@ mod tests {
             cpu.run(4);
         }
 
-        assert_eq!(cpu.registers[RegisterPairType::PC].full(), 0);
+        assert_eq!(cpu.registers[RegisterPairType::PC], 0);
     }
 }

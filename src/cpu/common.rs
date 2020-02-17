@@ -211,8 +211,8 @@ impl ConditionExt for Condition {
             Condition::FlagNotSet(f) => !registers.flag(f),
             Condition::RegisterValue(r, v) => registers[r] == v,
             Condition::RegisterNotValue(r, v) => registers[r] != v,
-            Condition::RegisterPairValue(r, v) => registers[r].full() == v,
-            Condition::RegisterPairNotValue(r, v) => registers[r].full() != v,
+            Condition::RegisterPairValue(r, v) => registers[r] == v,
+            Condition::RegisterPairNotValue(r, v) => registers[r] != v,
         }
     }
 }

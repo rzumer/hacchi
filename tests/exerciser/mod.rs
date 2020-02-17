@@ -20,7 +20,7 @@ fn bdos_syscall(cpu: &mut CPU) -> String {
         }
         9 => {
             // output a string
-            let mut mem = cpu.memory_at(cpu.registers[RegisterPairType::DE].full());
+            let mut mem = cpu.memory_at(cpu.registers[RegisterPairType::DE]);
 
             while mem[0] as char != '$' {
                 string.push(mem[0] as char); // add a character to the string
@@ -45,17 +45,17 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
 
     cpu.memory[0x100..input_bytes.len() + 0x100].copy_from_slice(input_bytes);
     cpu.memory[5] = 0xC9; // set the RET opcode at the system call memory location so the program can resume
-    cpu.registers[RegisterPairType::PC].set_full(0x1AE2);
-    cpu.registers[RegisterPairType::SP].set_full(0xFFFE);
-    cpu.registers[RegisterPairType::HL].set_full(0x013A + 2 * test_idx as u16);
+    cpu.registers[RegisterPairType::PC] = 0x1AE2;
+    cpu.registers[RegisterPairType::SP] = 0xFFFE;
+    cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16;
 
-    let mut input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC].full() as usize..];
+    let mut input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
 
     while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes()) {
         cpu.work_queue.push_back(instruction);
         cpu.flush();
 
-        match cpu.registers[RegisterPairType::PC].full() {
+        match cpu.registers[RegisterPairType::PC] {
             5 => {
                 if bdos_syscall(&mut cpu).trim().is_empty() {
                     // A whitespace-only string is output after printing
@@ -73,7 +73,7 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
             ),
         };
 
-        input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC].full() as usize..];
+        input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
     }
 
     Ok(())
