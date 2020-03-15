@@ -8,8 +8,8 @@ use dez80::*;
 use std::collections::VecDeque;
 use storage::*;
 
-/// Represents a Z80 CPU in the NEC µPD780 family.
-pub struct CPU {
+/// Represents a Z80 CPU.
+pub struct Z80 {
     pub work_queue: VecDeque<Instruction>,
     pub registers: RegisterSet,
     pub iff1: bool,            // Interrupt flip-flop IFF1
@@ -20,9 +20,9 @@ pub struct CPU {
     queued_cycles: isize,
 }
 
-impl Default for CPU {
+impl Default for Z80 {
     fn default() -> Self {
-        CPU {
+        Z80 {
             work_queue: Default::default(),
             registers: Default::default(),
             iff1: false,
@@ -35,7 +35,7 @@ impl Default for CPU {
     }
 }
 
-impl CPU {
+impl Z80 {
     /// Returns a slice of mapped memory at the given address.
     pub fn memory_at(&self, address: u16) -> &[u8] {
         // TODO: make memory access wrap around the buffer
@@ -121,7 +121,7 @@ impl CPU {
                         0
                     }
                 }
-            } + 2)
+            } + 2) // 2 cycles are needed for the fetch-decode process
                 / 4
                 * 4;
 
@@ -241,7 +241,7 @@ mod tests {
     fn queue_cycles() {
         let nop = Instruction::from_bytes(&mut <&[u8]>::from(&[0x00]))[0];
 
-        let mut cpu: CPU = CPU::default();
+        let mut cpu: Z80 = Z80::default();
         cpu.work_queue.push_back(nop);
 
         cpu.run(2);
@@ -260,7 +260,7 @@ mod tests {
     fn run_instruction() {
         let inc = Instruction::from_bytes(&mut <&[u8]>::from(&[0x04]))[0]; // INC B
 
-        let mut cpu: CPU = CPU::default();
+        let mut cpu: Z80 = Z80::default();
         cpu.reset();
         cpu.work_queue.push_back(inc);
 
@@ -278,7 +278,7 @@ mod tests {
     fn run_infinite_loop() {
         let jr = Instruction::from_bytes(&mut <&[u8]>::from(&[0x18, 0xFE]))[0]; // JR -2
 
-        let mut cpu: CPU = CPU::default();
+        let mut cpu: Z80 = Z80::default();
         cpu.work_queue.push_back(jr);
 
         while !cpu.work_queue.is_empty() {

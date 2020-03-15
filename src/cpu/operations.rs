@@ -4,7 +4,7 @@ use super::register::{RegisterPairType::*, SingleRegisterType::*};
 use super::*;
 use dez80::instruction::{Condition, Operand::*};
 
-impl CPU {
+impl Z80 {
     fn set_sign_flag(&mut self, value: u16) {
         self.registers.set_flag(Flag::SIGN, value & 0x80 != 0);
     }
@@ -429,6 +429,7 @@ impl CPU {
             RegisterImplied(_) => {
                 let (new_value, overflow) = (values.1 as u8).overflowing_add(values.0 as u8);
                 self.write_operand(destination, new_value as u16);
+
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     (values.0 ^ values.1 ^ new_value as u16) & (Flag::HALF_CARRY as u16) != 0,
@@ -1265,7 +1266,7 @@ mod tests {
 
     #[test]
     fn ld_register_to_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[B] = 0x10;
 
         cpu.ld(RegisterImplied(B), RegisterImplied(A));
@@ -1277,7 +1278,7 @@ mod tests {
 
     #[test]
     fn ld_register_pair_to_pair() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[BC] = 0x0FF0;
 
         cpu.ld(RegisterPairImplied(BC), RegisterPairImplied(DE));
@@ -1289,7 +1290,7 @@ mod tests {
 
     #[test]
     fn ld_register_to_memory_indirect() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x10;
         cpu.registers[HL] = 0x1111;
         cpu.memory[0x1111] = 0x0F;
@@ -1305,7 +1306,7 @@ mod tests {
 
     #[test]
     fn ld_memory_indirect_to_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0xFF] = 0x10;
         cpu.registers[HL] = 0xFF;
 
@@ -1318,7 +1319,7 @@ mod tests {
 
     #[test]
     fn ld_octet_immediate_to_memory_indexed() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[IX] = 0x1010;
 
         cpu.ld(OctetImmediate(0x10), MemoryIndexed(IX, -5));
@@ -1329,7 +1330,7 @@ mod tests {
 
     #[test]
     fn ld_memory_direct_to_register_pair() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0xFF] = 0x0F;
         cpu.memory[0xFF + 1] = 0xF0;
 
@@ -1341,7 +1342,7 @@ mod tests {
 
     #[test]
     fn ld_octet_immediate_to_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
 
         cpu.ld(OctetImmediate(0xF0), RegisterImplied(A));
 
@@ -1351,7 +1352,7 @@ mod tests {
 
     #[test]
     fn ld_doublet_immediate_to_register_pair() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
 
         cpu.ld(DoubletImmediate(0xF00F), RegisterPairImplied(BC));
 
@@ -1361,7 +1362,7 @@ mod tests {
 
     #[test]
     fn ld_memory_indexed_to_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0xFF] = 0x0F;
         cpu.registers[IX] = 0xFF - 5;
 
@@ -1373,7 +1374,7 @@ mod tests {
 
     #[test]
     fn ld_register_to_memory_indexed() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[B] = 0x0F;
         cpu.registers[IX] = 0xFF - 5;
 
@@ -1385,7 +1386,7 @@ mod tests {
 
     #[test]
     fn ld_ir_register_to_accumulator() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[R] = 0x34;
         cpu.registers[I] = 0x01;
         cpu.iff2 = true;
@@ -1413,7 +1414,7 @@ mod tests {
 
     #[test]
     fn ld_accumulator_to_ir_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x45;
 
         cpu.ld(RegisterImplied(A), RegisterImplied(I));
@@ -1427,7 +1428,7 @@ mod tests {
 
     #[test]
     fn push_register_pairs() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[HL] = 0x0FF0;
         cpu.registers[AF] = 0xF00F;
 
@@ -1451,7 +1452,7 @@ mod tests {
 
     #[test]
     fn pop_register_pairs() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[SP] = 0xFFFC;
         cpu.memory[0xFFFC] = 0xF0;
         cpu.memory[0xFFFD] = 0x0F;
@@ -1470,7 +1471,7 @@ mod tests {
 
     #[test]
     fn inc_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x00;
         cpu.registers[B] = 0x0F;
         cpu.registers[C] = 0x7F;
@@ -1493,7 +1494,7 @@ mod tests {
 
     #[test]
     fn inc_register_pair() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[HL] = 0x1111;
         cpu.registers[IX] = 0x0FFF;
 
@@ -1508,7 +1509,7 @@ mod tests {
 
     #[test]
     fn inc_register_with_overflow() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0xFF;
 
         cpu.inc(RegisterImplied(A));
@@ -1518,7 +1519,7 @@ mod tests {
 
     #[test]
     fn inc_register_with_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x00;
 
         // Set the carry flag to ensure that it is not cleared.
@@ -1531,7 +1532,7 @@ mod tests {
 
     #[test]
     fn inc_memory() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x00FF] = 0x7F;
         cpu.memory[0x0100] = 0xF7;
         cpu.memory[0xFF00] = 0x3E;
@@ -1555,7 +1556,7 @@ mod tests {
 
     #[test]
     fn dec_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x10;
         cpu.registers[C] = 0x80;
@@ -1584,7 +1585,7 @@ mod tests {
 
     #[test]
     fn dec_register_pair() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[HL] = 0x1112;
         cpu.registers[IX] = 0x1000;
 
@@ -1599,7 +1600,7 @@ mod tests {
 
     #[test]
     fn dec_register_with_overflow() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x00;
 
         cpu.dec(RegisterImplied(A));
@@ -1612,7 +1613,7 @@ mod tests {
 
     #[test]
     fn dec_register_with_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
 
         // Set the carry flag to ensure that it is not cleared.
@@ -1628,7 +1629,7 @@ mod tests {
 
     #[test]
     fn dec_memory() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x00FF] = 0x80;
         cpu.memory[0x0100] = 0x08;
         cpu.memory[0xFF00] = 0x3F;
@@ -1652,7 +1653,7 @@ mod tests {
 
     #[test]
     fn rotate_register_without_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0xFF;
         cpu.registers[C] = 0x03;
@@ -1729,7 +1730,7 @@ mod tests {
 
     #[test]
     fn rotate_register_with_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0xFF;
         cpu.registers[C] = 0x03;
@@ -1818,7 +1819,7 @@ mod tests {
 
     #[test]
     fn rotate_accumulator_without_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
 
         cpu.rra();
@@ -1832,7 +1833,7 @@ mod tests {
 
     #[test]
     fn rotate_accumulator_with_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
 
         // Set the N and H flags to ensure that they are cleared.
@@ -1850,7 +1851,7 @@ mod tests {
 
     #[test]
     fn rla_with_carry_on_to_off() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0b01000001;
         cpu.registers.set_flag(Flag::CARRY, true);
 
@@ -1862,7 +1863,7 @@ mod tests {
 
     #[test]
     fn rla_with_carry_off_to_on() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0b10000001;
         cpu.registers.set_flag(Flag::CARRY, false);
 
@@ -1874,7 +1875,7 @@ mod tests {
 
     #[test]
     fn rlca_without_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0b01000001;
 
         cpu.rlca();
@@ -1885,7 +1886,7 @@ mod tests {
 
     #[test]
     fn rlca_with_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0b10000001;
 
         cpu.rlca();
@@ -1896,7 +1897,7 @@ mod tests {
 
     #[test]
     fn rra_with_carry_on_to_off() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0b10000010;
         cpu.registers.set_flag(Flag::CARRY, true);
 
@@ -1908,7 +1909,7 @@ mod tests {
 
     #[test]
     fn rra_with_carry_off_to_on() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0b10000001;
         cpu.registers.set_flag(Flag::CARRY, false);
 
@@ -1920,7 +1921,7 @@ mod tests {
 
     #[test]
     fn rrca_without_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0b10000010;
 
         cpu.rrca();
@@ -1931,7 +1932,7 @@ mod tests {
 
     #[test]
     fn rrca_with_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0b10000001;
 
         cpu.rrca();
@@ -1942,7 +1943,7 @@ mod tests {
 
     #[test]
     fn add_to_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x0F;
         cpu.registers[B] = 0xE0;
         cpu.registers[C] = 0x80;
@@ -1995,7 +1996,7 @@ mod tests {
 
     #[test]
     fn add_to_register_pair() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[HL] = 0x00FC;
         cpu.registers[BC] = 0x0008;
         cpu.registers[DE] = 0xFFFF;
@@ -2014,7 +2015,7 @@ mod tests {
 
     #[test]
     fn adc_to_register_pair() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[HL] = 0x0103;
         cpu.registers[BC] = 0x0008;
         cpu.registers.set_flag(Flag::CARRY, true);
@@ -2026,7 +2027,7 @@ mod tests {
 
     #[test]
     fn adc_to_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x00;
         cpu.registers[B] = 0x41;
         cpu.registers[C] = 0x61;
@@ -2084,7 +2085,7 @@ mod tests {
 
     #[test]
     fn sub_from_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x04;
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0xF8;
@@ -2155,7 +2156,7 @@ mod tests {
 
     #[test]
     fn sbc_from_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x04;
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0xF8;
@@ -2229,7 +2230,7 @@ mod tests {
 
     #[test]
     fn sbc_from_register_pair() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[HL] = 0x0217;
         cpu.registers[BC] = 0x0008;
         cpu.registers.set_flag(Flag::HALF_CARRY, true);
@@ -2242,7 +2243,7 @@ mod tests {
 
     #[test]
     fn cp() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x04;
         cpu.registers[B] = 0x05;
         cpu.registers[C] = 0x03;
@@ -2309,7 +2310,7 @@ mod tests {
 
     #[test]
     fn and() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0x03;
         cpu.registers[D] = 0x04;
@@ -2374,7 +2375,7 @@ mod tests {
 
     #[test]
     fn or() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x00;
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0x02;
@@ -2433,7 +2434,7 @@ mod tests {
 
     #[test]
     fn xor() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x00;
         cpu.registers[B] = 0x01;
         cpu.registers[C] = 0x03;
@@ -2492,7 +2493,7 @@ mod tests {
 
     #[test]
     fn ex_register_pairs() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[AF] = 0x0FF0;
         cpu.registers[AF_] = 0xF00F;
 
@@ -2504,7 +2505,7 @@ mod tests {
 
     #[test]
     fn exx() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[BC] = 0x8000;
         cpu.registers[BC_] = 0xF000;
         cpu.registers[DE] = 0x0800;
@@ -2533,7 +2534,7 @@ mod tests {
 
     #[test]
     fn jp_unconditional() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[PC] = 10;
         cpu.registers[BC] = 0xF00F;
 
@@ -2545,7 +2546,7 @@ mod tests {
 
     #[test]
     fn jp_conditional() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[PC] = 10;
         cpu.registers[BC] = 0xF00F;
 
@@ -2560,7 +2561,7 @@ mod tests {
 
     #[test]
     fn jp_no_op() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[PC] = 10;
         cpu.registers[BC] = 0xF00F;
 
@@ -2575,7 +2576,7 @@ mod tests {
 
     #[test]
     fn jr() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers.set_flag(Flag::Z, true);
 
         cpu.jp(
@@ -2622,7 +2623,7 @@ mod tests {
 
     #[test]
     fn jr_with_overflow() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[PC] = 0xFFFE;
 
         cpu.jp(ProgramCounterRelative(0x10), None);
@@ -2633,7 +2634,7 @@ mod tests {
 
     #[test]
     fn jr_with_underflow() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[PC] = 0x0001;
 
         cpu.jp(ProgramCounterRelative(-0x10), None);
@@ -2644,7 +2645,7 @@ mod tests {
 
     #[test]
     fn daa() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x95;
         cpu.registers[B] = 0x27;
 
@@ -2669,7 +2670,7 @@ mod tests {
 
     #[test]
     fn daa_already_bcd() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x90;
 
         cpu.daa();
@@ -2682,7 +2683,7 @@ mod tests {
 
     #[test]
     fn daa_with_overflow() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x90;
         cpu.registers[B] = 0x15;
 
@@ -2704,7 +2705,7 @@ mod tests {
 
     #[test]
     fn daa_with_carry() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x23;
         cpu.registers.set_flag(Flag::CARRY, true);
 
@@ -2716,7 +2717,7 @@ mod tests {
 
     #[test]
     fn djnz() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0;
         cpu.registers[B] = 3;
 
@@ -2738,7 +2739,7 @@ mod tests {
 
     #[test]
     fn djnz_with_overflow() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[B] = 2;
         cpu.registers[PC] = 0xFFFE;
 
@@ -2749,7 +2750,7 @@ mod tests {
 
     #[test]
     fn djnz_with_underflow() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[B] = 2;
         cpu.registers[PC] = 1;
 
@@ -2760,7 +2761,7 @@ mod tests {
 
     #[test]
     fn cpl() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
 
         // Set Z and N flags to ensure that they are not cleared.
         cpu.registers.set_flag(Flag::Z, true);
@@ -2803,7 +2804,7 @@ mod tests {
 
     #[test]
     fn scf() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers.set_flag(Flag::N, true);
 
         // Set the Z flag to ensure that it is not cleared.
@@ -2821,7 +2822,7 @@ mod tests {
 
     #[test]
     fn ccf() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers.set_flag(Flag::Z, true);
         cpu.registers.set_flag(Flag::C, true);
 
@@ -2837,7 +2838,7 @@ mod tests {
 
     #[test]
     fn call_unconditional() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[PC] = 0x1234;
 
         cpu.call(DoubletImmediate(0x020A), None);
@@ -2853,7 +2854,7 @@ mod tests {
 
     #[test]
     fn ret_unconditional() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[SP] = 0xFFFC;
         cpu.memory[0xFFFC] = 0x01;
         cpu.memory[0xFFFD] = 0x02;
@@ -2873,7 +2874,7 @@ mod tests {
 
     #[test]
     fn ldi() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x1000] = 0x01;
         cpu.memory[0x1001] = 0x02;
         cpu.memory[0x1002] = 0x03;
@@ -2906,7 +2907,7 @@ mod tests {
 
     #[test]
     fn ldir() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x1000] = 0x01;
         cpu.memory[0x1001] = 0x02;
         cpu.memory[0x1002] = 0x03;
@@ -2929,7 +2930,7 @@ mod tests {
 
     #[test]
     fn ldd() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x1000] = 0x01;
         cpu.memory[0x1001] = 0x02;
         cpu.memory[0x1002] = 0x03;
@@ -2962,7 +2963,7 @@ mod tests {
 
     #[test]
     fn lddr() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x1000] = 0x01;
         cpu.memory[0x1001] = 0x02;
         cpu.memory[0x1002] = 0x03;
@@ -2985,7 +2986,7 @@ mod tests {
 
     #[test]
     fn cpi() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x1000] = 0x01;
         cpu.memory[0x1001] = 0x02;
         cpu.memory[0x1002] = 0x03;
@@ -3033,7 +3034,7 @@ mod tests {
 
     #[test]
     fn cpir() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x1000] = 0x01;
         cpu.memory[0x1001] = 0x02;
         cpu.memory[0x1002] = 0x03;
@@ -3067,7 +3068,7 @@ mod tests {
 
     #[test]
     fn cpd() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x1000] = 0x01;
         cpu.memory[0x1001] = 0x02;
         cpu.memory[0x1002] = 0x03;
@@ -3115,7 +3116,7 @@ mod tests {
 
     #[test]
     fn cpdr() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.memory[0x1000] = 0x01;
         cpu.memory[0x1001] = 0x02;
         cpu.memory[0x1002] = 0x03;
@@ -3146,7 +3147,7 @@ mod tests {
 
     #[test]
     fn neg() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
 
         cpu.neg();
@@ -3186,7 +3187,7 @@ mod tests {
 
     #[test]
     fn sla() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x80;
         cpu.registers[C] = 0xAA;
@@ -3237,7 +3238,7 @@ mod tests {
 
     #[test]
     fn sra() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x80;
         cpu.registers[C] = 0xAA;
@@ -3294,7 +3295,7 @@ mod tests {
 
     #[test]
     fn srl() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x01;
         cpu.registers[B] = 0x80;
         cpu.registers[C] = 0xAA;
@@ -3345,7 +3346,7 @@ mod tests {
 
     #[test]
     fn rld() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[A] = 0x14;
         cpu.registers[HL] = 0x1000;
         cpu.memory[0x1000] = 0x23;
@@ -3383,7 +3384,7 @@ mod tests {
 
     #[test]
     fn rrd() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[HL] = 0x1000;
         cpu.registers[A] = 0x12;
         cpu.memory[0x1000] = 0x34;
@@ -3415,7 +3416,7 @@ mod tests {
 
     #[test]
     fn rotate_indexed_memory_and_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[IX] = 0x0FF0;
         cpu.memory[0x0FEF] = 0x7F;
 
@@ -3451,7 +3452,7 @@ mod tests {
 
     #[test]
     fn bit_memory() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[IX] = 0x0FF0;
         cpu.registers[HL] = 0xF00F;
         cpu.memory[0x0FEF] = 0x7F;
@@ -3489,7 +3490,7 @@ mod tests {
 
     #[test]
     fn set_memory_bit() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[IX] = 0x0FF0;
         cpu.registers[HL] = 0xF00F;
         cpu.memory[0x0FEF] = 0x7F;
@@ -3520,7 +3521,7 @@ mod tests {
 
     #[test]
     fn set_memory_bit_and_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[B] = 0b1010_1010;
         cpu.registers[IX] = 0x0FF0;
         cpu.memory[0x0FEF] = 0x7F;
@@ -3556,7 +3557,7 @@ mod tests {
 
     #[test]
     fn res_memory_bit() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[IX] = 0x0FF0;
         cpu.registers[HL] = 0xF00F;
         cpu.memory[0x0FEF] = 0x7F;
@@ -3587,7 +3588,7 @@ mod tests {
 
     #[test]
     fn res_memory_bit_and_register() {
-        let mut cpu = CPU::default();
+        let mut cpu = Z80::default();
         cpu.registers[B] = 0b1010_1010;
         cpu.registers[IX] = 0x0FF0;
         cpu.memory[0x0FEF] = 0x7F;

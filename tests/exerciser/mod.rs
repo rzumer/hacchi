@@ -1,6 +1,6 @@
 use dez80::instruction::Instruction;
 use dez80::register::{RegisterPairType, SingleRegisterType};
-use hacchi::cpu::CPU;
+use hacchi::cpu::Z80;
 use std::io::Read;
 use test_case::test_case;
 
@@ -9,7 +9,7 @@ const ZEXALL: &[u8] = include_bytes!("zexall.com");
 
 /// Emulates CP/M BDOS calls needed by the Z80 instruction exerciser.
 /// Reference: [rz80](https://docs.rs/crate/rz80/0.1.1/source/tests/test_zex.rs)
-fn bdos_syscall(cpu: &mut CPU) -> String {
+fn bdos_syscall(cpu: &mut Z80) -> String {
     let mut string = String::new();
 
     match cpu.registers[SingleRegisterType::C] {
@@ -40,7 +40,7 @@ fn bdos_syscall(cpu: &mut CPU) -> String {
 }
 
 fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
-    let mut cpu: CPU = CPU::default();
+    let mut cpu = Z80::default();
     cpu.reset();
 
     cpu.memory[0x100..input_bytes.len() + 0x100].copy_from_slice(input_bytes);
