@@ -8,6 +8,12 @@ use dez80::*;
 use std::collections::VecDeque;
 use storage::*;
 
+pub enum Z80Variant {
+    NMOS, // Most Zilog and compatible NMOS-based CPUs
+    CMOS, // Most Zilog and compatible CMOS-based CPUs
+    NEC,  // NEC µPD780 family NMOS variant, which has an implementation quirk
+}
+
 /// Represents a Z80 CPU.
 pub struct Z80 {
     pub work_queue: VecDeque<Instruction>,
@@ -18,6 +24,7 @@ pub struct Z80 {
     pub ports: [u8; 0x100],    // TODO: move this out and into a more sensible structur
     pub memory: [u8; 0x10000], // TODO: move this out and into a more sensible structur
     queued_cycles: isize,
+    variant: Z80Variant,
 }
 
 impl Default for Z80 {
@@ -31,6 +38,7 @@ impl Default for Z80 {
             ports: [0u8; 0x100],
             memory: [0u8; 0x10000],
             queued_cycles: 0,
+            variant: Z80Variant::NMOS,
         }
     }
 }

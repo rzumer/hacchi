@@ -740,13 +740,14 @@ impl Z80 {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // According to MAME, registers A and F are ORed to compute
-        // bit 3 and 5 flags on most Z80 NMOS models, except for the
-        // NEC NMOS, for which the exact behavior remains unknown,
-        // but is thought to usually correspond to ANDing A and F.
+        // According to MAME, exact behavior for the NEC variant
+        // remains unknown, but seems to usually correspond to an AND.
+        // TODO: test on hardware and revise if needed
+        let bit_flags_mask = match self.variant {
+            Z80Variant::NEC => self.registers[A] & self.registers[F],
+            _ => self.registers[A] | self.registers[F],
+        };
 
-        // TODO: handle the NEC variant somehow
-        let bit_flags_mask = self.registers[A] | self.registers[F];
         self.set_bit_flags(bit_flags_mask as u16);
     }
 
@@ -756,8 +757,12 @@ impl Z80 {
         self.registers.set_flag(Flag::CARRY, !current_carry);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // TODO: handle the NEC variant somehow
-        let bit_flags_mask = self.registers[A] | self.registers[F];
+        // TODO: test on hardware and revise if needed
+        let bit_flags_mask = match self.variant {
+            Z80Variant::NEC => self.registers[A] & self.registers[F],
+            _ => self.registers[A] | self.registers[F],
+        };
+
         self.set_bit_flags(bit_flags_mask as u16);
     }
 
