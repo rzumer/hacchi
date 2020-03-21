@@ -21,8 +21,8 @@ pub struct Z80 {
     pub iff1: bool,            // Interrupt flip-flop IFF1
     pub iff2: bool,            // Interrupt flip-flop IFF2
     pub interrupt_mode: u8,    // Affected by the IM instruction, valid at 0..=2
-    pub ports: [u8; 0x100],    // TODO: move this out and into a more sensible structur
-    pub memory: [u8; 0x10000], // TODO: move this out and into a more sensible structur
+    pub ports: [u8; 0x100],    // TODO: move this out and into a more sensible structure
+    pub memory: [u8; 0x10000], // TODO: move this out and into a more sensible structure
     queued_cycles: isize,
     variant: Z80Variant,
 }
@@ -147,6 +147,7 @@ impl Z80 {
                 0
             };
 
+            // Increment the refresh counter, but only over 7 bits
             let r = &mut self.registers[SingleRegisterType::R];
             *r = *r & 0x80 | (*r).wrapping_add(instruction_refresh_count) & 0x7F;
 

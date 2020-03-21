@@ -152,6 +152,10 @@ impl Z80 {
                 self.registers.set_flag(Flag::PV, self.iff2);
                 self.set_zero_flag(new_value);
                 self.set_sign_flag(new_value);
+
+                // TODO (NMOS only, requires cycle accuracy):
+                // If LD A,I or LD A,R is interrupted, P/V flag gets reset, even if IFF2
+                // was set before this instruction (implemented in MAME via HAS_LDAIR_QUIRK)
             }
             (RegisterImplied(_), MemoryDirect(addr)) => {
                 // Only the first byte in memory needs to be modified.
@@ -169,8 +173,7 @@ impl Z80 {
                 self.registers[WZ] = addr.wrapping_add(1);
             }
             _ => {
-                // TODO: handle the "LD A, [I|R] quirk" described in MAME for NMOS Z80"
-                // TODO: keep bit 7 of R on LD R, A, and restore it on LD A, R?
+                // Nothing special needs to be done.
             }
         }
 
@@ -740,9 +743,12 @@ impl Z80 {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // According to MAME, exact behavior for the NEC variant
-        // remains unknown, but seems to usually correspond to an AND.
-        // TODO: test on hardware and revise if needed
+        // MAME documentation in one place states that:
+        // "SCF/CCF X/Y flags is ((flags | A) & 0x28) on SGS/SHARP/ZiLOG NMOS Z80,
+        // (flags & A & 0x28) on NEC NMOS Z80, other models unknown.
+        // However, recent findings say that SCF/CCF X/Y results depend on whether
+        // or not the previous instruction touched the flag register. And the exact
+        // behaviour on NEC Z80 is still unknown."
         let bit_flags_mask = match self.variant {
             Z80Variant::NEC => self.registers[A] & self.registers[F],
             _ => self.registers[A] | self.registers[F],
@@ -757,7 +763,12 @@ impl Z80 {
         self.registers.set_flag(Flag::CARRY, !current_carry);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // TODO: test on hardware and revise if needed
+        // MAME documentation in one place states that:
+        // "SCF/CCF X/Y flags is ((flags | A) & 0x28) on SGS/SHARP/ZiLOG NMOS Z80,
+        // (flags & A & 0x28) on NEC NMOS Z80, other models unknown.
+        // However, recent findings say that SCF/CCF X/Y results depend on whether
+        // or not the previous instruction touched the flag register. And the exact
+        // behaviour on NEC Z80 is still unknown."
         let bit_flags_mask = match self.variant {
             Z80Variant::NEC => self.registers[A] & self.registers[F],
             _ => self.registers[A] | self.registers[F],
@@ -837,7 +848,16 @@ impl Z80 {
     }
 
     pub fn out(&mut self, source: Operand, destination: Operand) {
-        self.write_operand(destination, self.read_operand(source));
+        if source == OctetImmediate(0) {
+            // According to MAME documentation:
+            // "OUT (C),0 outputs 0 on NMOS Z80, $FF on CMOS Z80".
+            match self.variant {
+                Z80Variant::CMOS => self.write_operand(destination, 0xFF),
+                _ => self.write_operand(destination, 0x00),
+            }
+        } else {
+            self.write_operand(destination, self.read_operand(source));
+        }
     }
 
     pub fn di(&mut self) {
