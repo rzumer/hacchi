@@ -3,23 +3,23 @@ extern crate criterion;
 
 use criterion::{BenchmarkId, Criterion};
 use dez80::{Instruction, RegisterPairType};
-use hacchi::cpu::{InstructionExt, CPU};
+use hacchi::cpu::{InstructionExt, Z80};
 use std::io::Read;
 use std::time::Duration;
 
 const ZEXALL: &[u8] = include_bytes!("../tests/exerciser/zexall.com");
 
 fn run_zexall_test(test_idx: usize, instruction_cap: usize) {
-    let mut cpu: CPU = CPU::default();
+    let mut cpu: Z80 = Z80::default();
     cpu.reset();
 
     cpu.memory[0x100..ZEXALL.len() + 0x100].copy_from_slice(ZEXALL);
     cpu.memory[5] = 0xC9; // set the RET opcode at the system call memory location so the program can resume
-    cpu.registers[RegisterPairType::PC].set_full(0x1AE2);
-    cpu.registers[RegisterPairType::SP].set_full(0xFFFE);
-    cpu.registers[RegisterPairType::HL].set_full(0x013A + 2 * test_idx as u16);
+    cpu.registers[RegisterPairType::PC] = 0x1AE2;
+    cpu.registers[RegisterPairType::SP] = 0xFFFE;
+    cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16;
 
-    let mut input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC].full() as usize..];
+    let mut input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
     let mut instruction_count = 0; // used to cap the number of executed instructions for benchmarking
 
     while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes()) {
@@ -27,7 +27,7 @@ fn run_zexall_test(test_idx: usize, instruction_cap: usize) {
         cpu.work_queue.push_back(instruction);
         cpu.flush();
 
-        match cpu.registers[RegisterPairType::PC].full() {
+        match cpu.registers[RegisterPairType::PC] {
             0 => break, // Test execution has completed.
             5 => {}     // PC/M BDOS system call, ignored.
             val => assert!(
@@ -40,7 +40,7 @@ fn run_zexall_test(test_idx: usize, instruction_cap: usize) {
             return;
         }
 
-        input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC].full() as usize..];
+        input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
     }
 }
 
