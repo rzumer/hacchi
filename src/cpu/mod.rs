@@ -18,6 +18,7 @@ pub enum Z80Variant {
 pub struct Z80 {
     pub work_queue: VecDeque<Instruction>,
     pub registers: RegisterSet,
+    pub busreq: bool,          // Bus request input line
     pub nmi: bool,             // Non-maskable interrupt input line
     pub int: bool,             // (Maskable) interrupt input line
     pub iff1: bool,            // Interrupt flip-flop IFF1
@@ -34,6 +35,7 @@ impl Default for Z80 {
         Z80 {
             work_queue: Default::default(),
             registers: Default::default(),
+            busreq: false,
             nmi: false,
             int: false,
             iff1: false,
@@ -69,6 +71,7 @@ impl Z80 {
     }
 
     pub fn reset(&mut self) {
+        // TODO: the reset process must be timed
         use RegisterPairType::*;
 
         let registers = &mut self.registers;
@@ -83,12 +86,16 @@ impl Z80 {
         registers[PC] = 0x0000;
         registers[SP] = 0xFFFF;
 
-        registers[IR] = 0xFFFF;
+        registers[IR] = 0x0000;
 
         registers[AF_] = 0xFFFF;
         registers[BC_] = 0xFFFF;
         registers[DE_] = 0xFFFF;
         registers[HL_] = 0xFFFF;
+
+        self.interrupt_mode = 0;
+        self.iff1 = false;
+        self.iff2 = false;
 
         self.work_queue.clear();
         self.queued_cycles = 0;
@@ -152,8 +159,10 @@ impl Z80 {
             let r = &mut self.registers[SingleRegisterType::R];
             *r = *r & 0x80 | (*r).wrapping_add(instruction_refresh_count) & 0x7F;
 
+            let instruction_type = instruction.r#type;
+
             // Run supported instructions
-            match instruction.r#type {
+            match instruction_type {
                 Nop => self.nop(),
                 Ld => self.ld(src, dst),
                 Inc => self.inc(dst),
@@ -226,8 +235,21 @@ impl Z80 {
 
             elapsed_cycles += operation_cycles as isize;
 
+            // TODO: BUSREQ should be sampled and processed after each
+            // machine cycle, not just after instructions
+            if self.busreq {
+                unimplemented!();
+            }
+
+            // BUSREQ has priority over interrupts
             // TODO: queue up interrupts instead of executing them immediately.
             // Their lengths must be counted, and they must include refresh cycles.
+            // TODO: if BUSREQ is activated, NMI should be queued after it,
+            // i.e. after BUSREQ is deactivated.
+            // TODO: if RESET is activated, NMI should be queued after the first
+            // "program step" (instruction?) that follows the reset.
+            // TODO: handle interrupt device prioritization/daisy-chain,
+            // interrupt nesting, ...
             if self.nmi {
                 // TODO: fetch the next instruction prior to this (but ignore it).
                 self.call(Operand::DoubletImmediate(0x0066), None);
@@ -239,15 +261,23 @@ impl Z80 {
                 self.iff1 = false;
             }
 
-            if self.int && self.iff1 {
-                // TODO: also skip if the BUSREQ line is active
+            if self.int && self.iff1 && instruction_type != Ei {
+                // TODO: generate a proper M1 cycle with 2 automatic
+                // wait states and correct timing for interrupt processing
                 match self.interrupt_mode {
-                    // TODO: generate an M1 cycle with the IORQ line activated
-                    // instead of MREQ, and 2 automatic wait cycles, then
-                    // execute the 1-byte instruction set by the I/O device.
+                    // TODO: the device should place a 1-byte instruction opcode
+                    // on the data bus during the M1 cycle. If the opcode is not
+                    // a 1-byte instruction, next bytes in memory starting at PC
+                    // are read to complete the instruction, but PC should not
+                    // move forward.
                     0 => unimplemented!(),
                     1 => self.call(Operand::DoubletImmediate(0x0038), None),
-                    2 => unimplemented!(), // TODO
+                    // TODO: the device should place a 7-bit index on the
+                    // data bus during the M1 cycle, and the CPU should
+                    // call the memory location at
+                    // ```self.registers[SingleRegisterType::I] as u16 << 8 |
+                    // self.data_bus & 0b1111_1110```
+                    2 => unimplemented!(),
                     _ => unreachable!(),
                 }
 

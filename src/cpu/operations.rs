@@ -778,8 +778,11 @@ impl Z80 {
     }
 
     pub fn halt(&mut self) {
-        // From MAME: this sends the CPU into an infinite loop.
-        // TODO: verify correctness?
+        // This sends the CPU into an infinite loop until
+        // an interrupt request is accepted.
+        // TODO: generate NOP instructions instead of rolling
+        // back and re-decoding HALT. Functionally the same,
+        // but inaccurate.
         let pc_value = self.registers[PC].wrapping_sub(1);
         self.registers[PC] = pc_value;
     }
@@ -868,11 +871,6 @@ impl Z80 {
     pub fn ei(&mut self) {
         self.iff1 = true;
         self.iff2 = true;
-
-        // Note: according to the ClrHome Z80 instruction table,
-        // interrupts cannot trigger following this instruction,
-        // until after the next instruction has run.
-        // TODO: handle this behavior
     }
 
     pub fn im(&mut self, mode: u8) {
