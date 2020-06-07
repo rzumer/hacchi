@@ -18,6 +18,8 @@ pub enum Z80Variant {
 pub struct Z80 {
     pub work_queue: VecDeque<Instruction>,
     pub registers: RegisterSet,
+    pub nmi: bool,             // Non-maskable interrupt input line
+    pub int: bool,             // (Maskable) interrupt input line
     pub iff1: bool,            // Interrupt flip-flop IFF1
     pub iff2: bool,            // Interrupt flip-flop IFF2
     pub interrupt_mode: u8,    // Affected by the IM instruction, valid at 0..=2
@@ -32,6 +34,8 @@ impl Default for Z80 {
         Z80 {
             work_queue: Default::default(),
             registers: Default::default(),
+            nmi: false,
+            int: false,
             iff1: false,
             iff2: false,
             interrupt_mode: 0,
@@ -221,6 +225,36 @@ impl Z80 {
             };
 
             elapsed_cycles += operation_cycles as isize;
+
+            // TODO: queue up interrupts instead of executing them immediately.
+            // Their lengths must be counted, and they must include refresh cycles.
+            if self.nmi {
+                // TODO: fetch the next instruction prior to this (but ignore it).
+                self.call(Operand::DoubletImmediate(0x0066), None);
+
+                // Store IFF1 in IFF2 and reset the former.
+                // The NMI routine is expected to end with a RETN,
+                // which will restore IFF1.
+                self.iff2 = self.iff1;
+                self.iff1 = false;
+            }
+
+            if self.int && self.iff1 {
+                // TODO: also skip if the BUSREQ line is active
+                match self.interrupt_mode {
+                    // TODO: generate an M1 cycle with the IORQ line activated
+                    // instead of MREQ, and 2 automatic wait cycles, then
+                    // execute the 1-byte instruction set by the I/O device.
+                    0 => unimplemented!(),
+                    1 => self.call(Operand::DoubletImmediate(0x0038), None),
+                    2 => unimplemented!(), // TODO
+                    _ => unreachable!(),
+                }
+
+                // Reset interrupt masks.
+                self.iff1 = false;
+                self.iff2 = false;
+            }
 
             self.work_queue.remove(0);
         }
