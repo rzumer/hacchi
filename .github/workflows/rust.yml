@@ -18,6 +18,6 @@ jobs:
     - name: Run default tests
       run: cargo test --verbose
     - name: Run ignored tests
-      run: cargo test --verbose -- --ignored
+      run: cargo test --release --verbose -- --ignored
     - name: Build benchmarks
       run: cargo bench --no-run
