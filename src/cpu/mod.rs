@@ -141,10 +141,10 @@ impl Z80 {
             let pc = self.registers[RegisterPairType::PC];
             self.registers[RegisterPairType::PC] = pc.wrapping_add(instruction_bytes as u16);
 
-            let instruction_refresh_count = 1 + if let Some(prefix) = instruction.opcode.prefix {
-                prefix.to_bytes().len() as u8
+            let instruction_refresh_count = if instruction.opcode.prefix.is_some() {
+                2
             } else {
-                0
+                1
             };
 
             // Increment the refresh counter, but only over 7 bits
