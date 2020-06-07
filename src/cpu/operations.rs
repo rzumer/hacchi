@@ -1007,6 +1007,9 @@ impl Z80 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             let otdr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xBB]))[0];
+            // TODO: this causes a timing error, as the pushed instruction will
+            // be assumed to be decoded during a regular M1 cycle,
+            // adding 4 extra cycles on every loop.
             self.work_queue.push_front(otdr);
         }
     }
@@ -1045,6 +1048,9 @@ impl Z80 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             let indr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xBA]))[0];
+            // TODO: this causes a timing error, as the pushed instruction will
+            // be assumed to be decoded during a regular M1 cycle,
+            // adding 4 extra cycles on every loop.
             self.work_queue.push_front(indr);
         }
     }
@@ -1085,6 +1091,9 @@ impl Z80 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             let otir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB3]))[0];
+            // TODO: this causes a timing error, as the pushed instruction will
+            // be assumed to be decoded during a regular M1 cycle,
+            // adding 4 extra cycles on every loop.
             self.work_queue.push_front(otir);
         }
     }
@@ -1123,6 +1132,9 @@ impl Z80 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             let inir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB2]))[0];
+            // TODO: this causes a timing error, as the pushed instruction will
+            // be assumed to be decoded during a regular M1 cycle,
+            // adding 4 extra cycles on every loop.
             self.work_queue.push_front(inir);
         }
     }
@@ -1163,6 +1175,9 @@ impl Z80 {
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
             let cpdr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB9]))[0];
+            // TODO: this causes a timing error, as the pushed instruction will
+            // be assumed to be decoded during a regular M1 cycle,
+            // adding 4 extra cycles on every loop.
             self.work_queue.push_front(cpdr);
         }
     }
@@ -1200,6 +1215,9 @@ impl Z80 {
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
             let lddr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB8]))[0];
+            // TODO: this causes a timing error, as the pushed instruction will
+            // be assumed to be decoded during a regular M1 cycle,
+            // adding 4 extra cycles on every loop.
             self.work_queue.push_front(lddr);
         }
     }
@@ -1240,6 +1258,9 @@ impl Z80 {
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
             let cpir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB1]))[0];
+            // TODO: this causes a timing error, as the pushed instruction will
+            // be assumed to be decoded during a regular M1 cycle,
+            // adding 4 extra cycles on every loop.
             self.work_queue.push_front(cpir);
         }
     }
@@ -1277,6 +1298,9 @@ impl Z80 {
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
             let ldir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB0]))[0];
+            // TODO: this causes a timing error, as the pushed instruction will
+            // be assumed to be decoded during a regular M1 cycle,
+            // adding 4 extra cycles on every loop.
             self.work_queue.push_front(ldir);
         }
     }
