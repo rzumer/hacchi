@@ -115,8 +115,7 @@ impl Z80 {
             );
             let unwrapped_dst = instruction.destination; // for IN (C)
 
-            // Round up the number of cycles (T-states) to the next full machine cycle's worth
-            let operation_cycles = (match instruction.length() {
+            let operation_cycles = match instruction.length() {
                 InstructionRuntime::Static(val) => val,
                 InstructionRuntime::Variable {
                     base,
@@ -129,9 +128,7 @@ impl Z80 {
                         0
                     }
                 }
-            } + 2) // 2 cycles are needed for the fetch-decode process
-                / 4
-                * 4;
+            };
 
             if operation_cycles as isize > actual_target_cycles {
                 break;

@@ -30,8 +30,7 @@ impl InstructionExt for Instruction {
         use Operand::*;
         use SingleRegisterType::*;
 
-        // Every instruction lasts at least 4 cycles,
-        // or 8 when prefixed.
+        // Count 4 cycles per full fetch-decode cycle.
         let base = if self.opcode.prefix.is_some() { 8 } else { 4 };
 
         // Add cycles to the base length based on
