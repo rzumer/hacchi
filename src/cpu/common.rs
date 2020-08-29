@@ -31,7 +31,8 @@ impl InstructionExt for Instruction {
         use SingleRegisterType::*;
 
         // Count 4 cycles per full fetch-decode cycle.
-        let base = if self.opcode.prefix.is_some() { 8 } else { 4 };
+        let base =
+            if self.opcode.prefix.is_some() { 8 } else { 4 } + self.ignored_prefixes.len() * 4;
 
         // Add cycles to the base length based on
         // the instruction parameters, and return.
