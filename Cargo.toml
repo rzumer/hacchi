@@ -5,7 +5,7 @@ authors = ["Raphaël Zumer <rzumer@tebako.net>"]
 edition = "2018"
 
 [dependencies]
-dez80 = { git = "https://github.com/rzumer/dez80.git", tag = "v0.2.0" }
+dez80 = { git = "https://github.com/rzumer/dez80.git", tag = "v0.3.2" }
 
 [dev-dependencies]
 criterion = "0.3"

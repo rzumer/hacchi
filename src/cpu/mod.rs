@@ -309,10 +309,10 @@ mod tests {
 
     #[test]
     fn queue_cycles() {
-        let nop = Instruction::from_bytes(&mut <&[u8]>::from(&[0x00]))[0];
+        let nop = &Instruction::from_bytes(&mut <&[u8]>::from(&[0x00]))[0];
 
         let mut cpu: Z80 = Z80::default();
-        cpu.work_queue.push_back(nop);
+        cpu.work_queue.push_back(nop.clone());
 
         cpu.run(2);
         assert_eq!(2, cpu.queued_cycles);
@@ -320,7 +320,7 @@ mod tests {
         cpu.run(4);
         assert_eq!(2, cpu.queued_cycles);
 
-        cpu.work_queue.push_back(nop);
+        cpu.work_queue.push_back(nop.clone());
 
         cpu.run(2);
         assert_eq!(0, cpu.queued_cycles);
@@ -328,11 +328,11 @@ mod tests {
 
     #[test]
     fn run_instruction() {
-        let inc = Instruction::from_bytes(&mut <&[u8]>::from(&[0x04]))[0]; // INC B
+        let inc = &Instruction::from_bytes(&mut <&[u8]>::from(&[0x04]))[0]; // INC B
 
         let mut cpu: Z80 = Z80::default();
         cpu.reset();
-        cpu.work_queue.push_back(inc);
+        cpu.work_queue.push_back(inc.clone());
 
         while !cpu.work_queue.is_empty() {
             cpu.run(4);
@@ -346,10 +346,10 @@ mod tests {
 
     #[test]
     fn run_infinite_loop() {
-        let jr = Instruction::from_bytes(&mut <&[u8]>::from(&[0x18, 0xFE]))[0]; // JR -2
+        let jr = &Instruction::from_bytes(&mut <&[u8]>::from(&[0x18, 0xFE]))[0]; // JR -2
 
         let mut cpu: Z80 = Z80::default();
-        cpu.work_queue.push_back(jr);
+        cpu.work_queue.push_back(jr.clone());
 
         while !cpu.work_queue.is_empty() {
             cpu.run(4);

@@ -51,7 +51,7 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
 
     let mut input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
 
-    while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes()) {
+    while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes().peekable()) {
         cpu.work_queue.push_back(instruction);
         cpu.flush();
 

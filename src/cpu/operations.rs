@@ -3,6 +3,7 @@
 use super::register::{RegisterPairType::*, SingleRegisterType::*};
 use super::*;
 use dez80::instruction::{Condition, Operand::*};
+use std::io::Read;
 
 impl Z80 {
     fn set_sign_flag(&mut self, value: u16) {
@@ -1004,7 +1005,7 @@ impl Z80 {
         if self.registers[B] != 0 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
-            let otdr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xBB]))[0];
+            let otdr = Instruction::decode(&mut [0xED, 0xBB].bytes().peekable()).unwrap();
             // TODO: this causes a timing error, as the pushed instruction will
             // be assumed to be decoded during a regular M1 cycle,
             // adding 4 extra cycles on every loop.
@@ -1045,7 +1046,7 @@ impl Z80 {
         if self.registers[B] != 0 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
-            let indr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xBA]))[0];
+            let indr = Instruction::decode(&mut [0xED, 0xBA].bytes().peekable()).unwrap();
             // TODO: this causes a timing error, as the pushed instruction will
             // be assumed to be decoded during a regular M1 cycle,
             // adding 4 extra cycles on every loop.
@@ -1088,7 +1089,7 @@ impl Z80 {
         if self.registers[B] != 0 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
-            let otir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB3]))[0];
+            let otir = Instruction::decode(&mut [0xED, 0xB3].bytes().peekable()).unwrap();
             // TODO: this causes a timing error, as the pushed instruction will
             // be assumed to be decoded during a regular M1 cycle,
             // adding 4 extra cycles on every loop.
@@ -1129,7 +1130,7 @@ impl Z80 {
         if self.registers[B] != 0 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
-            let inir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB2]))[0];
+            let inir = Instruction::decode(&mut [0xED, 0xB2].bytes().peekable()).unwrap();
             // TODO: this causes a timing error, as the pushed instruction will
             // be assumed to be decoded during a regular M1 cycle,
             // adding 4 extra cycles on every loop.
@@ -1172,7 +1173,7 @@ impl Z80 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
-            let cpdr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB9]))[0];
+            let cpdr = Instruction::decode(&mut [0xED, 0xB9].bytes().peekable()).unwrap();
             // TODO: this causes a timing error, as the pushed instruction will
             // be assumed to be decoded during a regular M1 cycle,
             // adding 4 extra cycles on every loop.
@@ -1212,7 +1213,7 @@ impl Z80 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
-            let lddr = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB8]))[0];
+            let lddr = Instruction::decode(&mut [0xED, 0xB8].bytes().peekable()).unwrap();
             // TODO: this causes a timing error, as the pushed instruction will
             // be assumed to be decoded during a regular M1 cycle,
             // adding 4 extra cycles on every loop.
@@ -1255,7 +1256,7 @@ impl Z80 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
-            let cpir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB1]))[0];
+            let cpir = Instruction::decode(&mut [0xED, 0xB1].bytes().peekable()).unwrap();
             // TODO: this causes a timing error, as the pushed instruction will
             // be assumed to be decoded during a regular M1 cycle,
             // adding 4 extra cycles on every loop.
@@ -1295,7 +1296,7 @@ impl Z80 {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
-            let ldir = Instruction::from_bytes(&mut <&[u8]>::from(&[0xED, 0xB0]))[0];
+            let ldir = Instruction::decode(&mut [0xED, 0xB0].bytes().peekable()).unwrap();
             // TODO: this causes a timing error, as the pushed instruction will
             // be assumed to be decoded during a regular M1 cycle,
             // adding 4 extra cycles on every loop.
