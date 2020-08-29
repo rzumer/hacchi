@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn queue_cycles() {
-        let nop = &Instruction::from_bytes(&mut <&[u8]>::from(&[0x00]))[0];
+        let nop = Instruction::decode_one(&mut [0x00].as_ref()).unwrap();
 
         let mut cpu: Z80 = Z80::default();
         cpu.work_queue.push_back(nop.clone());
@@ -328,28 +328,26 @@ mod tests {
 
     #[test]
     fn run_instruction() {
-        let inc = &Instruction::from_bytes(&mut <&[u8]>::from(&[0x04]))[0]; // INC B
+        let opcode = [0x04];
+        let inc = Instruction::decode_one(&mut opcode.as_ref()).unwrap(); // INC B
 
         let mut cpu: Z80 = Z80::default();
         cpu.reset();
-        cpu.work_queue.push_back(inc.clone());
+        cpu.work_queue.push_back(inc);
 
         while !cpu.work_queue.is_empty() {
             cpu.run(4);
         }
 
-        assert_eq!(
-            cpu.registers[RegisterPairType::PC] as usize,
-            inc.to_bytes().len()
-        );
+        assert_eq!(opcode.len(), cpu.registers[RegisterPairType::PC] as usize);
     }
 
     #[test]
     fn run_infinite_loop() {
-        let jr = &Instruction::from_bytes(&mut <&[u8]>::from(&[0x18, 0xFE]))[0]; // JR -2
+        let jr = Instruction::decode_one(&mut [0x18, 0xFE].as_ref()).unwrap(); // JR -2
 
         let mut cpu: Z80 = Z80::default();
-        cpu.work_queue.push_back(jr.clone());
+        cpu.work_queue.push_back(jr);
 
         while !cpu.work_queue.is_empty() {
             cpu.run(4);

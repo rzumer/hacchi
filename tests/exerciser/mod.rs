@@ -1,7 +1,6 @@
 use dez80::instruction::Instruction;
 use dez80::register::{RegisterPairType, SingleRegisterType};
 use hacchi::cpu::Z80;
-use std::io::Read;
 use test_case::test_case;
 
 const ZEXDOC: &[u8] = include_bytes!("zexdoc.com");
@@ -51,7 +50,7 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
 
     let mut input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
 
-    while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes().peekable()) {
+    while let Some(instruction) = Instruction::decode_one(&mut input_at_pc) {
         cpu.work_queue.push_back(instruction);
         cpu.flush();
 

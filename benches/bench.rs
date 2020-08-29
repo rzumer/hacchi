@@ -4,7 +4,6 @@ extern crate criterion;
 use criterion::{BenchmarkId, Criterion};
 use dez80::{Instruction, RegisterPairType};
 use hacchi::cpu::{InstructionExt, Z80};
-use std::io::Read;
 use std::time::Duration;
 
 const ZEXALL: &[u8] = include_bytes!("../tests/exerciser/zexall.com");
@@ -22,7 +21,7 @@ fn run_zexall_test(test_idx: usize, instruction_cap: usize) {
     let mut input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
     let mut instruction_count = 0; // used to cap the number of executed instructions for benchmarking
 
-    while let Some(instruction) = Instruction::decode(&mut input_at_pc.bytes().peekable()) {
+    while let Some(instruction) = Instruction::decode_one(&mut input_at_pc) {
         instruction_count += 1;
         cpu.work_queue.push_back(instruction);
         cpu.flush();
@@ -79,7 +78,7 @@ fn bench_instruction_length(c: &mut Criterion) {
         0xFD, 0xCB, 0x33, 0x46, // BIT 0, (IY + 0x33)
     ];
 
-    let instructions = Instruction::from_bytes(&mut INSTRUCTION_STREAM);
+    let instructions = Instruction::decode_all(&mut INSTRUCTION_STREAM);
 
     c.bench_function("Instruction::length", |b| {
         b.iter(|| {
