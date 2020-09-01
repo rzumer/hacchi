@@ -1,4 +1,4 @@
-use dez80::instruction::Instruction;
+use dez80::instruction::InstructionDecoder;
 use dez80::register::{RegisterPairType, SingleRegisterType};
 use hacchi::cpu::Z80;
 use test_case::test_case;
@@ -19,11 +19,15 @@ fn bdos_syscall(cpu: &mut Z80) -> String {
         }
         9 => {
             // output a string
-            let mut mem = cpu.memory_at(cpu.registers[RegisterPairType::DE]);
+            let mut addr = cpu.registers[RegisterPairType::DE];
+            let mut mem = cpu.memory.read_byte(addr);
 
-            while mem[0] as char != '$' {
-                string.push(mem[0] as char); // add a character to the string
-                mem = &mem[1..]; // move to the next character
+            while mem as char != '$' {
+                // add a character to the string
+                string.push(mem as char);
+                // move to the next character
+                addr += 1;
+                mem = cpu.memory.read_byte(addr);
             }
         }
         _ => {
@@ -42,16 +46,30 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
     let mut cpu = Z80::default();
     cpu.reset();
 
-    cpu.memory[0x100..input_bytes.len() + 0x100].copy_from_slice(input_bytes);
-    cpu.memory[5] = 0xC9; // set the RET opcode at the system call memory location so the program can resume
+    cpu.memory.chips.get_mut("RAM").unwrap()[0x100..input_bytes.len() + 0x100]
+        .copy_from_slice(input_bytes);
+    cpu.memory.write_byte(5, 0xC9); // set the RET opcode at the system call memory location so the program can resume
     cpu.registers[RegisterPairType::PC] = 0x1AE2;
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
     cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16;
 
-    let mut input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
+    let mut decoder = InstructionDecoder::new();
 
-    while let Some(instruction) = Instruction::decode_one(&mut input_at_pc) {
-        cpu.work_queue.push_back(instruction);
+    loop {
+        let mut instruction = None;
+        for i in 0..std::u16::MAX {
+            instruction = decoder.decode_byte(
+                cpu.memory
+                    .read_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i)),
+            );
+
+            if instruction.is_some() {
+                break;
+            }
+        }
+
+        cpu.work_queue
+            .push_back(instruction.expect("instruction decoding failed"));
         cpu.flush();
 
         match cpu.registers[RegisterPairType::PC] {
@@ -71,8 +89,6 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
                 "infinite loop detected (jump before the program)"
             ),
         };
-
-        input_at_pc = &cpu.memory[cpu.registers[RegisterPairType::PC] as usize..];
     }
 
     Ok(())

@@ -2,6 +2,7 @@ mod common;
 mod operations;
 pub mod storage;
 
+use crate::memory::*;
 pub use common::*;
 use dez80::instruction::*;
 use dez80::*;
@@ -18,14 +19,14 @@ pub enum Z80Variant {
 pub struct Z80 {
     pub work_queue: VecDeque<Instruction>,
     pub registers: RegisterSet,
-    pub busreq: bool,          // Bus request input line
-    pub nmi: bool,             // Non-maskable interrupt input line
-    pub int: bool,             // (Maskable) interrupt input line
-    pub iff1: bool,            // Interrupt flip-flop IFF1
-    pub iff2: bool,            // Interrupt flip-flop IFF2
-    pub interrupt_mode: u8,    // Affected by the IM instruction, valid at 0..=2
-    pub ports: [u8; 0x100],    // TODO: move this out and into a more sensible structure
-    pub memory: [u8; 0x10000], // TODO: move this out and into a more sensible structure
+    pub busreq: bool,       // Bus request input line
+    pub nmi: bool,          // Non-maskable interrupt input line
+    pub int: bool,          // (Maskable) interrupt input line
+    pub iff1: bool,         // Interrupt flip-flop IFF1
+    pub iff2: bool,         // Interrupt flip-flop IFF2
+    pub interrupt_mode: u8, // Affected by the IM instruction, valid at 0..=2
+    pub ports: [u8; 0x100], // TODO: move this out and into a more sensible structure
+    pub memory: MemoryController<u16>,
     queued_cycles: isize,
     variant: Z80Variant,
 }
@@ -42,7 +43,7 @@ impl Default for Z80 {
             iff2: false,
             interrupt_mode: 0,
             ports: [0u8; 0x100],
-            memory: [0u8; 0x10000],
+            memory: MemoryController::from_chip("RAM", MemoryChip::new(0x10000)),
             queued_cycles: 0,
             variant: Z80Variant::NMOS,
         }
@@ -50,18 +51,6 @@ impl Default for Z80 {
 }
 
 impl Z80 {
-    /// Returns a slice of mapped memory at the given address.
-    pub fn memory_at(&self, address: u16) -> &[u8] {
-        // TODO: make memory access wrap around the buffer
-        &self.memory[address as usize..]
-    }
-
-    /// Returns a mutable slice of mapped memory at the given address.
-    pub fn memory_at_mut(&mut self, address: u16) -> &mut [u8] {
-        // TODO: make memory access wrap around the buffer
-        &mut self.memory[address as usize..]
-    }
-
     fn read_port(&self, address: u8) -> u8 {
         self.ports[address as usize]
     }
@@ -103,7 +92,7 @@ impl Z80 {
 
     /// Runs the CPU through *at most* the target number of cycles.
     /// If an operation requires more cycles to complete, execution
-    /// stops any the remaining cycles are queued for the next call.
+    /// stops and any the remaining cycles are queued for the next call.
     pub fn run(&mut self, target_cycles: isize) {
         use InstructionType::*;
 
@@ -113,6 +102,7 @@ impl Z80 {
 
         let mut elapsed_cycles = 0;
 
+        // TODO: handle decoding within the run loop.
         while let Some(instruction) = self.work_queue.get(0) {
             // TODO: we should try not to rely on this fallback, as it could
             // have unintended consequences, especially on unofficial instructions.

@@ -30,27 +30,37 @@ impl Z80 {
             RegisterImplied(reg) => self.registers[reg] as u16,
             RegisterPairImplied(reg) => self.registers[reg],
             RegisterImpliedBit(reg, bit) => (self.registers[reg] & (1 << bit)) as u16,
-            MemoryDirect(val) => {
-                let memory = self.memory_at(val);
-                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
-            }
+            MemoryDirect(val) => u16::from_le_bytes([
+                self.memory.read_byte(val),
+                self.memory.read_byte(val.wrapping_add(1)),
+            ]),
             MemoryIndirect(reg) => {
-                let memory = self.memory_at(self.registers[reg]);
-                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
+                let addr = self.registers[reg];
+                u16::from_le_bytes([
+                    self.memory.read_byte(addr),
+                    self.memory.read_byte(addr.wrapping_add(1)),
+                ])
             }
             MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
-                let memory = self.memory_at((self.registers[reg] as i32 + idx as i32) as u16);
-                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
+                u16::from_le_bytes([
+                    self.memory.read_byte(addr),
+                    self.memory.read_byte(addr.wrapping_add(1)),
+                ])
             }
             MemoryIndirectBit(reg, bit) => {
-                let memory = self.memory_at(self.registers[reg]);
-                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
-                    & (1 << bit)
+                let addr = self.registers[reg];
+                u16::from_le_bytes([
+                    self.memory.read_byte(addr),
+                    self.memory.read_byte(addr.wrapping_add(1)),
+                ]) & (1 << bit)
             }
             MemoryIndexedBit(reg, idx, bit) | MemoryIndexedBitAndRegister(reg, idx, bit, _) => {
-                let memory = self.memory_at((self.registers[reg] as i32 + idx as i32) as u16);
-                u16::from_le_bytes([memory[0], *memory.get(1).unwrap_or(&self.memory[0])])
-                    & (1 << bit)
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
+                u16::from_le_bytes([
+                    self.memory.read_byte(addr),
+                    self.memory.read_byte(addr.wrapping_add(1)),
+                ]) & (1 << bit)
             }
             ProgramCounterRelative(val) => self.registers[PC].wrapping_add(val as u16),
             PortDirect(val) => self.read_port(val) as u16,
@@ -71,51 +81,47 @@ impl Z80 {
                 }
             }
             MemoryDirect(val) => {
-                let memory = self.memory_at_mut(val);
-
-                memory[0] = value as u8;
-                if memory.len() == 1 {
-                    self.memory[0] = (value >> 8) as u8;
-                } else {
-                    memory[1] = (value >> 8) as u8;
-                }
+                self.memory.write_byte(val, value as u8);
+                self.memory
+                    .write_byte(val.wrapping_add(1), (value >> 8) as u8);
             }
             MemoryIndirect(reg) => {
-                let memory = self.memory_at_mut(self.registers[reg]);
+                let addr = self.registers[reg];
 
-                memory[0] = value as u8;
+                self.memory.write_byte(addr, value as u8);
 
                 if reg != HL {
-                    if memory.len() == 1 {
-                        self.memory[0] = (value >> 8) as u8;
-                    } else {
-                        memory[1] = (value >> 8) as u8;
-                    }
+                    self.memory
+                        .write_byte(addr.wrapping_add(1), (value >> 8) as u8);
                 }
             }
             MemoryIndexed(reg, idx) => {
-                let memory = self.memory_at_mut((self.registers[reg] as i32 + idx as i32) as u16);
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 // Indexed memory writes are 8-bit only.
-                memory[0] = value as u8;
+                self.memory.write_byte(addr, value as u8);
             }
             MemoryIndexedAndRegister(reg_in, idx, reg_out) => {
                 self.write_operand(MemoryIndexed(reg_in, idx), value);
                 self.write_operand(RegisterImplied(reg_out), value);
             }
             MemoryIndirectBit(reg, bit) => {
-                let memory = self.memory_at_mut(self.registers[reg]);
+                let addr = self.registers[reg];
                 if value != 0 {
-                    memory[0] |= 1 << bit
+                    self.memory
+                        .write_byte(addr, self.memory.read_byte(addr) | (1 << bit))
                 } else {
-                    memory[0] &= !(1 << bit)
+                    self.memory
+                        .write_byte(addr, self.memory.read_byte(addr) & !(1 << bit))
                 }
             }
             MemoryIndexedBit(reg, idx, bit) => {
-                let memory = self.memory_at_mut((self.registers[reg] as i32 + idx as i32) as u16);
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 if value != 0 {
-                    memory[0] |= 1 << bit
+                    self.memory
+                        .write_byte(addr, self.memory.read_byte(addr) | (1 << bit))
                 } else {
-                    memory[0] &= !(1 << bit)
+                    self.memory
+                        .write_byte(addr, self.memory.read_byte(addr) & !(1 << bit))
                 }
             }
             MemoryIndexedBitAndRegister(reg_in, idx, bit, reg_out) => {
@@ -1340,26 +1346,26 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers[A] = 0x10;
         cpu.registers[HL] = 0x1111;
-        cpu.memory[0x1111] = 0x0F;
-        cpu.memory[0x1112] = 0xF0;
+        cpu.memory.write_byte(0x1111, 0x0F);
+        cpu.memory.write_byte(0x1112, 0xF0);
 
         cpu.ld(RegisterImplied(A), MemoryIndirect(HL));
 
         assert_eq!(0x10, cpu.registers[A]);
-        assert_eq!(0x10, cpu.memory[0x1111]);
-        assert_eq!(0xF0, cpu.memory[0x1112]);
+        assert_eq!(0x10, cpu.memory.read_byte(0x1111));
+        assert_eq!(0xF0, cpu.memory.read_byte(0x1112));
         assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
     fn ld_memory_indirect_to_register() {
         let mut cpu = Z80::default();
-        cpu.memory[0xFF] = 0x10;
+        cpu.memory.write_byte(0xFF, 0x10);
         cpu.registers[HL] = 0xFF;
 
         cpu.ld(MemoryIndirect(HL), RegisterImplied(A));
 
-        assert_eq!(0x10, cpu.memory[cpu.registers[HL] as usize]);
+        assert_eq!(0x10, cpu.memory.read_byte(cpu.registers[HL]));
         assert_eq!(0x10, cpu.registers[A]);
         assert_eq!(0, cpu.registers[F]);
     }
@@ -1371,15 +1377,15 @@ mod tests {
 
         cpu.ld(OctetImmediate(0x10), MemoryIndexed(IX, -5));
 
-        assert_eq!(0x10, cpu.memory[0x1010 - 5]);
+        assert_eq!(0x10, cpu.memory.read_byte(0x1010 - 5));
         assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
     fn ld_memory_direct_to_register_pair() {
         let mut cpu = Z80::default();
-        cpu.memory[0xFF] = 0x0F;
-        cpu.memory[0xFF + 1] = 0xF0;
+        cpu.memory.write_byte(0xFF, 0x0F);
+        cpu.memory.write_byte(0xFF + 1, 0xF0);
 
         cpu.ld(MemoryDirect(0xFF), RegisterPairImplied(HL));
 
@@ -1410,7 +1416,7 @@ mod tests {
     #[test]
     fn ld_memory_indexed_to_register() {
         let mut cpu = Z80::default();
-        cpu.memory[0xFF] = 0x0F;
+        cpu.memory.write_byte(0xFF, 0x0F);
         cpu.registers[IX] = 0xFF - 5;
 
         cpu.ld(MemoryIndexed(IX, 5), RegisterImplied(B));
@@ -1427,7 +1433,7 @@ mod tests {
 
         cpu.ld(RegisterImplied(B), MemoryIndexed(IX, 5));
 
-        assert_eq!(0x0F, cpu.memory[0xFF]);
+        assert_eq!(0x0F, cpu.memory.read_byte(0xFF));
         assert_eq!(0, cpu.registers[F]);
     }
 
@@ -1489,11 +1495,11 @@ mod tests {
         assert_eq!(0xF00F, cpu.registers[AF]);
         assert_eq!(
             0xF00F,
-            (cpu.memory[0xFFFF] as u16) << 8 | (cpu.memory[0xFFFE] as u16)
+            (cpu.memory.read_byte(0xFFFF) as u16) << 8 | (cpu.memory.read_byte(0xFFFE) as u16)
         );
         assert_eq!(
             0x0FF0,
-            (cpu.memory[0xFFFD] as u16) << 8 | (cpu.memory[0xFFFC] as u16)
+            (cpu.memory.read_byte(0xFFFD) as u16) << 8 | (cpu.memory.read_byte(0xFFFC) as u16)
         );
     }
 
@@ -1501,10 +1507,10 @@ mod tests {
     fn pop_register_pairs() {
         let mut cpu = Z80::default();
         cpu.registers[SP] = 0xFFFC;
-        cpu.memory[0xFFFC] = 0xF0;
-        cpu.memory[0xFFFD] = 0x0F;
-        cpu.memory[0xFFFE] = 0x0F;
-        cpu.memory[0xFFFF] = 0xF0;
+        cpu.memory.write_byte(0xFFFC, 0xF0);
+        cpu.memory.write_byte(0xFFFD, 0x0F);
+        cpu.memory.write_byte(0xFFFE, 0x0F);
+        cpu.memory.write_byte(0xFFFF, 0xF0);
 
         cpu.pop(RegisterPairImplied(AF));
         cpu.pop(RegisterPairImplied(HL));
@@ -1580,21 +1586,21 @@ mod tests {
     #[test]
     fn inc_memory() {
         let mut cpu = Z80::default();
-        cpu.memory[0x00FF] = 0x7F;
-        cpu.memory[0x0100] = 0xF7;
-        cpu.memory[0xFF00] = 0x3E;
-        cpu.memory[0xFF01] = 0xE3;
+        cpu.memory.write_byte(0x00FF, 0x7F);
+        cpu.memory.write_byte(0x0100, 0xF7);
+        cpu.memory.write_byte(0xFF00, 0x3E);
+        cpu.memory.write_byte(0xFF01, 0xE3);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
         cpu.inc(MemoryIndirect(HL));
-        assert_eq!(0x3F, cpu.memory[0xFF00]);
-        assert_eq!(0xE3, cpu.memory[0xFF01]);
+        assert_eq!(0x3F, cpu.memory.read_byte(0xFF00));
+        assert_eq!(0xE3, cpu.memory.read_byte(0xFF01));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.inc(MemoryIndexed(IX, 0));
-        assert_eq!(0x80, cpu.memory[0x00FF]);
-        assert_eq!(0xF7, cpu.memory[0x0100]);
+        assert_eq!(0x80, cpu.memory.read_byte(0x00FF));
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0100));
         assert_eq!(
             Flag::S as u8 | Flag::H as u8 | Flag::PV as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -1677,21 +1683,21 @@ mod tests {
     #[test]
     fn dec_memory() {
         let mut cpu = Z80::default();
-        cpu.memory[0x00FF] = 0x80;
-        cpu.memory[0x0100] = 0x08;
-        cpu.memory[0xFF00] = 0x3F;
-        cpu.memory[0xFF01] = 0xF3;
+        cpu.memory.write_byte(0x00FF, 0x80);
+        cpu.memory.write_byte(0x0100, 0x08);
+        cpu.memory.write_byte(0xFF00, 0x3F);
+        cpu.memory.write_byte(0xFF01, 0xF3);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
         cpu.dec(MemoryIndirect(HL));
-        assert_eq!(0x3E, cpu.memory[0xFF00]);
-        assert_eq!(0xF3, cpu.memory[0xFF01]);
+        assert_eq!(0x3E, cpu.memory.read_byte(0xFF00));
+        assert_eq!(0xF3, cpu.memory.read_byte(0xFF01));
         assert_eq!(Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.dec(MemoryIndexed(IX, 0));
-        assert_eq!(0x7F, cpu.memory[0x00FF]);
-        assert_eq!(0x08, cpu.memory[0x0100]);
+        assert_eq!(0x7F, cpu.memory.read_byte(0x00FF));
+        assert_eq!(0x08, cpu.memory.read_byte(0x0100));
         assert_eq!(
             Flag::H as u8 | Flag::PV as u8 | Flag::N as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -1996,8 +2002,8 @@ mod tests {
         cpu.registers[C] = 0x80;
         cpu.registers[D] = 0xFF;
         cpu.registers[E] = 0x40;
-        cpu.memory[0x00FF] = 0x33;
-        cpu.memory[0xFF00] = 0x80;
+        cpu.memory.write_byte(0x00FF, 0x33);
+        cpu.memory.write_byte(0xFF00, 0x80);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
@@ -2080,8 +2086,8 @@ mod tests {
         cpu.registers[C] = 0x61;
         cpu.registers[D] = 0x81;
         cpu.registers[E] = 0x41;
-        cpu.memory[0x00FF] = 0x81;
-        cpu.memory[0xFF00] = 0x61;
+        cpu.memory.write_byte(0x00FF, 0x81);
+        cpu.memory.write_byte(0xFF00, 0x61);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
@@ -2138,8 +2144,8 @@ mod tests {
         cpu.registers[C] = 0xF8;
         cpu.registers[D] = 0x0F;
         cpu.registers[E] = 0x79;
-        cpu.memory[0x00FF] = 0xBF;
-        cpu.memory[0xFF00] = 0xC0;
+        cpu.memory.write_byte(0x00FF, 0xBF);
+        cpu.memory.write_byte(0xFF00, 0xC0);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
@@ -2209,8 +2215,8 @@ mod tests {
         cpu.registers[C] = 0xF8;
         cpu.registers[D] = 0x0F;
         cpu.registers[E] = 0x79;
-        cpu.memory[0x00FF] = 0xBF;
-        cpu.memory[0xFF00] = 0xC0;
+        cpu.memory.write_byte(0x00FF, 0xBF);
+        cpu.memory.write_byte(0xFF00, 0xC0);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
@@ -2296,8 +2302,8 @@ mod tests {
         cpu.registers[C] = 0x03;
         cpu.registers[D] = 0xFF;
         cpu.registers[E] = 0xAA;
-        cpu.memory[0x00FF] = 0x7F;
-        cpu.memory[0xFF00] = 0x80;
+        cpu.memory.write_byte(0x00FF, 0x7F);
+        cpu.memory.write_byte(0xFF00, 0x80);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
@@ -2362,8 +2368,8 @@ mod tests {
         cpu.registers[C] = 0x03;
         cpu.registers[D] = 0x04;
         cpu.registers[E] = 0x08;
-        cpu.memory[0x00FF] = 0x20;
-        cpu.memory[0xFF00] = 0x10;
+        cpu.memory.write_byte(0x00FF, 0x20);
+        cpu.memory.write_byte(0xFF00, 0x10);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
@@ -2428,8 +2434,8 @@ mod tests {
         cpu.registers[C] = 0x02;
         cpu.registers[D] = 0x04;
         cpu.registers[E] = 0x08;
-        cpu.memory[0x00FF] = 0x20;
-        cpu.memory[0xFF00] = 0x10;
+        cpu.memory.write_byte(0x00FF, 0x20);
+        cpu.memory.write_byte(0xFF00, 0x10);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
@@ -2487,8 +2493,8 @@ mod tests {
         cpu.registers[C] = 0x03;
         cpu.registers[D] = 0x07;
         cpu.registers[E] = 0x0F;
-        cpu.memory[0x00FF] = 0x3F;
-        cpu.memory[0xFF00] = 0x1F;
+        cpu.memory.write_byte(0x00FF, 0x3F);
+        cpu.memory.write_byte(0xFF00, 0x1F);
         cpu.registers[IX] = 0x00FF;
         cpu.registers[HL] = 0xFF00;
 
@@ -2903,10 +2909,10 @@ mod tests {
     fn ret_unconditional() {
         let mut cpu = Z80::default();
         cpu.registers[SP] = 0xFFFC;
-        cpu.memory[0xFFFC] = 0x01;
-        cpu.memory[0xFFFD] = 0x02;
-        cpu.memory[0xFFFE] = 0x0F;
-        cpu.memory[0xFFFF] = 0xF0;
+        cpu.memory.write_byte(0xFFFC, 0x01);
+        cpu.memory.write_byte(0xFFFD, 0x02);
+        cpu.memory.write_byte(0xFFFE, 0x0F);
+        cpu.memory.write_byte(0xFFFF, 0xF0);
 
         cpu.ret(None);
         assert_eq!(0x0201, cpu.registers[PC]);
@@ -2922,9 +2928,9 @@ mod tests {
     #[test]
     fn ldi() {
         let mut cpu = Z80::default();
-        cpu.memory[0x1000] = 0x01;
-        cpu.memory[0x1001] = 0x02;
-        cpu.memory[0x1002] = 0x03;
+        cpu.memory.write_byte(0x1000, 0x01);
+        cpu.memory.write_byte(0x1001, 0x02);
+        cpu.memory.write_byte(0x1002, 0x03);
 
         cpu.registers[HL] = 0x1000;
         cpu.registers[DE] = 0x2000;
@@ -2934,30 +2940,30 @@ mod tests {
         assert_eq!(0x1001, cpu.registers[HL]);
         assert_eq!(0x2001, cpu.registers[DE]);
         assert_eq!(0x0002, cpu.registers[BC]);
-        assert_eq!(0x01, cpu.memory[0x2000]);
+        assert_eq!(0x01, cpu.memory.read_byte(0x2000));
         assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.ldi();
         assert_eq!(0x1002, cpu.registers[HL]);
         assert_eq!(0x2002, cpu.registers[DE]);
         assert_eq!(0x0001, cpu.registers[BC]);
-        assert_eq!(0x02, cpu.memory[0x2001]);
+        assert_eq!(0x02, cpu.memory.read_byte(0x2001));
         assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.ldi();
         assert_eq!(0x1003, cpu.registers[HL]);
         assert_eq!(0x2003, cpu.registers[DE]);
         assert_eq!(0x0000, cpu.registers[BC]);
-        assert_eq!(0x03, cpu.memory[0x2002]);
+        assert_eq!(0x03, cpu.memory.read_byte(0x2002));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
     fn ldir() {
         let mut cpu = Z80::default();
-        cpu.memory[0x1000] = 0x01;
-        cpu.memory[0x1001] = 0x02;
-        cpu.memory[0x1002] = 0x03;
+        cpu.memory.write_byte(0x1000, 0x01);
+        cpu.memory.write_byte(0x1001, 0x02);
+        cpu.memory.write_byte(0x1002, 0x03);
 
         cpu.registers[HL] = 0x1000;
         cpu.registers[DE] = 0x2000;
@@ -2969,18 +2975,18 @@ mod tests {
         assert_eq!(0x1003, cpu.registers[HL]);
         assert_eq!(0x2003, cpu.registers[DE]);
         assert_eq!(0x0000, cpu.registers[BC]);
-        assert_eq!(0x01, cpu.memory[0x2000]);
-        assert_eq!(0x02, cpu.memory[0x2001]);
-        assert_eq!(0x03, cpu.memory[0x2002]);
+        assert_eq!(0x01, cpu.memory.read_byte(0x2000));
+        assert_eq!(0x02, cpu.memory.read_byte(0x2001));
+        assert_eq!(0x03, cpu.memory.read_byte(0x2002));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
     fn ldd() {
         let mut cpu = Z80::default();
-        cpu.memory[0x1000] = 0x01;
-        cpu.memory[0x1001] = 0x02;
-        cpu.memory[0x1002] = 0x03;
+        cpu.memory.write_byte(0x1000, 0x01);
+        cpu.memory.write_byte(0x1001, 0x02);
+        cpu.memory.write_byte(0x1002, 0x03);
 
         cpu.registers[HL] = 0x1002;
         cpu.registers[DE] = 0x2002;
@@ -2990,30 +2996,30 @@ mod tests {
         assert_eq!(0x1001, cpu.registers[HL]);
         assert_eq!(0x2001, cpu.registers[DE]);
         assert_eq!(0x0002, cpu.registers[BC]);
-        assert_eq!(0x03, cpu.memory[0x2002]);
+        assert_eq!(0x03, cpu.memory.read_byte(0x2002));
         assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.ldd();
         assert_eq!(0x1000, cpu.registers[HL]);
         assert_eq!(0x2000, cpu.registers[DE]);
         assert_eq!(0x0001, cpu.registers[BC]);
-        assert_eq!(0x02, cpu.memory[0x2001]);
+        assert_eq!(0x02, cpu.memory.read_byte(0x2001));
         assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.ldd();
         assert_eq!(0x0FFF, cpu.registers[HL]);
         assert_eq!(0x1FFF, cpu.registers[DE]);
         assert_eq!(0x0000, cpu.registers[BC]);
-        assert_eq!(0x01, cpu.memory[0x2000]);
+        assert_eq!(0x01, cpu.memory.read_byte(0x2000));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
     fn lddr() {
         let mut cpu = Z80::default();
-        cpu.memory[0x1000] = 0x01;
-        cpu.memory[0x1001] = 0x02;
-        cpu.memory[0x1002] = 0x03;
+        cpu.memory.write_byte(0x1000, 0x01);
+        cpu.memory.write_byte(0x1001, 0x02);
+        cpu.memory.write_byte(0x1002, 0x03);
 
         cpu.registers[HL] = 0x1002;
         cpu.registers[DE] = 0x2002;
@@ -3025,19 +3031,19 @@ mod tests {
         assert_eq!(0x0FFF, cpu.registers[HL]);
         assert_eq!(0x1FFF, cpu.registers[DE]);
         assert_eq!(0x0000, cpu.registers[BC]);
-        assert_eq!(0x01, cpu.memory[0x2000]);
-        assert_eq!(0x02, cpu.memory[0x2001]);
-        assert_eq!(0x03, cpu.memory[0x2002]);
+        assert_eq!(0x01, cpu.memory.read_byte(0x2000));
+        assert_eq!(0x02, cpu.memory.read_byte(0x2001));
+        assert_eq!(0x03, cpu.memory.read_byte(0x2002));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
     fn cpi() {
         let mut cpu = Z80::default();
-        cpu.memory[0x1000] = 0x01;
-        cpu.memory[0x1001] = 0x02;
-        cpu.memory[0x1002] = 0x03;
-        cpu.memory[0x1003] = 0x04;
+        cpu.memory.write_byte(0x1000, 0x01);
+        cpu.memory.write_byte(0x1001, 0x02);
+        cpu.memory.write_byte(0x1002, 0x03);
+        cpu.memory.write_byte(0x1003, 0x04);
 
         cpu.registers[HL] = 0x1000;
         cpu.registers[BC] = 0x0004;
@@ -3082,10 +3088,10 @@ mod tests {
     #[test]
     fn cpir() {
         let mut cpu = Z80::default();
-        cpu.memory[0x1000] = 0x01;
-        cpu.memory[0x1001] = 0x02;
-        cpu.memory[0x1002] = 0x03;
-        cpu.memory[0x1003] = 0x04;
+        cpu.memory.write_byte(0x1000, 0x01);
+        cpu.memory.write_byte(0x1001, 0x02);
+        cpu.memory.write_byte(0x1002, 0x03);
+        cpu.memory.write_byte(0x1003, 0x04);
 
         cpu.registers[PC] = 0x1000;
         cpu.registers[HL] = 0x1000;
@@ -3116,10 +3122,10 @@ mod tests {
     #[test]
     fn cpd() {
         let mut cpu = Z80::default();
-        cpu.memory[0x1000] = 0x01;
-        cpu.memory[0x1001] = 0x02;
-        cpu.memory[0x1002] = 0x03;
-        cpu.memory[0x1003] = 0x04;
+        cpu.memory.write_byte(0x1000, 0x01);
+        cpu.memory.write_byte(0x1001, 0x02);
+        cpu.memory.write_byte(0x1002, 0x03);
+        cpu.memory.write_byte(0x1003, 0x04);
 
         cpu.registers[HL] = 0x1003;
         cpu.registers[BC] = 0x0004;
@@ -3164,10 +3170,10 @@ mod tests {
     #[test]
     fn cpdr() {
         let mut cpu = Z80::default();
-        cpu.memory[0x1000] = 0x01;
-        cpu.memory[0x1001] = 0x02;
-        cpu.memory[0x1002] = 0x03;
-        cpu.memory[0x1003] = 0x04;
+        cpu.memory.write_byte(0x1000, 0x01);
+        cpu.memory.write_byte(0x1001, 0x02);
+        cpu.memory.write_byte(0x1002, 0x03);
+        cpu.memory.write_byte(0x1003, 0x04);
 
         cpu.registers[PC] = 0x1000;
         cpu.registers[HL] = 0x1003;
@@ -3242,8 +3248,8 @@ mod tests {
         cpu.registers[E] = 0x7F;
         cpu.registers[HL] = 0x1001;
         cpu.registers[IX] = 0x0FF0;
-        cpu.memory[0x1001] = 0x11;
-        cpu.memory[0x0FF0] = 0x00;
+        cpu.memory.write_byte(0x1001, 0x11);
+        cpu.memory.write_byte(0x0FF0, 0x00);
 
         cpu.sla(RegisterImplied(A));
         assert_eq!(0x02, cpu.registers[A]);
@@ -3272,11 +3278,11 @@ mod tests {
         assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sla(MemoryIndirect(HL));
-        assert_eq!(0x22, cpu.memory_at(cpu.registers[HL])[0]);
+        assert_eq!(0x22, cpu.memory.read_byte(cpu.registers[HL]));
         assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sla(MemoryIndexed(IX, 0));
-        assert_eq!(0x00, cpu.memory_at(cpu.registers[IX])[0]);
+        assert_eq!(0x00, cpu.memory.read_byte(cpu.registers[IX]));
         assert_eq!(
             Flag::Z as u8 | Flag::PV as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -3293,8 +3299,8 @@ mod tests {
         cpu.registers[E] = 0x7F;
         cpu.registers[HL] = 0x1001;
         cpu.registers[IX] = 0x0FF0;
-        cpu.memory[0x1001] = 0x11;
-        cpu.memory[0x0FF0] = 0x00;
+        cpu.memory.write_byte(0x1001, 0x11);
+        cpu.memory.write_byte(0x0FF0, 0x00);
 
         cpu.sra(RegisterImplied(A));
         assert_eq!(0x00, cpu.registers[A]);
@@ -3329,11 +3335,11 @@ mod tests {
         );
 
         cpu.sra(MemoryIndirect(HL));
-        assert_eq!(0x08, cpu.memory_at(cpu.registers[HL])[0]);
+        assert_eq!(0x08, cpu.memory.read_byte(cpu.registers[HL]));
         assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sra(MemoryIndexed(IX, 0));
-        assert_eq!(0x00, cpu.memory_at(cpu.registers[IX])[0]);
+        assert_eq!(0x00, cpu.memory.read_byte(cpu.registers[IX]));
         assert_eq!(
             Flag::Z as u8 | Flag::PV as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -3350,8 +3356,8 @@ mod tests {
         cpu.registers[E] = 0x7F;
         cpu.registers[HL] = 0x1001;
         cpu.registers[IX] = 0x0FF0;
-        cpu.memory[0x1001] = 0x11;
-        cpu.memory[0x0FF0] = 0x00;
+        cpu.memory.write_byte(0x1001, 0x11);
+        cpu.memory.write_byte(0x0FF0, 0x00);
 
         cpu.srl(RegisterImplied(A));
         assert_eq!(0x00, cpu.registers[A]);
@@ -3380,11 +3386,11 @@ mod tests {
         );
 
         cpu.srl(MemoryIndirect(HL));
-        assert_eq!(0x08, cpu.memory_at(cpu.registers[HL])[0]);
+        assert_eq!(0x08, cpu.memory.read_byte(cpu.registers[HL]));
         assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.srl(MemoryIndexed(IX, 0));
-        assert_eq!(0x00, cpu.memory_at(cpu.registers[IX])[0]);
+        assert_eq!(0x00, cpu.memory.read_byte(cpu.registers[IX]));
         assert_eq!(
             Flag::Z as u8 | Flag::PV as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -3396,33 +3402,33 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers[A] = 0x14;
         cpu.registers[HL] = 0x1000;
-        cpu.memory[0x1000] = 0x23;
+        cpu.memory.write_byte(0x1000, 0x23);
 
         cpu.rld();
         assert_eq!(0x12, cpu.registers[A]);
-        assert_eq!(0x34, cpu.memory[0x1000]);
+        assert_eq!(0x34, cpu.memory.read_byte(0x1000));
         assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.registers[A] = 0xFE;
-        cpu.memory[0x1000] = 0x00;
+        cpu.memory.write_byte(0x1000, 0x00);
 
         cpu.rld();
         assert_eq!(0xF0, cpu.registers[A]);
-        assert_eq!(0x0E, cpu.memory[0x1000]);
+        assert_eq!(0x0E, cpu.memory.read_byte(0x1000));
         assert_eq!(
             Flag::S as u8 | Flag::PV as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
         );
 
         cpu.registers[A] = 0x01;
-        cpu.memory[0x1000] = 0x00;
+        cpu.memory.write_byte(0x1000, 0x00);
 
         // Set the C flag to ensure that it is not cleared.
         cpu.registers.set_flag(Flag::C, true);
 
         cpu.rld();
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(0x01, cpu.memory[0x1000]);
+        assert_eq!(0x01, cpu.memory.read_byte(0x1000));
         assert_eq!(
             Flag::Z as u8 | Flag::PV as u8 | Flag::C as u8,
             cpu.registers[F] & DOCUMENTED_FLAGS
@@ -3434,30 +3440,30 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers[HL] = 0x1000;
         cpu.registers[A] = 0x12;
-        cpu.memory[0x1000] = 0x34;
+        cpu.memory.write_byte(0x1000, 0x34);
 
         cpu.rrd();
         assert_eq!(0x14, cpu.registers[A]);
-        assert_eq!(0x23, cpu.memory[0x1000]);
+        assert_eq!(0x23, cpu.memory.read_byte(0x1000));
         assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.registers[A] = 0xF0;
-        cpu.memory[0x1000] = 0x0E;
+        cpu.memory.write_byte(0x1000, 0x0E);
 
         cpu.rrd();
         assert_eq!(0xFE, cpu.registers[A]);
-        assert_eq!(0x00, cpu.memory[0x1000]);
+        assert_eq!(0x00, cpu.memory.read_byte(0x1000));
         assert_eq!(Flag::S as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.registers[A] = 0x00;
-        cpu.memory[0x1000] = 0x01;
+        cpu.memory.write_byte(0x1000, 0x01);
 
         // Set the C flag to ensure that it is not cleared.
         cpu.registers.set_flag(Flag::C, true);
 
         cpu.rrd();
         assert_eq!(0x01, cpu.registers[A]);
-        assert_eq!(0x00, cpu.memory[0x1000]);
+        assert_eq!(0x00, cpu.memory.read_byte(0x1000));
         assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
@@ -3465,7 +3471,7 @@ mod tests {
     fn rotate_indexed_memory_and_register() {
         let mut cpu = Z80::default();
         cpu.registers[IX] = 0x0FF0;
-        cpu.memory[0x0FEF] = 0x7F;
+        cpu.memory.write_byte(0x0FEF, 0x7F);
 
         cpu.rl(MemoryIndexedAndRegister(IX, -1, B));
         assert_eq!(0xFE, cpu.registers[B]);
@@ -3502,10 +3508,10 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers[IX] = 0x0FF0;
         cpu.registers[HL] = 0xF00F;
-        cpu.memory[0x0FEF] = 0x7F;
-        cpu.memory[0x0FF0] = 0xF7;
-        cpu.memory[0xF00F] = 0x80;
-        cpu.memory[0xF010] = 0x08;
+        cpu.memory.write_byte(0x0FEF, 0x7F);
+        cpu.memory.write_byte(0x0FF0, 0xF7);
+        cpu.memory.write_byte(0xF00F, 0x80);
+        cpu.memory.write_byte(0xF010, 0x08);
 
         // Set the C flag to ensure that it is not cleared.
         cpu.registers.set_flag(Flag::C, true);
@@ -3540,29 +3546,29 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers[IX] = 0x0FF0;
         cpu.registers[HL] = 0xF00F;
-        cpu.memory[0x0FEF] = 0x7F;
-        cpu.memory[0x0FF0] = 0xF7;
-        cpu.memory[0xF00F] = 0x80;
-        cpu.memory[0xF010] = 0x08;
+        cpu.memory.write_byte(0x0FEF, 0x7F);
+        cpu.memory.write_byte(0x0FF0, 0xF7);
+        cpu.memory.write_byte(0xF00F, 0x80);
+        cpu.memory.write_byte(0xF010, 0x08);
 
         cpu.set(MemoryIndexedBit(IX, -1, 0));
-        assert_eq!(0x7F, cpu.memory[0x0FEF]);
-        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0x7F, cpu.memory.read_byte(0x0FEF));
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.set(MemoryIndexedBit(IX, -1, 7));
-        assert_eq!(0xFF, cpu.memory[0x0FEF]);
-        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0xFF, cpu.memory.read_byte(0x0FEF));
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.set(MemoryIndirectBit(HL, 0));
-        assert_eq!(0x81, cpu.memory[0xF00F]);
-        assert_eq!(0x08, cpu.memory[0xF010]);
+        assert_eq!(0x81, cpu.memory.read_byte(0xF00F));
+        assert_eq!(0x08, cpu.memory.read_byte(0xF010));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.set(MemoryIndirectBit(HL, 7));
-        assert_eq!(0x81, cpu.memory[0xF00F]);
-        assert_eq!(0x08, cpu.memory[0xF010]);
+        assert_eq!(0x81, cpu.memory.read_byte(0xF00F));
+        assert_eq!(0x08, cpu.memory.read_byte(0xF010));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
@@ -3571,34 +3577,34 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers[B] = 0b1010_1010;
         cpu.registers[IX] = 0x0FF0;
-        cpu.memory[0x0FEF] = 0x7F;
-        cpu.memory[0x0FF0] = 0xF7;
+        cpu.memory.write_byte(0x0FEF, 0x7F);
+        cpu.memory.write_byte(0x0FF0, 0xF7);
 
         cpu.set(MemoryIndexedBitAndRegister(IX, -1, 0, B));
-        assert_eq!(0x7F, cpu.memory[0x0FEF]);
+        assert_eq!(0x7F, cpu.memory.read_byte(0x0FEF));
         assert_eq!(0x7F, cpu.registers[B]);
-        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.set(MemoryIndexedBitAndRegister(IX, -1, 7, B));
-        assert_eq!(0xFF, cpu.memory[0x0FEF]);
+        assert_eq!(0xFF, cpu.memory.read_byte(0x0FEF));
         assert_eq!(0xFF, cpu.registers[B]);
-        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
-        cpu.memory[0x0FEF] = 0x80;
-        cpu.memory[0x0FF0] = 0x08;
+        cpu.memory.write_byte(0x0FEF, 0x80);
+        cpu.memory.write_byte(0x0FF0, 0x08);
 
         cpu.set(MemoryIndexedBitAndRegister(IX, -1, 0, B));
-        assert_eq!(0x81, cpu.memory[0x0FEF]);
+        assert_eq!(0x81, cpu.memory.read_byte(0x0FEF));
         assert_eq!(0x81, cpu.registers[B]);
-        assert_eq!(0x08, cpu.memory[0x0FF0]);
+        assert_eq!(0x08, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.set(MemoryIndexedBitAndRegister(IX, -1, 7, B));
-        assert_eq!(0x81, cpu.memory[0x0FEF]);
+        assert_eq!(0x81, cpu.memory.read_byte(0x0FEF));
         assert_eq!(0x81, cpu.registers[B]);
-        assert_eq!(0x08, cpu.memory[0x0FF0]);
+        assert_eq!(0x08, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
@@ -3607,29 +3613,29 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers[IX] = 0x0FF0;
         cpu.registers[HL] = 0xF00F;
-        cpu.memory[0x0FEF] = 0x7F;
-        cpu.memory[0x0FF0] = 0xF7;
-        cpu.memory[0xF00F] = 0x80;
-        cpu.memory[0xF010] = 0x08;
+        cpu.memory.write_byte(0x0FEF, 0x7F);
+        cpu.memory.write_byte(0x0FF0, 0xF7);
+        cpu.memory.write_byte(0xF00F, 0x80);
+        cpu.memory.write_byte(0xF010, 0x08);
 
         cpu.res(MemoryIndexedBit(IX, -1, 0));
-        assert_eq!(0x7E, cpu.memory[0x0FEF]);
-        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0x7E, cpu.memory.read_byte(0x0FEF));
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.res(MemoryIndexedBit(IX, -1, 7));
-        assert_eq!(0x7E, cpu.memory[0x0FEF]);
-        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0x7E, cpu.memory.read_byte(0x0FEF));
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.res(MemoryIndirectBit(HL, 0));
-        assert_eq!(0x80, cpu.memory[0xF00F]);
-        assert_eq!(0x08, cpu.memory[0xF010]);
+        assert_eq!(0x80, cpu.memory.read_byte(0xF00F));
+        assert_eq!(0x08, cpu.memory.read_byte(0xF010));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.res(MemoryIndirectBit(HL, 7));
-        assert_eq!(0x00, cpu.memory[0xF00F]);
-        assert_eq!(0x08, cpu.memory[0xF010]);
+        assert_eq!(0x00, cpu.memory.read_byte(0xF00F));
+        assert_eq!(0x08, cpu.memory.read_byte(0xF010));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
@@ -3638,34 +3644,34 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers[B] = 0b1010_1010;
         cpu.registers[IX] = 0x0FF0;
-        cpu.memory[0x0FEF] = 0x7F;
-        cpu.memory[0x0FF0] = 0xF7;
+        cpu.memory.write_byte(0x0FEF, 0x7F);
+        cpu.memory.write_byte(0x0FF0, 0xF7);
 
         cpu.res(MemoryIndexedBitAndRegister(IX, -1, 0, B));
-        assert_eq!(0x7E, cpu.memory[0x0FEF]);
+        assert_eq!(0x7E, cpu.memory.read_byte(0x0FEF));
         assert_eq!(0x7E, cpu.registers[B]);
-        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.res(MemoryIndexedBitAndRegister(IX, -1, 7, B));
-        assert_eq!(0x7E, cpu.memory[0x0FEF]);
+        assert_eq!(0x7E, cpu.memory.read_byte(0x0FEF));
         assert_eq!(0x7E, cpu.registers[B]);
-        assert_eq!(0xF7, cpu.memory[0x0FF0]);
+        assert_eq!(0xF7, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
-        cpu.memory[0x0FEF] = 0x80;
-        cpu.memory[0x0FF0] = 0x08;
+        cpu.memory.write_byte(0x0FEF, 0x80);
+        cpu.memory.write_byte(0x0FF0, 0x08);
 
         cpu.res(MemoryIndexedBitAndRegister(IX, -1, 0, B));
-        assert_eq!(0x80, cpu.memory[0x0FEF]);
+        assert_eq!(0x80, cpu.memory.read_byte(0x0FEF));
         assert_eq!(0x80, cpu.registers[B]);
-        assert_eq!(0x08, cpu.memory[0x0FF0]);
+        assert_eq!(0x08, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.res(MemoryIndexedBitAndRegister(IX, -1, 7, B));
-        assert_eq!(0x00, cpu.memory[0x0FEF]);
+        assert_eq!(0x00, cpu.memory.read_byte(0x0FEF));
         assert_eq!(0x00, cpu.registers[B]);
-        assert_eq!(0x08, cpu.memory[0x0FF0]);
+        assert_eq!(0x08, cpu.memory.read_byte(0x0FF0));
         assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 }
