@@ -25,7 +25,7 @@ impl Z80 {
 
     fn read_operand(&self, operand: Operand) -> u16 {
         match operand {
-            OctetImmediate(val) => val as u16,
+            OctetImmediate(val) | OctetImplied(val) => val as u16,
             DoubletImmediate(val) => val,
             RegisterImplied(reg) => self.registers[reg] as u16,
             RegisterPairImplied(reg) => self.registers[reg],
@@ -70,7 +70,6 @@ impl Z80 {
 
     fn write_operand(&mut self, operand: Operand, value: u16) {
         match operand {
-            OctetImmediate(_) | DoubletImmediate(_) | ProgramCounterRelative(_) => {}
             RegisterImplied(reg) => self.registers[reg] = value as u8,
             RegisterPairImplied(reg) => self.registers[reg] = value,
             RegisterImpliedBit(reg, bit) => {
@@ -131,6 +130,7 @@ impl Z80 {
             }
             PortDirect(val) => self.write_port(val, value as u8),
             PortIndirect(reg) => self.write_port(self.registers[reg], value as u8),
+            _ => {}
         }
     }
 
@@ -857,7 +857,7 @@ impl Z80 {
     }
 
     pub fn out(&mut self, source: Operand, destination: Operand) {
-        if source == OctetImmediate(0) {
+        if source == OctetImplied(0) {
             // According to MAME documentation:
             // "OUT (C),0 outputs 0 on NMOS Z80, $FF on CMOS Z80".
             match self.variant {

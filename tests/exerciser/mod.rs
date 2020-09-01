@@ -1,5 +1,5 @@
-use dez80::instruction::InstructionDecoder;
 use dez80::register::{RegisterPairType, SingleRegisterType};
+use dez80::InstructionDecoder;
 use hacchi::cpu::Z80;
 use test_case::test_case;
 

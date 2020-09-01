@@ -2,8 +2,7 @@
 extern crate criterion;
 
 use criterion::{BenchmarkId, Criterion};
-use dez80::instruction::InstructionDecoder;
-use dez80::{Instruction, RegisterPairType};
+use dez80::{Instruction, InstructionDecoder, RegisterPairType};
 use hacchi::cpu::{InstructionExt, Z80};
 use std::time::Duration;
 
