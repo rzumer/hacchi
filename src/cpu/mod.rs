@@ -93,7 +93,7 @@ impl Z80 {
     /// Runs the CPU through *at most* the target number of cycles.
     /// If an operation requires more cycles to complete, execution
     /// stops and any the remaining cycles are queued for the next call.
-    pub fn run(&mut self, target_cycles: isize) {
+    pub fn run(&mut self, target_cycles: isize) { // TODO: reconsider the isize argument type
         use InstructionType::*;
 
         // add cycles that were not processed in the last loop
@@ -104,8 +104,7 @@ impl Z80 {
 
         // TODO: handle decoding within the run loop.
         while let Some(instruction) = self.work_queue.get(0) {
-            // TODO: we should try not to rely on this fallback, as it could
-            // have unintended consequences, especially on unofficial instructions.
+            // TODO: we should try not to rely on this hack.
             let (src, dst) = (
                 instruction
                     .source
@@ -114,7 +113,7 @@ impl Z80 {
                     .destination
                     .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
             );
-            let unwrapped_dst = instruction.destination; // for IN (C)
+            let wrapped_dst = instruction.destination; // for IN (C)
 
             let operation_cycles = match instruction.length() {
                 InstructionRuntime::Static(val) => val,
@@ -139,15 +138,16 @@ impl Z80 {
             let pc = self.registers[RegisterPairType::PC];
             self.registers[RegisterPairType::PC] = pc.wrapping_add(instruction_bytes as u16);
 
+            // All prefixed instructions, including bitwise indexed ones, have a single extra M1 cycle.
             let instruction_refresh_count = if instruction.opcode.prefix.is_some() {
                 2
             } else {
                 1
-            };
+            } + instruction.ignored_prefixes.len();
 
             // Increment the refresh counter, but only over 7 bits
             let r = &mut self.registers[SingleRegisterType::R];
-            *r = *r & 0x80 | (*r).wrapping_add(instruction_refresh_count) & 0x7F;
+            *r = *r & 0x80 | (*r).wrapping_add(instruction_refresh_count as u8) & 0x7F;
 
             let instruction_type = instruction.r#type;
 
@@ -193,7 +193,7 @@ impl Z80 {
                 Ret(cond) => self.ret(cond),
                 Reti => self.reti(),
                 Retn => self.retn(),
-                In => self.r#in(src, unwrapped_dst),
+                In => self.r#in(src, wrapped_dst),
                 Out => self.out(src, dst),
                 Di => self.di(),
                 Ei => self.ei(),
