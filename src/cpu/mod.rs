@@ -28,7 +28,6 @@ pub struct Z80 {
     pub interrupt_mode: u8, // Affected by the IM instruction, valid at 0..=2
     pub ports: [u8; 0x100], // TODO: move this out and into a more sensible structure
     pub memory: MemoryController<u16>,
-    queued_cycles: isize,
     variant: Z80Variant,
 }
 
@@ -46,7 +45,6 @@ impl Default for Z80 {
             interrupt_mode: 0,
             ports: [0u8; 0x100],
             memory: MemoryController::from_chip("RAM", MemoryChip::new(0x10000)),
-            queued_cycles: 0,
             variant: Z80Variant::NMOS,
         }
     }
@@ -89,21 +87,12 @@ impl Z80 {
         self.iff2 = false;
 
         self.work_queue.clear();
-        self.queued_cycles = 0;
     }
 
-    /// Runs the CPU through *at most* the target number of cycles.
-    /// If an operation requires more cycles to complete, execution
-    /// stops and any the remaining cycles are queued for the next call.
-    /// TODO: this behaves more like an instruction step function.
-    /// Reconsider the name and the behavior.
-    /// // TODO: reconsider the isize argument type for target_cycles
-    pub fn run(&mut self, target_cycles: isize) {
+    /// Runs the CPU for a single fetch-decode-execute cycle.
+    /// Returns the number of elapsed clock cycles.
+    pub fn step(&mut self) -> usize {
         use InstructionType::*;
-
-        // add cycles that were not processed in the last loop
-        let actual_target_cycles =
-            target_cycles.min(std::isize::MAX - self.queued_cycles) + self.queued_cycles;
 
         let mut elapsed_cycles = 0;
 
@@ -148,10 +137,6 @@ impl Z80 {
                     }
                 }
             };
-
-            if elapsed_cycles + operation_cycles as isize > actual_target_cycles {
-                break;
-            }
 
             // All prefixed instructions, including bitwise indexed ones, have a single extra M1 cycle.
             let instruction_refresh_count = if instruction.opcode.prefix.is_some() {
@@ -238,7 +223,7 @@ impl Z80 {
                 Inva => self.nop(),
             };
 
-            elapsed_cycles += operation_cycles as isize;
+            elapsed_cycles += operation_cycles;
 
             // TODO: BUSREQ should be sampled and processed after each
             // machine cycle, not just after instructions
@@ -294,17 +279,7 @@ impl Z80 {
             self.work_queue.remove(0);
         }
 
-        self.queued_cycles = actual_target_cycles - elapsed_cycles;
-    }
-
-    /// Runs the CPU until its work queue is empty, then
-    /// clears its cycle queue to reset its work state.
-    pub fn flush(&mut self) {
-        while !self.work_queue.is_empty() {
-            self.run(std::isize::MAX);
-        }
-
-        self.queued_cycles = 0;
+        elapsed_cycles
     }
 }
 
@@ -313,22 +288,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queue_cycles() {
-        let nop = Instruction::decode_one(&mut [0x00].as_ref()).unwrap();
-
+    fn step_cpu() {
         let mut cpu: Z80 = Z80::default();
-        cpu.work_queue.push_back(nop.clone());
+        cpu.memory
+            .write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
 
-        cpu.run(2);
-        assert_eq!(2, cpu.queued_cycles);
-
-        cpu.run(4);
-        assert_eq!(2, cpu.queued_cycles);
-
-        cpu.work_queue.push_back(nop.clone());
-
-        cpu.run(2);
-        assert_eq!(0, cpu.queued_cycles);
+        assert_eq!(4, cpu.step());
     }
 
     #[test]
@@ -343,7 +308,7 @@ mod tests {
             );
         }
 
-        cpu.run(std::isize::MAX);
+        cpu.step();
 
         assert_eq!(opcode.len(), cpu.registers[RegisterPairType::PC] as usize);
     }
@@ -362,7 +327,7 @@ mod tests {
             );
         }
 
-        cpu.run(std::isize::MAX);
+        cpu.step();
 
         assert_eq!(0, cpu.registers[RegisterPairType::PC]);
     }

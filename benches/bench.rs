@@ -21,8 +21,7 @@ fn run_zexall_test(test_idx: usize, instruction_cap: usize) {
     let mut instruction_count = 0; // used to cap the number of executed instructions for benchmarking
 
     loop {
-        cpu.run(std::isize::MAX);
-        cpu.flush();
+        cpu.step();
         instruction_count += 1;
 
         match cpu.registers[RegisterPairType::PC] {

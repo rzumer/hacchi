@@ -53,8 +53,7 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
     cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16;
 
     loop {
-        cpu.run(std::isize::MAX);
-        cpu.flush();
+        cpu.step();
 
         match cpu.registers[RegisterPairType::PC] {
             5 => {
