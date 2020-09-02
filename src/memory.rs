@@ -2,6 +2,10 @@ use num_traits::PrimInt;
 use rangemap::RangeInclusiveMap;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::ops::RangeFrom;
+use std::ops::RangeInclusive;
+use std::ops::RangeTo;
+use std::ops::RangeToInclusive;
 use std::ops::{Index, IndexMut};
 
 /// Represents a memory controller with arbitrary address bus width
@@ -104,6 +108,70 @@ impl IndexMut<Range<usize>> for MemoryChip {
     fn index_mut(&mut self, range: Range<usize>) -> &mut Self::Output {
         let mask = self.data.len() - 1;
         &mut self.data[(range.start & mask)..(range.end & mask)]
+    }
+}
+
+impl Index<RangeInclusive<usize>> for MemoryChip {
+    type Output = [u8];
+
+    fn index(&self, range: RangeInclusive<usize>) -> &Self::Output {
+        let mask = self.data.len() - 1;
+        &self.data[(range.start() & mask)..=(range.end() & mask)]
+    }
+}
+
+impl IndexMut<RangeInclusive<usize>> for MemoryChip {
+    fn index_mut(&mut self, range: RangeInclusive<usize>) -> &mut Self::Output {
+        let mask = self.data.len() - 1;
+        &mut self.data[(range.start() & mask)..=(range.end() & mask)]
+    }
+}
+
+impl Index<RangeFrom<usize>> for MemoryChip {
+    type Output = [u8];
+
+    fn index(&self, range: RangeFrom<usize>) -> &Self::Output {
+        let mask = self.data.len() - 1;
+        &self.data[(range.start & mask)..]
+    }
+}
+
+impl IndexMut<RangeFrom<usize>> for MemoryChip {
+    fn index_mut(&mut self, range: RangeFrom<usize>) -> &mut Self::Output {
+        let mask = self.data.len() - 1;
+        &mut self.data[(range.start & mask)..]
+    }
+}
+
+impl Index<RangeTo<usize>> for MemoryChip {
+    type Output = [u8];
+
+    fn index(&self, range: RangeTo<usize>) -> &Self::Output {
+        let mask = self.data.len() - 1;
+        &self.data[..(range.end & mask)]
+    }
+}
+
+impl IndexMut<RangeTo<usize>> for MemoryChip {
+    fn index_mut(&mut self, range: RangeTo<usize>) -> &mut Self::Output {
+        let mask = self.data.len() - 1;
+        &mut self.data[..(range.end & mask)]
+    }
+}
+
+impl Index<RangeToInclusive<usize>> for MemoryChip {
+    type Output = [u8];
+
+    fn index(&self, range: RangeToInclusive<usize>) -> &Self::Output {
+        let mask = self.data.len() - 1;
+        &self.data[..=(range.end & mask)]
+    }
+}
+
+impl IndexMut<RangeToInclusive<usize>> for MemoryChip {
+    fn index_mut(&mut self, range: RangeToInclusive<usize>) -> &mut Self::Output {
+        let mask = self.data.len() - 1;
+        &mut self.data[..=(range.end & mask)]
     }
 }
 
