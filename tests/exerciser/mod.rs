@@ -1,5 +1,4 @@
 use dez80::register::{RegisterPairType, SingleRegisterType};
-use dez80::InstructionDecoder;
 use hacchi::cpu::Z80;
 use test_case::test_case;
 
@@ -53,23 +52,8 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
     cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16;
 
-    let mut decoder = InstructionDecoder::new();
-
     loop {
-        let mut instruction = None;
-        for i in 0..std::u16::MAX {
-            instruction = decoder.decode_byte(
-                cpu.memory
-                    .read_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i)),
-            );
-
-            if instruction.is_some() {
-                break;
-            }
-        }
-
-        cpu.work_queue
-            .push_back(instruction.expect("instruction decoding failed"));
+        cpu.run(std::isize::MAX);
         cpu.flush();
 
         match cpu.registers[RegisterPairType::PC] {

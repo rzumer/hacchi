@@ -19,6 +19,7 @@ pub enum Z80Variant {
 pub struct Z80 {
     pub work_queue: VecDeque<Instruction>,
     pub registers: RegisterSet,
+    pub decoder: InstructionDecoder,
     pub busreq: bool,       // Bus request input line
     pub nmi: bool,          // Non-maskable interrupt input line
     pub int: bool,          // (Maskable) interrupt input line
@@ -36,6 +37,7 @@ impl Default for Z80 {
         Z80 {
             work_queue: Default::default(),
             registers: Default::default(),
+            decoder: InstructionDecoder::new(),
             busreq: false,
             nmi: false,
             int: false,
@@ -93,7 +95,10 @@ impl Z80 {
     /// Runs the CPU through *at most* the target number of cycles.
     /// If an operation requires more cycles to complete, execution
     /// stops and any the remaining cycles are queued for the next call.
-    pub fn run(&mut self, target_cycles: isize) { // TODO: reconsider the isize argument type
+    /// TODO: this behaves more like an instruction step function.
+    /// Reconsider the name and the behavior.
+    /// // TODO: reconsider the isize argument type for target_cycles
+    pub fn run(&mut self, target_cycles: isize) {
         use InstructionType::*;
 
         // add cycles that were not processed in the last loop
@@ -102,7 +107,21 @@ impl Z80 {
 
         let mut elapsed_cycles = 0;
 
-        // TODO: handle decoding within the run loop.
+        // Perform a preemptive fetch-decode step if no instruction is queued.
+        // TODO: count cycles during this step, instead of adding them during
+        // execution. Perform refreshes when applicable.
+        // Note that operand and displacement decoding can make the cycle
+        // counts per decoded byte vary, and not all fetch-decode cycles are M1.
+        while self.work_queue.is_empty() {
+            let current_pc = self.registers[RegisterPairType::PC];
+            let result = self.decoder.decode_byte(self.memory.read_byte(current_pc));
+            self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+
+            if let Some(instruction) = result {
+                self.work_queue.push_back(instruction);
+            }
+        }
+
         while let Some(instruction) = self.work_queue.get(0) {
             // TODO: we should try not to rely on this hack.
             let (src, dst) = (
@@ -130,13 +149,9 @@ impl Z80 {
                 }
             };
 
-            if operation_cycles as isize > actual_target_cycles {
+            if elapsed_cycles + operation_cycles as isize > actual_target_cycles {
                 break;
             }
-
-            let instruction_bytes = instruction.to_bytes().len();
-            let pc = self.registers[RegisterPairType::PC];
-            self.registers[RegisterPairType::PC] = pc.wrapping_add(instruction_bytes as u16);
 
             // All prefixed instructions, including bitwise indexed ones, have a single extra M1 cycle.
             let instruction_refresh_count = if instruction.opcode.prefix.is_some() {
@@ -318,31 +333,37 @@ mod tests {
 
     #[test]
     fn run_instruction() {
-        let opcode = [0x04];
-        let inc = Instruction::decode_one(&mut opcode.as_ref()).unwrap(); // INC B
+        let opcode = [0x04]; // INC B
 
         let mut cpu: Z80 = Z80::default();
-        cpu.reset();
-        cpu.work_queue.push_back(inc);
-
-        while !cpu.work_queue.is_empty() {
-            cpu.run(4);
+        for i in 0..opcode.len() {
+            cpu.memory.write_byte(
+                cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
+                opcode[i],
+            );
         }
+
+        cpu.run(std::isize::MAX);
 
         assert_eq!(opcode.len(), cpu.registers[RegisterPairType::PC] as usize);
     }
 
     #[test]
     fn run_infinite_loop() {
-        let jr = Instruction::decode_one(&mut [0x18, 0xFE].as_ref()).unwrap(); // JR -2
+        let opcode = [0x18, 0xFE]; // JR -2
 
         let mut cpu: Z80 = Z80::default();
-        cpu.work_queue.push_back(jr);
+        cpu.registers[RegisterPairType::PC] = 0;
 
-        while !cpu.work_queue.is_empty() {
-            cpu.run(4);
+        for i in 0..opcode.len() {
+            cpu.memory.write_byte(
+                cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
+                opcode[i],
+            );
         }
 
-        assert_eq!(cpu.registers[RegisterPairType::PC], 0);
+        cpu.run(std::isize::MAX);
+
+        assert_eq!(0, cpu.registers[RegisterPairType::PC]);
     }
 }

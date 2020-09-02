@@ -2,7 +2,7 @@
 extern crate criterion;
 
 use criterion::{BenchmarkId, Criterion};
-use dez80::{Instruction, InstructionDecoder, RegisterPairType};
+use dez80::{Instruction, RegisterPairType};
 use hacchi::cpu::{InstructionExt, Z80};
 use std::time::Duration;
 
@@ -18,26 +18,12 @@ fn run_zexall_test(test_idx: usize, instruction_cap: usize) {
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
     cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16;
 
-    let mut decoder = InstructionDecoder::new();
     let mut instruction_count = 0; // used to cap the number of executed instructions for benchmarking
 
     loop {
-        let mut instruction = None;
-        for i in 0..std::u16::MAX {
-            instruction = decoder.decode_byte(
-                cpu.memory
-                    .read_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i)),
-            );
-
-            if instruction.is_some() {
-                break;
-            }
-        }
-
-        instruction_count += 1;
-        cpu.work_queue
-            .push_back(instruction.expect("instruction decoding failed"));
+        cpu.run(std::isize::MAX);
         cpu.flush();
+        instruction_count += 1;
 
         match cpu.registers[RegisterPairType::PC] {
             0 => break, // Test execution has completed.
