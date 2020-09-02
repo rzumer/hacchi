@@ -1154,7 +1154,7 @@ impl Z80 {
     pub fn cpdr(&mut self) {
         self.cpd();
 
-        if self.registers[BC] != 0 && !self.registers.flag(Flag::ZERO) {
+        if self.registers.flag(Flag::OVERFLOW) && !self.registers.flag(Flag::ZERO) {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
@@ -1189,7 +1189,7 @@ impl Z80 {
     pub fn lddr(&mut self) {
         self.ldd();
 
-        if self.registers[BC] != 0 {
+        if self.registers.flag(Flag::OVERFLOW) {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
@@ -1227,7 +1227,7 @@ impl Z80 {
     pub fn cpir(&mut self) {
         self.cpi();
 
-        if self.registers[BC] != 0 && !self.registers.flag(Flag::ZERO) {
+        if self.registers.flag(Flag::OVERFLOW) && !self.registers.flag(Flag::ZERO) {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
@@ -1262,7 +1262,7 @@ impl Z80 {
     pub fn ldir(&mut self) {
         self.ldi();
 
-        if self.registers[BC] != 0 {
+        if self.registers.flag(Flag::OVERFLOW) {
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
