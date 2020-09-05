@@ -47,26 +47,40 @@ pub enum Operation {
     Internal(ClockEdges),
 }
 
+impl Operation {
+    pub fn duration(&self) -> ClockEdges {
+        use Operation::*;
+
+        match self {
+            /*FetchOpcode => ClockEdges(3),
+            DecodeOpcode => ClockEdges(1),
+            Refresh => ClockEdges(4),
+            Internal(val) => *val,*/
+            Wait => ClockEdges(2),
+            _ => ClockEdges(0),
+        }
+    }
+}
+
 impl Z80 {
     pub fn run_operation(&mut self) -> ClockEdges {
         if let Some(operation) = self.work_queue.get(0) {
             use Operation::*;
+            let duration = operation.duration();
 
             match operation {
                 FetchOpcode => {
                     let current_pc = self.registers[RegisterPairType::PC];
                     self.decoder.push_byte(self.memory.read_byte(current_pc));
                     self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
-                    ClockEdges(0) // 3
                 }
                 HandleWAIT => {
                     if self.wait {
                         self.work_queue.push_front(Wait);
                         self.work_queue.push_front(HandleWAIT);
                     }
-                    ClockEdges(0)
                 }
-                Wait => ClockEdges(2),
+                Wait => {}
                 DecodeOpcode => {
                     use DecodingState::*;
                     let result = self.decoder.try_decode();
@@ -79,13 +93,11 @@ impl Z80 {
                         | Err(RootOpcode) => self.work_queue.extend(M1_CYCLE),
                         _ => self.work_queue.extend(OPERAND_READ_CYCLE),
                     }
-                    ClockEdges(0) // 1
                 }
                 Refresh => {
                     // Increment the refresh counter, but only over 7 bits
                     let r = &mut self.registers[SingleRegisterType::R];
                     *r = *r & 0x80 | (*r).wrapping_add(1) & 0x7F;
-                    ClockEdges(0) // 2
                 }
                 ExecuteInstruction => {
                     use InstructionType::*;
@@ -199,7 +211,7 @@ impl Z80 {
                         self.work_queue.push_back(HandleINT);
                     }
 
-                    ClockEdges(operation_cycles * 2)
+                    return ClockEdges(operation_cycles * 2);
                 }
                 HandleNMI => {
                     // BUSREQ has priority over interrupts
@@ -221,8 +233,6 @@ impl Z80 {
                         self.iff2 = self.iff1;
                         self.iff1 = false;
                     }
-
-                    ClockEdges(0)
                 }
                 HandleINT => {
                     if self.int && self.iff1 {
@@ -249,8 +259,6 @@ impl Z80 {
                         self.iff1 = false;
                         self.iff2 = false;
                     }
-
-                    ClockEdges(0)
                 }
                 HandleBUSREQ => {
                     // TODO: BUSREQ is sampled on the RISING EDGE of the LAST T-STATE
@@ -265,7 +273,6 @@ impl Z80 {
                         self.busack = false;
                         self.work_queue.push_back(HandleBUSACK);
                     }
-                    ClockEdges(0)
                 }
                 HandleBUSACK => {
                     if self.busack {
@@ -275,13 +282,11 @@ impl Z80 {
                         self.work_queue.push_front(HandleBUSREQ);
                         self.work_queue.push_front(Wait);
                     }
-                    ClockEdges(0)
                 }
-                Internal(_clock_edges) => {
-                    ClockEdges(0)
-                    //*clock_edges
-                }
+                Internal(_clock_edges) => {}
             }
+
+            duration
         } else {
             ClockEdges(0)
         }
