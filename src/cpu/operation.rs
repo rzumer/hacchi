@@ -3,19 +3,29 @@ use crate::cpu::{ConditionExt, InstructionExt, InstructionRuntime};
 use dez80::instruction::*;
 use dez80::register::*;
 
+/// A standard M1 (opcode fetch-decode) machine cycle
+/// with no trailing internal operations.
 pub(crate) const M1_CYCLE: &[Operation] = &[
-    Operation::FetchOpcode,
+    Operation::Fetch,
     Operation::HandleWAIT,
     Operation::DecodeOpcode,
-    Operation::Refresh,
+    Operation::RefreshStart,
+    Operation::HandleBUSREQ,
+    Operation::RefreshEnd,
+    Operation::HandleBUSACK,
 ];
 
-/// A 3 T-cycle memory read part of instruction decoding.
-pub(crate) const OPERAND_READ_CYCLE: &[Operation] = &[
-    Operation::FetchOpcode,
+/// A standard operand (or indexed bitwise opcode) fetch-decode
+/// machine cycle with no trailing internal operation.
+/// On a Z80 it behaves as a normal memory read cycle, but in our
+/// case a decoding step is needed to generate an `Instruction`.
+pub(crate) const OPERAND_FETCH_CYCLE: &[Operation] = &[
+    Operation::Fetch,
     Operation::HandleWAIT,
-    Operation::DecodeOpcode,
+    Operation::DecodeOperand,
+    Operation::HandleBUSREQ,
     Operation::Internal(ClockEdges(2)),
+    Operation::HandleBUSACK,
 ];
 
 /// A unit of time corresponding to one CPU clock edge,
@@ -34,11 +44,20 @@ impl ClockEdges {
 /// needed for the CPU to react to its environment and vice versa.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Operation {
-    FetchOpcode,
+    Fetch,
     HandleWAIT,
     Wait,
     DecodeOpcode,
-    Refresh,
+    DecodeOperand,
+    /// The first cycle of a memory refresh, split up to allow
+    /// BUSREQ samples to be timed correctly.
+    /// Sets RFSH on the rising edge and MREQ on the falling edge.
+    RefreshStart,
+    /// The second cycle of a memory refresh, split up to allow
+    /// BUSREQ samples to be timed correcetly.
+    /// Resets MREQ on the falling edge. Increments the R register.
+    /// RFSH is reset on the rising edge of the following cycle.
+    RefreshEnd,
     ExecuteInstruction,
     HandleINT,
     HandleNMI,
@@ -52,8 +71,8 @@ impl Operation {
         use Operation::*;
 
         match self {
-            /*FetchOpcode => ClockEdges(3),
-            DecodeOpcode => ClockEdges(1),
+            /*Fetch => ClockEdges(3),
+            DecodeOpcode | DecodeOperand => ClockEdges(1),
             Refresh => ClockEdges(4),
             Internal(val) => *val,*/
             Wait => ClockEdges(2),
@@ -69,7 +88,7 @@ impl Z80 {
             let duration = operation.duration();
 
             match operation {
-                FetchOpcode => {
+                Fetch => {
                     let current_pc = self.registers[RegisterPairType::PC];
                     self.decoder.push_byte(self.memory.read_byte(current_pc));
                     self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
@@ -86,15 +105,60 @@ impl Z80 {
                     let result = self.decoder.try_decode();
                     match result {
                         Ok(instruction) => {
+                            // TODO: determine the end point of this machine cycle, depending on
+                            // instruction-dependent internal operations, and schedule BUSREQ and
+                            // BUSACK handling around them. Queue up any following machine cycles
+                            // for the decoded instruction.
                             self.instruction = instruction;
-                            self.work_queue.push_back(ExecuteInstruction)
+
+                            // Clear the work queue to remove input line sampling operations
+                            // timed to match a machine cycle with no trailing operations.
+                            self.work_queue.clear();
+
+                            // TODO: adjust refresh and line sample timing based on
+                            // the decoded instruction.
+                            self.work_queue.extend(&[
+                                RefreshStart,
+                                HandleBUSREQ,
+                                RefreshEnd,
+                                HandleBUSACK,
+                            ]);
+                            self.work_queue.push_back(ExecuteInstruction);
+                            self.work_queue.extend(&[HandleNMI, HandleINT]);
                         }
                         Err(BitwiseOpcode) | Err(ExtendedOpcode) | Err(IndexedOpcode)
                         | Err(RootOpcode) => self.work_queue.extend(M1_CYCLE),
-                        _ => self.work_queue.extend(OPERAND_READ_CYCLE),
+                        _ => self.work_queue.extend(OPERAND_FETCH_CYCLE),
                     }
                 }
-                Refresh => {
+                DecodeOperand => {
+                    if let Ok(instruction) = self.decoder.try_decode() {
+                        // TODO: We know this is an operand read cycle.
+                        // Based on the instruction we can determine
+                        // what operations are left and adjust timing
+                        // for BUSREQ and BUSACK handling.
+                        self.instruction = instruction;
+
+                        // Clear the work queue to remove input line sampling operations
+                        // timed to match a machine cycle with no trailing operations.
+                        self.work_queue.clear();
+
+                        // TODO: adjust refresh and line sample timing based on
+                        // the decoded instruction.
+                        self.work_queue.extend(&[
+                            HandleBUSREQ,
+                            Internal(ClockEdges(2)),
+                            HandleBUSACK,
+                        ]);
+                        self.work_queue.push_back(ExecuteInstruction);
+                        self.work_queue.extend(&[HandleNMI, HandleINT]);
+                    } else {
+                        // More operand bytes are needed.
+                        self.work_queue.extend(OPERAND_FETCH_CYCLE);
+                    }
+                }
+                RefreshStart => {}
+                RefreshEnd => {
                     // Increment the refresh counter, but only over 7 bits
                     let r = &mut self.registers[SingleRegisterType::R];
                     *r = *r & 0x80 | (*r).wrapping_add(1) & 0x7F;
@@ -261,26 +325,25 @@ impl Z80 {
                     }
                 }
                 HandleBUSREQ => {
-                    // TODO: BUSREQ is sampled on the RISING EDGE of the LAST T-STATE
-                    // of EVERY MACHINE CYCLE, then during DMA operations, on the rising
-                    // edge of EVERY CYCLE (until released)
-                    if self.busreq {
-                        // TODO: BUSACK handling should occur 1 t-cycle after BUSREQ sampling,
-                        // before all interrupt handling.
-                        self.busack = true;
-                        self.work_queue.push_back(HandleBUSACK);
-                    } else {
-                        self.busack = false;
-                        self.work_queue.push_back(HandleBUSACK);
-                    }
+                    // TODO: make busreq sync up with a system-level structure that provides
+                    // the signal for the input line, then make HandleBUSACK mirror it onto busack.
+                    // Technically BUSACK goes low only one cycle after BUSREQ is sampled,
+                    // but currently busack is treated as an internal signal to simplify things.
+                    // HandleBUSACK should be scheduled 1 t-cycle after HandleBUSREQ, but since
+                    // this operation has no context on machine cycle timing, this scheduling
+                    // task must be done elsewhere.
+                    self.busack = self.busreq;
                 }
                 HandleBUSACK => {
                     if self.busack {
-                        // BUSREQ is sampled on rising clock edges and
-                        // BUSACK reacts with a 1-cycle delay. Therefore,
-                        // sample BUSREQ before consuming a wait cycle.
+                        // BUSREQ samples inform the state BUSACK will take on the next cycle.
+                        // Therefore, if BUSREQ is sampled low, but goes high after one cycle,
+                        // when BUSACK is brought low for a DMA operation, it should be sampled
+                        // as high immediately so BUSACK can be brought back high after a single
+                        // "wait" cycle.
                         self.work_queue.push_front(HandleBUSREQ);
                         self.work_queue.push_front(Wait);
+                        self.work_queue.push_front(HandleBUSACK);
                     }
                 }
                 Internal(_clock_edges) => {}
