@@ -1,12 +1,26 @@
 use crate::cpu::Z80;
 use crate::cpu::{ConditionExt, InstructionExt, InstructionRuntime};
-use dez80::instruction::{InstructionType, Operand};
-use dez80::register::{RegisterPairType, SingleRegisterType};
-use dez80::Instruction;
+use dez80::instruction::*;
+use dez80::register::*;
+
+pub(crate) const M1_CYCLE: &[Operation] = &[
+    Operation::FetchOpcode,
+    Operation::HandleWAIT,
+    Operation::DecodeOpcode,
+    Operation::Refresh,
+];
+
+/// A 3 T-cycle memory read part of instruction decoding.
+pub(crate) const OPERAND_READ_CYCLE: &[Operation] = &[
+    Operation::FetchOpcode,
+    Operation::HandleWAIT,
+    Operation::DecodeOpcode,
+    Operation::Internal(ClockEdges(2)),
+];
 
 /// A unit of time corresponding to one CPU clock edge,
 /// or half of a clock cycle.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClockEdges(pub usize);
 
 impl ClockEdges {
@@ -18,12 +32,19 @@ impl ClockEdges {
 /// Represents an operation performed atomically in a unit of work.
 /// An edge-accurate operation is one that lasts no longer than
 /// needed for the CPU to react to its environment and vice versa.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Operation {
-    DecodeInstruction,
-    ExecuteInstruction(Instruction),
-    HandleMaskableInterrupts,
-    HandleNonMaskableInterrupts,
-    HandleBusreq,
+    FetchOpcode,
+    HandleWAIT,
+    Wait,
+    DecodeOpcode,
+    Refresh,
+    ExecuteInstruction,
+    HandleINT,
+    HandleNMI,
+    HandleBUSREQ,
+    HandleBUSACK,
+    Internal(ClockEdges),
 }
 
 impl Z80 {
@@ -32,36 +53,44 @@ impl Z80 {
             use Operation::*;
 
             match operation {
-                DecodeInstruction => {
-                    let mut decode_result = None;
-
-                    while decode_result.is_none() {
-                        let current_pc = self.registers[RegisterPairType::PC];
-                        decode_result = self.decoder.decode_byte(self.memory.read_byte(current_pc));
-                        self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+                FetchOpcode => {
+                    let current_pc = self.registers[RegisterPairType::PC];
+                    self.decoder.push_byte(self.memory.read_byte(current_pc));
+                    self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+                    ClockEdges(0) // 3
+                }
+                HandleWAIT => {
+                    if self.wait {
+                        self.work_queue.push_front(Wait);
+                        self.work_queue.push_front(HandleWAIT);
                     }
-
-                    let instruction = decode_result.unwrap();
-
-                    // TODO: time refreshes with each decode cycle instead of all at once after decoding.
-                    // All prefixed instructions, including bitwise indexed ones, have a single extra M1 cycle.
-                    let instruction_refresh_count = if instruction.opcode.prefix.is_some() {
-                        2
-                    } else {
-                        1
-                    } + instruction.ignored_prefixes.len();
-
-                    // Increment the refresh counter, but only over 7 bits
-                    let r = &mut self.registers[SingleRegisterType::R];
-                    *r = *r & 0x80 | (*r).wrapping_add(instruction_refresh_count as u8) & 0x7F;
-
-                    self.work_queue.push_back(ExecuteInstruction(instruction));
-
-                    // TODO: count decoding cycles correctly instead of deferring them until execution.
                     ClockEdges(0)
                 }
-                ExecuteInstruction(instruction) => {
+                Wait => ClockEdges(2),
+                DecodeOpcode => {
+                    use DecodingState::*;
+                    let result = self.decoder.try_decode();
+                    match result {
+                        Ok(instruction) => {
+                            self.instruction = instruction;
+                            self.work_queue.push_back(ExecuteInstruction)
+                        }
+                        Err(BitwiseOpcode) | Err(ExtendedOpcode) | Err(IndexedOpcode)
+                        | Err(RootOpcode) => self.work_queue.extend(M1_CYCLE),
+                        _ => self.work_queue.extend(OPERAND_READ_CYCLE),
+                    }
+                    ClockEdges(0) // 1
+                }
+                Refresh => {
+                    // Increment the refresh counter, but only over 7 bits
+                    let r = &mut self.registers[SingleRegisterType::R];
+                    *r = *r & 0x80 | (*r).wrapping_add(1) & 0x7F;
+                    ClockEdges(0) // 2
+                }
+                ExecuteInstruction => {
                     use InstructionType::*;
+
+                    let instruction = &self.instruction;
 
                     // TODO: we should try not to rely on this hack.
                     let (src, dst) = (
@@ -163,16 +192,16 @@ impl Z80 {
                         Inva => self.nop(),
                     };
 
-                    self.work_queue.push_back(HandleNonMaskableInterrupts);
+                    self.work_queue.push_back(HandleNMI);
                     // An EI instruction blocks maskable interrupt processing
                     // until the following instruction has finished execution.
                     if instruction_type != Ei {
-                        self.work_queue.push_back(HandleMaskableInterrupts);
+                        self.work_queue.push_back(HandleINT);
                     }
 
                     ClockEdges(operation_cycles * 2)
                 }
-                HandleNonMaskableInterrupts => {
+                HandleNMI => {
                     // BUSREQ has priority over interrupts
                     // TODO: queue up interrupts instead of executing them immediately.
                     // Their lengths must be counted, and they must include refresh cycles.
@@ -195,7 +224,7 @@ impl Z80 {
 
                     ClockEdges(0)
                 }
-                HandleMaskableInterrupts => {
+                HandleINT => {
                     if self.int && self.iff1 {
                         // TODO: generate a proper M1 cycle with 2 automatic
                         // wait states and correct timing for interrupt processing
@@ -223,14 +252,34 @@ impl Z80 {
 
                     ClockEdges(0)
                 }
-                HandleBusreq => {
-                    // TODO: BUSREQ should be sampled and processed after each
-                    // machine cycle, not just after instructions
+                HandleBUSREQ => {
+                    // TODO: BUSREQ is sampled on the RISING EDGE of the LAST T-STATE
+                    // of EVERY MACHINE CYCLE, then during DMA operations, on the rising
+                    // edge of EVERY CYCLE (until released)
                     if self.busreq {
-                        unimplemented!();
+                        // TODO: BUSACK handling should occur 1 t-cycle after BUSREQ sampling,
+                        // before all interrupt handling.
+                        self.busack = true;
+                        self.work_queue.push_back(HandleBUSACK);
+                    } else {
+                        self.busack = false;
+                        self.work_queue.push_back(HandleBUSACK);
                     }
-
                     ClockEdges(0)
+                }
+                HandleBUSACK => {
+                    if self.busack {
+                        // BUSREQ is sampled on rising clock edges and
+                        // BUSACK reacts with a 1-cycle delay. Therefore,
+                        // sample BUSREQ before consuming a wait cycle.
+                        self.work_queue.push_front(HandleBUSREQ);
+                        self.work_queue.push_front(Wait);
+                    }
+                    ClockEdges(0)
+                }
+                Internal(_clock_edges) => {
+                    ClockEdges(0)
+                    //*clock_edges
                 }
             }
         } else {

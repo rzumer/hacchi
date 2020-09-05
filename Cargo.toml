@@ -5,7 +5,7 @@ authors = ["Raphaël Zumer <rzumer@tebako.net>"]
 edition = "2018"
 
 [dependencies]
-dez80 = "2.0"
+dez80 = "3.0"
 num-traits = "0.2"
 rangemap = "0.1"
 

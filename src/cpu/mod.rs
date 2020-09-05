@@ -20,9 +20,12 @@ pub enum Z80Variant {
 /// Represents a Z80 CPU.
 pub struct Z80 {
     pub work_queue: VecDeque<Operation>,
+    instruction: Instruction, // The current instruction being executed. Updated on decode.
     pub registers: RegisterSet,
     pub decoder: InstructionDecoder,
+    pub wait: bool,         // WAIT input line
     pub busreq: bool,       // Bus request input line
+    pub busack: bool,       // Bus acknowledge output line
     pub nmi: bool,          // Non-maskable interrupt input line
     pub int: bool,          // (Maskable) interrupt input line
     pub iff1: bool,         // Interrupt flip-flop IFF1
@@ -37,9 +40,12 @@ impl Default for Z80 {
     fn default() -> Self {
         Z80 {
             work_queue: Default::default(),
+            instruction: Default::default(),
             registers: Default::default(),
             decoder: InstructionDecoder::new(),
+            wait: false,
             busreq: false,
+            busack: false,
             nmi: false,
             int: false,
             iff1: false,
@@ -95,7 +101,7 @@ impl Z80 {
     /// Returns the number of elapsed clock cycles.
     pub fn step(&mut self) -> ClockEdges {
         if self.work_queue.is_empty() {
-            self.work_queue.push_back(Operation::DecodeInstruction);
+            self.work_queue.extend(operation::M1_CYCLE);
         }
 
         let mut elapsed_cycles = ClockEdges(0);
