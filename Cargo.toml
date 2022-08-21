@@ -2,7 +2,7 @@
 name = "hacchi"
 version = "0.1.0"
 authors = ["Raphaël Zumer <rzumer@tebako.net>"]
-edition = "2018"
+edition = "2021"
 
 [dependencies]
 dez80 = "3.0"
