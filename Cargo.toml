@@ -2,6 +2,7 @@
 name = "hacchi"
 version = "0.1.0"
 authors = ["Raphaël Zumer <rzumer@tebako.net>"]
+license = "MIT"
 edition = "2021"
 
 [dependencies]
