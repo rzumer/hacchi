@@ -8,11 +8,12 @@ edition = "2021"
 [dependencies]
 dez80 = "3.0"
 num-traits = "0.2"
-rangemap = "0.1"
+rand = "0.8"
+rangemap = "1.4"
 
 [dev-dependencies]
-criterion = "0.3"
-test-case = "1.0"
+criterion = "0.5"
+test-case = "3.3"
 
 [profile.release]
 opt-level = 3
