@@ -1,8 +1,10 @@
 //! Implements basic operations of a Z80 CPU.
 
-use super::register::{RegisterPairType::*, SingleRegisterType::*};
 use super::*;
+use common::*;
 use dez80::instruction::{Condition, Operand::*};
+use dez80::register::{RegisterPairType::*, SingleRegisterType::*};
+use ClockTick::*;
 
 impl Z80 {
     fn set_sign_flag(&mut self, value: u16) {
@@ -134,15 +136,116 @@ impl Z80 {
         }
     }
 
+    fn read_port(&self, address: u8) -> u8 {
+        self.ports[address as usize]
+    }
+
+    fn write_port(&mut self, address: u8, value: u8) {
+        self.ports[address as usize] = value;
+    }
+
+    pub fn fetch_opcode(&mut self) {
+        // TODO: handle the M1 and RFSH lines
+
+        let current_pc = self.registers[RegisterPairType::PC];
+        self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+        self.mreq = true;
+
+        self.tick(ClockCycle); // M1T2(0)
+                               // We need to tick to the falling edge of M1T2 in order for the tick
+                               // function to handle wait states.
+                               // TODO: find a more elegant/less error-prone way to do this.
+                               // For example by using an edge count argument and automatically
+                               // inserting a sync step before WAIT line sampling in the tick function.
+        self.tick(ClockEdge); // M1T2(1)
+        self.decoder.push_byte(self.memory.read_byte(current_pc));
+        self.tick(ClockCycle); // M1T3
+        self.mreq = false;
+
+        // Increment the refresh counter, but only over 7 bits.
+        // This occurs with the falling edge of M1T3.
+        let r = &mut self.registers[SingleRegisterType::R];
+        *r = *r & 0x80 | (*r).wrapping_add(1) & 0x7F;
+
+        self.tick(ClockCycle); // M1T4
+
+        // TODO: handle M1 cycle extension for certain instructions.
+        // If the extended M1 cycle operations are timing-sensitive, they must
+        // run as part of the same machine cycle as this function.
+        // If they are not timing-sensitive, the operations can be implemented
+        // at the top of the instructions' function bodies, as part of the
+        // following machine cycle (as currently implemented).
+        // Note that some instructions also have extended operand fetch cycles.
+        // Instructions that extend an opcode fetch cycle:
+        // LD A,I/R
+        // LD I/R,A
+        // LD SP,HL
+        // LD SP,IX
+        // PUSH qq
+        // PUSH IX
+        // INC ss
+        // DEC ss
+        // DEC IX
+        // INC IX
+        // DJNZ,e
+        // RET cc
+        // RST p
+        // INI
+        // IND
+        // INIR
+        // INDR
+        // OUTI
+        // OUTD
+        // OTIR
+        // OTDR
+
+        self.tick(MachineCycle);
+    }
+
+    pub fn fetch_operand(&mut self) {
+        let current_pc = self.registers[RegisterPairType::PC];
+        self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+        self.mreq = true;
+
+        self.tick(ClockCycle); // M1T2(0)
+                               // We need to tick to the falling edge of M1T2 in order for the tick
+                               // function to handle wait states.
+                               // TODO: find a more elegant/less error-prone way to do this.
+                               // For example by using an edge count argument and automatically
+                               // inserting a sync step before WAIT line sampling in the tick function.
+        self.tick(ClockEdge); // M1T2(1)
+        self.decoder.push_byte(self.memory.read_byte(current_pc));
+        self.tick(ClockCycle); // M1T3
+        self.mreq = false;
+
+        // TODO: handle operand fetch cycle extension for certain instructions.
+        // If the extended cycle operations are timing-sensitive, they must
+        // run as part of the same machine cycle as this function.
+        // If they are not timing-sensitive, the operations can be implemented
+        // at the top of the instructions' function bodies, as part of the
+        // following machine cycle (as currently implemented).
+        // Note that some instructions also have extended opcode fetch cycles.
+        // Instructions that extend an operand fetch cycle:
+        // CALL nn
+        // CALL cc,nn where cc is true
+
+        self.tick(MachineCycle);
+    }
+
     // Operation implementations
     // Based largely on MAME
+    // Timings based on Zilog Z80 CPU User Manual (UM008011-0816) and Baltazar Studios.
     // TODO: more complete tests, WZ, flags, interrupts, program counter adjustments, etc.
     // TODO: consider merging some functions and using logical names instead of mnemonics
     // TODO: make 16- to 8-bit truncations endian-independent?
 
     pub fn nop(&self) {}
 
+    // TODO: this function is too complex due to timing and behavioral variations between
+    // variants of the instruction. Either split this up or split operand read/write functions
+    // to make timing more manageable.
     pub fn ld(&mut self, source: Operand, destination: Operand) {
+        // The operand read needs to be timed according to memory or I/O read cycles.
         let mut new_value = self.read_operand(source);
 
         match (source, destination) {
