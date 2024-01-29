@@ -6,7 +6,7 @@ use dez80::instruction::{Condition, Operand::*};
 use dez80::register::{RegisterPairType::*, SingleRegisterType::*};
 use ClockTick::*;
 
-impl Z80 {
+impl<'a> Z80<'a> {
     fn set_sign_flag(&mut self, value: u16) {
         self.registers.set_flag(Flag::SIGN, value & 0x80 != 0);
     }

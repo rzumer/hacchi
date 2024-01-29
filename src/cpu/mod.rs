@@ -17,7 +17,7 @@ pub enum Z80Variant {
 }
 
 /// Represents a Z80 CPU.
-pub struct Z80 {
+pub struct Z80<'a> {
     clock: Clock,
     pub registers: RegisterSet,
     decoder: InstructionDecoder,
@@ -35,10 +35,10 @@ pub struct Z80 {
     pub ports: [u8; 0x100],   // TODO: move this out and into a more sensible structure
     pub memory: MemoryController<u16>,
     variant: Z80Variant,
-    elapsed_edges: ClockEdges, // The number of clock edges elapsed in the current instruction, hacky workaround, TODO: remove
+    sync: Box<dyn FnMut(ClockEdges) + 'a>,
 }
 
-impl Default for Z80 {
+impl<'a> Default for Z80<'a> {
     fn default() -> Self {
         Z80 {
             clock: Default::default(),
@@ -58,12 +58,12 @@ impl Default for Z80 {
             ports: [0u8; 0x100],
             memory: MemoryController::from_chip("RAM", MemoryChip::new(0x10000)),
             variant: Z80Variant::NMOS,
-            elapsed_edges: ClockEdges(0),
+            sync: Box::new(|_| {}),
         }
     }
 }
 
-impl Z80 {
+impl<'a> Z80<'a> {
     pub fn reset(&mut self) {
         // TODO: the reset process must be timed
         use RegisterPairType::*;
@@ -95,17 +95,9 @@ impl Z80 {
     /// Handles clock synchronization given a step in execution represented by a `ClockTick`,
     /// inserting idle states as necessary.
     fn tick(&mut self, tick: ClockTick) {
-        // TODO: fix this hack.
-        // We want observability during syncs for tests,
-        // and callback member functions don't support closures,
-        // but tracking elapsed edges in the CPU is inappropriate.
-        let mut sync = |edges: ClockEdges| {
-            self.elapsed_edges = ClockEdges(self.elapsed_edges.0 + edges.0);
-        };
-
         // Advance the clock, then synchronize the system.
         let edges = self.clock.tick(tick);
-        sync(edges);
+        (self.sync)(edges);
 
         // Sample BUSREQ and INT input lines on the rising edge of the clock.
         // The correct time to sample these lines is on the rising edge of the last clock of every machine cycle.
@@ -125,11 +117,11 @@ impl Z80 {
         {
             // I/O operations always have one automatic WAIT state.
             if self.iorq {
-                sync(ClockEdges(2));
+                (self.sync)(ClockEdges(2));
             }
             // Sample the input line and insert WAIT states until it is deactivated.
             while self.wait {
-                sync(ClockEdges(2));
+                (self.sync)(ClockEdges(2));
             }
         }
 
@@ -143,7 +135,7 @@ impl Z80 {
                 // Synchronize without ticking the clock, as those states are not part of an actual machine cycle.
                 // Keeping the clock in sync with canonical instruction timing without added delays makes testing
                 // and WAIT state insertion easier.
-                sync(ClockEdges(2));
+                (self.sync)(ClockEdges(2));
             }
             // This occurs on the falling edge of the final clock period.
             self.busack = false;
@@ -151,13 +143,11 @@ impl Z80 {
     }
 
     /// Runs the CPU for a single fetch-decode-execute cycle.
-    /// Returns the number of clock edges elapsed in the cycle.
-    pub fn step(&mut self) -> ClockEdges {
+    pub fn step(&mut self) {
         use InstructionType::*;
 
         // Reset the clock to mark the beginning of an instruction cycle.
         self.clock.reset();
-        self.elapsed_edges = ClockEdges(0);
 
         // TODO: handle NMI and INT input lines
         /*
@@ -343,8 +333,6 @@ impl Z80 {
             Cpir => self.cpir(),
             Inva => self.nop(),
         };
-
-        self.elapsed_edges
     }
 }
 
@@ -355,10 +343,15 @@ mod tests {
     #[test]
     fn step_cpu() {
         let mut cpu: Z80 = Z80::default();
+        let mut total_edges = ClockEdges(0);
+        cpu.sync = Box::new(|edges| {
+            total_edges = ClockEdges(total_edges.0 + edges.0);
+        });
         cpu.memory
             .write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
-
-        assert_eq!(ClockEdges::from_cycles(4), cpu.step());
+        cpu.step();
+        drop(cpu);
+        assert_eq!(ClockEdges::from_cycles(4), total_edges);
     }
 
     #[test]
