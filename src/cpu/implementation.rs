@@ -151,13 +151,7 @@ impl<'a> Z80<'a> {
         self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
         self.mreq = true;
 
-        self.tick(ClockCycle); // M1T2(0)
-                               // We need to tick to the falling edge of M1T2 in order for the tick
-                               // function to handle wait states.
-                               // TODO: find a more elegant/less error-prone way to do this.
-                               // For example by using an edge count argument and automatically
-                               // inserting a sync step before WAIT line sampling in the tick function.
-        self.tick(ClockEdge); // M1T2(1)
+        self.tick(ClockCycle); // M1T2
         self.decoder.push_byte(self.memory.read_byte(current_pc));
         self.tick(ClockCycle); // M1T3
         self.mreq = false;
@@ -207,13 +201,7 @@ impl<'a> Z80<'a> {
         self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
         self.mreq = true;
 
-        self.tick(ClockCycle); // M1T2(0)
-                               // We need to tick to the falling edge of M1T2 in order for the tick
-                               // function to handle wait states.
-                               // TODO: find a more elegant/less error-prone way to do this.
-                               // For example by using an edge count argument and automatically
-                               // inserting a sync step before WAIT line sampling in the tick function.
-        self.tick(ClockEdge); // M1T2(1)
+        self.tick(ClockCycle); // M1T2
         self.decoder.push_byte(self.memory.read_byte(current_pc));
         self.tick(ClockCycle); // M1T3
         self.mreq = false;

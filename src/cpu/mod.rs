@@ -95,6 +95,14 @@ impl<'a> Z80<'a> {
     /// Handles clock synchronization given a step in execution represented by a `ClockTick`,
     /// inserting idle states as necessary.
     fn tick(&mut self, tick: ClockTick) {
+        // If we are about to tick past the falling edge of T2 when the WAIT line should be sampled,
+        // insert an edge tick and synchronize ahead of it, then process the requested tick.
+        let wait_cycle = self.clock.clock_cycle == 2 && (self.iorq || self.mreq);
+        if wait_cycle && self.clock.clock_edge == ClockEdge::Rising && tick != ClockTick::ClockEdge
+        {
+            self.tick(ClockTick::ClockEdge);
+        }
+
         // Advance the clock, then synchronize the system.
         let edges = self.clock.tick(tick);
         (self.sync)(edges);
@@ -111,10 +119,7 @@ impl<'a> Z80<'a> {
         }
 
         // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
-        if self.clock.clock_edge == ClockEdge::Falling
-            && self.clock.clock_cycle == 2
-            && (self.iorq || self.mreq)
-        {
+        if wait_cycle && self.clock.clock_edge == ClockEdge::Falling {
             // I/O operations always have one automatic WAIT state.
             if self.iorq {
                 (self.sync)(ClockEdges(2));
@@ -226,13 +231,7 @@ impl<'a> Z80<'a> {
                     self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
                     self.mreq = true;
 
-                    self.tick(ClockCycle); // M1T2(0)
-                                           // We need to tick to the falling edge of M1T2 in order for the tick
-                                           // function to handle wait states.
-                                           // TODO: find a more elegant/less error-prone way to do this.
-                                           // For example by using an edge count argument and automatically
-                                           // inserting a sync step before WAIT line sampling in the tick function.
-                    self.tick(ClockEdge); // M1T2(1)
+                    self.tick(ClockCycle); // M1T2
                     self.decoder.push_byte(self.memory.read_byte(current_pc));
                     self.tick(ClockCycle); // M1T3
                     self.mreq = false;
