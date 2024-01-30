@@ -20,6 +20,8 @@ pub(crate) enum ClockTick {
     ClockCycle,
     /// A machine cycle tick represents a machine cycle boundary.
     MachineCycle,
+    /// An instruction cycle tick represents an instruction fetch-decode-execute cycle boundary.
+    InstructionCycle,
 }
 
 /// Represents an edge of a CPU clock cycle.
@@ -78,6 +80,10 @@ impl Clock {
                 self.machine_cycle += 1;
                 self.clock_cycle = 1;
                 self.clock_edge = ClockEdge::Rising;
+            }
+            ClockTick::InstructionCycle => {
+                // Reset the clock to mark the start of a new instruction cycle.
+                self.reset();
             }
         }
 

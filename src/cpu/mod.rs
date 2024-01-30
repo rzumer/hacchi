@@ -132,7 +132,7 @@ impl<'a> Z80<'a> {
 
         // Release the system bus at the end of a machine cycle if it was requested,
         // and wait for it to become available again.
-        if tick == ClockTick::MachineCycle {
+        if tick == ClockTick::MachineCycle || tick == ClockTick::InstructionCycle {
             while self.busreq {
                 // TODO: sample(busreq);
                 // address bus, data bus, mreq, rd, wr, iorq, rfsh [tristate control signals] in high impedance
@@ -150,9 +150,6 @@ impl<'a> Z80<'a> {
     /// Runs the CPU for a single fetch-decode-execute cycle.
     pub fn step(&mut self) {
         use InstructionType::*;
-
-        // Reset the clock to mark the beginning of an instruction cycle.
-        self.clock.reset();
 
         // TODO: handle NMI and INT input lines
         /*
@@ -217,16 +214,22 @@ impl<'a> Z80<'a> {
             };
 
             match state {
-                RootOpcode | ExtendedOpcode | IndexedOpcode | BitwiseOpcode => {
+                RootOpcode => {
+                    // This is the first opcode read cycle, so do not tick.
+                    self.fetch_opcode();
+                }
+                ExtendedOpcode | IndexedOpcode | BitwiseOpcode => {
                     // All opcode fetch cycles, including multi-byte opcodes, are considered to be M1.
                     // Thus, reset the machine cycle counter if we need to fetch an opcode.
                     // Indexed bitwise instruction opcodes are excluded, as they are technically
                     // memory read cycles, and do not set the M1 output line or refresh memory.
-                    self.clock.machine_cycle = 1;
+                    self.clock.machine_cycle = 0;
+                    self.tick(MachineCycle);
                     self.fetch_opcode();
                 }
                 IndexedBitwiseOpcode => {
                     // This is an internal 5T cycle for displacement computation with a parallel opcode fetch.
+                    self.tick(MachineCycle);
                     let current_pc = self.registers[RegisterPairType::PC];
                     self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
                     self.mreq = true;
@@ -239,16 +242,15 @@ impl<'a> Z80<'a> {
                     // Two extra clock cycles are needed for displacement computation.
                     self.tick(ClockCycle); // M1T4
                     self.tick(ClockCycle); // M1T5
-
-                    self.tick(MachineCycle);
                 }
                 RootOperand | ExtendedOperand | IndexedOperand | IndexedBitwiseOperand => {
+                    self.tick(MachineCycle);
                     self.fetch_operand();
                 }
             }
         }
 
-        // An instruction has been decoded, now execute it.
+        // An instruction has been decoded, now execute it. At this time we are still in M1.
 
         // TODO: we should try not to rely on this hack.
         let (src, dst) = (
@@ -332,6 +334,12 @@ impl<'a> Z80<'a> {
             Cpir => self.cpir(),
             Inva => self.nop(),
         };
+
+        // Finalize the instruction. This is done at the very end of execution to
+        // avoid relying on instruction implementations to close out the M1 cycle,
+        // while allowing them to extend it past the opcode/operand fetch-decode step.
+        // This tick resets the clock instead of incrementing the machine cycle count.
+        self.tick(ClockTick::InstructionCycle);
     }
 }
 

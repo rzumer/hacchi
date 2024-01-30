@@ -192,8 +192,6 @@ impl<'a> Z80<'a> {
         // OUTD
         // OTIR
         // OTDR
-
-        self.tick(MachineCycle);
     }
 
     pub fn fetch_operand(&mut self) {
@@ -216,8 +214,6 @@ impl<'a> Z80<'a> {
         // Instructions that extend an operand fetch cycle:
         // CALL nn
         // CALL cc,nn where cc is true
-
-        self.tick(MachineCycle);
     }
 
     // Operation implementations
