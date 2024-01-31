@@ -1,6 +1,8 @@
+use derive_more::{Add, AddAssign, Sub, SubAssign};
+
 /// A unit of time corresponding to one CPU clock edge,
 /// or half of a clock cycle.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Add, AddAssign, Clone, Copy, Debug, Default, PartialEq, Sub, SubAssign)]
 pub struct ClockEdges(pub usize);
 
 impl ClockEdges {
