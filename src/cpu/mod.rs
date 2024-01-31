@@ -352,7 +352,7 @@ mod tests {
         let mut cpu: Z80 = Z80::default();
         let mut total_edges = ClockEdges(0);
         cpu.sync = Box::new(|edges| {
-            total_edges = ClockEdges(total_edges.0 + edges.0);
+            total_edges += edges;
         });
         cpu.memory
             .write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
