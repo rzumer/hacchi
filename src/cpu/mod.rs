@@ -4,10 +4,11 @@ mod implementation;
 pub mod storage;
 
 use crate::memory::*;
+pub use clock::ClockEdges;
 use clock::*;
 pub use common::*;
 use dez80::instruction::*;
-use dez80::*;
+pub use dez80::*;
 use storage::*;
 
 pub enum Z80Variant {
@@ -34,8 +35,8 @@ pub struct Z80<'a> {
     pub interrupt_mode: u8,   // Affected by the IM instruction, valid at 0..=2
     pub ports: [u8; 0x100],   // TODO: move this out and into a more sensible structure
     pub memory: MemoryController<u16>,
-    variant: Z80Variant,
-    sync: Box<dyn FnMut(ClockEdges) + 'a>,
+    pub variant: Z80Variant,
+    pub sync: Box<dyn FnMut(ClockEdges) + 'a>,
 }
 
 impl<'a> Default for Z80<'a> {
