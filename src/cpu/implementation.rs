@@ -25,55 +25,92 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::BIT3, value & 0x08 != 0);
     }
 
-    fn read_operand(&self, operand: Operand) -> u16 {
+    fn read_octet(&mut self, operand: Operand) -> u8 {
         match operand {
-            OctetImmediate(val) | OctetImplied(val) => val as u16,
+            OctetImmediate(val) | OctetImplied(val) => val,
+            RegisterImplied(reg) => self.registers[reg],
+            RegisterImpliedBit(reg, bit) => self.registers[reg] & (1 << bit),
+            MemoryDirect(val) => {
+                self.tick(MachineCycle);
+                self.mreq = true;
+                self.tick(ClockCycle);
+                let byte = self.memory.read_byte(val);
+                self.tick(ClockCycle);
+                self.mreq = false;
+                byte
+            }
+            MemoryIndirect(reg) => {
+                let addr = self.registers[reg];
+                self.tick(MachineCycle);
+                self.mreq = true;
+                self.tick(ClockCycle);
+                let byte = self.memory.read_byte(addr);
+                self.tick(ClockCycle);
+                self.mreq = false;
+                byte
+            }
+            MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
+                self.memory.read_byte(addr)
+            }
+            MemoryIndirectBit(reg, bit) => {
+                let addr = self.registers[reg];
+                self.memory.read_byte(addr) & (1 << bit)
+            }
+            MemoryIndexedBit(reg, idx, bit) | MemoryIndexedBitAndRegister(reg, idx, bit, _) => {
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
+                self.memory.read_byte(addr) & (1 << bit)
+            }
+            PortDirect(val) => self.read_port(val),
+            PortIndirect(reg) => self.read_port(self.registers[reg]),
+            _ => self.read_doublet(operand) as u8,
+        }
+    }
+
+    fn read_doublet(&mut self, operand: Operand) -> u16 {
+        match operand {
             DoubletImmediate(val) => val,
-            RegisterImplied(reg) => self.registers[reg] as u16,
             RegisterPairImplied(reg) => self.registers[reg],
-            RegisterImpliedBit(reg, bit) => (self.registers[reg] & (1 << bit)) as u16,
             MemoryDirect(val) => u16::from_le_bytes([
-                self.memory.read_byte(val),
-                self.memory.read_byte(val.wrapping_add(1)),
+                self.read_octet(MemoryDirect(val)),
+                self.read_octet(MemoryDirect(val.wrapping_add(1))),
             ]),
             MemoryIndirect(reg) => {
                 let addr = self.registers[reg];
                 u16::from_le_bytes([
-                    self.memory.read_byte(addr),
-                    self.memory.read_byte(addr.wrapping_add(1)),
+                    self.read_octet(MemoryDirect(addr)),
+                    self.read_octet(MemoryDirect(addr.wrapping_add(1))),
                 ])
             }
             MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 u16::from_le_bytes([
-                    self.memory.read_byte(addr),
-                    self.memory.read_byte(addr.wrapping_add(1)),
+                    self.read_octet(MemoryDirect(addr)),
+                    self.read_octet(MemoryDirect(addr.wrapping_add(1))),
                 ])
             }
             MemoryIndirectBit(reg, bit) => {
                 let addr = self.registers[reg];
                 u16::from_le_bytes([
-                    self.memory.read_byte(addr),
-                    self.memory.read_byte(addr.wrapping_add(1)),
+                    self.read_octet(MemoryDirect(addr)),
+                    self.read_octet(MemoryDirect(addr.wrapping_add(1))),
                 ]) & (1 << bit)
             }
             MemoryIndexedBit(reg, idx, bit) | MemoryIndexedBitAndRegister(reg, idx, bit, _) => {
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 u16::from_le_bytes([
-                    self.memory.read_byte(addr),
-                    self.memory.read_byte(addr.wrapping_add(1)),
+                    self.read_octet(MemoryDirect(addr)),
+                    self.read_octet(MemoryDirect(addr.wrapping_add(1))),
                 ]) & (1 << bit)
             }
             ProgramCounterRelative(val) => self.registers[PC].wrapping_add(val as u16),
-            PortDirect(val) => self.read_port(val) as u16,
-            PortIndirect(reg) => self.read_port(self.registers[reg]) as u16,
+            _ => self.read_octet(operand) as u16,
         }
     }
 
-    fn write_operand(&mut self, operand: Operand, value: u16) {
+    fn write_octet(&mut self, operand: Operand, value: u8) {
         match operand {
-            RegisterImplied(reg) => self.registers[reg] = value as u8,
-            RegisterPairImplied(reg) => self.registers[reg] = value,
+            RegisterImplied(reg) => self.registers[reg] = value,
             RegisterImpliedBit(reg, bit) => {
                 if value != 0 {
                     self.registers[reg] |= 1 << bit
@@ -82,28 +119,33 @@ impl<'a> Z80<'a> {
                 }
             }
             MemoryDirect(val) => {
-                self.memory.write_byte(val, value as u8);
-                self.memory
-                    .write_byte(val.wrapping_add(1), (value >> 8) as u8);
+                self.tick(MachineCycle);
+                self.mreq = true;
+                self.tick(ClockCycle);
+                self.tick(ClockEdge);
+                // WR line set on the falling edge of T2.
+                self.memory.write_byte(val, value);
+                self.tick(ClockCycle);
+                self.mreq = false;
             }
             MemoryIndirect(reg) => {
                 let addr = self.registers[reg];
-
-                self.memory.write_byte(addr, value as u8);
-
-                if reg != HL {
-                    self.memory
-                        .write_byte(addr.wrapping_add(1), (value >> 8) as u8);
-                }
+                self.tick(MachineCycle);
+                self.mreq = true;
+                self.tick(ClockCycle);
+                self.tick(ClockEdge);
+                // WR line set on the falling edge of T2.
+                self.memory.write_byte(addr, value);
+                self.tick(ClockCycle);
+                self.mreq = false;
             }
             MemoryIndexed(reg, idx) => {
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
-                // Indexed memory writes are 8-bit only.
-                self.memory.write_byte(addr, value as u8);
+                self.memory.write_byte(addr, value);
             }
             MemoryIndexedAndRegister(reg_in, idx, reg_out) => {
-                self.write_operand(MemoryIndexed(reg_in, idx), value);
-                self.write_operand(RegisterImplied(reg_out), value);
+                self.write_octet(MemoryIndexed(reg_in, idx), value);
+                self.write_octet(RegisterImplied(reg_out), value);
             }
             MemoryIndirectBit(reg, bit) => {
                 let addr = self.registers[reg];
@@ -126,13 +168,33 @@ impl<'a> Z80<'a> {
                 }
             }
             MemoryIndexedBitAndRegister(reg_in, idx, bit, reg_out) => {
-                self.write_operand(MemoryIndexedBit(reg_in, idx, bit), value);
-                let new_value = self.read_operand(MemoryIndexed(reg_in, idx));
-                self.write_operand(RegisterImplied(reg_out), new_value);
+                self.write_octet(MemoryIndexedBit(reg_in, idx, bit), value);
+                let new_value = self.read_octet(MemoryIndexed(reg_in, idx));
+                self.write_octet(RegisterImplied(reg_out), new_value);
             }
-            PortDirect(val) => self.write_port(val, value as u8),
-            PortIndirect(reg) => self.write_port(self.registers[reg], value as u8),
-            _ => {}
+            PortDirect(val) => self.write_port(val, value),
+            PortIndirect(reg) => self.write_port(self.registers[reg], value),
+            _ => self.write_doublet(operand, value as u16),
+        }
+    }
+
+    fn write_doublet(&mut self, operand: Operand, value: u16) {
+        match operand {
+            RegisterPairImplied(reg) => self.registers[reg] = value,
+            MemoryDirect(val) => {
+                self.write_octet(MemoryDirect(val), value as u8);
+                self.write_octet(MemoryDirect(val.wrapping_add(1)), (value >> 8) as u8);
+            }
+            MemoryIndirect(reg) if reg != HL => {
+                let addr = self.registers[reg];
+                self.write_octet(MemoryDirect(addr), value as u8);
+                self.write_octet(MemoryDirect(addr.wrapping_add(1)), (value >> 8) as u8);
+            }
+            MemoryIndexedAndRegister(reg_in, idx, reg_out) => {
+                self.write_doublet(MemoryIndexed(reg_in, idx), value);
+                self.write_doublet(RegisterImplied(reg_out), value);
+            }
+            _ => self.write_octet(operand, value as u8),
         }
     }
 
@@ -230,13 +292,13 @@ impl<'a> Z80<'a> {
     // to make timing more manageable.
     pub fn ld(&mut self, source: Operand, destination: Operand) {
         // The operand read needs to be timed according to memory or I/O read cycles.
-        let mut new_value = self.read_operand(source);
+        let mut new_value = self.read_doublet(source);
 
         match (source, destination) {
             (_, MemoryIndirect(_)) => {
                 // Only the first byte in memory needs to be modified.
-                // For writes to indexed memory, this is done in `write_operand()`.
-                let current_value = self.read_operand(destination);
+                // For writes to indexed memory, this is done in `write_doublet()`.
+                let current_value = self.read_doublet(destination);
                 new_value = current_value & 0xFF00 | new_value & 0x00FF;
             }
             (RegisterImplied(I), _) | (RegisterImplied(R), _) => {
@@ -252,7 +314,7 @@ impl<'a> Z80<'a> {
             }
             (RegisterImplied(_), MemoryDirect(addr)) => {
                 // Only the first byte in memory needs to be modified.
-                let current_value = self.read_operand(destination);
+                let current_value = self.read_doublet(destination);
                 new_value = current_value & 0xFF00 | new_value & 0x00FF;
 
                 self.registers[W] = self.registers[A];
@@ -270,22 +332,22 @@ impl<'a> Z80<'a> {
             }
         }
 
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
     }
 
     pub fn inc(&mut self, destination: Operand) {
-        let current_value = self.read_operand(destination);
+        let current_value = self.read_doublet(destination);
         let new_value;
 
         match destination {
             RegisterPairImplied(_) => {
                 new_value = current_value.wrapping_add(1);
-                self.write_operand(destination, new_value);
+                self.write_doublet(destination, new_value);
                 return;
             }
             _ => {
                 new_value = (current_value as u8).wrapping_add(1) as u16;
-                self.write_operand(destination, new_value);
+                self.write_doublet(destination, new_value);
             }
         }
 
@@ -301,18 +363,18 @@ impl<'a> Z80<'a> {
     }
 
     pub fn dec(&mut self, destination: Operand) {
-        let current_value = self.read_operand(destination);
+        let current_value = self.read_doublet(destination);
         let new_value;
 
         match destination {
             RegisterPairImplied(_) => {
                 new_value = current_value.wrapping_sub(1);
-                self.write_operand(destination, new_value);
+                self.write_doublet(destination, new_value);
                 return;
             }
             _ => {
                 new_value = (current_value as u8).wrapping_sub(1) as u16;
-                self.write_operand(destination, new_value);
+                self.write_doublet(destination, new_value);
             }
         }
 
@@ -341,10 +403,10 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rl(&mut self, destination: Operand) {
-        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_value = self.read_doublet(destination) as u8; // always 8-bit
         let current_carry = self.registers.flag(Flag::CARRY);
         let new_value = (current_value << 1 | current_carry as u8) as u16;
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
 
         self.registers
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
@@ -370,9 +432,9 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rlc(&mut self, destination: Operand) {
-        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_value = self.read_doublet(destination) as u8; // always 8-bit
         let new_value = (current_value << 1 | current_value >> 7) as u16;
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
@@ -398,10 +460,10 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rr(&mut self, destination: Operand) {
-        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_value = self.read_doublet(destination) as u8; // always 8-bit
         let current_carry = self.registers.flag(Flag::CARRY);
         let new_value = (current_value >> 1 | ((current_carry as u8) << 7)) as u16;
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
@@ -425,9 +487,9 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rrc(&mut self, destination: Operand) {
-        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_value = self.read_doublet(destination) as u8; // always 8-bit
         let new_value = (current_value >> 1 | (current_value & 1) << 7) as u16;
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
@@ -441,9 +503,9 @@ impl<'a> Z80<'a> {
 
     pub fn sla(&mut self, destination: Operand) {
         // SLA: bit 0 is left at 0 after shifting
-        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_value = self.read_doublet(destination) as u8; // always 8-bit
         let new_value = (current_value << 1) as u16;
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
 
         self.registers
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
@@ -457,9 +519,9 @@ impl<'a> Z80<'a> {
 
     pub fn sll(&mut self, destination: Operand) {
         // SLL: bit 0 is set to 1 after shifting
-        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_value = self.read_doublet(destination) as u8; // always 8-bit
         let new_value = (current_value << 1) as u16 | 1;
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
 
         self.registers
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
@@ -473,9 +535,9 @@ impl<'a> Z80<'a> {
 
     pub fn sra(&mut self, destination: Operand) {
         // SRA: bit 7 is set to its previous value after shifting
-        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_value = self.read_doublet(destination) as u8; // always 8-bit
         let new_value = ((current_value >> 1) | current_value & 0b1000_0000) as u16;
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
@@ -488,9 +550,9 @@ impl<'a> Z80<'a> {
 
     pub fn srl(&mut self, destination: Operand) {
         // SRL: bit 7 is left at 0 after shifting
-        let current_value = self.read_operand(destination) as u8; // always 8-bit
+        let current_value = self.read_doublet(destination) as u8; // always 8-bit
         let new_value = (current_value >> 1) as u16;
-        self.write_operand(destination, new_value);
+        self.write_doublet(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
@@ -502,14 +564,14 @@ impl<'a> Z80<'a> {
     }
 
     pub fn ex(&mut self, source: Operand, destination: Operand) {
-        let values = (self.read_operand(source), self.read_operand(destination));
+        let values = (self.read_doublet(source), self.read_doublet(destination));
 
         if destination == MemoryIndirect(SP) {
             self.registers[WZ] = values.1
         }
 
-        self.write_operand(destination, values.0);
-        self.write_operand(source, values.1);
+        self.write_doublet(destination, values.0);
+        self.write_doublet(source, values.1);
     }
 
     pub fn exx(&mut self) {
@@ -519,12 +581,12 @@ impl<'a> Z80<'a> {
     }
 
     pub fn add(&mut self, source: Operand, destination: Operand) {
-        let values = (self.read_operand(source), self.read_operand(destination));
+        let values = (self.read_doublet(source), self.read_doublet(destination));
 
         match destination {
             RegisterImplied(_) => {
                 let (new_value, overflow) = (values.1 as u8).overflowing_add(values.0 as u8);
-                self.write_operand(destination, new_value as u16);
+                self.write_doublet(destination, new_value as u16);
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
@@ -541,7 +603,7 @@ impl<'a> Z80<'a> {
             }
             _ => {
                 let (new_value, overflow) = values.1.overflowing_add(values.0);
-                self.write_operand(destination, new_value);
+                self.write_doublet(destination, new_value);
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
@@ -555,7 +617,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn adc(&mut self, source: Operand, destination: Operand) {
-        let values = (self.read_operand(source), self.read_operand(destination));
+        let values = (self.read_doublet(source), self.read_doublet(destination));
 
         match destination {
             RegisterImplied(_) => {
@@ -566,7 +628,7 @@ impl<'a> Z80<'a> {
                     overflow = true;
                 }
 
-                self.write_operand(destination, new_value as u16);
+                self.write_doublet(destination, new_value as u16);
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
@@ -590,7 +652,7 @@ impl<'a> Z80<'a> {
                 if new_value == values.1 && self.registers.flag(Flag::C) {
                     overflow = true;
                 }
-                self.write_operand(destination, new_value);
+                self.write_doublet(destination, new_value);
 
                 self.registers[WZ] = values.1.wrapping_add(1);
 
@@ -614,7 +676,7 @@ impl<'a> Z80<'a> {
 
     pub fn sub(&mut self, source: Operand) {
         // 8 bits only
-        let values = (self.read_operand(source) as u8, self.registers[A]);
+        let values = (self.read_doublet(source) as u8, self.registers[A]);
         let new_value = values.1.wrapping_sub(values.0);
         self.registers[A] = new_value;
 
@@ -635,7 +697,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn sbc(&mut self, source: Operand, destination: Operand) {
-        let values = (self.read_operand(source), self.read_operand(destination));
+        let values = (self.read_doublet(source), self.read_doublet(destination));
         let new_value;
 
         match destination {
@@ -644,7 +706,7 @@ impl<'a> Z80<'a> {
                     .wrapping_sub(values.0 as u8)
                     .wrapping_sub(self.registers.flag(Flag::CARRY) as u8)
                     as u16;
-                self.write_operand(destination, new_value);
+                self.write_doublet(destination, new_value);
 
                 self.registers.set_flag(
                     Flag::CARRY,
@@ -670,7 +732,7 @@ impl<'a> Z80<'a> {
                     .1
                     .wrapping_sub(values.0)
                     .wrapping_sub(self.registers.flag(Flag::CARRY) as u16);
-                self.write_operand(destination, new_value);
+                self.write_doublet(destination, new_value);
                 self.registers[WZ] = values.1.wrapping_add(1);
 
                 self.registers.set_flag(
@@ -698,7 +760,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn and(&mut self, source: Operand) {
-        let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
+        let values = (self.read_doublet(source) as u8, self.registers[A]); // 8-bit only
         let new_value = values.0 & values.1;
         self.registers[A] = new_value;
 
@@ -712,7 +774,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn or(&mut self, source: Operand) {
-        let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
+        let values = (self.read_doublet(source) as u8, self.registers[A]); // 8-bit only
         let new_value = values.0 | values.1;
         self.registers[A] = new_value;
 
@@ -726,7 +788,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn xor(&mut self, source: Operand) {
-        let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
+        let values = (self.read_doublet(source) as u8, self.registers[A]); // 8-bit only
         let new_value = values.0 ^ values.1;
         self.registers[A] = new_value;
 
@@ -740,7 +802,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn cp(&mut self, source: Operand) {
-        let values = (self.read_operand(source) as u8, self.registers[A]); // 8-bit only
+        let values = (self.read_doublet(source) as u8, self.registers[A]); // 8-bit only
         let result = values.1.wrapping_sub(values.0);
 
         self.registers
@@ -770,7 +832,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
-        let value = self.read_operand(source);
+        let value = self.read_doublet(source);
         self.registers[WZ] = value;
 
         if let Some(condition) = condition {
@@ -884,11 +946,13 @@ impl<'a> Z80<'a> {
         let current_sp = self.registers[SP];
         self.registers[SP] = current_sp.wrapping_sub(2);
 
-        self.write_operand(MemoryIndirect(SP), self.read_operand(source));
+        let value = self.read_doublet(source);
+        self.write_doublet(MemoryIndirect(SP), value);
     }
 
     pub fn pop(&mut self, destination: Operand) {
-        self.write_operand(destination, self.read_operand(MemoryIndirect(SP)));
+        let value = self.read_doublet(MemoryIndirect(SP));
+        self.write_doublet(destination, value);
 
         let current_sp = self.registers[SP];
         self.registers[SP] = current_sp.wrapping_add(2);
@@ -899,11 +963,11 @@ impl<'a> Z80<'a> {
 
         let current_pc = self.registers[PC];
         self.registers[WZ] = current_pc;
-        self.write_operand(RegisterPairImplied(PC), source as u16);
+        self.write_doublet(RegisterPairImplied(PC), source as u16);
     }
 
     pub fn call(&mut self, source: Operand, condition: Option<Condition>) {
-        let new_value = self.read_operand(source);
+        let new_value = self.read_doublet(source);
         self.registers[WZ] = new_value;
 
         if let Some(condition) = condition {
@@ -913,7 +977,7 @@ impl<'a> Z80<'a> {
         }
 
         self.push(RegisterPairImplied(PC));
-        self.write_operand(RegisterPairImplied(PC), new_value);
+        self.write_doublet(RegisterPairImplied(PC), new_value);
     }
 
     pub fn ret(&mut self, condition: Option<Condition>) {
@@ -929,10 +993,10 @@ impl<'a> Z80<'a> {
     }
 
     pub fn r#in(&mut self, source: Operand, destination: Option<Operand>) {
-        let port_value = self.read_operand(source);
+        let port_value = self.read_doublet(source);
 
         if let Some(dst) = destination {
-            self.write_operand(dst, port_value);
+            self.write_doublet(dst, port_value);
         }
 
         self.registers.set_flag(Flag::HALF_CARRY, false);
@@ -948,11 +1012,12 @@ impl<'a> Z80<'a> {
             // According to MAME documentation:
             // "OUT (C),0 outputs 0 on NMOS Z80, $FF on CMOS Z80".
             match self.variant {
-                Z80Variant::CMOS => self.write_operand(destination, 0xFF),
-                _ => self.write_operand(destination, 0x00),
+                Z80Variant::CMOS => self.write_doublet(destination, 0xFF),
+                _ => self.write_doublet(destination, 0x00),
             }
         } else {
-            self.write_operand(destination, self.read_operand(source));
+            let value = self.read_doublet(source);
+            self.write_doublet(destination, value);
         }
     }
 
@@ -978,7 +1043,7 @@ impl<'a> Z80<'a> {
 
     pub fn bit(&mut self, destination: Operand) {
         let bit_flags_mask = match destination {
-            RegisterImpliedBit(reg, _) => self.read_operand(RegisterImplied(reg)),
+            RegisterImpliedBit(reg, _) => self.read_doublet(RegisterImplied(reg)),
             MemoryIndirectBit(_, _)
             | MemoryIndexedBit(_, _, _)
             | MemoryIndexedBitAndRegister(_, _, _, _) => {
@@ -989,7 +1054,7 @@ impl<'a> Z80<'a> {
             _ => unreachable!(),
         };
 
-        let bit_value = self.read_operand(destination);
+        let bit_value = self.read_doublet(destination);
 
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.registers.set_flag(Flag::HALF_CARRY, true);
@@ -1000,11 +1065,11 @@ impl<'a> Z80<'a> {
     }
 
     pub fn res(&mut self, destination: Operand) {
-        self.write_operand(destination, 0);
+        self.write_doublet(destination, 0);
     }
 
     pub fn set(&mut self, destination: Operand) {
-        self.write_operand(destination, 1);
+        self.write_doublet(destination, 1);
     }
 
     pub fn reti(&mut self) {
@@ -1023,14 +1088,14 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rld(&mut self) {
-        let mem_value = self.read_operand(MemoryIndirect(HL));
+        let mem_value = self.read_doublet(MemoryIndirect(HL));
         let hl_value = self.registers[HL];
         self.registers[WZ] = hl_value.wrapping_add(1);
 
         // Only the first byte in memory needs to be modified.
         let new_value =
             ((mem_value as u8) << 4 | self.registers[A] & 0x0F) as u16 | mem_value & 0xFF00;
-        self.write_operand(MemoryIndirect(HL), new_value);
+        self.write_doublet(MemoryIndirect(HL), new_value);
 
         self.registers[A] = self.registers[A] & 0xF0 | mem_value as u8 >> 4;
 
@@ -1043,14 +1108,14 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rrd(&mut self) {
-        let mem_value = self.read_operand(MemoryIndirect(HL));
+        let mem_value = self.read_doublet(MemoryIndirect(HL));
         let hl_value = self.registers[HL];
         self.registers[WZ] = hl_value.wrapping_add(1);
 
         // Only the first byte in memory needs to be modified.
         let new_value =
             ((mem_value as u8) >> 4 | self.registers[A] << 4) as u16 | mem_value & 0xFF00;
-        self.write_operand(MemoryIndirect(HL), new_value);
+        self.write_doublet(MemoryIndirect(HL), new_value);
 
         self.registers[A] = self.registers[A] & 0xF0 | mem_value as u8 & 0x0F;
 
@@ -1063,17 +1128,15 @@ impl<'a> Z80<'a> {
     }
 
     pub fn outd(&mut self) {
-        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
 
         self.registers[B] -= 1;
 
         let bc_value = self.registers[BC];
         self.registers[WZ] = bc_value.wrapping_sub(1);
 
-        self.write_operand(
-            OctetImmediate(mem_value),
-            self.read_operand(PortIndirect(C)),
-        );
+        let value = self.read_doublet(PortIndirect(C));
+        self.write_doublet(OctetImmediate(mem_value), value);
 
         let hl_value = self.registers[HL];
         self.registers[HL] = hl_value.wrapping_sub(1);
@@ -1101,15 +1164,15 @@ impl<'a> Z80<'a> {
     }
 
     pub fn ind(&mut self) {
-        let port_value = self.read_operand(PortIndirect(C)) as u8;
+        let port_value = self.read_doublet(PortIndirect(C)) as u8;
 
         let bc_value = self.registers[BC];
         self.registers[WZ] = bc_value.wrapping_sub(1);
 
         self.registers[B] -= 1;
 
-        let mem_value = self.read_operand(MemoryIndirect(HL));
-        self.write_operand(MemoryIndirect(HL), mem_value | (port_value as u16));
+        let mem_value = self.read_doublet(MemoryIndirect(HL));
+        self.write_doublet(MemoryIndirect(HL), mem_value | (port_value as u16));
 
         let hl_value = self.registers[HL];
         self.registers[HL] = hl_value.wrapping_sub(1);
@@ -1137,17 +1200,15 @@ impl<'a> Z80<'a> {
     }
 
     pub fn outi(&mut self) {
-        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
 
         self.registers[B] -= 1;
 
         let bc_value = self.registers[BC];
         self.registers[WZ] = bc_value.wrapping_add(1);
 
-        self.write_operand(
-            OctetImmediate(mem_value),
-            self.read_operand(PortIndirect(C)),
-        );
+        let value = self.read_doublet(PortIndirect(C));
+        self.write_doublet(OctetImmediate(mem_value), value);
 
         let hl_value = self.registers[HL];
         self.registers[HL] = hl_value.wrapping_add(1);
@@ -1175,15 +1236,15 @@ impl<'a> Z80<'a> {
     }
 
     pub fn ini(&mut self) {
-        let port_value = self.read_operand(PortIndirect(C)) as u8;
+        let port_value = self.read_doublet(PortIndirect(C)) as u8;
 
         let bc_value = self.registers[BC];
         self.registers[WZ] = bc_value.wrapping_add(1);
 
         self.registers[B] -= 1;
 
-        let mem_value = self.read_operand(MemoryIndirect(HL));
-        self.write_operand(MemoryIndirect(HL), mem_value | (port_value as u16));
+        let mem_value = self.read_doublet(MemoryIndirect(HL));
+        self.write_doublet(MemoryIndirect(HL), mem_value | (port_value as u16));
 
         let hl_value = self.registers[HL];
         self.registers[HL] = hl_value.wrapping_add(1);
@@ -1211,7 +1272,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn cpd(&mut self) {
-        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
         let mut new_value = self.registers[A].wrapping_sub(mem_value);
 
         let wz_value = self.registers[WZ];
@@ -1249,10 +1310,10 @@ impl<'a> Z80<'a> {
     }
 
     pub fn ldd(&mut self) {
-        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
         // Only the first byte in memory needs to be modified.
-        let new_value = (self.read_operand(MemoryIndirect(DE)) & 0xFF00) | (mem_value as u16);
-        self.write_operand(MemoryIndirect(DE), new_value);
+        let new_value = (self.read_doublet(MemoryIndirect(DE)) & 0xFF00) | (mem_value as u16);
+        self.write_doublet(MemoryIndirect(DE), new_value);
 
         let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
         self.registers
@@ -1284,7 +1345,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn cpi(&mut self) {
-        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
         let mut new_value = self.registers[A].wrapping_sub(mem_value);
 
         let wz_value = self.registers[WZ];
@@ -1322,10 +1383,10 @@ impl<'a> Z80<'a> {
     }
 
     pub fn ldi(&mut self) {
-        let mem_value = self.read_operand(MemoryIndirect(HL)) as u8;
+        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
         // Only the first byte in memory needs to be modified.
-        let new_value = (self.read_operand(MemoryIndirect(DE)) & 0xFF00) | (mem_value as u16);
-        self.write_operand(MemoryIndirect(DE), new_value);
+        let new_value = (self.read_doublet(MemoryIndirect(DE)) & 0xFF00) | (mem_value as u16);
+        self.write_doublet(MemoryIndirect(DE), new_value);
 
         let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
         self.registers
@@ -2601,6 +2662,21 @@ mod tests {
 
         assert_eq!(0xF00F, cpu.registers[AF]);
         assert_eq!(0x0FF0, cpu.registers[AF_]);
+    }
+
+    #[test]
+    fn ex_memory_indirect_with_overflow() {
+        let mut cpu = Z80::default();
+        cpu.memory.write_byte(0x0000, 0x0F);
+        cpu.memory.write_byte(0xFFFF, 0xF0);
+        cpu.registers[SP] = 0xFFFF;
+        cpu.registers[HL] = 0xF00F;
+
+        cpu.ex(RegisterPairImplied(HL), MemoryIndirect(SP));
+
+        assert_eq!(0xF0, cpu.memory.read_byte(0x0000));
+        assert_eq!(0x0F, cpu.memory.read_byte(0xFFFF));
+        assert_eq!(0x0FF0, cpu.registers[HL]);
     }
 
     #[test]
