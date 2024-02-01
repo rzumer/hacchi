@@ -34,20 +34,23 @@ impl<'a> Z80<'a> {
                 self.tick(MachineCycle);
                 self.mreq = true;
                 self.tick(ClockCycle);
-                let byte = self.memory.read_byte(val);
                 self.tick(ClockCycle);
+                // WAIT cycles are inserted between T2 and T3,
+                // so data is now available to be sampled.
                 self.mreq = false;
-                byte
+                self.memory.read_byte(val)
             }
             MemoryIndirect(reg) => {
+                // TODO: fix duplicated code with MemoryDirect
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.mreq = true;
                 self.tick(ClockCycle);
-                let byte = self.memory.read_byte(addr);
                 self.tick(ClockCycle);
+                // WAIT cycles are inserted between T2 and T3,
+                // so data is now available to be sampled.
                 self.mreq = false;
-                byte
+                self.memory.read_byte(addr)
             }
             MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
@@ -61,8 +64,28 @@ impl<'a> Z80<'a> {
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 self.memory.read_byte(addr) & (1 << bit)
             }
-            PortDirect(val) => self.read_port(val),
-            PortIndirect(reg) => self.read_port(self.registers[reg]),
+            PortDirect(val) => {
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.iorq = true;
+                self.tick(ClockCycle);
+                // WAIT cycles are inserted between T2 and T3,
+                // so data is now available to be sampled.
+                self.iorq = false;
+                self.ports[val as usize]
+            }
+            PortIndirect(reg) => {
+                // TODO: fix duplicated code with PortDirect
+                let addr = self.registers[reg];
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.iorq = true;
+                self.tick(ClockCycle);
+                // WAIT cycles are inserted between T2 and T3,
+                // so data is now available to be sampled.
+                self.iorq = false;
+                self.ports[addr as usize]
+            }
             _ => self.read_doublet(operand) as u8,
         }
     }
@@ -129,6 +152,7 @@ impl<'a> Z80<'a> {
                 self.mreq = false;
             }
             MemoryIndirect(reg) => {
+                // TODO: fix duplicated code with MemoryDirect
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.mreq = true;
@@ -172,8 +196,28 @@ impl<'a> Z80<'a> {
                 let new_value = self.read_octet(MemoryIndexed(reg_in, idx));
                 self.write_octet(RegisterImplied(reg_out), new_value);
             }
-            PortDirect(val) => self.write_port(val, value),
-            PortIndirect(reg) => self.write_port(self.registers[reg], value),
+            PortDirect(val) => {
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.iorq = true;
+                self.tick(ClockCycle);
+                // WAIT cycles are inserted between T2 and T3,
+                // so data has now been written.
+                self.ports[val as usize] = value;
+                self.iorq = false;
+            }
+            PortIndirect(reg) => {
+                // TODO: fix duplicated code with PortDirect
+                let addr = self.registers[reg];
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.iorq = true;
+                self.tick(ClockCycle);
+                // WAIT cycles are inserted between T2 and T3,
+                // so data has now been written.
+                self.ports[addr as usize] = value;
+                self.iorq = false;
+            }
             _ => self.write_doublet(operand, value as u16),
         }
     }
@@ -198,14 +242,6 @@ impl<'a> Z80<'a> {
         }
     }
 
-    fn read_port(&self, address: u8) -> u8 {
-        self.ports[address as usize]
-    }
-
-    fn write_port(&mut self, address: u8, value: u8) {
-        self.ports[address as usize] = value;
-    }
-
     pub fn fetch_opcode(&mut self) {
         // TODO: handle the M1 and RFSH lines
 
@@ -214,7 +250,8 @@ impl<'a> Z80<'a> {
         self.mreq = true;
 
         self.tick(ClockCycle); // M1T2
-        self.decoder.push_byte(self.memory.read_byte(current_pc));
+        let opcode = self.memory.read_byte(current_pc);
+        self.decoder.push_byte(opcode);
         self.tick(ClockCycle); // M1T3
         self.mreq = false;
 
@@ -225,35 +262,11 @@ impl<'a> Z80<'a> {
 
         self.tick(ClockCycle); // M1T4
 
-        // TODO: handle M1 cycle extension for certain instructions.
-        // If the extended M1 cycle operations are timing-sensitive, they must
-        // run as part of the same machine cycle as this function.
-        // If they are not timing-sensitive, the operations can be implemented
-        // at the top of the instructions' function bodies, as part of the
-        // following machine cycle (as currently implemented).
-        // Note that some instructions also have extended operand fetch cycles.
-        // Instructions that extend an opcode fetch cycle:
-        // LD A,I/R
-        // LD I/R,A
-        // LD SP,HL
-        // LD SP,IX
-        // PUSH qq
-        // PUSH IX
-        // INC ss
-        // DEC ss
-        // DEC IX
-        // INC IX
-        // DJNZ,e
-        // RET cc
-        // RST p
-        // INI
-        // IND
-        // INIR
-        // INDR
-        // OUTI
-        // OUTD
-        // OTIR
-        // OTDR
+        // Unfortunate hack: DJNZ has an extended M1 cycle prior to
+        // an operand read, so we need to extend it mid-decode.
+        if opcode == 0x10 {
+            self.tick(ClockCycle); // M1T5
+        }
     }
 
     pub fn fetch_operand(&mut self) {
@@ -265,90 +278,147 @@ impl<'a> Z80<'a> {
         self.decoder.push_byte(self.memory.read_byte(current_pc));
         self.tick(ClockCycle); // M1T3
         self.mreq = false;
-
-        // TODO: handle operand fetch cycle extension for certain instructions.
-        // If the extended cycle operations are timing-sensitive, they must
-        // run as part of the same machine cycle as this function.
-        // If they are not timing-sensitive, the operations can be implemented
-        // at the top of the instructions' function bodies, as part of the
-        // following machine cycle (as currently implemented).
-        // Note that some instructions also have extended opcode fetch cycles.
-        // Instructions that extend an operand fetch cycle:
-        // CALL nn
-        // CALL cc,nn where cc is true
     }
 
     // Operation implementations
     // Based largely on MAME
-    // Timings based on Zilog Z80 CPU User Manual (UM008011-0816) and Baltazar Studios.
-    // TODO: more complete tests, WZ, flags, interrupts, program counter adjustments, etc.
-    // TODO: consider merging some functions and using logical names instead of mnemonics
-    // TODO: make 16- to 8-bit truncations endian-independent?
+    // Timings based on Zilog Z80 CPU User Manual (UM008011-0816),
+    // Mostek Z80 Processor Technical Manual (MK3880),
+    // and work by Goran Devic and Andre Weissflog.
 
     pub fn nop(&self) {}
 
-    // TODO: this function is too complex due to timing and behavioral variations between
-    // variants of the instruction. Either split this up or split operand read/write functions
-    // to make timing more manageable.
     pub fn ld(&mut self, source: Operand, destination: Operand) {
-        // The operand read needs to be timed according to memory or I/O read cycles.
-        let mut new_value = self.read_doublet(source);
-
         match (source, destination) {
-            (_, MemoryIndirect(_)) => {
-                // Only the first byte in memory needs to be modified.
-                // For writes to indexed memory, this is done in `write_doublet()`.
-                let current_value = self.read_doublet(destination);
-                new_value = current_value & 0xFF00 | new_value & 0x00FF;
-            }
-            (RegisterImplied(I), _) | (RegisterImplied(R), _) => {
+            (RegisterImplied(I), RegisterImplied(A)) | (RegisterImplied(R), RegisterImplied(A)) => {
+                // Extend the machine cycle by 1 clock cycle.
+                // In this case, the write occurs overlapped with the following M1 cycle, so
+                // this is too early even if we tick before the operation, but since we are
+                // between refresh cycles, the values are stable and exact timing is not important.
+                self.tick(ClockCycle);
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers.set_flag(Flag::HALF_CARRY, false);
                 self.registers.set_flag(Flag::PV, self.iff2);
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value);
+                self.set_zero_flag(value as u16);
+                self.set_sign_flag(value as u16);
 
                 // TODO (NMOS only, requires cycle accuracy):
                 // If LD A,I or LD A,R is interrupted, P/V flag gets reset, even if IFF2
                 // was set before this instruction (implemented in MAME via HAS_LDAIR_QUIRK)
+                // This is likely due to the slow execution of these instructions, A and flags
+                // are in fact updated only during the following M1 cycle, and the value of iff2
+                // may not be sampled before being reset by the interrupt response.
+                // Here we execute the entire instruction before the end of the instruction cycle,
+                // because accuracy is unaffected outside of the CPU internals.
+                // Typical/simplest solution: set a flag here and reset P/V if it is set on the next M1.
+                // higan has such a flag and calls it P as a counterpart to the Q hidden flag
+            }
+            (RegisterImplied(A), RegisterImplied(I)) | (RegisterImplied(A), RegisterImplied(R)) => {
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
+                // Extend the machine cycle by 1 clock cycle.
+                // In this case, the write occurs prior to the cycle extension.
+                self.tick(ClockCycle);
+            }
+            (_, MemoryIndirect(_)) => {
+                // Only the first byte in memory needs to be modified.
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
             }
             (RegisterImplied(_), MemoryDirect(addr)) => {
                 // Only the first byte in memory needs to be modified.
-                let current_value = self.read_doublet(destination);
-                new_value = current_value & 0xFF00 | new_value & 0x00FF;
-
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
                 self.registers[W] = self.registers[A];
                 self.registers[Z] = addr.wrapping_add(1) as u8;
             }
             (RegisterPairImplied(_), MemoryDirect(addr)) => {
+                let new_value = self.read_doublet(source);
+                self.write_doublet(destination, new_value);
                 self.registers[WZ] = addr.wrapping_add(1);
             }
-            (MemoryDirect(addr), RegisterImplied(_))
-            | (MemoryDirect(addr), RegisterPairImplied(_)) => {
+            (MemoryDirect(addr), RegisterImplied(_)) => {
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
                 self.registers[WZ] = addr.wrapping_add(1);
             }
-            _ => {
-                // Nothing special needs to be done.
+            (_, RegisterImplied(_)) => {
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
             }
+            (MemoryDirect(addr), RegisterPairImplied(_)) => {
+                let new_value = self.read_doublet(source);
+                self.write_doublet(destination, new_value);
+                self.registers[WZ] = addr.wrapping_add(1);
+            }
+            (RegisterPairImplied(_), RegisterPairImplied(_)) => {
+                // Extend the machine cycle by 2 clock cycles.
+                // The write occurs with the falling edge of the first extension cycle.
+                self.tick(ClockCycle);
+                let new_value = self.read_doublet(source);
+                self.write_doublet(destination, new_value);
+                self.tick(ClockCycle);
+            }
+            (_, RegisterPairImplied(_)) => {
+                let new_value = self.read_doublet(source);
+                self.write_doublet(destination, new_value);
+            }
+            (_, MemoryIndexed(_, _)) => {
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
+            }
+            _ => unimplemented!(),
         }
-
-        self.write_doublet(destination, new_value);
     }
 
     pub fn inc(&mut self, destination: Operand) {
-        let current_value = self.read_doublet(destination);
+        let current_value;
         let new_value;
 
         match destination {
+            RegisterImplied(_) => {
+                let input = self.read_octet(destination);
+                let output = input.wrapping_add(1);
+                current_value = input as u16;
+                new_value = output as u16;
+                self.write_octet(destination, output);
+            }
             RegisterPairImplied(_) => {
+                // Extend the machine cycle by 2 clock cycles.
+                self.tick(ClockCycle);
+                current_value = self.read_doublet(destination);
                 new_value = current_value.wrapping_add(1);
                 self.write_doublet(destination, new_value);
+                self.tick(ClockCycle);
                 return;
             }
-            _ => {
-                new_value = (current_value as u8).wrapping_add(1) as u16;
-                self.write_doublet(destination, new_value);
+            MemoryIndirect(_) => {
+                let input = self.read_octet(destination);
+                let output = input.wrapping_add(1);
+                current_value = input as u16;
+                new_value = output as u16;
+                // Extend the memory read machine cycle by 1 clock cycle.
+                self.tick(ClockCycle);
+                self.write_octet(destination, output);
             }
+            MemoryIndexed(_, _) => {
+                // 5T internal machine cycle for displacement computation.
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                let input = self.read_octet(destination);
+                let output = input.wrapping_add(1);
+                current_value = input as u16;
+                new_value = output as u16;
+                // Extend the memory read machine cycle by 1 clock cycle.
+                self.tick(ClockCycle);
+                self.write_octet(destination, output);
+            }
+            _ => unimplemented!(),
         }
 
         self.registers.set_flag(Flag::SUBTRACT, false);
@@ -363,19 +433,51 @@ impl<'a> Z80<'a> {
     }
 
     pub fn dec(&mut self, destination: Operand) {
-        let current_value = self.read_doublet(destination);
+        let current_value;
         let new_value;
 
         match destination {
+            RegisterImplied(_) => {
+                let input = self.read_octet(destination);
+                let output = input.wrapping_sub(1);
+                current_value = input as u16;
+                new_value = output as u16;
+                self.write_octet(destination, output);
+            }
             RegisterPairImplied(_) => {
+                // Extend the machine cycle by 2 clock cycles.
+                self.tick(ClockCycle);
+                current_value = self.read_doublet(destination);
                 new_value = current_value.wrapping_sub(1);
                 self.write_doublet(destination, new_value);
+                self.tick(ClockCycle);
                 return;
             }
-            _ => {
-                new_value = (current_value as u8).wrapping_sub(1) as u16;
-                self.write_doublet(destination, new_value);
+            MemoryIndirect(_) => {
+                let input = self.read_octet(destination);
+                let output = input.wrapping_sub(1);
+                current_value = input as u16;
+                new_value = output as u16;
+                // Extend the memory read machine cycle by 1 clock cycle.
+                self.tick(ClockCycle);
+                self.write_octet(destination, output);
             }
+            MemoryIndexed(_, _) => {
+                // 5T internal machine cycle for displacement computation.
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                let input = self.read_octet(destination);
+                let output = input.wrapping_sub(1);
+                current_value = input as u16;
+                new_value = output as u16;
+                // Extend the memory read machine cycle by 1 clock cycle.
+                self.tick(ClockCycle);
+                self.write_octet(destination, output);
+            }
+            _ => unimplemented!(),
         }
 
         self.registers.set_flag(Flag::SUBTRACT, true);
@@ -567,11 +669,28 @@ impl<'a> Z80<'a> {
         let values = (self.read_doublet(source), self.read_doublet(destination));
 
         if destination == MemoryIndirect(SP) {
-            self.registers[WZ] = values.1
+            // Technically, Z is set with the low byte read cycle,
+            // and W is set here, but it is not externally-visible,
+            // and the read timing is handled properly by `read_doublet()`.
+            self.registers[WZ] = values.1;
+            // Extend the machine cycle by 1 clock cycle,
+            // during which SP is incremented to write the low byte.
+            self.tick(ClockCycle);
+            self.registers[SP] = self.registers[SP].wrapping_add(1);
+            self.write_octet(destination, (values.0 >> 8) as u8);
+            // SP is decremented back to its original value
+            // to write the high byte, technically with the falling edge of T2.
+            self.registers[SP] = self.registers[SP].wrapping_sub(1);
+            self.write_octet(destination, values.0 as u8);
+            // Extend the final machine cycle by 2 clock cycles,
+            // during which the source operand is set to the value read from memory.
+            self.tick(ClockCycle);
+            self.write_doublet(source, values.1);
+            self.tick(ClockCycle);
+        } else {
+            self.write_doublet(destination, values.0);
+            self.write_doublet(source, values.1);
         }
-
-        self.write_doublet(destination, values.0);
-        self.write_doublet(source, values.1);
     }
 
     pub fn exx(&mut self) {
@@ -581,29 +700,43 @@ impl<'a> Z80<'a> {
     }
 
     pub fn add(&mut self, source: Operand, destination: Operand) {
-        let values = (self.read_doublet(source), self.read_doublet(destination));
-
         match destination {
             RegisterImplied(_) => {
-                let (new_value, overflow) = (values.1 as u8).overflowing_add(values.0 as u8);
-                self.write_doublet(destination, new_value as u16);
+                let values = (self.read_octet(source), self.read_octet(destination));
+                let (new_value, overflow) = values.1.overflowing_add(values.0);
+                self.write_octet(destination, new_value);
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value as u16) & (Flag::HALF_CARRY as u16) != 0,
+                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
                 );
                 self.registers.set_flag(
                     Flag::OVERFLOW,
-                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value as u16) & 0x80) != 0,
+                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
                 );
                 self.set_zero_flag(new_value as u16);
                 self.set_sign_flag(new_value as u16);
                 self.registers.set_flag(Flag::CARRY, overflow);
                 self.set_bit_flags(new_value as u16);
             }
-            _ => {
+            RegisterPairImplied(pair) => {
+                let values = (self.read_doublet(source), self.read_doublet(destination));
                 let (new_value, overflow) = values.1.overflowing_add(values.0);
-                self.write_doublet(destination, new_value);
+                let registers = pair.to_single_register_types();
+
+                // Split the octet operations across two internal machine cycles
+                // of 4 and 3 clock cycles, respectively.
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                self.write_octet(RegisterImplied(registers.1), new_value as u8);
+                self.tick(ClockCycle);
+
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                self.write_octet(RegisterImplied(registers.0), (new_value >> 8) as u8);
+
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
                     ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
@@ -611,20 +744,22 @@ impl<'a> Z80<'a> {
                 self.registers.set_flag(Flag::CARRY, overflow);
                 self.set_bit_flags(new_value >> 8);
             }
+            _ => unimplemented!(),
         }
 
         self.registers.set_flag(Flag::SUBTRACT, false);
     }
 
     pub fn adc(&mut self, source: Operand, destination: Operand) {
-        let values = (self.read_doublet(source), self.read_doublet(destination));
-
         match destination {
             RegisterImplied(_) => {
-                let (new_value, mut overflow) = (values.1 as u8).overflowing_add(
-                    (values.0 as u8).wrapping_add(self.registers.flag(Flag::CARRY) as u8),
+                let values = (self.read_octet(source), self.read_octet(destination));
+                let (new_value, mut overflow) = values.1.overflowing_add(
+                    values
+                        .0
+                        .wrapping_add(self.registers.flag(Flag::CARRY) as u8),
                 );
-                if new_value as u16 == values.1 && self.registers.flag(Flag::C) {
+                if new_value == values.1 && self.registers.flag(Flag::C) {
                     overflow = true;
                 }
 
@@ -632,18 +767,19 @@ impl<'a> Z80<'a> {
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value as u16) & (Flag::HALF_CARRY as u16) != 0,
+                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
                 );
                 self.registers.set_flag(
                     Flag::OVERFLOW,
-                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value as u16) & 0x80) != 0,
+                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
                 );
                 self.registers.set_flag(Flag::CARRY, overflow);
                 self.set_zero_flag(new_value as u16);
                 self.set_sign_flag(new_value as u16);
                 self.set_bit_flags(new_value as u16);
             }
-            _ => {
+            RegisterPairImplied(_) => {
+                let values = (self.read_doublet(source), self.read_doublet(destination));
                 let (new_value, mut overflow) = values.1.overflowing_add(
                     values
                         .0
@@ -669,14 +805,15 @@ impl<'a> Z80<'a> {
                 self.set_bit_flags(new_value >> 8);
                 self.registers.set_flag(Flag::CARRY, overflow);
             }
+            _ => unimplemented!(),
         }
 
         self.registers.set_flag(Flag::SUBTRACT, false);
     }
 
     pub fn sub(&mut self, source: Operand) {
-        // 8 bits only
-        let values = (self.read_doublet(source) as u8, self.registers[A]);
+        // Unlike SBC, the destination is always implied to be the A register.
+        let values = (self.read_octet(source), self.registers[A]);
         let new_value = values.1.wrapping_sub(values.0);
         self.registers[A] = new_value;
 
@@ -697,38 +834,36 @@ impl<'a> Z80<'a> {
     }
 
     pub fn sbc(&mut self, source: Operand, destination: Operand) {
-        let values = (self.read_doublet(source), self.read_doublet(destination));
-        let new_value;
-
         match destination {
             RegisterImplied(_) => {
-                new_value = (values.1 as u8)
-                    .wrapping_sub(values.0 as u8)
-                    .wrapping_sub(self.registers.flag(Flag::CARRY) as u8)
-                    as u16;
-                self.write_doublet(destination, new_value);
+                let values = (self.read_octet(source), self.read_octet(destination));
+                let new_value = (values.1)
+                    .wrapping_sub(values.0)
+                    .wrapping_sub(self.registers.flag(Flag::CARRY) as u8);
+                self.write_octet(destination, new_value);
 
                 self.registers.set_flag(
                     Flag::CARRY,
                     (values.1 as i32
-                        - (values.0 & 0xFF) as i32
+                        - values.0 as i32
                         - if self.registers.flag(Flag::C) { 1 } else { 0 })
                         < 0,
                 );
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
+                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
                 );
                 self.registers.set_flag(
                     Flag::OVERFLOW,
                     (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0,
                 );
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value);
-                self.set_bit_flags(new_value);
+                self.set_zero_flag(new_value as u16);
+                self.set_sign_flag(new_value as u16);
+                self.set_bit_flags(new_value as u16);
             }
-            _ => {
-                new_value = values
+            RegisterPairImplied(_) => {
+                let values = (self.read_doublet(source), self.read_doublet(destination));
+                let new_value = values
                     .1
                     .wrapping_sub(values.0)
                     .wrapping_sub(self.registers.flag(Flag::CARRY) as u16);
@@ -754,13 +889,14 @@ impl<'a> Z80<'a> {
                 self.set_sign_flag(new_value >> 8);
                 self.set_bit_flags(new_value >> 8);
             }
+            _ => unimplemented!(),
         };
 
         self.registers.set_flag(Flag::SUBTRACT, true);
     }
 
     pub fn and(&mut self, source: Operand) {
-        let values = (self.read_doublet(source) as u8, self.registers[A]); // 8-bit only
+        let values = (self.read_octet(source), self.registers[A]);
         let new_value = values.0 & values.1;
         self.registers[A] = new_value;
 
@@ -774,7 +910,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn or(&mut self, source: Operand) {
-        let values = (self.read_doublet(source) as u8, self.registers[A]); // 8-bit only
+        let values = (self.read_octet(source), self.registers[A]);
         let new_value = values.0 | values.1;
         self.registers[A] = new_value;
 
@@ -788,7 +924,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn xor(&mut self, source: Operand) {
-        let values = (self.read_doublet(source) as u8, self.registers[A]); // 8-bit only
+        let values = (self.read_octet(source), self.registers[A]);
         let new_value = values.0 ^ values.1;
         self.registers[A] = new_value;
 
@@ -802,7 +938,7 @@ impl<'a> Z80<'a> {
     }
 
     pub fn cp(&mut self, source: Operand) {
-        let values = (self.read_doublet(source) as u8, self.registers[A]); // 8-bit only
+        let values = (self.read_octet(source), self.registers[A]);
         let result = values.1.wrapping_sub(values.0);
 
         self.registers
@@ -840,12 +976,22 @@ impl<'a> Z80<'a> {
                 return;
             }
         }
+        if let ProgramCounterRelative(_) = source {
+            // 5T internal machine cycle for displacement computation.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
+        }
 
         self.registers[PC] = value;
     }
 
     pub fn djnz(&mut self, source: Operand) {
         // B is decremented without affecting flags.
+        // Technically, the decrement operation is part of the
+        // operand read machine cycle, but it is not timing-sensitive.
         self.registers[B] = self.registers[B].wrapping_sub(1);
 
         if self.registers[B] != 0 {
@@ -936,33 +1082,41 @@ impl<'a> Z80<'a> {
         // This sends the CPU into an infinite loop until
         // an interrupt request is accepted.
         // TODO: generate NOP instructions instead of rolling
-        // back and re-decoding HALT. Functionally the same,
-        // but inaccurate.
-        let pc_value = self.registers[PC].wrapping_sub(1);
-        self.registers[PC] = pc_value;
+        // back and re-decoding HALT. Functionally the same
+        // as long as the program memory is static, but inaccurate.
+        self.registers[PC] = self.registers[PC].wrapping_sub(1);
     }
 
     pub fn push(&mut self, source: Operand) {
-        let current_sp = self.registers[SP];
-        self.registers[SP] = current_sp.wrapping_sub(2);
-
+        // Extend the machine cycle by 1 clock cycle, during which SP is decremented.
+        self.tick(ClockCycle);
+        self.registers[SP] = self.registers[SP].wrapping_sub(1);
         let value = self.read_doublet(source);
-        self.write_doublet(MemoryIndirect(SP), value);
+
+        // Unlike most memory write operations, the high byte is written
+        // first, as SP is decremented with each byte.
+        self.write_octet(MemoryIndirect(SP), (value >> 8) as u8);
+        // Technically, the second decrement operation is performed
+        // with the falling edge of T2 of the write cycle.
+        // Since `write_octet()` generates a full machine cycle and the
+        // timing is not outwardly visible, we can just do it at the end.
+        self.registers[SP] = self.registers[SP].wrapping_sub(1);
+        self.write_octet(MemoryIndirect(SP), value as u8);
     }
 
     pub fn pop(&mut self, destination: Operand) {
-        let value = self.read_doublet(MemoryIndirect(SP));
-        self.write_doublet(destination, value);
-
-        let current_sp = self.registers[SP];
-        self.registers[SP] = current_sp.wrapping_add(2);
+        // Use octet operations to synchronize the stack pointer.
+        let low = self.read_octet(MemoryIndirect(SP));
+        self.registers[SP] = self.registers[SP].wrapping_add(1);
+        let high = self.read_octet(MemoryIndirect(SP));
+        self.registers[SP] = self.registers[SP].wrapping_add(1);
+        self.write_doublet(destination, (high as u16) << 8 | low as u16);
     }
 
     pub fn rst(&mut self, source: u8) {
         self.push(RegisterPairImplied(PC));
 
-        let current_pc = self.registers[PC];
-        self.registers[WZ] = current_pc;
+        self.registers[WZ] = self.registers[PC];
         self.write_doublet(RegisterPairImplied(PC), source as u16);
     }
 
@@ -982,29 +1136,32 @@ impl<'a> Z80<'a> {
 
     pub fn ret(&mut self, condition: Option<Condition>) {
         if let Some(condition) = condition {
+            // Extend the machine cycle by 1 clock cycle,
+            // during which the condition is evaluated.
+            self.tick(ClockCycle);
+
             if !condition.evaluate(&self.registers) {
                 return;
             }
         }
 
         self.pop(RegisterPairImplied(PC));
-        let pc_value = self.registers[PC];
-        self.registers[WZ] = pc_value;
+        self.registers[WZ] = self.registers[PC];
     }
 
     pub fn r#in(&mut self, source: Operand, destination: Option<Operand>) {
-        let port_value = self.read_doublet(source);
+        let port_value = self.read_octet(source);
 
         if let Some(dst) = destination {
-            self.write_doublet(dst, port_value);
+            self.write_octet(dst, port_value);
         }
 
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(port_value);
-        self.set_zero_flag(port_value);
-        self.set_parity_flag(port_value);
-        self.set_bit_flags(port_value);
+        self.set_sign_flag(port_value as u16);
+        self.set_zero_flag(port_value as u16);
+        self.set_parity_flag(port_value as u16);
+        self.set_bit_flags(port_value as u16);
     }
 
     pub fn out(&mut self, source: Operand, destination: Operand) {
@@ -1012,12 +1169,12 @@ impl<'a> Z80<'a> {
             // According to MAME documentation:
             // "OUT (C),0 outputs 0 on NMOS Z80, $FF on CMOS Z80".
             match self.variant {
-                Z80Variant::CMOS => self.write_doublet(destination, 0xFF),
-                _ => self.write_doublet(destination, 0x00),
+                Z80Variant::CMOS => self.write_octet(destination, 0xFF),
+                Z80Variant::NMOS | Z80Variant::NEC => self.write_octet(destination, 0x00),
             }
         } else {
-            let value = self.read_doublet(source);
-            self.write_doublet(destination, value);
+            let value = self.read_octet(source);
+            self.write_octet(destination, value);
         }
     }
 
