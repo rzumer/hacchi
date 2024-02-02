@@ -27,17 +27,16 @@ pub(crate) enum ClockTick {
 }
 
 /// Represents an edge of a CPU clock cycle.
-#[derive(Default, PartialEq)]
+#[derive(PartialEq)]
 pub enum ClockEdge {
     // A rising edge occurs at the beginning of a clock cycle
-    #[default]
     Rising,
     // A falling edge occurs in the middle of a clock cycle
     Falling,
 }
 
 /// Represents a CPU clock, tracking time in terms of machine cycles and clock cycles within an instruction cycle.
-#[derive(Default, PartialEq)]
+#[derive(PartialEq)]
 pub(crate) struct Clock {
     /// The machine cycle (M cycle) within the current instruction cycle
     pub machine_cycle: u8,
@@ -93,9 +92,17 @@ impl Clock {
     }
 
     pub fn reset(&mut self) {
-        self.machine_cycle = 1;
-        self.clock_cycle = 1;
-        self.clock_edge = ClockEdge::Rising;
+        *self = Self::default();
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Clock {
+            machine_cycle: 1,
+            clock_cycle: 1,
+            clock_edge: ClockEdge::Rising,
+        }
     }
 }
 
