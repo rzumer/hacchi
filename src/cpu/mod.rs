@@ -214,10 +214,19 @@ impl<'a> Z80<'a> {
                 break;
             };
 
-            match state {
+            let byte = match state {
                 RootOpcode => {
                     // This is the first opcode read cycle, so do not tick.
-                    self.fetch_opcode();
+                    let opcode = self.fetch_opcode();
+                    // Unfortunate hack: DJNZ has an extended M1 cycle prior to
+                    // an operand read, so we need to extend it mid-decode.
+                    // This is the only place where we definitely know that this
+                    // is a root opcode, so it needs to be done here to avoid
+                    // extending prefixed instructions.
+                    if opcode == 0x10 {
+                        self.tick(ClockCycle);
+                    }
+                    opcode
                 }
                 ExtendedOpcode | IndexedOpcode | BitwiseOpcode => {
                     // All opcode fetch cycles, including multi-byte opcodes, are considered to be M1.
@@ -226,29 +235,19 @@ impl<'a> Z80<'a> {
                     // memory read cycles, and do not set the M1 output line or refresh memory.
                     self.clock.machine_cycle = 0;
                     self.tick(MachineCycle);
-                    self.fetch_opcode();
+                    self.fetch_opcode()
                 }
                 IndexedBitwiseOpcode => {
                     // This is an internal 5T cycle for displacement computation with a parallel opcode fetch.
                     self.tick(MachineCycle);
-                    let current_pc = self.registers[RegisterPairType::PC];
-                    self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
-                    self.mreq = true;
-
-                    self.tick(ClockCycle); // M1T2
-                    self.decoder.push_byte(self.memory.read_byte(current_pc));
-                    self.tick(ClockCycle); // M1T3
-                    self.mreq = false;
-
-                    // Two extra clock cycles are needed for displacement computation.
-                    self.tick(ClockCycle); // M1T4
-                    self.tick(ClockCycle); // M1T5
+                    self.fetch_indexed_bitwise_opcode()
                 }
                 RootOperand | ExtendedOperand | IndexedOperand | IndexedBitwiseOperand => {
                     self.tick(MachineCycle);
-                    self.fetch_operand();
+                    self.fetch_operand()
                 }
-            }
+            };
+            self.decoder.push_byte(byte);
         }
 
         // An instruction has been decoded, now execute it. At this time we are still in M1.

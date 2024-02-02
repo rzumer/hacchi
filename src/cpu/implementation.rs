@@ -242,16 +242,14 @@ impl<'a> Z80<'a> {
         }
     }
 
-    pub fn fetch_opcode(&mut self) {
+    pub fn fetch_opcode(&mut self) -> u8 {
         // TODO: handle the M1 and RFSH lines
-
         let current_pc = self.registers[RegisterPairType::PC];
         self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
         self.mreq = true;
 
         self.tick(ClockCycle); // M1T2
         let opcode = self.memory.read_byte(current_pc);
-        self.decoder.push_byte(opcode);
         self.tick(ClockCycle); // M1T3
         self.mreq = false;
 
@@ -262,22 +260,38 @@ impl<'a> Z80<'a> {
 
         self.tick(ClockCycle); // M1T4
 
-        // Unfortunate hack: DJNZ has an extended M1 cycle prior to
-        // an operand read, so we need to extend it mid-decode.
-        if opcode == 0x10 {
-            self.tick(ClockCycle); // M1T5
-        }
+        opcode
     }
 
-    pub fn fetch_operand(&mut self) {
+    pub fn fetch_indexed_bitwise_opcode(&mut self) -> u8 {
+        // This is an internal 5T cycle for displacement computation with a parallel opcode fetch.
         let current_pc = self.registers[RegisterPairType::PC];
         self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
         self.mreq = true;
 
         self.tick(ClockCycle); // M1T2
-        self.decoder.push_byte(self.memory.read_byte(current_pc));
+        let opcode = self.memory.read_byte(current_pc);
         self.tick(ClockCycle); // M1T3
         self.mreq = false;
+
+        // Two extra clock cycles are needed for displacement computation.
+        self.tick(ClockCycle); // M1T4
+        self.tick(ClockCycle); // M1T5
+
+        opcode
+    }
+
+    pub fn fetch_operand(&mut self) -> u8 {
+        let current_pc = self.registers[RegisterPairType::PC];
+        self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+        self.mreq = true;
+
+        self.tick(ClockCycle); // M1T2
+        let operand = self.memory.read_byte(current_pc);
+        self.tick(ClockCycle); // M1T3
+        self.mreq = false;
+
+        operand
     }
 
     // Operation implementations
