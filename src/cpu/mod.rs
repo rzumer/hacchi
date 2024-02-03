@@ -240,7 +240,7 @@ impl<'a> Z80<'a> {
                 IndexedBitwiseOpcode => {
                     // This is an internal 5T cycle for displacement computation with a parallel opcode fetch.
                     self.tick(MachineCycle);
-                    self.fetch_indexed_bitwise_opcode()
+                    self.fetch_with_overlapped_displacement()
                 }
                 RootOperand | ExtendedOperand | IndexedOperand | IndexedBitwiseOperand => {
                     self.tick(MachineCycle);
