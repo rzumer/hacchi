@@ -599,6 +599,12 @@ use test_case::test_case;
 // 0xFD prefix
 #[test_case(&[0xFE, 0x55], 7; "CP n")]
 #[test_case(&[0xFF], 11; "RST 0x38")]
+// Edge cases
+#[test_case(&[0xDD, 0x01, 0x55, 0x55], 14; "LD BC, nn with IX prefix")]
+#[test_case(&[0xFD, 0xDD, 0x34, 0x55], 27; "INC (IX+d) with IY prefix")]
+#[test_case(&[0xDD, 0xED, 0x40], 16; "IN B, (c) with IX prefix")]
+#[test_case(&[0xDD, 0xFD, 0xDD, 0xDD, 0x00], 20; "NOP with prefix chain")]
+#[test_case(&[0x06, 0x55, 0x05], 7; "LD B, n with extra byte")]
 fn test_instruction_duration(opcode: &[u8], expected: usize) {
     let mut cpu = Z80::default();
     cpu.reset();
