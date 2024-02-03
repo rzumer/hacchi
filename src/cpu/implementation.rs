@@ -318,14 +318,19 @@ impl<'a> Z80<'a> {
         opcode
     }
 
-    pub fn fetch_indexed_bitwise_opcode(&mut self) -> u8 {
-        // This is an internal 5T cycle for displacement computation with a parallel opcode fetch.
+    pub fn fetch_with_overlapped_displacement(&mut self) -> u8 {
+        // This is an internal 5T cycle for displacement computation
+        // with a parallel opcode or operand fetch.
+        // It occurs in the final opcode fetch of indexed bitwise instructions,
+        // and in the final operand fetch of the LD (IX/IY+d),n instructions.
+        // TODO: actually use this for LD (IX/IY+d),n - may require DeZ80 changes.
+        // See: https://github.com/rzumer/dez80/issues/18
         let current_pc = self.registers[RegisterPairType::PC];
         self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
         self.mreq = true;
 
         self.tick(ClockCycle); // M1T2
-        let opcode = self.memory.read_byte(current_pc);
+        let byte = self.memory.read_byte(current_pc);
         self.tick(ClockCycle); // M1T3
         self.mreq = false;
 
@@ -333,7 +338,7 @@ impl<'a> Z80<'a> {
         self.tick(ClockCycle); // M1T4
         self.tick(ClockCycle); // M1T5
 
-        opcode
+        byte
     }
 
     pub fn fetch_operand(&mut self) -> u8 {
