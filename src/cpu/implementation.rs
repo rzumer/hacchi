@@ -439,7 +439,20 @@ impl<'a> Z80<'a> {
                 let new_value = self.read_doublet(source);
                 self.write_doublet(destination, new_value);
             }
-            (_, MemoryIndexed(_, _)) => {
+            (OctetImmediate(_), MemoryIndexed(reg, idx)) => {
+                // Normally, we would use `fetch_with_overlapped_index_displacement()`
+                // as the last fetch cycle for this instruction, but we can't identify
+                // it at decode time.
+                // For now, extend the 3T operand fetch cycle to 5T to match the timing.
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
+                let value = self.read_octet(source);
+                // Use a `MemoryDirect` write cycle to avoid inserting a duplicate
+                // displacement computation machine cycle.
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
+                self.write_octet(MemoryDirect(addr), value);
+            }
+            (RegisterImplied(_), MemoryIndexed(_, _)) => {
                 let value = self.read_octet(source);
                 self.write_octet(destination, value);
             }
@@ -477,20 +490,17 @@ impl<'a> Z80<'a> {
                 self.tick(ClockCycle);
                 self.write_octet(destination, output);
             }
-            MemoryIndexed(_, _) => {
-                // 5T internal machine cycle for displacement computation.
-                self.tick(MachineCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
+            MemoryIndexed(reg, idx) => {
                 let input = self.read_octet(destination);
                 let output = input.wrapping_add(1);
                 current_value = input as u16;
                 new_value = output as u16;
                 // Extend the memory read machine cycle by 1 clock cycle.
                 self.tick(ClockCycle);
-                self.write_octet(destination, output);
+                // Use a `MemoryDirect` write cycle to avoid inserting a duplicate
+                // displacement computation machine cycle.
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
+                self.write_octet(MemoryDirect(addr), output);
             }
             _ => unimplemented!(),
         }
@@ -536,20 +546,17 @@ impl<'a> Z80<'a> {
                 self.tick(ClockCycle);
                 self.write_octet(destination, output);
             }
-            MemoryIndexed(_, _) => {
-                // 5T internal machine cycle for displacement computation.
-                self.tick(MachineCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
+            MemoryIndexed(reg, idx) => {
                 let input = self.read_octet(destination);
                 let output = input.wrapping_sub(1);
                 current_value = input as u16;
                 new_value = output as u16;
                 // Extend the memory read machine cycle by 1 clock cycle.
                 self.tick(ClockCycle);
-                self.write_octet(destination, output);
+                // Use a `MemoryDirect` write cycle to avoid inserting a duplicate
+                // displacement computation machine cycle.
+                let addr = (self.registers[reg] as i32 + idx as i32) as u16;
+                self.write_octet(MemoryDirect(addr), output);
             }
             _ => unimplemented!(),
         }
