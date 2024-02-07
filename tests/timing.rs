@@ -1,5 +1,5 @@
-use hacchi::cpu::ClockEdges;
-use hacchi::cpu::{RegisterPairType, SingleRegisterType, Z80};
+use dez80::register::*;
+use hacchi::cpu::{ClockEdges, Z80};
 use test_case::test_case;
 
 /// Runs an instruction fetch-decode-execute cycle and validates the total duration in clock cycles.
