@@ -7,8 +7,8 @@ use crate::memory::*;
 pub use clock::ClockEdges;
 use clock::*;
 pub use common::*;
-use dez80::instruction::*;
 pub use dez80::*;
+use dez80::{instruction::*, register::*};
 use storage::*;
 
 pub enum Z80Variant {
@@ -44,7 +44,7 @@ impl<'a> Default for Z80<'a> {
         Z80 {
             clock: Default::default(),
             registers: Default::default(),
-            decoder: InstructionDecoder::new(),
+            decoder: Default::default(),
             instruction: Default::default(),
             wait: false,
             busreq: false,
@@ -242,7 +242,7 @@ impl<'a> Z80<'a> {
                     self.tick(MachineCycle);
                     self.fetch_with_overlapped_displacement()
                 }
-                RootOperand | ExtendedOperand | IndexedOperand | IndexedBitwiseOperand => {
+                _ => {
                     self.tick(MachineCycle);
                     self.fetch_operand()
                 }
