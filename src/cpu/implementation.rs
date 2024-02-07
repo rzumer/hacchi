@@ -53,16 +53,6 @@ impl<'a> Z80<'a> {
                 self.memory.read_byte(addr)
             }
             MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
-                // Before the actual memory read, an internal 5T machine cycle
-                // is executed to compute the relative address.
-                self.tick(MachineCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                // The memory read can now be performed.
-                // TODO: Technically, we should load the absolute address into WZ
-                // progressively, then read from memory using `MemoryIndirect(WZ)`.
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 self.tick(MachineCycle);
                 self.mreq = true;
@@ -192,13 +182,6 @@ impl<'a> Z80<'a> {
                 self.mreq = false;
             }
             MemoryIndexed(reg, idx) => {
-                // Before the actual memory write, an internal 5T machine cycle
-                // is executed to compute the relative address.
-                self.tick(MachineCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
                 // The memory write can now be performed.
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 self.tick(MachineCycle);
@@ -440,12 +423,10 @@ impl<'a> Z80<'a> {
                 self.write_doublet(destination, new_value);
             }
             (OctetImmediate(_), MemoryIndexed(reg, idx)) => {
-                // Normally, we would use `fetch_with_overlapped_index_displacement()`
-                // as the last fetch cycle for this instruction, but we can't identify
-                // it at decode time.
-                // For now, extend the 3T operand fetch cycle to 5T to match the timing.
-                self.tick(ClockCycle);
-                self.tick(ClockCycle);
+                // This is a special case because it is the only indexed instruction that
+                // has an operand byte following the displacement. As a result, it behaves
+                // like indexed bitwise instructions in that the displacement computation
+                // overlaps with the last fetch cycle.
                 let value = self.read_octet(source);
                 // Use a `MemoryDirect` write cycle to avoid inserting a duplicate
                 // displacement computation machine cycle.
