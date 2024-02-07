@@ -203,6 +203,8 @@ impl<'a> Z80<'a> {
         self.decoder.reset();
 
         // Loop through opcode and operand fetch cycles until the instruction is decodable.
+        // TODO: unhackify this.
+        let mut displaced = false;
         loop {
             use ClockTick::*;
             use DecodingState::*;
@@ -210,7 +212,19 @@ impl<'a> Z80<'a> {
             // Attempt to decode the next instruction and progress according to the decoding state.
             let result = self.decoder.try_decode();
             let Err(state) = result else {
+                // An instruction was decoded successfully.
                 self.instruction = result.unwrap();
+                // If the instruction has a displacement operand, there is 5T machine cycle following
+                // the displacement fetch cycle that is used to compute the effective address.
+                if displaced {
+                    // Add a 5T machine cycle to compute the displacement for indexed instructions.
+                    // TODO: the result is stored in WZ.
+                    self.tick(MachineCycle);
+                    self.tick(ClockCycle);
+                    self.tick(ClockCycle);
+                    self.tick(ClockCycle);
+                    self.tick(ClockCycle);
+                }
                 break;
             };
 
@@ -221,28 +235,41 @@ impl<'a> Z80<'a> {
                     // Unfortunate hack: DJNZ has an extended M1 cycle prior to
                     // an operand read, so we need to extend it mid-decode.
                     // This is the only place where we definitely know that this
-                    // is a root opcode, so it needs to be done here to avoid
-                    // extending prefixed instructions.
+                    // is a root opcode, and can match the fetched byte, so it needs
+                    // to be done here to avoid extending prefixed instructions.
                     if opcode == 0x10 {
                         self.tick(ClockCycle);
                     }
                     opcode
                 }
                 ExtendedOpcode | IndexedOpcode | BitwiseOpcode => {
-                    // All opcode fetch cycles, including multi-byte opcodes, are considered to be M1.
-                    // Thus, reset the machine cycle counter if we need to fetch an opcode.
+                    // We need to tick the clock here to advance to the next machine cycle,
+                    // but prefixed opcode fetch cycles are categorized as M1 cycles, so we
+                    // do not want to increment the machine cycle count.
+                    // By setting it to 0, we can let the clock increment it back to 1.
                     // Indexed bitwise instruction opcodes are excluded, as they are technically
                     // memory read cycles, and do not set the M1 output line or refresh memory.
                     self.clock.machine_cycle = 0;
                     self.tick(MachineCycle);
                     self.fetch_opcode()
                 }
-                IndexedBitwiseOpcode => {
-                    // This is an internal 5T cycle for displacement computation with a parallel opcode fetch.
+                IndexedOperand | IndexedBitwiseOpcode if displaced => {
+                    // This is an internal 5T cycle for displacement computation with a parallel memory read.
+                    displaced = false;
                     self.tick(MachineCycle);
                     self.fetch_with_overlapped_displacement()
                 }
+                IndexedDisplacement | IndexedBitwiseDisplacement => {
+                    // A displacement fetch is a regular operand read, but we track it to ensure
+                    // that the displacement computation machine cycle is inserted at the right time.
+                    // We exclude `RootDisplacement` here, because displaced instructions in that
+                    // table are conditional, so the displacement operand may be ignored entirely.
+                    displaced = true;
+                    self.tick(MachineCycle);
+                    self.fetch_operand()
+                }
                 _ => {
+                    // Regular operand fetch.
                     self.tick(MachineCycle);
                     self.fetch_operand()
                 }
