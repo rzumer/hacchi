@@ -568,10 +568,14 @@ impl<'a> Z80<'a> {
 
     pub fn rl(&mut self, destination: Operand) {
         let current_value = self.read_octet(destination);
-        if let MemoryIndirect(HL) = destination {
-            // Extend the memory read machine cycle by 1 clock cycle.
-            self.tick(ClockCycle);
-        }
+        // If there is a memory read, extend the machine cycle by 1 clock cycle.
+        match destination {
+            RegisterImplied(_) => {}
+            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
+                self.tick(ClockCycle)
+            }
+            _ => unimplemented!(),
+        };
         let new_value = current_value << 1 | self.registers.flag(Flag::CARRY) as u8;
         self.write_octet(destination, new_value);
 
@@ -600,10 +604,14 @@ impl<'a> Z80<'a> {
 
     pub fn rlc(&mut self, destination: Operand) {
         let current_value = self.read_octet(destination);
-        if let MemoryIndirect(HL) = destination {
-            // Extend the memory read machine cycle by 1 clock cycle.
-            self.tick(ClockCycle);
-        }
+        // If there is a memory read, extend the machine cycle by 1 clock cycle.
+        match destination {
+            RegisterImplied(_) => {}
+            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
+                self.tick(ClockCycle)
+            }
+            _ => unimplemented!(),
+        };
         let new_value = current_value << 1 | current_value >> 7;
         self.write_octet(destination, new_value);
 
@@ -632,10 +640,14 @@ impl<'a> Z80<'a> {
 
     pub fn rr(&mut self, destination: Operand) {
         let current_value = self.read_octet(destination);
-        if let MemoryIndirect(HL) = destination {
-            // Extend the memory read machine cycle by 1 clock cycle.
-            self.tick(ClockCycle);
-        }
+        // If there is a memory read, extend the machine cycle by 1 clock cycle.
+        match destination {
+            RegisterImplied(_) => {}
+            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
+                self.tick(ClockCycle)
+            }
+            _ => unimplemented!(),
+        };
         let new_value = current_value >> 1 | (self.registers.flag(Flag::CARRY) as u8) << 7;
         self.write_octet(destination, new_value);
 
@@ -662,10 +674,14 @@ impl<'a> Z80<'a> {
 
     pub fn rrc(&mut self, destination: Operand) {
         let current_value = self.read_octet(destination);
-        if let MemoryIndirect(HL) = destination {
-            // Extend the memory read machine cycle by 1 clock cycle.
-            self.tick(ClockCycle);
-        }
+        // If there is a memory read, extend the machine cycle by 1 clock cycle.
+        match destination {
+            RegisterImplied(_) => {}
+            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
+                self.tick(ClockCycle)
+            }
+            _ => unimplemented!(),
+        };
         let new_value = (current_value >> 1) | (current_value << 7);
         self.write_octet(destination, new_value);
 
@@ -682,10 +698,14 @@ impl<'a> Z80<'a> {
     pub fn sla(&mut self, destination: Operand) {
         // SLA: bit 0 is left unset after shifting
         let current_value = self.read_octet(destination);
-        if let MemoryIndirect(HL) = destination {
-            // Extend the memory read machine cycle by 1 clock cycle.
-            self.tick(ClockCycle);
-        }
+        // If there is a memory read, extend the machine cycle by 1 clock cycle.
+        match destination {
+            RegisterImplied(_) => {}
+            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
+                self.tick(ClockCycle)
+            }
+            _ => unimplemented!(),
+        };
         let new_value = current_value << 1;
         self.write_octet(destination, new_value);
 
@@ -702,10 +722,14 @@ impl<'a> Z80<'a> {
     pub fn sll(&mut self, destination: Operand) {
         // SLL: bit 0 is set after shifting
         let current_value = self.read_octet(destination);
-        if let MemoryIndirect(HL) = destination {
-            // Extend the memory read machine cycle by 1 clock cycle.
-            self.tick(ClockCycle);
-        }
+        // If there is a memory read, extend the machine cycle by 1 clock cycle.
+        match destination {
+            RegisterImplied(_) => {}
+            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
+                self.tick(ClockCycle)
+            }
+            _ => unimplemented!(),
+        };
         let new_value = (current_value << 1) | 1;
         self.write_octet(destination, new_value);
 
@@ -722,10 +746,14 @@ impl<'a> Z80<'a> {
     pub fn sra(&mut self, destination: Operand) {
         // SRA: bit 7 is restored to its previous value after shifting
         let current_value = self.read_octet(destination);
-        if let MemoryIndirect(HL) = destination {
-            // Extend the memory read machine cycle by 1 clock cycle.
-            self.tick(ClockCycle);
-        }
+        // If there is a memory read, extend the machine cycle by 1 clock cycle.
+        match destination {
+            RegisterImplied(_) => {}
+            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
+                self.tick(ClockCycle)
+            }
+            _ => unimplemented!(),
+        };
         let new_value = (current_value >> 1) | (current_value & 0b1000_0000);
         self.write_octet(destination, new_value);
 
@@ -741,10 +769,14 @@ impl<'a> Z80<'a> {
     pub fn srl(&mut self, destination: Operand) {
         // SRL: bit 7 is left unset after shifting
         let current_value = self.read_octet(destination);
-        if let MemoryIndirect(HL) = destination {
-            // Extend the memory read machine cycle by 1 clock cycle.
-            self.tick(ClockCycle);
-        }
+        // If there is a memory read, extend the machine cycle by 1 clock cycle.
+        match destination {
+            RegisterImplied(_) => {}
+            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
+                self.tick(ClockCycle)
+            }
+            _ => unimplemented!(),
+        };
         let new_value = current_value >> 1;
         self.write_octet(destination, new_value);
 
