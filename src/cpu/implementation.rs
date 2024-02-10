@@ -9,20 +9,26 @@ use ClockTick::*;
 impl<'a> Z80<'a> {
     fn set_sign_flag(&mut self, value: u16) {
         self.registers.set_flag(Flag::SIGN, value & 0x80 != 0);
+        self.ignore_bit_flags = true;
     }
 
     fn set_zero_flag(&mut self, value: u16) {
         self.registers.set_flag(Flag::ZERO, value == 0);
+        self.ignore_bit_flags = true;
     }
 
     fn set_parity_flag(&mut self, value: u16) {
         self.registers
             .set_flag(Flag::PARITY, value.count_ones() & 1 == 0);
+        self.ignore_bit_flags = true;
     }
 
     fn set_bit_flags(&mut self, value: u16) {
-        self.registers.set_flag(Flag::BIT5, value & 0x20 != 0);
-        self.registers.set_flag(Flag::BIT3, value & 0x08 != 0);
+        self.registers
+            .set_flag(Flag::BIT5, value & 0b0010_0000 != 0);
+        self.registers
+            .set_flag(Flag::BIT3, value & 0b0000_1000 != 0);
+        self.ignore_bit_flags = true;
     }
 
     fn read_octet(&mut self, operand: Operand) -> u8 {
@@ -1188,15 +1194,13 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // MAME documentation in one place states that:
-        // "SCF/CCF X/Y flags is ((flags | A) & 0x28) on SGS/SHARP/ZiLOG NMOS Z80,
-        // (flags & A & 0x28) on NEC NMOS Z80, other models unknown.
-        // However, recent findings say that SCF/CCF X/Y results depend on whether
-        // or not the previous instruction touched the flag register. And the exact
-        // behaviour on NEC Z80 is still unknown."
+        // Variant behavior per Patrik Rak and David Banks c. 2018.
         let bit_flags_mask = match self.variant {
-            Z80Variant::NEC => self.registers[A] & self.registers[F],
-            _ => self.registers[A] | self.registers[F],
+            Z80Variant::NMOS if !self.ignore_bit_flags => self.registers[A] | self.registers[F],
+            Z80Variant::CMOS if !self.ignore_bit_flags => {
+                self.registers[A] | (self.registers[F] & 0b0010_0000)
+            }
+            _ => self.registers[A],
         };
 
         self.set_bit_flags(bit_flags_mask as u16);
@@ -1208,15 +1212,13 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, !current_carry);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // MAME documentation in one place states that:
-        // "SCF/CCF X/Y flags is ((flags | A) & 0x28) on SGS/SHARP/ZiLOG NMOS Z80,
-        // (flags & A & 0x28) on NEC NMOS Z80, other models unknown.
-        // However, recent findings say that SCF/CCF X/Y results depend on whether
-        // or not the previous instruction touched the flag register. And the exact
-        // behaviour on NEC Z80 is still unknown."
+        // Variant behavior per Patrik Rak and David Banks c. 2018.
         let bit_flags_mask = match self.variant {
-            Z80Variant::NEC => self.registers[A] & self.registers[F],
-            _ => self.registers[A] | self.registers[F],
+            Z80Variant::NMOS if !self.ignore_bit_flags => self.registers[A] | self.registers[F],
+            Z80Variant::CMOS if !self.ignore_bit_flags => {
+                self.registers[A] | (self.registers[F] & 0b0010_0000)
+            }
+            _ => self.registers[A],
         };
 
         self.set_bit_flags(bit_flags_mask as u16);
@@ -1663,6 +1665,7 @@ impl<'a> Z80<'a> {
 
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
+        self.ignore_bit_flags = true;
     }
 
     pub fn lddr(&mut self) {
@@ -1750,6 +1753,7 @@ impl<'a> Z80<'a> {
 
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
+        self.ignore_bit_flags = true;
     }
 
     pub fn ldir(&mut self) {
