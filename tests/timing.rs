@@ -667,7 +667,66 @@ use test_case::test_case;
 #[test_case(&[0xEA, 0x55, 0x55], 10; "JP PE, nn")]
 #[test_case(&[0xEB], 4; "EX DE, HL")]
 #[test_case(&[0xEC, 0x55, 0x55], 10; "CALL PE, nn")]
-// 0xED prefix
+#[test_case(&[0xED, 0x40], 12; "IN B, (C)")]
+#[test_case(&[0xED, 0x41], 12; "OUT (C), B")]
+#[test_case(&[0xED, 0x42], 15; "SBC HL, BC")]
+#[test_case(&[0xED, 0x43], 20; "LD (nn), BC")]
+#[test_case(&[0xED, 0x44], 8; "NEG")]
+#[test_case(&[0xED, 0x45], 14; "RETN")]
+#[test_case(&[0xED, 0x46], 8; "IM 0")]
+#[test_case(&[0xED, 0x47], 9; "LD I, A")]
+#[test_case(&[0xED, 0x48], 12; "IN C, (C)")]
+#[test_case(&[0xED, 0x49], 12; "OUT (C), C")]
+#[test_case(&[0xED, 0x4A], 15; "ADC HL, BC")]
+#[test_case(&[0xED, 0x4B], 20; "LD BC, (nn)")]
+#[test_case(&[0xED, 0x4D], 14; "RETI")]
+#[test_case(&[0xED, 0x4F], 9; "LD R, A")]
+#[test_case(&[0xED, 0x50], 12; "IN D, (C)")]
+#[test_case(&[0xED, 0x51], 12; "OUT (C), D")]
+#[test_case(&[0xED, 0x52], 15; "SBC HL, DE")]
+#[test_case(&[0xED, 0x53], 20; "LD (nn), DE")]
+#[test_case(&[0xED, 0x56], 8; "IM 1")]
+#[test_case(&[0xED, 0x57], 9; "LD A, I")]
+#[test_case(&[0xED, 0x58], 12; "IN E, (C)")]
+#[test_case(&[0xED, 0x59], 12; "OUT (C), E")]
+#[test_case(&[0xED, 0x5A], 15; "ADC HL, DE")]
+#[test_case(&[0xED, 0x5B], 20; "LD DE, (nn)")]
+#[test_case(&[0xED, 0x5E], 8; "IM 2")]
+#[test_case(&[0xED, 0x5F], 9; "LD A, R")]
+#[test_case(&[0xED, 0x60], 12; "IN H, (C)")]
+#[test_case(&[0xED, 0x61], 12; "OUT (C), H")]
+#[test_case(&[0xED, 0x62], 15; "SBC HL, HL")]
+#[test_case(&[0xED, 0x63, 0x55, 0x55], 20; "ED LD (nn), HL")]
+#[test_case(&[0xED, 0x67], 18; "RRD")]
+#[test_case(&[0xED, 0x68], 12; "IN L, (C)")]
+#[test_case(&[0xED, 0x69], 12; "OUT (C), L")]
+#[test_case(&[0xED, 0x6A], 15; "ADC HL, HL")]
+#[test_case(&[0xED, 0x6B, 0x55, 0x55], 20; "ED LD HL, (nn)")]
+#[test_case(&[0xED, 0x6F], 18; "RLD")]
+#[test_case(&[0xED, 0x70], 12; "IN (C)")]
+#[test_case(&[0xED, 0x71], 12; "OUT (C), 0")]
+#[test_case(&[0xED, 0x72], 15; "SBC HL, SP")]
+#[test_case(&[0xED, 0x73], 20; "LD (nn), SP")]
+#[test_case(&[0xED, 0x78], 12; "IN A, (C)")]
+#[test_case(&[0xED, 0x79], 12; "OUT (C), A")]
+#[test_case(&[0xED, 0x7A], 15; "ADC HL, SP")]
+#[test_case(&[0xED, 0x7B], 20; "LD SP, (nn)")]
+#[test_case(&[0xED, 0xA0], 16; "LDI")]
+#[test_case(&[0xED, 0xA1], 16; "CPI")]
+#[test_case(&[0xED, 0xA2], 16; "INI")]
+#[test_case(&[0xED, 0xA3], 16; "OUTI")]
+#[test_case(&[0xED, 0xA8], 16; "LDD")]
+#[test_case(&[0xED, 0xA9], 16; "CPD")]
+#[test_case(&[0xED, 0xAA], 16; "IND")]
+#[test_case(&[0xED, 0xAB], 16; "OUTD")]
+#[test_case(&[0xED, 0xB0], 21; "LDIR")]
+#[test_case(&[0xED, 0xB1], 21; "CPIR")]
+#[test_case(&[0xED, 0xB2], 21; "INIR")]
+#[test_case(&[0xED, 0xB3], 21; "OTIR")]
+#[test_case(&[0xED, 0xB8], 21; "LDDR")]
+#[test_case(&[0xED, 0xB9], 21; "CPDR")]
+#[test_case(&[0xED, 0xBA], 21; "INDR")]
+#[test_case(&[0xED, 0xBB], 21; "OTDR")]
 #[test_case(&[0xEE, 0x55], 7; "XOR n")]
 #[test_case(&[0xEF], 11; "RST 0x28")]
 #[test_case(&[0xF0, 0x55], 11; "RET P")]
@@ -692,6 +751,7 @@ use test_case::test_case;
 #[test_case(&[0xDD, 0xED, 0x40], 16; "IN B, (c) with IX prefix")]
 #[test_case(&[0xDD, 0xFD, 0xDD, 0xDD, 0x00], 20; "NOP with prefix chain")]
 #[test_case(&[0x06, 0x55, 0x05], 7; "LD B, n with extra byte")]
+#[test_case(&[0xED, 0x33], 8; "Invalid extended instruction")]
 fn test_instruction_duration(opcode: &[u8], expected: usize) {
     let mut cpu = Z80::default();
     cpu.reset();
@@ -713,15 +773,48 @@ fn test_instruction_duration(opcode: &[u8], expected: usize) {
     assert_eq!(ClockEdges::from_cycles(expected), total_edges);
 }
 
-#[test]
-fn djnz_d_false() {
-    // Test the DJNZ d instruction when the B register is zero
-    // after being decremented.
-    let opcode = &[0x10, 0x55];
-    let expected = 8;
+/// Runs a conditional instruction fetch-decode-execute cycle that results
+/// in an early exit if B is zero after being decremented once, and
+/// validates the total duration of this early exit case in clock cycles.
+#[test_case(&[0x10, 0x55], 8; "DJNZ d")]
+#[test_case(&[0xED, 0xB2], 16; "INIR")]
+#[test_case(&[0xED, 0xB3], 16; "OTIR")]
+#[test_case(&[0xED, 0xBA], 16; "INDR")]
+#[test_case(&[0xED, 0xBB], 16; "OTDR")]
+fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
     let mut cpu = Z80::default();
+    cpu.reset();
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[SingleRegisterType::B] = 1;
+    for i in 0..opcode.len() {
+        cpu.memory.write_byte(
+            cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
+            opcode[i],
+        );
+    }
+
+    let mut total_edges = ClockEdges(0);
+    cpu.sync = Box::new(|edges| {
+        total_edges += edges;
+    });
+    cpu.step();
+    drop(cpu);
+
+    assert_eq!(ClockEdges::from_cycles(expected), total_edges);
+}
+
+/// Runs a conditional instruction fetch-decode-execute cycle that results
+/// in an early exit if BC is zero after being decremented once, and
+/// validates the total duration of this early exit case in clock cycles.
+#[test_case(&[0xED, 0xB0], 16; "LDIR")]
+#[test_case(&[0xED, 0xB1], 16; "CPIR")]
+#[test_case(&[0xED, 0xB8], 16; "LDDR")]
+#[test_case(&[0xED, 0xB9], 16; "CPDR")]
+fn test_instruction_duration_bcz_early_exit(opcode: &[u8], expected: usize) {
+    let mut cpu = Z80::default();
+    cpu.reset();
+    cpu.registers[RegisterPairType::PC] = 0;
+    cpu.registers[RegisterPairType::BC] = 1;
     for i in 0..opcode.len() {
         cpu.memory.write_byte(
             cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
