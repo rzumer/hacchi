@@ -149,6 +149,7 @@ impl<'a> Z80<'a> {
 
     fn write_octet(&mut self, operand: Operand, value: u8) {
         match operand {
+            OctetImmediate(_) | OctetImplied(_) => unimplemented!(),
             RegisterImplied(reg) => self.registers[reg] = value,
             RegisterImpliedBit(reg, bit) => {
                 if value != 0 {
@@ -262,6 +263,7 @@ impl<'a> Z80<'a> {
 
     fn write_doublet(&mut self, operand: Operand, value: u16) {
         match operand {
+            DoubletImmediate(_) => unimplemented!(),
             RegisterPairImplied(reg) => self.registers[reg] = value,
             MemoryDirect(val) => {
                 self.write_octet(MemoryDirect(val), value as u8);
@@ -272,10 +274,7 @@ impl<'a> Z80<'a> {
                 self.write_octet(MemoryDirect(addr), value as u8);
                 self.write_octet(MemoryDirect(addr.wrapping_add(1)), (value >> 8) as u8);
             }
-            MemoryIndexedAndRegister(reg_in, idx, reg_out) => {
-                self.write_doublet(MemoryIndexed(reg_in, idx), value);
-                self.write_doublet(RegisterImplied(reg_out), value);
-            }
+            ProgramCounterRelative(_) => unimplemented!(),
             _ => self.write_octet(operand, value as u8),
         }
     }
