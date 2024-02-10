@@ -902,7 +902,19 @@ impl<'a> Z80<'a> {
                 self.set_bit_flags(new_value as u16);
             }
             RegisterPairImplied(_) => {
+                // The arithmetic operation spans two internal machine cycles of 4 and 3 clock cycles, respectively.
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
                 let values = (self.read_doublet(source), self.read_doublet(destination));
+                self.registers[WZ] = values.1.wrapping_add(1);
+                self.tick(ClockCycle);
+                // The low byte is set to the destination here, but since this is between registers,
+                // the operation is not timing-sensitive and we can defer the whole operation to the
+                // next machine cycle.
+                self.tick(ClockCycle);
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
                 let (new_value, mut overflow) = values.1.overflowing_add(
                     values
                         .0
@@ -912,8 +924,6 @@ impl<'a> Z80<'a> {
                     overflow = true;
                 }
                 self.write_doublet(destination, new_value);
-
-                self.registers[WZ] = values.1.wrapping_add(1);
 
                 self.registers.set_flag(
                     Flag::HALF_CARRY,
@@ -985,13 +995,24 @@ impl<'a> Z80<'a> {
                 self.set_bit_flags(new_value as u16);
             }
             RegisterPairImplied(_) => {
+                // The arithmetic operation spans two internal machine cycles of 4 and 3 clock cycles, respectively.
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
                 let values = (self.read_doublet(source), self.read_doublet(destination));
+                self.registers[WZ] = values.1.wrapping_add(1);
+                self.tick(ClockCycle);
+                // The low byte is set to the destination here, but since this is between registers,
+                // the operation is not timing-sensitive and we can defer the whole operation to the
+                // next machine cycle.
+                self.tick(ClockCycle);
+                self.tick(MachineCycle);
+                self.tick(ClockCycle);
+                self.tick(ClockCycle);
                 let new_value = values
                     .1
                     .wrapping_sub(values.0)
                     .wrapping_sub(self.registers.flag(Flag::CARRY) as u16);
                 self.write_doublet(destination, new_value);
-                self.registers[WZ] = values.1.wrapping_add(1);
 
                 self.registers.set_flag(
                     Flag::CARRY,
@@ -1366,15 +1387,20 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rld(&mut self) {
-        let mem_value = self.read_doublet(MemoryIndirect(HL));
+        let mem_value = self.read_octet(MemoryIndirect(HL));
         self.registers[WZ] = self.registers[HL].wrapping_add(1);
 
-        // Only the first byte in memory needs to be modified.
-        let new_value =
-            ((mem_value as u8) << 4 | self.registers[A] & 0x0F) as u16 | mem_value & 0xFF00;
-        self.write_doublet(MemoryIndirect(HL), new_value);
+        // Computations are performed in a 4T internal machine cycle.
+        self.tick(MachineCycle);
+        self.tick(ClockCycle);
+        self.tick(ClockCycle);
+        self.tick(ClockCycle);
+        self.write_octet(
+            MemoryIndirect(HL),
+            mem_value << 4 | self.registers[A] & 0x0F,
+        );
 
-        self.registers[A] = self.registers[A] & 0xF0 | mem_value as u8 >> 4;
+        self.registers[A] = self.registers[A] & 0xF0 | mem_value >> 4;
 
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.registers.set_flag(Flag::HALF_CARRY, false);
@@ -1385,15 +1411,17 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rrd(&mut self) {
-        let mem_value = self.read_doublet(MemoryIndirect(HL));
+        let mem_value = self.read_octet(MemoryIndirect(HL));
         self.registers[WZ] = self.registers[HL].wrapping_add(1);
 
-        // Only the first byte in memory needs to be modified.
-        let new_value =
-            ((mem_value as u8) >> 4 | self.registers[A] << 4) as u16 | mem_value & 0xFF00;
-        self.write_doublet(MemoryIndirect(HL), new_value);
+        // Computations are performed in a 4T internal machine cycle.
+        self.tick(MachineCycle);
+        self.tick(ClockCycle);
+        self.tick(ClockCycle);
+        self.tick(ClockCycle);
+        self.write_octet(MemoryIndirect(HL), mem_value >> 4 | self.registers[A] << 4);
 
-        self.registers[A] = self.registers[A] & 0xF0 | mem_value as u8 & 0x0F;
+        self.registers[A] = self.registers[A] & 0xF0 | mem_value & 0x0F;
 
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.registers.set_flag(Flag::HALF_CARRY, false);
@@ -1404,11 +1432,13 @@ impl<'a> Z80<'a> {
     }
 
     pub fn outd(&mut self) {
-        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
+        // Extend the final opcode fetch cycle by 1 clock cycle.
+        self.tick(ClockCycle);
 
         self.registers[B] = self.registers[B].wrapping_sub(1);
         self.registers[WZ] = self.registers[BC].wrapping_sub(1);
 
+        let mem_value = self.read_octet(MemoryIndirect(HL));
         self.write_octet(PortIndirect(C), mem_value);
 
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
@@ -1430,19 +1460,27 @@ impl<'a> Z80<'a> {
         self.outd();
 
         if self.registers[B] != 0 {
+            // The instruction is repeated by reverting PC to the start of the instruction
+            // in a 5T internal machine cycle.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
         }
     }
 
     pub fn ind(&mut self) {
-        let port_value = self.read_doublet(PortIndirect(C)) as u8;
+        // Extend the final opcode fetch cycle by 1 clock cycle.
+        self.tick(ClockCycle);
 
         self.registers[WZ] = self.registers[BC].wrapping_sub(1);
         self.registers[B] = self.registers[B].wrapping_sub(1);
 
-        let mem_value = self.read_doublet(MemoryIndirect(HL));
-        self.write_doublet(MemoryIndirect(HL), mem_value | (port_value as u16));
+        let port_value = self.read_octet(PortIndirect(C));
+        self.write_octet(MemoryIndirect(HL), port_value);
 
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
 
@@ -1463,17 +1501,26 @@ impl<'a> Z80<'a> {
         self.ind();
 
         if self.registers[B] != 0 {
+            // The instruction is repeated by reverting PC to the start of the instruction
+            // in a 5T internal machine cycle.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
         }
     }
 
     pub fn outi(&mut self) {
-        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
+        // Extend the final opcode fetch cycle by 1 clock cycle.
+        self.tick(ClockCycle);
 
         self.registers[B] = self.registers[B].wrapping_sub(1);
         self.registers[WZ] = self.registers[BC].wrapping_add(1);
 
+        let mem_value = self.read_octet(MemoryIndirect(HL));
         self.write_octet(PortIndirect(C), mem_value);
 
         self.registers[HL] = self.registers[HL].wrapping_add(1);
@@ -1495,19 +1542,27 @@ impl<'a> Z80<'a> {
         self.outi();
 
         if self.registers[B] != 0 {
+            // The instruction is repeated by reverting PC to the start of the instruction
+            // in a 5T internal machine cycle.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
         }
     }
 
     pub fn ini(&mut self) {
-        let port_value = self.read_doublet(PortIndirect(C)) as u8;
+        // Extend the final opcode fetch cycle by 1 clock cycle.
+        self.tick(ClockCycle);
 
         self.registers[WZ] = self.registers[BC].wrapping_add(1);
         self.registers[B] = self.registers[B].wrapping_sub(1);
 
-        let mem_value = self.read_doublet(MemoryIndirect(HL));
-        self.write_doublet(MemoryIndirect(HL), mem_value | (port_value as u16));
+        let port_value = self.read_octet(PortIndirect(C));
+        self.write_octet(MemoryIndirect(HL), port_value);
 
         self.registers[HL] = self.registers[HL].wrapping_add(1);
 
@@ -1528,18 +1583,31 @@ impl<'a> Z80<'a> {
         self.ini();
 
         if self.registers[B] != 0 {
+            // The instruction is repeated by reverting PC to the start of the instruction
+            // in a 5T internal machine cycle.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
         }
     }
 
     pub fn cpd(&mut self) {
-        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
+        let mem_value = self.read_octet(MemoryIndirect(HL));
         let mut new_value = self.registers[A].wrapping_sub(mem_value);
 
         self.registers[WZ] = self.registers[WZ].wrapping_sub(1);
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
+
+        self.tick(MachineCycle);
+        self.tick(ClockCycle);
+        self.tick(ClockCycle);
         self.registers[BC] = self.registers[BC].wrapping_sub(1);
+        self.tick(ClockCycle);
+        self.tick(ClockCycle);
 
         self.set_sign_flag(new_value as u16);
         self.set_zero_flag(new_value as u16);
@@ -1562,17 +1630,22 @@ impl<'a> Z80<'a> {
         self.cpd();
 
         if self.registers.flag(Flag::OVERFLOW) && !self.registers.flag(Flag::ZERO) {
+            // The instruction is repeated by reverting PC to the start of the instruction
+            // in a 5T internal machine cycle.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
         }
     }
 
     pub fn ldd(&mut self) {
-        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
-        // Only the first byte in memory needs to be modified.
-        let new_value = (self.read_doublet(MemoryIndirect(DE)) & 0xFF00) | (mem_value as u16);
-        self.write_doublet(MemoryIndirect(DE), new_value);
+        let mem_value = self.read_octet(MemoryIndirect(HL));
+        self.write_octet(MemoryIndirect(DE), mem_value);
 
         let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
         self.registers
@@ -1584,7 +1657,9 @@ impl<'a> Z80<'a> {
 
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
         self.registers[DE] = self.registers[DE].wrapping_sub(1);
+        self.tick(ClockCycle);
         self.registers[BC] = self.registers[BC].wrapping_sub(1);
+        self.tick(ClockCycle);
 
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
@@ -1594,19 +1669,32 @@ impl<'a> Z80<'a> {
         self.ldd();
 
         if self.registers.flag(Flag::OVERFLOW) {
+            // The instruction is repeated by reverting PC to the start of the instruction
+            // in a 5T internal machine cycle.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
         }
     }
 
     pub fn cpi(&mut self) {
-        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
+        let mem_value = self.read_octet(MemoryIndirect(HL));
         let mut new_value = self.registers[A].wrapping_sub(mem_value);
 
         self.registers[WZ] = self.registers[WZ].wrapping_add(1);
         self.registers[HL] = self.registers[HL].wrapping_add(1);
+
+        self.tick(MachineCycle);
+        self.tick(ClockCycle);
+        self.tick(ClockCycle);
         self.registers[BC] = self.registers[BC].wrapping_sub(1);
+        self.tick(ClockCycle);
+        self.tick(ClockCycle);
 
         self.set_sign_flag(new_value as u16);
         self.set_zero_flag(new_value as u16);
@@ -1629,17 +1717,22 @@ impl<'a> Z80<'a> {
         self.cpi();
 
         if self.registers.flag(Flag::OVERFLOW) && !self.registers.flag(Flag::ZERO) {
+            // The instruction is repeated by reverting PC to the start of the instruction
+            // in a 5T internal machine cycle.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
         }
     }
 
     pub fn ldi(&mut self) {
-        let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
-        // Only the first byte in memory needs to be modified.
-        let new_value = (self.read_doublet(MemoryIndirect(DE)) & 0xFF00) | (mem_value as u16);
-        self.write_doublet(MemoryIndirect(DE), new_value);
+        let mem_value = self.read_octet(MemoryIndirect(HL));
+        self.write_octet(MemoryIndirect(DE), mem_value);
 
         let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
         self.registers
@@ -1651,7 +1744,9 @@ impl<'a> Z80<'a> {
 
         self.registers[HL] = self.registers[HL].wrapping_add(1);
         self.registers[DE] = self.registers[DE].wrapping_add(1);
+        self.tick(ClockCycle);
         self.registers[BC] = self.registers[BC].wrapping_sub(1);
+        self.tick(ClockCycle);
 
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
@@ -1661,9 +1756,16 @@ impl<'a> Z80<'a> {
         self.ldi();
 
         if self.registers.flag(Flag::OVERFLOW) {
+            // The instruction is repeated by reverting PC to the start of the instruction
+            // in a 5T internal machine cycle.
+            self.tick(MachineCycle);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
             let pc_value = self.registers[PC];
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.registers[WZ] = pc_value.wrapping_sub(1);
+            self.tick(ClockCycle);
+            self.tick(ClockCycle);
         }
     }
 }
