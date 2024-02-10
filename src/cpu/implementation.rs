@@ -1379,7 +1379,7 @@ impl<'a> Z80<'a> {
     pub fn outd(&mut self) {
         let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
 
-        self.registers[B] -= 1;
+        self.registers[B] = self.registers[B].wrapping_sub(1);
 
         let bc_value = self.registers[BC];
         self.registers[WZ] = bc_value.wrapping_sub(1);
@@ -1394,7 +1394,7 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t = (mem_value as u16) + (self.registers[L] as u16); // from MAME (TODO: document)
+        let t = (mem_value as u16).wrapping_add(self.registers[L] as u16); // from MAME (TODO: document)
         let set_carry_flags = t & 0x100 != 0;
         self.registers
             .set_flag(Flag::SUBTRACT, mem_value & 0x80 != 0);
@@ -1418,7 +1418,7 @@ impl<'a> Z80<'a> {
         let bc_value = self.registers[BC];
         self.registers[WZ] = bc_value.wrapping_sub(1);
 
-        self.registers[B] -= 1;
+        self.registers[B] = self.registers[B].wrapping_sub(1);
 
         let mem_value = self.read_doublet(MemoryIndirect(HL));
         self.write_doublet(MemoryIndirect(HL), mem_value | (port_value as u16));
@@ -1430,7 +1430,7 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t = (self.registers[C].wrapping_sub(1)) as u16 + port_value as u16; // from MAME (TODO: document)
+        let t = (self.registers[C].wrapping_sub(1) as u16).wrapping_add(port_value as u16); // from MAME (TODO: document)
         let set_carry_flags = t & 0x100 != 0;
         self.registers
             .set_flag(Flag::SUBTRACT, port_value & 0x80 != 0);
@@ -1451,7 +1451,7 @@ impl<'a> Z80<'a> {
     pub fn outi(&mut self) {
         let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
 
-        self.registers[B] -= 1;
+        self.registers[B] = self.registers[B].wrapping_sub(1);
 
         let bc_value = self.registers[BC];
         self.registers[WZ] = bc_value.wrapping_add(1);
@@ -1466,7 +1466,7 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t = (mem_value as u16) + (self.registers[L] as u16); // from MAME (TODO: document)
+        let t: u16 = (mem_value as u16).wrapping_add(self.registers[L] as u16); // from MAME (TODO: document)
         let set_carry_flags = t & 0x100 != 0;
         self.registers
             .set_flag(Flag::SUBTRACT, mem_value & 0x80 != 0);
@@ -1490,7 +1490,7 @@ impl<'a> Z80<'a> {
         let bc_value = self.registers[BC];
         self.registers[WZ] = bc_value.wrapping_add(1);
 
-        self.registers[B] -= 1;
+        self.registers[B] = self.registers[B].wrapping_sub(1);
 
         let mem_value = self.read_doublet(MemoryIndirect(HL));
         self.write_doublet(MemoryIndirect(HL), mem_value | (port_value as u16));
@@ -1502,7 +1502,7 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t = (self.registers[C].wrapping_sub(1)) as u16 + port_value as u16; // from MAME (TODO: document)
+        let t = (self.registers[C].wrapping_sub(1) as u16).wrapping_add(port_value as u16); // from MAME (TODO: document)
         let set_carry_flags = t & 0x100 != 0;
         self.registers
             .set_flag(Flag::SUBTRACT, port_value & 0x80 != 0);
@@ -1539,7 +1539,7 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::SUBTRACT, true);
 
         if set_half_carry {
-            new_value -= 1;
+            new_value = new_value.wrapping_sub(1);
         }
 
         self.registers.set_flag(Flag::BIT5, new_value & 0x02 != 0);
@@ -1612,7 +1612,7 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::SUBTRACT, true);
 
         if set_half_carry {
-            new_value -= 1;
+            new_value = new_value.wrapping_sub(1);
         }
 
         self.registers.set_flag(Flag::BIT5, new_value & 0x02 != 0);
