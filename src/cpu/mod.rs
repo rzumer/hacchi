@@ -11,6 +11,7 @@ pub use dez80::*;
 use dez80::{instruction::*, register::*};
 use storage::*;
 
+#[derive(PartialEq)]
 pub enum Z80Variant {
     NMOS, // Most Zilog and compatible NMOS-based CPUs
     CMOS, // Most Zilog and compatible CMOS-based CPUs
@@ -23,6 +24,7 @@ pub struct Z80<'a> {
     pub registers: RegisterSet,
     decoder: InstructionDecoder,
     instruction: Instruction, // Last decoded instruction
+    ignore_bit_flags: bool,   // Whether to ignore bit flags in the next instruction
     pub wait: bool,           // WAIT input line
     pub busreq: bool,         // Bus request input line
     pub busack: bool,         // Bus acknowledge output line
@@ -46,6 +48,7 @@ impl<'a> Default for Z80<'a> {
             registers: Default::default(),
             decoder: Default::default(),
             instruction: Default::default(),
+            ignore_bit_flags: false,
             wait: false,
             busreq: false,
             busack: false,
@@ -275,6 +278,15 @@ impl<'a> Z80<'a> {
                 }
             };
             self.decoder.push_byte(byte);
+        }
+
+        // Reset `ignore_bit_flags` if the instruction that is about to execute is not SCF/CCF.
+        // This field is true if the last executed instruction manipulated flags, and affects
+        // how SCF/CCF set bit flags themselves due to overlapping execution. That means it is
+        // only valid throughout the execution of the following instruction, and must be reset
+        // during each instruction cycle once it is no longer relevant.
+        if self.instruction.r#type != Scf && self.instruction.r#type != Ccf {
+            self.ignore_bit_flags = false;
         }
 
         // An instruction has been decoded, now execute it. At this time we are still in M1.
