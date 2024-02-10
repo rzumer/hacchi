@@ -74,7 +74,7 @@ fn bench_instruction_length(c: &mut Criterion) {
         0xFD, 0xCB, 0x33, 0x46, // BIT 0, (IY + 0x33)
     ];
 
-    let instructions = Instruction::decode_all(&mut INSTRUCTION_STREAM);
+    let instructions = Instruction::decode_all(&mut &INSTRUCTION_STREAM[..]);
 
     c.bench_function("Instruction::length", |b| {
         b.iter(|| {
