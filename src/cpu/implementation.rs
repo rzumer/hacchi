@@ -1410,8 +1410,7 @@ impl<'a> Z80<'a> {
         self.registers[B] = self.registers[B].wrapping_sub(1);
         self.registers[WZ] = self.registers[BC].wrapping_sub(1);
 
-        let value = self.read_doublet(PortIndirect(C));
-        self.write_doublet(OctetImmediate(mem_value), value);
+        self.write_octet(PortIndirect(C), mem_value);
 
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
 
@@ -1476,8 +1475,7 @@ impl<'a> Z80<'a> {
         self.registers[B] = self.registers[B].wrapping_sub(1);
         self.registers[WZ] = self.registers[BC].wrapping_add(1);
 
-        let value = self.read_doublet(PortIndirect(C));
-        self.write_doublet(OctetImmediate(mem_value), value);
+        self.write_octet(PortIndirect(C), mem_value);
 
         self.registers[HL] = self.registers[HL].wrapping_add(1);
 
@@ -3842,6 +3840,26 @@ mod tests {
         assert_eq!(0x00, cpu.memory.read_byte(0x1000));
         assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
+
+    #[test]
+    fn outi() {
+        let mut cpu = Z80::default();
+        cpu.registers[C] = 0x23;
+        cpu.registers[B] = 0x12;
+        cpu.registers[HL] = 0x1000;
+        cpu.ports[0x23] = 0x11;
+        cpu.memory.write_byte(0x1000, 0x34);
+
+        cpu.outi();
+        assert_eq!(0x11, cpu.registers[B]);
+        assert_eq!(0x1001, cpu.registers[HL]);
+        assert_eq!(0x34, cpu.ports[0x23]);
+        assert_eq!(0x34, cpu.memory.read_byte(0x1000));
+        // Per Sean Young, official documentation regarding flags for this instruction is incorrect.
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    // TODO: Test the other instructions that use the I/O ports.
 
     #[test]
     fn rotate_indexed_memory_and_register() {
