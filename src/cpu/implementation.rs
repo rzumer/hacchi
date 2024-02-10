@@ -1355,23 +1355,20 @@ impl<'a> Z80<'a> {
 
     pub fn reti(&mut self) {
         self.pop(RegisterPairImplied(PC));
-        let pc_value = self.registers[PC];
-        self.registers[WZ] = pc_value;
+        self.registers[WZ] = self.registers[PC];
         self.iff1 = self.iff2;
         // TODO: a device must be signalled (see MAME)
     }
 
     pub fn retn(&mut self) {
         self.pop(RegisterPairImplied(PC));
-        let pc_value = self.registers[PC];
-        self.registers[WZ] = pc_value;
+        self.registers[WZ] = self.registers[PC];
         self.iff1 = self.iff2;
     }
 
     pub fn rld(&mut self) {
         let mem_value = self.read_doublet(MemoryIndirect(HL));
-        let hl_value = self.registers[HL];
-        self.registers[WZ] = hl_value.wrapping_add(1);
+        self.registers[WZ] = self.registers[HL].wrapping_add(1);
 
         // Only the first byte in memory needs to be modified.
         let new_value =
@@ -1390,8 +1387,7 @@ impl<'a> Z80<'a> {
 
     pub fn rrd(&mut self) {
         let mem_value = self.read_doublet(MemoryIndirect(HL));
-        let hl_value = self.registers[HL];
-        self.registers[WZ] = hl_value.wrapping_add(1);
+        self.registers[WZ] = self.registers[HL].wrapping_add(1);
 
         // Only the first byte in memory needs to be modified.
         let new_value =
@@ -1412,15 +1408,12 @@ impl<'a> Z80<'a> {
         let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
 
         self.registers[B] = self.registers[B].wrapping_sub(1);
-
-        let bc_value = self.registers[BC];
-        self.registers[WZ] = bc_value.wrapping_sub(1);
+        self.registers[WZ] = self.registers[BC].wrapping_sub(1);
 
         let value = self.read_doublet(PortIndirect(C));
         self.write_doublet(OctetImmediate(mem_value), value);
 
-        let hl_value = self.registers[HL];
-        self.registers[HL] = hl_value.wrapping_sub(1);
+        self.registers[HL] = self.registers[HL].wrapping_sub(1);
 
         self.set_zero_flag(self.registers[B] as u16);
         self.set_sign_flag(self.registers[B] as u16);
@@ -1447,16 +1440,13 @@ impl<'a> Z80<'a> {
     pub fn ind(&mut self) {
         let port_value = self.read_doublet(PortIndirect(C)) as u8;
 
-        let bc_value = self.registers[BC];
-        self.registers[WZ] = bc_value.wrapping_sub(1);
-
+        self.registers[WZ] = self.registers[BC].wrapping_sub(1);
         self.registers[B] = self.registers[B].wrapping_sub(1);
 
         let mem_value = self.read_doublet(MemoryIndirect(HL));
         self.write_doublet(MemoryIndirect(HL), mem_value | (port_value as u16));
 
-        let hl_value = self.registers[HL];
-        self.registers[HL] = hl_value.wrapping_sub(1);
+        self.registers[HL] = self.registers[HL].wrapping_sub(1);
 
         self.set_zero_flag(self.registers[B] as u16);
         self.set_sign_flag(self.registers[B] as u16);
@@ -1484,15 +1474,12 @@ impl<'a> Z80<'a> {
         let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
 
         self.registers[B] = self.registers[B].wrapping_sub(1);
-
-        let bc_value = self.registers[BC];
-        self.registers[WZ] = bc_value.wrapping_add(1);
+        self.registers[WZ] = self.registers[BC].wrapping_add(1);
 
         let value = self.read_doublet(PortIndirect(C));
         self.write_doublet(OctetImmediate(mem_value), value);
 
-        let hl_value = self.registers[HL];
-        self.registers[HL] = hl_value.wrapping_add(1);
+        self.registers[HL] = self.registers[HL].wrapping_add(1);
 
         self.set_zero_flag(self.registers[B] as u16);
         self.set_sign_flag(self.registers[B] as u16);
@@ -1519,16 +1506,13 @@ impl<'a> Z80<'a> {
     pub fn ini(&mut self) {
         let port_value = self.read_doublet(PortIndirect(C)) as u8;
 
-        let bc_value = self.registers[BC];
-        self.registers[WZ] = bc_value.wrapping_add(1);
-
+        self.registers[WZ] = self.registers[BC].wrapping_add(1);
         self.registers[B] = self.registers[B].wrapping_sub(1);
 
         let mem_value = self.read_doublet(MemoryIndirect(HL));
         self.write_doublet(MemoryIndirect(HL), mem_value | (port_value as u16));
 
-        let hl_value = self.registers[HL];
-        self.registers[HL] = hl_value.wrapping_add(1);
+        self.registers[HL] = self.registers[HL].wrapping_add(1);
 
         self.set_zero_flag(self.registers[B] as u16);
         self.set_sign_flag(self.registers[B] as u16);
@@ -1556,12 +1540,9 @@ impl<'a> Z80<'a> {
         let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
         let mut new_value = self.registers[A].wrapping_sub(mem_value);
 
-        let wz_value = self.registers[WZ];
-        self.registers[WZ] = wz_value.wrapping_sub(1);
-        let hl_value = self.registers[HL];
-        self.registers[HL] = hl_value.wrapping_sub(1);
-        let bc_value = self.registers[BC];
-        self.registers[BC] = bc_value.wrapping_sub(1);
+        self.registers[WZ] = self.registers[WZ].wrapping_sub(1);
+        self.registers[HL] = self.registers[HL].wrapping_sub(1);
+        self.registers[BC] = self.registers[BC].wrapping_sub(1);
 
         self.set_sign_flag(new_value as u16);
         self.set_zero_flag(new_value as u16);
@@ -1604,12 +1585,9 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        let hl_value = self.registers[HL];
-        self.registers[HL] = hl_value.wrapping_sub(1);
-        let de_value = self.registers[DE];
-        self.registers[DE] = de_value.wrapping_sub(1);
-        let bc_value = self.registers[BC];
-        self.registers[BC] = bc_value.wrapping_sub(1);
+        self.registers[HL] = self.registers[HL].wrapping_sub(1);
+        self.registers[DE] = self.registers[DE].wrapping_sub(1);
+        self.registers[BC] = self.registers[BC].wrapping_sub(1);
 
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
@@ -1629,12 +1607,9 @@ impl<'a> Z80<'a> {
         let mem_value = self.read_doublet(MemoryIndirect(HL)) as u8;
         let mut new_value = self.registers[A].wrapping_sub(mem_value);
 
-        let wz_value = self.registers[WZ];
-        self.registers[WZ] = wz_value.wrapping_add(1);
-        let hl_value = self.registers[HL];
-        self.registers[HL] = hl_value.wrapping_add(1);
-        let bc_value = self.registers[BC];
-        self.registers[BC] = bc_value.wrapping_sub(1);
+        self.registers[WZ] = self.registers[WZ].wrapping_add(1);
+        self.registers[HL] = self.registers[HL].wrapping_add(1);
+        self.registers[BC] = self.registers[BC].wrapping_sub(1);
 
         self.set_sign_flag(new_value as u16);
         self.set_zero_flag(new_value as u16);
@@ -1677,12 +1652,9 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        let hl_value = self.registers[HL];
-        self.registers[HL] = hl_value.wrapping_add(1);
-        let de_value = self.registers[DE];
-        self.registers[DE] = de_value.wrapping_add(1);
-        let bc_value = self.registers[BC];
-        self.registers[BC] = bc_value.wrapping_sub(1);
+        self.registers[HL] = self.registers[HL].wrapping_add(1);
+        self.registers[DE] = self.registers[DE].wrapping_add(1);
+        self.registers[BC] = self.registers[BC].wrapping_sub(1);
 
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
