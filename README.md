@@ -12,7 +12,7 @@ Since Z80 CPUs can generally run quite quickly on modern hardware, I sacrificed 
 
 Unit tests can be run simply via `cargo test`.
 
-Frank Cringle's ZEXDOC and ZEXALL test suites are implemented as integration tests, and can be run via `cargo test --release -- --ignored exerciser`. By default, the test suites don't output much useful information to determine what operation has failed, so I listed each test case and jump to them directly for ease of debugging. ZEXALL and ZEXDOC share the same test cases, but ZEXDOC only iterates through documented instructions, while ZEXALL also covers undocumented opcodes. Since we aim to implement all opcodes, including the undocumented ones, ZEXALL is run first, and for any test case that fails, we then run its ZEXDOC equivalent to narrow down the root of the error before failing the integration test.
+Frank Cringle's ZEXDOC and ZEXALL test suites are implemented as integration tests, and can be run via `cargo test --release -- --ignored zex`. By default, the test suites don't output much useful information to determine what operation has failed, so I listed each test case and jump to them directly for ease of debugging. ZEXALL and ZEXDOC share the same test cases, but ZEXDOC only iterates through documented instructions, while ZEXALL also covers undocumented opcodes. Since we aim to implement all opcodes, including the undocumented ones, ZEXALL is run first, and for any test case that fails, we then run its ZEXDOC equivalent to narrow down the root of the error before failing the integration test.
 
 ## Benchmarking
 
