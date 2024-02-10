@@ -7,26 +7,31 @@ on:
     branches: [ master ]
 
 jobs:
-  build:
-
+  build-and-test:
+    name: Build and run default tests
     runs-on: ubuntu-latest
-
     steps:
-    - uses: actions/checkout@v4
-    - name: Validate dependency tree licenses
-      uses: EmbarkStudios/cargo-deny-action@v1
-    - name: Build
-      run: cargo build --verbose
-    - name: Run default tests
-      run: cargo test --verbose
-    - name: Run ignored tests
-      run: cargo test --release --verbose -- --ignored
-    - name: Build benchmarks
-      run: cargo bench --no-run
-    - name: Run rustfmt
-      run: cargo fmt -- --check
-    - name: Run Clippy
-      run: cargo clippy
-    - uses: taiki-e/install-action@cargo-llvm-cov
-    - name: Run llvm-cov
-      run: cargo llvm-cov --quiet --show-missing-lines --fail-under-functions 90
+      - uses: actions/checkout@v4
+      - run: cargo build --verbose
+      - run: cargo test --verbose
+      - run: cargo bench --no-run
+  test-ignored:
+    name: Build and run ignored tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --verbose -- --ignored
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Validate dependency graph
+        uses: EmbarkStudios/cargo-deny-action@v1
+      - name: Validate code formatting
+        run: cargo fmt -- --check
+      - name: Validate code quality
+        run: cargo clippy
+      - name: Validate default test suite code coverage
+        run: cargo llvm-cov --quiet --show-missing-lines --fail-under-functions 90
