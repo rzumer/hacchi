@@ -1196,9 +1196,8 @@ impl<'a> Z80<'a> {
 
         // Variant behavior per Patrik Rak and David Banks c. 2018.
         let bit_flags_mask = match self.variant {
-            Z80Variant::NMOS if !self.ignore_bit_flags => self.registers[A] | self.registers[F],
-            Z80Variant::CMOS if !self.ignore_bit_flags => {
-                self.registers[A] | (self.registers[F] & 0b0010_0000)
+            Z80Variant::NMOS | Z80Variant::CMOS if !self.ignore_bit_flags => {
+                self.registers[A] | self.registers[F]
             }
             _ => self.registers[A],
         };
@@ -1214,9 +1213,8 @@ impl<'a> Z80<'a> {
 
         // Variant behavior per Patrik Rak and David Banks c. 2018.
         let bit_flags_mask = match self.variant {
-            Z80Variant::NMOS if !self.ignore_bit_flags => self.registers[A] | self.registers[F],
-            Z80Variant::CMOS if !self.ignore_bit_flags => {
-                self.registers[A] | (self.registers[F] & 0b0010_0000)
+            Z80Variant::NMOS | Z80Variant::CMOS if !self.ignore_bit_flags => {
+                self.registers[A] | self.registers[F]
             }
             _ => self.registers[A],
         };
