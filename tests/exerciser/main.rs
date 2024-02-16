@@ -41,7 +41,7 @@ fn bdos_syscall(cpu: &mut Z80) -> String {
     string
 }
 
-fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
+fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), &str> {
     let mut cpu = Z80::default();
     cpu.reset();
 
@@ -73,8 +73,10 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
     print!("{}", test_output);
     if test_output.contains("OK") {
         Ok(())
+    } else if test_output.contains("ERROR") {
+        Err("CRC mismatch")
     } else {
-        Err(())
+        Err("unexpected test output")
     }
 }
 
@@ -147,12 +149,13 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
 #[test_case(65; "ld (<ix,iy>+1),a")]
 #[test_case(66; "ld (<bc,de>),a")]
 fn run_zex_test(test_idx: usize) {
-    if run_exerciser_test(ZEXALL, test_idx).is_err() {
-        // If ZEXALL fails, try ZEXDOC to narrow the error down.
-        if run_exerciser_test(ZEXDOC, test_idx).is_err() {
-            panic!("error detected in documented flags and registers");
+    if let Err(msg) = run_exerciser_test(ZEXALL, test_idx) {
+        if msg == "CRC mismatch" {
+            // If ZEXALL fails, try ZEXDOC to narrow the error down.
+            if let Err(msg) = run_exerciser_test(ZEXDOC, test_idx) {
+                panic!("ZEXDOC: {}", msg);
+            }
         }
-
-        panic!("error detected in undocumented flags")
+        panic!("ZEXALL: {}", msg);
     }
 }
