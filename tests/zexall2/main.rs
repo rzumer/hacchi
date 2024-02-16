@@ -4,50 +4,6 @@ use test_case::test_case;
 
 const ZEXALL2: &[u8] = include_bytes!("zexall2.tap");
 
-fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
-    let mut cpu = Z80::default();
-    cpu.reset();
-
-    // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this value.
-    cpu.memory.chips.get_mut("RAM").unwrap()[0x8000..input_bytes.len() + 0x8000]
-        .copy_from_slice(input_bytes);
-    // Set the RET opcode at ROM memory location called by the program so that it can resume.
-    // 0x10 is the location of the print A character routine in the ZX Spectrum ROM, which we emulate.
-    cpu.memory.write_byte(0x10, 0xC9);
-    // 0x1601 is the location of the channel open routine in the ZX Spectrum ROM, which we ignore.
-    cpu.memory.write_byte(0x1601, 0xC9);
-    cpu.registers[RegisterPairType::PC] = 0x9C4F; // Test start program location
-    cpu.registers[RegisterPairType::SP] = 0xFFFE;
-    cpu.registers[RegisterPairType::HL] = 0x8043 + 2 * test_idx as u16; // Test location lookup table entry
-
-    let mut test_output = String::new();
-
-    loop {
-        cpu.step();
-
-        match cpu.registers[RegisterPairType::PC] {
-            0x00 => break, // Test execution has completed.
-            0x10 => {
-                // Emulate the ZX Spectrum ROM print A character routine.
-                let character = cpu.registers[SingleRegisterType::A] as char;
-                test_output.push(character);
-            }
-            0x1601 => {} // Ignore the ZX Spectrum ROM channel open routine.
-            val => assert!(
-                val > 0x8000,
-                "infinite loop detected (jump before the program)"
-            ),
-        };
-    }
-
-    print!("{}", test_output);
-    if test_output.contains("OK") {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
 #[ignore]
 #[test_case(0; "scf")]
 #[test_case(1; "ccf")]
@@ -124,8 +80,44 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
 #[test_case(72; "ld (<ix,iy>+1),a")]
 #[test_case(73; "ld (<bc,de>),a")]
 fn run_zexall2_test(test_idx: usize) {
+    let mut cpu = Z80::default();
+    cpu.reset();
+
     // Truncate the start bytes, which contain the loader and TAP headers.
-    if run_exerciser_test(&ZEXALL2[0x57..], test_idx).is_err() {
-        panic!("error detected")
+    let input_bytes = &ZEXALL2[0x57..];
+    // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this value.
+    cpu.memory.chips.get_mut("RAM").unwrap()[0x8000..input_bytes.len() + 0x8000]
+        .copy_from_slice(input_bytes);
+    // Set the RET opcode at ROM memory location called by the program so that it can resume.
+    // 0x10 is the location of the print A character routine in the ZX Spectrum ROM, which we emulate.
+    cpu.memory.write_byte(0x10, 0xC9);
+    // 0x1601 is the location of the channel open routine in the ZX Spectrum ROM, which we ignore.
+    cpu.memory.write_byte(0x1601, 0xC9);
+    cpu.registers[RegisterPairType::PC] = 0x9C4F; // Test start program location
+    cpu.registers[RegisterPairType::SP] = 0xFFFE;
+    cpu.registers[RegisterPairType::HL] = 0x8043 + 2 * test_idx as u16; // Test location lookup table entry
+
+    let mut test_output = String::new();
+
+    loop {
+        cpu.step();
+
+        match cpu.registers[RegisterPairType::PC] {
+            0x00 => break, // Test execution has completed.
+            0x10 => {
+                // Emulate the ZX Spectrum ROM print A character routine.
+                let character = cpu.registers[SingleRegisterType::A] as char;
+                test_output.push(character);
+            }
+            0x1601 => {} // Ignore the ZX Spectrum ROM channel open routine.
+            val => assert!(
+                val > 0x8000,
+                "infinite loop detected (jump before the program)"
+            ),
+        };
     }
+
+    print!("{}", test_output);
+    assert!(!test_output.contains("ERROR"), "CRC mismatch");
+    assert!(test_output.contains("OK"), "unexpected test output");
 }
