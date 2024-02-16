@@ -16,11 +16,11 @@ jobs:
       - run: cargo test --verbose
       - run: cargo bench --no-run
   test-ignored:
-    name: Build and run ignored tests
+    name: Build and run ZEXALL2 tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --release --verbose -- --ignored
+      - run: cargo test --release --verbose -- --ignored zexall2
   lint:
     name: Lint
     runs-on: ubuntu-latest
