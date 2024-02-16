@@ -45,17 +45,21 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
     let mut cpu = Z80::default();
     cpu.reset();
 
+    // Load the program at 0x100 (the origin set in the source code). All address references are relative to this value.
     cpu.memory.chips.get_mut("RAM").unwrap()[0x100..input_bytes.len() + 0x100]
         .copy_from_slice(input_bytes);
-    cpu.memory.write_byte(5, 0xC9); // set the RET opcode at the system call memory location so the program can resume
-    cpu.registers[RegisterPairType::PC] = 0x1AE2;
+    // Set the RET opcode at ROM memory location called by the program so that it can resume.
+    // 0x05 is the CP/M BDOS system call location.
+    cpu.memory.write_byte(0x05, 0xC9);
+    cpu.registers[RegisterPairType::PC] = 0x1AE2; // Test start program location
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
-    cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16;
+    cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16; // Test location lookup table entry
 
     loop {
         cpu.step();
 
         match cpu.registers[RegisterPairType::PC] {
+            0x00 => break, // Test execution has completed.
             5 => {
                 if bdos_syscall(&mut cpu).trim().is_empty() {
                     // A whitespace-only string is output after printing
@@ -66,7 +70,6 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
                     return Err(());
                 }
             }
-            0 => break, // Test execution has completed.
             val => assert!(
                 val > 0x100,
                 "infinite loop detected (jump before the program)"
