@@ -55,21 +55,14 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
     cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16; // Test location lookup table entry
 
+    let mut test_output = String::new();
+
     loop {
         cpu.step();
 
         match cpu.registers[RegisterPairType::PC] {
             0x00 => break, // Test execution has completed.
-            5 => {
-                if bdos_syscall(&mut cpu).trim().is_empty() {
-                    // A whitespace-only string is output after printing
-                    // checksums following an error. We could detect
-                    // strings that contain "ERROR" as well, but this
-                    // would not allow the rest of the line, including
-                    // checksums, to be displayed.
-                    return Err(());
-                }
-            }
+            0x05 => test_output.push_str(&bdos_syscall(&mut cpu)),
             val => assert!(
                 val > 0x100,
                 "infinite loop detected (jump before the program)"
@@ -77,7 +70,12 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), ()> {
         };
     }
 
-    Ok(())
+    print!("{}", test_output);
+    if test_output.contains("OK") {
+        Ok(())
+    } else {
+        Err(())
+    }
 }
 
 #[ignore]
