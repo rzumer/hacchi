@@ -70,7 +70,7 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), &str> {
         };
     }
 
-    print!("{}", test_output);
+    println!("{}", test_output);
     if test_output.contains("OK") {
         Ok(())
     } else if test_output.contains("ERROR") {

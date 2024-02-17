@@ -117,7 +117,7 @@ fn run_zexall2_test(test_idx: usize) {
         };
     }
 
-    print!("{}", test_output);
+    println!("{}", test_output);
     assert!(!test_output.contains("ERROR"), "CRC mismatch");
     assert!(test_output.contains("OK"), "unexpected test output");
 }
