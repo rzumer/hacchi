@@ -1,5 +1,6 @@
 use core::panic;
 
+use dez80::instruction::Operand;
 use dez80::register::{RegisterPairType, SingleRegisterType};
 use hacchi::cpu::Z80;
 
@@ -32,6 +33,24 @@ fn run_z80test_suite(input_bytes: &[u8]) -> Result<(), &str> {
 
     loop {
         cpu.step();
+
+        if cpu.instruction.destination == Some(Operand::PortDirect(0xFE)) {
+            // Emulate the ZX Spectrum's Uncommitted Logic Array I/O port (0xFE).
+            // This port is active-low, so a reset bit corresponds to an active signal.
+            //
+            // Per the comp.sys.sinclair FAQ, when writing to port 0xFE, bits 3 and 4
+            // activate the MIC and EAR outputs respectively, whereas when reading from
+            // the same port, bit 6 is the EAR input bit. Depending on the voltage levels
+            // on the pin that controls those lines, the EAR input may be activated with
+            // its corresponding output bit 4 alone, or MIC may also need to be active.
+            // To be safe, only enable the EAR input if both MIC and EAR outputs are active.
+            //
+            // Per the same source, bits 0-4 default to set and are reset based on keyboard
+            // input, which we ignore, and bits 5-7 are always set, so we need to set every
+            // bit, except the EAR input bit which is set based on the above logic.
+            let ear_in = cpu.ports[0xFE] & 0b0001_1000 == 0; // true if the EAR input should activate
+            cpu.ports[0xFE] = 0b1011_1111 | (!ear_in as u8) << 6; // invert the boolean since bits are active-low
+        }
 
         match cpu.registers[RegisterPairType::PC] {
             0x00 => break, // Test execution has completed.
