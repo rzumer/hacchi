@@ -10,12 +10,21 @@ Since Z80 CPUs can generally run quite quickly on modern hardware, I sacrificed 
 
 Unit tests can be run simply via `cargo test`.
 
-Frank Cringle's ZEXDOC and ZEXALL test suites, as well as Patrik Hak's expanded version ZEXALL2, are implemented as integration tests.
-They can be run via `cargo test --release -- --ignored`. To avoid redundantly running both suites at once, append `zexall2` to select the newer version, or `zex_` to select the original suites.
+So far, the following standard Z80 test suites are included as integration tests:
+- Frank Cringle's Z80 Instruction Set Exerciser
+    - ZEXDOC
+    - ZEXALL
+- Patrik Hak's expanded version of ZEXALL
+    - ZEXALL2
+- Patrik Hak's Zilog Z80 CPU test suite
+    - z80docflags
+    - z80doc
+    - z80flags
+    - z80full
 
-ZEXALL and ZEXDOC share the same test cases, but ZEXDOC only tests the state of documented flags, while ZEXALL also covers undocumented ones.
-When running these suites, ZEXALL is run first, and for any test case that fails, we then run its ZEXDOC equivalent to narrow down the root of the error before failing the integration test.
-ZEXALL2 lacks a documented variant and splits up some test cases to add more exhaustive checks for the SCF/CCF instructions and their interactions with undocumented flags.
+Each set of suites above is implemented as a single unit, with the most exhaustive tests running first, and less exhaustive tests running on failure to help narrow errors down more precisely.
+
+They can be run via `cargo test --release -- --ignored`. To avoid running all integration test suites at once, which is redundant and time-consuming, append `zex_`, `zexall2`, or `z80test` to the command line to filter to their respective group.
 
 ## Benchmarking
 
