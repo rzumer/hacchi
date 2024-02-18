@@ -3383,6 +3383,31 @@ mod tests {
     }
 
     #[test]
+    fn call_conditional() {
+        let mut cpu = Z80::default();
+        cpu.registers[PC] = 0x1234;
+        cpu.registers.set_flag(Flag::SIGN, false);
+
+        // Branch taken.
+        cpu.call(
+            DoubletImmediate(0x020A),
+            Some(Condition::FlagNotSet(Flag::SIGN)),
+        );
+        assert_eq!(0x020A, cpu.registers[PC]);
+        assert_eq!(0xFFFE, cpu.registers[SP]);
+        assert_eq!(0, cpu.registers[F]);
+
+        // Branch not taken.
+        cpu.call(
+            DoubletImmediate(0x0002),
+            Some(Condition::FlagSet(Flag::SIGN)),
+        );
+        assert_eq!(0x020A, cpu.registers[PC]);
+        assert_eq!(0xFFFE, cpu.registers[SP]);
+        assert_eq!(0, cpu.registers[F]);
+    }
+
+    #[test]
     fn ret_unconditional() {
         let mut cpu = Z80::default();
         cpu.registers[SP] = 0xFFFC;
