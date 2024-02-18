@@ -1,11 +1,12 @@
 use super::register::*;
+use std::fmt;
 use std::ops::{Index, IndexMut};
 
 /// Represents the standard set of registers in a Z80 CPU.
 ///
 /// Provides interfaces to read and write any register or
 /// register pair available.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RegisterSet {
     /// All registers stored as pairs and indexed by `RegisterPairType`.
     registers: [u16; 14],
@@ -73,6 +74,26 @@ impl IndexMut<RegisterPairType> for RegisterSet {
     }
 }
 
+impl fmt::Display for RegisterSet {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        use RegisterPairType::*;
+        let register_types = [AF, BC, DE, HL, IX, IY, PC, SP, IR, WZ, AF_, BC_, DE_, HL_];
+        let cell_width = 4;
+        let border_width = register_types.len() * (cell_width + 3) - 1; // count padding and internal borders
+
+        writeln!(f, "+{:-<border_width$}+", "",)?;
+        for r#type in register_types {
+            write!(f, "| {: >cell_width$} ", format!("{:?}", r#type))?;
+        }
+        writeln!(f, "|")?;
+        for r#type in register_types {
+            write!(f, "| {: >cell_width$} ", format!("{:04X}", self[r#type]))?;
+        }
+        writeln!(f, "|")?;
+        writeln!(f, "+{:-<border_width$}+", "",)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +155,25 @@ mod tests {
         rs[F] = 0xF0;
         rs.set_flag(Flag::CARRY, true);
         assert_eq!(0xF0 | Flag::CARRY as u8, rs[F]);
+    }
+
+    #[test]
+    fn format_register_set() {
+        let rs = RegisterSet {
+            registers: [
+                0x0102, 0x0304, 0x0506, 0x0708, 0x090A, 0x0B0C, 0x0D0E, 0x0F10, 0x1112, 0x1314,
+                0x1516, 0x1718, 0x191A, 0x1B1C,
+            ],
+        };
+
+        let formatted = rs.to_string();
+        println!("{}", formatted);
+
+        for reg in rs.registers.iter() {
+            assert!(
+                formatted.contains(&format!("{reg:04X}")),
+                "expected register value {reg:04X} not found"
+            );
+        }
     }
 }
