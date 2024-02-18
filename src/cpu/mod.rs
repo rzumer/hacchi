@@ -23,19 +23,19 @@ pub struct Z80<'a> {
     clock: Clock,
     pub registers: RegisterSet,
     decoder: InstructionDecoder,
-    instruction: Instruction, // Last decoded instruction
-    ignore_bit_flags: bool,   // Whether to ignore bit flags in the next instruction
-    pub wait: bool,           // WAIT input line
-    pub busreq: bool,         // Bus request input line
-    pub busack: bool,         // Bus acknowledge output line
-    pub mreq: bool,           // Memory request output line
-    pub iorq: bool,           // I/O request output line
-    pub nmi: bool,            // Non-maskable interrupt input line
-    pub int: bool,            // (Maskable) interrupt input line
-    pub iff1: bool,           // Interrupt flip-flop IFF1
-    pub iff2: bool,           // Interrupt flip-flop IFF2
-    pub interrupt_mode: u8,   // Affected by the IM instruction, valid at 0..=2
-    pub ports: [u8; 0x100],   // TODO: move this out and into a more sensible structure
+    pub instruction: Instruction, // Last decoded instruction
+    ignore_bit_flags: bool,       // Whether to ignore bit flags in the next instruction
+    pub wait: bool,               // WAIT input line
+    pub busreq: bool,             // Bus request input line
+    pub busack: bool,             // Bus acknowledge output line
+    pub mreq: bool,               // Memory request output line
+    pub iorq: bool,               // I/O request output line
+    pub nmi: bool,                // Non-maskable interrupt input line
+    pub int: bool,                // (Maskable) interrupt input line
+    pub iff1: bool,               // Interrupt flip-flop IFF1
+    pub iff2: bool,               // Interrupt flip-flop IFF2
+    pub interrupt_mode: u8,       // Affected by the IM instruction, valid at 0..=2
+    pub ports: [u8; 0x100],       // TODO: move this out and into a more sensible structure
     pub memory: MemoryController<u16>,
     pub variant: Z80Variant,
     pub sync: Box<dyn FnMut(ClockEdges) + 'a>,
