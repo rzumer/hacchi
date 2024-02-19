@@ -1294,6 +1294,15 @@ impl<'a> Z80<'a> {
     }
 
     pub fn r#in(&mut self, source: Operand, destination: Option<Operand>) {
+        self.registers[WZ] = match (source, destination) {
+            (PortDirect(port), Some(RegisterImplied(reg))) => {
+                // Per Manuel Sainz de Baranda y Goñi, the increment was confirmed to carry over to the high byte.
+                ((self.registers[reg] as u16) << 8 | port as u16).wrapping_add(1)
+            }
+            (PortIndirect(reg), _) => self.registers[reg.to_register_pair_type().0].wrapping_add(1),
+            _ => unimplemented!(),
+        };
+
         let port_value = self.read_octet(source);
 
         if let Some(dst) = destination {
@@ -1315,6 +1324,14 @@ impl<'a> Z80<'a> {
     }
 
     pub fn out(&mut self, source: Operand, destination: Operand) {
+        self.registers[WZ] = match (source, destination) {
+            (RegisterImplied(reg), PortDirect(port)) => {
+                (port.wrapping_add(1) as u16) << 8 | self.registers[reg] as u16
+            }
+            (_, PortIndirect(reg)) => self.registers[reg.to_register_pair_type().0].wrapping_add(1),
+            _ => unimplemented!(),
+        };
+
         if source == OctetImplied(0) {
             // According to MAME documentation:
             // "OUT (C),0 outputs 0 on NMOS Z80, $FF on CMOS Z80".
