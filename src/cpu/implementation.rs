@@ -1582,7 +1582,7 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t = (self.registers[C].wrapping_sub(1) as u16).wrapping_add(port_value as u16); // from MAME (TODO: document)
+        let t = (self.registers[C].wrapping_add(1) as u16).wrapping_add(port_value as u16); // from MAME (TODO: document)
         let set_carry_flags = t & 0x100 != 0;
         self.registers
             .set_flag(Flag::SUBTRACT, port_value & 0x80 != 0);
