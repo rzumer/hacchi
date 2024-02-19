@@ -365,6 +365,7 @@ impl<'a> Z80<'a> {
                 self.registers.set_flag(Flag::PV, self.iff2);
                 self.set_zero_flag(value as u16);
                 self.set_sign_flag(value as u16);
+                self.set_bit_flags(value as u16);
 
                 // TODO (NMOS only, requires cycle accuracy):
                 // If LD A,I or LD A,R is interrupted, P/V flag gets reset, even if IFF2
