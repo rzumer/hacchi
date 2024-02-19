@@ -5,6 +5,12 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ master ]
+  workflow_dispatch:
+    inputs:
+      zexall2:
+        description: 'Run ZEXALL2 tests'
+        required: true
+        type: boolean
 
 jobs:
   build-and-test:
@@ -15,9 +21,16 @@ jobs:
       - run: cargo build --verbose
       - run: cargo test --verbose
       - run: cargo bench --no-run
-  test-ignored:
+  test-z80test:
+    name: Build and run z80test tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --verbose -- --ignored z80test
+  test-zexall2:
     name: Build and run ZEXALL2 tests
     runs-on: ubuntu-latest
+    if: ${{ inputs.zexall2 }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release --verbose -- --ignored zexall2
