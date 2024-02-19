@@ -1300,6 +1300,12 @@ impl<'a> Z80<'a> {
             self.write_octet(dst, port_value);
         }
 
+        if let PortDirect(_) = source {
+            // Per The Undocumented Z80 Documented,
+            // flags are untouched for the IN A,(n) variant.
+            return;
+        }
+
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(port_value as u16);
