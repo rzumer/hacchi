@@ -1475,8 +1475,33 @@ impl<'a> Z80<'a> {
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
-            // Per David Banks, bit flags are copied from the high byte of PC during this process.
+            // Per David Banks, bit flags are copied from the high byte of PC during this process,
+            // and the half-carry and parity flags are set according to the B register and flags out of OUTD.
             self.set_bit_flags(self.registers[PC] >> 8);
+            let (parity, half_carry) = {
+                let b_low_nibble = self.registers[B] & 0b0000_1111;
+                let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
+                if self.registers.flag(Flag::CARRY) {
+                    if self.registers.flag(Flag::SUBTRACT) {
+                        (
+                            parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111,
+                            b_low_nibble == 0,
+                        )
+                    } else {
+                        (
+                            parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
+                            b_low_nibble == 0b1111,
+                        )
+                    }
+                } else {
+                    (
+                        parity_mask ^ b_low_nibble & 0b0111,
+                        self.registers.flag(Flag::HALF_CARRY),
+                    )
+                }
+            };
+            self.set_parity_flag(parity as u16);
+            self.registers.set_flag(Flag::HALF_CARRY, half_carry);
         }
     }
 
@@ -1518,8 +1543,33 @@ impl<'a> Z80<'a> {
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
-            // Per David Banks, bit flags are copied from the high byte of PC during this process.
+            // Per David Banks, bit flags are copied from the high byte of PC during this process,
+            // and the half-carry and parity flags are set according to the B register and flags out of IND.
             self.set_bit_flags(self.registers[PC] >> 8);
+            let (parity, half_carry) = {
+                let b_low_nibble = self.registers[B] & 0b0000_1111;
+                let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
+                if self.registers.flag(Flag::CARRY) {
+                    if self.registers.flag(Flag::SUBTRACT) {
+                        (
+                            parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111,
+                            b_low_nibble == 0,
+                        )
+                    } else {
+                        (
+                            parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
+                            b_low_nibble == 0b1111,
+                        )
+                    }
+                } else {
+                    (
+                        parity_mask ^ b_low_nibble & 0b0111,
+                        self.registers.flag(Flag::HALF_CARRY),
+                    )
+                }
+            };
+            self.set_parity_flag(parity as u16);
+            self.registers.set_flag(Flag::HALF_CARRY, half_carry);
         }
     }
 
@@ -1561,8 +1611,33 @@ impl<'a> Z80<'a> {
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
-            // Per David Banks, bit flags are copied from the high byte of PC during this process.
+            // Per David Banks, bit flags are copied from the high byte of PC during this process,
+            // and the half-carry and parity flags are set according to the B register and flags out of OUTI.
             self.set_bit_flags(self.registers[PC] >> 8);
+            let (parity, half_carry) = {
+                let b_low_nibble = self.registers[B] & 0b0000_1111;
+                let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
+                if self.registers.flag(Flag::CARRY) {
+                    if self.registers.flag(Flag::SUBTRACT) {
+                        (
+                            parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111,
+                            b_low_nibble == 0,
+                        )
+                    } else {
+                        (
+                            parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
+                            b_low_nibble == 0b1111,
+                        )
+                    }
+                } else {
+                    (
+                        parity_mask ^ b_low_nibble & 0b0111,
+                        self.registers.flag(Flag::HALF_CARRY),
+                    )
+                }
+            };
+            self.set_parity_flag(parity as u16);
+            self.registers.set_flag(Flag::HALF_CARRY, half_carry);
         }
     }
 
@@ -1604,8 +1679,33 @@ impl<'a> Z80<'a> {
             self.registers[PC] = pc_value.wrapping_sub(2);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
-            // Per David Banks, bit flags are copied from the high byte of PC during this process.
+            // Per David Banks, bit flags are copied from the high byte of PC during this process,
+            // and the half-carry and parity flags are set according to the B register and flags out of INI.
             self.set_bit_flags(self.registers[PC] >> 8);
+            let (parity, half_carry) = {
+                let b_low_nibble = self.registers[B] & 0b0000_1111;
+                let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
+                if self.registers.flag(Flag::CARRY) {
+                    if self.registers.flag(Flag::SUBTRACT) {
+                        (
+                            parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111,
+                            b_low_nibble == 0,
+                        )
+                    } else {
+                        (
+                            parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
+                            b_low_nibble == 0b1111,
+                        )
+                    }
+                } else {
+                    (
+                        parity_mask ^ b_low_nibble & 0b0111,
+                        self.registers.flag(Flag::HALF_CARRY),
+                    )
+                }
+            };
+            self.set_parity_flag(parity as u16);
+            self.registers.set_flag(Flag::HALF_CARRY, half_carry);
         }
     }
 
