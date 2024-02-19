@@ -1653,11 +1653,9 @@ impl<'a> Z80<'a> {
         let mem_value = self.read_octet(MemoryIndirect(HL));
         self.write_octet(MemoryIndirect(DE), mem_value);
 
-        let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
-        self.registers
-            .set_flag(Flag::BIT5, bit_flags_mask & 0x02 != 0);
-        self.registers
-            .set_flag(Flag::BIT3, bit_flags_mask & 0x08 != 0);
+        let sum = mem_value.wrapping_add(self.registers[A]);
+        let bit_flags_mask = (sum << 4) & 0b0010_0000 | sum & 0b0000_1000;
+        self.set_bit_flags(bit_flags_mask as u16);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -1669,7 +1667,6 @@ impl<'a> Z80<'a> {
 
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
-        self.ignore_bit_flags = true;
     }
 
     pub fn lddr(&mut self) {
@@ -1741,11 +1738,9 @@ impl<'a> Z80<'a> {
         let mem_value = self.read_octet(MemoryIndirect(HL));
         self.write_octet(MemoryIndirect(DE), mem_value);
 
-        let bit_flags_mask = self.registers[A].wrapping_add(mem_value);
-        self.registers
-            .set_flag(Flag::BIT5, bit_flags_mask & 0x02 != 0);
-        self.registers
-            .set_flag(Flag::BIT3, bit_flags_mask & 0x08 != 0);
+        let sum = mem_value.wrapping_add(self.registers[A]);
+        let bit_flags_mask = (sum << 4) & 0b0010_0000 | sum & 0b0000_1000;
+        self.set_bit_flags(bit_flags_mask as u16);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -1757,7 +1752,6 @@ impl<'a> Z80<'a> {
 
         self.registers
             .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
-        self.ignore_bit_flags = true;
     }
 
     pub fn ldir(&mut self) {
