@@ -1453,13 +1453,14 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t = (mem_value as u16).wrapping_add(self.registers[L] as u16); // from MAME (TODO: document)
-        let set_carry_flags = t & 0x100 != 0;
+        // A temporary value often named "t" or "tmp", which affects carry and parity flags.
+        let tmp = (mem_value as u16).wrapping_add(self.registers[L] as u16);
+        let set_carry_flags = tmp > 0xFF;
         self.registers
-            .set_flag(Flag::SUBTRACT, mem_value & 0x80 != 0);
+            .set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
         self.registers.set_flag(Flag::CARRY, set_carry_flags);
         self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
-        self.set_parity_flag((t & 7) ^ self.registers[B] as u16);
+        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B] as u16);
     }
 
     pub fn otdr(&mut self) {
@@ -1521,13 +1522,14 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t = (self.registers[C].wrapping_sub(1) as u16).wrapping_add(port_value as u16); // from MAME (TODO: document)
-        let set_carry_flags = t & 0x100 != 0;
+        // A temporary value often named "t" or "tmp", which affects carry and parity flags.
+        let tmp = (self.registers[C].wrapping_sub(1) as u16).wrapping_add(port_value as u16);
+        let set_carry_flags = tmp > 0xFF;
         self.registers
-            .set_flag(Flag::SUBTRACT, port_value & 0x80 != 0);
+            .set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
         self.registers.set_flag(Flag::CARRY, set_carry_flags);
         self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
-        self.set_parity_flag((t & 7) ^ self.registers[B] as u16);
+        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B] as u16);
     }
 
     pub fn indr(&mut self) {
@@ -1589,13 +1591,14 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t: u16 = (mem_value as u16).wrapping_add(self.registers[L] as u16); // from MAME (TODO: document)
-        let set_carry_flags = t & 0x100 != 0;
+        // A temporary value often named "t" or "tmp", which affects carry and parity flags.
+        let tmp: u16 = (mem_value as u16).wrapping_add(self.registers[L] as u16);
+        let set_carry_flags = tmp > 0xFF;
         self.registers
-            .set_flag(Flag::SUBTRACT, mem_value & 0x80 != 0);
+            .set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
         self.registers.set_flag(Flag::CARRY, set_carry_flags);
         self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
-        self.set_parity_flag((t & 7) ^ self.registers[B] as u16);
+        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B] as u16);
     }
 
     pub fn otir(&mut self) {
@@ -1657,13 +1660,14 @@ impl<'a> Z80<'a> {
         self.set_sign_flag(self.registers[B] as u16);
         self.set_bit_flags(self.registers[B] as u16);
 
-        let t = (self.registers[C].wrapping_add(1) as u16).wrapping_add(port_value as u16); // from MAME (TODO: document)
-        let set_carry_flags = t & 0x100 != 0;
+        // A temporary value often named "t" or "tmp", which affects carry and parity flags.
+        let tmp = (self.registers[C].wrapping_add(1) as u16).wrapping_add(port_value as u16);
+        let set_carry_flags = tmp > 0xFF;
         self.registers
-            .set_flag(Flag::SUBTRACT, port_value & 0x80 != 0);
+            .set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
         self.registers.set_flag(Flag::CARRY, set_carry_flags);
         self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
-        self.set_parity_flag((t & 7) ^ self.registers[B] as u16);
+        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B] as u16);
     }
 
     pub fn inir(&mut self) {
