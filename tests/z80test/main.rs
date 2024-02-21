@@ -205,10 +205,12 @@ fn run_exerciser_test(
 
     if output_line.contains("OK") {
         Ok(())
-    } else if output_line.contains("FAILED") {
-        Err("test failure")
+    } else if output_line.contains("CRC") {
+        Err("CRC mismatch")
+    } else if output_line.contains("IN FE") {
+        Err("IN FE mismatch")
     } else {
-        Err("unexpected test output")
+        Err("unexpected output")
     }
 }
 
