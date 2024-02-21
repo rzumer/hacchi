@@ -11,7 +11,7 @@ const Z80DOC: &[u8] = include_bytes!("z80doc.tap"); // Standard tests, documente
 const Z80FLAGS: &[u8] = include_bytes!("z80flags.tap"); // Standard tests, all flags
 const Z80FULL: &[u8] = include_bytes!("z80full.tap"); // Standard tests, all flags and registers
 const Z80CCF: &[u8] = include_bytes!("z80ccf.tap"); // Tests CCF behavior through flags after each instruction
-const Z80CCFSCR: &[u8] = include_bytes!("z80ccfscr.tap");
+const Z80CCFSCR: &[u8] = include_bytes!("z80ccfscr.tap"); // Visualizes CCF behavior through an on-screen test pattern
 const Z80MEMPTR: &[u8] = include_bytes!("z80memptr.tap"); // Tests WZ through flags after each instruction
 
 // Reference video output images for the z80ccfscr test suite
