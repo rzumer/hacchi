@@ -11,7 +11,7 @@ pub use dez80::*;
 use dez80::{instruction::*, register::*};
 use storage::*;
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Z80Variant {
     NMOS, // Most Zilog and compatible NMOS-based CPUs
     CMOS, // Most Zilog and compatible CMOS-based CPUs
