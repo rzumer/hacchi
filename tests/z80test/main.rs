@@ -1,6 +1,9 @@
 use dez80::instruction::Operand;
 use dez80::register::{RegisterPairType, SingleRegisterType};
 use hacchi::cpu::{Z80Variant, Z80};
+use image::io::Reader as ImageReader;
+use image::{GenericImage, GenericImageView, ImageBuffer, ImageFormat, Rgb, RgbImage};
+use std::io::Cursor;
 use test_case::test_case;
 
 const Z80DOCFLAGS: &[u8] = include_bytes!("z80docflags.tap"); // Standard tests, documented flags only
@@ -8,6 +11,83 @@ const Z80DOC: &[u8] = include_bytes!("z80doc.tap"); // Standard tests, documente
 const Z80FLAGS: &[u8] = include_bytes!("z80flags.tap"); // Standard tests, all flags
 const Z80FULL: &[u8] = include_bytes!("z80full.tap"); // Standard tests, all flags and registers
 const Z80CCF: &[u8] = include_bytes!("z80ccf.tap"); // Tests CCF behavior through flags after each instruction
+const Z80CCFSCR: &[u8] = include_bytes!("z80ccfscr.tap");
+const Z80MEMPTR: &[u8] = include_bytes!("z80memptr.tap"); // Tests WZ through flags after each instruction
+
+// Reference video output images for the z80ccfscr test suite
+const Z80CCFSCR_REF_NEC: &[u8] = include_bytes!("img/z80ccfscr-nec.png");
+const _Z80CCFSCR_REF_ST_CMOS: &[u8] = include_bytes!("img/z80ccfscr-st-cmos.png");
+const Z80CCFSCR_REF_ZILOG: &[u8] = include_bytes!("img/z80ccfscr-zilog.png");
+
+/// Compare ZX Spectrum screen memory contents with a reference image and ensure they match.
+fn compare_screen_memory(cpu: &Z80, reference_image: &[u8]) {
+    const SCREEN_WIDTH: u32 = 256;
+    const SCREEN_HEIGHT: u32 = 192;
+
+    // Create an image buffer to hold the RGB values of the screen memory contents.
+    // Initialize it with the non-bright white default colour.
+    let mut screen_img: RgbImage =
+        ImageBuffer::from_pixel(SCREEN_WIDTH, SCREEN_HEIGHT, Rgb([191, 191, 191]));
+
+    for y in 0..SCREEN_HEIGHT {
+        for x in 0..SCREEN_WIDTH {
+            // Convert coordinates to ZX Spectrum screen memory bitmap and colour attribute addresses.
+            let bitmap_addr = 0x4000
+                | y << 2 & 0b00000000_11100000
+                | y << 5 & 0b00011000_00000000
+                | y << 8 & 0b00000111_00000000
+                | x >> 3 & 0b00000000_00011111;
+            let colour_attr_addr = 0x5800 + (y >> 3) * (SCREEN_WIDTH >> 3) + (x >> 3);
+            let bitmap = cpu.memory.read_byte(bitmap_addr as u16);
+            let colour_attr = cpu.memory.read_byte(colour_attr_addr as u16);
+
+            // Decode the pixel properties to determine the RGB values.
+            let pixel_on = bitmap & (0b1000_0000 >> (x % 8)) != 0;
+            let paper = (colour_attr >> 3) & 0b0000_0111;
+            let ink = colour_attr & 0b0000_0111;
+            let colour = if pixel_on { ink } else { paper };
+            let flash = colour_attr & 0b1000_0000 != 0;
+            assert_eq!(false, flash, "flash not supported");
+            let bright = colour_attr & 0b0100_0000 != 0;
+            let intensity = 0b1011_1111 | (bright as u8) << 6;
+            let (g, r, b) = (
+                if colour & 0b100 != 0 { intensity } else { 0 },
+                if colour & 0b010 != 0 { intensity } else { 0 },
+                if colour & 0b001 != 0 { intensity } else { 0 },
+            );
+
+            // Write the pixel to the buffer.
+            screen_img.put_pixel(x, y, image::Rgb([r, g, b]));
+        }
+    }
+
+    const BORDER_HORIZONTAL: u32 = 48; // Reference image border (underscan) width
+    const BORDER_VERTICAL: u32 = 24; // Reference image border (underscan) height
+                                     // Decode the reference image.
+    let mut reader = ImageReader::new(Cursor::new(reference_image));
+    reader.set_format(ImageFormat::Png);
+    let mut ref_img: RgbImage = reader.decode().unwrap().into();
+    // Crop the reference image to the ZX Spectrum screen area for comparison.
+    let ref_screen_view = ref_img.sub_image(
+        BORDER_HORIZONTAL,
+        BORDER_VERTICAL,
+        SCREEN_WIDTH,
+        SCREEN_HEIGHT,
+    );
+
+    // Compare the screen memory contents with the reference image.
+    for y in 0..SCREEN_HEIGHT {
+        for x in 0..SCREEN_WIDTH {
+            let screen_pixel = *screen_img.get_pixel(x, y);
+            let ref_pixel = ref_screen_view.get_pixel(x, y);
+            assert_eq!(
+                ref_pixel, screen_pixel,
+                "screen memory mismatch at {}x{} (expected {:?}, got {:?})",
+                x, y, ref_pixel, screen_pixel
+            );
+        }
+    }
+}
 
 fn run_exerciser_test(
     input_bytes: &[u8],
@@ -522,4 +602,38 @@ fn z80test_ccf(test_idx: usize) {
     if let Err(err) = run_exerciser_test(&Z80CCF[TAP_OFFSET..], 0x803C, init) {
         panic!("z80ccf: {}", err);
     }
+}
+
+#[ignore]
+#[test_case(Z80Variant::NMOS; "Zilog NMOS")]
+#[test_case(Z80Variant::CMOS; "Zilog CMOS")]
+#[test_case(Z80Variant::NEC; "NEC NMOS")]
+fn z80test_ccfscr(variant: Z80Variant) {
+    const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
+
+    let mut cpu = Z80::default();
+    cpu.variant = variant;
+    cpu.reset();
+
+    // Truncate the start bytes, which contain the loader and TAP headers.
+    let input_bytes = &Z80CCFSCR[TAP_OFFSET..];
+    // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this value.
+    cpu.memory.chips.get_mut("RAM").unwrap()[0x8000..input_bytes.len() + 0x8000]
+        .copy_from_slice(input_bytes);
+    // Set the default colour attribute for the screen.
+    cpu.memory.chips.get_mut("RAM").unwrap()[0x5800..0x5B00].fill(0b00111000);
+    cpu.registers[RegisterPairType::PC] = 0x8000; // Program start location
+    cpu.registers[RegisterPairType::SP] = 0xFFFE;
+
+    // It takes fewer than 60,000 instruction cycles to complete the test pattern,
+    // and it remains static afterwards. Run for 100,000 cycles just to make sure
+    // the screen memory is stable.
+    for _ in 0..100_000 {
+        cpu.step();
+    }
+    let reference_image = match cpu.variant {
+        Z80Variant::NEC => Z80CCFSCR_REF_NEC,
+        Z80Variant::NMOS | Z80Variant::CMOS => Z80CCFSCR_REF_ZILOG,
+    };
+    compare_screen_memory(&cpu, reference_image);
 }
