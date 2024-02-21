@@ -48,7 +48,7 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), &str> {
     // Load the program at 0x100 (the origin set in the source code). All address references are relative to this value.
     cpu.memory.chips.get_mut("RAM").unwrap()[0x100..input_bytes.len() + 0x100]
         .copy_from_slice(input_bytes);
-    // Set the RET opcode at ROM memory location called by the program so that it can resume.
+    // Set the RET opcode at the ROM memory location called by the program so that it can resume.
     // 0x05 is the CP/M BDOS system call location.
     cpu.memory.write_byte(0x05, 0xC9);
     cpu.registers[RegisterPairType::PC] = 0x1AE2; // Test start program location
