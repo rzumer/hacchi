@@ -88,7 +88,7 @@ fn run_zexall2_test(test_idx: usize) {
     // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this value.
     cpu.memory.chips.get_mut("RAM").unwrap()[0x8000..input_bytes.len() + 0x8000]
         .copy_from_slice(input_bytes);
-    // Set the RET opcode at ROM memory location called by the program so that it can resume.
+    // Set the RET opcode at the ROM memory location called by the program so that it can resume.
     // 0x10 is the location of the print A character routine in the ZX Spectrum ROM, which we emulate.
     cpu.memory.write_byte(0x10, 0xC9);
     // 0x1601 is the location of the channel open routine in the ZX Spectrum ROM, which we ignore.
