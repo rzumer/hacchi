@@ -208,6 +208,7 @@ impl<'a> Z80<'a> {
         // Loop through opcode and operand fetch cycles until the instruction is decodable.
         // TODO: unhackify this.
         let mut displaced = false;
+        let mut displacement = None;
         loop {
             use ClockTick::*;
             use DecodingState::*;
@@ -221,7 +222,6 @@ impl<'a> Z80<'a> {
                 // the displacement fetch cycle that is used to compute the effective address.
                 if displaced {
                     // Add a 5T machine cycle to compute the displacement for indexed instructions.
-                    // TODO: the result is stored in WZ.
                     self.tick(MachineCycle);
                     self.tick(ClockCycle);
                     self.tick(ClockCycle);
@@ -269,7 +269,8 @@ impl<'a> Z80<'a> {
                     // table are conditional, so the displacement operand may be ignored entirely.
                     displaced = true;
                     self.tick(MachineCycle);
-                    self.fetch_operand()
+                    displacement = Some(self.fetch_operand());
+                    displacement.unwrap()
                 }
                 _ => {
                     // Regular operand fetch.
@@ -278,6 +279,22 @@ impl<'a> Z80<'a> {
                 }
             };
             self.decoder.push_byte(byte);
+        }
+
+        // Set the WZ register pair to the effective address for indexed instructions.
+        // The final result is set on the final clock of the displacement computation
+        // machine cycle, which always occurs last in the decoding loop.
+        // TODO: this does not handle the staggered timing of W/Z writes, and it would be
+        // cleaner to set this in fetch cycles, or within the decoding loop, but this is
+        // non-trivial due to the lack of contextual information before decoding is complete.
+        if let Some(idx) = displacement {
+            match self.instruction.opcode.prefix {
+                Some(OpcodePrefix::Indexed(reg)) | Some(OpcodePrefix::IndexedBitwise(reg)) => {
+                    self.registers[RegisterPairType::WZ] =
+                        (self.registers[reg] as i32 + idx as i32) as u16;
+                }
+                _ => unreachable!(),
+            }
         }
 
         // Reset `ignore_bit_flags` if the instruction that is about to execute is not SCF/CCF.
