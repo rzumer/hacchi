@@ -1504,8 +1504,8 @@ impl<'a> Z80<'a> {
             self.tick(MachineCycle);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
-            let pc_value = self.registers[PC];
-            self.registers[PC] = pc_value.wrapping_sub(2);
+            self.registers[PC] = self.registers[PC].wrapping_sub(2);
+            self.registers[WZ] = self.registers[PC].wrapping_add(1);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process,
@@ -1573,8 +1573,8 @@ impl<'a> Z80<'a> {
             self.tick(MachineCycle);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
-            let pc_value = self.registers[PC];
-            self.registers[PC] = pc_value.wrapping_sub(2);
+            self.registers[PC] = self.registers[PC].wrapping_sub(2);
+            self.registers[WZ] = self.registers[PC].wrapping_add(1);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process,
@@ -1642,8 +1642,8 @@ impl<'a> Z80<'a> {
             self.tick(MachineCycle);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
-            let pc_value = self.registers[PC];
-            self.registers[PC] = pc_value.wrapping_sub(2);
+            self.registers[PC] = self.registers[PC].wrapping_sub(2);
+            self.registers[WZ] = self.registers[PC].wrapping_add(1);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process,
@@ -1711,8 +1711,8 @@ impl<'a> Z80<'a> {
             self.tick(MachineCycle);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
-            let pc_value = self.registers[PC];
-            self.registers[PC] = pc_value.wrapping_sub(2);
+            self.registers[PC] = self.registers[PC].wrapping_sub(2);
+            self.registers[WZ] = self.registers[PC].wrapping_add(1);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process,
@@ -1825,9 +1825,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             self.registers[PC] = self.registers[PC].wrapping_sub(2);
-            if self.registers[BC] != 1 {
-                self.registers[WZ] = self.registers[PC].wrapping_add(1);
-            }
+            self.registers[WZ] = self.registers[PC].wrapping_add(1);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process.
@@ -1915,9 +1913,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             self.registers[PC] = self.registers[PC].wrapping_sub(2);
-            if self.registers[BC] != 1 {
-                self.registers[WZ] = self.registers[PC].wrapping_add(1);
-            }
+            self.registers[WZ] = self.registers[PC].wrapping_add(1);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process.
