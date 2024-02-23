@@ -287,18 +287,25 @@ impl<'a> Z80<'a> {
 
     pub fn fetch_opcode(&mut self) -> u8 {
         // TODO: handle the M1 and RFSH lines
-        let current_pc = self.registers[RegisterPairType::PC];
-        self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+        let current_pc = self.registers[PC];
+        if !self.halt {
+            self.registers[PC] = current_pc.wrapping_add(1);
+        }
         self.mreq = true;
 
         self.tick(ClockCycle); // M1T2
-        let opcode = self.memory.read_byte(current_pc);
+        let opcode = if self.halt {
+            // If the CPU is halted, it effectively decodes NOPs indefinitely.
+            0x00
+        } else {
+            self.memory.read_byte(current_pc)
+        };
         self.tick(ClockCycle); // M1T3
         self.mreq = false;
 
         // Increment the refresh counter, but only over 7 bits.
         // This occurs with the falling edge of M1T3.
-        let r = &mut self.registers[SingleRegisterType::R];
+        let r = &mut self.registers[R];
         *r = *r & 0x80 | (*r).wrapping_add(1) & 0x7F;
 
         self.tick(ClockCycle); // M1T4
@@ -311,10 +318,8 @@ impl<'a> Z80<'a> {
         // with a parallel opcode or operand fetch.
         // It occurs in the final opcode fetch of indexed bitwise instructions,
         // and in the final operand fetch of the LD (IX/IY+d),n instructions.
-        // TODO: actually use this for LD (IX/IY+d),n - may require DeZ80 changes.
-        // See: https://github.com/rzumer/dez80/issues/18
-        let current_pc = self.registers[RegisterPairType::PC];
-        self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+        let current_pc = self.registers[PC];
+        self.registers[PC] = current_pc.wrapping_add(1);
         self.mreq = true;
 
         self.tick(ClockCycle); // M1T2
@@ -330,8 +335,8 @@ impl<'a> Z80<'a> {
     }
 
     pub fn fetch_operand(&mut self) -> u8 {
-        let current_pc = self.registers[RegisterPairType::PC];
-        self.registers[RegisterPairType::PC] = current_pc.wrapping_add(1);
+        let current_pc = self.registers[PC];
+        self.registers[PC] = current_pc.wrapping_add(1);
         self.mreq = true;
 
         self.tick(ClockCycle); // M1T2
@@ -1239,12 +1244,9 @@ impl<'a> Z80<'a> {
     }
 
     pub fn halt(&mut self) {
-        // This sends the CPU into an infinite loop until
-        // an interrupt request is accepted.
-        // TODO: generate NOP instructions instead of rolling
-        // back and re-decoding HALT. Functionally the same
-        // as long as the program memory is static, but inaccurate.
-        self.registers[PC] = self.registers[PC].wrapping_sub(1);
+        // This sends the CPU into an infinite loop by signaling to the decoder via
+        // the HALT line that NOPs should be decoded instead of the memory at PC.
+        self.halt = true;
     }
 
     pub fn push(&mut self, source: Operand) {
