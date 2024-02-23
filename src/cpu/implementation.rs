@@ -871,6 +871,7 @@ impl<'a> Z80<'a> {
                 // of 4 and 3 clock cycles, respectively.
                 self.tick(MachineCycle);
                 self.tick(ClockCycle);
+                self.registers[WZ] = values.1.wrapping_add(1); // timing based on SBC/ADC netlist simulation
                 self.tick(ClockCycle);
                 self.write_octet(RegisterImplied(registers.1), new_value as u8);
                 self.tick(ClockCycle);
