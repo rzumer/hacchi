@@ -1134,13 +1134,13 @@ impl<'a> Z80<'a> {
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
         let value = self.read_doublet(source);
-        self.registers[WZ] = value;
 
         if let Some(condition) = condition {
             if !condition.evaluate(&self.registers) {
                 return;
             }
         }
+
         if let ProgramCounterRelative(_) = source {
             // 5T internal machine cycle for displacement computation.
             self.tick(MachineCycle);
@@ -1150,6 +1150,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
         }
 
+        self.registers[WZ] = value;
         self.registers[PC] = value;
     }
 
