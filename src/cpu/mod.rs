@@ -25,6 +25,7 @@ pub struct Z80<'a> {
     decoder: InstructionDecoder,
     pub instruction: Instruction, // Last decoded instruction
     ignore_bit_flags: bool,       // Whether to ignore bit flags in the next instruction
+    pub halt: bool,               // HALT output line
     pub wait: bool,               // WAIT input line
     pub busreq: bool,             // Bus request input line
     pub busack: bool,             // Bus acknowledge output line
@@ -49,6 +50,7 @@ impl<'a> Default for Z80<'a> {
             decoder: Default::default(),
             instruction: Default::default(),
             ignore_bit_flags: false,
+            halt: false,
             wait: false,
             busreq: false,
             busack: false,
@@ -451,5 +453,34 @@ mod tests {
         cpu.step();
 
         assert_eq!(0, cpu.registers[RegisterPairType::PC]);
+    }
+
+    #[test]
+    fn run_halted() {
+        let opcode = [0x76]; // HALT
+
+        let mut cpu: Z80 = Z80::default();
+        cpu.registers[RegisterPairType::PC] = 0;
+
+        for i in 0..opcode.len() {
+            cpu.memory.write_byte(
+                cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
+                opcode[i],
+            );
+        }
+
+        // The program counter moves forward to decode the HALT
+        // instruction before it actually takes effect.
+        cpu.step();
+        assert_eq!(1, cpu.registers[RegisterPairType::PC]);
+        assert_eq!(1, cpu.registers[SingleRegisterType::R]);
+        assert_eq!(true, cpu.halt);
+
+        // While the CPU remains halted, the program counter does not
+        // get incremented, but memory refresh still occurs.
+        cpu.step();
+        assert_eq!(1, cpu.registers[RegisterPairType::PC]);
+        assert_eq!(2, cpu.registers[SingleRegisterType::R]);
+        assert_eq!(true, cpu.halt);
     }
 }
