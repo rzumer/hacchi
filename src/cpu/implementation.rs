@@ -385,6 +385,13 @@ impl<'a> Z80<'a> {
                 // In this case, the write occurs prior to the cycle extension.
                 self.tick(ClockCycle);
             }
+            (RegisterImplied(_), MemoryIndirect(reg)) if reg != HL => {
+                let reg_value = self.registers[reg];
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
+                self.registers[W] = self.registers[A];
+                self.registers[Z] = reg_value.wrapping_add(1) as u8;
+            }
             (_, MemoryIndirect(_)) => {
                 // Only the first byte in memory needs to be modified.
                 let value = self.read_octet(source);
@@ -406,6 +413,12 @@ impl<'a> Z80<'a> {
                 let value = self.read_octet(source);
                 self.write_octet(destination, value);
                 self.registers[WZ] = addr.wrapping_add(1);
+            }
+            (MemoryIndirect(reg), RegisterImplied(_)) if reg != HL => {
+                let reg_value = self.registers[reg];
+                let value = self.read_octet(source);
+                self.write_octet(destination, value);
+                self.registers[WZ] = reg_value.wrapping_add(1);
             }
             (_, RegisterImplied(_)) => {
                 let value = self.read_octet(source);
