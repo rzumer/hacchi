@@ -1341,7 +1341,7 @@ impl<'a> Z80<'a> {
     pub fn out(&mut self, source: Operand, destination: Operand) {
         self.registers[WZ] = match (source, destination) {
             (RegisterImplied(reg), PortDirect(port)) => {
-                (port.wrapping_add(1) as u16) << 8 | self.registers[reg] as u16
+                (self.registers[reg] as u16) << 8 | port.wrapping_add(1) as u16
             }
             (_, PortIndirect(reg)) => self.registers[reg.to_register_pair_type().0].wrapping_add(1),
             _ => unimplemented!(),
