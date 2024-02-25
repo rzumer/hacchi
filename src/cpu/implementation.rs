@@ -23,23 +23,24 @@ impl ConditionExt for Condition {
 }
 
 impl<'a> Z80<'a> {
-    fn set_sign_flag(&mut self, value: u16) {
-        self.registers.set_flag(Flag::SIGN, value & 0x80 != 0);
+    fn set_sign_flag(&mut self, value: u8) {
+        self.registers
+            .set_flag(Flag::SIGN, value & 0b1000_0000 != 0);
         self.ignore_bit_flags = true;
     }
 
-    fn set_zero_flag(&mut self, value: u16) {
+    fn set_zero_flag(&mut self, value: u8) {
         self.registers.set_flag(Flag::ZERO, value == 0);
         self.ignore_bit_flags = true;
     }
 
-    fn set_parity_flag(&mut self, value: u16) {
+    fn set_parity_flag(&mut self, value: u8) {
         self.registers
             .set_flag(Flag::PARITY, value.count_ones() & 1 == 0);
         self.ignore_bit_flags = true;
     }
 
-    fn set_bit_flags(&mut self, value: u16) {
+    fn set_bit_flags(&mut self, value: u8) {
         self.registers
             .set_flag(Flag::BIT5, value & 0b0010_0000 != 0);
         self.registers
@@ -384,9 +385,9 @@ impl<'a> Z80<'a> {
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers.set_flag(Flag::HALF_CARRY, false);
                 self.registers.set_flag(Flag::PV, self.iff2);
-                self.set_zero_flag(value as u16);
-                self.set_sign_flag(value as u16);
-                self.set_bit_flags(value as u16);
+                self.set_zero_flag(value);
+                self.set_sign_flag(value);
+                self.set_bit_flags(value);
 
                 // TODO (NMOS only, requires cycle accuracy):
                 // If LD A,I or LD A,R is interrupted, P/V flag gets reset, even if IFF2
@@ -532,9 +533,9 @@ impl<'a> Z80<'a> {
             (current_value ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
         );
         self.registers.set_flag(Flag::OVERFLOW, new_value == 0x80);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_bit_flags(new_value);
+        self.set_sign_flag(new_value as u8);
+        self.set_zero_flag(new_value as u8);
+        self.set_bit_flags(new_value as u8);
     }
 
     pub fn dec(&mut self, destination: Operand) {
@@ -588,9 +589,9 @@ impl<'a> Z80<'a> {
             (current_value ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
         );
         self.registers.set_flag(Flag::OVERFLOW, new_value == 0x7F);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_bit_flags(new_value);
+        self.set_sign_flag(new_value as u8);
+        self.set_zero_flag(new_value as u8);
+        self.set_bit_flags(new_value as u8);
     }
 
     pub fn rla(&mut self) {
@@ -603,7 +604,7 @@ impl<'a> Z80<'a> {
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_bit_flags(new_value as u16);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rl(&mut self, destination: Operand) {
@@ -624,11 +625,11 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
 
-        self.set_bit_flags(new_value as u16);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rlca(&mut self) {
@@ -639,7 +640,7 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_bit_flags(new_value as u16);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rlc(&mut self, destination: Operand) {
@@ -659,11 +660,11 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
 
-        self.set_bit_flags(new_value as u16);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rra(&mut self) {
@@ -675,7 +676,7 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_bit_flags(new_value as u16);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rr(&mut self, destination: Operand) {
@@ -695,10 +696,10 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rrca(&mut self) {
@@ -709,7 +710,7 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_bit_flags(new_value as u16);
+        self.set_bit_flags(new_value);
     }
 
     pub fn rrc(&mut self, destination: Operand) {
@@ -729,10 +730,10 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn sla(&mut self, destination: Operand) {
@@ -753,10 +754,10 @@ impl<'a> Z80<'a> {
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn sll(&mut self, destination: Operand) {
@@ -777,10 +778,10 @@ impl<'a> Z80<'a> {
             .set_flag(Flag::CARRY, (current_value >> 7) != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn sra(&mut self, destination: Operand) {
@@ -800,10 +801,10 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn srl(&mut self, destination: Operand) {
@@ -823,10 +824,10 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn ex(&mut self, source: Operand, destination: Operand) {
@@ -878,10 +879,10 @@ impl<'a> Z80<'a> {
                     Flag::OVERFLOW,
                     ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
                 );
-                self.set_zero_flag(new_value as u16);
-                self.set_sign_flag(new_value as u16);
+                self.set_zero_flag(new_value);
+                self.set_sign_flag(new_value);
                 self.registers.set_flag(Flag::CARRY, overflow);
-                self.set_bit_flags(new_value as u16);
+                self.set_bit_flags(new_value);
             }
             RegisterPairImplied(pair) => {
                 let values = (self.read_doublet(source), self.read_doublet(destination));
@@ -907,7 +908,7 @@ impl<'a> Z80<'a> {
                     ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
                 );
                 self.registers.set_flag(Flag::CARRY, overflow);
-                self.set_bit_flags(new_value >> 8);
+                self.set_bit_flags((new_value >> 8) as u8);
             }
             _ => unimplemented!(),
         }
@@ -939,9 +940,9 @@ impl<'a> Z80<'a> {
                     ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
                 );
                 self.registers.set_flag(Flag::CARRY, overflow);
-                self.set_zero_flag(new_value as u16);
-                self.set_sign_flag(new_value as u16);
-                self.set_bit_flags(new_value as u16);
+                self.set_zero_flag(new_value);
+                self.set_sign_flag(new_value);
+                self.set_bit_flags(new_value);
             }
             RegisterPairImplied(_) => {
                 // The arithmetic operation spans two internal machine cycles of 4 and 3 clock cycles, respectively.
@@ -975,9 +976,9 @@ impl<'a> Z80<'a> {
                     Flag::OVERFLOW,
                     (values.0 ^ values.1 ^ 0x8000) & (values.0 ^ new_value) & 0x8000 != 0,
                 );
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value >> 8);
-                self.set_bit_flags(new_value >> 8);
+                self.set_zero_flag((new_value | new_value >> 8) as u8);
+                self.set_sign_flag((new_value >> 8) as u8);
+                self.set_bit_flags((new_value >> 8) as u8);
                 self.registers.set_flag(Flag::CARRY, overflow);
             }
             _ => unimplemented!(),
@@ -1000,12 +1001,12 @@ impl<'a> Z80<'a> {
             Flag::OVERFLOW,
             (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0,
         );
-        self.set_zero_flag(new_value as u16);
-        self.set_sign_flag(new_value as u16);
+        self.set_zero_flag(new_value);
+        self.set_sign_flag(new_value);
         self.registers
             .set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
         self.registers.set_flag(Flag::SUBTRACT, true);
-        self.set_bit_flags(new_value as u16);
+        self.set_bit_flags(new_value);
     }
 
     pub fn sbc(&mut self, source: Operand, destination: Operand) {
@@ -1032,9 +1033,9 @@ impl<'a> Z80<'a> {
                     Flag::OVERFLOW,
                     (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0,
                 );
-                self.set_zero_flag(new_value as u16);
-                self.set_sign_flag(new_value as u16);
-                self.set_bit_flags(new_value as u16);
+                self.set_zero_flag(new_value);
+                self.set_sign_flag(new_value);
+                self.set_bit_flags(new_value);
             }
             RegisterPairImplied(_) => {
                 // The arithmetic operation spans two internal machine cycles of 4 and 3 clock cycles, respectively.
@@ -1071,9 +1072,9 @@ impl<'a> Z80<'a> {
                     Flag::OVERFLOW,
                     (values.0 ^ values.1) & (values.1 ^ new_value) & 0x8000 != 0,
                 );
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value >> 8);
-                self.set_bit_flags(new_value >> 8);
+                self.set_zero_flag((new_value | new_value >> 8) as u8);
+                self.set_sign_flag((new_value >> 8) as u8);
+                self.set_bit_flags((new_value >> 8) as u8);
             }
             _ => unimplemented!(),
         };
@@ -1089,10 +1090,10 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, false);
         self.registers.set_flag(Flag::HALF_CARRY, true);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn or(&mut self, source: Operand) {
@@ -1103,10 +1104,10 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, false);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn xor(&mut self, source: Operand) {
@@ -1117,10 +1118,10 @@ impl<'a> Z80<'a> {
         self.registers.set_flag(Flag::CARRY, false);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn cp(&mut self, source: Operand) {
@@ -1138,9 +1139,9 @@ impl<'a> Z80<'a> {
             (values.0 ^ values.1) & (values.1 ^ result) & 0x80 != 0,
         );
         self.registers.set_flag(Flag::SUBTRACT, true);
-        self.set_sign_flag(result as u16);
-        self.set_zero_flag(result as u16);
-        self.set_bit_flags(values.0 as u16);
+        self.set_sign_flag(result);
+        self.set_zero_flag(result);
+        self.set_bit_flags(values.0);
     }
 
     pub fn cpl(&mut self) {
@@ -1150,7 +1151,7 @@ impl<'a> Z80<'a> {
 
         self.registers.set_flag(Flag::HALF_CARRY, true);
         self.registers.set_flag(Flag::SUBTRACT, true);
-        self.set_bit_flags(new_value as u16);
+        self.set_bit_flags(new_value);
     }
 
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
@@ -1220,10 +1221,10 @@ impl<'a> Z80<'a> {
 
         self.registers[A] = new_value;
 
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
-        self.set_parity_flag(new_value as u16);
-        self.set_bit_flags(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
+        self.set_parity_flag(new_value);
+        self.set_bit_flags(new_value);
     }
 
     pub fn scf(&mut self) {
@@ -1239,7 +1240,7 @@ impl<'a> Z80<'a> {
             _ => self.registers[A],
         };
 
-        self.set_bit_flags(bit_flags_mask as u16);
+        self.set_bit_flags(bit_flags_mask);
     }
 
     pub fn ccf(&mut self) {
@@ -1256,7 +1257,7 @@ impl<'a> Z80<'a> {
             _ => self.registers[A],
         };
 
-        self.set_bit_flags(bit_flags_mask as u16);
+        self.set_bit_flags(bit_flags_mask);
     }
 
     pub fn halt(&mut self) {
@@ -1351,10 +1352,10 @@ impl<'a> Z80<'a> {
 
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(port_value as u16);
-        self.set_zero_flag(port_value as u16);
-        self.set_parity_flag(port_value as u16);
-        self.set_bit_flags(port_value as u16);
+        self.set_sign_flag(port_value);
+        self.set_zero_flag(port_value);
+        self.set_parity_flag(port_value);
+        self.set_bit_flags(port_value);
     }
 
     pub fn out(&mut self, source: Operand, destination: Operand) {
@@ -1416,10 +1417,10 @@ impl<'a> Z80<'a> {
 
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.registers.set_flag(Flag::HALF_CARRY, true);
-        self.set_zero_flag(bit_value as u16);
-        self.set_sign_flag(bit_value as u16);
-        self.set_parity_flag(bit_value as u16);
-        self.set_bit_flags(bit_flags_mask as u16);
+        self.set_zero_flag(bit_value);
+        self.set_sign_flag(bit_value);
+        self.set_parity_flag(bit_value);
+        self.set_bit_flags(bit_flags_mask);
     }
 
     pub fn res(&mut self, destination: Operand) {
@@ -1461,10 +1462,10 @@ impl<'a> Z80<'a> {
 
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.set_zero_flag(self.registers[A] as u16);
-        self.set_sign_flag(self.registers[A] as u16);
-        self.set_parity_flag(self.registers[A] as u16);
-        self.set_bit_flags(self.registers[A] as u16);
+        self.set_zero_flag(self.registers[A]);
+        self.set_sign_flag(self.registers[A]);
+        self.set_parity_flag(self.registers[A]);
+        self.set_bit_flags(self.registers[A]);
     }
 
     pub fn rrd(&mut self) {
@@ -1482,10 +1483,10 @@ impl<'a> Z80<'a> {
 
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.set_zero_flag(self.registers[A] as u16);
-        self.set_sign_flag(self.registers[A] as u16);
-        self.set_parity_flag(self.registers[A] as u16);
-        self.set_bit_flags(self.registers[A] as u16);
+        self.set_zero_flag(self.registers[A]);
+        self.set_sign_flag(self.registers[A]);
+        self.set_parity_flag(self.registers[A]);
+        self.set_bit_flags(self.registers[A]);
     }
 
     pub fn outd(&mut self) {
@@ -1500,18 +1501,17 @@ impl<'a> Z80<'a> {
 
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
 
-        self.set_zero_flag(self.registers[B] as u16);
-        self.set_sign_flag(self.registers[B] as u16);
-        self.set_bit_flags(self.registers[B] as u16);
+        self.set_zero_flag(self.registers[B]);
+        self.set_sign_flag(self.registers[B]);
+        self.set_bit_flags(self.registers[B]);
 
         // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let tmp = (mem_value as u16).wrapping_add(self.registers[L] as u16);
-        let set_carry_flags = tmp > 0xFF;
+        let (tmp, overflow) = mem_value.overflowing_add(self.registers[L]);
         self.registers
             .set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
-        self.registers.set_flag(Flag::CARRY, set_carry_flags);
-        self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
-        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B] as u16);
+        self.registers.set_flag(Flag::CARRY, overflow);
+        self.registers.set_flag(Flag::HALF_CARRY, overflow);
+        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
     }
 
     pub fn otdr(&mut self) {
@@ -1529,7 +1529,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process,
             // and the half-carry and parity flags are set according to the B register and flags out of OUTD.
-            self.set_bit_flags(self.registers[PC] >> 8);
+            self.set_bit_flags((self.registers[PC] >> 8) as u8);
             let (parity, half_carry) = {
                 let b_low_nibble = self.registers[B] & 0b0000_1111;
                 let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
@@ -1552,7 +1552,7 @@ impl<'a> Z80<'a> {
                     )
                 }
             };
-            self.set_parity_flag(parity as u16);
+            self.set_parity_flag(parity);
             self.registers.set_flag(Flag::HALF_CARRY, half_carry);
         }
     }
@@ -1569,18 +1569,19 @@ impl<'a> Z80<'a> {
 
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
 
-        self.set_zero_flag(self.registers[B] as u16);
-        self.set_sign_flag(self.registers[B] as u16);
-        self.set_bit_flags(self.registers[B] as u16);
+        self.set_zero_flag(self.registers[B]);
+        self.set_sign_flag(self.registers[B]);
+        self.set_bit_flags(self.registers[B]);
 
         // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let tmp = (self.registers[C].wrapping_sub(1) as u16).wrapping_add(port_value as u16);
-        let set_carry_flags = tmp > 0xFF;
+        let (tmp, overflow) = self.registers[C]
+            .wrapping_sub(1)
+            .overflowing_add(port_value);
         self.registers
             .set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
-        self.registers.set_flag(Flag::CARRY, set_carry_flags);
-        self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
-        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B] as u16);
+        self.registers.set_flag(Flag::CARRY, overflow);
+        self.registers.set_flag(Flag::HALF_CARRY, overflow);
+        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
     }
 
     pub fn indr(&mut self) {
@@ -1598,7 +1599,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process,
             // and the half-carry and parity flags are set according to the B register and flags out of IND.
-            self.set_bit_flags(self.registers[PC] >> 8);
+            self.set_bit_flags((self.registers[PC] >> 8) as u8);
             let (parity, half_carry) = {
                 let b_low_nibble = self.registers[B] & 0b0000_1111;
                 let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
@@ -1621,7 +1622,7 @@ impl<'a> Z80<'a> {
                     )
                 }
             };
-            self.set_parity_flag(parity as u16);
+            self.set_parity_flag(parity);
             self.registers.set_flag(Flag::HALF_CARRY, half_carry);
         }
     }
@@ -1638,18 +1639,17 @@ impl<'a> Z80<'a> {
 
         self.registers[HL] = self.registers[HL].wrapping_add(1);
 
-        self.set_zero_flag(self.registers[B] as u16);
-        self.set_sign_flag(self.registers[B] as u16);
-        self.set_bit_flags(self.registers[B] as u16);
+        self.set_zero_flag(self.registers[B]);
+        self.set_sign_flag(self.registers[B]);
+        self.set_bit_flags(self.registers[B]);
 
         // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let tmp: u16 = (mem_value as u16).wrapping_add(self.registers[L] as u16);
-        let set_carry_flags = tmp > 0xFF;
+        let (tmp, overflow) = mem_value.overflowing_add(self.registers[L]);
         self.registers
             .set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
-        self.registers.set_flag(Flag::CARRY, set_carry_flags);
-        self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
-        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B] as u16);
+        self.registers.set_flag(Flag::CARRY, overflow);
+        self.registers.set_flag(Flag::HALF_CARRY, overflow);
+        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
     }
 
     pub fn otir(&mut self) {
@@ -1667,7 +1667,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process,
             // and the half-carry and parity flags are set according to the B register and flags out of OUTI.
-            self.set_bit_flags(self.registers[PC] >> 8);
+            self.set_bit_flags((self.registers[PC] >> 8) as u8);
             let (parity, half_carry) = {
                 let b_low_nibble = self.registers[B] & 0b0000_1111;
                 let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
@@ -1690,7 +1690,7 @@ impl<'a> Z80<'a> {
                     )
                 }
             };
-            self.set_parity_flag(parity as u16);
+            self.set_parity_flag(parity);
             self.registers.set_flag(Flag::HALF_CARRY, half_carry);
         }
     }
@@ -1707,18 +1707,19 @@ impl<'a> Z80<'a> {
 
         self.registers[HL] = self.registers[HL].wrapping_add(1);
 
-        self.set_zero_flag(self.registers[B] as u16);
-        self.set_sign_flag(self.registers[B] as u16);
-        self.set_bit_flags(self.registers[B] as u16);
+        self.set_zero_flag(self.registers[B]);
+        self.set_sign_flag(self.registers[B]);
+        self.set_bit_flags(self.registers[B]);
 
         // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let tmp = (self.registers[C].wrapping_add(1) as u16).wrapping_add(port_value as u16);
-        let set_carry_flags = tmp > 0xFF;
+        let (tmp, overflow) = self.registers[C]
+            .wrapping_add(1)
+            .overflowing_add(port_value);
         self.registers
             .set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
-        self.registers.set_flag(Flag::CARRY, set_carry_flags);
-        self.registers.set_flag(Flag::HALF_CARRY, set_carry_flags);
-        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B] as u16);
+        self.registers.set_flag(Flag::CARRY, overflow);
+        self.registers.set_flag(Flag::HALF_CARRY, overflow);
+        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
     }
 
     pub fn inir(&mut self) {
@@ -1736,7 +1737,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process,
             // and the half-carry and parity flags are set according to the B register and flags out of INI.
-            self.set_bit_flags(self.registers[PC] >> 8);
+            self.set_bit_flags((self.registers[PC] >> 8) as u8);
             let (parity, half_carry) = {
                 let b_low_nibble = self.registers[B] & 0b0000_1111;
                 let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
@@ -1759,7 +1760,7 @@ impl<'a> Z80<'a> {
                     )
                 }
             };
-            self.set_parity_flag(parity as u16);
+            self.set_parity_flag(parity);
             self.registers.set_flag(Flag::HALF_CARRY, half_carry);
         }
     }
@@ -1778,8 +1779,8 @@ impl<'a> Z80<'a> {
         self.tick(ClockCycle);
         self.tick(ClockCycle);
 
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
         let set_half_carry =
             (self.registers[A] ^ mem_value ^ new_value) & (Flag::HALF_CARRY as u8) != 0;
         self.registers.set_flag(Flag::HALF_CARRY, set_half_carry);
@@ -1810,7 +1811,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process.
-            self.set_bit_flags(self.registers[PC] >> 8);
+            self.set_bit_flags((self.registers[PC] >> 8) as u8);
         }
     }
 
@@ -1820,7 +1821,7 @@ impl<'a> Z80<'a> {
 
         let sum = mem_value.wrapping_add(self.registers[A]);
         let bit_flags_mask = (sum << 4) & 0b0010_0000 | sum & 0b0000_1000;
-        self.set_bit_flags(bit_flags_mask as u16);
+        self.set_bit_flags(bit_flags_mask);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -1848,7 +1849,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process.
-            self.set_bit_flags(self.registers[PC] >> 8);
+            self.set_bit_flags((self.registers[PC] >> 8) as u8);
         }
     }
 
@@ -1866,8 +1867,8 @@ impl<'a> Z80<'a> {
         self.tick(ClockCycle);
         self.tick(ClockCycle);
 
-        self.set_sign_flag(new_value as u16);
-        self.set_zero_flag(new_value as u16);
+        self.set_sign_flag(new_value);
+        self.set_zero_flag(new_value);
         let set_half_carry =
             (self.registers[A] ^ mem_value ^ new_value) & (Flag::HALF_CARRY as u8) != 0;
         self.registers.set_flag(Flag::HALF_CARRY, set_half_carry);
@@ -1898,7 +1899,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process.
-            self.set_bit_flags(self.registers[PC] >> 8);
+            self.set_bit_flags((self.registers[PC] >> 8) as u8);
         }
     }
 
@@ -1908,7 +1909,7 @@ impl<'a> Z80<'a> {
 
         let sum = mem_value.wrapping_add(self.registers[A]);
         let bit_flags_mask = (sum << 4) & 0b0010_0000 | sum & 0b0000_1000;
-        self.set_bit_flags(bit_flags_mask as u16);
+        self.set_bit_flags(bit_flags_mask);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -1936,7 +1937,7 @@ impl<'a> Z80<'a> {
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             // Per David Banks, bit flags are copied from the high byte of PC during this process.
-            self.set_bit_flags(self.registers[PC] >> 8);
+            self.set_bit_flags((self.registers[PC] >> 8) as u8);
         }
     }
 }
