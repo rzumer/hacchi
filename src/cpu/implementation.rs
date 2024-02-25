@@ -1,10 +1,26 @@
 //! Implements basic operations of a Z80 CPU.
 
 use super::*;
-use common::*;
 use dez80::instruction::{Condition, Operand::*};
 use dez80::register::{RegisterPairType::*, SingleRegisterType::*};
 use ClockTick::*;
+
+pub trait ConditionExt {
+    fn evaluate(self, registers: &RegisterSet) -> bool;
+}
+
+impl ConditionExt for Condition {
+    fn evaluate(self, registers: &RegisterSet) -> bool {
+        match self {
+            Condition::FlagSet(f) => registers.flag(f),
+            Condition::FlagNotSet(f) => !registers.flag(f),
+            Condition::RegisterValue(r, v) => registers[r] == v,
+            Condition::RegisterNotValue(r, v) => registers[r] != v,
+            Condition::RegisterPairValue(r, v) => registers[r] == v,
+            Condition::RegisterPairNotValue(r, v) => registers[r] != v,
+        }
+    }
+}
 
 impl<'a> Z80<'a> {
     fn set_sign_flag(&mut self, value: u16) {

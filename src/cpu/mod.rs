@@ -1,12 +1,10 @@
 mod clock;
-mod common;
 mod implementation;
 pub mod storage;
 
 use crate::memory::*;
 pub use clock::ClockEdges;
 use clock::*;
-pub use common::*;
 pub use dez80::*;
 use dez80::{instruction::*, register::*};
 use storage::*;
