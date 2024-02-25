@@ -2,8 +2,8 @@
 extern crate criterion;
 
 use criterion::{BenchmarkId, Criterion};
-use dez80::{register::RegisterPairType, Instruction};
-use hacchi::cpu::{InstructionExt, Z80};
+use dez80::register::RegisterPairType;
+use hacchi::cpu::Z80;
 use std::time::Duration;
 
 const ZEXALL: &[u8] = include_bytes!("../tests/exerciser/zexall.com");
@@ -54,36 +54,5 @@ fn bench_zexall(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_instruction_length(c: &mut Criterion) {
-    const INSTRUCTION_STREAM: &[u8] = &[
-        0x00, // NOP
-        0x01, 0x02, 0x03, // LD BC, **
-        0x04, // INC B
-        0x05, // DEC B
-        0x06, 0x07, // LD B, *
-        0x08, // RLCA
-        0x09, // ADD HL, BC
-        0x0A, // LD A, (BC)
-        0xED, 0x5E, // IM 2
-        0xED, 0x61, // OUT (C), H
-        0xCB, 0x00, // RLC B
-        0xCB, 0x46, // BIT 0, (HL)
-        0xFD, 0x39, // ADD IY, SP
-        0xDD, 0x77, 0x11, // LD (IX + 0x11), A
-        0xDD, 0xCB, 0x22, 0x06, // RLC (IX + 0x22)
-        0xFD, 0xCB, 0x33, 0x46, // BIT 0, (IY + 0x33)
-    ];
-
-    let instructions = Instruction::decode_all(&mut &INSTRUCTION_STREAM[..]);
-
-    c.bench_function("Instruction::length", |b| {
-        b.iter(|| {
-            instructions.iter().for_each(|i| {
-                i.length();
-            })
-        })
-    });
-}
-
-criterion_group!(bench, bench_instruction_length, bench_zexall);
+criterion_group!(bench, bench_zexall);
 criterion_main!(bench);
