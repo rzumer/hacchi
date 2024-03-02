@@ -3,8 +3,8 @@ mod implementation;
 pub mod storage;
 
 use crate::memory::*;
-pub use clock::ClockEdges;
 use clock::*;
+pub use clock::{ClockEdges, ClockTick};
 pub use dez80::*;
 use dez80::{instruction::*, register::*};
 use storage::*;
@@ -96,9 +96,94 @@ impl<'a> Z80<'a> {
         self.iff2 = false;
     }
 
+    /// Runs the instruction stored in the CPU's internal state.
+    pub fn execute_instruction(&mut self) {
+        let (src, dst) = (
+            self.instruction
+                .source
+                .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
+            self.instruction
+                .destination
+                .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
+        );
+
+        use InstructionType::*;
+        match self.instruction.r#type {
+            // Run supported instructions
+            Nop => self.nop(),
+            Ld => self.ld(src, dst),
+            Inc => self.inc(dst),
+            Dec => self.dec(dst),
+            Rl => self.rl(dst),
+            Rla => self.rla(),
+            Rlc => self.rlc(dst),
+            Rlca => self.rlca(),
+            Rr => self.rr(dst),
+            Rra => self.rra(),
+            Rrc => self.rrc(dst),
+            Rrca => self.rrca(),
+            Sla => self.sla(dst),
+            Sll => self.sll(dst),
+            Sra => self.sra(dst),
+            Srl => self.srl(dst),
+            Add => self.add(src, dst),
+            Adc => self.adc(src, dst),
+            Sub => self.sub(src),
+            Sbc => self.sbc(src, dst),
+            And => self.and(src),
+            Or => self.or(src),
+            Xor => self.xor(src),
+            Cp => self.cp(src),
+            Cpl => self.cpl(),
+            Ex => self.ex(src, dst),
+            Exx => self.exx(),
+            Jp(cond) | Jr(cond) => self.jp(src, cond),
+            Daa => self.daa(),
+            Djnz => self.djnz(src),
+            Scf => self.scf(),
+            Ccf => self.ccf(),
+            Halt => self.halt(),
+            Push => self.push(src),
+            Pop => self.pop(dst),
+            Rst(addr) => self.rst(addr),
+            Call(cond) => self.call(src, cond),
+            Ret(cond) => self.ret(cond),
+            Reti => self.reti(),
+            Retn => self.retn(),
+            In => self.r#in(src, self.instruction.destination),
+            Out => self.out(src, dst),
+            Di => self.di(),
+            Ei => self.ei(),
+            Im(mode) => self.im(mode),
+            Neg => self.neg(),
+            Bit => self.bit(dst),
+            Set => self.set(dst),
+            Res => self.res(dst),
+            Rld => self.rld(),
+            Rrd => self.rrd(),
+            Ini => self.ini(),
+            Outi => self.outi(),
+            Ind => self.ind(),
+            Outd => self.outd(),
+            Inir => self.inir(),
+            Otir => self.otir(),
+            Indr => self.indr(),
+            Otdr => self.otdr(),
+            Ldd => self.ldd(),
+            Cpd => self.cpd(),
+            Ldi => self.ldi(),
+            Cpi => self.cpi(),
+            Lddr => self.lddr(),
+            Cpdr => self.cpdr(),
+            Ldir => self.ldir(),
+            Cpir => self.cpir(),
+            Inva => self.nop(),
+        };
+    }
+
     /// Handles clock synchronization given a step in execution represented by a `ClockTick`,
     /// inserting idle states as necessary.
-    fn tick(&mut self, tick: ClockTick) {
+    pub fn tick(&mut self, tick: ClockTick) {
         // If we are about to tick past the falling edge of T2 when the WAIT line should be sampled,
         // insert an edge tick and synchronize ahead of it, then process the requested tick.
         let wait_cycle = self.clock.clock_cycle == 2 && (self.iorq || self.mreq);
@@ -153,8 +238,6 @@ impl<'a> Z80<'a> {
 
     /// Runs the CPU for a single fetch-decode-execute cycle.
     pub fn step(&mut self) {
-        use InstructionType::*;
-
         // TODO: handle NMI and INT input lines
         /*
             // BUSREQ has priority over interrupts. Unknown if it delays or cancels interrupt responses.
@@ -302,94 +385,14 @@ impl<'a> Z80<'a> {
         // how SCF/CCF set bit flags themselves due to overlapping execution. That means it is
         // only valid throughout the execution of the following instruction, and must be reset
         // during each instruction cycle once it is no longer relevant.
-        if self.instruction.r#type != Scf && self.instruction.r#type != Ccf {
+        if self.instruction.r#type != InstructionType::Scf
+            && self.instruction.r#type != InstructionType::Ccf
+        {
             self.ignore_bit_flags = false;
         }
 
         // An instruction has been decoded, now execute it. At this time we are still in M1.
-
-        // TODO: we should try not to rely on this hack.
-        let (src, dst) = (
-            self.instruction
-                .source
-                .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
-            self.instruction
-                .destination
-                .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
-        );
-        let wrapped_dst = self.instruction.destination; // for IN (C)
-
-        match self.instruction.r#type {
-            // Run supported instructions
-            Nop => self.nop(),
-            Ld => self.ld(src, dst),
-            Inc => self.inc(dst),
-            Dec => self.dec(dst),
-            Rl => self.rl(dst),
-            Rla => self.rla(),
-            Rlc => self.rlc(dst),
-            Rlca => self.rlca(),
-            Rr => self.rr(dst),
-            Rra => self.rra(),
-            Rrc => self.rrc(dst),
-            Rrca => self.rrca(),
-            Sla => self.sla(dst),
-            Sll => self.sll(dst),
-            Sra => self.sra(dst),
-            Srl => self.srl(dst),
-            Add => self.add(src, dst),
-            Adc => self.adc(src, dst),
-            Sub => self.sub(src),
-            Sbc => self.sbc(src, dst),
-            And => self.and(src),
-            Or => self.or(src),
-            Xor => self.xor(src),
-            Cp => self.cp(src),
-            Cpl => self.cpl(),
-            Ex => self.ex(src, dst),
-            Exx => self.exx(),
-            Jp(cond) | Jr(cond) => self.jp(src, cond),
-            Daa => self.daa(),
-            Djnz => self.djnz(src),
-            Scf => self.scf(),
-            Ccf => self.ccf(),
-            Halt => self.halt(),
-            Push => self.push(src),
-            Pop => self.pop(dst),
-            Rst(addr) => self.rst(addr),
-            Call(cond) => self.call(src, cond),
-            Ret(cond) => self.ret(cond),
-            Reti => self.reti(),
-            Retn => self.retn(),
-            In => self.r#in(src, wrapped_dst),
-            Out => self.out(src, dst),
-            Di => self.di(),
-            Ei => self.ei(),
-            Im(mode) => self.im(mode),
-            Neg => self.neg(),
-            Bit => self.bit(dst),
-            Set => self.set(dst),
-            Res => self.res(dst),
-            Rld => self.rld(),
-            Rrd => self.rrd(),
-            Ini => self.ini(),
-            Outi => self.outi(),
-            Ind => self.ind(),
-            Outd => self.outd(),
-            Inir => self.inir(),
-            Otir => self.otir(),
-            Indr => self.indr(),
-            Otdr => self.otdr(),
-            Ldd => self.ldd(),
-            Cpd => self.cpd(),
-            Ldi => self.ldi(),
-            Cpi => self.cpi(),
-            Lddr => self.lddr(),
-            Cpdr => self.cpdr(),
-            Ldir => self.ldir(),
-            Cpir => self.cpir(),
-            Inva => self.nop(),
-        };
+        self.execute_instruction();
 
         // Finalize the instruction. This is done at the very end of execution to
         // avoid relying on instruction implementations to close out the M1 cycle,

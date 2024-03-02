@@ -13,7 +13,7 @@ impl ClockEdges {
 
 /// A clock tick represents a synchronization point at a boundary between CPU time units.
 #[derive(PartialEq, Clone, Copy)]
-pub(crate) enum ClockTick {
+pub enum ClockTick {
     /// A clock edge tick represents a half clock cycle step.
     /// It may occur on the rising or falling edge of a CPU clock cycle.
     ClockEdge,
