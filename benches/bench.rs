@@ -1,24 +1,26 @@
 #[macro_use]
 extern crate criterion;
 
-use criterion::{BenchmarkId, Criterion};
+use criterion::{BatchSize, BenchmarkId, Criterion};
 use dez80::Instruction;
 use hacchi::cpu::Z80;
+use std::time::Duration;
 
 const INSTRUCTION_STREAM: &[u8] = include_bytes!("benchstream.bin");
 
-fn bench_fetch_decode_execute(c: &mut Criterion) {
+/// Benchmarks the duration of a single fetch-decode-execute instruction cycle.
+fn bench_instruction_cycle(c: &mut Criterion) {
+    let bench_stream = Instruction::decode_all(&mut &INSTRUCTION_STREAM[..]);
     let mut group = c.benchmark_group("Fetch-Decode-Execute");
-    let all_instructions = Instruction::decode_all(&mut &INSTRUCTION_STREAM[..]);
 
-    for instruction in all_instructions {
+    for instruction in bench_stream {
         group.bench_with_input(
             BenchmarkId::from_parameter(instruction.to_string()),
             &instruction,
             |b, instruction| {
                 let instruction_bytes = instruction.to_bytes();
 
-                b.iter_with_setup(
+                b.iter_batched(
                     || {
                         let mut cpu = Z80::default();
                         cpu.memory.chips.get_mut("RAM").unwrap()[..instruction_bytes.len()]
@@ -27,11 +29,21 @@ fn bench_fetch_decode_execute(c: &mut Criterion) {
                         cpu
                     },
                     |mut cpu| cpu.step(),
+                    BatchSize::PerIteration,
                 );
             },
         );
     }
+
+    group.finish();
 }
 
-criterion_group!(bench, bench_fetch_decode_execute);
-criterion_main!(bench);
+criterion_group! {
+    name = benches;
+    config = Criterion::default().warm_up_time(Duration::from_millis(1500))
+    .measurement_time(Duration::from_millis(2500))
+    .noise_threshold(0.05)
+    .sample_size(2000);
+    targets = bench_instruction_cycle
+}
+criterion_main!(benches);
