@@ -28,4 +28,11 @@ They can be run via `cargo test --release -- --ignored`. To avoid running all in
 
 ## Benchmarking
 
-Simply run `cargo bench`, which goes through the ZEXALL test suite, benchmarking each test case, with a cap on the number of executed instructions to allow it to run in a reasonable amount of time. Divide the benchmark result by that cap to see how much time is needed to decode and execute a single instruction on average. Since the test suite has a lot of boilerplate for iteration and checking results, it's not a great way to identify bottlenecks on particular instructions, so I hope to replace it with something better eventually.
+Single-instruction benchmarks for full fetch-decode-execute cycles and execution steps only can be run with optimizations enabled via `cargo bench`.
+
+Due to the large number of instruction variants and overhead required to stabilize measurements, it's best to filter benchmarks by instruction mnemonic.
+The full list of benchmarked instructions is in [benches/benchstream.asm](benches/benchstream.asm).
+
+Benchmarks report throughput in CPU clock cycles/second, but the figures may not be representative of actual performance, as the per-iteration setup in most benchmarks
+seems to affects measurements significantly: the `Step/NOP` benchmark does not include this setup step and runs approximately 3-4x faster than the equivalent benchmark
+`Fetch-Decode-Execute/NOP`, which does.
