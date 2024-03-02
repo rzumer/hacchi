@@ -5,7 +5,7 @@ use criterion::{BenchmarkId, Criterion};
 use dez80::Instruction;
 use hacchi::cpu::Z80;
 
-const INSTRUCTION_STREAM: &[u8] = include_bytes!("allinstructions.bin");
+const INSTRUCTION_STREAM: &[u8] = include_bytes!("benchstream.bin");
 
 fn bench_fetch_decode_execute(c: &mut Criterion) {
     let mut group = c.benchmark_group("Fetch-Decode-Execute");
