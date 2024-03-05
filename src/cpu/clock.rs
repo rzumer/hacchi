@@ -12,7 +12,7 @@ impl ClockEdges {
 }
 
 /// A clock tick represents a synchronization point at a boundary between CPU time units.
-#[derive(PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub enum ClockTick {
     /// A clock edge tick represents a half clock cycle step.
     /// It may occur on the rising or falling edge of a CPU clock cycle.
@@ -27,7 +27,7 @@ pub enum ClockTick {
 }
 
 /// Represents an edge of a CPU clock cycle.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum ClockEdge {
     // A rising edge occurs at the beginning of a clock cycle
     Rising,
@@ -36,7 +36,7 @@ pub enum ClockEdge {
 }
 
 /// Represents a CPU clock, tracking time in terms of machine cycles and clock cycles within an instruction cycle.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Clock {
     /// The machine cycle (M cycle) within the current instruction cycle
     pub machine_cycle: u8,
@@ -106,4 +106,64 @@ impl Default for Clock {
     }
 }
 
-// TODO: unit tests
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clock_edge_tick() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.tick(ClockTick::ClockEdge), ClockEdges(1));
+        assert_eq!(clock.tick(ClockTick::ClockEdge), ClockEdges(1));
+    }
+
+    #[test]
+    fn test_clock_cycle_tick() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.tick(ClockTick::ClockCycle), ClockEdges(2));
+        assert_eq!(clock.tick(ClockTick::ClockCycle), ClockEdges(2));
+    }
+
+    #[test]
+    fn test_machine_cycle_tick() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.tick(ClockTick::MachineCycle), ClockEdges(2));
+        assert_eq!(clock.tick(ClockTick::MachineCycle), ClockEdges(2));
+    }
+
+    #[test]
+    fn test_instruction_cycle_tick() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.tick(ClockTick::InstructionCycle), ClockEdges(2));
+        assert_eq!(clock.tick(ClockTick::InstructionCycle), ClockEdges(2));
+    }
+
+    #[test]
+    fn test_clock_cycle_tick_on_falling_edge() {
+        let mut clock = Clock::default();
+        clock.clock_edge = ClockEdge::Falling;
+        assert_eq!(clock.tick(ClockTick::ClockCycle), ClockEdges(1));
+    }
+
+    #[test]
+    fn test_machine_cycle_tick_on_falling_edge() {
+        let mut clock = Clock::default();
+        clock.clock_edge = ClockEdge::Falling;
+        assert_eq!(clock.tick(ClockTick::MachineCycle), ClockEdges(1));
+    }
+
+    #[test]
+    fn test_instruction_cycle_tick_on_falling_edge() {
+        let mut clock = Clock::default();
+        clock.clock_edge = ClockEdge::Falling;
+        assert_eq!(clock.tick(ClockTick::InstructionCycle), ClockEdges(1));
+    }
+
+    #[test]
+    fn test_clock_reset() {
+        let mut clock = Clock::default();
+        clock.tick(ClockTick::ClockEdge);
+        clock.reset();
+        assert_eq!(clock, Clock::default());
+    }
+}
