@@ -134,6 +134,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_clock_edges_from_cycles() {
+        assert_eq!(ClockEdges::from_cycles(1), ClockEdges(2));
+        assert_eq!(ClockEdges::from_cycles(2), ClockEdges(4));
+    }
+
+    #[test]
+    fn test_clock_edges_to_cycles() {
+        assert_eq!(ClockEdges(2).to_cycles(), (1, false));
+        assert_eq!(ClockEdges(3).to_cycles(), (1, true));
+        assert_eq!(ClockEdges(4).to_cycles(), (2, false));
+    }
+
+    #[test]
     fn test_clock_edge_tick() {
         let mut clock = Clock::default();
         assert_eq!(clock.tick(ClockTick::ClockEdge), ClockEdges(1));
