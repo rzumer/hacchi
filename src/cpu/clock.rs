@@ -1,4 +1,5 @@
 use derive_more::{Add, AddAssign, Sub, SubAssign};
+use std::fmt;
 
 /// A unit of time corresponding to one CPU clock edge,
 /// or half of a clock cycle.
@@ -103,6 +104,21 @@ impl Default for Clock {
             clock_cycle: 1,
             clock_edge: ClockEdge::Rising,
         }
+    }
+}
+
+impl fmt::Display for Clock {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "M{}T{} ({})",
+            self.machine_cycle,
+            self.clock_cycle,
+            match self.clock_edge {
+                ClockEdge::Rising => "↑",
+                ClockEdge::Falling => "↓",
+            }
+        )
     }
 }
 
