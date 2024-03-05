@@ -64,7 +64,6 @@ impl<'a> Z80<'a> {
                 self.memory.read_byte(val)
             }
             MemoryIndirect(reg) => {
-                // TODO: fix duplicated code with MemoryDirect
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.mreq = true;
@@ -113,7 +112,6 @@ impl<'a> Z80<'a> {
                 self.ports[val as usize]
             }
             PortIndirect(reg) => {
-                // TODO: fix duplicated code with PortDirect
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.tick(ClockCycle);
@@ -129,7 +127,6 @@ impl<'a> Z80<'a> {
     }
 
     fn read_doublet(&mut self, operand: Operand) -> u16 {
-        // TODO: redirecting to octet `MemoryDirect` reads leads to incorrect timing.
         match operand {
             DoubletImmediate(val) => val,
             RegisterPairImplied(reg) => self.registers[reg],
@@ -193,7 +190,6 @@ impl<'a> Z80<'a> {
                 self.mreq = false;
             }
             MemoryIndirect(reg) => {
-                // TODO: fix duplicated code with MemoryDirect
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.mreq = true;
@@ -269,7 +265,6 @@ impl<'a> Z80<'a> {
                 self.iorq = false;
             }
             PortIndirect(reg) => {
-                // TODO: fix duplicated code with PortDirect
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.tick(ClockCycle);
