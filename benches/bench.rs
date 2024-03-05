@@ -27,7 +27,7 @@ fn bench_instruction_cycle(c: &mut Criterion) {
         cpu.step();
         drop(cpu);
 
-        (total_edges.0 / 2) as u64
+        total_edges.to_cycles().0 as u64
     }
 
     for instruction in bench_stream {

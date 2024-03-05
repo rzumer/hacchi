@@ -7,8 +7,15 @@ use std::fmt;
 pub struct ClockEdges(pub usize);
 
 impl ClockEdges {
+    /// Returns a new `ClockEdges` instance from the given number of clock cycles.
     pub fn from_cycles(cycles: usize) -> Self {
         ClockEdges(cycles * 2)
+    }
+
+    /// Returns a tuple of the number of cycles in self along with
+    /// a boolean indicating whether there is an edge remaining.
+    pub fn to_cycles(&self) -> (usize, bool) {
+        (self.0 / 2, self.0 % 2 != 0)
     }
 }
 
