@@ -1,5 +1,5 @@
 use derive_more::{Add, AddAssign, Sub, SubAssign};
-use std::fmt;
+use std::{fmt, ops::Not};
 
 /// A unit of time corresponding to one CPU clock edge,
 /// or half of a clock cycle.
@@ -35,12 +35,23 @@ pub enum ClockTick {
 }
 
 /// Represents an edge of a CPU clock cycle.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ClockEdge {
     // A rising edge occurs at the beginning of a clock cycle
-    Rising,
+    Rising = 0,
     // A falling edge occurs in the middle of a clock cycle
-    Falling,
+    Falling = 1,
+}
+
+impl Not for ClockEdge {
+    type Output = Self;
+
+    fn not(self) -> Self::Output {
+        match self {
+            ClockEdge::Rising => ClockEdge::Falling,
+            ClockEdge::Falling => ClockEdge::Rising,
+        }
+    }
 }
 
 /// Represents a CPU clock, tracking time in terms of machine cycles and clock cycles within an instruction cycle.
@@ -57,50 +68,36 @@ pub(crate) struct Clock {
 impl Clock {
     /// Updates the clock based on the given tick and returns the number of clock edges elapsed since the last update,
     /// which is 1 when ticking a single clock edge or to the next clock period from a falling edge, and 2 otherwise.
-    /// Thus, ticks occurring at overlapping boundaries should call the function once with the largest applicable unit.
     pub fn tick(&mut self, tick: ClockTick) -> ClockEdges {
-        // Determine whether this tick will advance the clock by one or two clock edges.
-        let edges = if self.clock_edge == ClockEdge::Rising && tick != ClockTick::ClockEdge {
-            ClockEdges(2)
-        } else {
-            ClockEdges(1)
-        };
-
         match tick {
             ClockTick::ClockEdge => {
                 // Advance the clock by half a cycle, incrementing the cycle count on the rising edge.
-                match &self.clock_edge {
-                    ClockEdge::Rising => {
-                        self.clock_edge = ClockEdge::Falling;
-                    }
-                    ClockEdge::Falling => {
-                        self.clock_cycle += 1;
-                        self.clock_edge = ClockEdge::Rising;
-                    }
-                };
+                self.clock_edge = !self.clock_edge;
+                if self.clock_edge == ClockEdge::Rising {
+                    self.clock_cycle += 1;
+                }
+                return ClockEdges(1);
             }
             ClockTick::ClockCycle => {
-                // Advance the clock to the next cycle, resetting the edge.
+                // Advance the clock to the next cycle.
                 self.clock_cycle += 1;
-                self.clock_edge = ClockEdge::Rising;
             }
             ClockTick::MachineCycle => {
-                // Advance the clock to the next machine cycle, resetting the edge and the clock cycle.
+                // Advance the clock to the next machine cycle, resetting the clock cycle.
                 self.machine_cycle += 1;
                 self.clock_cycle = 1;
-                self.clock_edge = ClockEdge::Rising;
             }
             ClockTick::InstructionCycle => {
-                // Reset the clock to mark the start of a new instruction cycle.
-                self.reset();
+                // Reset the clock to mark the beginning of a new instruction cycle.
+                self.machine_cycle = 1;
+                self.clock_cycle = 1;
             }
         }
 
+        // Reset the clock edge and return the time elapsed based on the prior edge state.
+        let edges = ClockEdges(2 - self.clock_edge as usize);
+        self.clock_edge = ClockEdge::Rising;
         edges
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::default();
     }
 }
 
@@ -193,13 +190,5 @@ mod tests {
         let mut clock = Clock::default();
         clock.clock_edge = ClockEdge::Falling;
         assert_eq!(clock.tick(ClockTick::InstructionCycle), ClockEdges(1));
-    }
-
-    #[test]
-    fn test_clock_reset() {
-        let mut clock = Clock::default();
-        clock.tick(ClockTick::ClockEdge);
-        clock.reset();
-        assert_eq!(clock, Clock::default());
     }
 }
