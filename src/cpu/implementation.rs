@@ -55,34 +55,40 @@ impl<'a> Z80<'a> {
             RegisterImpliedBit(reg, bit) => self.registers[reg] & (1 << bit),
             MemoryDirect(val) => {
                 self.tick(MachineCycle);
-                self.mreq = true;
+                self.pins.mreq.set(true);
+                self.pins.rd.set(true);
                 self.tick(ClockCycle);
                 self.tick(ClockCycle);
                 // WAIT cycles are inserted between T2 and T3,
                 // so data is now available to be sampled.
-                self.mreq = false;
+                self.pins.mreq.set(false);
+                self.pins.rd.set(false);
                 self.memory.read_byte(val)
             }
             MemoryIndirect(reg) => {
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
-                self.mreq = true;
+                self.pins.mreq.set(true);
+                self.pins.rd.set(true);
                 self.tick(ClockCycle);
                 self.tick(ClockCycle);
                 // WAIT cycles are inserted between T2 and T3,
                 // so data is now available to be sampled.
-                self.mreq = false;
+                self.pins.mreq.set(false);
+                self.pins.rd.set(false);
                 self.memory.read_byte(addr)
             }
             MemoryIndexed(reg, idx) | MemoryIndexedAndRegister(reg, idx, _) => {
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 self.tick(MachineCycle);
-                self.mreq = true;
+                self.pins.mreq.set(true);
+                self.pins.rd.set(true);
                 self.tick(ClockCycle);
                 self.tick(ClockCycle);
                 // WAIT cycles are inserted between T2 and T3,
                 // so data is now available to be sampled.
-                self.mreq = false;
+                self.pins.mreq.set(false);
+                self.pins.rd.set(false);
                 self.memory.read_byte(addr)
             }
             MemoryIndirectBit(reg, bit) => {
@@ -104,22 +110,26 @@ impl<'a> Z80<'a> {
             PortDirect(val) => {
                 self.tick(MachineCycle);
                 self.tick(ClockCycle);
-                self.iorq = true;
+                self.pins.iorq.set(true);
+                self.pins.rd.set(true);
                 self.tick(ClockCycle);
                 // WAIT cycles are inserted between T2 and T3,
                 // so data is now available to be sampled.
-                self.iorq = false;
+                self.pins.iorq.set(false);
+                self.pins.rd.set(false);
                 self.ports[val as usize]
             }
             PortIndirect(reg) => {
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.tick(ClockCycle);
-                self.iorq = true;
+                self.pins.iorq.set(true);
+                self.pins.rd.set(true);
                 self.tick(ClockCycle);
                 // WAIT cycles are inserted between T2 and T3,
                 // so data is now available to be sampled.
-                self.iorq = false;
+                self.pins.iorq.set(false);
+                self.pins.rd.set(false);
                 self.ports[addr as usize]
             }
             _ => self.read_doublet(operand) as u8,
@@ -180,39 +190,45 @@ impl<'a> Z80<'a> {
             }
             MemoryDirect(val) => {
                 self.tick(MachineCycle);
-                self.mreq = true;
+                self.pins.mreq.set(true);
+                self.pins.wr.set(true);
                 self.tick(ClockCycle);
                 self.tick(ClockEdge);
                 // WR line set on the falling edge of T2.
                 // WAIT states are inserted with the `ClockEdge` tick.
                 self.memory.write_byte(val, value);
                 self.tick(ClockCycle);
-                self.mreq = false;
+                self.pins.mreq.set(false);
+                self.pins.wr.set(false);
             }
             MemoryIndirect(reg) => {
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
-                self.mreq = true;
+                self.pins.mreq.set(true);
+                self.pins.wr.set(true);
                 self.tick(ClockCycle);
                 self.tick(ClockEdge);
                 // WR line set on the falling edge of T2.
                 // WAIT states are inserted with the `ClockEdge` tick.
                 self.memory.write_byte(addr, value);
                 self.tick(ClockCycle);
-                self.mreq = false;
+                self.pins.mreq.set(false);
+                self.pins.wr.set(false);
             }
             MemoryIndexed(reg, idx) => {
                 // The memory write can now be performed.
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 self.tick(MachineCycle);
-                self.mreq = true;
+                self.pins.mreq.set(true);
+                self.pins.wr.set(true);
                 self.tick(ClockCycle);
                 self.tick(ClockEdge);
                 // WR line set on the falling edge of T2.
                 // WAIT states are inserted with the `ClockEdge` tick.
                 self.memory.write_byte(addr, value);
                 self.tick(ClockCycle);
-                self.mreq = false;
+                self.pins.mreq.set(false);
+                self.pins.wr.set(false);
             }
             MemoryIndexedAndRegister(reg_in, idx, reg_out) => {
                 self.write_octet(MemoryIndexed(reg_in, idx), value);
@@ -257,23 +273,27 @@ impl<'a> Z80<'a> {
             PortDirect(val) => {
                 self.tick(MachineCycle);
                 self.tick(ClockCycle);
-                self.iorq = true;
+                self.pins.iorq.set(true);
+                self.pins.wr.set(true);
                 self.tick(ClockCycle);
                 // WAIT cycles are inserted between T2 and T3,
                 // so data has now been written.
                 self.ports[val as usize] = value;
-                self.iorq = false;
+                self.pins.iorq.set(false);
+                self.pins.wr.set(false);
             }
             PortIndirect(reg) => {
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.tick(ClockCycle);
-                self.iorq = true;
+                self.pins.iorq.set(true);
+                self.pins.wr.set(true);
                 self.tick(ClockCycle);
                 // WAIT cycles are inserted between T2 and T3,
                 // so data has now been written.
                 self.ports[addr as usize] = value;
-                self.iorq = false;
+                self.pins.iorq.set(false);
+                self.pins.wr.set(false);
             }
             _ => self.write_doublet(operand, value as u16),
         }
@@ -305,7 +325,8 @@ impl<'a> Z80<'a> {
         if !self.halt {
             self.registers[PC] = current_pc.wrapping_add(1);
         }
-        self.mreq = true;
+        self.pins.mreq.set(true);
+        self.pins.rd.set(true);
 
         self.tick(ClockCycle); // M1T2
         let opcode = if self.halt {
@@ -316,9 +337,13 @@ impl<'a> Z80<'a> {
         };
         self.tick(ClockCycle); // M1T3
         self.pins.m1.set(false);
+        self.pins.mreq.set(false);
+        self.pins.rd.set(false);
         self.pins.rfsh.set(true);
-        // The MREQ line is also released at the rising edge of T3, but it is then
+
+        // The MREQ line was released at the rising edge of T3, but it is then
         // reasserted on the falling edge for the refresh cycle until T4.
+        self.pins.mreq.set(true);
 
         // Increment the refresh counter, but only over 7 bits.
         // This occurs with the falling edge of M1T3.
@@ -327,7 +352,7 @@ impl<'a> Z80<'a> {
 
         self.tick(ClockCycle); // M1T4
 
-        self.mreq = false;
+        self.pins.mreq.set(false);
 
         opcode
     }
@@ -339,12 +364,14 @@ impl<'a> Z80<'a> {
         // and in the final operand fetch of the LD (IX/IY+d),n instructions.
         let current_pc = self.registers[PC];
         self.registers[PC] = current_pc.wrapping_add(1);
-        self.mreq = true;
+        self.pins.mreq.set(true);
+        self.pins.rd.set(true);
 
         self.tick(ClockCycle); // M1T2
         let byte = self.memory.read_byte(current_pc);
         self.tick(ClockCycle); // M1T3
-        self.mreq = false;
+        self.pins.mreq.set(false);
+        self.pins.rd.set(false);
 
         // Two extra clock cycles are needed for displacement computation.
         self.tick(ClockCycle); // M1T4
@@ -356,12 +383,14 @@ impl<'a> Z80<'a> {
     pub fn fetch_operand(&mut self) -> u8 {
         let current_pc = self.registers[PC];
         self.registers[PC] = current_pc.wrapping_add(1);
-        self.mreq = true;
+        self.pins.mreq.set(true);
+        self.pins.rd.set(true);
 
         self.tick(ClockCycle); // M1T2
         let operand = self.memory.read_byte(current_pc);
         self.tick(ClockCycle); // M1T3
-        self.mreq = false;
+        self.pins.mreq.set(false);
+        self.pins.rd.set(false);
 
         operand
     }
