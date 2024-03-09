@@ -26,18 +26,18 @@ impl<'a> Z80<'a> {
     fn set_sign_flag(&mut self, value: u8) {
         self.registers
             .set_flag(Flag::SIGN, value & 0b1000_0000 != 0);
-        self.ignore_bit_flags = true;
+        self.flag_state = FlagState::Assigned;
     }
 
     fn set_zero_flag(&mut self, value: u8) {
         self.registers.set_flag(Flag::ZERO, value == 0);
-        self.ignore_bit_flags = true;
+        self.flag_state = FlagState::Assigned;
     }
 
     fn set_parity_flag(&mut self, value: u8) {
         self.registers
             .set_flag(Flag::PARITY, value.count_ones() & 1 == 0);
-        self.ignore_bit_flags = true;
+        self.flag_state = FlagState::Assigned;
     }
 
     fn set_bit_flags(&mut self, value: u8) {
@@ -45,7 +45,7 @@ impl<'a> Z80<'a> {
             .set_flag(Flag::BIT5, value & 0b0010_0000 != 0);
         self.registers
             .set_flag(Flag::BIT3, value & 0b0000_1000 != 0);
-        self.ignore_bit_flags = true;
+        self.flag_state = FlagState::Assigned;
     }
 
     fn read_octet(&mut self, operand: Operand) -> u8 {
@@ -1229,7 +1229,7 @@ impl<'a> Z80<'a> {
 
         // Variant behavior per Patrik Rak and David Banks c. 2018.
         let bit_flags_mask = match self.variant {
-            Z80Variant::NMOS | Z80Variant::CMOS if !self.ignore_bit_flags => {
+            Z80Variant::NMOS | Z80Variant::CMOS if self.flag_state == FlagState::Stable => {
                 self.registers[A] | self.registers[F]
             }
             _ => self.registers[A],
@@ -1246,7 +1246,7 @@ impl<'a> Z80<'a> {
 
         // Variant behavior per Patrik Rak and David Banks c. 2018.
         let bit_flags_mask = match self.variant {
-            Z80Variant::NMOS | Z80Variant::CMOS if !self.ignore_bit_flags => {
+            Z80Variant::NMOS | Z80Variant::CMOS if self.flag_state == FlagState::Stable => {
                 self.registers[A] | self.registers[F]
             }
             _ => self.registers[A],
