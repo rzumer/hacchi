@@ -45,8 +45,6 @@ pub struct Z80<'a> {
     pub wait: bool,               // WAIT input line
     pub busreq: bool,             // Bus request input line
     pub busack: bool,             // Bus acknowledge output line
-    pub mreq: bool,               // Memory request output line
-    pub iorq: bool,               // I/O request output line
     pub nmi: bool,                // Non-maskable interrupt input line
     pub int: bool,                // (Maskable) interrupt input line
     pub iff1: bool,               // Interrupt flip-flop IFF1
@@ -71,8 +69,6 @@ impl<'a> Default for Z80<'a> {
             wait: false,
             busreq: false,
             busack: false,
-            mreq: false,
-            iorq: false,
             nmi: false,
             int: false,
             iff1: false,
@@ -205,7 +201,8 @@ impl<'a> Z80<'a> {
     pub fn tick(&mut self, tick: ClockTick) {
         // If we are about to tick past the falling edge of T2 when the WAIT line should be sampled,
         // insert an edge tick and synchronize ahead of it, then process the requested tick.
-        let wait_cycle = self.clock.clock_cycle == 2 && (self.iorq || self.mreq);
+        let wait_cycle =
+            self.clock.clock_cycle == 2 && (self.pins.iorq.get() || self.pins.mreq.get());
         if wait_cycle && self.clock.clock_edge == ClockEdge::Rising && tick != ClockTick::ClockEdge
         {
             self.tick(ClockTick::ClockEdge);
@@ -229,7 +226,7 @@ impl<'a> Z80<'a> {
         // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
         if wait_cycle && self.clock.clock_edge == ClockEdge::Falling {
             // I/O operations always have one automatic WAIT state.
-            if self.iorq {
+            if self.pins.iorq.get() {
                 (self.sync)(ClockEdges(2));
             }
             // Sample the input line and insert WAIT states until it is deactivated.
