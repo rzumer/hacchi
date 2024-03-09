@@ -322,14 +322,14 @@ impl<'a> Z80<'a> {
         self.pins.m1.set(true);
 
         let current_pc = self.registers[PC];
-        if !self.halt {
+        if !self.pins.halt.get() {
             self.registers[PC] = current_pc.wrapping_add(1);
         }
         self.pins.mreq.set(true);
         self.pins.rd.set(true);
 
         self.tick(ClockCycle); // M1T2
-        let opcode = if self.halt {
+        let opcode = if self.pins.halt.get() {
             // If the CPU is halted, it effectively decodes NOPs indefinitely.
             0x00
         } else {
@@ -1294,7 +1294,7 @@ impl<'a> Z80<'a> {
     pub fn halt(&mut self) {
         // This sends the CPU into an infinite loop by signaling to the decoder via
         // the HALT line that NOPs should be decoded instead of the memory at PC.
-        self.halt = true;
+        self.pins.halt.set(true);
     }
 
     pub fn push(&mut self, source: Operand) {
