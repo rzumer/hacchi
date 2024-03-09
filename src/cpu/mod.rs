@@ -2,6 +2,7 @@ mod clock;
 mod implementation;
 pub mod storage;
 
+use crate::io::*;
 use crate::memory::*;
 use clock::*;
 pub use clock::{ClockEdges, ClockTick};
@@ -38,6 +39,7 @@ pub struct Z80<'a> {
     decoder: InstructionDecoder,
     flag_state: FlagState,
     pub registers: RegisterSet,
+    pub pins: PinSet,
     pub instruction: Instruction, // Last decoded instruction
     pub halt: bool,               // HALT output line
     pub wait: bool,               // WAIT input line
@@ -63,6 +65,7 @@ impl<'a> Default for Z80<'a> {
             decoder: Default::default(),
             flag_state: FlagState::Stable,
             registers: Default::default(),
+            pins: Default::default(),
             instruction: Default::default(),
             halt: false,
             wait: false,
