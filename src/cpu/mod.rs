@@ -16,13 +16,29 @@ pub enum Z80Variant {
     NEC,  // NEC µPD780 family NMOS variant, which has an implementation quirk
 }
 
+/// Represents the state of the flags register.
+/// During execution, flag assignment follows instruction execution and spills into the
+/// following opcode fetch cycle. When this overlaps with an SCF or CCF instruction, it
+/// affects the bit flags set by those instructions. Since we do not delay flag-setting
+/// due to the design complexity this would entail, we track the state of the flags register
+/// to determine whether to ignore flags when executing an SCF or CCF instructions.
+#[derive(Clone, Copy, PartialEq)]
+enum FlagState {
+    /// Flags are assigned as part of an instruction, but have not yet been processed.
+    Assigned,
+    /// Flags were assigned a value in the previous instruction cycle and are being processed.
+    Processing,
+    /// Flags were untouched in the last instruction cycle.
+    Stable,
+}
+
 /// Represents a Z80 CPU.
 pub struct Z80<'a> {
     clock: Clock,
-    pub registers: RegisterSet,
     decoder: InstructionDecoder,
+    flag_state: FlagState,
+    pub registers: RegisterSet,
     pub instruction: Instruction, // Last decoded instruction
-    ignore_bit_flags: bool,       // Whether to ignore bit flags in the next instruction
     pub halt: bool,               // HALT output line
     pub wait: bool,               // WAIT input line
     pub busreq: bool,             // Bus request input line
@@ -44,10 +60,10 @@ impl<'a> Default for Z80<'a> {
     fn default() -> Self {
         Z80 {
             clock: Default::default(),
-            registers: Default::default(),
             decoder: Default::default(),
+            flag_state: FlagState::Stable,
+            registers: Default::default(),
             instruction: Default::default(),
-            ignore_bit_flags: false,
             halt: false,
             wait: false,
             busreq: false,
@@ -314,6 +330,11 @@ impl<'a> Z80<'a> {
                 break;
             };
 
+            self.flag_state = match self.flag_state {
+                FlagState::Assigned => FlagState::Processing,
+                _ => FlagState::Stable,
+            };
+
             let byte = match state {
                 RootOpcode => {
                     // This is the first opcode read cycle, so do not tick.
@@ -378,17 +399,6 @@ impl<'a> Z80<'a> {
                 }
                 _ => unreachable!(),
             }
-        }
-
-        // Reset `ignore_bit_flags` if the instruction that is about to execute is not SCF/CCF.
-        // This field is true if the last executed instruction manipulated flags, and affects
-        // how SCF/CCF set bit flags themselves due to overlapping execution. That means it is
-        // only valid throughout the execution of the following instruction, and must be reset
-        // during each instruction cycle once it is no longer relevant.
-        if self.instruction.r#type != InstructionType::Scf
-            && self.instruction.r#type != InstructionType::Ccf
-        {
-            self.ignore_bit_flags = false;
         }
 
         // An instruction has been decoded, now execute it. At this time we are still in M1.
