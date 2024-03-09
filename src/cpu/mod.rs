@@ -43,7 +43,6 @@ pub struct Z80<'a> {
     pub instruction: Instruction, // Last decoded instruction
     pub wait: bool,               // WAIT input line
     pub busreq: bool,             // Bus request input line
-    pub busack: bool,             // Bus acknowledge output line
     pub nmi: bool,                // Non-maskable interrupt input line
     pub int: bool,                // (Maskable) interrupt input line
     pub iff1: bool,               // Interrupt flip-flop IFF1
@@ -66,7 +65,6 @@ impl<'a> Default for Z80<'a> {
             instruction: Default::default(),
             wait: false,
             busreq: false,
-            busack: false,
             nmi: false,
             int: false,
             iff1: false,
@@ -217,8 +215,8 @@ impl<'a> Z80<'a> {
         // Instead, sample the input lines with each rising edge of the clock. When execution of the machine
         // cycle completes and the generator is exhausted, the final sampled value will be correct.
         if self.clock.clock_edge == ClockEdge::Rising {
-            // TODO: sample(busreq);
-            // TODO: sample(int);
+            self.busreq = self.pins.busrq.get();
+            self.int = self.pins.int.get();
         }
 
         // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
@@ -237,16 +235,16 @@ impl<'a> Z80<'a> {
         // and wait for it to become available again.
         if tick == ClockTick::MachineCycle || tick == ClockTick::InstructionCycle {
             while self.busreq {
-                // TODO: sample(busreq);
+                self.busreq = self.pins.busrq.get();
                 // address bus, data bus, mreq, rd, wr, iorq, rfsh [tristate control signals] in high impedance
-                self.busack = true;
+                self.pins.busack.set(true);
                 // Synchronize without ticking the clock, as those states are not part of an actual machine cycle.
                 // Keeping the clock in sync with canonical instruction timing without added delays makes testing
                 // and WAIT state insertion easier.
                 (self.sync)(ClockEdges(2));
             }
             // This occurs on the falling edge of the final clock period.
-            self.busack = false;
+            self.pins.busack.set(false);
         }
     }
 
