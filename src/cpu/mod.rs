@@ -315,6 +315,10 @@ impl<'a> Z80<'a> {
             use ClockTick::*;
             use DecodingState::*;
 
+            // The RFSH line is asserted mid-M1, but is only released during the first clock of the M1 cycle.
+            // To account for M1 cycle extensions, we reset it here instead of the end of M1.
+            self.pins.rfsh.set(false);
+
             // Attempt to decode the next instruction and progress according to the decoding state.
             let result = self.decoder.try_decode();
             let Err(state) = result else {

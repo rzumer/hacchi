@@ -298,7 +298,9 @@ impl<'a> Z80<'a> {
     }
 
     pub fn fetch_opcode(&mut self) -> u8 {
-        // TODO: handle the M1 and RFSH lines
+        // All opcode fetch cycles are M1 cycles, except for those with overlapped displacement computation,
+        self.pins.m1.set(true);
+
         let current_pc = self.registers[PC];
         if !self.halt {
             self.registers[PC] = current_pc.wrapping_add(1);
@@ -313,7 +315,10 @@ impl<'a> Z80<'a> {
             self.memory.read_byte(current_pc)
         };
         self.tick(ClockCycle); // M1T3
-        self.mreq = false;
+        self.pins.m1.set(false);
+        self.pins.rfsh.set(true);
+        // The MREQ line is also released at the rising edge of T3, but it is then
+        // reasserted on the falling edge for the refresh cycle until T4.
 
         // Increment the refresh counter, but only over 7 bits.
         // This occurs with the falling edge of M1T3.
@@ -321,6 +326,8 @@ impl<'a> Z80<'a> {
         *r = *r & 0x80 | (*r).wrapping_add(1) & 0x7F;
 
         self.tick(ClockCycle); // M1T4
+
+        self.mreq = false;
 
         opcode
     }
