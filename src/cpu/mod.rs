@@ -41,7 +41,6 @@ pub struct Z80<'a> {
     pub registers: RegisterSet,
     pub pins: PinSet,
     pub instruction: Instruction, // Last decoded instruction
-    pub wait: bool,               // WAIT input line
     pub busreq: bool,             // Bus request input line
     pub nmi: bool,                // Non-maskable interrupt input line
     pub int: bool,                // (Maskable) interrupt input line
@@ -63,7 +62,6 @@ impl<'a> Default for Z80<'a> {
             registers: Default::default(),
             pins: Default::default(),
             instruction: Default::default(),
-            wait: false,
             busreq: false,
             nmi: false,
             int: false,
@@ -226,7 +224,7 @@ impl<'a> Z80<'a> {
                 (self.sync)(ClockEdges(2));
             }
             // Sample the input line and insert WAIT states until it is deactivated.
-            while self.wait {
+            while self.pins.wait.get() {
                 (self.sync)(ClockEdges(2));
             }
         }
