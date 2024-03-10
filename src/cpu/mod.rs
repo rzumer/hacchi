@@ -204,6 +204,9 @@ impl<'a> Z80<'a> {
 
         // Advance the clock, then synchronize the system.
         let edges = self.clock.tick(tick);
+        self.pins
+            .clk
+            .set(self.clock.clock_edge == ClockEdge::Falling);
         (self.sync)(edges);
 
         // Sample BUSREQ and INT input lines on the rising edge of the clock.
