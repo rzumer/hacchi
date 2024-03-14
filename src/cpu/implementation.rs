@@ -417,21 +417,22 @@ impl<'a> Z80<'a> {
                 self.write_octet(destination, value);
                 self.registers.set_flag(Flag::SUBTRACT, false);
                 self.registers.set_flag(Flag::HALF_CARRY, false);
-                self.registers.set_flag(Flag::PV, self.iff2);
                 self.set_zero_flag(value);
                 self.set_sign_flag(value);
                 self.set_bit_flags(value);
-
-                // TODO (NMOS only, requires cycle accuracy):
-                // If LD A,I or LD A,R is interrupted, P/V flag gets reset, even if IFF2
-                // was set before this instruction (implemented in MAME via HAS_LDAIR_QUIRK)
-                // This is likely due to the slow execution of these instructions, A and flags
-                // are in fact updated only during the following M1 cycle, and the value of iff2
-                // may not be sampled before being reset by the interrupt response.
-                // Here we execute the entire instruction before the end of the instruction cycle,
-                // because accuracy is unaffected outside of the CPU internals.
-                // Typical/simplest solution: set a flag here and reset P/V if it is set on the next M1.
-                // higan has such a flag and calls it P as a counterpart to the Q hidden flag
+                // Normally, IFF2 (temporary storage for the interrupts enabled flip-flop) is copied
+                // to the P/V flag with the LD A,I and LD A,R instructions, but on NMOS models,
+                // it is reset regardless of IFF2 if an interrupt is accepted.
+                // Although we set flags before accepting interrupts, internal interrupt flip-flops are
+                // set by the time that we reach this operation, so we can rely on them to determine
+                // whether or not one will be accepted at the end of this cycle.
+                self.registers.set_flag(
+                    Flag::PV,
+                    match self.variant {
+                        Z80Variant::CMOS => self.iff2,
+                        Z80Variant::NMOS | Z80Variant::NEC => self.iff2 && !(self.int || self.nmi),
+                    },
+                );
             }
             (RegisterImplied(A), RegisterImplied(I)) | (RegisterImplied(A), RegisterImplied(R)) => {
                 let value = self.read_octet(source);
