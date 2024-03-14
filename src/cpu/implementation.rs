@@ -191,8 +191,8 @@ impl<'a> Z80<'a> {
             MemoryDirect(val) => {
                 self.tick(MachineCycle);
                 self.pins.mreq.set(true);
-                self.pins.wr.set(true);
                 self.tick(ClockCycle);
+                self.pins.wr.set(true);
                 self.tick(ClockEdge);
                 // WR line set on the falling edge of T2.
                 // WAIT states are inserted with the `ClockEdge` tick.
@@ -205,8 +205,8 @@ impl<'a> Z80<'a> {
                 let addr = self.registers[reg];
                 self.tick(MachineCycle);
                 self.pins.mreq.set(true);
-                self.pins.wr.set(true);
                 self.tick(ClockCycle);
+                self.pins.wr.set(true);
                 self.tick(ClockEdge);
                 // WR line set on the falling edge of T2.
                 // WAIT states are inserted with the `ClockEdge` tick.
@@ -220,8 +220,8 @@ impl<'a> Z80<'a> {
                 let addr = (self.registers[reg] as i32 + idx as i32) as u16;
                 self.tick(MachineCycle);
                 self.pins.mreq.set(true);
-                self.pins.wr.set(true);
                 self.tick(ClockCycle);
+                self.pins.wr.set(true);
                 self.tick(ClockEdge);
                 // WR line set on the falling edge of T2.
                 // WAIT states are inserted with the `ClockEdge` tick.
