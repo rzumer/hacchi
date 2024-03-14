@@ -318,12 +318,14 @@ impl<'a> Z80<'a> {
     }
 
     pub fn fetch_opcode(&mut self) -> u8 {
-        // All opcode fetch cycles are M1 cycles, except for those with overlapped displacement computation,
+        let pc = self.registers[PC]; // TODO: the address bus should be set to this so that PC can be incremented
         self.pins.m1.set(true);
+        self.tick(ClockEdge); // M1T1 (↓)
+                              // Set IORQ to signal an interrupt response.
+        self.pins.iorq.set(self.int_ack);
 
-        let current_pc = self.registers[PC];
-        if !self.pins.halt.get() {
-            self.registers[PC] = current_pc.wrapping_add(1);
+        if !(self.pins.halt.get() || self.int_ack || self.nmi_ack) {
+            self.registers[PC] = pc.wrapping_add(1);
         }
         self.pins.mreq.set(true);
         self.pins.rd.set(true);
@@ -332,12 +334,22 @@ impl<'a> Z80<'a> {
         let opcode = if self.pins.halt.get() {
             // If the CPU is halted, it effectively decodes NOPs indefinitely.
             0x00
+        } else if self.int_ack {
+            match self.interrupt_mode {
+                0 => todo!(), // TODO: the opcode should be placed on the data bus by the requesting device
+                1 => 0xFF,    // RST 0x38
+                2 => todo!(), // TODO: data bus contains interrupt vector low byte
+                _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
+            }
         } else {
-            self.memory.read_byte(current_pc)
+            // During an NMI response, the actual opcode is allegedly read (but ignored).
+            self.memory.read_byte(pc)
         };
+
         self.tick(ClockCycle); // M1T3
         self.pins.m1.set(false);
         self.pins.mreq.set(false);
+        self.pins.iorq.set(false);
         self.pins.rd.set(false);
         self.pins.rfsh.set(true);
         // Set the refresh counter to reset the signal once the cycle is complete.
@@ -345,6 +357,7 @@ impl<'a> Z80<'a> {
 
         // The MREQ line was released at the rising edge of T3, but it is then
         // reasserted on the falling edge for the refresh cycle until T4.
+        // We don't sync in between, so this is a no-op.
         self.pins.mreq.set(true);
 
         // Increment the refresh counter, but only over 7 bits.
@@ -1415,11 +1428,25 @@ impl<'a> Z80<'a> {
     }
 
     pub fn di(&mut self) {
+        // Technically, this takes effect on M1T3,
+        // so clear the INT flip-flop which holds the sampled
+        // value of the input line for this machine cycle too.
+        self.int = false;
         self.iff1 = false;
         self.iff2 = false;
     }
 
     pub fn ei(&mut self) {
+        // Technically, this takes effect on the following
+        // opcode fetch cycle with the falling edge of M1T2,
+        // and prior to that interrupts are forcibly disabled with
+        // the same timing as DI, such that no maskable interrupts
+        // are processed immediately after this instruction.
+        // Since maskable interrupts are only sampled on the final
+        // rising edge of an instruction cycle, just before this
+        // operation, we can clear the INT flip-flop now to
+        // emulate this behavior.
+        self.int = false;
         self.iff1 = true;
         self.iff2 = true;
     }
