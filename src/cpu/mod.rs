@@ -38,6 +38,7 @@ pub struct Z80<'a> {
     clock: Clock,
     decoder: InstructionDecoder,
     flag_state: FlagState,
+    refresh_counter: ClockEdges,
     pub registers: RegisterSet,
     pub pins: PinSet,
     pub instruction: Instruction, // Last decoded instruction
@@ -59,6 +60,7 @@ impl<'a> Default for Z80<'a> {
             clock: Default::default(),
             decoder: Default::default(),
             flag_state: FlagState::Stable,
+            refresh_counter: Default::default(),
             registers: Default::default(),
             pins: Default::default(),
             instruction: Default::default(),
@@ -219,6 +221,13 @@ impl<'a> Z80<'a> {
             self.busreq = self.pins.busrq.get();
             self.int = self.pins.int.get();
         }
+        // Update the memory refresh edge counter and signal.
+        // Since it always lasts 2 clock cycles regardless of machine cycle duration,
+        // it is easier to count down its duration here than externally.
+        if self.pins.rfsh.get() {
+            self.refresh_counter -= ClockEdges(1);
+            self.pins.rfsh.set(self.refresh_counter > ClockEdges(0));
+        }
 
         // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
         if wait_cycle && self.clock.clock_edge == ClockEdge::Falling {
@@ -308,10 +317,6 @@ impl<'a> Z80<'a> {
         loop {
             use ClockTick::*;
             use DecodingState::*;
-
-            // The RFSH line is asserted mid-M1, but is only released during the first clock of the M1 cycle.
-            // To account for M1 cycle extensions, we reset it here instead of the end of M1.
-            self.pins.rfsh.set(false);
 
             // Attempt to decode the next instruction and progress according to the decoding state.
             let result = self.decoder.try_decode();

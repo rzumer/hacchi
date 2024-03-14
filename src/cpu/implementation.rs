@@ -340,6 +340,8 @@ impl<'a> Z80<'a> {
         self.pins.mreq.set(false);
         self.pins.rd.set(false);
         self.pins.rfsh.set(true);
+        // Set the refresh counter to reset the signal once the cycle is complete.
+        self.refresh_counter = ClockEdges::from_cycles(2);
 
         // The MREQ line was released at the rising edge of T3, but it is then
         // reasserted on the falling edge for the refresh cycle until T4.
