@@ -41,15 +41,17 @@ pub struct Z80<'a> {
     refresh_counter: ClockEdges,
     pub registers: RegisterSet,
     pub pins: PinSet,
-    pub instruction: Instruction, // Last decoded instruction
-    pub busrq: bool,              // Bus request input line
-    pub nmi: bool,                // Non-maskable interrupt input line
-    pub int: bool,                // (Maskable) interrupt input line
-    pub iff1: bool,               // Interrupt flip-flop IFF1
-    pub iff2: bool,               // Interrupt flip-flop IFF2
-    pub interrupt_mode: u8,       // Affected by the IM instruction, valid at 0..=2
-    pub ports: [u8; 0x100],       // TODO: move this out and into a more sensible structure
-    pub memory: MemoryController<u16>,
+    pub instruction: Instruction,      // Last decoded instruction
+    pub busrq: bool,                   // Bus request flip-flop
+    pub nmi: bool,                     // Non-maskable interrupt flip-flop
+    pub nmi_ack: bool,                 // Non-maskable interrupt request acknowledged flag
+    pub int: bool,                     // Maskable interrupt flip-flop
+    pub int_ack: bool,                 // Maskable interrupt request acknowledged flag
+    pub iff1: bool,                    // Maskable interrupts enabled flip-flop IFF1
+    pub iff2: bool,                    // Maskable interrupts enabled flip-flop IFF2
+    pub interrupt_mode: u8,            // Affected by the IM instruction, valid at 0..=2
+    pub ports: [u8; 0x100],            // TODO: move this out and into a more sensible structure
+    pub memory: MemoryController<u16>, // TODO: move this out
     pub variant: Z80Variant,
     pub sync: Box<dyn FnMut(ClockEdges) + 'a>,
 }
@@ -66,7 +68,9 @@ impl<'a> Default for Z80<'a> {
             instruction: Default::default(),
             busrq: false,
             nmi: false,
+            nmi_ack: false,
             int: false,
+            int_ack: false,
             iff1: false,
             iff2: false,
             interrupt_mode: 0,
@@ -195,32 +199,19 @@ impl<'a> Z80<'a> {
     /// Handles clock synchronization given a step in execution represented by a `ClockTick`,
     /// inserting idle states as necessary.
     pub fn tick(&mut self, tick: ClockTick) {
-        // If we are about to tick past the falling edge of T2 when the WAIT line should be sampled,
-        // insert an edge tick and synchronize ahead of it, then process the requested tick.
-        let wait_cycle =
-            self.clock.clock_cycle == 2 && (self.pins.iorq.get() || self.pins.mreq.get());
-        if wait_cycle && self.clock.clock_edge == ClockEdge::Rising && tick != ClockTick::ClockEdge
-        {
+        // Insert an edge tick if the specified tick is longer.
+        if tick != ClockTick::ClockEdge && self.clock.clock_edge == ClockEdge::Rising {
             self.tick(ClockTick::ClockEdge);
         }
 
-        // Advance the clock, then synchronize the system.
-        let edges = self.clock.tick(tick);
+        // Advance the clock.
+        self.clock.tick(tick);
+        // Update the CLK signal, which oscillates with the clock edge.
+        // Since we still have steps that are larger than a single clock edge,
+        // the value is not perfectly synchronized.
         self.pins
             .clk
             .set(self.clock.clock_edge == ClockEdge::Falling);
-        (self.sync)(edges);
-
-        // Sample BUSRQ and INT input lines on the rising edge of the clock.
-        // The correct time to sample these lines is on the rising edge of the last clock of every machine cycle.
-        // Since machine cycles can vary in length, and the length is not calculated in advance,
-        // determining the exact time to sample the input lines is difficult.
-        // Instead, sample the input lines with each rising edge of the clock. When execution of the machine
-        // cycle completes and the generator is exhausted, the final sampled value will be correct.
-        if self.clock.clock_edge == ClockEdge::Rising {
-            self.busrq = self.pins.busrq.get();
-            self.int = self.pins.int.get();
-        }
         // Update the memory refresh edge counter and signal.
         // Since it always lasts 2 clock cycles regardless of machine cycle duration,
         // it is easier to count down its duration here than externally.
@@ -228,17 +219,17 @@ impl<'a> Z80<'a> {
             self.refresh_counter -= ClockEdges(1);
             self.pins.rfsh.set(self.refresh_counter > ClockEdges(0));
         }
+        // Synchronize the system.
+        (self.sync)(ClockEdges(1)); // This is always a single edge, since we split up longer cycles.
 
-        // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
-        if wait_cycle && self.clock.clock_edge == ClockEdge::Falling {
-            // I/O operations always have one automatic WAIT state.
-            if self.pins.iorq.get() {
-                (self.sync)(ClockEdges(2));
-            }
-            // Sample the input line and insert WAIT states until it is deactivated.
-            while self.pins.wait.get() {
-                (self.sync)(ClockEdges(2));
-            }
+        // Sample the NMI pin.
+        // The NMI signal is edge-detected, meaning that if an NMI is signalled at any time during the instruction
+        // cycle, it triggers a response, regardless of how long the NMI pin is asserted.
+        // Therefore, detection accuracy depends on the tick (i.e. sampling) rate.
+        // For better performance, devices should activate the NMI flip-flop directly
+        // or accept longer intervals between NMI signal changes.
+        if self.pins.nmi.get() {
+            self.nmi = true;
         }
 
         // Release the system bus at the end of a machine cycle if it was requested,
@@ -251,62 +242,84 @@ impl<'a> Z80<'a> {
                 // Synchronize without ticking the clock, as those states are not part of an actual machine cycle.
                 // Keeping the clock in sync with canonical instruction timing without added delays makes testing
                 // and WAIT state insertion easier.
+                // TODO: update CLK and possibly NMI
                 (self.sync)(ClockEdges(2));
             }
             // This occurs on the falling edge of the final clock period.
             self.pins.busack.set(false);
+        } else if self.clock.clock_edge == ClockEdge::Rising {
+            // Sample BUSRQ and INT input lines on the rising edge of the clock.
+            // The correct time to sample these lines is on the rising edge of the last clock of every machine cycle.
+            // Since machine cycles can vary in length, and the length is not calculated in advance,
+            // determining the exact time to sample the input lines is difficult.
+            // Instead, sample the input lines with each rising edge of the clock. When execution of the machine
+            // cycle completes and the generator is exhausted, the final sampled value will be correct.
+            self.busrq = self.pins.busrq.get();
+            self.int = if self.iff1 {
+                self.pins.int.get()
+            } else {
+                false
+            };
+        } else if self.clock.clock_cycle == 2 && (self.pins.iorq.get() || self.pins.mreq.get()) {
+            // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
+            // I/O operations always have one automatic WAIT state.
+            if self.pins.iorq.get() {
+                // TODO: update CLK and possibly NMI
+                (self.sync)(ClockEdges(2));
+            }
+            // Sample the input line and insert WAIT states until it is deactivated.
+            while self.pins.wait.get() {
+                // TODO: update CLK and possibly NMI
+                (self.sync)(ClockEdges(2));
+            }
         }
     }
 
     /// Runs the CPU for a single fetch-decode-execute cycle.
     pub fn step(&mut self) {
-        // TODO: handle NMI and INT input lines
-        /*
-            // BUSREQ has priority over interrupts. Unknown if it delays or cancels interrupt responses.
-            // TODO: queue up interrupts instead of executing them immediately.
-            // Their lengths must be counted, and they must include refresh cycles.
-            // TODO: if BUSREQ is activated, NMI should be queued after it,
-            // i.e. after BUSREQ is deactivated.
-            // TODO: if RESET is activated, NMI should be queued after the first
-            // "program step" (instruction?) that follows the reset.
-            // TODO: handle interrupt device prioritization/daisy-chain,
-            // interrupt nesting, ...
-            if self.nmi {
-                // TODO: fetch the next instruction prior to this (but ignore it).
-                self.call(Operand::DoubletImmediate(0x0066), None);
+        // TODO: if RESET is activated, NMI should be queued after the first
+        // "program step" (instruction?) that follows the reset.
+        // TODO: handle interrupt device prioritization/daisy-chain,
+        // interrupt nesting, ...
+        if self.nmi_ack {
+            // Run a fetch cycle, but ignore the opcode and call the NMI service routine.
+            self.fetch_opcode();
+            self.call(Operand::DoubletImmediate(0x0066), None);
+            // TODO: verify timing of internal NMI flip-flop reset
+            self.nmi = false;
+            self.nmi_ack = false;
+        } else if self.int_ack {
+            self.pins.m1.set(true);
+            // The maskable interrupt response begins with two internal cycles
+            // between the M1 pin being set and the actual fetch.
+            self.tick(ClockTick::ClockCycle);
+            self.tick(ClockTick::ClockCycle);
+            // Run a fetch cycle. Depending on the interrupt mode, the opcode is either
+            // ignored, executed as a 1-byte instruction, or used to compute
+            // an interrupt vector address.
+            self.fetch_opcode();
 
-                // Store IFF1 in IFF2 and reset the former.
-                // The NMI routine is expected to end with a RETN,
-                // which will restore IFF1.
-                self.iff2 = self.iff1;
-                self.iff1 = false;
+            match self.interrupt_mode {
+                // TODO: the device should place a 1-byte instruction opcode
+                // on the data bus during the M1 cycle. If the opcode is not
+                // a 1-byte instruction, next bytes in memory starting at PC
+                // are read to complete the instruction, but PC should not
+                // move forward.
+                0 => todo!(),
+                1 => self.rst(0x38),
+                // TODO: the device should place a 7-bit index on the
+                // data bus during the M1 cycle, and the CPU should
+                // call the memory location at
+                // ```self.registers[SingleRegisterType::I] as u16 << 8 |
+                // self.data_bus & 0b1111_1110```
+                2 => todo!(),
+                _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
             }
 
-            if self.int && self.iff1 && instruction_type != Ei {
-                // TODO: generate a proper M1 cycle with 2 automatic
-                // wait states and correct timing for interrupt processing
-                match self.interrupt_mode {
-                    // TODO: the device should place a 1-byte instruction opcode
-                    // on the data bus during the M1 cycle. If the opcode is not
-                    // a 1-byte instruction, next bytes in memory starting at PC
-                    // are read to complete the instruction, but PC should not
-                    // move forward.
-                    0 => unimplemented!(),
-                    1 => self.call(Operand::DoubletImmediate(0x0038), None),
-                    // TODO: the device should place a 7-bit index on the
-                    // data bus during the M1 cycle, and the CPU should
-                    // call the memory location at
-                    // ```self.registers[SingleRegisterType::I] as u16 << 8 |
-                    // self.data_bus & 0b1111_1110```
-                    2 => unimplemented!(),
-                    _ => unreachable!(),
-                }
-
-                // Reset interrupt masks.
-                self.iff1 = false;
-                self.iff2 = false;
-            }
-        */
+            // TODO: verify timing of internal INT flip-flop reset
+            self.int = false;
+            self.int_ack = false;
+        }
 
         self.decoder.reset();
 
@@ -409,6 +422,25 @@ impl<'a> Z80<'a> {
 
         // An instruction has been decoded, now execute it. At this time we are still in M1.
         self.execute_instruction();
+
+        // If an interrupt is triggered (and sampled) during the instruction,
+        // IFF1 and HALT are cleared on the falling edge of its last clock period.
+        // The clock must be on the rising edge here, as a pulse occurring on the
+        // NMI line on the falling edge of the clock should be accepted only after
+        // the following instruction.
+        if self.nmi || self.int {
+            // Set the interrupt acknowledge flags and clear the internal flip-flops
+            self.nmi_ack = self.nmi;
+            self.nmi = false;
+            self.int_ack = if self.nmi_ack { false } else { self.int };
+            self.int = false;
+
+            // Move IFF1 to temporary storage if the interrupt is non-maskable,
+            // or clear it otherwise, then clear IFF1 and the HALT line.
+            self.iff2 = if self.nmi_ack { self.iff1 } else { false };
+            self.iff1 = false;
+            self.pins.halt.set(false);
+        }
 
         // Finalize the instruction. This is done at the very end of execution to
         // avoid relying on instruction implementations to close out the M1 cycle,
