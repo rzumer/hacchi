@@ -3,7 +3,7 @@ use std::{fmt, ops::Not};
 
 /// A unit of time corresponding to one CPU clock edge,
 /// or half of a clock cycle.
-#[derive(Add, AddAssign, Clone, Copy, Debug, Default, PartialEq, Sub, SubAssign)]
+#[derive(Add, AddAssign, Clone, Copy, Debug, Default, PartialEq, PartialOrd, Sub, SubAssign)]
 pub struct ClockEdges(pub usize);
 
 impl ClockEdges {
