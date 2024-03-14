@@ -42,7 +42,7 @@ pub struct Z80<'a> {
     pub registers: RegisterSet,
     pub pins: PinSet,
     pub instruction: Instruction, // Last decoded instruction
-    pub busreq: bool,             // Bus request input line
+    pub busrq: bool,              // Bus request input line
     pub nmi: bool,                // Non-maskable interrupt input line
     pub int: bool,                // (Maskable) interrupt input line
     pub iff1: bool,               // Interrupt flip-flop IFF1
@@ -64,7 +64,7 @@ impl<'a> Default for Z80<'a> {
             registers: Default::default(),
             pins: Default::default(),
             instruction: Default::default(),
-            busreq: false,
+            busrq: false,
             nmi: false,
             int: false,
             iff1: false,
@@ -211,14 +211,14 @@ impl<'a> Z80<'a> {
             .set(self.clock.clock_edge == ClockEdge::Falling);
         (self.sync)(edges);
 
-        // Sample BUSREQ and INT input lines on the rising edge of the clock.
+        // Sample BUSRQ and INT input lines on the rising edge of the clock.
         // The correct time to sample these lines is on the rising edge of the last clock of every machine cycle.
         // Since machine cycles can vary in length, and the length is not calculated in advance,
         // determining the exact time to sample the input lines is difficult.
         // Instead, sample the input lines with each rising edge of the clock. When execution of the machine
         // cycle completes and the generator is exhausted, the final sampled value will be correct.
         if self.clock.clock_edge == ClockEdge::Rising {
-            self.busreq = self.pins.busrq.get();
+            self.busrq = self.pins.busrq.get();
             self.int = self.pins.int.get();
         }
         // Update the memory refresh edge counter and signal.
@@ -244,8 +244,8 @@ impl<'a> Z80<'a> {
         // Release the system bus at the end of a machine cycle if it was requested,
         // and wait for it to become available again.
         if tick == ClockTick::MachineCycle || tick == ClockTick::InstructionCycle {
-            while self.busreq {
-                self.busreq = self.pins.busrq.get();
+            while self.busrq {
+                self.busrq = self.pins.busrq.get();
                 // address bus, data bus, mreq, rd, wr, iorq, rfsh [tristate control signals] in high impedance
                 self.pins.busack.set(true);
                 // Synchronize without ticking the clock, as those states are not part of an actual machine cycle.
