@@ -87,3 +87,95 @@ fn test_nmi_return() {
     assert_eq!(true, cpu.iff1);
     assert_eq!(true, cpu.iff2);
 }
+
+#[test]
+fn test_int_mode_1() {
+    let opcodes = [0x00, 0x00]; // NOP, NOP
+
+    let mut cpu: Z80 = Z80::default();
+    cpu.registers[RegisterPairType::PC] = 0;
+
+    // Make sure that B is initialized to 0.
+    cpu.registers[SingleRegisterType::B] = 0;
+
+    // Enable interrupts and set the mode to 1.
+    cpu.iff1 = true;
+    cpu.interrupt_mode = 1;
+
+    for i in 0..opcodes.len() {
+        cpu.memory.write_byte(
+            cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
+            opcodes[i],
+        );
+    }
+
+    // Set INC B, NOP at the INT service routine.
+    cpu.memory.write_byte(0x0038, 0x04); // INC B
+    cpu.memory.write_byte(0x0039, 0x00); // NOP
+
+    cpu.pins.int.set(true);
+    cpu.step();
+
+    // The INT request should be acknowledged, but not yet serviced.
+    assert_eq!(1, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(0, cpu.registers[SingleRegisterType::B]);
+    assert_eq!(true, cpu.int_ack);
+
+    cpu.pins.int.set(false);
+    cpu.step();
+
+    // The CPU should jump to the INT service routine and execute
+    // the first instruction found there.
+    assert_eq!(0x0039, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(1, cpu.registers[SingleRegisterType::B]);
+    assert_eq!(false, cpu.int_ack);
+
+    cpu.step();
+
+    // The CPU should continue executing as normal.
+    assert_eq!(0x003A, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(1, cpu.registers[SingleRegisterType::B]);
+    assert_eq!(false, cpu.int_ack);
+}
+
+#[test]
+fn test_int_return() {
+    let opcodes = [0x00, 0x00]; // NOP, NOP
+
+    let mut cpu: Z80 = Z80::default();
+    cpu.registers[RegisterPairType::PC] = 0;
+
+    // Enable interrupts and set the mode to 1.
+    cpu.iff1 = true;
+    cpu.iff2 = true;
+    cpu.interrupt_mode = 1;
+
+    for i in 0..opcodes.len() {
+        cpu.memory.write_byte(
+            cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
+            opcodes[i],
+        );
+    }
+
+    // Set EI, RETI at the INT service routine.
+    cpu.memory.write_byte(0x0038, 0xFB); // EI
+    cpu.memory.write_byte(0x0039, 0xED);
+    cpu.memory.write_byte(0x003A, 0x4D); // RETI
+
+    cpu.pins.int.set(true);
+    cpu.step();
+    // The INT request should be acknowledged, with IFF1 and IFF2 both cleared.
+    assert_eq!(false, cpu.iff1);
+    assert_eq!(false, cpu.iff2);
+
+    cpu.pins.int.set(false);
+    cpu.step();
+    // The first instruction in the INT service routine should be executed, enabling interrupts.
+    assert_eq!(true, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.step();
+    // The return instruction should be executed.
+    assert_eq!(true, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+}
