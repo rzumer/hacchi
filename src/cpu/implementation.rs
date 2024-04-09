@@ -1340,10 +1340,10 @@ impl<'a> Z80<'a> {
     }
 
     pub fn rst(&mut self, source: u8) {
+        let new_value = source as u16;
+        self.registers[WZ] = new_value;
         self.push(RegisterPairImplied(PC));
-
-        self.registers[WZ] = self.registers[PC];
-        self.write_doublet(RegisterPairImplied(PC), source as u16);
+        self.write_doublet(RegisterPairImplied(PC), new_value);
     }
 
     pub fn call(&mut self, source: Operand, condition: Option<Condition>) {
