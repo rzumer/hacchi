@@ -228,6 +228,7 @@ impl<'a> Z80<'a> {
         // Therefore, detection accuracy depends on the tick (i.e. sampling) rate.
         // For better performance, devices should activate the NMI flip-flop directly
         // or accept longer intervals between NMI signal changes.
+        // TODO: the internal NMI flip-flop probably shouldn't be set if the line is never reset
         if self.pins.nmi.get() {
             self.nmi = true;
         }
