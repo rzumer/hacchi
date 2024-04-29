@@ -179,3 +179,79 @@ fn test_int_return() {
     assert_eq!(true, cpu.iff1);
     assert_eq!(true, cpu.iff2);
 }
+
+#[test]
+fn test_nmi_priority() {
+    let opcodes = [0x00, 0x00, 0x00]; // NOP, NOP, NOP
+
+    let mut cpu: Z80 = Z80::default();
+    cpu.registers[RegisterPairType::PC] = 0;
+
+    // Enable interrupts and set the mode to 1.
+    cpu.iff1 = true;
+    cpu.iff2 = false;
+    cpu.interrupt_mode = 1;
+
+    for i in 0..opcodes.len() {
+        cpu.memory.write_byte(
+            cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
+            opcodes[i],
+        );
+    }
+
+    // Set NOP, RETN at the NMI service routine.
+    cpu.memory.write_byte(0x0066, 0x00); // NOP
+    cpu.memory.write_byte(0x0067, 0xED);
+    cpu.memory.write_byte(0x0068, 0x45); // RETN
+
+    // Set EI, RETI at the INT service routine.
+    cpu.memory.write_byte(0x0038, 0xFB); // EI
+    cpu.memory.write_byte(0x0039, 0xED);
+    cpu.memory.write_byte(0x003A, 0x4D); // RETI
+
+    cpu.pins.nmi.set(true);
+    cpu.pins.int.set(true);
+    cpu.step();
+    assert_eq!(1, cpu.registers[RegisterPairType::PC]);
+    // The NMI request should be acknowledged, with IFF1 backed up into IFF2, then cleared.
+    assert_eq!(false, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.pins.nmi.set(false);
+    cpu.step();
+    // The first instruction in the NMI service routine should be executed.
+    // Even though the INT line remains active, it is not serviced,
+    // because IFF1 was cleared by the NMI acknowledgement step.
+    assert_eq!(false, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.pins.int.set(false);
+    cpu.step();
+    // The return instruction should be executed, restoring IFF1 from IFF2.
+    assert_eq!(true, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.step();
+    // Since the INT line was cleared prior to the completion of the NMI service routine,
+    // no interrupt is triggered. The next opcode of the main program should be processed.
+    assert_eq!(2, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(true, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.pins.int.set(true);
+    cpu.step();
+    // The INT request should be acknowledged, with IFF1 and IFF2 both cleared.
+    assert_eq!(false, cpu.iff1);
+    assert_eq!(false, cpu.iff2);
+
+    cpu.pins.int.set(false);
+    cpu.step();
+    // The first instruction in the INT service routine should be executed, enabling interrupts.
+    assert_eq!(true, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.step();
+    // The return instruction should be executed.
+    assert_eq!(true, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+}
