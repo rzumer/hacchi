@@ -255,3 +255,74 @@ fn test_nmi_priority() {
     assert_eq!(true, cpu.iff1);
     assert_eq!(true, cpu.iff2);
 }
+
+#[test]
+fn test_nested_nmi() {
+    let opcodes = [0x00, 0x00]; // NOP, NOP
+
+    let mut cpu: Z80 = Z80::default();
+    cpu.registers[RegisterPairType::PC] = 0;
+
+    // Enable the interrupts flip-flops to test.
+    cpu.iff1 = true;
+    cpu.iff2 = false;
+
+    for i in 0..opcodes.len() {
+        cpu.memory.write_byte(
+            cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
+            opcodes[i],
+        );
+    }
+
+    // Set NOP, NOP, NOP, RETN at the NMI service routine.
+    cpu.memory.write_byte(0x0066, 0x00); // NOP
+    cpu.memory.write_byte(0x0067, 0x00); // NOP
+    cpu.memory.write_byte(0x0068, 0x00); // NOP
+    cpu.memory.write_byte(0x0069, 0xED); // NOP
+    cpu.memory.write_byte(0x006A, 0x45); // RETN
+
+    cpu.pins.nmi.set(true);
+    cpu.step();
+    assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
+    // The NMI request should be acknowledged, with IFF1 backed up into IFF2, then cleared.
+    assert_eq!(false, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.pins.nmi.set(false);
+    cpu.step();
+    assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
+    // The first instruction in the NMI service routine should be executed.
+    assert_eq!(false, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.pins.nmi.set(true);
+    cpu.step();
+    assert_eq!(0x0068, cpu.registers[RegisterPairType::PC]);
+    // The second NMI request should be acknowledged.
+    // This time, IFF1 is false, so backing it up clears IFF2 as well.
+    assert_eq!(false, cpu.iff1);
+    assert_eq!(false, cpu.iff2);
+
+    cpu.pins.nmi.set(false);
+    cpu.step();
+    // The second NMI request is executed.
+    assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
+
+    cpu.step();
+    assert_eq!(0x0068, cpu.registers[RegisterPairType::PC]);
+
+    cpu.step();
+    assert_eq!(0x0069, cpu.registers[RegisterPairType::PC]);
+
+    cpu.step();
+    // The second NMI routine's return instruction should be executed,
+    // reverting the program counter to its value prior to acknowledgement.
+    assert_eq!(0x0068, cpu.registers[RegisterPairType::PC]);
+
+    cpu.step();
+    assert_eq!(0x0069, cpu.registers[RegisterPairType::PC]);
+
+    cpu.step();
+    // The first NMI routine's return instruction should be executed.
+    assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
+}
