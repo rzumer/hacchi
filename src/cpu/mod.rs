@@ -14,7 +14,8 @@ use storage::*;
 pub enum Z80Variant {
     NMOS, // Most Zilog and compatible NMOS-based CPUs
     CMOS, // Most Zilog and compatible CMOS-based CPUs
-    NEC,  // NEC µPD780 family NMOS variant, which has an implementation quirk
+    NEC,  // NEC µPD780 family NMOS variant
+    ST,   // STMicroelectronics CMOS variant, modeled after the Z84C00HB6
 }
 
 /// Represents the state of the flags register.

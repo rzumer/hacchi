@@ -437,7 +437,7 @@ impl Z80<'_> {
                 self.set_sign_flag(value);
                 self.set_bit_flags(value);
                 // Normally, IFF2 (temporary storage for the interrupts enabled flip-flop) is copied
-                // to the P/V flag with the LD A,I and LD A,R instructions, but on NMOS models,
+                // to the P/V flag with the LD A,I and LD A,R instructions, but on NMOS and some ST models,
                 // it is reset regardless of IFF2 if an interrupt is accepted.
                 // Although we set flags before accepting interrupts, internal interrupt flip-flops are
                 // set by the time that we reach this operation, so we can rely on them to determine
@@ -446,7 +446,7 @@ impl Z80<'_> {
                     Flag::PV,
                     match self.variant {
                         Z80Variant::CMOS => self.iff2,
-                        Z80Variant::NMOS | Z80Variant::NEC => {
+                        Z80Variant::NMOS | Z80Variant::NEC | Z80Variant::ST => {
                             self.iff2 && !(self.int || self.pins.nmi.triggered())
                         }
                     },
@@ -1284,10 +1284,14 @@ impl Z80<'_> {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // Variant behavior per Patrik Rak and David Banks c. 2018.
+        // Variant behavior per Patrik Rak and David Banks c. 2018-2024.
         let bit_flags_mask = match self.variant {
             Z80Variant::NMOS | Z80Variant::CMOS if self.flag_state == FlagState::Stable => {
                 self.registers[A] | self.registers[F]
+            }
+            Z80Variant::ST if self.flag_state == FlagState::Stable => {
+                // Bit 5 is unchanged. On real hardware, bit 3 is unstable and may also remain set.
+                (self.registers[A] & 0b0000_1000) | (self.registers[F] & 0b0010_0000)
             }
             _ => self.registers[A],
         };
@@ -1301,10 +1305,14 @@ impl Z80<'_> {
         self.registers.set_flag(Flag::CARRY, !current_carry);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // Variant behavior per Patrik Rak and David Banks c. 2018.
+        // Variant behavior per Patrik Rak and David Banks c. 2018-2024.
         let bit_flags_mask = match self.variant {
             Z80Variant::NMOS | Z80Variant::CMOS if self.flag_state == FlagState::Stable => {
                 self.registers[A] | self.registers[F]
+            }
+            Z80Variant::ST if self.flag_state == FlagState::Stable => {
+                // Bit 5 is unchanged. On real hardware, bit 3 is unstable and may also remain set.
+                (self.registers[A] & 0b0000_1000) | (self.registers[F] & 0b0010_0000)
             }
             _ => self.registers[A],
         };
@@ -1423,7 +1431,7 @@ impl Z80<'_> {
             // According to MAME documentation:
             // "OUT (C),0 outputs 0 on NMOS Z80, $FF on CMOS Z80".
             match self.variant {
-                Z80Variant::CMOS => self.write_octet(destination, 0xFF),
+                Z80Variant::CMOS | Z80Variant::ST => self.write_octet(destination, 0xFF),
                 Z80Variant::NMOS | Z80Variant::NEC => self.write_octet(destination, 0x00),
             }
         } else {

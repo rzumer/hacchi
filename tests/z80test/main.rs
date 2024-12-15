@@ -6,6 +6,9 @@ use image::{GenericImage, GenericImageView, ImageBuffer, ImageFormat, Rgb, RgbIm
 use std::io::Cursor;
 use test_case::test_case;
 
+// The expected CRCs of the SCF (ST) and CCF (ST) tests in z80flags and z80full differ from version 1.2a.
+// They were updated to match the corrected behavior of ST variants, pending an official release.
+// See https://github.com/raxoft/z80test/pull/7.
 const Z80DOCFLAGS: &[u8] = include_bytes!("z80docflags.tap"); // Standard tests, documented flags only
 const Z80DOC: &[u8] = include_bytes!("z80doc.tap"); // Standard tests, documented flags and registers
 const Z80FLAGS: &[u8] = include_bytes!("z80flags.tap"); // Standard tests, all flags
@@ -16,7 +19,7 @@ const Z80MEMPTR: &[u8] = include_bytes!("z80memptr.tap"); // Tests WZ through fl
 
 // Reference video output images for the z80ccfscr test suite
 const Z80CCFSCR_REF_NEC: &[u8] = include_bytes!("img/z80ccfscr-nec.png");
-const _Z80CCFSCR_REF_ST_CMOS: &[u8] = include_bytes!("img/z80ccfscr-st-cmos.png");
+const Z80CCFSCR_REF_ST_CMOS: &[u8] = include_bytes!("img/z80ccfscr-st-cmos.png");
 const Z80CCFSCR_REF_ZILOG: &[u8] = include_bytes!("img/z80ccfscr-zilog.png");
 
 /// Compare ZX Spectrum screen memory contents with a reference image and ensure they match.
@@ -220,8 +223,8 @@ fn run_exerciser_test(
 #[test_case(002; "CCF")]
 #[test_case(003; "SCF (NEC)")]
 #[test_case(004; "CCF (NEC)")]
-//#[test_case(005; "SCF (ST)")]
-//#[test_case(006; "CCF (ST)")]
+#[test_case(005; "SCF (ST)")]
+#[test_case(006; "CCF (ST)")]
 #[test_case(007; "SCF+CCF")]
 #[test_case(008; "CCF+SCF")]
 #[test_case(009; "DAA")]
@@ -379,7 +382,7 @@ fn z80test_standard(test_idx: usize) {
     const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
     let cpu_variant = match test_idx {
         003 | 004 => Z80Variant::NEC, // Tests for SCF/CCF behavior specific to NEC variants
-        005 | 006 => unimplemented!(), // Tests for SCF/CCF behavior specific to STMicroelectronics variants
+        005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
         _ => Z80Variant::NMOS,
     };
     let init = |cpu: &mut Z80| {
@@ -389,7 +392,7 @@ fn z80test_standard(test_idx: usize) {
         cpu.registers[SingleRegisterType::B] = match cpu.variant {
             // Non-default tests are skipped unless the error counter (B register) is non-zero,
             // because the first test cases are expected to fail on variants.
-            Z80Variant::NEC => 1,
+            Z80Variant::NEC | Z80Variant::ST => 1,
             Z80Variant::NMOS => 0,
             _ => unreachable!(),
         };
@@ -422,8 +425,8 @@ fn z80test_standard(test_idx: usize) {
 #[test_case(002; "CCF")]
 #[test_case(003; "SCF (NEC)")]
 #[test_case(004; "CCF (NEC)")]
-//#[test_case(005; "SCF (ST)")]
-//#[test_case(006; "CCF (ST)")]
+#[test_case(005; "SCF (ST)")]
+#[test_case(006; "CCF (ST)")]
 #[test_case(007; "SCF+CCF")]
 #[test_case(008; "CCF+SCF")]
 #[test_case(009; "DAA")]
@@ -581,7 +584,7 @@ fn z80test_ccf(test_idx: usize) {
     const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
     let cpu_variant = match test_idx {
         003 | 004 => Z80Variant::NEC, // Tests for SCF/CCF behavior specific to NEC variants
-        005 | 006 => unimplemented!(), // Tests for SCF/CCF behavior specific to STMicroelectronics variants
+        005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
         _ => Z80Variant::NMOS,
     };
     let init = |cpu: &mut Z80| {
@@ -591,7 +594,7 @@ fn z80test_ccf(test_idx: usize) {
         cpu.registers[SingleRegisterType::B] = match cpu.variant {
             // Non-default tests are skipped unless the error counter (B register) is non-zero,
             // because the first test cases are expected to fail on variants.
-            Z80Variant::NEC => 1,
+            Z80Variant::NEC | Z80Variant::ST => 1,
             Z80Variant::NMOS => 0,
             _ => unreachable!(),
         };
@@ -610,6 +613,7 @@ fn z80test_ccf(test_idx: usize) {
 #[test_case(Z80Variant::NMOS; "Zilog NMOS")]
 #[test_case(Z80Variant::CMOS; "Zilog CMOS")]
 #[test_case(Z80Variant::NEC; "NEC NMOS")]
+#[test_case(Z80Variant::ST; "ST CMOS")]
 fn z80test_ccfscr(variant: Z80Variant) {
     const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
 
@@ -634,8 +638,9 @@ fn z80test_ccfscr(variant: Z80Variant) {
         cpu.step();
     }
     let reference_image = match cpu.variant {
-        Z80Variant::NEC => Z80CCFSCR_REF_NEC,
         Z80Variant::NMOS | Z80Variant::CMOS => Z80CCFSCR_REF_ZILOG,
+        Z80Variant::NEC => Z80CCFSCR_REF_NEC,
+        Z80Variant::ST => Z80CCFSCR_REF_ST_CMOS,
     };
     compare_screen_memory(&cpu, reference_image);
 }
@@ -646,8 +651,8 @@ fn z80test_ccfscr(variant: Z80Variant) {
 #[test_case(002; "CCF")]
 #[test_case(003; "SCF (NEC)")]
 #[test_case(004; "CCF (NEC)")]
-//#[test_case(005; "SCF (ST)")]
-//#[test_case(006; "CCF (ST)")]
+#[test_case(005; "SCF (ST)")]
+#[test_case(006; "CCF (ST)")]
 #[test_case(007; "SCF+CCF")]
 #[test_case(008; "CCF+SCF")]
 #[test_case(009; "DAA")]
@@ -805,7 +810,7 @@ fn z80test_memptr(test_idx: usize) {
     const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
     let cpu_variant = match test_idx {
         003 | 004 => Z80Variant::NEC, // Tests for SCF/CCF behavior specific to NEC variants
-        005 | 006 => unimplemented!(), // Tests for SCF/CCF behavior specific to STMicroelectronics variants
+        005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
         _ => Z80Variant::NMOS,
     };
     let init = |cpu: &mut Z80| {
@@ -815,7 +820,7 @@ fn z80test_memptr(test_idx: usize) {
         cpu.registers[SingleRegisterType::B] = match cpu.variant {
             // Non-default tests are skipped unless the error counter (B register) is non-zero,
             // because the first test cases are expected to fail on variants.
-            Z80Variant::NEC => 1,
+            Z80Variant::NEC | Z80Variant::ST => 1,
             Z80Variant::NMOS => 0,
             _ => unreachable!(),
         };
