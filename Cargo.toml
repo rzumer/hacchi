@@ -6,7 +6,7 @@ license = "MIT"
 edition = "2021"
 
 [dependencies]
-derive_more = { version = "1.0.0-beta.6", features = ["add", "add_assign"] }
+derive_more = { version = "1.0", features = ["add", "add_assign"] }
 dez80 = "4.0"
 num-traits = "0.2"
 rand = "0.8"
