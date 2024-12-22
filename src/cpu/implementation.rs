@@ -22,7 +22,7 @@ impl ConditionExt for Condition {
     }
 }
 
-impl<'a> Z80<'a> {
+impl Z80<'_> {
     fn set_sign_flag(&mut self, value: u8) {
         self.registers
             .set_flag(Flag::SIGN, value & 0b1000_0000 != 0);
@@ -681,7 +681,7 @@ impl<'a> Z80<'a> {
 
     pub fn rlca(&mut self) {
         let current_value = self.registers[A];
-        let new_value = current_value << 1 | current_value >> 7;
+        let new_value = current_value.rotate_left(1);
         self.registers[A] = new_value;
 
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
@@ -700,7 +700,7 @@ impl<'a> Z80<'a> {
             }
             _ => unimplemented!(),
         };
-        let new_value = current_value << 1 | current_value >> 7;
+        let new_value = current_value.rotate_left(1);
         self.write_octet(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
@@ -751,7 +751,7 @@ impl<'a> Z80<'a> {
 
     pub fn rrca(&mut self) {
         let current_value = self.registers[A];
-        let new_value = current_value >> 1 | current_value << 7;
+        let new_value = current_value.rotate_right(1);
         self.registers[A] = new_value;
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
@@ -770,7 +770,7 @@ impl<'a> Z80<'a> {
             }
             _ => unimplemented!(),
         };
-        let new_value = (current_value >> 1) | (current_value << 7);
+        let new_value = current_value.rotate_right(1);
         self.write_octet(destination, new_value);
 
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);

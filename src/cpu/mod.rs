@@ -56,7 +56,7 @@ pub struct Z80<'a> {
     pub sync: Box<dyn FnMut(ClockEdges) + 'a>,
 }
 
-impl<'a> Default for Z80<'a> {
+impl Default for Z80<'_> {
     fn default() -> Self {
         Z80 {
             clock: Default::default(),
@@ -82,7 +82,7 @@ impl<'a> Default for Z80<'a> {
     }
 }
 
-impl<'a> Z80<'a> {
+impl Z80<'_> {
     pub fn reset(&mut self) {
         // TODO: the reset process must be timed
         use RegisterPairType::*;
