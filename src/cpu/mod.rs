@@ -264,15 +264,26 @@ impl Z80<'_> {
             } else {
                 false
             };
-        } else if self.clock.clock_cycle == 2 && (self.pins.iorq.get() || self.pins.mreq.get()) {
+        } else if self.clock.clock_cycle == 2 {
             // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
-            // I/O operations always have one automatic WAIT state.
-            if self.pins.iorq.get() {
+            // I/O operations always insert automatic WAIT states before sampling the WAIT line.
+            if self.int_ack {
+                // Interrupt acknowledge cycles insert two automatic WAIT states.
+                self.idle_edge();
+                // The IORQ line is pulled low with the falling edge of the first WAIT cycle. This signals to the
+                // interrupting device that the data bus is ready for data transfer.
+                self.pins.iorq.set(true);
+                self.idle_edge();
+                self.idle_cycle();
+            } else if self.pins.iorq.get() {
+                // Regular I/O operations insert one automatic WAIT state.
                 self.idle_cycle();
             }
-            // Sample the input line and insert WAIT states until it is deactivated.
-            while self.pins.wait.get() {
-                self.idle_cycle();
+            // Finally, add WAIT cycles while external devices are pulling that line.
+            if self.pins.iorq.get() || self.pins.mreq.get() {
+                while self.pins.wait.get() {
+                    self.idle_cycle();
+                }
             }
         }
     }
@@ -281,10 +292,14 @@ impl Z80<'_> {
     /// This is used for states that are not part of canonical instruction timing,
     /// such as WAIT states and cycles during which the system bus is released.
     fn idle_cycle(&mut self) {
-        for _ in 0..2 {
-            self.pins.clk.set(!self.pins.clk.get());
-            (self.sync)(ClockEdges(1), &self.pins);
-        }
+        self.idle_edge();
+        self.idle_edge();
+    }
+
+    /// Synchronizes the system for one clock edge without advancing the CPU's internal clock.
+    fn idle_edge(&mut self) {
+        self.pins.clk.set(!self.pins.clk.get());
+        (self.sync)(ClockEdges(1), &self.pins);
     }
 
     /// Runs the CPU for a single fetch-decode-execute cycle.
@@ -302,10 +317,6 @@ impl Z80<'_> {
             self.nmi_ack = false;
         } else if self.int_ack {
             self.pins.m1.set(true);
-            // The maskable interrupt response begins with two internal cycles
-            // between the M1 pin being set and the actual fetch.
-            self.tick(ClockTick::ClockCycle);
-            self.tick(ClockTick::ClockCycle);
             // Run a fetch cycle. Depending on the interrupt mode, the opcode is either
             // ignored, executed as a 1-byte instruction, or used to compute
             // an interrupt vector address.

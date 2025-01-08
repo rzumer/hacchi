@@ -320,21 +320,25 @@ impl Z80<'_> {
     pub fn fetch_opcode(&mut self) -> u8 {
         let pc = self.registers[PC]; // TODO: the address bus should be set to this so that PC can be incremented
         self.pins.m1.set(true);
-        self.tick(ClockEdge); // M1T1 (↓)
-                              // Set IORQ to signal an interrupt response.
-        self.pins.iorq.set(self.int_ack);
 
         if !(self.pins.halt.get() || self.int_ack || self.nmi_ack) {
             self.registers[PC] = pc.wrapping_add(1);
         }
-        self.pins.mreq.set(true);
-        self.pins.rd.set(true);
+        if !self.int_ack {
+            self.pins.mreq.set(true);
+            self.pins.rd.set(true);
+        }
 
         self.tick(ClockCycle); // M1T2
+        self.tick(ClockCycle); // M1T3
         let opcode = if self.pins.halt.get() {
             // If the CPU is halted, it effectively decodes NOPs indefinitely.
             0x00
         } else if self.int_ack {
+            // During an interrupt response, data is requested from the interrupting device.
+            // This is done by asserting the IORQ line with the falling edge of the automatic WAIT cycle after T2.
+            // Since WAIT states are not counted by the clock, they are inserted by the `tick` function along with
+            // the IORQ signal, so the data bus is now ready to be sampled.
             match self.interrupt_mode {
                 0 => todo!(), // TODO: the opcode should be placed on the data bus by the requesting device
                 1 => 0xFF,    // RST 0x38
@@ -346,7 +350,6 @@ impl Z80<'_> {
             self.memory.read_byte(pc)
         };
 
-        self.tick(ClockCycle); // M1T3
         self.pins.m1.set(false);
         self.pins.mreq.set(false);
         self.pins.iorq.set(false);
