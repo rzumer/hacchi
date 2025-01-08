@@ -115,6 +115,147 @@ impl Z80<'_> {
         self.iff2 = false;
     }
 
+    pub fn fetch_decode_instruction(&mut self) {
+        // TODO: if RESET is activated, NMI should be queued after the first
+        // "program step" (instruction?) that follows the reset.
+        // TODO: handle interrupt device prioritization/daisy-chain,
+        // interrupt nesting, ...
+        if self.nmi_ack {
+            // Run a fetch cycle, but ignore the opcode and call the NMI service routine.
+            self.fetch_opcode();
+            self.call(Operand::DoubletImmediate(0x0066), None);
+            // TODO: verify timing of internal NMI flip-flop reset
+            self.nmi = false;
+            self.nmi_ack = false;
+        } else if self.int_ack {
+            self.pins.m1.set(true);
+            // Run a fetch cycle. Depending on the interrupt mode, the opcode is either
+            // ignored, executed as a 1-byte instruction, or used to compute
+            // an interrupt vector address.
+            self.fetch_opcode();
+
+            match self.interrupt_mode {
+                // TODO: the device should place a 1-byte instruction opcode
+                // on the data bus during the M1 cycle. If the opcode is not
+                // a 1-byte instruction, next bytes in memory starting at PC
+                // are read to complete the instruction, but PC should not
+                // move forward.
+                0 => todo!(),
+                1 => self.rst(0x38),
+                // TODO: the device should place a 7-bit index on the
+                // data bus during the M1 cycle, and the CPU should
+                // call the memory location at
+                // ```self.registers[SingleRegisterType::I] as u16 << 8 |
+                // self.data_bus & 0b1111_1110```
+                2 => todo!(),
+                _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
+            }
+
+            // TODO: verify timing of internal INT flip-flop reset
+            self.int = false;
+            self.int_ack = false;
+        }
+
+        self.decoder.reset();
+
+        // Loop through opcode and operand fetch cycles until the instruction is decodable.
+        // TODO: unhackify this.
+        let mut displaced = false;
+        let mut displacement = None;
+        loop {
+            use ClockTick::*;
+            use DecodingState::*;
+
+            // Attempt to decode the next instruction and progress according to the decoding state.
+            let result = self.decoder.try_decode();
+            let Err(state) = result else {
+                // An instruction was decoded successfully.
+                self.instruction = result.unwrap();
+                // If the instruction has a displacement operand, there is 5T machine cycle following
+                // the displacement fetch cycle that is used to compute the effective address.
+                if displaced {
+                    // Add a 5T machine cycle to compute the displacement for indexed instructions.
+                    self.tick(MachineCycle);
+                    self.tick(ClockCycle);
+                    self.tick(ClockCycle);
+                    self.tick(ClockCycle);
+                    self.tick(ClockCycle);
+                }
+                break;
+            };
+
+            self.flag_state = match self.flag_state {
+                FlagState::Assigned => FlagState::Processing,
+                _ => FlagState::Stable,
+            };
+
+            let byte = match state {
+                RootOpcode => {
+                    // This is the first opcode read cycle, so do not tick.
+                    let opcode = self.fetch_opcode();
+                    // Unfortunate hack: DJNZ has an extended M1 cycle prior to
+                    // an operand read, so we need to extend it mid-decode.
+                    // This is the only place where we definitely know that this
+                    // is a root opcode, and can match the fetched byte, so it needs
+                    // to be done here to avoid extending prefixed instructions.
+                    if opcode == 0x10 {
+                        self.tick(ClockCycle);
+                    }
+                    opcode
+                }
+                ExtendedOpcode | IndexedOpcode | BitwiseOpcode => {
+                    // We need to tick the clock here to advance to the next machine cycle,
+                    // but prefixed opcode fetch cycles are categorized as M1 cycles, so we
+                    // do not want to increment the machine cycle count.
+                    // By setting it to 0, we can let the clock increment it back to 1.
+                    // Indexed bitwise instruction opcodes are excluded, as they are technically
+                    // memory read cycles, and do not set the M1 output line or refresh memory.
+                    self.clock.machine_cycle = 0;
+                    self.tick(MachineCycle);
+                    self.fetch_opcode()
+                }
+                IndexedOperand | IndexedBitwiseOpcode if displaced => {
+                    // This is an internal 5T cycle for displacement computation with a parallel memory read.
+                    displaced = false;
+                    self.tick(MachineCycle);
+                    self.fetch_with_overlapped_displacement()
+                }
+                IndexedDisplacement | IndexedBitwiseDisplacement => {
+                    // A displacement fetch is a regular operand read, but we track it to ensure
+                    // that the displacement computation machine cycle is inserted at the right time.
+                    // We exclude `RootDisplacement` here, because displaced instructions in that
+                    // table are conditional, so the displacement operand may be ignored entirely.
+                    displaced = true;
+                    self.tick(MachineCycle);
+                    displacement = Some(self.fetch_operand());
+                    displacement.unwrap()
+                }
+                _ => {
+                    // Regular operand fetch.
+                    self.tick(MachineCycle);
+                    self.fetch_operand()
+                }
+            };
+            self.decoder.push_byte(byte);
+        }
+
+        // Set the WZ register pair to the effective address for indexed instructions.
+        // The final result is set on the final clock of the displacement computation
+        // machine cycle, which always occurs last in the decoding loop.
+        // TODO: this does not handle the staggered timing of W/Z writes, and it would be
+        // cleaner to set this in fetch cycles, or within the decoding loop, but this is
+        // non-trivial due to the lack of contextual information before decoding is complete.
+        if let Some(idx) = displacement {
+            match self.instruction.opcode.prefix {
+                Some(OpcodePrefix::Indexed(reg)) | Some(OpcodePrefix::IndexedBitwise(reg)) => {
+                    self.registers[RegisterPairType::WZ] =
+                        (self.registers[reg] as i32 + idx as i32) as u16;
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
     /// Runs the instruction stored in the CPU's internal state.
     pub fn execute_instruction(&mut self) {
         let (src, dst) = (
@@ -306,144 +447,8 @@ impl Z80<'_> {
 
     /// Runs the CPU for a single fetch-decode-execute cycle.
     pub fn step(&mut self) {
-        // TODO: if RESET is activated, NMI should be queued after the first
-        // "program step" (instruction?) that follows the reset.
-        // TODO: handle interrupt device prioritization/daisy-chain,
-        // interrupt nesting, ...
-        if self.nmi_ack {
-            // Run a fetch cycle, but ignore the opcode and call the NMI service routine.
-            self.fetch_opcode();
-            self.call(Operand::DoubletImmediate(0x0066), None);
-            // TODO: verify timing of internal NMI flip-flop reset
-            self.nmi = false;
-            self.nmi_ack = false;
-        } else if self.int_ack {
-            self.pins.m1.set(true);
-            // Run a fetch cycle. Depending on the interrupt mode, the opcode is either
-            // ignored, executed as a 1-byte instruction, or used to compute
-            // an interrupt vector address.
-            self.fetch_opcode();
-
-            match self.interrupt_mode {
-                // TODO: the device should place a 1-byte instruction opcode
-                // on the data bus during the M1 cycle. If the opcode is not
-                // a 1-byte instruction, next bytes in memory starting at PC
-                // are read to complete the instruction, but PC should not
-                // move forward.
-                0 => todo!(),
-                1 => self.rst(0x38),
-                // TODO: the device should place a 7-bit index on the
-                // data bus during the M1 cycle, and the CPU should
-                // call the memory location at
-                // ```self.registers[SingleRegisterType::I] as u16 << 8 |
-                // self.data_bus & 0b1111_1110```
-                2 => todo!(),
-                _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
-            }
-
-            // TODO: verify timing of internal INT flip-flop reset
-            self.int = false;
-            self.int_ack = false;
-        }
-
-        self.decoder.reset();
-
-        // Loop through opcode and operand fetch cycles until the instruction is decodable.
-        // TODO: unhackify this.
-        let mut displaced = false;
-        let mut displacement = None;
-        loop {
-            use ClockTick::*;
-            use DecodingState::*;
-
-            // Attempt to decode the next instruction and progress according to the decoding state.
-            let result = self.decoder.try_decode();
-            let Err(state) = result else {
-                // An instruction was decoded successfully.
-                self.instruction = result.unwrap();
-                // If the instruction has a displacement operand, there is 5T machine cycle following
-                // the displacement fetch cycle that is used to compute the effective address.
-                if displaced {
-                    // Add a 5T machine cycle to compute the displacement for indexed instructions.
-                    self.tick(MachineCycle);
-                    self.tick(ClockCycle);
-                    self.tick(ClockCycle);
-                    self.tick(ClockCycle);
-                    self.tick(ClockCycle);
-                }
-                break;
-            };
-
-            self.flag_state = match self.flag_state {
-                FlagState::Assigned => FlagState::Processing,
-                _ => FlagState::Stable,
-            };
-
-            let byte = match state {
-                RootOpcode => {
-                    // This is the first opcode read cycle, so do not tick.
-                    let opcode = self.fetch_opcode();
-                    // Unfortunate hack: DJNZ has an extended M1 cycle prior to
-                    // an operand read, so we need to extend it mid-decode.
-                    // This is the only place where we definitely know that this
-                    // is a root opcode, and can match the fetched byte, so it needs
-                    // to be done here to avoid extending prefixed instructions.
-                    if opcode == 0x10 {
-                        self.tick(ClockCycle);
-                    }
-                    opcode
-                }
-                ExtendedOpcode | IndexedOpcode | BitwiseOpcode => {
-                    // We need to tick the clock here to advance to the next machine cycle,
-                    // but prefixed opcode fetch cycles are categorized as M1 cycles, so we
-                    // do not want to increment the machine cycle count.
-                    // By setting it to 0, we can let the clock increment it back to 1.
-                    // Indexed bitwise instruction opcodes are excluded, as they are technically
-                    // memory read cycles, and do not set the M1 output line or refresh memory.
-                    self.clock.machine_cycle = 0;
-                    self.tick(MachineCycle);
-                    self.fetch_opcode()
-                }
-                IndexedOperand | IndexedBitwiseOpcode if displaced => {
-                    // This is an internal 5T cycle for displacement computation with a parallel memory read.
-                    displaced = false;
-                    self.tick(MachineCycle);
-                    self.fetch_with_overlapped_displacement()
-                }
-                IndexedDisplacement | IndexedBitwiseDisplacement => {
-                    // A displacement fetch is a regular operand read, but we track it to ensure
-                    // that the displacement computation machine cycle is inserted at the right time.
-                    // We exclude `RootDisplacement` here, because displaced instructions in that
-                    // table are conditional, so the displacement operand may be ignored entirely.
-                    displaced = true;
-                    self.tick(MachineCycle);
-                    displacement = Some(self.fetch_operand());
-                    displacement.unwrap()
-                }
-                _ => {
-                    // Regular operand fetch.
-                    self.tick(MachineCycle);
-                    self.fetch_operand()
-                }
-            };
-            self.decoder.push_byte(byte);
-        }
-
-        // Set the WZ register pair to the effective address for indexed instructions.
-        // The final result is set on the final clock of the displacement computation
-        // machine cycle, which always occurs last in the decoding loop.
-        // TODO: this does not handle the staggered timing of W/Z writes, and it would be
-        // cleaner to set this in fetch cycles, or within the decoding loop, but this is
-        // non-trivial due to the lack of contextual information before decoding is complete.
-        if let Some(idx) = displacement {
-            match self.instruction.opcode.prefix {
-                Some(OpcodePrefix::Indexed(reg)) | Some(OpcodePrefix::IndexedBitwise(reg)) => {
-                    self.registers[RegisterPairType::WZ] =
-                        (self.registers[reg] as i32 + idx as i32) as u16;
-                }
-                _ => unreachable!(),
-            }
-        }
+        // Fetch and decode the next instruction.
+        self.fetch_decode_instruction();
 
         // An instruction has been decoded, now execute it. At this time we are still in M1.
         self.execute_instruction();

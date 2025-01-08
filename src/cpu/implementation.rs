@@ -340,9 +340,8 @@ impl Z80<'_> {
             // Since WAIT states are not counted by the clock, they are inserted by the `tick` function along with
             // the IORQ signal, so the data bus is now ready to be sampled.
             match self.interrupt_mode {
-                0 => todo!(), // TODO: the opcode should be placed on the data bus by the requesting device
-                1 => 0xFF,    // RST 0x38
-                2 => todo!(), // TODO: data bus contains interrupt vector low byte
+                0 | 2 => self.pins.data.get(),
+                1 => 0xFF, // RST 0x38
                 _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
             }
         } else {
