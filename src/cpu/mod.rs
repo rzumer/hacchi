@@ -116,47 +116,8 @@ impl Z80<'_> {
     }
 
     pub fn fetch_decode_instruction(&mut self) {
-        // TODO: if RESET is activated, NMI should be queued after the first
-        // "program step" (instruction?) that follows the reset.
-        // TODO: handle interrupt device prioritization/daisy-chain,
-        // interrupt nesting, ...
-        if self.nmi_ack {
-            // Run a fetch cycle, but ignore the opcode and call the NMI service routine.
-            self.fetch_opcode();
-            self.call(Operand::DoubletImmediate(0x0066), None);
-            // TODO: verify timing of internal NMI flip-flop reset
-            self.nmi = false;
-            self.nmi_ack = false;
-        } else if self.int_ack {
-            self.pins.m1.set(true);
-            // Run a fetch cycle. Depending on the interrupt mode, the opcode is either
-            // ignored, executed as a 1-byte instruction, or used to compute
-            // an interrupt vector address.
-            self.fetch_opcode();
-
-            match self.interrupt_mode {
-                // TODO: the device should place a 1-byte instruction opcode
-                // on the data bus during the M1 cycle. If the opcode is not
-                // a 1-byte instruction, next bytes in memory starting at PC
-                // are read to complete the instruction, but PC should not
-                // move forward.
-                0 => todo!(),
-                1 => self.rst(0x38),
-                // TODO: the device should place a 7-bit index on the
-                // data bus during the M1 cycle, and the CPU should
-                // call the memory location at
-                // ```self.registers[SingleRegisterType::I] as u16 << 8 |
-                // self.data_bus & 0b1111_1110```
-                2 => todo!(),
-                _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
-            }
-
-            // TODO: verify timing of internal INT flip-flop reset
-            self.int = false;
-            self.int_ack = false;
-        }
-
         self.decoder.reset();
+        self.instruction = Instruction::default();
 
         // Loop through opcode and operand fetch cycles until the instruction is decodable.
         // TODO: unhackify this.
@@ -193,6 +154,41 @@ impl Z80<'_> {
                 RootOpcode => {
                     // This is the first opcode read cycle, so do not tick.
                     let opcode = self.fetch_opcode();
+
+                    if self.nmi_ack {
+                        // The NMI acknowledge cycle ignores whatever opcode was fetched and calls the NMI service routine.
+                        self.call(Operand::DoubletImmediate(0x0066), None);
+                        // Clearing the internal NMI acknowledge flip-flop here allows devices to request NMIs again,
+                        // but triggering one now will delay processing until the next instruction has been executed.
+                        // The timing here is based on Goran Devic's die simulation.
+                        self.nmi_ack = false;
+                        break;
+                    } else if self.int_ack {
+                        match self.interrupt_mode {
+                            0 | 1 => {
+                                // In interrupt modes 0 and 1, opcodes are provided by the interrupting device or overridden internally.
+                                // In mode 0, the acknowledge flag remains set until the instruction is fully decoded, as every opcode
+                                // byte is fetched with an acknowledge cycle, and PC is not incremented by operand fetches.
+                            }
+                            2 => {
+                                self.push(Operand::RegisterPairImplied(RegisterPairType::PC));
+                                // Zilog documentation states that the least significant bit of the vector must be zero,
+                                // but the CPU does not enforce it, and uses the value on the data bus as it is.
+                                let vector = (self.registers[SingleRegisterType::I] as u16) << 8
+                                    | opcode as u16;
+                                self.ld(
+                                    Operand::MemoryDirect(vector),
+                                    Operand::RegisterPairImplied(RegisterPairType::PC),
+                                );
+                                // As with other calls, WZ holds the address of the service routine.
+                                self.registers[RegisterPairType::WZ] =
+                                    self.registers[RegisterPairType::PC];
+                                break;
+                            }
+                            _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
+                        }
+                    }
+
                     // Unfortunate hack: DJNZ has an extended M1 cycle prior to
                     // an operand read, so we need to extend it mid-decode.
                     // This is the only place where we definitely know that this
@@ -238,6 +234,9 @@ impl Z80<'_> {
             };
             self.decoder.push_byte(byte);
         }
+
+        // The interrupt response is complete once its instruction has been fetched.
+        self.int_ack = false;
 
         // Set the WZ register pair to the effective address for indexed instructions.
         // The final result is set on the final clock of the displacement computation
@@ -410,7 +409,7 @@ impl Z80<'_> {
         } else if self.clock.clock_cycle == 2 {
             // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
             // I/O operations always insert automatic WAIT states before sampling the WAIT line.
-            if self.int_ack {
+            if self.int_ack && self.pins.m1.get() {
                 // Interrupt acknowledge cycles insert two automatic WAIT states.
                 self.idle_edge();
                 // The IORQ line is pulled low with the falling edge of the first WAIT cycle. This signals to the
