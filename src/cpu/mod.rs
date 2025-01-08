@@ -232,9 +232,11 @@ impl Z80<'_> {
         // Therefore, detection accuracy depends on the tick (i.e. sampling) rate.
         // For better performance, devices should activate the NMI flip-flop directly
         // or accept longer intervals between NMI signal changes.
-        // TODO: the internal NMI flip-flop probably shouldn't be set if the line is never reset
-        if self.pins.nmi.get() {
-            self.nmi = true;
+        // The signal is ignored if an NMI is already being processed.
+        if !self.nmi_ack {
+            // TODO: There needs to be a way for devices to simulate an edge trigger as the signal should not be sampled by the clock.
+            // It should be propagated to the internal NMI flip-flop based on !nmi_ack.
+            self.nmi |= self.pins.nmi.get();
         }
 
         // Release the system bus at the end of a machine cycle if it was requested,
