@@ -19,7 +19,7 @@ fn test_nmi() {
     cpu.memory.write_byte(0x0066, 0x04);
 
     // Trigger the NMI pin.
-    cpu.pins.nmi.set(true);
+    cpu.pins.nmi.pulse();
 
     // The CPU executes the first instruction at PC.
     // The NMI request is acknowledged internally, but is not yet serviced.
@@ -27,9 +27,6 @@ fn test_nmi() {
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert_eq!(0, cpu.registers[SingleRegisterType::B]);
     assert_eq!(true, cpu.nmi_ack);
-
-    // TODO: remove this delayed NMI pin reset once it is properly edge-triggered.
-    cpu.pins.nmi.set(false);
 
     // The CPU processes the NMI and jumps to the service routine,
     // without yet having executed an instruction from it.
@@ -62,7 +59,7 @@ fn test_nmi_return() {
     cpu.memory.write_byte(0x0067, 0x45);
 
     // Trigger the NMI pin.
-    cpu.pins.nmi.set(true);
+    cpu.pins.nmi.pulse();
 
     // The CPU executes the first instruction at PC.
     // The NMI request is acknowledged internally, but is not yet serviced.
@@ -71,9 +68,6 @@ fn test_nmi_return() {
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert_eq!(false, cpu.iff1);
     assert_eq!(true, cpu.iff2);
-
-    // TODO: remove this delayed NMI pin reset once it is properly edge-triggered.
-    cpu.pins.nmi.set(false);
 
     // The CPU processes the NMI and jumps to the service routine,
     // without yet having executed an instruction from it.
@@ -203,8 +197,8 @@ fn test_nmi_priority() {
     cpu.memory.write_byte(0x0038, 0xED);
     cpu.memory.write_byte(0x0039, 0x4D);
 
-    // Set the NMI and INT pins.
-    cpu.pins.nmi.set(true);
+    // Trigger the NMI pin and set the INT pin.
+    cpu.pins.nmi.pulse();
     cpu.pins.int.set(true);
 
     // The CPU executes the first instruction at PC.
@@ -214,9 +208,6 @@ fn test_nmi_priority() {
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert_eq!(false, cpu.iff1);
     assert_eq!(true, cpu.iff2);
-
-    // Reset the NMI pin.
-    cpu.pins.nmi.set(false);
 
     // The CPU processes the NMI and jumps to the service routine,
     // without yet having executed an instruction from it.
@@ -293,7 +284,7 @@ fn test_nested_nmi() {
     cpu.memory.write_byte(0x0069, 0x45); // RETN
 
     // Trigger the NMI pin.
-    cpu.pins.nmi.set(true);
+    cpu.pins.nmi.pulse();
 
     // The CPU executes the first instruction at PC.
     // The NMI request is acknowledged internally, but is not yet serviced.
@@ -303,9 +294,6 @@ fn test_nested_nmi() {
     assert_eq!(false, cpu.iff1);
     assert_eq!(true, cpu.iff2);
 
-    // TODO: remove this delayed NMI pin reset once it is properly edge-triggered.
-    cpu.pins.nmi.set(false);
-
     // The CPU processes the NMI and jumps to the service routine,
     // without yet having executed an instruction from it.
     cpu.step();
@@ -314,7 +302,7 @@ fn test_nested_nmi() {
     assert_eq!(true, cpu.iff2);
 
     // Trigger the NMI pin again.
-    cpu.pins.nmi.set(true);
+    cpu.pins.nmi.pulse();
 
     // The CPU executes the first instruction in the NMI service routine,
     // and acknowledges the second NMI request.
@@ -323,9 +311,6 @@ fn test_nested_nmi() {
     assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
     assert_eq!(false, cpu.iff1);
     assert_eq!(false, cpu.iff2);
-
-    // TODO: remove this delayed NMI pin reset once it is properly edge-triggered.
-    cpu.pins.nmi.set(false);
 
     // The CPU processes the second NMI and jumps to the service routine again.
     cpu.step();
@@ -563,4 +548,105 @@ fn test_bus_request_release() {
     assert_eq!(false, cpu.pins.busack.get());
     assert!(edges.get() >= ClockEdges::from_cycles(4 + 3).0);
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
+}
+
+#[test]
+fn test_nmi_response_duration() {
+    let edges = Cell::new(0);
+    let mut cpu: Z80 = Z80::default();
+    cpu.pins.nmi.pulse();
+    cpu.step();
+
+    cpu.sync = Box::new(|elapsed, _| edges.set(edges.get() + elapsed.0));
+    cpu.step();
+    assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(0x0066, cpu.registers[RegisterPairType::WZ]);
+    assert_eq!(ClockEdges::from_cycles(11).0, edges.get());
+}
+
+#[test]
+fn test_nmi_edge_triggered() {
+    let mut cpu: Z80 = Z80::default();
+
+    // Holding the NMI line only triggers a single request.
+    cpu.pins.nmi.set(true);
+    cpu.step();
+    cpu.step();
+    assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
+    cpu.step();
+    assert_eq!(false, cpu.nmi_ack);
+    cpu.step();
+    assert_eq!(0x0068, cpu.registers[RegisterPairType::PC]);
+
+    // Releasing the line does not trigger a request, but activating it again does.
+    cpu.pins.nmi.set(false);
+    cpu.step();
+    assert_eq!(false, cpu.nmi_ack);
+    cpu.pins.nmi.set(true);
+    cpu.step();
+    assert_eq!(true, cpu.nmi_ack);
+}
+
+/// Pulses the NMI line at the given clock edge of a 4-cycle NOP instruction.
+/// Requests made on or before the rising edge of the last clock cycle are acknowledged
+/// at the end of the instruction, and later ones are delayed until the next instruction.
+#[test_case(1, true; "first falling edge")]
+#[test_case(6, true; "last rising edge")]
+#[test_case(7, false; "last falling edge")]
+#[test_case(8, false; "instruction boundary")]
+fn test_nmi_sampling(pulse_edge: usize, expected: bool) {
+    let mut edge = 0;
+    let mut cpu: Z80 = Z80::default();
+    cpu.sync = Box::new(move |elapsed, pins| {
+        edge += elapsed.0;
+        if edge == pulse_edge {
+            pins.nmi.pulse();
+        }
+    });
+
+    cpu.step();
+    assert_eq!(expected, cpu.nmi_ack);
+    cpu.step();
+    assert_eq!(!expected, cpu.nmi_ack);
+}
+
+#[test]
+fn test_nmi_ignored_during_response() {
+    let mut cpu: Z80 = Z80::default();
+    cpu.pins.nmi.pulse();
+    cpu.step();
+    assert_eq!(true, cpu.nmi_ack);
+
+    // Trigger another request during the M1 cycle of the response.
+    cpu.sync = Box::new(|_, pins| {
+        if pins.m1.get() {
+            pins.nmi.pulse();
+        }
+    });
+    cpu.step();
+    assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
+
+    cpu.sync = Box::new(|_, _| {});
+    cpu.step();
+    assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(false, cpu.nmi_ack);
+}
+
+#[test]
+fn test_nmi_during_int_response() {
+    let mut cpu: Z80 = Z80::default();
+    cpu.iff1 = true;
+    cpu.iff2 = true;
+    cpu.interrupt_mode = 1;
+    cpu.pins.int.set(true);
+    cpu.step();
+    cpu.pins.int.set(false);
+
+    // An NMI requested during an INT response is serviced right after it.
+    cpu.pins.nmi.pulse();
+    cpu.step();
+    assert_eq!(0x0038, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(true, cpu.nmi_ack);
+    cpu.step();
+    assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
 }

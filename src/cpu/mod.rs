@@ -47,7 +47,6 @@ pub struct Z80<'a> {
     pub pins: PinSet,
     pub instruction: Instruction,      // Last decoded instruction
     pub busrq: bool,                   // Bus request flip-flop
-    pub nmi: bool,                     // Non-maskable interrupt flip-flop
     pub nmi_ack: bool,                 // Non-maskable interrupt request acknowledged flag
     pub int: bool,                     // Maskable interrupt flip-flop
     pub int_ack: bool,                 // Maskable interrupt request acknowledged flag
@@ -71,7 +70,6 @@ impl Default for Z80<'_> {
             pins: Default::default(),
             instruction: Default::default(),
             busrq: false,
-            nmi: false,
             nmi_ack: false,
             int: false,
             int_ack: false,
@@ -158,9 +156,11 @@ impl Z80<'_> {
                     if self.nmi_ack {
                         // The NMI acknowledge cycle ignores whatever opcode was fetched and calls the NMI service routine.
                         self.call(Operand::DoubletImmediate(0x0066), None);
-                        // Clearing the internal NMI acknowledge flip-flop here allows devices to request NMIs again,
-                        // but triggering one now will delay processing until the next instruction has been executed.
+                        // Resetting the edge detection here discards any NMI requested during the response.
+                        // Devices can request NMIs again from this point, but triggering one now will delay
+                        // processing until the next instruction has been executed.
                         // The timing here is based on Goran Devic's die simulation.
+                        self.pins.nmi.reset();
                         self.nmi_ack = false;
                         break;
                     } else if self.int_ack {
@@ -366,19 +366,6 @@ impl Z80<'_> {
         // Synchronize the system.
         (self.sync)(ClockEdges(1), &self.pins); // This is always a single edge, since we split up longer cycles.
 
-        // Sample the NMI pin.
-        // The NMI signal is edge-detected, meaning that if an NMI is signalled at any time during the instruction
-        // cycle, it triggers a response, regardless of how long the NMI pin is asserted.
-        // Therefore, detection accuracy depends on the tick (i.e. sampling) rate.
-        // For better performance, devices should activate the NMI flip-flop directly
-        // or accept longer intervals between NMI signal changes.
-        // The signal is ignored if an NMI is already being processed.
-        if !self.nmi_ack {
-            // TODO: There needs to be a way for devices to simulate an edge trigger as the signal should not be sampled by the clock.
-            // It should be propagated to the internal NMI flip-flop based on !nmi_ack.
-            self.nmi |= self.pins.nmi.get();
-        }
-
         // Release the system bus at the end of a machine cycle if it was requested,
         // and wait for it to become available again.
         if tick == ClockTick::MachineCycle || tick == ClockTick::InstructionCycle {
@@ -457,11 +444,11 @@ impl Z80<'_> {
         // The clock must be on the rising edge here, as a pulse occurring on the
         // NMI line on the falling edge of the clock should be accepted only after
         // the following instruction.
-        if self.nmi || self.int {
-            // Set the interrupt acknowledge flags and clear the internal flip-flops
-            self.nmi_ack = self.nmi;
-            self.nmi = false;
-            self.int_ack = if self.nmi_ack { false } else { self.int };
+        if self.pins.nmi.triggered() || self.int {
+            // Set the interrupt acknowledge flags and clear the internal INT flip-flop.
+            // The NMI edge detection is only reset once the response is complete.
+            self.nmi_ack = self.pins.nmi.triggered();
+            self.int_ack = !self.nmi_ack;
             self.int = false;
 
             // Move IFF1 to temporary storage if the interrupt is non-maskable,
