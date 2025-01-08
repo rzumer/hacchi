@@ -446,7 +446,9 @@ impl Z80<'_> {
                     Flag::PV,
                     match self.variant {
                         Z80Variant::CMOS => self.iff2,
-                        Z80Variant::NMOS | Z80Variant::NEC => self.iff2 && !(self.int || self.nmi),
+                        Z80Variant::NMOS | Z80Variant::NEC => {
+                            self.iff2 && !(self.int || self.pins.nmi.triggered())
+                        }
                     },
                 );
             }

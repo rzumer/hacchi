@@ -5,6 +5,46 @@ pub type AddressPins<T> = Cell<T>;
 pub type DataPins<T> = Cell<T>;
 pub type ControlPin = Cell<bool>;
 
+/// An edge-triggered control pin that detects and records a transition in value from `false` to `true`.
+#[derive(Clone, Debug, Default)]
+pub struct EdgeTriggeredControlPin {
+    pin: Cell<bool>,
+    triggered: Cell<bool>,
+}
+impl EdgeTriggeredControlPin {
+    pub fn new(value: bool) -> Self {
+        Self {
+            pin: Cell::new(value),
+            triggered: Cell::new(false),
+        }
+    }
+
+    pub fn get(&self) -> bool {
+        self.pin.get()
+    }
+
+    /// Set the pin value and record the edge transition if goes from `false` to `true`.
+    pub fn set(&self, value: bool) {
+        self.triggered
+            .set(self.triggered.get() | !self.pin.get() & value);
+        self.pin.set(value);
+    }
+
+    pub fn triggered(&self) -> bool {
+        self.triggered.get()
+    }
+
+    /// Trigger the edge detection by a pulse of the pin without changing its state.
+    pub fn pulse(&self) {
+        self.triggered.set(true);
+    }
+
+    /// Reset the edge detection on the pin without changing its state.
+    pub fn reset(&self) {
+        self.triggered.set(false);
+    }
+}
+
 /// The set of functional pins used to interface with the Z80 CPU.
 #[derive(Clone, Debug, Default)]
 pub struct PinSet {
@@ -20,7 +60,7 @@ pub struct PinSet {
     pub halt: ControlPin,
     pub wait: ControlPin,
     pub int: ControlPin,
-    pub nmi: ControlPin,
+    pub nmi: EdgeTriggeredControlPin,
     pub reset: ControlPin,
     pub busrq: ControlPin,
     pub busack: ControlPin,
@@ -57,10 +97,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_control_pin() {
+    fn test_control_pin_get_set() {
         let pin = ControlPin::new(false);
         assert_eq!(pin.get(), false);
         pin.set(true);
         assert_eq!(pin.get(), true);
+    }
+
+    #[test]
+    fn test_edge_triggered_control_pin_get_set() {
+        let pin = EdgeTriggeredControlPin::new(false);
+        pin.set(true);
+        assert_eq!(pin.get(), true);
+        assert_eq!(pin.triggered(), true);
+        pin.set(false);
+        assert_eq!(pin.get(), false);
+        assert_eq!(pin.triggered(), true);
+    }
+
+    #[test]
+    fn test_edge_triggered_control_pin_pulse_reset() {
+        let pin = EdgeTriggeredControlPin::new(false);
+        pin.pulse();
+        assert_eq!(pin.get(), false);
+        assert_eq!(pin.triggered(), true);
+        pin.reset();
+        assert_eq!(pin.get(), false);
+        assert_eq!(pin.triggered(), false);
     }
 }
