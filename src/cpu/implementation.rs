@@ -379,16 +379,7 @@ impl Z80<'_> {
         // with a parallel opcode or operand fetch.
         // It occurs in the final opcode fetch of indexed bitwise instructions,
         // and in the final operand fetch of the LD (IX/IY+d),n instructions.
-        let current_pc = self.registers[PC];
-        self.registers[PC] = current_pc.wrapping_add(1);
-        self.pins.mreq.set(true);
-        self.pins.rd.set(true);
-
-        self.tick(ClockCycle); // M1T2
-        let byte = self.memory.read_byte(current_pc);
-        self.tick(ClockCycle); // M1T3
-        self.pins.mreq.set(false);
-        self.pins.rd.set(false);
+        let byte = self.fetch_operand();
 
         // Two extra clock cycles are needed for displacement computation.
         self.tick(ClockCycle); // M1T4
@@ -399,17 +390,27 @@ impl Z80<'_> {
 
     pub fn fetch_operand(&mut self) -> u8 {
         let current_pc = self.registers[PC];
-        self.registers[PC] = current_pc.wrapping_add(1);
+        let value = self.memory.read_byte(current_pc);
+        if self.int_ack {
+            // In interrupt mode 0, operands are fetched with regular memory read cycles, but PC is not incremented,
+            // and the interrupting device is expected to drive the data bus in place of memory.
+            self.pins.data.set(value);
+        } else {
+            self.registers[PC] = current_pc.wrapping_add(1);
+        }
         self.pins.mreq.set(true);
         self.pins.rd.set(true);
 
-        self.tick(ClockCycle); // M1T2
-        let operand = self.memory.read_byte(current_pc);
-        self.tick(ClockCycle); // M1T3
+        self.tick(ClockCycle); // T2
+        self.tick(ClockCycle); // T3
         self.pins.mreq.set(false);
         self.pins.rd.set(false);
 
-        operand
+        if self.int_ack {
+            self.pins.data.get()
+        } else {
+            value
+        }
     }
 
     // Operation implementations
