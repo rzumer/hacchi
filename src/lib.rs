@@ -1,4 +1,5 @@
 pub mod cpu;
+pub mod dma;
 pub mod memory;
 
 // Test utilities are shared between unit and integration tests.
