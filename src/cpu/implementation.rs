@@ -3611,6 +3611,41 @@ mod tests {
     }
 
     #[test]
+    fn scf_ccf_bit_flags() {
+        // Runs XOR A; CP 0x28, which sets both bit flags while A is 0,
+        // followed by the given instructions, and returns the resulting bit flags.
+        let run = |variant: Z80Variant, opcodes: &[u8], steps: usize| {
+            let mut cpu = Z80::default();
+            cpu.variant = variant;
+            for (i, byte) in [0xAF, 0xFE, 0x28].iter().chain(opcodes).enumerate() {
+                cpu.memory.write_byte(i as u16, *byte);
+            }
+            for _ in 0..2 + steps {
+                cpu.step();
+            }
+            cpu.registers[F] & (Flag::BIT5 as u8 | Flag::BIT3 as u8)
+        };
+
+        for (variant, stable_flags) in [
+            (Z80Variant::NMOS, 0x28),
+            (Z80Variant::CMOS, 0x28),
+            (Z80Variant::NEC, 0x00),
+            (Z80Variant::ST, 0x20),
+        ] {
+            for opcode in [0x37, 0x3F] {
+                // The previous instruction modified the flags, so they are copied from A.
+                assert_eq!(0x00, run(variant, &[opcode], 1));
+                // The previous instruction (NOP) did not modify the flags.
+                assert_eq!(stable_flags, run(variant, &[0x00, opcode], 2));
+                // A DD or FD prefix acts as a previous instruction that did not modify the flags,
+                // per Tony Brewer c. 2026.
+                assert_eq!(stable_flags, run(variant, &[0xDD, opcode], 1));
+                assert_eq!(stable_flags, run(variant, &[0xFD, opcode], 1));
+            }
+        }
+    }
+
+    #[test]
     fn call_unconditional() {
         let mut cpu = Z80::default();
         cpu.registers[PC] = 0x1234;
