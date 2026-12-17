@@ -20,7 +20,7 @@ fn bench_instruction_cycle(c: &mut Criterion) {
         let mut cpu = System::default();
         let instruction_bytes = instruction.to_bytes();
         cpu.bus.memory[..instruction_bytes.len()].copy_from_slice(&instruction_bytes);
-        cpu.reset();
+        cpu.power_on();
         cpu
     }
 
@@ -55,7 +55,7 @@ fn bench_step_nop(c: &mut Criterion) {
     let mut group = c.benchmark_group("Step");
     group.throughput(Throughput::Elements(4)); // 4 clock cycles per NOP step
     let mut cpu = System::default();
-    cpu.reset();
+    cpu.power_on();
 
     group.bench_function("NOP", |b| {
         b.iter(|| {

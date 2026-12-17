@@ -43,7 +43,7 @@ fn bdos_syscall(cpu: &mut System) -> String {
 
 fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), &str> {
     let mut cpu = System::default();
-    cpu.reset();
+    cpu.power_on();
 
     // Load the program at 0x100 (the origin set in the source code). All address references are relative to this value.
     cpu.bus.memory[0x100..input_bytes.len() + 0x100].copy_from_slice(input_bytes);

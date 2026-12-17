@@ -86,33 +86,32 @@ impl Default for Z80 {
 }
 
 impl Z80 {
-    pub fn reset(&mut self) {
+    /// Sets the registers to their state after the CPU is powered on.
+    ///
+    /// According to tests described in The Undocumented Z80 Documented, AF and SP are set to 0xFFFF, and the other
+    /// registers are undefined. As it suggests, set all of them to 0xFFFF.
+    pub fn power_on(&mut self) {
         use RegisterPairType::*;
 
-        let registers = &mut self.registers;
-        registers[AF] = 0xFFFF;
-        registers[BC] = 0xFFFF;
-        registers[DE] = 0xFFFF;
-        registers[HL] = 0xFFFF;
+        for pair in [AF, BC, DE, HL, AF_, BC_, DE_, HL_, IX, IY, SP, WZ] {
+            self.registers[pair] = 0xFFFF;
+        }
+        self.reset();
+    }
 
-        registers[IX] = 0xFFFF;
-        registers[IY] = 0xFFFF;
-
-        registers[PC] = 0x0000;
-        registers[SP] = 0xFFFF;
-
-        registers[IR] = 0x0000;
-
-        registers[AF_] = 0xFFFF;
-        registers[BC_] = 0xFFFF;
-        registers[DE_] = 0xFFFF;
-        registers[HL_] = 0xFFFF;
-
+    /// Resets the CPU immediately. To reset it in the same way as the hardware, use the RESET pin instead.
+    ///
+    /// As documented by Zilog, this disables maskable interrupts, selects interrupt mode 0, clears the PC, I and R
+    /// registers, and deactivates all outputs. Other registers are not affected: The Undocumented Z80 Documented states
+    /// that AF and SP are also set to 0xFFFF, but they are preserved in a simulation of the Visual 6502 project's netlist.
+    pub fn reset(&mut self) {
+        self.registers[RegisterPairType::PC] = 0x0000;
+        self.registers[RegisterPairType::IR] = 0x0000;
         self.interrupt_mode = 0;
         self.iff1 = false;
         self.iff2 = false;
 
-        // Discard any outstanding requests and leave the halted state.
+        // Discard any outstanding requests.
         self.busrq = false;
         self.int = false;
         self.nmi = false;
@@ -120,7 +119,19 @@ impl Z80 {
         self.int_ack = false;
         self.nmi_ack = false;
         self.pins.nmi.reset();
-        self.pins.halt.set(false);
+
+        for output in [
+            &self.pins.m1,
+            &self.pins.mreq,
+            &self.pins.iorq,
+            &self.pins.rd,
+            &self.pins.wr,
+            &self.pins.rfsh,
+            &self.pins.halt,
+            &self.pins.busack,
+        ] {
+            output.set(false);
+        }
     }
 
     async fn fetch_decode_instruction(&mut self) {
@@ -345,12 +356,29 @@ impl Z80 {
         };
     }
 
-    /// Runs a single instruction or interrupt response.
+    /// Runs a single instruction or interrupt response, or a reset if the RESET line is activated.
     ///
     /// The function is suspended until the next clock edge whenever the CPU is done with the current one. The first time
     /// it is polled, it waits for the rising edge that marks the beginning of the instruction, and it completes upon
     /// being polled for the falling edge of its last clock cycle.
+    ///
+    /// The RESET line is sampled on every rising edge. Zilog requires it to be active for at least 3 clock cycles.
+    /// Shorter pulses can have other effects, such as the [special reset], which are not emulated.
+    /// If an instruction is aborted, the registers that it modifies may not be in the same state as on real hardware.
+    ///
+    /// [special reset]: https://github.com/redcode/Z80/wiki/Z80-Special-Reset
     pub async fn execute(&mut self) {
+        let pins = self.pins.clone();
+        if bus::run_until_reset(&pins, self.run_instruction()).await {
+            return;
+        }
+
+        self.reset();
+        self.leave_reset().await;
+    }
+
+    /// Runs a single instruction or interrupt response.
+    async fn run_instruction(&mut self) {
         // Fetch and decode the next instruction.
         self.fetch_decode_instruction().await;
 

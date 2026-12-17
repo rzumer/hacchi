@@ -6,14 +6,21 @@
 mod common;
 
 use common::System;
-use hacchi::cpu::{io::PinSet, register::SingleRegisterType::*};
+use hacchi::cpu::{
+    io::PinSet,
+    register::{RegisterPairType, SingleRegisterType::*},
+};
 use std::cell::Cell;
 use test_case::test_case;
 
 type Signal = fn(&PinSet) -> &Cell<bool>;
 
-const INPUTS: [(&str, Signal); 3] =
-    [("WAIT", |pins| &pins.wait), ("BUSRQ", |pins| &pins.busrq), ("INT", |pins| &pins.int)];
+const INPUTS: [(&str, Signal); 4] = [
+    ("WAIT", |pins| &pins.wait),
+    ("BUSRQ", |pins| &pins.busrq),
+    ("INT", |pins| &pins.int),
+    ("RESET", |pins| &pins.reset),
+];
 
 const OUTPUTS: [(&str, Signal); 8] = [
     ("M1", |pins| &pins.m1),
@@ -320,6 +327,86 @@ fn test_halt() {
         RD     _#   ##   __   __   _#   ##   __   __   _#   ##   __   __
         RFSH   __   __   ##   ##   __   __   ##   ##   __   __   ##   ##
         HALT   __   __   __   _#   ##   ##   ##   ##   ##   ##   ##   ##
+        ",
+    );
+}
+
+/// The RESET line is sampled on every rising edge, and all outputs are inactive from the falling edge of the following
+/// clock cycle. The first opcode is fetched two clock cycles after the line is found to be inactive.
+#[test]
+fn test_reset() {
+    check(
+        &mut system(&[0x7E]), // LD A, (HL)
+        "
+               T1   T2   T3   T4   T1   T2   Tx   Tx   Tx   Tx   Tx   T1   T2   T3   T4
+        RESET  __   __   __   _#   ##   ##   ##   ##   #_   __   __   __   __   __   __
+        M1     ##   ##   __   __   __   __   __   __   __   __   __   ##   ##   __   __
+        MREQ   _#   ##   _#   #_   _#   #_   __   __   __   __   __   _#   ##   _#   #_
+        RD     _#   ##   __   __   _#   #_   __   __   __   __   __   _#   ##   __   __
+        RFSH   __   __   ##   ##   __   __   __   __   __   __   __   __   __   ##   ##
+        ",
+    );
+}
+
+/// Only some of the registers are affected by a reset. A memory write cycle takes place if it has reached T2 when
+/// the RESET line is sampled, and is aborted before the WR line is activated otherwise.
+#[test_case(8, false; "T1")]
+#[test_case(10, true; "T2")]
+fn test_reset_state(reset_edge: usize, expected_write: bool) {
+    let mut edge = 0;
+    let mut cpu = system(&[0x77]); // LD (HL), A
+    cpu.registers[A] = 0x56;
+    cpu.registers[RegisterPairType::PC] = 0x0000;
+    cpu.registers[RegisterPairType::SP] = 0x789A;
+    cpu.interrupt_mode = 2;
+    cpu.iff1 = true;
+    cpu.iff2 = true;
+    cpu.bus.device = Box::new(move |pins| {
+        edge += 1;
+        pins.reset.set((reset_edge..reset_edge + 6).contains(&edge));
+    });
+    cpu.step();
+
+    assert_eq!(if expected_write { 0x56 } else { 0x00 }, cpu.bus.memory.read_byte(0x1234));
+    assert_eq!(0x0000, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(0x0000, cpu.registers[RegisterPairType::IR]);
+    assert_eq!(0x789A, cpu.registers[RegisterPairType::SP]);
+    assert_eq!(0x56, cpu.registers[A]);
+    assert_eq!(0, cpu.interrupt_mode);
+    assert!(!cpu.iff1 && !cpu.iff2);
+}
+
+/// The CPU can be reset while it is in a WAIT state, unlike what would happen if it had to complete the bus cycle.
+#[test]
+fn test_reset_during_wait() {
+    check(
+        &mut system(&[0x00]), // NOP
+        "
+               T1   T2   Tw   Tw   Tx   Tx   Tx   Tx   T1   T2
+        WAIT   ##   ##   ##   ##   ##   ##   ##   ##   ##   ##
+        RESET  __   __   _#   ##   ##   #_   __   __   __   __
+        A      0000 0000 0000 0000 0000 0000 0000 0000 0000 0000
+        M1     ##   ##   ##   ##   #_   __   __   __   ##   ##
+        MREQ   _#   ##   ##   ##   #_   __   __   __   _#   ##
+        RD     _#   ##   ##   ##   #_   __   __   __   _#   ##
+        ",
+    );
+}
+
+/// Bus requests are ignored during a reset, and the bus is released again at the end of the first opcode fetch.
+#[test]
+fn test_reset_during_bus_request() {
+    check(
+        &mut system(&[0x00]), // NOP
+        "
+               T1   T2   T3   T4   Tx   Tx   Tx   Tx   Tx   Tx   T1   T2   T3   T4   Tx
+        BUSRQ  ##   ##   ##   ##   ##   ##   ##   ##   ##   ##   ##   ##   ##   ##   ##
+        RESET  __   __   __   __   _#   ##   ##   #_   __   __   __   __   __   __   __
+        M1     ##   ##   __   __   __   __   __   __   __   __   ##   ##   __   __   __
+        MREQ   _#   ##   _#   #_   __   __   __   __   __   __   _#   ##   _#   #_   __
+        RD     _#   ##   __   __   __   __   __   __   __   __   _#   ##   __   __   __
+        RFSH   __   __   ##   ##   __   __   __   __   __   __   __   __   ##   ##   __
+        BUSACK __   __   __   __   ##   ##   #_   __   __   __   __   __   __   __   ##
         ",
     );
 }
