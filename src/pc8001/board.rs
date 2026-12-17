@@ -221,7 +221,10 @@ impl Board {
         self.wait &= self.cpu.rd;
 
         if pins.mreq.get() && pins.rd.get() {
-            pins.data.set(self.read_memory(self.cpu.address));
+            // Neither the address nor the contents of memory change during a read cycle.
+            if !previous.rd {
+                pins.data.set(self.read_memory(self.cpu.address));
+            }
         } else if pins.mreq.get() && pins.wr.get() {
             self.memory.write_byte(self.cpu.address, self.cpu.data);
         } else if self.cpu.io_read {
