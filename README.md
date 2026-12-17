@@ -30,7 +30,7 @@ They can be run via `cargo test --release -- --ignored`. To avoid running all in
 
 ## Benchmarking
 
-Single-instruction benchmarks for full fetch-decode-execute cycles and execution steps only can be run with optimizations enabled via `cargo bench`.
+Single-instruction benchmarks for full fetch-decode-execute cycles can be run with optimizations enabled via `cargo bench`.
 
 Due to the large number of instruction variants and overhead required to stabilize measurements, it's best to filter benchmarks by instruction mnemonic.
 The full list of benchmarked instructions is in [benches/benchstream.asm](benches/benchstream.asm).

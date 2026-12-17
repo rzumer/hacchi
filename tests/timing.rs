@@ -1,5 +1,7 @@
+mod common;
+
+use common::System;
 use dez80::register::*;
-use hacchi::cpu::{ClockEdges, Z80};
 use test_case::test_case;
 
 /// Runs an instruction fetch-decode-execute cycle and validates the total duration in clock cycles.
@@ -755,22 +757,18 @@ use test_case::test_case;
 #[test_case(&[0x06, 0x55, 0x05], 7; "LD B, n with extra byte")]
 #[test_case(&[0xED, 0x33], 8; "Invalid extended instruction")]
 fn test_instruction_duration(opcode: &[u8], expected: usize) {
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
     cpu.reset();
     cpu.registers[RegisterPairType::PC] = 0;
     for i in 0..opcode.len() {
-        cpu.memory
+        cpu.bus
+            .memory
             .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
     }
 
-    let mut total_edges = ClockEdges(0);
-    cpu.sync = Box::new(|edges, _| {
-        total_edges += edges;
-    });
     cpu.step();
-    drop(cpu);
 
-    assert_eq!(ClockEdges::from_cycles(expected), total_edges);
+    assert_eq!(expected, cpu.bus.elapsed_cycles());
 }
 
 /// Runs a conditional instruction fetch-decode-execute cycle that results
@@ -782,23 +780,19 @@ fn test_instruction_duration(opcode: &[u8], expected: usize) {
 #[test_case(&[0xED, 0xBA], 16; "INDR")]
 #[test_case(&[0xED, 0xBB], 16; "OTDR")]
 fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
     cpu.reset();
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[SingleRegisterType::B] = 1;
     for i in 0..opcode.len() {
-        cpu.memory
+        cpu.bus
+            .memory
             .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
     }
 
-    let mut total_edges = ClockEdges(0);
-    cpu.sync = Box::new(|edges, _| {
-        total_edges += edges;
-    });
     cpu.step();
-    drop(cpu);
 
-    assert_eq!(ClockEdges::from_cycles(expected), total_edges);
+    assert_eq!(expected, cpu.bus.elapsed_cycles());
 }
 
 /// Runs a conditional instruction fetch-decode-execute cycle that results
@@ -809,21 +803,17 @@ fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
 #[test_case(&[0xED, 0xB8], 16; "LDDR")]
 #[test_case(&[0xED, 0xB9], 16; "CPDR")]
 fn test_instruction_duration_bcz_early_exit(opcode: &[u8], expected: usize) {
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
     cpu.reset();
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[RegisterPairType::BC] = 1;
     for i in 0..opcode.len() {
-        cpu.memory
+        cpu.bus
+            .memory
             .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
     }
 
-    let mut total_edges = ClockEdges(0);
-    cpu.sync = Box::new(|edges, _| {
-        total_edges += edges;
-    });
     cpu.step();
-    drop(cpu);
 
-    assert_eq!(ClockEdges::from_cycles(expected), total_edges);
+    assert_eq!(expected, cpu.bus.elapsed_cycles());
 }

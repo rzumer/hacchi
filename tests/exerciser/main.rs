@@ -1,5 +1,8 @@
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::System;
 use dez80::register::{RegisterPairType, SingleRegisterType};
-use hacchi::cpu::Z80;
 use test_case::test_case;
 
 const ZEXDOC: &[u8] = include_bytes!("zexdoc.com");
@@ -7,7 +10,7 @@ const ZEXALL: &[u8] = include_bytes!("zexall.com");
 
 /// Emulates CP/M BDOS calls needed by the Z80 instruction exerciser.
 /// Reference: [rz80](https://docs.rs/crate/rz80/0.1.1/source/tests/test_zex.rs)
-fn bdos_syscall(cpu: &mut Z80) -> String {
+fn bdos_syscall(cpu: &mut System) -> String {
     let mut string = String::new();
 
     match cpu.registers[SingleRegisterType::C] {
@@ -19,14 +22,14 @@ fn bdos_syscall(cpu: &mut Z80) -> String {
         9 => {
             // output a string
             let mut addr = cpu.registers[RegisterPairType::DE];
-            let mut mem = cpu.memory.read_byte(addr);
+            let mut mem = cpu.bus.memory.read_byte(addr);
 
             while mem as char != '$' {
                 // add a character to the string
                 string.push(mem as char);
                 // move to the next character
                 addr += 1;
-                mem = cpu.memory.read_byte(addr);
+                mem = cpu.bus.memory.read_byte(addr);
             }
         }
         _ => {
@@ -39,15 +42,14 @@ fn bdos_syscall(cpu: &mut Z80) -> String {
 }
 
 fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), &str> {
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
     cpu.reset();
 
     // Load the program at 0x100 (the origin set in the source code). All address references are relative to this value.
-    cpu.memory.chips.get_mut("RAM").unwrap()[0x100..input_bytes.len() + 0x100]
-        .copy_from_slice(input_bytes);
+    cpu.bus.memory[0x100..input_bytes.len() + 0x100].copy_from_slice(input_bytes);
     // Set the RET opcode at the ROM memory location called by the program so that it can resume.
     // 0x05 is the CP/M BDOS system call location.
-    cpu.memory.write_byte(0x05, 0xC9);
+    cpu.bus.memory.write_byte(0x05, 0xC9);
     cpu.registers[RegisterPairType::PC] = 0x1AE2; // Test start program location
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
     cpu.registers[RegisterPairType::HL] = 0x013A + 2 * test_idx as u16; // Test location lookup table entry

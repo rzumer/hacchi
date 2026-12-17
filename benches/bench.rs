@@ -1,10 +1,12 @@
 #[macro_use]
 extern crate criterion;
 
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+use common::System;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
-use dez80::register::RegisterPairType;
 use dez80::Instruction;
-use hacchi::cpu::{ClockEdges, ClockTick, Z80};
 use std::time::Duration;
 
 const INSTRUCTION_STREAM: &[u8] = include_bytes!("benchstream.bin");
@@ -14,20 +16,18 @@ fn bench_instruction_cycle(c: &mut Criterion) {
     let bench_stream = Instruction::decode_all(&mut &INSTRUCTION_STREAM[..]);
     let mut group = c.benchmark_group("Fetch-Decode-Execute");
 
-    fn count_throughput_elements(instruction: &Instruction) -> u64 {
-        let mut cpu = Z80::default();
+    fn create_system(instruction: &Instruction) -> System<'static> {
+        let mut cpu = System::default();
         let instruction_bytes = instruction.to_bytes();
-        let mut total_edges = ClockEdges(0);
-        cpu.sync = Box::new(|edges, _| {
-            total_edges += edges;
-        });
-        cpu.memory.chips.get_mut("RAM").unwrap()[..instruction_bytes.len()]
-            .copy_from_slice(&instruction_bytes);
+        cpu.bus.memory[..instruction_bytes.len()].copy_from_slice(&instruction_bytes);
         cpu.reset();
+        cpu
+    }
+
+    fn count_throughput_elements(instruction: &Instruction) -> u64 {
+        let mut cpu = create_system(instruction);
         cpu.step();
-        drop(cpu);
-
-        total_edges.to_cycles().0 as u64
+        cpu.bus.elapsed_cycles() as u64
     }
 
     for instruction in bench_stream {
@@ -37,70 +37,9 @@ fn bench_instruction_cycle(c: &mut Criterion) {
             BenchmarkId::from_parameter(instruction.to_string()),
             &instruction,
             |b, instruction| {
-                let instruction_bytes = instruction.to_bytes();
-
                 b.iter_batched(
-                    || {
-                        let mut cpu = Z80::default();
-                        cpu.memory.chips.get_mut("RAM").unwrap()[..instruction_bytes.len()]
-                            .copy_from_slice(&instruction_bytes);
-                        cpu.reset();
-                        cpu
-                    },
+                    || create_system(instruction),
                     |mut cpu| cpu.step(),
-                    BatchSize::PerIteration,
-                );
-            },
-        );
-    }
-
-    group.finish();
-}
-
-/// Benchmarks the duration of executing a single instruction.
-fn bench_execute_instruction(c: &mut Criterion) {
-    let bench_stream = Instruction::decode_all(&mut &INSTRUCTION_STREAM[..]);
-    let mut group = c.benchmark_group("Execute");
-
-    fn count_throughput_elements(instruction: &Instruction) -> u64 {
-        let mut cpu = Z80::default();
-        let instruction_bytes = instruction.to_bytes();
-        let mut total_edges = ClockEdges(0);
-        cpu.sync = Box::new(|edges, _| {
-            total_edges += edges;
-        });
-        cpu.memory.chips.get_mut("RAM").unwrap()[..instruction_bytes.len()]
-            .copy_from_slice(&instruction_bytes);
-        cpu.reset();
-        cpu.instruction = instruction.clone();
-        cpu.registers[RegisterPairType::PC] = instruction_bytes.len() as u16;
-        cpu.execute_instruction();
-        cpu.tick(ClockTick::InstructionCycle);
-        drop(cpu);
-
-        (total_edges.0 / 2) as u64
-    }
-
-    for instruction in bench_stream {
-        group.throughput(Throughput::Elements(count_throughput_elements(&instruction)));
-
-        group.bench_with_input(
-            BenchmarkId::from_parameter(instruction.to_string()),
-            &instruction,
-            |b, instruction| {
-                let instruction_bytes = instruction.to_bytes();
-
-                b.iter_batched(
-                    || {
-                        let mut cpu = Z80::default();
-                        cpu.memory.chips.get_mut("RAM").unwrap()[..instruction_bytes.len()]
-                            .copy_from_slice(&instruction_bytes);
-                        cpu.reset();
-                        cpu.instruction = instruction.clone();
-                        cpu.registers[RegisterPairType::PC] = instruction_bytes.len() as u16;
-                        cpu
-                    },
-                    |mut cpu| cpu.execute_instruction(),
                     BatchSize::PerIteration,
                 );
             },
@@ -115,7 +54,7 @@ fn bench_execute_instruction(c: &mut Criterion) {
 fn bench_step_nop(c: &mut Criterion) {
     let mut group = c.benchmark_group("Step");
     group.throughput(Throughput::Elements(4)); // 4 clock cycles per NOP step
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
     cpu.reset();
 
     group.bench_function("NOP", |b| {
@@ -131,6 +70,6 @@ criterion_group! {
     .measurement_time(Duration::from_millis(2500))
     .noise_threshold(0.05)
     .sample_size(2000);
-    targets = bench_instruction_cycle, bench_execute_instruction, bench_step_nop
+    targets = bench_instruction_cycle, bench_step_nop
 }
 criterion_main!(benches);
