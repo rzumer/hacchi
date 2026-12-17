@@ -91,6 +91,8 @@ pub struct I8257 {
     highest_priority: usize,
     /// Whether the chip needs the system bus after the current state. HRQ takes this value on the next rising edge.
     hold: bool,
+    /// Whether nothing can happen until a peripheral requests a DMA cycle.
+    is_idle: bool,
     /// Whether the current DMA cycle can end, as determined on the last rising edge.
     ready: bool,
     outputs: Outputs,
@@ -206,7 +208,18 @@ impl I8257 {
 
     /// Advances the chip past a falling clock edge, at which point it enters the next state.
     /// DRQ0-DRQ3 and HLDA are only sampled on this edge.
+    #[inline]
     pub fn falling_edge(&mut self, drq: [bool; 4], hlda: bool) {
+        // Skip the state machine while the chip has nothing to do, which is most of the time.
+        if self.is_idle && drq == [false; 4] {
+            return;
+        }
+        self.advance_state(drq, hlda);
+    }
+
+    /// Enters the next state on a falling clock edge.
+    fn advance_state(&mut self, drq: [bool; 4], hlda: bool) {
+        self.is_idle = false;
         self.state = match self.state {
             // HRQ follows the request by one clock edge, and the chip remains idle until then. NEC's state diagram
             // makes this condition explicit, whereas Intel's refers to DRQ, but both show the delay in waveforms.
@@ -259,7 +272,15 @@ impl I8257 {
 
     /// Advances the chip past a rising clock edge, which occurs in the middle of each state.
     /// READY is only sampled on this edge.
+    #[inline]
     pub fn rising_edge(&mut self, ready: bool) {
+        if !self.is_idle {
+            self.update_outputs(ready);
+        }
+    }
+
+    /// Updates the outputs on a rising clock edge, in the middle of the current state.
+    fn update_outputs(&mut self, ready: bool) {
         self.outputs.hrq = self.hold;
 
         match self.state {
@@ -267,6 +288,7 @@ impl I8257 {
                 // Release the system bus.
                 self.outputs.aen = false;
                 self.outputs.address = None;
+                self.is_idle = !self.hold;
             }
             State::S0 => {}
             State::S1 => self.present_address(),
