@@ -8,6 +8,20 @@ The Z80 CPU core aims for perfect accuracy and precise timing. It was written al
 
 Other components are built with AI and follow the same standards: thorough research, perfect accuracy, high resolution, heavy documentation, and performance.
 
+Every chip is emulated separately in a module of its own. They only interact through their pins, as on the real machine:
+
+| Module | Component |
+|---|---|
+| `calendar` | µPD1990 calendar clock |
+| `cpu` | Z80 CPU and its variants |
+| `crtc` | µPD3301 CRT controller |
+| `dma` | 8257 DMA controller |
+| `usart` | 8251 serial interface |
+| `memory` | ROM and RAM chips, and their mapping |
+| `pc8001` | The machine that connects them |
+
+The machine can run N-BASIC, but does not have a picture, sound, or cassette interface yet.
+
 ## Testing
 
 Unit tests can be run simply via `cargo test`.
@@ -36,6 +50,8 @@ Each set of suites above is implemented as a single unit, with the most exhausti
 The [SingleStepTests](https://github.com/SingleStepTests/z80) suite is also supported. It tests the full state of the CPU and memory before and after each instruction, with 1000 test cases per opcode. As it is over 1 GB in size, it is included as a submodule, which must be initialized with `git submodule update --init` to run it.
 
 They can be run via `cargo test --release -- --ignored`. To avoid running all integration test suites at once, which is redundant and time-consuming, append `zex_`, `zexall2`, `z80test`, `zx_spectrum_next`, `woody`, or `single_step` to the command line to filter to their respective group.
+
+N-BASIC is not included either for copyright reasons. To test it on the PC-8001, set the `N_BASIC_ROM` environment variable to the path of a ROM image, and append `n_basic` to the command line.
 
 ## Benchmarking
 

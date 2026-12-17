@@ -1,0 +1,191 @@
+//! Tests of the memory map, of the I/O ports, and of the reset button.
+
+use super::*;
+use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
+use test_case::test_case;
+
+/// Runs a program, then returns the value of the A register.
+fn run(machine: &mut Pc8001) -> u8 {
+    run_until_halt(machine);
+    machine.cpu().registers[SingleRegisterType::A]
+}
+
+/// The lower half of the memory map is reserved to ROM sockets, which can be empty. So are the RAM sockets of the third
+/// quarter, which leaves the last one.
+#[test]
+fn memory_map() {
+    let mut machine = machine(&[
+        0x3E, 0x12, // LD A, 0x12
+        0x32, 0x00, 0x00, // LD (0x0000), A
+        0x32, 0x00, 0x20, // LD (0x2000), A
+        0x32, 0x00, 0x80, // LD (0x8000), A
+        0x32, 0x00, 0xC0, // LD (0xC000), A
+        0x32, 0xFF, 0xFF, // LD (0xFFFF), A
+        HALT,
+    ]);
+    run_until_halt(&mut machine);
+
+    assert_eq!(0x3E, machine.peek(0x0000));
+    assert_eq!(0xFF, machine.peek(0x2000));
+    assert_eq!(0xFF, machine.peek(0x8000));
+    assert_eq!(0x12, machine.peek(0xC000));
+    assert_eq!(0x12, machine.peek(0xFFFF));
+}
+
+/// Keys pull a bit of their row down. Rows are selected by A0-A3, and there are only 10 of them.
+#[test_case(0x01, 0x7F; "row of the RETURN key")]
+#[test_case(0x00, 0xFF; "other row")]
+#[test_case(0x0A, 0xFF; "unused row")]
+fn keyboard(port: u8, expected: u8) {
+    let program = [0xDB, port, HALT]; // IN A, (port)
+    let mut pressed = machine(&program);
+    pressed.keyboard().set_key(1, 7, true);
+    assert_eq!(expected, run(&mut pressed));
+
+    let mut released = machine(&program);
+    released.keyboard().set_key(1, 7, true);
+    released.keyboard().set_key(1, 7, false);
+    assert_eq!(0xFF, run(&mut released));
+}
+
+/// The printer is busy and the expansion unit is absent when nothing is connected, and unused bits are floating.
+/// The strobe signal of the printer sets bit 1 for as long as it is active, which is the case of a latch full of zeros.
+/// The registers of every peripheral are repeated within a block of 16 ports.
+#[test_case(0x40)]
+#[test_case(0x4F)]
+fn status(port: u8) {
+    assert_eq!(0b1100_1011, run(&mut machine(&[0xDB, port, HALT])));
+}
+
+/// Bit 1 remains set after the strobe signal of the printer, until the printer acknowledges it or the machine is reset.
+#[test]
+fn printer_strobe() {
+    let program = [&out(0x40, 0x01)[..], &[0xDB, 0x40, HALT]].concat();
+    let mut machine = machine(&program);
+    assert_eq!(0b1100_1011, run(&mut machine));
+
+    machine.set_reset_button(true);
+    machine.set_reset_button(false);
+    machine.step();
+    assert_eq!(0b1100_1001, run(&mut machine));
+}
+
+/// The DSR input of the USART is active when nothing is connected to the serial interface, and its transmitter is empty.
+#[test]
+fn usart_status() {
+    assert_eq!(0b1000_0101, run(&mut machine(&[0xDB, 0x21, HALT])));
+}
+
+/// The display starts at the end of the frame during which it was requested, which sets bit 4 of the status register of
+/// the CRT controller. Vertical retraces are visible on bit 5 of port 40.
+#[test]
+fn crtc_status() {
+    let mut program = display_program();
+    program.extend([0xDB, CRTC_COMMAND, 0x32, 0x00, 0xC0]); // IN A, (0x51); LD (0xC000), A
+    program.extend([0xDB, 0x40, 0xE6, 0x20, 0x28, 0xFA]); // IN A, (0x40); AND 0x20; JR Z, -6
+    program.extend([0xDB, CRTC_COMMAND, HALT]);
+
+    let mut machine = machine(&program);
+    assert_eq!(0x10, run(&mut machine));
+    assert_eq!(0x00, machine.peek(0xC000));
+}
+
+/// A register of the DMA controller is read one byte at a time. It only moves on to the upper byte at the end of a read
+/// cycle, however long the cycle lasts.
+#[test]
+fn dmac_register() {
+    let mut program =
+        [out(DMAC_CHANNEL_2_ADDRESS, 0x34), out(DMAC_CHANNEL_2_ADDRESS, 0x12)].concat();
+    program.extend([0xDB, DMAC_CHANNEL_2_ADDRESS, 0x32, 0x00, 0xC0]); // IN A, (0x64); LD (0xC000), A
+    program.extend([0xDB, DMAC_CHANNEL_2_ADDRESS, HALT]);
+
+    let mut machine = machine(&program);
+    assert_eq!(0x12, run(&mut machine));
+    assert_eq!(0x34, machine.peek(0xC000));
+}
+
+/// Sets the time of the calendar, then reads it back. Its inputs are spread over ports 10 and 40.
+#[test]
+fn calendar() {
+    const SHIFT: u8 = 1;
+    const TIME_SET: u8 = 2;
+    const TIME_READ: u8 = 3;
+    // December 17, a Thursday, at 23:45:06
+    const TIME: u64 = 0xC4_17_23_45_06;
+
+    let command = |command: u8| {
+        [out(0x10, command), out(0x40, 0b011), out(0x40, 0b001), out(0x40, 0b001)].concat()
+    };
+    let shift_clock = || [out(0x40, 0b101), out(0x40, 0b001)].concat();
+
+    let mut program = command(SHIFT);
+    for bit in 0..40 {
+        program.extend(out(0x10, ((TIME >> bit & 1) as u8) << 3 | SHIFT));
+        program.extend(shift_clock());
+    }
+    program.extend(command(TIME_SET));
+    program.extend(command(TIME_READ));
+    program.extend(command(SHIFT));
+    // Leaving the time read mode takes up to 40 µs.
+    for _ in 0..8 {
+        program.extend(command(SHIFT));
+    }
+    for bit in 0..40 {
+        program.extend([0xDB, 0x40, 0x32, bit, 0xC0]); // IN A, (0x40); LD (0xC000 + bit), A
+        program.extend(shift_clock());
+    }
+    program.push(HALT);
+
+    let mut machine = machine(&program);
+    run_until_halt(&mut machine);
+    let time =
+        (0..40).fold(0, |time, bit| time | u64::from(machine.peek(0xC000 + bit) >> 4 & 1) << bit);
+    assert_eq!(TIME, time, "expected {TIME:010X}, got {time:010X}");
+}
+
+/// The CPU is held in reset for about 70 ms after the machine is powered on. Its first opcode fetch then triggers
+/// the same pulse of about 20 µs as the reset button, after which the program starts over.
+#[test]
+fn power_on_reset() {
+    let mut rom = [0; ROM_SIZE];
+    rom[0] = HALT;
+    let mut machine = Pc8001::new([Some(&rom), None, None, None]);
+    let milliseconds = |machine: &Pc8001| machine.elapsed_cycles() as f64 / 3_993.6;
+
+    machine.step();
+    let power_on = milliseconds(&machine);
+    assert!((power_on - 70.0).abs() < 0.01, "{power_on} ms");
+
+    machine.step();
+    let pulse = milliseconds(&machine) - power_on;
+    assert!((pulse - 0.020).abs() < 0.002, "{pulse} ms");
+    assert!(!machine.cpu().pins.halt.get());
+
+    machine.step();
+    assert!(machine.cpu().pins.halt.get());
+}
+
+/// The reset button only takes effect once it is released. The CPU then starts over, and memory is preserved.
+#[test]
+fn reset_button() {
+    // LD HL, 0xC000; INC (HL); LD SP, HL; HALT
+    let mut machine = machine(&[0x21, 0x00, 0xC0, 0x34, 0xF9, HALT]);
+    run_until_halt(&mut machine);
+    assert_eq!(1, machine.peek(0xC000));
+
+    machine.set_reset_button(true);
+    for _ in 0..1000 {
+        machine.step();
+    }
+    assert!(machine.cpu().pins.halt.get());
+    assert_eq!(1, machine.peek(0xC000));
+
+    machine.set_reset_button(false);
+    machine.step();
+    while machine.cpu().registers[RegisterPairType::PC] != 0 {
+        machine.step();
+    }
+    assert!(!machine.cpu().pins.halt.get());
+    run_until_halt(&mut machine);
+    assert_eq!(2, machine.peek(0xC000));
+}

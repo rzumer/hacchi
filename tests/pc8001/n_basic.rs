@@ -1,0 +1,183 @@
+//! Tests that run N-BASIC, whose ROM is not included for copyright reasons. The path to an image of it must be set in
+//! the `N_BASIC_ROM` environment variable.
+//!
+//! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
+
+use super::*;
+use std::{env, fs};
+
+/// The address of the text displayed by N-BASIC, with 80 characters and 40 bytes of attributes per row.
+const TEXT_ADDRESS: u16 = 0xF300;
+const ROWS: u16 = 25;
+
+/// The position of the SHIFT key in the keyboard matrix.
+const SHIFT: (usize, usize) = (8, 6);
+
+/// Returns a machine that displays the prompt of N-BASIC.
+fn boot() -> Pc8001 {
+    let path = env::var("N_BASIC_ROM").expect("N_BASIC_ROM must be set to the path of a ROM image");
+    let image = fs::read(path).unwrap();
+    let mut roms = [None; ROM_SOCKETS];
+    for (socket, rom) in roms.iter_mut().zip(image.chunks(ROM_SIZE)) {
+        *socket = Some(rom.try_into().unwrap());
+    }
+    let mut machine = Pc8001::new(roms);
+    run_frames(&mut machine, 120);
+
+    machine
+}
+
+fn run_frames(machine: &mut Pc8001, frames: usize) {
+    for _ in 0..frames {
+        machine.run_frame();
+    }
+}
+
+/// Returns the contents of the screen, where characters that are not in ASCII are replaced with dots.
+/// N-BASIC starts in the mode with 40 columns, which only displays every other character.
+fn read_screen(machine: &Pc8001) -> String {
+    let row = |row: u16| -> String {
+        (0..80)
+            .step_by(2)
+            .map(|column| machine.peek(TEXT_ADDRESS + row * 120 + column))
+            .map(|code| match code {
+                0x00 => ' ',
+                0x20..=0x7E => code.into(),
+                _ => '.',
+            })
+            .collect()
+    };
+    (0..ROWS).map(|index| row(index).trim_end().to_string()).collect::<Vec<_>>().join("\n")
+}
+
+/// Returns the position of a character in the keyboard matrix, and whether it requires the SHIFT key.
+/// Letters are in lower case without it, which N-BASIC does not distinguish.
+fn key(character: char) -> ((usize, usize), bool) {
+    let offset_from = |first: char| character as usize - first as usize;
+    match character {
+        'a'..='z' => {
+            let position = offset_from('a') + 1;
+            ((2 + position / 8, position % 8), false)
+        }
+        '0'..='7' => ((6, offset_from('0')), false),
+        '"' => ((6, 2), true),
+        '$' => ((6, 4), true),
+        '(' => ((7, 0), true),
+        ')' => ((7, 1), true),
+        ':' => ((7, 2), false),
+        '*' => ((7, 2), true),
+        '+' => ((7, 3), true),
+        ',' => ((7, 4), false),
+        '?' => ((7, 6), true),
+        '=' => ((5, 7), true),
+        ' ' => ((9, 6), false),
+        '\n' => ((1, 7), false),
+        _ => panic!("unsupported character {character:?}"),
+    }
+}
+
+/// Types text on the keyboard.
+///
+/// N-BASIC scans the keyboard once per frame, but it first displays the labels of the function keys again when the SHIFT
+/// key is pressed or released, which takes about 25 ms with 40 columns. Keys have to be pressed for longer than that.
+fn type_text(machine: &mut Pc8001, text: &str) {
+    for character in text.chars() {
+        let (position, is_shifted) = key(character);
+        for (is_pressed, frames) in [(true, 6), (false, 4)] {
+            machine.keyboard().set_key(SHIFT.0, SHIFT.1, is_pressed && is_shifted);
+            machine.keyboard().set_key(position.0, position.1, is_pressed);
+            run_frames(machine, frames);
+        }
+    }
+}
+
+/// Types a program, and returns the duration between its first and last lines in CPU clock cycles, once it has ended.
+fn measure(program: &str) -> u64 {
+    const MARKER_ADDRESS: u16 = 60_000;
+    let mut machine = boot();
+    type_text(
+        &mut machine,
+        &format!("1 poke {MARKER_ADDRESS},1\n{program}77 poke {MARKER_ADDRESS},2\nrun\n"),
+    );
+
+    let mut wait_for_marker = |marker| {
+        while machine.peek(MARKER_ADDRESS) != marker {
+            assert!(
+                machine.elapsed_cycles() < 1 << 30,
+                "unexpected screen:\n{}",
+                read_screen(&machine)
+            );
+            machine.step();
+        }
+        machine.elapsed_cycles()
+    };
+    let start = wait_for_marker(1);
+    wait_for_marker(2) - start
+}
+
+#[ignore]
+#[test]
+fn n_basic_expression() {
+    let mut machine = boot();
+    let screen = read_screen(&machine);
+    assert!(screen.contains("BASIC Ver"), "unexpected screen:\n{screen}");
+    assert!(screen.contains("Ok"), "unexpected screen:\n{screen}");
+
+    type_text(&mut machine, "?6*7\n");
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+}
+
+/// N-BASIC finds 10402 bytes of free memory after it is powered on with 16 KB of RAM (PC-8001・6001ハンドブック,
+/// 朝日ソノラマ, 1982, on `FRE`).
+#[ignore]
+#[test]
+fn n_basic_free_memory() {
+    let mut machine = boot();
+    type_text(&mut machine, "?fre(0)\n");
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line.trim() == "10402"), "unexpected screen:\n{screen}");
+}
+
+/// A listing followed by its output, which is 4 seconds, demonstrates how slow it is to clear an array with a loop
+/// (section 8-20, p. 209). This also involves the calendar clock.
+#[ignore]
+#[test]
+fn n_basic_loop_duration() {
+    let mut machine = boot();
+    type_text(
+        &mut machine,
+        "10 time$=\"00:00:00\"\n20 dim a(1000)\n30 for i=0 to 1000\n40 a(i)=0\n50 next\n60 ?time$\nrun\n",
+    );
+    run_frames(&mut machine, 5 * 62);
+
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line == "00:00:04"), "unexpected screen:\n{screen}");
+}
+
+/// Programs run "nearly 30%" faster when the display is stopped by disabling the DMA controller (section 8-8, p. 192).
+/// We assume that this was measured in the default mode, with 20 rows.
+#[ignore]
+#[test]
+fn n_basic_display_cost() {
+    const PROGRAM: &str = "30 for i=1 to 1000\n40 s=s+i\n50 next\n";
+    let with_display = measure(PROGRAM);
+    let without_display = measure(&format!("10 out 104,0\n{PROGRAM}"));
+
+    let speedup = with_display as f64 / without_display as f64 - 1.0;
+    assert!((0.27..0.30).contains(&speedup), "expected almost 30%, got {:.1}%", 100.0 * speedup);
+}
+
+/// The update flag of the DMA controller is set from the end of a frame until the first transfer of the next one. Akira
+/// Kawamata waits for it to rise then fall in order to change the display in between, which he verified on a PC-8001
+/// (あなたの知らないN-BASICの真実, VSYNCに同期する).
+#[ignore]
+#[test]
+fn n_basic_update_flag() {
+    let mut machine = boot();
+    type_text(&mut machine, "wait 104,16,16:wait 104,16,0:?7\n");
+    run_frames(&mut machine, 10);
+
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line.trim() == "7"), "unexpected screen:\n{screen}");
+}

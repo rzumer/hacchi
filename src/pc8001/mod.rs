@@ -1,0 +1,104 @@
+//! An emulator of the NEC PC-8001.
+//!
+//! It is based on the schematic of the machine, which comments refer to through the numbers of its parts, such as IC22
+//! for the CPU, and on the parts list that comes with it. Both were published in the December 1980 issue of I/O, then
+//! in PC-8001活用研究 (工学社, 1982, p. 333-340), with a warning that NEC does not vouch for them. Another schematic
+//! appeared in ASCII the same month, which Akira Kawamata found to be based on an older design and to contain mistakes
+//! (あなたの知らないN-BASICの真実, appendix N). The parts list gives the models of the chips: a µPD780C-1 CPU,
+//! a µPD8257C-5 DMA controller, a µPD3301D CRT controller, a µPD8251C USART and a µPD1990C calendar. The documentation
+//! of Enri (<http://www43.tok2.com/home/cmpslv/>) describes the I/O ports from the point of view of software.
+//!
+//! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well.
+//! The following parts are not emulated yet, and behave as if nothing were connected to them:
+//! - the circuits that turn the outputs of the CRT controller into a picture
+//! - the speaker
+//! - the cassette interface, and the clocks of the USART, which cannot send or receive anything without them
+//! - the printer
+//! - the expansion bus, which is the only source of interrupts
+//!
+//! The delays of the chips and the timing of dynamic memory are not emulated either: signals change on the edges of
+//! the CPU clock.
+
+mod board;
+mod clock;
+mod keyboard;
+mod reset;
+
+use crate::cpu::{Z80Variant, Z80};
+use crate::memory::MemoryChip;
+use board::Board;
+pub use keyboard::Keyboard;
+
+/// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.
+pub const ROM_SOCKETS: usize = 4;
+/// The size of the ROM that a socket holds.
+pub const ROM_SIZE: usize = 0x2000;
+
+/// A NEC PC-8001.
+pub struct Pc8001 {
+    cpu: Z80,
+    board: Board,
+}
+
+impl Pc8001 {
+    /// Returns a machine that was just powered on. The CPU remains in reset for about 70 ms, then for a short while
+    /// again as soon as it fetches its first opcode, like when the reset button is released.
+    ///
+    /// `roms` holds the contents of each ROM socket in the order of their addresses, which start from 0. A socket
+    /// without contents is empty.
+    ///
+    /// This is the base model, with 16 KB of RAM.
+    pub fn new(roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS]) -> Self {
+        let mut cpu = Z80::default();
+        cpu.variant = Z80Variant::NEC;
+        cpu.power_on();
+
+        Self { cpu, board: Board::new(roms.map(|rom| rom.map(|rom| MemoryChip::rom(rom)))) }
+    }
+
+    /// Runs the machine for the duration of a CPU instruction or interrupt response, or of a reset from start to end.
+    pub fn step(&mut self) {
+        let board = &mut self.board;
+        self.cpu.step(|pins| board.clock_edge(pins));
+    }
+
+    /// Runs the machine until the beginning of the next vertical retrace, give or take an instruction.
+    pub fn run_frame(&mut self) {
+        while self.is_vertical_retrace() {
+            self.step();
+        }
+        while !self.is_vertical_retrace() {
+            self.step();
+        }
+    }
+
+    /// Returns whether the CRT controller is in a vertical retrace.
+    pub fn is_vertical_retrace(&self) -> bool {
+        self.board.is_vertical_retrace()
+    }
+
+    /// Returns the number of CPU clock cycles elapsed since the machine was powered on.
+    pub fn elapsed_cycles(&self) -> u64 {
+        self.board.elapsed_edges() / 2
+    }
+
+    /// Returns the CPU, whose state is only meaningful in between instructions.
+    pub fn cpu(&self) -> &Z80 {
+        &self.cpu
+    }
+
+    /// Returns the value held in memory at the given address, as the CPU would read it.
+    pub fn peek(&self, address: u16) -> u8 {
+        self.board.read_memory(address)
+    }
+
+    /// Returns the keyboard, in order to press or release keys.
+    pub fn keyboard(&mut self) -> &mut Keyboard {
+        self.board.keyboard()
+    }
+
+    /// Presses or releases the reset button.
+    pub fn set_reset_button(&mut self, is_pressed: bool) {
+        self.board.set_reset_button(is_pressed);
+    }
+}
