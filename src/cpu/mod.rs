@@ -55,7 +55,6 @@ enum FlagState {
 
 /// Represents a Z80 CPU.
 pub struct Z80 {
-    decoder: InstructionDecoder,
     flag_state: FlagState,
     busrq: bool,        // Last sampled state of the bus request line
     int: bool,          // Last sampled state of the maskable interrupt line, if enabled
@@ -75,7 +74,6 @@ pub struct Z80 {
 impl Default for Z80 {
     fn default() -> Self {
         Z80 {
-            decoder: Default::default(),
             flag_state: FlagState::Stable,
             busrq: false,
             int: false,
@@ -144,30 +142,22 @@ impl Z80 {
     }
 
     async fn fetch_decode_instruction(&mut self) {
-        self.decoder.reset();
+        use DecodingState::*;
+
         self.instruction = Instruction::default();
+
+        // The bytes of the instruction fetched so far. The longest ones have an ED prefix and a 16-bit operand, along with
+        // a DD or FD prefix that has no effect.
+        let mut bytes = [0; 5];
+        let mut length = 0;
+        // What the next byte stands for
+        let mut state = RootOpcode;
 
         // Loop through opcode and operand fetch cycles until the instruction is decodable.
         // TODO: unhackify this.
         let mut displaced = false;
         let mut displacement = None;
         loop {
-            use DecodingState::*;
-
-            // Attempt to decode the next instruction and progress according to the decoding state.
-            let result = self.decoder.try_decode();
-            let Err(state) = result else {
-                // An instruction was decoded successfully.
-                self.instruction = result.unwrap();
-                // If the instruction has a displacement operand, there is 5T machine cycle following
-                // the displacement fetch cycle that is used to compute the effective address.
-                if displaced {
-                    // Add a 5T machine cycle to compute the displacement for indexed instructions.
-                    self.internal_cycle(5).await;
-                }
-                break;
-            };
-
             self.flag_state = match self.flag_state {
                 FlagState::Assigned => FlagState::Processing,
                 _ => FlagState::Stable,
@@ -232,7 +222,7 @@ impl Z80 {
                     // Only the last of several consecutive DD and FD prefixes has an effect. Discard the others
                     // since any number of them can precede an instruction, and the decoder is recursive.
                     if matches!(opcode, 0xDD | 0xFD) && state == IndexedOpcode {
-                        self.decoder.reset();
+                        length = 0;
                     }
 
                     // DD and FD prefixes have no effect on DJNZ, so its M1 cycle is extended as usual.
@@ -261,7 +251,23 @@ impl Z80 {
                     self.fetch_operand().await
                 }
             };
-            self.decoder.push_byte(byte);
+            bytes[length] = byte;
+            length += 1;
+
+            // Attempt to decode the instruction, and progress according to the decoding state.
+            match Instruction::decode_one(&mut &bytes[..length]) {
+                Ok(instruction) => {
+                    self.instruction = instruction;
+                    // If the instruction has a displacement operand, there is 5T machine cycle following
+                    // the displacement fetch cycle that is used to compute the effective address.
+                    if displaced {
+                        // Add a 5T machine cycle to compute the displacement for indexed instructions.
+                        self.internal_cycle(5).await;
+                    }
+                    break;
+                }
+                Err(next_state) => state = next_state,
+            }
         }
 
         // The interrupt response is complete once its instruction has been fetched.
@@ -521,6 +527,19 @@ mod tests {
         assert_eq!(0x1234, cpu.registers[RegisterPairType::IY]);
         assert_eq!(0x0000, cpu.registers[RegisterPairType::IX]);
         assert_eq!(0x8000 * 4 + 10, cpu.bus.elapsed_cycles());
+    }
+
+    #[test]
+    fn run_longest_instruction() {
+        let mut cpu = System::default();
+        cpu.bus.memory[..5].copy_from_slice(&[0xDD, 0xED, 0x4B, 0x34, 0x12]); // LD BC, (0x1234)
+        cpu.bus.memory[0x1234..0x1236].copy_from_slice(&[0x78, 0x56]);
+
+        cpu.step();
+
+        assert_eq!(0x0005, cpu.registers[RegisterPairType::PC]);
+        assert_eq!(0x5678, cpu.registers[RegisterPairType::BC]);
+        assert_eq!(24, cpu.bus.elapsed_cycles());
     }
 
     #[test]
