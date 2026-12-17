@@ -1,0 +1,473 @@
+//! The window, which displays the picture of the machine under a menu.
+
+use crate::keyboard::HostKeyboard;
+use crate::machine::Machine;
+use crate::roms::{Kind, Roms};
+use eframe::egui::{
+    self, vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
+    ViewportCommand,
+};
+use hacchi::monitor::Monitor;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
+
+/// The initial size of the window, which holds the picture at twice its size, and leaves enough space for the menu.
+/// The interface measures everything in fractional points, which are pixels unless the screen of the host is scaled.
+pub const DEFAULT_SIZE: Vec2 = vec2(2.0 * PICTURE_SIZE.x, 2.0 * PICTURE_SIZE.y + 32.0);
+
+/// The size of the picture when each dot is made of 1x2 pixels.
+const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as f32);
+/// The ratio by which the picture is stretched vertically, so that 640x200 dots have the 4:3 proportions of the screen
+/// of a monitor. Dots are 2.4 times as high as they are wide on such a screen, and twice as high otherwise, which keeps
+/// them sharp but makes the picture flatter than it was.
+const STRETCH: f32 = 1.2;
+
+const FULL_SCREEN_KEY: Key = Key::F11;
+
+/// The keys of the PC-8001 which are not obvious from those of the host.
+const KEYBOARD_HELP: [(&str, &str); 9] = [
+    ("STOP", "End, Pause"),
+    ("HOME CLR", "Home"),
+    ("INS DEL", "Backspace, Delete (Insert with SHIFT)"),
+    ("GRAPH", "Alt"),
+    ("KANA", "Caps Lock (stays down until it is pressed again)"),
+    ("@ [ ]", "The keys to the right of P, and above or next to Enter"),
+    (": ^", "The keys to the right of ; and -"),
+    ("¥", "The key above Tab"),
+    ("f6 to f10", "F6 to F10 (f1 to f5 with SHIFT)"),
+];
+
+/// The state that is saved when the program exits.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Settings {
+    /// The location of the ROM images.
+    roms: Vec<PathBuf>,
+    /// Whether the picture has the proportions of a screen, rather than dots of the same size.
+    is_stretched: bool,
+}
+
+/// The state of the window.
+pub struct App {
+    roms: Roms,
+    machine: Option<Machine>,
+    is_paused: bool,
+    keyboard: Rc<RefCell<HostKeyboard>>,
+
+    texture: TextureHandle,
+    is_stretched: bool,
+    /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
+    picture_scale: f32,
+    is_rom_window_open: bool,
+    is_keyboard_help_open: bool,
+    /// The height of the menu during the last update.
+    menu_height: f32,
+    error: Option<String>,
+}
+
+impl App {
+    /// Restores the previous state, and starts the machine if its ROM images are available.
+    /// Those that are given replace the ones that were last open.
+    pub fn new(
+        context: &eframe::CreationContext,
+        keyboard: Rc<RefCell<HostKeyboard>>,
+        roms: Vec<PathBuf>,
+    ) -> Self {
+        let settings: Settings = context
+            .storage
+            .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
+            .unwrap_or_default();
+        let black = ColorImage::filled([Monitor::WIDTH, Monitor::HEIGHT], Color32::BLACK);
+
+        let mut app = Self {
+            roms: Roms::default(),
+            machine: None,
+            is_paused: false,
+            keyboard,
+            texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
+            is_stretched: settings.is_stretched,
+            picture_scale: 1.0,
+            is_rom_window_open: false,
+            is_keyboard_help_open: false,
+            menu_height: 0.0,
+            error: None,
+        };
+        app.open_roms(settings.roms.into_iter().chain(roms));
+        app
+    }
+
+    /// Opens ROM images, then starts the machine again with them. It is not affected if none of them are valid.
+    fn open_roms(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        let mut errors = Vec::new();
+        let mut is_changed = false;
+        for path in paths {
+            match self.roms.open(&path, None) {
+                Ok(()) => is_changed = true,
+                Err(error) => errors.push(error),
+            }
+        }
+
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+        if is_changed {
+            self.power_on();
+        }
+    }
+
+    /// Opens the ROM image of the given kind that the user selects in a dialog.
+    fn select_rom(&mut self, kind: Kind, frame: &eframe::Frame) {
+        let title = format!("Choose the ROM image: {}", kind.description());
+        let dialog = rfd::FileDialog::new().set_title(title).set_parent(frame);
+        let Some(path) = dialog.pick_file() else { return };
+        match self.roms.open(&path, Some(kind)) {
+            Ok(()) => self.power_on(),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// Lists the ROM images that the machine needs, with the location of those that are open and a button to choose
+    /// each of them.
+    fn show_roms(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        egui::Grid::new("roms").num_columns(3).show(ui, |ui| {
+            for kind in Kind::ALL {
+                ui.strong(kind.description());
+                match self.roms.path(kind) {
+                    Some(path) => ui.label(path.display().to_string()),
+                    None => ui.weak("Not set"),
+                };
+                if ui.button("Choose…").clicked() {
+                    self.select_rom(kind, frame);
+                }
+                ui.end_row();
+            }
+        });
+    }
+
+    /// Starts the machine from its initial state.
+    fn power_on(&mut self) {
+        self.machine = Machine::new(&self.roms, Instant::now());
+        self.is_paused = false;
+    }
+
+    /// Displays the picture of the machine.
+    fn update_texture(&mut self) {
+        let Some(machine) = &self.machine else { return };
+        let pixels = machine.picture().iter().map(|color| {
+            let level = |bit: u8| if color >> bit & 1 != 0 { 0xFF } else { 0x00 };
+            Color32::from_rgb(level(1), level(2), level(0))
+        });
+        let image = ColorImage::new([Monitor::WIDTH, Monitor::HEIGHT], pixels.collect());
+        // Dots cannot all have the same size unless they take up a whole number of pixels, so they are blended with
+        // each other otherwise.
+        let is_sharp = !self.is_stretched && self.picture_scale.fract() == 0.0;
+        let options = if is_sharp { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
+        self.texture.set(image, options);
+    }
+
+    fn show_menu(&mut self, ui: &mut Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Machine", |ui| {
+                if ui.button("ROM images…").clicked() {
+                    self.is_rom_window_open = true;
+                }
+                ui.separator();
+                ui.add_enabled_ui(self.machine.is_some(), |ui| {
+                    ui.checkbox(&mut self.is_paused, "Pause");
+                    if ui.button("Reset").clicked() {
+                        self.machine.iter_mut().for_each(Machine::reset);
+                    }
+                    if ui.button("Hard reset").clicked() {
+                        self.power_on();
+                    }
+                });
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                }
+            });
+
+            ui.menu_button("View", |ui| {
+                for scale in 1..=3 {
+                    if ui.button(format!("Size {scale}×")).clicked() {
+                        self.resize_window(ui.ctx(), scale as f32);
+                    }
+                }
+                ui.separator();
+                if ui.checkbox(&mut self.is_stretched, "4:3 proportions").changed() {
+                    self.resize_window(ui.ctx(), self.picture_scale);
+                    self.update_texture();
+                }
+                let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::NONE,
+                    FULL_SCREEN_KEY,
+                ));
+                if ui.add(egui::Button::new("Full screen").shortcut_text(shortcut)).clicked() {
+                    toggle_full_screen(ui.ctx());
+                }
+            });
+
+            ui.menu_button("Keyboard", |ui| {
+                ui.checkbox(&mut self.keyboard.borrow_mut().is_kana_locked, "KANA");
+                ui.checkbox(&mut self.is_keyboard_help_open, "Special keys");
+            });
+        });
+    }
+
+    /// Resizes the window to fit the picture, whose size is multiplied by the given factor.
+    fn resize_window(&self, ctx: &Context, scale: f32) {
+        let stretch = if self.is_stretched { STRETCH } else { 1.0 };
+        let size = PICTURE_SIZE * vec2(1.0, stretch) * scale / ctx.pixels_per_point();
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size + vec2(0.0, self.menu_height)));
+    }
+
+    /// Shows the picture at the center of the window, as large as it can be.
+    fn show_picture(&mut self, ui: &mut Ui) {
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let area = ui.available_rect_before_wrap();
+        let size = fit_picture(area.size() * pixels_per_point, self.is_stretched);
+        self.picture_scale = size.x / PICTURE_SIZE.x;
+        // Pixels are blurry if the picture is not aligned with those of the host.
+        let corner = ((area.center() * pixels_per_point).to_vec2() - size / 2.0).round();
+        let picture = Rect::from_min_size(corner.to_pos2(), size) / pixels_per_point;
+
+        let texture_area = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(self.texture.id(), picture, texture_area, Color32::WHITE);
+    }
+
+    /// Asks for the ROM images that are missing.
+    fn show_missing_roms(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() / 3.0);
+            ui.heading("Choose the ROM images of a PC-8001 to start it");
+            ui.add_space(8.0);
+            ui.label("They are not included for copyright reasons. You can also drop them here.");
+            ui.add_space(8.0);
+            // The grid is as wide as its contents, which centers it.
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - 480.0).max(0.0) / 2.0);
+                self.show_roms(ui, frame);
+            });
+        });
+    }
+
+    fn show_rom_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let mut is_open = self.is_rom_window_open;
+        egui::Window::new("ROM images")
+            .open(&mut is_open)
+            .resizable(false)
+            .show(ctx, |ui| self.show_roms(ui, frame));
+        self.is_rom_window_open = is_open;
+    }
+
+    fn show_keyboard_help(&mut self, ctx: &Context) {
+        egui::Window::new("Special keys")
+            .open(&mut self.is_keyboard_help_open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Other keys are at the same position as on a Japanese keyboard.");
+                egui::Grid::new("keys").num_columns(2).show(ui, |ui| {
+                    for (key, host_keys) in KEYBOARD_HELP {
+                        ui.strong(key);
+                        ui.label(host_keys);
+                        ui.end_row();
+                    }
+                });
+            });
+    }
+
+    fn show_error(&mut self, ctx: &Context) {
+        let Some(error) = &self.error else { return };
+        let is_closed = egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
+            ui.label(error);
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| ui.button("Close").clicked()).inner
+        });
+        if is_closed.inner || is_closed.should_close() {
+            self.error = None;
+        }
+    }
+}
+
+impl eframe::App for App {
+    /// Runs the machine. This is also called while the window is hidden.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let is_interface_active = self.error.is_some() || ctx.any_popup_open();
+        let mut keyboard = self.keyboard.borrow_mut();
+        keyboard.set_connected(self.machine.is_some() && !is_interface_active);
+
+        let Some(machine) = &mut self.machine else { return };
+        machine.set_keyboard(keyboard.state());
+        drop(keyboard);
+
+        let now = Instant::now();
+        if self.is_paused {
+            machine.pause_until(now);
+            return;
+        }
+        if machine.run_until(now) {
+            self.update_texture();
+        }
+        ctx.request_repaint();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let dropped_files = ui.input(|input| input.raw.dropped_files.clone());
+        if !dropped_files.is_empty() {
+            self.open_roms(dropped_files.into_iter().map(|file| file.path().into()));
+        }
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, FULL_SCREEN_KEY)) {
+            toggle_full_screen(ui.ctx());
+        }
+
+        if !is_full_screen(ui.ctx()) {
+            let menu = egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui));
+            self.menu_height = menu.response.rect.height();
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(
+            ui,
+            |ui| {
+                if self.machine.is_some() {
+                    self.show_picture(ui);
+                } else {
+                    self.show_missing_roms(ui, frame);
+                }
+            },
+        );
+        if self.machine.is_some() {
+            self.show_rom_window(ui.ctx(), frame);
+        }
+        self.show_keyboard_help(ui.ctx());
+        self.show_error(ui.ctx());
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let settings = Settings {
+            roms: self.roms.paths().map(Into::into).collect(),
+            is_stretched: self.is_stretched,
+        };
+        eframe::set_value(storage, eframe::APP_KEY, &settings);
+    }
+}
+
+fn is_full_screen(ctx: &Context) -> bool {
+    ctx.input(|input| input.viewport().fullscreen.unwrap_or_default())
+}
+
+fn toggle_full_screen(ctx: &Context) {
+    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!is_full_screen(ctx)));
+}
+
+/// Returns the largest size of the picture that fits in the given one with its proportions, in pixels.
+fn fit_picture(available: Vec2, is_stretched: bool) -> Vec2 {
+    let size = PICTURE_SIZE * vec2(1.0, if is_stretched { STRETCH } else { 1.0 });
+    size * (available / size).min_elem()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
+    use hacchi::pc8001::{CHARACTER_ROM_SIZE, ROM_SIZE};
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    /// Returns a temporary ROM image of the given size, whose contents are blank.
+    fn rom_image(size: usize) -> NamedTempFile {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(&vec![0; size]).unwrap();
+        file
+    }
+
+    /// Returns a window that opens ROM images of the given sizes.
+    fn window(rom_sizes: &[usize]) -> Harness<'static, App> {
+        let roms: Vec<_> = rom_sizes.iter().map(|size| rom_image(*size)).collect();
+        let paths = roms.iter().map(|rom| rom.path().into()).collect();
+        Harness::builder()
+            .with_size(DEFAULT_SIZE)
+            .build_eframe(|context| App::new(context, Rc::default(), paths))
+    }
+
+    /// Opens a ROM image of the given size in an existing window.
+    fn open_rom(window: &mut Harness<App>, size: usize) {
+        window.state_mut().open_roms([rom_image(size).path().into()]);
+        window.run_steps(5);
+    }
+
+    /// Clicks on a widget, then waits for the window to change.
+    fn click(window: &mut Harness<App>, label: &str) {
+        window.get_by_label(label).click();
+        window.run_steps(5);
+    }
+
+    #[test]
+    fn picture_size() {
+        assert_eq!(vec2(1440.0, 896.0), fit_picture(vec2(1440.0, 1300.0), false));
+        assert_eq!(vec2(1080.0, 672.0), fit_picture(vec2(3000.0, 672.0), false));
+        assert_eq!(vec2(360.0, 224.0), fit_picture(vec2(360.0, 1000.0), false));
+        // 640x200 dots are displayed with proportions of 4:3.
+        let stretched = fit_picture(vec2(1080.0, 2000.0), true);
+        assert_eq!(1080.0, stretched.x);
+        assert!((stretched.y - 1080.0 * 224.0 / 720.0 * 2.4).abs() < 0.01);
+    }
+
+    /// The picture is displayed at twice its size unless the menu is too high.
+    #[test]
+    fn default_size() {
+        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        window.run_steps(5);
+        assert!(window.state().menu_height <= DEFAULT_SIZE.y - 2.0 * PICTURE_SIZE.y);
+        assert_eq!(2.0, window.state().picture_scale);
+    }
+
+    /// The machine starts once both images are open. Opening an invalid one does not restart it.
+    #[test]
+    fn open_roms() {
+        let mut window = window(&[ROM_SIZE]);
+        assert!(window.state().machine.is_none());
+        window.get_by_label("Not set");
+
+        open_rom(&mut window, CHARACTER_ROM_SIZE);
+        assert!(window.state().machine.is_some());
+        assert!(window.query_by_label("Not set").is_none());
+
+        window.state_mut().is_paused = true;
+        open_rom(&mut window, 100);
+        assert!(window.state().is_paused);
+        window.get_by_label_contains("it has 100 bytes");
+        click(&mut window, "Close");
+        assert!(window.query_by_label_contains("it has 100 bytes").is_none());
+    }
+
+    #[test]
+    fn menus() {
+        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+
+        click(&mut window, "Machine");
+        click(&mut window, "Pause");
+        assert!(window.state().is_paused);
+        if window.query_by_label("Hard reset").is_none() {
+            click(&mut window, "Machine");
+        }
+        click(&mut window, "Hard reset");
+        assert!(!window.state().is_paused);
+
+        // The window of the ROM images tells where each one is, and lets the user choose another.
+        assert!(window.query_by_label("Choose…").is_none());
+        if window.query_by_label("ROM images…").is_none() {
+            click(&mut window, "Machine");
+        }
+        click(&mut window, "ROM images…");
+        assert_eq!(2, window.query_all_by_label("Choose…").count());
+
+        click(&mut window, "View");
+        click(&mut window, "4:3 proportions");
+        assert!(window.state().is_stretched);
+
+        click(&mut window, "Keyboard");
+        click(&mut window, "KANA");
+        assert!(window.state().keyboard.borrow().is_kana_locked);
+    }
+}

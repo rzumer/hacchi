@@ -1,0 +1,29 @@
+[package]
+name = "hacchi-gui"
+version = "0.1.0"
+authors = ["Raphaël Zumer <rzumer@tebako.net>"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.95"
+
+[[bin]]
+name = "hacchi"
+path = "src/main.rs"
+# This would otherwise overwrite the documentation of the library, which has the same name.
+doc = false
+
+[dependencies]
+hacchi = { path = ".." }
+rfd = "0.18"
+serde = { version = "1.0", features = ["derive"] }
+# This must be the version that eframe depends on.
+winit = { version = "0.30", default-features = false }
+
+[dependencies.eframe]
+version = "0.38"
+default-features = false
+features = ["accesskit", "default_fonts", "glow", "persistence", "wayland", "x11"]
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["eframe"] }
+tempfile = "3"

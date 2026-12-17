@@ -1,0 +1,90 @@
+//! A graphical interface for the emulator.
+
+// Windows opens a console along with the program otherwise.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod keyboard;
+mod machine;
+mod roms;
+
+use app::App;
+use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
+use keyboard::HostKeyboard;
+use std::{cell::RefCell, rc::Rc};
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::WindowId;
+
+/// Intercepts keyboard events on their way to the interface.
+///
+/// The interface does not distinguish the numeric keypad from the other digits, nor both SHIFT keys from each other,
+/// so it cannot be relied on to emulate a keyboard.
+struct Window<'a> {
+    interface: EframeWinitApplication<'a>,
+    keyboard: Rc<RefCell<HostKeyboard>>,
+}
+
+impl ApplicationHandler<UserEvent> for Window<'_> {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if !self.keyboard.borrow_mut().process_event(&event) {
+            self.interface.window_event(event_loop, id, event);
+        }
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.interface.new_events(event_loop, cause);
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.interface.resumed(event_loop);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.interface.user_event(event_loop, event);
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+        self.interface.device_event(event_loop, id, event);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.interface.about_to_wait(event_loop);
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.interface.suspended(event_loop);
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.interface.exiting(event_loop);
+    }
+}
+
+/// Runs the emulator. ROM images can be given as arguments, and replace those that were last open.
+fn main() -> eframe::Result {
+    let options = NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Hacchi")
+            .with_inner_size(app::DEFAULT_SIZE)
+            // The default icon is that of the GUI library.
+            .with_icon(egui::IconData::default()),
+        ..NativeOptions::default()
+    };
+    let event_loop = EventLoop::with_user_event().build()?;
+    let keyboard = Rc::new(RefCell::new(HostKeyboard::default()));
+    let interface = eframe::create_native(
+        "Hacchi",
+        options,
+        Box::new({
+            let keyboard = keyboard.clone();
+            let roms = std::env::args_os().skip(1).map(Into::into).collect();
+            |context| Ok(Box::new(App::new(context, keyboard, roms)))
+        }),
+        &event_loop,
+    );
+    event_loop.run_app(&mut Window { interface, keyboard })?;
+
+    Ok(())
+}
