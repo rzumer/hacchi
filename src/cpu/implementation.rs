@@ -1190,6 +1190,12 @@ impl Z80<'_> {
     pub fn jp(&mut self, source: Operand, condition: Option<Condition>) {
         let value = self.read_doublet(source);
 
+        // Per Stanislav Lomakin and Vladimir Kladov c. 2006, the target address of an absolute jump is set
+        // in WZ whether or not the condition is met, and WZ is unaffected if the address is in a register.
+        if let DoubletImmediate(_) = source {
+            self.registers[WZ] = value;
+        }
+
         if let Some(condition) = condition {
             if !condition.evaluate(&self.registers) {
                 return;
@@ -1203,9 +1209,9 @@ impl Z80<'_> {
             self.tick(ClockCycle);
             self.tick(ClockCycle);
             self.tick(ClockCycle);
+            self.registers[WZ] = value;
         }
 
-        self.registers[WZ] = value;
         self.registers[PC] = value;
     }
 
@@ -3201,6 +3207,25 @@ mod tests {
 
         assert_eq!(10, cpu.registers[PC]);
         assert_eq!(0, cpu.registers[F]);
+    }
+
+    #[test]
+    fn jp_wz() {
+        let mut cpu = Z80::default();
+        cpu.registers[HL] = 0x5678;
+
+        // The target address is set whether or not the jump is taken.
+        for carry in [false, true] {
+            cpu.registers[WZ] = 0x0000;
+            cpu.registers.set_flag(Flag::C, carry);
+            cpu.jp(DoubletImmediate(0x1234), Some(Condition::FlagSet(Flag::C)));
+            assert_eq!(0x1234, cpu.registers[WZ]);
+        }
+
+        // Jumping to an address held in a register leaves WZ untouched.
+        cpu.jp(RegisterPairImplied(HL), None);
+        assert_eq!(0x5678, cpu.registers[PC]);
+        assert_eq!(0x1234, cpu.registers[WZ]);
     }
 
     #[test]
