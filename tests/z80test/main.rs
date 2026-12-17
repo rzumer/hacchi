@@ -98,7 +98,7 @@ fn run_exerciser_test(
     mut cpu_init: impl FnMut(&mut System),
 ) -> Result<(), &str> {
     let mut cpu = System::default();
-    cpu.reset();
+    cpu.power_on();
 
     // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this value.
     cpu.bus.memory[0x8000..input_bytes.len() + 0x8000].copy_from_slice(input_bytes);
@@ -615,7 +615,7 @@ fn z80test_ccfscr(variant: Z80Variant) {
 
     let mut cpu = System::default();
     cpu.variant = variant;
-    cpu.reset();
+    cpu.power_on();
 
     // Truncate the start bytes, which contain the loader and TAP headers.
     let input_bytes = &Z80CCFSCR[TAP_OFFSET..];

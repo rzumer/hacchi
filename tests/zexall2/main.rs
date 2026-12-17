@@ -84,7 +84,7 @@ const ZEXALL2: &[u8] = include_bytes!("zexall2.tap");
 #[test_case(73; "ld (<bc,de>),a")]
 fn run_zexall2_test(test_idx: usize) {
     let mut cpu = System::default();
-    cpu.reset();
+    cpu.power_on();
 
     // Truncate the start bytes, which contain the loader and TAP headers.
     let input_bytes = &ZEXALL2[0x57..];

@@ -25,6 +25,37 @@ fn next_edge() -> impl Future<Output = ()> {
     poll_fn(move |_| if mem::replace(&mut reached, true) { Poll::Ready(()) } else { Poll::Pending })
 }
 
+/// Runs an operation of the CPU, starting before a rising edge, until it completes or is aborted by a reset.
+/// Returns whether the operation was completed.
+///
+/// The RESET line is sampled on every rising edge, and the operation is aborted on the falling edge of the following
+/// clock cycle. This is based on a simulation of the Visual 6502 project's Z80 netlist, as it is not documented. It implies
+/// that a memory write cycle only takes place if it has reached T2 when the line is sampled, and that the CPU can
+/// be reset while in a WAIT state.
+pub(super) async fn run_until_reset(pins: &PinSet, operation: impl Future<Output = ()>) -> bool {
+    let mut operation = pin!(operation);
+    let mut edge = 0; // The operation is first polled ahead of the first edge
+    let mut reset_edge = None;
+
+    poll_fn(|context| {
+        let is_rising_edge = edge % 2 == 1;
+        if is_rising_edge && pins.reset.get() {
+            reset_edge.get_or_insert(edge);
+        }
+
+        let completed = operation.as_mut().poll(context).is_ready();
+        let aborted = reset_edge.is_some_and(|reset_edge| edge == reset_edge + 3);
+        edge += 1;
+
+        if completed || aborted {
+            Poll::Ready(completed && !aborted)
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
 impl Z80 {
     /// Waits for the rising edge of the next clock cycle within a machine cycle.
     ///
@@ -80,6 +111,26 @@ impl Z80 {
         self.falling_edge().await; // Tx ↓
         self.pins.busack.set(false);
         self.rising_edge().await; // T1 ↑
+    }
+
+    /// Waits for the RESET line to be released, starting on a falling edge.
+    ///
+    /// The first instruction is fetched two clock cycles after the line is found to be inactive, as documented in
+    /// the Z80 CPU Product Specification. Requests on other lines are ignored in the meantime.
+    pub(super) async fn leave_reset(&mut self) {
+        loop {
+            next_edge().await; // Tx ↑
+            let reset = self.pins.reset.get();
+            next_edge().await; // Tx ↓
+
+            if !reset {
+                break;
+            }
+        }
+
+        next_edge().await; // Tx ↑
+        next_edge().await; // Tx ↓
+        self.pins.nmi.reset();
     }
 
     /// Inserts WAIT states for as long as the WAIT line is active, starting on a falling edge.

@@ -758,7 +758,7 @@ use test_case::test_case;
 #[test_case(&[0xED, 0x33], 8; "Invalid extended instruction")]
 fn test_instruction_duration(opcode: &[u8], expected: usize) {
     let mut cpu = System::default();
-    cpu.reset();
+    cpu.power_on();
     cpu.registers[RegisterPairType::PC] = 0;
     for i in 0..opcode.len() {
         cpu.bus
@@ -781,7 +781,7 @@ fn test_instruction_duration(opcode: &[u8], expected: usize) {
 #[test_case(&[0xED, 0xBB], 16; "OTDR")]
 fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
     let mut cpu = System::default();
-    cpu.reset();
+    cpu.power_on();
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[SingleRegisterType::B] = 1;
     for i in 0..opcode.len() {
@@ -804,7 +804,7 @@ fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
 #[test_case(&[0xED, 0xB9], 16; "CPDR")]
 fn test_instruction_duration_bcz_early_exit(opcode: &[u8], expected: usize) {
     let mut cpu = System::default();
-    cpu.reset();
+    cpu.power_on();
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[RegisterPairType::BC] = 1;
     for i in 0..opcode.len() {
