@@ -49,7 +49,7 @@ fn test_nmi_return() {
 
     // Initialize the interrupt flip-flops to test.
     cpu.iff1 = true;
-    cpu.iff2 = false;
+    cpu.iff2 = true;
 
     // Set NOP at the start of the program.
     cpu.memory.write_byte(0x0000, 0x00);
@@ -63,7 +63,7 @@ fn test_nmi_return() {
 
     // The CPU executes the first instruction at PC.
     // The NMI request is acknowledged internally, but is not yet serviced.
-    // IFF1 is backed up into IFF2, then cleared at acknowledgement time.
+    // IFF1 is cleared at acknowledgement time, while IFF2 is preserved.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert_eq!(false, cpu.iff1);
@@ -181,7 +181,7 @@ fn test_nmi_priority() {
 
     // Enable interrupts and set the mode to 1.
     cpu.iff1 = true;
-    cpu.iff2 = false;
+    cpu.iff2 = true;
     cpu.interrupt_mode = 1;
 
     // Set NOP, NOP, NOP at the start of the program.
@@ -203,7 +203,7 @@ fn test_nmi_priority() {
 
     // The CPU executes the first instruction at PC.
     // The NMI request is acknowledged internally, but is not yet serviced.
-    // IFF1 is backed up into IFF2, then cleared at acknowledgement time.
+    // IFF1 is cleared at acknowledgement time, while IFF2 is preserved.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert_eq!(false, cpu.iff1);
@@ -271,7 +271,7 @@ fn test_nested_nmi() {
 
     // Enable the interrupts flip-flops to test.
     cpu.iff1 = true;
-    cpu.iff2 = false;
+    cpu.iff2 = true;
 
     // Set NOP, NOP at the start of the program.
     cpu.memory.write_byte(0x0000, 0x00);
@@ -288,7 +288,7 @@ fn test_nested_nmi() {
 
     // The CPU executes the first instruction at PC.
     // The NMI request is acknowledged internally, but is not yet serviced.
-    // IFF1 is backed up into IFF2, then cleared at acknowledgement time.
+    // IFF1 is cleared at acknowledgement time, while IFF2 is preserved.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert_eq!(false, cpu.iff1);
@@ -306,17 +306,17 @@ fn test_nested_nmi() {
 
     // The CPU executes the first instruction in the NMI service routine,
     // and acknowledges the second NMI request.
-    // IFF1 is backed up into IFF2, then cleared at acknowledgement time.
+    // IFF1 is cleared at acknowledgement time, while IFF2 is preserved.
     cpu.step();
     assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
     assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert_eq!(true, cpu.iff2);
 
     // The CPU processes the second NMI and jumps to the service routine again.
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
     assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert_eq!(true, cpu.iff2);
 
     // The CPU steps through the NOP instructions in the NMI service routine.
     cpu.step();
@@ -329,8 +329,8 @@ fn test_nested_nmi() {
     // the interrupt service routine.
     cpu.step();
     assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert_eq!(true, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
 
     // The CPU steps through the NOP instructions in the NMI service routine.
     cpu.step();
@@ -340,8 +340,8 @@ fn test_nested_nmi() {
     // This time, PC is restored to its value prior to the initial NMI request being processed.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert_eq!(true, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
 }
 
 /// Returns a sync function emulating a device that responds to interrupt acknowledge cycles

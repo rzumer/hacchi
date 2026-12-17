@@ -451,9 +451,13 @@ impl Z80<'_> {
             self.int_ack = !self.nmi_ack;
             self.int = false;
 
-            // Move IFF1 to temporary storage if the interrupt is non-maskable,
-            // or clear it otherwise, then clear IFF1 and the HALT line.
-            self.iff2 = if self.nmi_ack { self.iff1 } else { false };
+            // Clear IFF1 and the HALT line. IFF2 is only cleared by maskable interrupts.
+            // Some documentation states that IFF1 is copied to IFF2 when an NMI is accepted. If that were
+            // the case, a nested NMI would clear IFF2, since IFF1 was already cleared by the first NMI.
+            // However, tests described in The Undocumented Z80 Documented show that IFF2 remains set.
+            if self.int_ack {
+                self.iff2 = false;
+            }
             self.iff1 = false;
             self.pins.halt.set(false);
         }
