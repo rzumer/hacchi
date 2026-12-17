@@ -238,7 +238,8 @@ impl Z80 {
                 self.set_bit_flags(value);
                 // Normally, IFF2 (temporary storage for the interrupts enabled flip-flop) is copied
                 // to the P/V flag with the LD A,I and LD A,R instructions, but on NMOS and some ST models,
-                // it is reset regardless of IFF2 if an interrupt is accepted.
+                // the flag is reset if a maskable interrupt is accepted, since IFF2 is cleared at the same time.
+                // Non-maskable interrupts have priority over maskable ones, and do not affect IFF2.
                 // Although we set flags before accepting interrupts, internal interrupt flip-flops are
                 // set by the time that we reach this operation, so we can rely on them to determine
                 // whether or not one will be accepted at the end of this cycle.
@@ -247,7 +248,7 @@ impl Z80 {
                     match self.variant {
                         Z80Variant::CMOS => self.iff2,
                         Z80Variant::NMOS | Z80Variant::NEC | Z80Variant::ST => {
-                            self.iff2 && !(self.int || self.nmi)
+                            self.iff2 && !(self.int && !self.nmi)
                         }
                     },
                 );
