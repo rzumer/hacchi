@@ -643,6 +643,27 @@ fn test_nmi_during_int_response() {
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
 }
 
+/// An NMI that is accepted at the end of an EI instruction leaves IFF2 set, so that RETN enables interrupts again.
+/// Visual Z80 clears it instead, due to a conflict between signals that its simulation resolves incorrectly, which
+/// hoglet67 could not reproduce on real hardware: <https://github.com/hoglet67/Z80Decoder/wiki/NMI-during-EI-Anomaly>
+#[test]
+fn test_nmi_after_ei() {
+    let mut cpu = System::default();
+    cpu.bus.memory.write_byte(0x0000, 0xFB); // EI
+    cpu.bus.memory[0x0066..0x0068].copy_from_slice(&[0xED, 0x45]); // RETN
+
+    cpu.pins.nmi.pulse();
+    cpu.step();
+    assert_eq!(true, cpu.nmi_ack);
+    assert_eq!(false, cpu.iff1);
+    assert_eq!(true, cpu.iff2);
+
+    cpu.step();
+    cpu.step();
+    assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(true, cpu.iff1);
+}
+
 /// Validates the P/V flag after LD A,I when interrupts are requested during the instruction.
 /// Only maskable interrupts clear IFF2, and non-maskable ones have priority over them.
 #[test_case(false, false, true; "no interrupt")]
