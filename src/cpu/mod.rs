@@ -33,6 +33,10 @@ enum FlagState {
     Stable,
 }
 
+/// A function called after every clock edge with the number of edges elapsed since the last call,
+/// which allows devices to observe and drive the CPU pins in the middle of an instruction.
+pub type SyncCallback<'a> = Box<dyn FnMut(ClockEdges, &PinSet) + 'a>;
+
 /// Represents a Z80 CPU.
 pub struct Z80<'a> {
     clock: Clock,
@@ -53,7 +57,7 @@ pub struct Z80<'a> {
     pub ports: [u8; 0x100],            // TODO: move this out and into a more sensible structure
     pub memory: MemoryController<u16>, // TODO: move this out
     pub variant: Z80Variant,
-    pub sync: Box<dyn FnMut(ClockEdges) + 'a>,
+    pub sync: SyncCallback<'a>,
 }
 
 impl Default for Z80<'_> {
@@ -77,7 +81,7 @@ impl Default for Z80<'_> {
             ports: [0u8; 0x100],
             memory: MemoryController::from_chip("RAM", MemoryChip::new(0x10000)),
             variant: Z80Variant::NMOS,
-            sync: Box::new(|_| {}),
+            sync: Box::new(|_, _| {}),
         }
     }
 }
@@ -220,7 +224,7 @@ impl Z80<'_> {
             self.pins.rfsh.set(self.refresh_counter > ClockEdges(0));
         }
         // Synchronize the system.
-        (self.sync)(ClockEdges(1)); // This is always a single edge, since we split up longer cycles.
+        (self.sync)(ClockEdges(1), &self.pins); // This is always a single edge, since we split up longer cycles.
 
         // Sample the NMI pin.
         // The NMI signal is edge-detected, meaning that if an NMI is signalled at any time during the instruction
@@ -243,8 +247,7 @@ impl Z80<'_> {
                 // Synchronize without ticking the clock, as those states are not part of an actual machine cycle.
                 // Keeping the clock in sync with canonical instruction timing without added delays makes testing
                 // and WAIT state insertion easier.
-                // TODO: update CLK and possibly NMI
-                (self.sync)(ClockEdges(2));
+                self.idle_cycle();
             }
             // This occurs on the falling edge of the final clock period.
             self.pins.busack.set(false);
@@ -265,14 +268,22 @@ impl Z80<'_> {
             // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
             // I/O operations always have one automatic WAIT state.
             if self.pins.iorq.get() {
-                // TODO: update CLK and possibly NMI
-                (self.sync)(ClockEdges(2));
+                self.idle_cycle();
             }
             // Sample the input line and insert WAIT states until it is deactivated.
             while self.pins.wait.get() {
-                // TODO: update CLK and possibly NMI
-                (self.sync)(ClockEdges(2));
+                self.idle_cycle();
             }
+        }
+    }
+
+    /// Synchronizes the system for one clock cycle without advancing the CPU's internal clock.
+    /// This is used for states that are not part of canonical instruction timing,
+    /// such as WAIT states and cycles during which the system bus is released.
+    fn idle_cycle(&mut self) {
+        for _ in 0..2 {
+            self.pins.clk.set(!self.pins.clk.get());
+            (self.sync)(ClockEdges(1), &self.pins);
         }
     }
 
@@ -459,7 +470,7 @@ mod tests {
     fn step_cpu() {
         let mut cpu: Z80 = Z80::default();
         let mut total_edges = ClockEdges(0);
-        cpu.sync = Box::new(|edges| {
+        cpu.sync = Box::new(|edges, _| {
             total_edges += edges;
         });
         cpu.memory
