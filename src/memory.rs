@@ -89,6 +89,12 @@ impl MemoryChip {
 
         chip
     }
+
+    /// Returns the address of the start of the chip, given any address mapped to it.
+    /// Ranges are indexed relative to it, such that they may extend up to the end of the chip.
+    fn base_address(&self, addr: usize) -> usize {
+        addr & !(self.data.len() - 1)
+    }
 }
 
 impl Index<usize> for MemoryChip {
@@ -111,15 +117,15 @@ impl Index<Range<usize>> for MemoryChip {
     type Output = [u8];
 
     fn index(&self, range: Range<usize>) -> &Self::Output {
-        let mask = self.data.len() - 1;
-        &self.data[(range.start & mask)..(range.end & mask)]
+        let base = self.base_address(range.start);
+        &self.data[(range.start - base)..(range.end - base)]
     }
 }
 
 impl IndexMut<Range<usize>> for MemoryChip {
     fn index_mut(&mut self, range: Range<usize>) -> &mut Self::Output {
-        let mask = self.data.len() - 1;
-        &mut self.data[(range.start & mask)..(range.end & mask)]
+        let base = self.base_address(range.start);
+        &mut self.data[(range.start - base)..(range.end - base)]
     }
 }
 
@@ -127,15 +133,15 @@ impl Index<RangeInclusive<usize>> for MemoryChip {
     type Output = [u8];
 
     fn index(&self, range: RangeInclusive<usize>) -> &Self::Output {
-        let mask = self.data.len() - 1;
-        &self.data[(range.start() & mask)..=(range.end() & mask)]
+        let base = self.base_address(*range.start());
+        &self.data[(range.start() - base)..=(range.end() - base)]
     }
 }
 
 impl IndexMut<RangeInclusive<usize>> for MemoryChip {
     fn index_mut(&mut self, range: RangeInclusive<usize>) -> &mut Self::Output {
-        let mask = self.data.len() - 1;
-        &mut self.data[(range.start() & mask)..=(range.end() & mask)]
+        let base = self.base_address(*range.start());
+        &mut self.data[(range.start() - base)..=(range.end() - base)]
     }
 }
 
@@ -143,15 +149,15 @@ impl Index<RangeFrom<usize>> for MemoryChip {
     type Output = [u8];
 
     fn index(&self, range: RangeFrom<usize>) -> &Self::Output {
-        let mask = self.data.len() - 1;
-        &self.data[(range.start & mask)..]
+        let base = self.base_address(range.start);
+        &self.data[(range.start - base)..]
     }
 }
 
 impl IndexMut<RangeFrom<usize>> for MemoryChip {
     fn index_mut(&mut self, range: RangeFrom<usize>) -> &mut Self::Output {
-        let mask = self.data.len() - 1;
-        &mut self.data[(range.start & mask)..]
+        let base = self.base_address(range.start);
+        &mut self.data[(range.start - base)..]
     }
 }
 
@@ -159,15 +165,13 @@ impl Index<RangeTo<usize>> for MemoryChip {
     type Output = [u8];
 
     fn index(&self, range: RangeTo<usize>) -> &Self::Output {
-        let mask = self.data.len() - 1;
-        &self.data[..(range.end & mask)]
+        &self.data[range]
     }
 }
 
 impl IndexMut<RangeTo<usize>> for MemoryChip {
     fn index_mut(&mut self, range: RangeTo<usize>) -> &mut Self::Output {
-        let mask = self.data.len() - 1;
-        &mut self.data[..(range.end & mask)]
+        &mut self.data[range]
     }
 }
 
@@ -175,21 +179,47 @@ impl Index<RangeToInclusive<usize>> for MemoryChip {
     type Output = [u8];
 
     fn index(&self, range: RangeToInclusive<usize>) -> &Self::Output {
-        let mask = self.data.len() - 1;
-        &self.data[..=(range.end & mask)]
+        &self.data[range]
     }
 }
 
 impl IndexMut<RangeToInclusive<usize>> for MemoryChip {
     fn index_mut(&mut self, range: RangeToInclusive<usize>) -> &mut Self::Output {
-        let mask = self.data.len() - 1;
-        &mut self.data[..=(range.end & mask)]
+        &mut self.data[range]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_chip_ranges() {
+        let mut chip = MemoryChip::new(0x1000);
+
+        // Ranges may extend up to the end of the chip.
+        chip[0x0000..0x1000].copy_from_slice(&[0x11; 0x1000]);
+        assert_eq!([0x11; 0x1000], chip[0x0000..0x1000]);
+        assert_eq!([0x11; 0x1000], chip[0x0000..=0x0FFF]);
+        assert_eq!([0x11; 0x1000], chip[..0x1000]);
+        assert_eq!([0x11; 0x1000], chip[..=0x0FFF]);
+        assert_eq!([0x11; 0x1000], chip[0x0000..]);
+
+        // Ranges are relative to the chip, regardless of where it is mapped.
+        chip[0xCF00..0xD000].copy_from_slice(&[0x22; 0x100]);
+        assert_eq!([0x22; 0x100], chip[0x0F00..]);
+        assert_eq!([0x22; 0x100], chip[0xCF00..]);
+        assert_eq!([0x22; 0x100], chip[0xCF00..=0xCFFF]);
+        assert_eq!(0x11, chip[0xCEFF]);
+        assert_eq!(0x22, chip[0xCF00]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn index_chip_range_out_of_bounds() {
+        let chip = MemoryChip::new(0x1000);
+        let _ = &chip[0x0F00..0x1001];
+    }
 
     #[test]
     fn read_mapped_memory() {
