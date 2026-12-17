@@ -1,8 +1,19 @@
 # Hacchi
 
-WIP Z80 CPU emulator written in Rust, using [DeZ80](https://github.com/rzumer/dez80) for instruction decoding.
+WIP emulator of the NEC PC-8001 written in Rust, which aims for accuracy to the clock edge.
 
-Implements all official and unofficial instructions with clock-edge-precise synchronization and passes the Z80 Instruction Exerciser ZEXALL test suite.
+Each component of the system is implemented in its own crate, so that it can be tested separately and reused in other systems:
+
+| Crate | Description |
+|---|---|
+| [hacchi-z80](crates/z80) | Z80 CPU and variants, including the NEC µPD780 |
+| [hacchi-memory](crates/memory) | Memory chips and address mapping |
+
+## CPU
+
+The CPU emulator uses [DeZ80](https://github.com/rzumer/dez80) for instruction decoding.
+
+It implements all official and unofficial instructions with clock-edge-precise synchronization and passes the Z80 Instruction Exerciser ZEXALL test suite.
 
 Since Z80 CPUs can generally run quite quickly on modern hardware, I sacrificed performance for other quality attributes such as readability, modularity, and testability.
 
@@ -31,7 +42,7 @@ They can be run via `cargo test --release -- --ignored`. To avoid running all in
 Single-instruction benchmarks for full fetch-decode-execute cycles and execution steps only can be run with optimizations enabled via `cargo bench`.
 
 Due to the large number of instruction variants and overhead required to stabilize measurements, it's best to filter benchmarks by instruction mnemonic.
-The full list of benchmarked instructions is in [benches/benchstream.asm](benches/benchstream.asm).
+The full list of benchmarked instructions is in [crates/z80/benches/benchstream.asm](crates/z80/benches/benchstream.asm).
 
 Benchmarks report throughput in CPU clock cycles/second, but the figures may not be representative of actual performance, as the per-iteration setup in most benchmarks
 seems to affects measurements significantly: the `Step/NOP` benchmark does not include this setup step and runs approximately 3-4x faster than the equivalent benchmark

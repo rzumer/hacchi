@@ -1,0 +1,21 @@
+[package]
+name = "hacchi-z80"
+description = "Clock-edge-precise Z80 CPU emulator"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+derive_more = { version = "1.0", features = ["add", "add_assign"] }
+dez80 = "4.0"
+hacchi-memory = { path = "../memory" }
+
+[dev-dependencies]
+criterion = "0.5"
+image = "0.24"
+test-case = "3.3"
+
+[[bench]]
+name = "bench"
+harness = false

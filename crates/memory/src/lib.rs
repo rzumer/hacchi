@@ -1,3 +1,5 @@
+//! Memory chips and address mapping.
+
 use num_traits::PrimInt;
 use rangemap::RangeInclusiveMap;
 use std::collections::HashMap;

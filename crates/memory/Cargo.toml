@@ -1,0 +1,11 @@
+[package]
+name = "hacchi-memory"
+description = "Memory chips and address mapping"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+num-traits = "0.2"
+rangemap = "1.4"

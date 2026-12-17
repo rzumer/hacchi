@@ -1,5 +1,5 @@
 use dez80::register::{RegisterPairType, SingleRegisterType};
-use hacchi::cpu::Z80;
+use hacchi_z80::Z80;
 use test_case::test_case;
 
 const ZEXALL2: &[u8] = include_bytes!("zexall2.tap");

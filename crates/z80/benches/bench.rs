@@ -4,7 +4,7 @@ extern crate criterion;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use dez80::register::RegisterPairType;
 use dez80::Instruction;
-use hacchi::cpu::{ClockEdges, ClockTick, Z80};
+use hacchi_z80::{ClockEdges, ClockTick, Z80};
 use std::time::Duration;
 
 const INSTRUCTION_STREAM: &[u8] = include_bytes!("benchstream.bin");

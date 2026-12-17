@@ -1,13 +1,16 @@
+//! A clock-edge-precise Z80 CPU emulator.
+
 mod clock;
 mod implementation;
+pub mod io;
 pub mod storage;
 
-use crate::io::*;
-use crate::memory::*;
 use clock::*;
 pub use clock::{ClockEdges, ClockTick};
 pub use dez80::*;
 use dez80::{instruction::*, register::*};
+use hacchi_memory::*;
+use io::*;
 use storage::*;
 
 #[derive(Clone, Copy, PartialEq)]

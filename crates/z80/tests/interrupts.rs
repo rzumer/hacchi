@@ -1,5 +1,5 @@
 use dez80::register::*;
-use hacchi::cpu::{ClockEdges, SyncCallback, Z80};
+use hacchi_z80::{ClockEdges, SyncCallback, Z80};
 use std::cell::Cell;
 use test_case::test_case;
 
