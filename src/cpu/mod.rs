@@ -202,7 +202,7 @@ impl Z80<'_> {
                     // an operand read, so we need to extend it mid-decode.
                     // This is the only place where we definitely know that this
                     // is a root opcode, and can match the fetched byte, so it needs
-                    // to be done here to avoid extending prefixed instructions.
+                    // to be done here to avoid extending other prefixed instructions.
                     if opcode == 0x10 {
                         self.tick(ClockCycle);
                     }
@@ -217,7 +217,13 @@ impl Z80<'_> {
                     // memory read cycles, and do not set the M1 output line or refresh memory.
                     self.clock.machine_cycle = 0;
                     self.tick(MachineCycle);
-                    self.fetch_opcode()
+                    let opcode = self.fetch_opcode();
+
+                    // DD and FD prefixes have no effect on DJNZ, so its M1 cycle is extended as usual.
+                    if opcode == 0x10 && state == IndexedOpcode {
+                        self.tick(ClockCycle);
+                    }
+                    opcode
                 }
                 IndexedOperand | IndexedBitwiseOpcode if displaced => {
                     // This is an internal 5T cycle for displacement computation with a parallel memory read.

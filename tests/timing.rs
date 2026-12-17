@@ -747,6 +747,8 @@ use test_case::test_case;
 #[test_case(&[0xFF], 11; "RST 0x38")]
 // Edge cases
 #[test_case(&[0xDD, 0x01, 0x55, 0x55], 14; "LD BC, nn with IX prefix")]
+#[test_case(&[0xDD, 0x10, 0x55], 17; "DJNZ d with IX prefix")]
+#[test_case(&[0xFD, 0x10, 0x55], 17; "DJNZ d with IY prefix")]
 #[test_case(&[0xFD, 0xDD, 0x34, 0x55], 27; "INC (IX+d) with IY prefix")]
 #[test_case(&[0xDD, 0xED, 0x40], 16; "IN B, (c) with IX prefix")]
 #[test_case(&[0xDD, 0xFD, 0xDD, 0xDD, 0x00], 20; "NOP with prefix chain")]
