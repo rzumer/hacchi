@@ -1,0 +1,596 @@
+//! An emulator of the NEC µPD3301 programmable CRT controller.
+//!
+//! The chip reads rows of characters and attributes from memory through a DMA controller, generates the raster timing,
+//! and outputs character codes and video control signals for external circuits to turn into a picture.
+//!
+//! # Sources
+//!
+//! No complete manual was found, so this implementation combines several sources, which comments refer to by name:
+//! - The data sheet: pp. 467-473 of the 1981 NEC Microcomputer Catalog, which has pins, blocks and waveforms,
+//!   but no description of commands. That of the 1980 catalog is identical.
+//! - Enri: a description of commands, parameters, status bits and attributes that seems to come from an NEC manual
+//!   (<http://www43.tok2.com/home/cmpslv/Pc80/Pccrt.htm>).
+//! - The technical memo: the command reference of the "PC-8801mkIISR Technical Memo" (ASCII, 1985, pp. 80-85),
+//!   which agrees with Enri and adds a few details. ASCII (February 1986, pp. 177-179) prints the same text,
+//!   with a note on the cursor.
+//! - The LSI handbook: the 1997 edition of "マイコン周辺LSI規格表" (CQ Publishing, pp. 120-121), which describes
+//!   the function of each pin.
+//! - Monthly Micom (月刊マイコン): articles from January 1981 (pp. 128-130 and 174-179) and February 1981 (pp. 164-170)
+//!   on the PC-8001, which cover initialization, the light pen and attributes.
+//! - The PC-8001 schematic.
+//! - okuyam2y: measurements on a PC-8801FH and a PC-8801MA2, documented in pull requests of the MiSTer PC-8801 core
+//!   (<https://github.com/MiSTer-devel/PC88_MiSTer>, notably #229, #265, #271, #273, #274, #276, #278, #280 and #292).
+//! - Koichi Yasuoka: an article on attributes, based on experiments on a PC-8001
+//!   (<https://qiita.com/KoichiYasuoka/items/69aeafa278a5d348b012>).
+//! - "PC-8801 Programing - VRAM Information": experiments on the PC-8801
+//!   (<http://mydocuments.g2.xrea.com/html/p8/vraminfo.html>).
+//! - The data sheet of the Intel 8275, a closely related chip. It is only used to fill gaps.
+//! - The emulators M88 (cisc), CSCP (Toshiya Takeda) and MAME.
+//!
+//! The PC-8001 has a µPD3301D, where the letter stands for the ceramic package of the original chip. The technical
+//! memo, the LSI handbook and the PC-8801 measurements relate to later machines, which have its revision, the
+//! µPD3301A, or an equivalent. No difference between the two is documented, but there may be some.
+
+mod attributes;
+mod dma;
+mod format;
+mod outputs;
+mod raster;
+mod row_buffer;
+
+use attributes::Attributes;
+use dma::{Fetch, Transfer};
+use format::ScreenFormat;
+pub use outputs::{Color, Outputs};
+use raster::{Boundary, Raster};
+use row_buffer::RowBuffer;
+
+/// Number of rising edges of the character clock before a CPU write takes effect.
+///
+/// According to the data sheet, INT drops between 1 clock + 20 ns and 2 clocks + 300 ns after a write, which matches
+/// a command that is executed on the second edge. Other commands are assumed to be executed in the same way,
+/// as the command cycle time of 2 clocks + 200 ns suggests.
+const WRITE_DELAY: u8 = 2;
+
+/// Number of lines per row under which the underline cursor does not appear, according to Enri.
+const UNDERLINE_CURSOR_MIN_LINES: u8 = 14;
+
+/// The state of the display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Display {
+    /// The display and DMA requests are stopped.
+    Stopped,
+    /// The display is started, but waits for the last row of the frame to begin operating.
+    Starting,
+    /// Rows are transferred and displayed.
+    Running,
+}
+
+/// The register accessed through the parameter port, which depends on the last command,
+/// along with the index of the next parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Parameter {
+    None,
+    ScreenFormat(u8),
+    LightPen(u8),
+    CursorPosition(u8),
+}
+
+/// A CPU write that has not taken effect yet.
+#[derive(Clone, Debug)]
+struct PendingWrite {
+    address: u8,
+    value: u8,
+    /// Remaining number of character clocks
+    delay: u8,
+}
+
+/// The events that the chip reports through its status register.
+#[derive(Clone, Debug, Default)]
+struct Events {
+    /// A row was not entirely transferred by the time it had to be displayed (U).
+    underrun: bool,
+    /// A special control character requested an interrupt (N).
+    special_control: bool,
+    /// The last row of the screen was displayed (E).
+    end_of_screen: bool,
+    /// The light pen position was recorded (LP).
+    light_pen: bool,
+}
+
+/// The interrupt sources that are disabled by the SET INTERRUPT MASK command.
+#[derive(Clone, Debug)]
+struct InterruptMask {
+    special_control: bool,
+    end_of_screen: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Cursor {
+    enabled: bool,
+    column: u8,
+    row: u8,
+}
+
+#[derive(Clone, Debug, Default)]
+struct LightPen {
+    /// Last level sampled on the LPEN pin
+    level: bool,
+    /// Character counter, along with the horizontal retrace flag (HR) in bit 7
+    column: u8,
+    row: u8,
+}
+
+/// Represents a µPD3301 CRT controller.
+///
+/// The signals related to the CPU and the DMA controller are asynchronous to the character clock,
+/// and can be driven at any time between two calls to [`Upd3301::tick`].
+#[derive(Clone, Debug)]
+pub struct Upd3301 {
+    format: ScreenFormat,
+    display: Display,
+    /// Whether the whole screen is reversed.
+    reverse_screen: bool,
+    cursor: Cursor,
+    light_pen: LightPen,
+    events: Events,
+    interrupt_mask: InterruptMask,
+    parameter: Parameter,
+    pending_write: Option<PendingWrite>,
+
+    raster: Raster,
+    /// Frame counter for blinking
+    frame: u8,
+
+    /// The row buffers, one of which is displayed while the other is filled
+    buffers: [RowBuffer; 2],
+    /// Index of the row buffer being displayed
+    displayed: usize,
+    /// The row being transferred
+    transfer: Option<Transfer>,
+    dack: bool,
+    /// Whether a special control character stopped transfers until the end of the frame.
+    dma_stopped: bool,
+    /// Whether a special control character stopped the display until the end of the frame.
+    display_stopped: bool,
+    /// Whether the display was running when the current row began.
+    row_enabled: bool,
+
+    /// Attributes in effect at the current character
+    attributes: Attributes,
+    /// Attributes in effect at the beginning of the row, which each line starts with
+    row_attributes: Attributes,
+    /// Position of the next attribute code in the FIFO
+    next_code: usize,
+
+    outputs: Outputs,
+}
+
+impl Default for Upd3301 {
+    /// Returns a stopped controller. The chip has no reset pin, and its actual state is undefined on power-up.
+    fn default() -> Self {
+        let mut crtc = Upd3301 {
+            format: ScreenFormat::default(),
+            display: Display::Stopped,
+            reverse_screen: false,
+            cursor: Cursor::default(),
+            light_pen: LightPen::default(),
+            events: Events::default(),
+            interrupt_mask: InterruptMask { special_control: true, end_of_screen: true },
+            parameter: Parameter::None,
+            pending_write: None,
+            raster: Raster::default(),
+            frame: 0,
+            buffers: Default::default(),
+            displayed: 0,
+            transfer: None,
+            dack: false,
+            dma_stopped: false,
+            display_stopped: false,
+            row_enabled: false,
+            attributes: Attributes::default(),
+            row_attributes: Attributes::default(),
+            next_code: 0,
+            outputs: Outputs::default(),
+        };
+        crtc.update_outputs();
+        crtc
+    }
+}
+
+impl Upd3301 {
+    /// Returns the video outputs.
+    pub fn outputs(&self) -> &Outputs {
+        &self.outputs
+    }
+
+    /// Returns the level of the DMA request pin.
+    ///
+    /// It follows DACK immediately, whereas the data sheet allows a delay of up to 250 ns.
+    pub fn drq(&self) -> bool {
+        // An interrupt takes priority over DMA requests, which stop until the RESET INTERRUPT command enables them
+        // again (technical memo, p. 84). This gives the CPU time to set up the DMA controller, and explains why the
+        // text disappears when software enables the end of screen interrupt and never resets it, as MAME reports of
+        // a PC-8801 program.
+        let is_enabled = !self.events.special_control && !self.events.end_of_screen;
+        let is_requested =
+            self.transfer.as_ref().is_some_and(|transfer| transfer.is_requested(self.dack));
+        is_enabled && is_requested
+    }
+
+    /// Returns the level of the interrupt pin.
+    pub fn int(&self) -> bool {
+        self.events.underrun || self.events.special_control || self.events.end_of_screen
+    }
+
+    /// Sets the level of the DMA acknowledge pin.
+    pub fn set_dack(&mut self, dack: bool) {
+        self.dack = dack;
+    }
+
+    /// Receives a byte from the DMA controller, which must have activated DACK.
+    pub fn write_dma(&mut self, value: u8) {
+        if !self.dack {
+            return;
+        }
+
+        // A byte transferred while the cursor position is expected is mistaken for it (ASCII, February 1986, p. 179),
+        // which is why N-BASIC waits for the vertical retrace to write it. The byte is assumed to be stored in the
+        // row buffer as well.
+        if matches!(self.parameter, Parameter::CursorPosition(_)) {
+            self.execute_write(PendingWrite { address: 0, value, delay: 0 });
+        }
+
+        let Some(transfer) = self.transfer.as_mut() else { return };
+
+        let buffer = &mut self.buffers[self.displayed ^ 1];
+        buffer.write(transfer.receive(), value, &self.format);
+
+        if transfer.is_complete() {
+            self.transfer = None;
+
+            let special_control = buffer.special_control();
+            self.dma_stopped |= special_control.stop_dma;
+            self.events.special_control |=
+                special_control.interrupt && !self.interrupt_mask.special_control;
+        }
+    }
+
+    /// Reads the status register (A0 high) or a parameter (A0 low).
+    pub fn read(&mut self, address: u8) -> u8 {
+        if address & 1 != 0 {
+            return self.status();
+        }
+
+        // A PC-8801FH reads 0 when there is no parameter to return, according to okuyam2y (PC88_MiSTer #237).
+        // The same is assumed of further reads after both coordinates of the light pen.
+        let Parameter::LightPen(index) = &mut self.parameter else { return 0 };
+        *index += 1;
+        match index {
+            1 => self.light_pen.column,
+            _ => {
+                self.parameter = Parameter::None;
+                self.light_pen.row
+            }
+        }
+    }
+
+    /// Writes a command (A0 high) or a parameter (A0 low).
+    ///
+    /// It takes effect on the second call to [`Upd3301::tick`], or just before the next write if it comes sooner,
+    /// which would violate the timing requirements of the chip.
+    pub fn write(&mut self, address: u8, value: u8) {
+        if let Some(write) = self.pending_write.take() {
+            self.execute_write(write);
+        }
+        self.pending_write = Some(PendingWrite { address, value, delay: WRITE_DELAY });
+    }
+
+    /// Advances by one character clock, on the rising edge of C CLK.
+    ///
+    /// All the output delays in the data sheet refer to this edge, so nothing is known to happen on the other one.
+    /// `light_pen` is the level of the LPEN pin.
+    pub fn tick(&mut self, light_pen: bool) {
+        self.sample_light_pen(light_pen);
+
+        if let Some(transfer) = &mut self.transfer {
+            transfer.tick();
+        }
+
+        if self.raster.advance(&self.format) == Boundary::Row {
+            self.begin_row();
+            // A command that stops the display only blanks it from the next row on (technical memo, pp. 80 and 83).
+            self.row_enabled = self.display == Display::Running;
+        }
+
+        if let Some(write) = &mut self.pending_write {
+            write.delay -= 1;
+        }
+        if let Some(write) = self.pending_write.take_if(|write| write.delay == 0) {
+            self.execute_write(write);
+        }
+
+        self.update_outputs();
+    }
+
+    /// Returns the value of the status register, as described by Enri.
+    ///
+    /// Reading it does not reset any bit: Enri gives a command to reset each of them, and okuyam2y read the underrun
+    /// flag repeatedly on a PC-8801FH. Bits 7-5 are 0 in both cases, unlike in CSCP and MAME, which set bit 7. MAME
+    /// also resets the other flags after a read, as on the Intel 8275.
+    fn status(&self) -> u8 {
+        // VE is set by the START DISPLAY command according to Enri and the technical memo, but okuyam2y noticed
+        // that it still reads 0 right after the command, and reads 1 during the following frame. It is thus assumed
+        // to be set when the display begins to operate, on the last row of the frame that receives the command.
+        u8::from(self.display == Display::Running) << 4
+            | u8::from(self.events.underrun) << 3
+            | u8::from(self.events.special_control) << 2
+            | u8::from(self.events.end_of_screen) << 1
+            | u8::from(self.events.light_pen)
+    }
+
+    /// Applies the effects of a CPU write.
+    fn execute_write(&mut self, PendingWrite { address, value, .. }: PendingWrite) {
+        if address & 1 != 0 {
+            self.execute_command(value);
+            return;
+        }
+
+        match &mut self.parameter {
+            Parameter::ScreenFormat(index) if *index < 5 => {
+                self.format.set_parameter(*index, value);
+                *index += 1;
+            }
+            Parameter::CursorPosition(index @ 0) => {
+                self.cursor.column = value & 0x7F;
+                *index += 1;
+            }
+            Parameter::CursorPosition(1) => {
+                self.cursor.row = value & 0x3F;
+                self.parameter = Parameter::None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Executes a command, as described by Enri unless stated otherwise.
+    fn execute_command(&mut self, command: u8) {
+        self.parameter = Parameter::None;
+
+        match command >> 5 {
+            // RESET, or STOP DISPLAY when it is not followed by parameters
+            0b000 => {
+                self.display = Display::Stopped;
+                self.transfer = None;
+                self.reset_interrupts();
+                // Observed by okuyam2y on a PC-8801FH (PC88_MiSTer #229 and #273)
+                self.attributes = Attributes::default();
+                self.row_attributes = Attributes::default();
+                self.parameter = Parameter::ScreenFormat(0);
+            }
+            // START DISPLAY
+            0b001 => {
+                // It is the only command that resets the underrun flag according to Enri, who explicitly excludes it
+                // from the effects of RESET. okuyam2y mentions that it lasts "until a CRTC reset or start command".
+                self.events.underrun = false;
+                self.reverse_screen = command & 1 != 0;
+                // The command is assumed not to disturb a display which is already running.
+                if self.display == Display::Stopped {
+                    self.display = Display::Starting;
+                }
+            }
+            // SET INTERRUPT MASK
+            0b010 => {
+                self.interrupt_mask.special_control = command & 2 != 0;
+                self.interrupt_mask.end_of_screen = command & 1 != 0;
+            }
+            // READ LIGHT PEN
+            0b011 => {
+                self.events.light_pen = false;
+                self.parameter = Parameter::LightPen(0);
+            }
+            // LOAD CURSOR POSITION
+            0b100 => {
+                self.cursor.enabled = command & 1 != 0;
+                self.parameter = Parameter::CursorPosition(0);
+            }
+            // RESET INTERRUPT
+            0b101 => self.reset_interrupts(),
+            // RESET COUNTERS
+            0b110 => {
+                // The counters are held in their initial state for one character, which is the one output on this
+                // clock. It corresponds to the top left corner of the screen on the Intel 8275. Since the counter of
+                // transferred bytes must be affected too, the ongoing transfer is dropped. What happens to a running
+                // display is otherwise unknown: it simply continues from there, without data for the first rows.
+                self.raster = Raster::default();
+                self.transfer = None;
+                self.reset_interrupts();
+            }
+            // Undocumented
+            _ => {}
+        }
+    }
+
+    /// Resets the interrupts that are not caused by an underrun.
+    fn reset_interrupts(&mut self) {
+        self.events.special_control = false;
+        self.events.end_of_screen = false;
+    }
+
+    /// Records the position of the beam on the rising edge of LPEN.
+    ///
+    /// It is then held until the CPU requests it, according to Monthly Micom (January 1981, p. 128). The row recorded
+    /// during the vertical retrace is not documented. The one of the internal counter, which starts over, is used.
+    fn sample_light_pen(&mut self, level: bool) {
+        if level && !self.light_pen.level && !self.events.light_pen {
+            self.light_pen.column =
+                u8::from(self.raster.horizontal_retrace) << 7 | self.raster.character & 0x7F;
+            self.light_pen.row = self.raster.row & 0x3F;
+            self.events.light_pen = true;
+        }
+        self.light_pen.level = level;
+    }
+
+    /// Handles the transition to another row, which occurs at the beginning of a horizontal retrace.
+    fn begin_row(&mut self) {
+        self.attributes.end_row();
+        self.row_attributes = self.attributes.clone();
+
+        let row = self.raster.row;
+        if self.raster.vertical_retrace {
+            if row == 0 {
+                self.display_stopped = false;
+                // Enri equates this interrupt with the beginning of the vertical retrace. The Intel 8275 requests it
+                // as early as the beginning of the last row.
+                self.events.end_of_screen |=
+                    self.display == Display::Running && !self.interrupt_mask.end_of_screen;
+            }
+            return;
+        }
+
+        if row == 0 {
+            self.frame = (self.frame + 1) % (4 * self.format.blink_unit);
+        } else {
+            // The row that holds the special control character is itself displayed.
+            self.display_stopped |= self.buffers[self.displayed].special_control().stop_display;
+        }
+
+        if self.format.is_row_displayed(row) {
+            if self.transfer.take().is_some() {
+                // The row to display was not entirely received. This deadline matches the observations of okuyam2y: an
+                // underrun occurs when a row takes longer to transfer than to display, or when the DMA controller is
+                // disabled for the duration of a row, but not if it is only disabled during the vertical retrace.
+                self.events.underrun = true;
+                self.display = Display::Stopped;
+            }
+
+            // The buffers are swapped even if nothing was transferred. As a consequence, the last two rows are repeated
+            // in turn after a special control character stops transfers, as okuyam2y observed (PC88_MiSTer #273).
+            self.displayed ^= 1;
+        }
+
+        match dma::fetch_at(row, &self.format) {
+            Some(Fetch::FirstRow) => {
+                // On a PC-8801FH, no row is transferred between the command that starts the display and this request,
+                // and the last row is the only one to appear on that frame (okuyam2y, PC88_MiSTer #265 and #271).
+                // It was seen to hold the same contents as the row being transferred, for a reason that is not known.
+                // Here, it shows what was left in the row buffer. This amounts to the same thing when 25 rows are
+                // restarted during the vertical retrace, since the number of swaps is odd, but not in general.
+                if self.display == Display::Starting {
+                    self.display = Display::Running;
+                }
+                self.dma_stopped = false;
+            }
+            Some(Fetch::NextRow) => {}
+            None => return,
+        }
+
+        if self.display == Display::Running && !self.dma_stopped {
+            self.transfer = Some(Transfer::new(&self.format));
+        }
+    }
+
+    /// Updates the video outputs for the current position, and moves on to the next attributes.
+    fn update_outputs(&mut self) {
+        let Raster { character, line, row, horizontal_retrace, vertical_retrace } = self.raster;
+
+        let is_displayed = !horizontal_retrace && !vertical_retrace;
+        let is_visible = is_displayed
+            && self.row_enabled
+            && !self.display_stopped
+            && self.format.is_row_displayed(row);
+
+        // VSP is active in the retrace intervals (LSI handbook). The other outputs are not documented. Characters and
+        // attributes are not output here, since the PC-8001 requires RVV to be inactive to blank the screen.
+        self.outputs = Outputs {
+            lc: line & 0x0F,
+            vsp: true,
+            hrtc: horizontal_retrace,
+            vrtc: vertical_retrace,
+            ..Outputs::default()
+        };
+
+        if is_visible {
+            self.output_character(character, line, row);
+        }
+
+        if self.format.color && !horizontal_retrace {
+            self.outputs.lc = self.attributes.color;
+        }
+    }
+
+    /// Outputs a visible character with its attributes.
+    fn output_character(&mut self, column: u8, line: u8, row: u8) {
+        // Attributes are read again on each line of the row.
+        if column == 0 {
+            self.attributes = self.row_attributes.clone();
+            self.next_code = 0;
+        }
+
+        let buffer = &self.buffers[self.displayed];
+        let cell = buffer.cell(column);
+        if cell.reads_attribute && !self.format.non_transparent {
+            if let Some(code) = buffer.code(self.next_code) {
+                self.attributes.apply(code, self.format.color);
+            }
+            self.next_code += 1;
+        }
+
+        // In the non-transparent mode, attribute codes are distinguished from characters by bit 7, and occupy a
+        // position on the screen, where VSP is active (LSI handbook). They are assumed to affect the characters that
+        // follow, like visible field attributes on the Intel 8275. CSCP looks for them at odd columns instead,
+        // without any known justification.
+        let is_attribute = self.format.non_transparent && cell.character & 0x80 != 0;
+
+        let attributes = &self.attributes;
+        let is_last_line = line + 1 >= self.format.lines;
+        self.outputs = Outputs {
+            cc: cell.character,
+            csr: self.is_cursor_active(column, line, row),
+            rvv: attributes.reverse != self.reverse_screen,
+            vsp: attributes.secret || attributes.blink && self.blink_phase() == 0 || is_attribute,
+            // The vertical line is assigned to SL0 by elimination. It does not work on the PC-8001 due to the lack of
+            // an external circuit (Monthly Micom, February 1981), and SL0 is the only unused video output besides HLGT.
+            sl0: attributes.vertical_line,
+            // The overline appears on the first line of a row and the underline on the last one, regardless of their
+            // number (okuyam2y, PC88_MiSTer #98, #269 and #278).
+            sl12: attributes.overline && line == 0 || attributes.underline && is_last_line,
+            hlgt: attributes.highlight,
+            gpa: attributes.general_purpose,
+            ..self.outputs
+        };
+
+        self.attributes.end_character();
+        if is_attribute {
+            self.attributes.apply(cell.character & 0x7F, false);
+        }
+    }
+
+    /// Returns the current phase of the attribute blinking period, from 0 to 3.
+    ///
+    /// Blinking characters are hidden during 1 phase out of 4, and the blinking cursor during 1 phase out of 2
+    /// (Enri). Which phases is not documented, and can only be told from whether the cursor and the characters
+    /// disappear together. They do here, as in M88: both are hidden in the first phase, and the cursor in the third
+    /// one as well.
+    fn blink_phase(&self) -> u8 {
+        self.frame / self.format.blink_unit % 4
+    }
+
+    /// Returns whether the cursor is visible on a line of the given character.
+    ///
+    /// The data sheet states that CSR depends on the cursor address and blinking, but that RVV is based on attribute
+    /// codes. The block cursor must therefore be output on CSR as well, unlike the one of the Intel 8275,
+    /// even though Enri names it a reverse block.
+    fn is_cursor_active(&self, column: u8, line: u8, row: u8) -> bool {
+        // The position of the underline cursor is unknown. It is assumed to be the same as that of the underline
+        // attribute.
+        let is_on_line = self.format.block_cursor
+            || self.format.lines >= UNDERLINE_CURSOR_MIN_LINES && line + 1 >= self.format.lines;
+        let is_lit = !self.format.cursor_blinks || self.blink_phase() % 2 != 0;
+
+        self.cursor.enabled
+            && (column, row) == (self.cursor.column, self.cursor.row)
+            && is_on_line
+            && is_lit
+    }
+}
