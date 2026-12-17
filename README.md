@@ -21,7 +21,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `monitor` | Color monitor |
 | `pc8001` | The machine that connects them |
 
-The machine can run N-BASIC, but does not have a picture, sound, or cassette interface yet.
+The machine can run and display N-BASIC, but does not have sound or a cassette interface yet.
 
 ## Testing
 

@@ -21,7 +21,7 @@ fn boot() -> Pc8001 {
     for (socket, rom) in roms.iter_mut().zip(image.chunks(ROM_SIZE)) {
         *socket = Some(rom.try_into().unwrap());
     }
-    let mut machine = Pc8001::new(roms);
+    let mut machine = Pc8001::new(roms, &[0; CHARACTER_ROM_SIZE]);
     run_frames(&mut machine, 120);
 
     machine

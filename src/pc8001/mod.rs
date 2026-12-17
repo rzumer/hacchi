@@ -10,7 +10,6 @@
 //!
 //! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well.
 //! The following parts are not emulated yet, and behave as if nothing were connected to them:
-//! - the circuits that turn the outputs of the CRT controller into a picture
 //! - the speaker
 //! - the cassette interface, and the clocks of the USART, which cannot send or receive anything without them
 //! - the printer
@@ -23,11 +22,14 @@ mod board;
 mod clock;
 mod keyboard;
 mod reset;
+mod video;
 
 use crate::cpu::{Z80Variant, Z80};
 use crate::memory::MemoryChip;
+use crate::monitor::Monitor;
 use board::Board;
 pub use keyboard::Keyboard;
+pub use video::CHARACTER_ROM_SIZE;
 
 /// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.
 pub const ROM_SOCKETS: usize = 4;
@@ -45,15 +47,22 @@ impl Pc8001 {
     /// again as soon as it fetches its first opcode, like when the reset button is released.
     ///
     /// `roms` holds the contents of each ROM socket in the order of their addresses, which start from 0. A socket
-    /// without contents is empty.
+    /// without contents is empty. The character generator has its own ROM, with 8 bytes per character, from top to
+    /// bottom.
     ///
     /// This is the base model, with 16 KB of RAM.
-    pub fn new(roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS]) -> Self {
+    pub fn new(
+        roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS],
+        characters: &[u8; CHARACTER_ROM_SIZE],
+    ) -> Self {
         let mut cpu = Z80::default();
         cpu.variant = Z80Variant::NEC;
         cpu.power_on();
 
-        Self { cpu, board: Board::new(roms.map(|rom| rom.map(|rom| MemoryChip::rom(rom)))) }
+        Self {
+            cpu,
+            board: Board::new(roms.map(|rom| rom.map(|rom| MemoryChip::rom(rom))), characters),
+        }
     }
 
     /// Runs the machine for the duration of a CPU instruction or interrupt response, or of a reset from start to end.
@@ -62,12 +71,15 @@ impl Pc8001 {
         self.cpu.step(|pins| board.clock_edge(pins));
     }
 
-    /// Runs the machine until the beginning of the next vertical retrace, give or take an instruction.
+    /// Runs the machine until the picture of the next frame is complete, give or take an instruction.
+    ///
+    /// This is when the vertical retrace reaches the video circuits, which follow the CRT controller by the duration of
+    /// a character, so that the last one of the picture has been displayed.
     pub fn run_frame(&mut self) {
-        while self.is_vertical_retrace() {
+        while self.board.is_picture_complete() {
             self.step();
         }
-        while !self.is_vertical_retrace() {
+        while !self.board.is_picture_complete() {
             self.step();
         }
     }
@@ -90,6 +102,11 @@ impl Pc8001 {
     /// Returns the value held in memory at the given address, as the CPU would read it.
     pub fn peek(&self, address: u16) -> u8 {
         self.board.read_memory(address)
+    }
+
+    /// Returns the monitor, whose picture is complete when [`Self::run_frame`] returns.
+    pub fn monitor(&self) -> &Monitor {
+        self.board.monitor()
     }
 
     /// Returns the keyboard, in order to press or release keys.

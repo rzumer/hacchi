@@ -3,12 +3,14 @@
 use super::clock::Clock;
 use super::keyboard::Keyboard;
 use super::reset::ResetCircuit;
+use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
 use crate::cpu::io::PinSet;
 use crate::crtc;
 use crate::dma;
 use crate::memory::{MemoryChip, MemoryController};
+use crate::monitor::Monitor;
 use crate::usart;
 
 /// The value read when nothing drives the data bus.
@@ -90,12 +92,19 @@ impl From<u16> for Port {
     }
 }
 
-/// The signals controlled by port 40 (IC26). There are also unused outputs, and /CLDS, which restarts the character
-/// clock in synchronization with the CRT controller. The latter is not emulated yet.
+/// The signals controlled by port 30 (IC27). The others belong to the cassette interface, which is not emulated yet.
+mod settings {
+    pub const COLUMNS_80: u8 = 1 << 0;
+    pub const COLOR: u8 = 1 << 1; // Active low
+}
+
+/// The signals controlled by port 40 (IC26). Bit 5 activates the speaker, which is not emulated yet, and the others are
+/// not connected.
 mod control {
     pub const PRINTER_STROBE: u8 = 1 << 0; // Active low
     pub const CALENDAR_STROBE: u8 = 1 << 1;
     pub const CALENDAR_CLOCK: u8 = 1 << 2;
+    pub const CHARACTER_CLOCK_SYNC: u8 = 1 << 3;
 }
 
 /// The signals read from port 40 (IC25). Bit 2 indicates that the cassette interface detects a carrier, which never
@@ -114,12 +123,14 @@ pub(super) struct Board {
     memory: MemoryController<u16>,
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
+    video: Video,
+    monitor: Monitor,
     usart: usart::I8251,
     calendar: calendar::Upd1990,
     keyboard: Keyboard,
     reset: ResetCircuit,
 
-    character_clock: Clock,
+    video_clock: Clock,
     calendar_clock: Clock,
     elapsed_edges: u64,
 
@@ -133,6 +144,8 @@ pub(super) struct Board {
     dma_upper_address: u8,
     /// The last value written to port 10 (IC14 and IC15).
     printer_data: u8,
+    /// The last value written to port 30 (IC27).
+    settings: u8,
     /// The last value written to port 40 (IC26).
     control: u8,
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
@@ -140,7 +153,8 @@ pub(super) struct Board {
 }
 
 impl Board {
-    /// Returns a board that was just powered on, with the given contents in its ROM sockets.
+    /// Returns a board that was just powered on, with the given contents in its ROM sockets and in its character
+    /// generator.
     ///
     /// The ROM sockets take up the lower half of the memory map. The upper half is made for two banks of RAM, of which
     /// the base model only has the one at the top (schematic, p. 3). The sockets of the other one (RAM1-8), from address
@@ -148,7 +162,10 @@ impl Board {
     ///
     /// The contents of memory and the state of the output latches, which are not reset, are unknown on a real machine
     /// until they are first written to. They start out as zeros here.
-    pub fn new(roms: [Option<MemoryChip>; ROM_SOCKETS]) -> Self {
+    pub fn new(
+        roms: [Option<MemoryChip>; ROM_SOCKETS],
+        characters: &[u8; CHARACTER_ROM_SIZE],
+    ) -> Self {
         let mut memory = MemoryController::new();
         memory.on_read_out_of_bounds = Box::new(|_| FLOATING_BUS);
 
@@ -165,12 +182,14 @@ impl Board {
             memory,
             dmac: dma::I8257::default(),
             crtc: crtc::Upd3301::default(),
+            video: Video::new(characters),
+            monitor: Monitor::new(),
             // The parts list calls for a µPD8251C, which precedes the µPD8251AC.
             usart: usart::I8251::new(usart::Variant::I8251),
             calendar: calendar::Upd1990::default(),
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
-            character_clock: Clock::character(),
+            video_clock: Clock::video(),
             calendar_clock: Clock::calendar(),
             elapsed_edges: 0,
             cpu: CpuOutputs::default(),
@@ -178,6 +197,7 @@ impl Board {
             dma_request: false,
             dma_upper_address: 0,
             printer_data: 0,
+            settings: 0,
             control: 0,
             is_printer_waiting: false,
         };
@@ -187,6 +207,7 @@ impl Board {
         board.usart.set_cts(true);
         board.update_printer();
         board.update_calendar();
+        board.update_video();
 
         board
     }
@@ -207,10 +228,8 @@ impl Board {
         if is_transfer_active && !self.dmac.outputs().iow {
             self.transfer_byte();
         }
-        if self.character_clock.tick() {
-            self.crtc.tick(false);
-        }
-        if self.calendar_clock.tick() {
+        self.video.advance(self.video_clock.tick(), &mut self.crtc, &mut self.monitor);
+        for _ in 0..self.calendar_clock.tick() {
             self.calendar.tick();
         }
 
@@ -367,15 +386,19 @@ impl Board {
         let &CpuOutputs { address, data, .. } = previous;
         match Port::from(address) {
             Port::Usart => self.usart.write(address as u8, data),
+            Port::Settings => {
+                self.settings = data;
+                self.update_video();
+            }
             Port::Control => {
                 self.control = data;
                 self.update_printer();
                 self.update_calendar();
+                self.update_video();
             }
             Port::Crtc => self.crtc.write(address as u8, data),
             Port::Dmac => self.dmac.write(address as u8, data),
-            // The settings have no effect until the display and the cassette interface are emulated.
-            Port::Settings | Port::Keyboard | Port::PrinterData | Port::Expansion => {}
+            Port::Keyboard | Port::PrinterData | Port::Expansion => {}
         }
     }
 
@@ -408,6 +431,16 @@ impl Board {
         });
     }
 
+    /// Updates the settings of the video circuits, which are spread over two ports.
+    fn update_video(&mut self) {
+        let settings = Settings {
+            has_80_columns: self.settings & settings::COLUMNS_80 != 0,
+            has_color: self.settings & settings::COLOR == 0,
+            is_synchronizing: self.control & control::CHARACTER_CLOCK_SYNC != 0,
+        };
+        self.video.set_settings(settings, &self.crtc, &mut self.monitor);
+    }
+
     pub fn read_memory(&self, address: u16) -> u8 {
         self.memory.read_byte(address)
     }
@@ -418,6 +451,14 @@ impl Board {
 
     pub fn elapsed_edges(&self) -> u64 {
         self.elapsed_edges
+    }
+
+    pub fn monitor(&self) -> &Monitor {
+        &self.monitor
+    }
+
+    pub fn is_picture_complete(&self) -> bool {
+        self.video.is_vertical_retrace()
     }
 
     pub fn keyboard(&mut self) -> &mut Keyboard {
