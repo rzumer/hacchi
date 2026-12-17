@@ -1,5 +1,8 @@
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::System;
 use dez80::register::{RegisterPairType, SingleRegisterType};
-use hacchi::cpu::Z80;
 use test_case::test_case;
 
 const ZEXALL2: &[u8] = include_bytes!("zexall2.tap");
@@ -80,19 +83,18 @@ const ZEXALL2: &[u8] = include_bytes!("zexall2.tap");
 #[test_case(72; "ld (<ix,iy>+1),a")]
 #[test_case(73; "ld (<bc,de>),a")]
 fn run_zexall2_test(test_idx: usize) {
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
     cpu.reset();
 
     // Truncate the start bytes, which contain the loader and TAP headers.
     let input_bytes = &ZEXALL2[0x57..];
     // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this value.
-    cpu.memory.chips.get_mut("RAM").unwrap()[0x8000..input_bytes.len() + 0x8000]
-        .copy_from_slice(input_bytes);
+    cpu.bus.memory[0x8000..input_bytes.len() + 0x8000].copy_from_slice(input_bytes);
     // Set the RET opcode at the ROM memory location called by the program so that it can resume.
     // 0x10 is the location of the print A character routine in the ZX Spectrum ROM, which we emulate.
-    cpu.memory.write_byte(0x10, 0xC9);
+    cpu.bus.memory.write_byte(0x10, 0xC9);
     // 0x1601 is the location of the channel open routine in the ZX Spectrum ROM, which we ignore.
-    cpu.memory.write_byte(0x1601, 0xC9);
+    cpu.bus.memory.write_byte(0x1601, 0xC9);
     cpu.registers[RegisterPairType::PC] = 0x9C4F; // Test start program location
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
     cpu.registers[RegisterPairType::HL] = 0x8043 + 2 * test_idx as u16; // Test location lookup table entry

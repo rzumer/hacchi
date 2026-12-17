@@ -1,14 +1,23 @@
-mod clock;
+//! A clock-edge-precise Z80 CPU emulator.
+//!
+//! The CPU only interacts with the rest of the system through its pins. It is implemented with asynchronous functions
+//! that are suspended until the next clock edge, such that [`Z80::execute`] can be driven one edge at a time along
+//! with other devices. [`Z80::step`] is a simpler alternative to run an instruction to completion.
+
+mod bus;
 mod implementation;
 pub mod io;
 pub mod storage;
 
-use crate::memory::*;
-use clock::*;
-pub use clock::{ClockEdges, ClockTick};
 pub use dez80::*;
 use dez80::{instruction::*, register::*};
 use io::*;
+use std::{
+    future::Future,
+    pin::pin,
+    rc::Rc,
+    task::{Context, Poll, Waker},
+};
 use storage::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,60 +44,49 @@ enum FlagState {
     Stable,
 }
 
-/// A function called after every clock edge with the number of edges elapsed since the last call,
-/// which allows devices to observe and drive the CPU pins in the middle of an instruction.
-pub type SyncCallback<'a> = Box<dyn FnMut(ClockEdges, &PinSet) + 'a>;
-
 /// Represents a Z80 CPU.
-pub struct Z80<'a> {
-    clock: Clock,
+pub struct Z80 {
     decoder: InstructionDecoder,
     flag_state: FlagState,
-    refresh_counter: ClockEdges,
+    busrq: bool,        // Last sampled state of the bus request line
+    int: bool,          // Last sampled state of the maskable interrupt line, if enabled
+    nmi: bool,          // Last sampled state of the non-maskable interrupt edge detection
+    nmi_serviced: bool, // Set when a non-maskable interrupt response is complete, until the next machine cycle
     pub registers: RegisterSet,
-    pub pins: PinSet,
-    pub instruction: Instruction,      // Last decoded instruction
-    pub busrq: bool,                   // Bus request flip-flop
-    pub nmi_ack: bool,                 // Non-maskable interrupt request acknowledged flag
-    pub int: bool,                     // Maskable interrupt flip-flop
-    pub int_ack: bool,                 // Maskable interrupt request acknowledged flag
-    pub iff1: bool,                    // Maskable interrupts enabled flip-flop IFF1
-    pub iff2: bool,                    // Maskable interrupts enabled flip-flop IFF2
-    pub interrupt_mode: u8,            // Affected by the IM instruction, valid at 0..=2
-    pub ports: [u8; 0x100],            // TODO: move this out and into a more sensible structure
-    pub memory: MemoryController<u16>, // TODO: move this out
+    pub pins: Rc<PinSet>,         // Shared with other components of the system
+    pub instruction: Instruction, // Last decoded instruction
+    pub nmi_ack: bool,            // Non-maskable interrupt request acknowledged flag
+    pub int_ack: bool,            // Maskable interrupt request acknowledged flag
+    pub iff1: bool,               // Maskable interrupts enabled flip-flop IFF1
+    pub iff2: bool,               // Maskable interrupts enabled flip-flop IFF2
+    pub interrupt_mode: u8,       // Affected by the IM instruction, valid at 0..=2
     pub variant: Z80Variant,
-    pub sync: SyncCallback<'a>,
 }
 
-impl Default for Z80<'_> {
+impl Default for Z80 {
     fn default() -> Self {
         Z80 {
-            clock: Default::default(),
             decoder: Default::default(),
             flag_state: FlagState::Stable,
-            refresh_counter: Default::default(),
+            busrq: false,
+            int: false,
+            nmi: false,
+            nmi_serviced: false,
             registers: Default::default(),
             pins: Default::default(),
             instruction: Default::default(),
-            busrq: false,
             nmi_ack: false,
-            int: false,
             int_ack: false,
             iff1: false,
             iff2: false,
             interrupt_mode: 0,
-            ports: [0u8; 0x100],
-            memory: MemoryController::from_chip("RAM", MemoryChip::new(0x10000)),
             variant: Z80Variant::NMOS,
-            sync: Box::new(|_, _| {}),
         }
     }
 }
 
-impl Z80<'_> {
+impl Z80 {
     pub fn reset(&mut self) {
-        // TODO: the reset process must be timed
         use RegisterPairType::*;
 
         let registers = &mut self.registers;
@@ -117,13 +115,15 @@ impl Z80<'_> {
         // Discard any outstanding requests and leave the halted state.
         self.busrq = false;
         self.int = false;
+        self.nmi = false;
+        self.nmi_serviced = false;
         self.int_ack = false;
         self.nmi_ack = false;
         self.pins.nmi.reset();
         self.pins.halt.set(false);
     }
 
-    pub fn fetch_decode_instruction(&mut self) {
+    async fn fetch_decode_instruction(&mut self) {
         self.decoder.reset();
         self.instruction = Instruction::default();
 
@@ -132,7 +132,6 @@ impl Z80<'_> {
         let mut displaced = false;
         let mut displacement = None;
         loop {
-            use ClockTick::*;
             use DecodingState::*;
 
             // Attempt to decode the next instruction and progress according to the decoding state.
@@ -144,11 +143,7 @@ impl Z80<'_> {
                 // the displacement fetch cycle that is used to compute the effective address.
                 if displaced {
                     // Add a 5T machine cycle to compute the displacement for indexed instructions.
-                    self.tick(MachineCycle);
-                    self.tick(ClockCycle);
-                    self.tick(ClockCycle);
-                    self.tick(ClockCycle);
-                    self.tick(ClockCycle);
+                    self.internal_cycle(5).await;
                 }
                 break;
             };
@@ -160,18 +155,16 @@ impl Z80<'_> {
 
             let byte = match state {
                 RootOpcode => {
-                    // This is the first opcode read cycle, so do not tick.
-                    let opcode = self.fetch_opcode();
+                    let opcode = self.fetch_opcode().await;
 
                     if self.nmi_ack {
                         // The NMI acknowledge cycle ignores whatever opcode was fetched and calls the NMI service routine.
-                        self.call(Operand::DoubletImmediate(0x0066), None);
-                        // Resetting the edge detection here discards any NMI requested during the response.
-                        // Devices can request NMIs again from this point, but triggering one now will delay
-                        // processing until the next instruction has been executed.
-                        // The timing here is based on Goran Devic's die simulation.
-                        self.pins.nmi.reset();
+                        self.call(Operand::DoubletImmediate(0x0066), None).await;
+                        // Any NMI requested during the response is discarded. Devices can only request another one from
+                        // the beginning of the next instruction, which is always executed before servicing it.
+                        self.nmi = false;
                         self.nmi_ack = false;
+                        self.nmi_serviced = true;
                         break;
                     } else if self.int_ack {
                         match self.interrupt_mode {
@@ -181,7 +174,7 @@ impl Z80<'_> {
                                 // byte is fetched with an acknowledge cycle, and PC is not incremented by operand fetches.
                             }
                             2 => {
-                                self.push(Operand::RegisterPairImplied(RegisterPairType::PC));
+                                self.push(Operand::RegisterPairImplied(RegisterPairType::PC)).await;
                                 // Zilog documentation states that the least significant bit of the vector must be zero,
                                 // but the CPU does not enforce it, and uses the value on the data bus as it is.
                                 let vector = (self.registers[SingleRegisterType::I] as u16) << 8
@@ -189,7 +182,8 @@ impl Z80<'_> {
                                 self.ld(
                                     Operand::MemoryDirect(vector),
                                     Operand::RegisterPairImplied(RegisterPairType::PC),
-                                );
+                                )
+                                .await;
                                 // As with other calls, WZ holds the address of the service routine.
                                 self.registers[RegisterPairType::WZ] =
                                     self.registers[RegisterPairType::PC];
@@ -205,32 +199,26 @@ impl Z80<'_> {
                     // is a root opcode, and can match the fetched byte, so it needs
                     // to be done here to avoid extending other prefixed instructions.
                     if opcode == 0x10 {
-                        self.tick(ClockCycle);
+                        self.extend_machine_cycle(1).await;
                     }
                     opcode
                 }
                 ExtendedOpcode | IndexedOpcode | BitwiseOpcode => {
-                    // We need to tick the clock here to advance to the next machine cycle,
-                    // but prefixed opcode fetch cycles are categorized as M1 cycles, so we
-                    // do not want to increment the machine cycle count.
-                    // By setting it to 0, we can let the clock increment it back to 1.
-                    // Indexed bitwise instruction opcodes are excluded, as they are technically
-                    // memory read cycles, and do not set the M1 output line or refresh memory.
-                    self.clock.machine_cycle = 0;
-                    self.tick(MachineCycle);
-                    let opcode = self.fetch_opcode();
+                    // Prefixed opcodes are fetched with M1 cycles as well. Indexed bitwise instruction
+                    // opcodes are excluded, as they are technically fetched with memory read cycles,
+                    // which do not set the M1 output line or refresh memory.
+                    let opcode = self.fetch_opcode().await;
 
                     // DD and FD prefixes have no effect on DJNZ, so its M1 cycle is extended as usual.
                     if opcode == 0x10 && state == IndexedOpcode {
-                        self.tick(ClockCycle);
+                        self.extend_machine_cycle(1).await;
                     }
                     opcode
                 }
                 IndexedOperand | IndexedBitwiseOpcode if displaced => {
                     // This is an internal 5T cycle for displacement computation with a parallel memory read.
                     displaced = false;
-                    self.tick(MachineCycle);
-                    self.fetch_with_overlapped_displacement()
+                    self.fetch_with_overlapped_displacement().await
                 }
                 IndexedDisplacement | IndexedBitwiseDisplacement => {
                     // A displacement fetch is a regular operand read, but we track it to ensure
@@ -238,14 +226,13 @@ impl Z80<'_> {
                     // We exclude `RootDisplacement` here, because displaced instructions in that
                     // table are conditional, so the displacement operand may be ignored entirely.
                     displaced = true;
-                    self.tick(MachineCycle);
-                    displacement = Some(self.fetch_operand());
-                    displacement.unwrap()
+                    let operand = self.fetch_operand().await;
+                    displacement = Some(operand);
+                    operand
                 }
                 _ => {
                     // Regular operand fetch.
-                    self.tick(MachineCycle);
-                    self.fetch_operand()
+                    self.fetch_operand().await
                 }
             };
             self.decoder.push_byte(byte);
@@ -272,7 +259,7 @@ impl Z80<'_> {
     }
 
     /// Runs the instruction stored in the CPU's internal state.
-    pub fn execute_instruction(&mut self) {
+    async fn execute_instruction(&mut self) {
         let (src, dst) = (
             self.instruction.source.unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
             self.instruction.destination.unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
@@ -282,180 +269,96 @@ impl Z80<'_> {
         match self.instruction.r#type {
             // Run supported instructions
             Nop => self.nop(),
-            Ld => self.ld(src, dst),
-            Inc => self.inc(dst),
-            Dec => self.dec(dst),
-            Rl => self.rl(dst),
+            Ld => self.ld(src, dst).await,
+            Inc => self.inc(dst).await,
+            Dec => self.dec(dst).await,
+            Rl => self.rl(dst).await,
             Rla => self.rla(),
-            Rlc => self.rlc(dst),
+            Rlc => self.rlc(dst).await,
             Rlca => self.rlca(),
-            Rr => self.rr(dst),
+            Rr => self.rr(dst).await,
             Rra => self.rra(),
-            Rrc => self.rrc(dst),
+            Rrc => self.rrc(dst).await,
             Rrca => self.rrca(),
-            Sla => self.sla(dst),
-            Sll => self.sll(dst),
-            Sra => self.sra(dst),
-            Srl => self.srl(dst),
-            Add => self.add(src, dst),
-            Adc => self.adc(src, dst),
-            Sub => self.sub(src),
-            Sbc => self.sbc(src, dst),
-            And => self.and(src),
-            Or => self.or(src),
-            Xor => self.xor(src),
-            Cp => self.cp(src),
+            Sla => self.sla(dst).await,
+            Sll => self.sll(dst).await,
+            Sra => self.sra(dst).await,
+            Srl => self.srl(dst).await,
+            Add => self.add(src, dst).await,
+            Adc => self.adc(src, dst).await,
+            Sub => self.sub(src).await,
+            Sbc => self.sbc(src, dst).await,
+            And => self.and(src).await,
+            Or => self.or(src).await,
+            Xor => self.xor(src).await,
+            Cp => self.cp(src).await,
             Cpl => self.cpl(),
-            Ex => self.ex(src, dst),
-            Exx => self.exx(),
-            Jp(cond) | Jr(cond) => self.jp(src, cond),
+            Ex => self.ex(src, dst).await,
+            Exx => self.exx().await,
+            Jp(cond) | Jr(cond) => self.jp(src, cond).await,
             Daa => self.daa(),
-            Djnz => self.djnz(src),
+            Djnz => self.djnz(src).await,
             Scf => self.scf(),
             Ccf => self.ccf(),
             Halt => self.halt(),
-            Push => self.push(src),
-            Pop => self.pop(dst),
-            Rst(addr) => self.rst(addr),
-            Call(cond) => self.call(src, cond),
-            Ret(cond) => self.ret(cond),
-            Reti => self.reti(),
-            Retn => self.retn(),
-            In => self.r#in(src, self.instruction.destination),
-            Out => self.out(src, dst),
+            Push => self.push(src).await,
+            Pop => self.pop(dst).await,
+            Rst(addr) => self.rst(addr).await,
+            Call(cond) => self.call(src, cond).await,
+            Ret(cond) => self.ret(cond).await,
+            Reti => self.reti().await,
+            Retn => self.retn().await,
+            In => self.r#in(src, self.instruction.destination).await,
+            Out => self.out(src, dst).await,
             Di => self.di(),
             Ei => self.ei(),
             Im(mode) => self.im(mode),
-            Neg => self.neg(),
-            Bit => self.bit(dst),
-            Set => self.set(dst),
-            Res => self.res(dst),
-            Rld => self.rld(),
-            Rrd => self.rrd(),
-            Ini => self.ini(),
-            Outi => self.outi(),
-            Ind => self.ind(),
-            Outd => self.outd(),
-            Inir => self.inir(),
-            Otir => self.otir(),
-            Indr => self.indr(),
-            Otdr => self.otdr(),
-            Ldd => self.ldd(),
-            Cpd => self.cpd(),
-            Ldi => self.ldi(),
-            Cpi => self.cpi(),
-            Lddr => self.lddr(),
-            Cpdr => self.cpdr(),
-            Ldir => self.ldir(),
-            Cpir => self.cpir(),
+            Neg => self.neg().await,
+            Bit => self.bit(dst).await,
+            Set => self.set(dst).await,
+            Res => self.res(dst).await,
+            Rld => self.rld().await,
+            Rrd => self.rrd().await,
+            Ini => self.ini().await,
+            Outi => self.outi().await,
+            Ind => self.ind().await,
+            Outd => self.outd().await,
+            Inir => self.inir().await,
+            Otir => self.otir().await,
+            Indr => self.indr().await,
+            Otdr => self.otdr().await,
+            Ldd => self.ldd().await,
+            Cpd => self.cpd().await,
+            Ldi => self.ldi().await,
+            Cpi => self.cpi().await,
+            Lddr => self.lddr().await,
+            Cpdr => self.cpdr().await,
+            Ldir => self.ldir().await,
+            Cpir => self.cpir().await,
             Inva => self.nop(),
         };
     }
 
-    /// Handles clock synchronization given a step in execution represented by a `ClockTick`,
-    /// inserting idle states as necessary.
-    pub fn tick(&mut self, tick: ClockTick) {
-        // Insert an edge tick if the specified tick is longer.
-        if tick != ClockTick::ClockEdge && self.clock.clock_edge == ClockEdge::Rising {
-            self.tick(ClockTick::ClockEdge);
-        }
-
-        // Advance the clock.
-        self.clock.tick(tick);
-        // Update the CLK signal, which oscillates with the clock edge.
-        // Since we still have steps that are larger than a single clock edge,
-        // the value is not perfectly synchronized.
-        self.pins.clk.set(self.clock.clock_edge == ClockEdge::Falling);
-        // Update the memory refresh edge counter and signal.
-        // Since it always lasts 2 clock cycles regardless of machine cycle duration,
-        // it is easier to count down its duration here than externally.
-        if self.pins.rfsh.get() {
-            self.refresh_counter -= ClockEdges(1);
-            self.pins.rfsh.set(self.refresh_counter > ClockEdges(0));
-        }
-        // Synchronize the system.
-        (self.sync)(ClockEdges(1), &self.pins); // This is always a single edge, since we split up longer cycles.
-
-        // Release the system bus at the end of a machine cycle if it was requested,
-        // and wait for it to become available again.
-        if tick == ClockTick::MachineCycle || tick == ClockTick::InstructionCycle {
-            while self.busrq {
-                self.busrq = self.pins.busrq.get();
-                // address bus, data bus, mreq, rd, wr, iorq, rfsh [tristate control signals] in high impedance
-                self.pins.busack.set(true);
-                // Synchronize without ticking the clock, as those states are not part of an actual machine cycle.
-                // Keeping the clock in sync with canonical instruction timing without added delays makes testing
-                // and WAIT state insertion easier.
-                self.idle_cycle();
-            }
-            // This occurs on the falling edge of the final clock period.
-            self.pins.busack.set(false);
-        } else if self.clock.clock_edge == ClockEdge::Rising {
-            // Sample BUSRQ and INT input lines on the rising edge of the clock.
-            // The correct time to sample these lines is on the rising edge of the last clock of every machine cycle.
-            // Since machine cycles can vary in length, and the length is not calculated in advance,
-            // determining the exact time to sample the input lines is difficult.
-            // Instead, sample the input lines with each rising edge of the clock. When execution of the machine
-            // cycle completes and the generator is exhausted, the final sampled value will be correct.
-            self.busrq = self.pins.busrq.get();
-            self.int = if self.iff1 { self.pins.int.get() } else { false };
-        } else if self.clock.clock_cycle == 2 {
-            // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
-            // I/O operations always insert automatic WAIT states before sampling the WAIT line.
-            if self.int_ack && self.pins.m1.get() {
-                // Interrupt acknowledge cycles insert two automatic WAIT states.
-                self.idle_edge();
-                // The IORQ line is pulled low with the falling edge of the first WAIT cycle. This signals to the
-                // interrupting device that the data bus is ready for data transfer.
-                self.pins.iorq.set(true);
-                self.idle_edge();
-                self.idle_cycle();
-            } else if self.pins.iorq.get() {
-                // Regular I/O operations insert one automatic WAIT state.
-                self.idle_cycle();
-            }
-            // Finally, add WAIT cycles while external devices are pulling that line.
-            if self.pins.iorq.get() || self.pins.mreq.get() {
-                while self.pins.wait.get() {
-                    self.idle_cycle();
-                }
-            }
-        }
-    }
-
-    /// Synchronizes the system for one clock cycle without advancing the CPU's internal clock.
-    /// This is used for states that are not part of canonical instruction timing,
-    /// such as WAIT states and cycles during which the system bus is released.
-    fn idle_cycle(&mut self) {
-        self.idle_edge();
-        self.idle_edge();
-    }
-
-    /// Synchronizes the system for one clock edge without advancing the CPU's internal clock.
-    fn idle_edge(&mut self) {
-        self.pins.clk.set(!self.pins.clk.get());
-        (self.sync)(ClockEdges(1), &self.pins);
-    }
-
-    /// Runs the CPU for a single fetch-decode-execute cycle.
-    pub fn step(&mut self) {
+    /// Runs a single instruction or interrupt response.
+    ///
+    /// The function is suspended until the next clock edge whenever the CPU is done with the current one. The first time
+    /// it is polled, it waits for the rising edge that marks the beginning of the instruction, and it completes upon
+    /// being polled for the falling edge of its last clock cycle.
+    pub async fn execute(&mut self) {
         // Fetch and decode the next instruction.
-        self.fetch_decode_instruction();
+        self.fetch_decode_instruction().await;
 
-        // An instruction has been decoded, now execute it. At this time we are still in M1.
-        self.execute_instruction();
+        // An instruction has been decoded, now execute it.
+        self.execute_instruction().await;
 
-        // If an interrupt is triggered (and sampled) during the instruction,
-        // IFF1 and HALT are cleared on the falling edge of its last clock period.
-        // The clock must be on the rising edge here, as a pulse occurring on the
-        // NMI line on the falling edge of the clock should be accepted only after
-        // the following instruction.
-        if self.pins.nmi.triggered() || self.int {
-            // Set the interrupt acknowledge flags and clear the internal INT flip-flop.
+        // Interrupt requests are sampled on the rising edge of the last clock cycle of the instruction,
+        // then IFF1 and HALT are cleared on its falling edge. Therefore, a pulse occurring on the NMI line
+        // on or after the falling edge is only accepted after the following instruction.
+        if self.nmi || self.int {
+            // Non-maskable interrupts have priority over maskable ones.
             // The NMI edge detection is only reset once the response is complete.
-            self.nmi_ack = self.pins.nmi.triggered();
+            self.nmi_ack = self.nmi;
             self.int_ack = !self.nmi_ack;
-            self.int = false;
 
             // Clear IFF1 and the HALT line. IFF2 is only cleared by maskable interrupts.
             // Some documentation states that IFF1 is copied to IFF2 when an NMI is accepted. If that were
@@ -467,39 +370,75 @@ impl Z80<'_> {
             self.iff1 = false;
             self.pins.halt.set(false);
         }
+    }
 
-        // Finalize the instruction. This is done at the very end of execution to
-        // avoid relying on instruction implementations to close out the M1 cycle,
-        // while allowing them to extend it past the opcode/operand fetch-decode step.
-        // This tick resets the clock instead of incrementing the machine cycle count.
-        self.tick(ClockTick::InstructionCycle);
+    /// Runs a single instruction or interrupt response to completion.
+    ///
+    /// The given function is called after every clock edge, so that other devices can react to the outputs of the CPU and
+    /// drive its inputs, which are sampled on the following edges. At a minimum, it should respond to memory accesses.
+    pub fn step(&mut self, on_clock_edge: impl FnMut(&PinSet)) {
+        let pins = self.pins.clone();
+        drive(&pins, self.execute(), on_clock_edge);
     }
 }
+
+/// Drives an operation of the CPU to completion, while toggling the CLK line and calling the given
+/// function on every clock edge.
+fn drive<T>(
+    pins: &PinSet,
+    operation: impl Future<Output = T>,
+    mut on_clock_edge: impl FnMut(&PinSet),
+) -> T {
+    let mut operation = pin!(operation);
+    // The operation is always polled for the next clock edge, so it does not need to be woken up.
+    let mut context = Context::from_waker(Waker::noop());
+
+    // Operations begin by waiting for a clock edge, unless they do not take any time.
+    let mut state = operation.as_mut().poll(&mut context);
+    loop {
+        if let Poll::Ready(output) = state {
+            return output;
+        }
+
+        pins.clk.set(!pins.clk.get());
+        state = operation.as_mut().poll(&mut context);
+        on_clock_edge(pins);
+    }
+}
+
+/// Runs an operation of the CPU in a test system to completion, for instance `run!(cpu.ld(source, destination))`.
+#[cfg(test)]
+macro_rules! run {
+    ($system:ident.$operation:ident($($argument:expr),* $(,)?)) => {{
+        let System { cpu, bus } = &mut $system;
+        let pins = cpu.pins.clone();
+        $crate::cpu::drive(&pins, cpu.$operation($($argument),*), |pins| bus.update(pins))
+    }};
+}
+#[cfg(test)]
+use run;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::System;
 
     #[test]
     fn step_cpu() {
-        let mut cpu: Z80 = Z80::default();
-        let mut total_edges = ClockEdges(0);
-        cpu.sync = Box::new(|edges, _| {
-            total_edges += edges;
-        });
-        cpu.memory.write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
+        let mut cpu = System::default();
+        cpu.bus.memory.write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
         cpu.step();
-        drop(cpu);
-        assert_eq!(ClockEdges::from_cycles(4), total_edges);
+        assert_eq!(4, cpu.bus.elapsed_cycles());
     }
 
     #[test]
     fn run_instruction() {
         let opcode = [0x04]; // INC B
 
-        let mut cpu: Z80 = Z80::default();
+        let mut cpu = System::default();
         for i in 0..opcode.len() {
-            cpu.memory
+            cpu.bus
+                .memory
                 .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
         }
 
@@ -512,11 +451,12 @@ mod tests {
     fn run_infinite_loop() {
         let opcode = [0x18, 0xFE]; // JR -2
 
-        let mut cpu: Z80 = Z80::default();
+        let mut cpu = System::default();
         cpu.registers[RegisterPairType::PC] = 0;
 
         for i in 0..opcode.len() {
-            cpu.memory
+            cpu.bus
+                .memory
                 .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
         }
 
@@ -529,11 +469,12 @@ mod tests {
     fn run_halted() {
         let opcode = [0x76]; // HALT
 
-        let mut cpu: Z80 = Z80::default();
+        let mut cpu = System::default();
         cpu.registers[RegisterPairType::PC] = 0;
 
         for i in 0..opcode.len() {
-            cpu.memory
+            cpu.bus
+                .memory
                 .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
         }
 

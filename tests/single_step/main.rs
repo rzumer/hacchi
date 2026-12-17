@@ -7,10 +7,13 @@
 //! The suite is over 1 GB in size, so it is not included in this repository. The path to the directory that contains
 //! the JSON files must be set in the `SINGLE_STEP_TESTS` environment variable.
 
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::System;
 use dez80::register::{RegisterPairType::*, SingleRegisterType::*};
-use hacchi::cpu::{ClockEdges, Z80};
 use serde::Deserialize;
-use std::{cell::Cell, env, fs, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 use test_case::test_case;
 
 /// The state of the CPU and of the relevant memory locations.
@@ -60,15 +63,14 @@ struct Test {
 
 /// Runs a single test case, and returns a list of differences with the expected state.
 fn run_test(test: &Test) -> Vec<String> {
-    let edges = Cell::new(0);
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
 
     // The state of the Q factor is internal to the CPU, so it can only be set by running an instruction
     // that affects the flags. It is reset by default.
     if test.initial.q != 0 {
-        cpu.memory.write_byte(0, 0xB7); // OR A
+        cpu.bus.memory.write_byte(0, 0xB7); // OR A
         cpu.step();
-        cpu.memory.write_byte(0, 0x00);
+        cpu.bus.memory.write_byte(0, 0x00);
     }
 
     let state = &test.initial;
@@ -104,15 +106,15 @@ fn run_test(test: &Test) -> Vec<String> {
     cpu.iff2 = state.iff2 != 0;
     cpu.interrupt_mode = state.im;
     for &(address, value) in &state.ram {
-        cpu.memory.write_byte(address, value);
+        cpu.bus.memory.write_byte(address, value);
     }
     for PortAccess(address, value, r#type) in &test.ports {
         if r#type == "r" {
-            cpu.ports[*address as usize & 0xFF] = *value;
+            cpu.bus.ports[*address as usize & 0xFF] = *value;
         }
     }
 
-    cpu.sync = Box::new(|ClockEdges(elapsed), _| edges.set(edges.get() + elapsed));
+    cpu.bus.elapsed_edges = 0;
     cpu.step();
 
     let mut differences = vec![];
@@ -154,15 +156,19 @@ fn run_test(test: &Test) -> Vec<String> {
     check("IFF2", state.iff2.into(), cpu.iff2.into());
     check("IM", state.im.into(), cpu.interrupt_mode.into());
     for &(address, expected) in &state.ram {
-        check(&format!("({address:04X})"), expected.into(), cpu.memory.read_byte(address).into());
+        check(
+            &format!("({address:04X})"),
+            expected.into(),
+            cpu.bus.memory.read_byte(address).into(),
+        );
     }
     for PortAccess(address, expected, r#type) in &test.ports {
         if r#type == "w" {
-            let actual = cpu.ports[*address as usize & 0xFF];
+            let actual = cpu.bus.ports[*address as usize & 0xFF];
             check(&format!("port {address:04X}"), (*expected).into(), actual.into());
         }
     }
-    check("clock cycles", test.cycles.len(), edges.get() / 2);
+    check("clock cycles", test.cycles.len(), cpu.bus.elapsed_cycles());
 
     differences
 }

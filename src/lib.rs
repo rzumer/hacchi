@@ -1,6 +1,9 @@
-extern crate derive_more;
-extern crate dez80;
-extern crate num_traits;
-
 pub mod cpu;
 pub mod memory;
+
+// Test utilities are shared between unit and integration tests.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
+extern crate self as hacchi;

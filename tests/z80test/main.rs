@@ -1,6 +1,10 @@
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::System;
 use dez80::instruction::Operand;
 use dez80::register::{RegisterPairType, SingleRegisterType};
-use hacchi::cpu::{Z80Variant, Z80};
+use hacchi::cpu::Z80Variant;
 use image::io::Reader as ImageReader;
 use image::{GenericImage, GenericImageView, ImageBuffer, ImageFormat, Rgb, RgbImage};
 use std::io::Cursor;
@@ -23,7 +27,7 @@ const Z80CCFSCR_REF_ST_CMOS: &[u8] = include_bytes!("img/z80ccfscr-st-cmos.png")
 const Z80CCFSCR_REF_ZILOG: &[u8] = include_bytes!("img/z80ccfscr-zilog.png");
 
 /// Compare ZX Spectrum screen memory contents with a reference image and ensure they match.
-fn compare_screen_memory(cpu: &Z80, reference_image: &[u8]) {
+fn compare_screen_memory(cpu: &System, reference_image: &[u8]) {
     const SCREEN_WIDTH: u32 = 256;
     const SCREEN_HEIGHT: u32 = 192;
 
@@ -41,8 +45,8 @@ fn compare_screen_memory(cpu: &Z80, reference_image: &[u8]) {
                 | y << 8 & 0b00000111_00000000
                 | x >> 3 & 0b00000000_00011111;
             let colour_attr_addr = 0x5800 + (y >> 3) * (SCREEN_WIDTH >> 3) + (x >> 3);
-            let bitmap = cpu.memory.read_byte(bitmap_addr as u16);
-            let colour_attr = cpu.memory.read_byte(colour_attr_addr as u16);
+            let bitmap = cpu.bus.memory.read_byte(bitmap_addr as u16);
+            let colour_attr = cpu.bus.memory.read_byte(colour_attr_addr as u16);
 
             // Decode the pixel properties to determine the RGB values.
             let pixel_on = bitmap & (0b1000_0000 >> (x % 8)) != 0;
@@ -91,19 +95,18 @@ fn compare_screen_memory(cpu: &Z80, reference_image: &[u8]) {
 fn run_exerciser_test(
     input_bytes: &[u8],
     pc_start: u16,
-    mut cpu_init: impl FnMut(&mut Z80),
+    mut cpu_init: impl FnMut(&mut System),
 ) -> Result<(), &str> {
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
     cpu.reset();
 
     // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this value.
-    cpu.memory.chips.get_mut("RAM").unwrap()[0x8000..input_bytes.len() + 0x8000]
-        .copy_from_slice(input_bytes);
+    cpu.bus.memory[0x8000..input_bytes.len() + 0x8000].copy_from_slice(input_bytes);
     // Set the RET opcode at ROM memory locations called by the program so that it can resume.
     // 0x10 is the location of the print A character routine in the ZX Spectrum ROM, which we emulate.
-    cpu.memory.write_byte(0x10, 0xC9);
+    cpu.bus.memory.write_byte(0x10, 0xC9);
     // 0x1601 is the location of the channel open routine in the ZX Spectrum ROM, which we ignore.
-    cpu.memory.write_byte(0x1601, 0xC9);
+    cpu.bus.memory.write_byte(0x1601, 0xC9);
     cpu.registers[RegisterPairType::PC] = pc_start; // Test start program location
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
     cpu_init(&mut cpu);
@@ -129,8 +132,8 @@ fn run_exerciser_test(
             // Per the same source, bits 0-4 default to set and are reset based on keyboard
             // input, which we ignore, and bits 5-7 are always set, so we need to set every
             // bit, except the EAR input bit which is set based on the above logic.
-            let ear_in = cpu.ports[0xFE] & 0b0001_1000 == 0; // true if the EAR input should activate
-            cpu.ports[0xFE] = 0b1011_1111 | (!ear_in as u8) << 6; // invert the boolean since bits are active-low
+            let ear_in = cpu.bus.ports[0xFE] & 0b0001_1000 == 0; // true if the EAR input should activate
+            cpu.bus.ports[0xFE] = 0b1011_1111 | (!ear_in as u8) << 6; // invert the boolean since bits are active-low
         }
 
         match cpu.registers[RegisterPairType::PC] {
@@ -378,7 +381,7 @@ fn z80test_standard(test_idx: usize) {
         005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
         _ => Z80Variant::NMOS,
     };
-    let init = |cpu: &mut Z80| {
+    let init = |cpu: &mut System| {
         cpu.variant = cpu_variant;
         cpu.registers[RegisterPairType::HL] = 0x887A + 2 * test_idx as u16; // Test location lookup table entry
         cpu.registers[SingleRegisterType::C] = test_idx as u8; // Test case number (zero-indexed)
@@ -392,7 +395,7 @@ fn z80test_standard(test_idx: usize) {
         // The 0xFE port is set during each test case, but it is validated beforehand for IN tests.
         // The order of operations doesn't matter when all tests run sequentially, but since we
         // jump to test cases directly, we need to initialize it here.
-        cpu.ports[0xFE] = 0b1011_1111;
+        cpu.bus.ports[0xFE] = 0b1011_1111;
     };
 
     if let Err(err) = run_exerciser_test(&Z80FULL[TAP_OFFSET..], 0x803D, init) {
@@ -580,7 +583,7 @@ fn z80test_ccf(test_idx: usize) {
         005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
         _ => Z80Variant::NMOS,
     };
-    let init = |cpu: &mut Z80| {
+    let init = |cpu: &mut System| {
         cpu.variant = cpu_variant;
         cpu.registers[RegisterPairType::HL] = 0x887F + 2 * test_idx as u16; // Test location lookup table entry
         cpu.registers[SingleRegisterType::C] = test_idx as u8; // Test case number (zero-indexed)
@@ -594,7 +597,7 @@ fn z80test_ccf(test_idx: usize) {
         // The 0xFE port is set during each test case, but it is validated beforehand for IN tests.
         // The order of operations doesn't matter when all tests run sequentially, but since we
         // jump to test cases directly, we need to initialize it here.
-        cpu.ports[0xFE] = 0b1011_1111;
+        cpu.bus.ports[0xFE] = 0b1011_1111;
     };
 
     if let Err(err) = run_exerciser_test(&Z80CCF[TAP_OFFSET..], 0x803C, init) {
@@ -610,17 +613,16 @@ fn z80test_ccf(test_idx: usize) {
 fn z80test_ccfscr(variant: Z80Variant) {
     const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
 
-    let mut cpu = Z80::default();
+    let mut cpu = System::default();
     cpu.variant = variant;
     cpu.reset();
 
     // Truncate the start bytes, which contain the loader and TAP headers.
     let input_bytes = &Z80CCFSCR[TAP_OFFSET..];
     // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this value.
-    cpu.memory.chips.get_mut("RAM").unwrap()[0x8000..input_bytes.len() + 0x8000]
-        .copy_from_slice(input_bytes);
+    cpu.bus.memory[0x8000..input_bytes.len() + 0x8000].copy_from_slice(input_bytes);
     // Set the default colour attribute for the screen.
-    cpu.memory.chips.get_mut("RAM").unwrap()[0x5800..0x5B00].fill(0b00111000);
+    cpu.bus.memory[0x5800..0x5B00].fill(0b00111000);
     cpu.registers[RegisterPairType::PC] = 0x8000; // Program start location
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
 
@@ -806,7 +808,7 @@ fn z80test_memptr(test_idx: usize) {
         005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
         _ => Z80Variant::NMOS,
     };
-    let init = |cpu: &mut Z80| {
+    let init = |cpu: &mut System| {
         cpu.variant = cpu_variant;
         cpu.registers[RegisterPairType::HL] = 0x887A + 2 * test_idx as u16; // Test location lookup table entry
         cpu.registers[SingleRegisterType::C] = test_idx as u8; // Test case number (zero-indexed)
@@ -820,7 +822,7 @@ fn z80test_memptr(test_idx: usize) {
         // The 0xFE port is set during each test case, but it is validated beforehand for IN tests.
         // The order of operations doesn't matter when all tests run sequentially, but since we
         // jump to test cases directly, we need to initialize it here.
-        cpu.ports[0xFE] = 0b1011_1111;
+        cpu.bus.ports[0xFE] = 0b1011_1111;
     };
 
     if let Err(err) = run_exerciser_test(&Z80MEMPTR[TAP_OFFSET..], 0x803F, init) {
