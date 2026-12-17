@@ -764,7 +764,7 @@ fn test_instruction_duration(opcode: &[u8], expected: usize) {
     }
 
     let mut total_edges = ClockEdges(0);
-    cpu.sync = Box::new(|edges| {
+    cpu.sync = Box::new(|edges, _| {
         total_edges += edges;
     });
     cpu.step();
@@ -794,7 +794,7 @@ fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
     }
 
     let mut total_edges = ClockEdges(0);
-    cpu.sync = Box::new(|edges| {
+    cpu.sync = Box::new(|edges, _| {
         total_edges += edges;
     });
     cpu.step();
@@ -823,7 +823,7 @@ fn test_instruction_duration_bcz_early_exit(opcode: &[u8], expected: usize) {
     }
 
     let mut total_edges = ClockEdges(0);
-    cpu.sync = Box::new(|edges| {
+    cpu.sync = Box::new(|edges, _| {
         total_edges += edges;
     });
     cpu.step();

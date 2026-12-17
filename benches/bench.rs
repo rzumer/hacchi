@@ -18,7 +18,7 @@ fn bench_instruction_cycle(c: &mut Criterion) {
         let mut cpu = Z80::default();
         let instruction_bytes = instruction.to_bytes();
         let mut total_edges = ClockEdges(0);
-        cpu.sync = Box::new(|edges| {
+        cpu.sync = Box::new(|edges, _| {
             total_edges += edges;
         });
         cpu.memory.chips.get_mut("RAM").unwrap()[..instruction_bytes.len()]
@@ -68,7 +68,7 @@ fn bench_execute_instruction(c: &mut Criterion) {
         let mut cpu = Z80::default();
         let instruction_bytes = instruction.to_bytes();
         let mut total_edges = ClockEdges(0);
-        cpu.sync = Box::new(|edges| {
+        cpu.sync = Box::new(|edges, _| {
             total_edges += edges;
         });
         cpu.memory.chips.get_mut("RAM").unwrap()[..instruction_bytes.len()]
