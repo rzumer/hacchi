@@ -18,6 +18,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `dma` | 8257 DMA controller |
 | `usart` | 8251 serial interface |
 | `memory` | ROM and RAM chips, and their mapping |
+| `monitor` | Color monitor |
 | `pc8001` | The machine that connects them |
 
 The machine can run N-BASIC, but does not have a picture, sound, or cassette interface yet.
