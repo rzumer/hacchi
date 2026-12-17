@@ -643,6 +643,25 @@ fn test_nmi_during_int_response() {
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
 }
 
+/// Validates the P/V flag after LD A,I when interrupts are requested during the instruction.
+/// Only maskable interrupts clear IFF2, and non-maskable ones have priority over them.
+#[test_case(false, false, true; "no interrupt")]
+#[test_case(true, false, false; "INT")]
+#[test_case(false, true, true; "NMI")]
+#[test_case(true, true, true; "both")]
+fn test_ld_a_i_parity(int: bool, nmi: bool, expected: bool) {
+    let mut cpu = System::default();
+    cpu.iff1 = true;
+    cpu.iff2 = true;
+    cpu.bus.memory[..2].copy_from_slice(&[0xED, 0x57]); // LD A, I
+    cpu.pins.int.set(int);
+    cpu.pins.nmi.set(nmi);
+    cpu.step();
+    assert_eq!(int && !nmi, cpu.int_ack);
+    assert_eq!(nmi, cpu.nmi_ack);
+    assert_eq!(expected, cpu.registers.flag(Flag::PV));
+}
+
 #[test]
 fn test_reset_clears_interrupt_state() {
     let mut cpu = System::default();
