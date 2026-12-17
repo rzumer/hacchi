@@ -24,8 +24,7 @@ impl ConditionExt for Condition {
 
 impl Z80<'_> {
     fn set_sign_flag(&mut self, value: u8) {
-        self.registers
-            .set_flag(Flag::SIGN, value & 0b1000_0000 != 0);
+        self.registers.set_flag(Flag::SIGN, value & 0b1000_0000 != 0);
         self.flag_state = FlagState::Assigned;
     }
 
@@ -35,16 +34,13 @@ impl Z80<'_> {
     }
 
     fn set_parity_flag(&mut self, value: u8) {
-        self.registers
-            .set_flag(Flag::PARITY, value.count_ones() & 1 == 0);
+        self.registers.set_flag(Flag::PARITY, value.count_ones() & 1 == 0);
         self.flag_state = FlagState::Assigned;
     }
 
     fn set_bit_flags(&mut self, value: u8) {
-        self.registers
-            .set_flag(Flag::BIT5, value & 0b0010_0000 != 0);
-        self.registers
-            .set_flag(Flag::BIT3, value & 0b0000_1000 != 0);
+        self.registers.set_flag(Flag::BIT5, value & 0b0010_0000 != 0);
+        self.registers.set_flag(Flag::BIT3, value & 0b0000_1000 != 0);
         self.flag_state = FlagState::Assigned;
     }
 
@@ -265,9 +261,8 @@ impl Z80<'_> {
             }
             MemoryIndexedBitAndRegister(reg_in, idx, bit, reg_out) => {
                 self.write_octet(MemoryIndexedBit(reg_in, idx, bit), value);
-                let new_value = self
-                    .memory
-                    .read_byte((self.registers[reg_in] as i32 + idx as i32) as u16);
+                let new_value =
+                    self.memory.read_byte((self.registers[reg_in] as i32 + idx as i32) as u16);
                 self.write_octet(RegisterImplied(reg_out), new_value);
             }
             PortDirect(val) => {
@@ -652,8 +647,7 @@ impl Z80<'_> {
         let new_value = current_value << 1 | current_carry as u8;
         self.registers[A] = new_value;
 
-        self.registers
-            .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_bit_flags(new_value);
@@ -672,8 +666,7 @@ impl Z80<'_> {
         let new_value = current_value << 1 | self.registers.flag(Flag::CARRY) as u8;
         self.write_octet(destination, new_value);
 
-        self.registers
-            .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
@@ -802,8 +795,7 @@ impl Z80<'_> {
         let new_value = current_value << 1;
         self.write_octet(destination, new_value);
 
-        self.registers
-            .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
@@ -826,8 +818,7 @@ impl Z80<'_> {
         let new_value = (current_value << 1) | 1;
         self.write_octet(destination, new_value);
 
-        self.registers
-            .set_flag(Flag::CARRY, (current_value >> 7) != 0);
+        self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
         self.set_sign_flag(new_value);
@@ -972,11 +963,9 @@ impl Z80<'_> {
         match destination {
             RegisterImplied(_) => {
                 let values = (self.read_octet(source), self.read_octet(destination));
-                let (new_value, mut overflow) = values.1.overflowing_add(
-                    values
-                        .0
-                        .wrapping_add(self.registers.flag(Flag::CARRY) as u8),
-                );
+                let (new_value, mut overflow) = values
+                    .1
+                    .overflowing_add(values.0.wrapping_add(self.registers.flag(Flag::CARRY) as u8));
                 if new_value == values.1 && self.registers.flag(Flag::C) {
                     overflow = true;
                 }
@@ -1011,9 +1000,7 @@ impl Z80<'_> {
                 self.tick(ClockCycle);
                 self.tick(ClockCycle);
                 let (new_value, mut overflow) = values.1.overflowing_add(
-                    values
-                        .0
-                        .wrapping_add(self.registers.flag(Flag::CARRY) as u16),
+                    values.0.wrapping_add(self.registers.flag(Flag::CARRY) as u16),
                 );
                 if new_value == values.1 && self.registers.flag(Flag::C) {
                     overflow = true;
@@ -1049,14 +1036,11 @@ impl Z80<'_> {
             Flag::HALF_CARRY,
             (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
         );
-        self.registers.set_flag(
-            Flag::OVERFLOW,
-            (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0,
-        );
+        self.registers
+            .set_flag(Flag::OVERFLOW, (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0);
         self.set_zero_flag(new_value);
         self.set_sign_flag(new_value);
-        self.registers
-            .set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
+        self.registers.set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
         self.registers.set_flag(Flag::SUBTRACT, true);
         self.set_bit_flags(new_value);
     }
@@ -1180,16 +1164,13 @@ impl Z80<'_> {
         let values = (self.read_octet(source), self.registers[A]);
         let result = values.1.wrapping_sub(values.0);
 
-        self.registers
-            .set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
+        self.registers.set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
         self.registers.set_flag(
             Flag::HALF_CARRY,
             (values.0 ^ values.1 ^ result) & (Flag::HALF_CARRY as u8) != 0,
         );
-        self.registers.set_flag(
-            Flag::OVERFLOW,
-            (values.0 ^ values.1) & (values.1 ^ result) & 0x80 != 0,
-        );
+        self.registers
+            .set_flag(Flag::OVERFLOW, (values.0 ^ values.1) & (values.1 ^ result) & 0x80 != 0);
         self.registers.set_flag(Flag::SUBTRACT, true);
         self.set_sign_flag(result);
         self.set_zero_flag(result);
@@ -1246,19 +1227,13 @@ impl Z80<'_> {
         let subtract = self.registers.flag(Flag::SUBTRACT);
 
         if current_value & 0x0F > 0x09 || self.registers.flag(Flag::HALF_CARRY) {
-            new_value = if subtract {
-                new_value.wrapping_sub(0x06)
-            } else {
-                new_value.wrapping_add(0x06)
-            };
+            new_value =
+                if subtract { new_value.wrapping_sub(0x06) } else { new_value.wrapping_add(0x06) };
         }
 
         if current_value > 0x99 || self.registers.flag(Flag::CARRY) {
-            new_value = if subtract {
-                new_value.wrapping_sub(0x60)
-            } else {
-                new_value.wrapping_add(0x60)
-            };
+            new_value =
+                if subtract { new_value.wrapping_sub(0x60) } else { new_value.wrapping_add(0x60) };
         }
 
         // set the carry flag if needed, but do not clear it otherwise
@@ -1527,10 +1502,7 @@ impl Z80<'_> {
         self.tick(ClockCycle);
         self.tick(ClockCycle);
         self.tick(ClockCycle);
-        self.write_octet(
-            MemoryIndirect(HL),
-            mem_value << 4 | self.registers[A] & 0x0F,
-        );
+        self.write_octet(MemoryIndirect(HL), mem_value << 4 | self.registers[A] & 0x0F);
 
         self.registers[A] = self.registers[A] & 0xF0 | mem_value >> 4;
 
@@ -1581,8 +1553,7 @@ impl Z80<'_> {
 
         // A temporary value often named "t" or "tmp", which affects carry and parity flags.
         let (tmp, overflow) = mem_value.overflowing_add(self.registers[L]);
-        self.registers
-            .set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
+        self.registers.set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
         self.registers.set_flag(Flag::CARRY, overflow);
         self.registers.set_flag(Flag::HALF_CARRY, overflow);
         self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
@@ -1609,10 +1580,7 @@ impl Z80<'_> {
                 let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
                 if self.registers.flag(Flag::CARRY) {
                     if self.registers.flag(Flag::SUBTRACT) {
-                        (
-                            parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111,
-                            b_low_nibble == 0,
-                        )
+                        (parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111, b_low_nibble == 0)
                     } else {
                         (
                             parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
@@ -1620,10 +1588,7 @@ impl Z80<'_> {
                         )
                     }
                 } else {
-                    (
-                        parity_mask ^ b_low_nibble & 0b0111,
-                        self.registers.flag(Flag::HALF_CARRY),
-                    )
+                    (parity_mask ^ b_low_nibble & 0b0111, self.registers.flag(Flag::HALF_CARRY))
                 }
             };
             self.set_parity_flag(parity);
@@ -1648,11 +1613,8 @@ impl Z80<'_> {
         self.set_bit_flags(self.registers[B]);
 
         // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let (tmp, overflow) = self.registers[C]
-            .wrapping_sub(1)
-            .overflowing_add(port_value);
-        self.registers
-            .set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
+        let (tmp, overflow) = self.registers[C].wrapping_sub(1).overflowing_add(port_value);
+        self.registers.set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
         self.registers.set_flag(Flag::CARRY, overflow);
         self.registers.set_flag(Flag::HALF_CARRY, overflow);
         self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
@@ -1679,10 +1641,7 @@ impl Z80<'_> {
                 let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
                 if self.registers.flag(Flag::CARRY) {
                     if self.registers.flag(Flag::SUBTRACT) {
-                        (
-                            parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111,
-                            b_low_nibble == 0,
-                        )
+                        (parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111, b_low_nibble == 0)
                     } else {
                         (
                             parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
@@ -1690,10 +1649,7 @@ impl Z80<'_> {
                         )
                     }
                 } else {
-                    (
-                        parity_mask ^ b_low_nibble & 0b0111,
-                        self.registers.flag(Flag::HALF_CARRY),
-                    )
+                    (parity_mask ^ b_low_nibble & 0b0111, self.registers.flag(Flag::HALF_CARRY))
                 }
             };
             self.set_parity_flag(parity);
@@ -1719,8 +1675,7 @@ impl Z80<'_> {
 
         // A temporary value often named "t" or "tmp", which affects carry and parity flags.
         let (tmp, overflow) = mem_value.overflowing_add(self.registers[L]);
-        self.registers
-            .set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
+        self.registers.set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
         self.registers.set_flag(Flag::CARRY, overflow);
         self.registers.set_flag(Flag::HALF_CARRY, overflow);
         self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
@@ -1747,10 +1702,7 @@ impl Z80<'_> {
                 let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
                 if self.registers.flag(Flag::CARRY) {
                     if self.registers.flag(Flag::SUBTRACT) {
-                        (
-                            parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111,
-                            b_low_nibble == 0,
-                        )
+                        (parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111, b_low_nibble == 0)
                     } else {
                         (
                             parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
@@ -1758,10 +1710,7 @@ impl Z80<'_> {
                         )
                     }
                 } else {
-                    (
-                        parity_mask ^ b_low_nibble & 0b0111,
-                        self.registers.flag(Flag::HALF_CARRY),
-                    )
+                    (parity_mask ^ b_low_nibble & 0b0111, self.registers.flag(Flag::HALF_CARRY))
                 }
             };
             self.set_parity_flag(parity);
@@ -1786,11 +1735,8 @@ impl Z80<'_> {
         self.set_bit_flags(self.registers[B]);
 
         // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let (tmp, overflow) = self.registers[C]
-            .wrapping_add(1)
-            .overflowing_add(port_value);
-        self.registers
-            .set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
+        let (tmp, overflow) = self.registers[C].wrapping_add(1).overflowing_add(port_value);
+        self.registers.set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
         self.registers.set_flag(Flag::CARRY, overflow);
         self.registers.set_flag(Flag::HALF_CARRY, overflow);
         self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
@@ -1817,10 +1763,7 @@ impl Z80<'_> {
                 let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
                 if self.registers.flag(Flag::CARRY) {
                     if self.registers.flag(Flag::SUBTRACT) {
-                        (
-                            parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111,
-                            b_low_nibble == 0,
-                        )
+                        (parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111, b_low_nibble == 0)
                     } else {
                         (
                             parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
@@ -1828,10 +1771,7 @@ impl Z80<'_> {
                         )
                     }
                 } else {
-                    (
-                        parity_mask ^ b_low_nibble & 0b0111,
-                        self.registers.flag(Flag::HALF_CARRY),
-                    )
+                    (parity_mask ^ b_low_nibble & 0b0111, self.registers.flag(Flag::HALF_CARRY))
                 }
             };
             self.set_parity_flag(parity);
@@ -1866,8 +1806,7 @@ impl Z80<'_> {
 
         self.registers.set_flag(Flag::BIT5, new_value & 0x02 != 0);
         self.registers.set_flag(Flag::BIT3, new_value & 0x08 != 0);
-        self.registers
-            .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
+        self.registers.set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
     }
 
     pub fn cpdr(&mut self) {
@@ -1905,8 +1844,7 @@ impl Z80<'_> {
         self.registers[BC] = self.registers[BC].wrapping_sub(1);
         self.tick(ClockCycle);
 
-        self.registers
-            .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
+        self.registers.set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
     }
 
     pub fn lddr(&mut self) {
@@ -1954,8 +1892,7 @@ impl Z80<'_> {
 
         self.registers.set_flag(Flag::BIT5, new_value & 0x02 != 0);
         self.registers.set_flag(Flag::BIT3, new_value & 0x08 != 0);
-        self.registers
-            .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
+        self.registers.set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
     }
 
     pub fn cpir(&mut self) {
@@ -1993,8 +1930,7 @@ impl Z80<'_> {
         self.registers[BC] = self.registers[BC].wrapping_sub(1);
         self.tick(ClockCycle);
 
-        self.registers
-            .set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
+        self.registers.set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
     }
 
     pub fn ldir(&mut self) {
@@ -2156,10 +2092,7 @@ mod tests {
         cpu.ld(RegisterImplied(I), RegisterImplied(A));
 
         assert_eq!(0x01, cpu.registers[A]);
-        assert_eq!(
-            Flag::PV as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::PV as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         // Set the Z and N flags to ensure that they are cleared.
         cpu.registers[F] = Flag::Z as u8 | Flag::N as u8;
@@ -2322,17 +2255,11 @@ mod tests {
 
         cpu.dec(RegisterImplied(A));
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.dec(RegisterImplied(B));
         assert_eq!(0x0F, cpu.registers[B]);
-        assert_eq!(
-            Flag::H as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::H as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.dec(RegisterImplied(C));
         assert_eq!(0x7F, cpu.registers[C]);
@@ -2438,10 +2365,7 @@ mod tests {
 
         cpu.rl(RegisterImplied(B));
         assert_eq!(0xFF, cpu.registers[B]);
-        assert_eq!(
-            Flag::S as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.rl(RegisterImplied(C));
         assert_eq!(0x06, cpu.registers[C]);
@@ -2500,10 +2424,7 @@ mod tests {
 
         cpu.rrc(RegisterImplied(A));
         assert_eq!(0x80, cpu.registers[A]);
-        assert_eq!(
-            Flag::S as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.rlc(RegisterImplied(A));
         assert_eq!(0x01, cpu.registers[A]);
@@ -2533,17 +2454,11 @@ mod tests {
 
         cpu.rlc(RegisterImplied(D));
         assert_eq!(0xFD, cpu.registers[D]);
-        assert_eq!(
-            Flag::S as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.rrc(RegisterImplied(D));
         assert_eq!(0xFE, cpu.registers[D]);
-        assert_eq!(
-            Flag::S as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.rrc(RegisterImplied(E));
         assert_eq!(0x88, cpu.registers[E]);
@@ -2554,10 +2469,7 @@ mod tests {
 
         cpu.rlc(RegisterImplied(E));
         assert_eq!(0x11, cpu.registers[E]);
-        assert_eq!(
-            Flag::PV as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::PV as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.rlc(RegisterImplied(H));
         assert_eq!(0x7E, cpu.registers[H]);
@@ -2724,10 +2636,7 @@ mod tests {
         cpu.registers[A] = 0x81;
         cpu.add(RegisterImplied(C), RegisterImplied(A));
         assert_eq!(0x01, cpu.registers[A]);
-        assert_eq!(
-            Flag::C as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::C as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.add(RegisterImplied(D), RegisterImplied(A));
         assert_eq!(0x00, cpu.registers[A]);
@@ -2766,10 +2675,7 @@ mod tests {
 
         cpu.add(RegisterPairImplied(DE), RegisterPairImplied(HL));
         assert_eq!(0x0103, cpu.registers[HL]);
-        assert_eq!(
-            Flag::H as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::H as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -2807,17 +2713,11 @@ mod tests {
 
         cpu.adc(RegisterImplied(C), RegisterImplied(A));
         assert_eq!(0xA2, cpu.registers[A]);
-        assert_eq!(
-            Flag::S as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.adc(RegisterImplied(D), RegisterImplied(A));
         assert_eq!(0x23, cpu.registers[A]);
-        assert_eq!(
-            Flag::C as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::C as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.adc(RegisterImplied(E), RegisterImplied(A));
         assert_eq!(0x65, cpu.registers[A]);
@@ -2825,17 +2725,11 @@ mod tests {
 
         cpu.adc(MemoryIndirect(HL), RegisterImplied(A));
         assert_eq!(0xC6, cpu.registers[A]);
-        assert_eq!(
-            Flag::S as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.adc(MemoryIndexed(IX, 0), RegisterImplied(A));
         assert_eq!(0x47, cpu.registers[A]);
-        assert_eq!(
-            Flag::C as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::C as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.adc(OctetImmediate(0x01), RegisterImplied(A));
         assert_eq!(0x49, cpu.registers[A]);
@@ -2857,10 +2751,7 @@ mod tests {
 
         cpu.sub(RegisterImplied(A));
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sub(RegisterImplied(B));
         assert_eq!(0xFF, cpu.registers[A]);
@@ -2896,10 +2787,7 @@ mod tests {
 
         cpu.sub(MemoryIndexed(IX, 0));
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sub(OctetImmediate(0x01));
         assert_eq!(0xFF, cpu.registers[A]);
@@ -2928,10 +2816,7 @@ mod tests {
 
         cpu.sbc(RegisterImplied(A), RegisterImplied(A));
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sbc(RegisterImplied(B), RegisterImplied(A));
         assert_eq!(0xFF, cpu.registers[A]);
@@ -2974,10 +2859,7 @@ mod tests {
 
         cpu.sbc(OctetImmediate(0x01), RegisterImplied(A));
         assert_eq!(0xFB, cpu.registers[A]);
-        assert_eq!(
-            Flag::S as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sbc(OctetImmediate(0xFE), RegisterImplied(A));
         assert_eq!(0xFD, cpu.registers[A]);
@@ -3015,10 +2897,7 @@ mod tests {
 
         cpu.cp(RegisterImplied(A));
         assert_eq!(0x04, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.cp(RegisterImplied(B));
         assert_eq!(0x04, cpu.registers[A]);
@@ -3061,10 +2940,7 @@ mod tests {
 
         cpu.cp(OctetImmediate(0x04));
         assert_eq!(0x04, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -3098,10 +2974,7 @@ mod tests {
         cpu.registers[A] = 0xFF;
         cpu.and(RegisterImplied(C));
         assert_eq!(0x03, cpu.registers[A]);
-        assert_eq!(
-            Flag::H as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::H as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.registers[A] = 0xFF;
         cpu.and(RegisterImplied(D));
@@ -3150,10 +3023,7 @@ mod tests {
 
         cpu.or(RegisterImplied(A));
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.or(RegisterImplied(B));
         assert_eq!(0x01, cpu.registers[A]);
@@ -3185,10 +3055,7 @@ mod tests {
 
         cpu.or(OctetImmediate(0x80));
         assert_eq!(0xFF, cpu.registers[A]);
-        assert_eq!(
-            Flag::S as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -3209,10 +3076,7 @@ mod tests {
 
         cpu.xor(RegisterImplied(A));
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.xor(RegisterImplied(B));
         assert_eq!(0x01, cpu.registers[A]);
@@ -3244,10 +3108,7 @@ mod tests {
 
         cpu.xor(OctetImmediate(0xFF));
         assert_eq!(0xAA, cpu.registers[A]);
-        assert_eq!(
-            Flag::S as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -3324,10 +3185,7 @@ mod tests {
         cpu.registers[PC] = 10;
         cpu.registers[BC] = 0xF00F;
 
-        cpu.jp(
-            RegisterPairImplied(BC),
-            Some(Condition::FlagNotSet(Flag::CARRY)),
-        );
+        cpu.jp(RegisterPairImplied(BC), Some(Condition::FlagNotSet(Flag::CARRY)));
 
         assert_eq!(0xF00F, cpu.registers[PC]);
         assert_eq!(0, cpu.registers[F]);
@@ -3339,10 +3197,7 @@ mod tests {
         cpu.registers[PC] = 10;
         cpu.registers[BC] = 0xF00F;
 
-        cpu.jp(
-            RegisterPairImplied(BC),
-            Some(Condition::FlagSet(Flag::CARRY)),
-        );
+        cpu.jp(RegisterPairImplied(BC), Some(Condition::FlagSet(Flag::CARRY)));
 
         assert_eq!(10, cpu.registers[PC]);
         assert_eq!(0, cpu.registers[F]);
@@ -3353,38 +3208,23 @@ mod tests {
         let mut cpu = Z80::default();
         cpu.registers.set_flag(Flag::Z, true);
 
-        cpu.jp(
-            ProgramCounterRelative(5),
-            Some(Condition::FlagNotSet(Flag::Z)),
-        );
+        cpu.jp(ProgramCounterRelative(5), Some(Condition::FlagNotSet(Flag::Z)));
         assert_eq!(0, cpu.registers[PC]);
         cpu.jp(ProgramCounterRelative(5), Some(Condition::FlagSet(Flag::Z)));
         assert_eq!(5, cpu.registers[PC]);
 
         cpu.registers.set_flag(Flag::Z, false);
 
-        cpu.jp(
-            ProgramCounterRelative(10),
-            Some(Condition::FlagSet(Flag::Z)),
-        );
+        cpu.jp(ProgramCounterRelative(10), Some(Condition::FlagSet(Flag::Z)));
         assert_eq!(5, cpu.registers[PC]);
-        cpu.jp(
-            ProgramCounterRelative(10),
-            Some(Condition::FlagNotSet(Flag::Z)),
-        );
+        cpu.jp(ProgramCounterRelative(10), Some(Condition::FlagNotSet(Flag::Z)));
         assert_eq!(15, cpu.registers[PC]);
 
         cpu.registers.set_flag(Flag::C, true);
 
-        cpu.jp(
-            ProgramCounterRelative(15),
-            Some(Condition::FlagNotSet(Flag::C)),
-        );
+        cpu.jp(ProgramCounterRelative(15), Some(Condition::FlagNotSet(Flag::C)));
         assert_eq!(15, cpu.registers[PC]);
-        cpu.jp(
-            ProgramCounterRelative(15),
-            Some(Condition::FlagSet(Flag::C)),
-        );
+        cpu.jp(ProgramCounterRelative(15), Some(Condition::FlagSet(Flag::C)));
         assert_eq!(30, cpu.registers[PC]);
 
         cpu.registers.set_flag(Flag::C, false);
@@ -3668,19 +3508,13 @@ mod tests {
         cpu.registers.set_flag(Flag::SIGN, false);
 
         // Branch taken.
-        cpu.call(
-            DoubletImmediate(0x020A),
-            Some(Condition::FlagNotSet(Flag::SIGN)),
-        );
+        cpu.call(DoubletImmediate(0x020A), Some(Condition::FlagNotSet(Flag::SIGN)));
         assert_eq!(0x020A, cpu.registers[PC]);
         assert_eq!(0xFFFE, cpu.registers[SP]);
         assert_eq!(0, cpu.registers[F]);
 
         // Branch not taken.
-        cpu.call(
-            DoubletImmediate(0x0002),
-            Some(Condition::FlagSet(Flag::SIGN)),
-        );
+        cpu.call(DoubletImmediate(0x0002), Some(Condition::FlagSet(Flag::SIGN)));
         assert_eq!(0x020A, cpu.registers[PC]);
         assert_eq!(0xFFFE, cpu.registers[SP]);
         assert_eq!(0, cpu.registers[F]);
@@ -3833,10 +3667,7 @@ mod tests {
         cpu.cpi();
         assert_eq!(0x1001, cpu.registers[HL]);
         assert_eq!(0x0003, cpu.registers[BC]);
-        assert_eq!(
-            Flag::PV as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::PV as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         // Set the C flag to ensure that it is not cleared.
         cpu.registers.set_flag(Flag::C, true);
@@ -3942,10 +3773,7 @@ mod tests {
         cpu.cpd();
         assert_eq!(0x0FFF, cpu.registers[HL]);
         assert_eq!(0x0000, cpu.registers[BC]);
-        assert_eq!(
-            Flag::N as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::N as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -3995,10 +3823,7 @@ mod tests {
 
         cpu.neg();
         assert_eq!(0x00, cpu.registers[A]);
-        assert_eq!(
-            Flag::Z as u8 | Flag::N as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::N as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.registers[A] = 0x80;
 
@@ -4013,10 +3838,7 @@ mod tests {
 
         cpu.neg();
         assert_eq!(0x40, cpu.registers[A]);
-        assert_eq!(
-            Flag::N as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::N as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -4064,10 +3886,7 @@ mod tests {
 
         cpu.sla(MemoryIndexed(IX, 0));
         assert_eq!(0x00, cpu.memory.read_byte(cpu.registers[IX]));
-        assert_eq!(
-            Flag::Z as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -4092,10 +3911,7 @@ mod tests {
 
         cpu.sra(RegisterImplied(B));
         assert_eq!(0xC0, cpu.registers[B]);
-        assert_eq!(
-            Flag::S as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sra(RegisterImplied(C));
         assert_eq!(0xD5, cpu.registers[C]);
@@ -4103,17 +3919,11 @@ mod tests {
 
         cpu.sra(RegisterImplied(D));
         assert_eq!(0xFF, cpu.registers[D]);
-        assert_eq!(
-            Flag::S as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sra(RegisterImplied(E));
         assert_eq!(0x3F, cpu.registers[E]);
-        assert_eq!(
-            Flag::PV as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::PV as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.sra(MemoryIndirect(HL));
         assert_eq!(0x08, cpu.memory.read_byte(cpu.registers[HL]));
@@ -4121,10 +3931,7 @@ mod tests {
 
         cpu.sra(MemoryIndexed(IX, 0));
         assert_eq!(0x00, cpu.memory.read_byte(cpu.registers[IX]));
-        assert_eq!(
-            Flag::Z as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -4161,10 +3968,7 @@ mod tests {
 
         cpu.srl(RegisterImplied(E));
         assert_eq!(0x3F, cpu.registers[E]);
-        assert_eq!(
-            Flag::PV as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::PV as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.srl(MemoryIndirect(HL));
         assert_eq!(0x08, cpu.memory.read_byte(cpu.registers[HL]));
@@ -4172,10 +3976,7 @@ mod tests {
 
         cpu.srl(MemoryIndexed(IX, 0));
         assert_eq!(0x00, cpu.memory.read_byte(cpu.registers[IX]));
-        assert_eq!(
-            Flag::Z as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::Z as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -4196,10 +3997,7 @@ mod tests {
         cpu.rld();
         assert_eq!(0xF0, cpu.registers[A]);
         assert_eq!(0x0E, cpu.memory.read_byte(0x1000));
-        assert_eq!(
-            Flag::S as u8 | Flag::PV as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.registers[A] = 0x01;
         cpu.memory.write_byte(0x1000, 0x00);
@@ -4284,24 +4082,15 @@ mod tests {
 
         cpu.rrc(MemoryIndexedAndRegister(IX, -1, B));
         assert_eq!(0xBF, cpu.registers[B]);
-        assert_eq!(
-            Flag::S as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.rr(MemoryIndexedAndRegister(IX, -1, B));
         assert_eq!(0xDF, cpu.registers[B]);
-        assert_eq!(
-            Flag::S as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.rlc(MemoryIndexedAndRegister(IX, -1, B));
         assert_eq!(0xBF, cpu.registers[B]);
-        assert_eq!(
-            Flag::S as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::S as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]
@@ -4318,10 +4107,7 @@ mod tests {
         cpu.registers.set_flag(Flag::C, true);
 
         cpu.bit(MemoryIndexedBit(IX, -1, 0));
-        assert_eq!(
-            Flag::H as u8 | Flag::C as u8,
-            cpu.registers[F] & DOCUMENTED_FLAGS
-        );
+        assert_eq!(Flag::H as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
 
         cpu.bit(MemoryIndexedBit(IX, -1, 7));
         assert_eq!(

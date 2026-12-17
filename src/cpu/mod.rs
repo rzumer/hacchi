@@ -267,12 +267,8 @@ impl Z80<'_> {
     /// Runs the instruction stored in the CPU's internal state.
     pub fn execute_instruction(&mut self) {
         let (src, dst) = (
-            self.instruction
-                .source
-                .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
-            self.instruction
-                .destination
-                .unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
+            self.instruction.source.unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
+            self.instruction.destination.unwrap_or(Operand::RegisterImplied(SingleRegisterType::A)),
         );
 
         use InstructionType::*;
@@ -362,9 +358,7 @@ impl Z80<'_> {
         // Update the CLK signal, which oscillates with the clock edge.
         // Since we still have steps that are larger than a single clock edge,
         // the value is not perfectly synchronized.
-        self.pins
-            .clk
-            .set(self.clock.clock_edge == ClockEdge::Falling);
+        self.pins.clk.set(self.clock.clock_edge == ClockEdge::Falling);
         // Update the memory refresh edge counter and signal.
         // Since it always lasts 2 clock cycles regardless of machine cycle duration,
         // it is easier to count down its duration here than externally.
@@ -397,11 +391,7 @@ impl Z80<'_> {
             // Instead, sample the input lines with each rising edge of the clock. When execution of the machine
             // cycle completes and the generator is exhausted, the final sampled value will be correct.
             self.busrq = self.pins.busrq.get();
-            self.int = if self.iff1 {
-                self.pins.int.get()
-            } else {
-                false
-            };
+            self.int = if self.iff1 { self.pins.int.get() } else { false };
         } else if self.clock.clock_cycle == 2 {
             // Insert WAIT states on the falling edge of T2 of any machine cycle that accesses memory or I/O.
             // I/O operations always insert automatic WAIT states before sampling the WAIT line.
@@ -490,8 +480,7 @@ mod tests {
         cpu.sync = Box::new(|edges, _| {
             total_edges += edges;
         });
-        cpu.memory
-            .write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
+        cpu.memory.write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
         cpu.step();
         drop(cpu);
         assert_eq!(ClockEdges::from_cycles(4), total_edges);
@@ -503,10 +492,8 @@ mod tests {
 
         let mut cpu: Z80 = Z80::default();
         for i in 0..opcode.len() {
-            cpu.memory.write_byte(
-                cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
-                opcode[i],
-            );
+            cpu.memory
+                .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
         }
 
         cpu.step();
@@ -522,10 +509,8 @@ mod tests {
         cpu.registers[RegisterPairType::PC] = 0;
 
         for i in 0..opcode.len() {
-            cpu.memory.write_byte(
-                cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
-                opcode[i],
-            );
+            cpu.memory
+                .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
         }
 
         cpu.step();
@@ -541,10 +526,8 @@ mod tests {
         cpu.registers[RegisterPairType::PC] = 0;
 
         for i in 0..opcode.len() {
-            cpu.memory.write_byte(
-                cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
-                opcode[i],
-            );
+            cpu.memory
+                .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
         }
 
         // The program counter moves forward to decode the HALT

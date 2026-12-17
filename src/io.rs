@@ -13,10 +13,7 @@ pub struct EdgeTriggeredControlPin {
 }
 impl EdgeTriggeredControlPin {
     pub fn new(value: bool) -> Self {
-        Self {
-            pin: Cell::new(value),
-            triggered: Cell::new(false),
-        }
+        Self { pin: Cell::new(value), triggered: Cell::new(false) }
     }
 
     pub fn get(&self) -> bool {
@@ -25,8 +22,7 @@ impl EdgeTriggeredControlPin {
 
     /// Set the pin value and record the edge transition if goes from `false` to `true`.
     pub fn set(&self, value: bool) {
-        self.triggered
-            .set(self.triggered.get() | !self.pin.get() & value);
+        self.triggered.set(self.triggered.get() | !self.pin.get() & value);
         self.pin.set(value);
     }
 
