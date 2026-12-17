@@ -111,6 +111,14 @@ impl Z80<'_> {
         self.interrupt_mode = 0;
         self.iff1 = false;
         self.iff2 = false;
+
+        // Discard any outstanding requests and leave the halted state.
+        self.busrq = false;
+        self.int = false;
+        self.int_ack = false;
+        self.nmi_ack = false;
+        self.pins.nmi.reset();
+        self.pins.halt.set(false);
     }
 
     pub fn fetch_decode_instruction(&mut self) {
