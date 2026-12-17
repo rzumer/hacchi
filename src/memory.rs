@@ -48,7 +48,8 @@ impl<T: PrimInt + Into<usize> + rangemap::StepLite> MemoryController<T> {
 
     pub fn write_byte(&mut self, addr: T, val: u8) {
         if let Some(id) = self.map.get(&addr) {
-            if let Some(chip) = self.chips.get_mut(id) {
+            // Writes to read-only chips have no effect.
+            if let Some(chip) = self.chips.get_mut(id).filter(|chip| chip.writable) {
                 chip[addr.into()] = val;
             }
         }
@@ -65,15 +66,28 @@ impl<T: PrimInt + Into<usize> + rangemap::StepLite> Default for MemoryController
 /// Chip size must be a power of 2 for proper address bit masking.
 pub struct MemoryChip {
     data: Vec<u8>,
+    /// Whether the chip accepts writes from the bus. Indexing the chip directly always allows
+    /// its contents to be changed, for instance to load a ROM image.
+    writable: bool,
 }
 
 impl MemoryChip {
+    /// Returns a writable memory chip (RAM) of the given size, filled with zeros.
     pub fn new(size: usize) -> Self {
         if size & (size - 1) != 0 {
             panic!("memory chip size must be a non-zero power of 2");
         }
 
-        MemoryChip { data: vec![0; size] }
+        MemoryChip { data: vec![0; size], writable: true }
+    }
+
+    /// Returns a read-only memory chip (ROM) with the given contents.
+    pub fn rom(contents: &[u8]) -> Self {
+        let mut chip = MemoryChip::new(contents.len());
+        chip.data.copy_from_slice(contents);
+        chip.writable = false;
+
+        chip
     }
 }
 
@@ -287,6 +301,17 @@ mod tests {
         // Out-of-bounds write behavior is a no-op.
         controller.write_byte(0xFFFF, 0xFF);
         assert_eq!(controller.chips.get("RAM").unwrap().data, vec![0; 0x1000]);
+    }
+
+    #[test]
+    fn write_read_only_memory() {
+        let mut controller = MemoryController::<u16>::new();
+        controller.chips.insert("ROM", MemoryChip::rom(&[0x55; 0x1000]));
+        controller.map.insert(0x0000..=0x0FFF, "ROM");
+
+        // Writing to ROM has no effect.
+        controller.write_byte(0x0800, 0xAA);
+        assert_eq!(0x55, controller.read_byte(0x0800));
     }
 
     #[test]
