@@ -12,12 +12,13 @@ pub(super) struct Clock {
     phase: u64,
 }
 
-impl Clock {
-    /// The frequency of the crystal that the CPU clock is derived from (X1) in Hz. A counter divides it by 4 (IC47).
-    const CPU_CRYSTAL: u64 = 15_974_400;
+/// The frequency of the CPU clock in Hz, which is a quarter of that of a crystal of 15.9744 MHz (X1). A counter
+/// divides it (IC47).
+pub const CPU_FREQUENCY: u64 = 3_993_600;
 
+impl Clock {
     /// The number of edges of the CPU clock in a second, which occur twice per clock cycle.
-    pub const CPU_EDGES_PER_SECOND: u64 = Self::CPU_CRYSTAL / 4 * 2;
+    pub const CPU_EDGES_PER_SECOND: u64 = CPU_FREQUENCY * 2;
 
     /// The unit of frequencies is such that all of them are integers, since that of X2 has a factor of 1 / 11.
     const UNITS_PER_HERTZ: u64 = 11;

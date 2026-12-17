@@ -28,6 +28,7 @@ use crate::monitor::Monitor;
 use crate::printer::Printer;
 use crate::speaker::Speaker;
 use board::Board;
+pub use clock::CPU_FREQUENCY;
 pub use keyboard::Keyboard;
 pub use serial::{SerialInputs, SerialOutputs, SerialRate};
 pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
