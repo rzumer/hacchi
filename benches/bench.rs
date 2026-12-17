@@ -7,6 +7,7 @@ mod common;
 use common::System;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use dez80::Instruction;
+use hacchi::pc8001::{Pc8001, ROM_SIZE};
 use std::time::Duration;
 
 const INSTRUCTION_STREAM: &[u8] = include_bytes!("benchstream.bin");
@@ -64,12 +65,41 @@ fn bench_step_nop(c: &mut Criterion) {
     });
 }
 
+/// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and reads memory in a loop.
+/// The CPU has to run at 4 MHz for the machine to keep up with real time.
+fn bench_pc8001(c: &mut Criterion) {
+    #[rustfmt::skip]
+    const DISPLAY: [(u8, u8); 14] = [
+        (0x51, 0x00), (0x50, 0xCE), (0x50, 0x98), (0x50, 0x67), (0x50, 0xDE), (0x50, 0x13), (0x51, 0x43),
+        (0x68, 0x80), (0x64, 0x00), (0x64, 0xF3), (0x65, 0xB7), (0x65, 0x8B), (0x68, 0xC4), (0x51, 0x20),
+    ];
+    // LD HL, 0xC000; LD A, (HL); LD (HL), A; INC L; JR -5
+    const LOOP: [u8; 8] = [0x21, 0x00, 0xC0, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
+
+    let mut rom = [0; ROM_SIZE];
+    // LD A, value; OUT (port), A
+    let display = DISPLAY.iter().flat_map(|&(port, value)| [0x3E, value, 0xD3, port]);
+    rom.iter_mut().zip(display.chain(LOOP)).for_each(|(byte, value)| *byte = value);
+
+    let mut machine = Pc8001::new([Some(&rom), None, None, None]);
+    for _ in 0..3 {
+        machine.run_frame();
+    }
+    let start = machine.elapsed_cycles();
+    machine.run_frame();
+
+    let mut group = c.benchmark_group("PC-8001");
+    group.sample_size(100);
+    group.throughput(Throughput::Elements(machine.elapsed_cycles() - start));
+    group.bench_function("Frame", |b| b.iter(|| machine.run_frame()));
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default().warm_up_time(Duration::from_millis(1500))
     .measurement_time(Duration::from_millis(2500))
     .noise_threshold(0.05)
     .sample_size(2000);
-    targets = bench_instruction_cycle, bench_step_nop
+    targets = bench_instruction_cycle, bench_step_nop, bench_pc8001
 }
 criterion_main!(benches);
