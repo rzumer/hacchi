@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --verbose
-      - run: cargo test --verbose
+      - run: cargo build --workspace --verbose
+      - run: cargo test --workspace --verbose
       - run: cargo bench --no-run
   test-z80test:
     name: Build and run z80test tests
@@ -61,9 +61,11 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Validate dependency graph
         uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --workspace
       - name: Validate code formatting
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
       - name: Validate code quality
-        run: cargo clippy
+        run: cargo clippy --workspace
       - name: Validate default test suite code coverage
         run: cargo llvm-cov --quiet --show-missing-lines --fail-under-functions 90

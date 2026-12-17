@@ -1,0 +1,127 @@
+//! The synchronization of the machine with real time.
+
+use crate::roms::Roms;
+use hacchi::pc8001::{Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
+use std::time::{Duration, Instant};
+
+/// A machine that runs at its original speed.
+pub struct Machine {
+    pc8001: Pc8001,
+    last_update: Instant,
+    /// The duration by which the machine is late. It can be negative, since the machine runs for whole frames.
+    delay: f64,
+}
+
+impl Machine {
+    /// The longest delay that the machine catches up with, in seconds.
+    /// It slows down instead if the host is not fast enough, or was suspended.
+    const MAX_DELAY: f64 = 0.1;
+
+    /// Returns a machine that was just powered on, unless some of its ROM images are missing.
+    pub fn new(roms: &Roms, now: Instant) -> Option<Self> {
+        let (program, characters) = roms.contents()?;
+        // The program fills the first sockets, and leaves the other ones empty.
+        let mut sockets = [None; ROM_SOCKETS];
+        for (socket, rom) in sockets.iter_mut().zip(program) {
+            *socket = Some(rom);
+        }
+
+        Some(Self { pc8001: Pc8001::new(sockets, characters), last_update: now, delay: 0.0 })
+    }
+
+    /// Runs the machine up to the given time, and returns whether it has displayed a new frame.
+    pub fn run_until(&mut self, now: Instant) -> bool {
+        self.delay += self.elapse(now).as_secs_f64();
+        self.delay = self.delay.min(Self::MAX_DELAY);
+
+        let is_late = self.delay > 0.0;
+        while self.delay > 0.0 {
+            let start = self.pc8001.elapsed_cycles();
+            self.pc8001.run_frame();
+            self.delay -= (self.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64;
+        }
+
+        is_late
+    }
+
+    /// Lets time pass without running the machine.
+    pub fn pause_until(&mut self, now: Instant) {
+        self.elapse(now);
+    }
+
+    /// Returns the color of each dot of the picture.
+    pub fn picture(&self) -> &[u8] {
+        self.pc8001.monitor().picture()
+    }
+
+    /// Changes the state of all the keys.
+    pub fn set_keyboard(&mut self, keyboard: Keyboard) {
+        *self.pc8001.keyboard() = keyboard;
+    }
+
+    /// Presses the reset button, then releases it.
+    pub fn reset(&mut self) {
+        for is_pressed in [true, false] {
+            self.pc8001.set_reset_button(is_pressed);
+        }
+    }
+
+    /// Returns the time elapsed since the last update.
+    fn elapse(&mut self, now: Instant) -> Duration {
+        let elapsed = now.saturating_duration_since(self.last_update);
+        self.last_update = now;
+        elapsed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns a machine that has gone through its power-on reset, and that is at the beginning of a frame.
+    fn machine(now: Instant) -> Machine {
+        let mut pc8001 = Pc8001::new([None; ROM_SOCKETS], &[0; hacchi::pc8001::CHARACTER_ROM_SIZE]);
+        pc8001.run_frame();
+        Machine { pc8001, last_update: now, delay: 0.0 }
+    }
+
+    /// Returns the duration that the machine has gone through since it was returned by `machine`, in seconds.
+    fn elapsed_time(machine: &Machine) -> f64 {
+        let start = self::machine(Instant::now()).pc8001.elapsed_cycles();
+        (machine.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64
+    }
+
+    /// The speed of the machine does not depend on the refresh rate of the host.
+    #[test]
+    fn speed() {
+        for refresh_rate in [30, 60, 144] {
+            let start = Instant::now();
+            let mut machine = machine(start);
+            let frames = (1..=refresh_rate / 2)
+                .filter(|index| {
+                    machine.run_until(start + Duration::from_secs(1) * *index / refresh_rate)
+                })
+                .count();
+
+            let advance = elapsed_time(&machine) - 0.5;
+            assert!((0.0..0.02).contains(&advance), "{refresh_rate} Hz: {advance} s");
+            // It is made up for by the next updates, so that it does not accumulate.
+            assert!((advance + machine.delay).abs() < 1e-9, "{refresh_rate} Hz: {advance} s");
+            assert_eq!(frames, (refresh_rate as usize / 2).min(32), "{refresh_rate} Hz");
+        }
+    }
+
+    /// The machine does not catch up with long interruptions.
+    #[test]
+    fn interruptions() {
+        let start = Instant::now();
+        let mut machine = machine(start);
+        machine.run_until(start + Duration::from_secs(10));
+        assert!((0.1..0.12).contains(&elapsed_time(&machine)));
+
+        let time = elapsed_time(&machine);
+        machine.pause_until(start + Duration::from_secs(20));
+        machine.run_until(start + Duration::from_secs(20));
+        assert_eq!(time, elapsed_time(&machine));
+    }
+}

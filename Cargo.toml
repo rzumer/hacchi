@@ -31,3 +31,6 @@ codegen-units = 1
 [[bench]]
 name = "bench"
 harness = false
+
+[workspace]
+members = ["gui"]

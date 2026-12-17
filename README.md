@@ -26,9 +26,19 @@ Every chip is emulated separately in a module of its own. They only interact thr
 
 The machine can run and display N-BASIC, drive the speaker, print, and save and load programs on tapes.
 
+## Usage
+
+The `gui` directory has a graphical interface for the emulator. To run it from the root of the repository:
+
+```
+cargo run --release -p hacchi-gui
+```
+
+Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The special keys, such as STOP, are listed in the Keyboard menu.
+
 ## Testing
 
-Unit tests can be run simply via `cargo test`.
+Unit tests can be run simply via `cargo test`, along with `--workspace` to include those of the graphical interface.
 
 So far, the following standard Z80 test suites are included as integration tests:
 - Frank Cringle's Z80 Instruction Set Exerciser
