@@ -25,10 +25,10 @@ impl Clock {
     /// The frequency of the CPU clock edges.
     const CPU_EDGES: u64 = Self::CPU_EDGES_PER_SECOND * Self::UNITS_PER_HERTZ;
 
-    /// Returns the character clock of the CRT controller. The crystal (X2) sets the frequency of dots at 14.31818 MHz,
-    /// which is 4 times that of the color subcarrier in the NTSC standard (315 / 88 MHz). It is divided by 8 (IC65).
-    pub fn character() -> Self {
-        Self { frequency: 4 * 315_000_000 * Self::UNITS_PER_HERTZ / 88 / 8, phase: 0 }
+    /// Returns the clock of the video circuits, which has its own crystal (X2) at 14.31818 MHz. This is 4 times the
+    /// frequency of the color subcarrier in the NTSC standard (315 / 88 MHz).
+    pub fn video() -> Self {
+        Self { frequency: 4 * 315_000_000 * Self::UNITS_PER_HERTZ / 88, phase: 0 }
     }
 
     /// Returns the clock of the calendar, which has its own crystal (X3) at 32.768 kHz.
@@ -36,15 +36,16 @@ impl Clock {
         Self { frequency: 32_768 * Self::UNITS_PER_HERTZ, phase: 0 }
     }
 
-    /// Advances to the next edge of the CPU clock, and returns whether a period has elapsed.
-    pub fn tick(&mut self) -> bool {
+    /// Advances to the next edge of the CPU clock, and returns the number of periods that have elapsed.
+    pub fn tick(&mut self) -> u8 {
         self.phase += self.frequency;
-        let has_elapsed = self.phase >= Self::CPU_EDGES;
-        if has_elapsed {
+        let mut periods = 0;
+        while self.phase >= Self::CPU_EDGES {
             self.phase -= Self::CPU_EDGES;
+            periods += 1;
         }
 
-        has_elapsed
+        periods
     }
 }
 
@@ -56,12 +57,12 @@ mod tests {
     fn frequencies() {
         let periods_in = |mut clock: Clock, seconds: u64| {
             let edges = Clock::CPU_EDGES / Clock::UNITS_PER_HERTZ * seconds;
-            (0..edges).filter(|_| clock.tick()).count()
+            (0..edges).map(|_| u64::from(clock.tick())).sum::<u64>()
         };
 
         assert_eq!(32_768, periods_in(Clock::calendar(), 1));
-        // 14.31818 MHz / 8 is 1789772 + 8 / 11 Hz.
-        assert_eq!(1_789_772, periods_in(Clock::character(), 1));
-        assert_eq!(1_789_772 * 11 + 8, periods_in(Clock::character(), 11));
+        // 14.31818 MHz is 14318181 + 9 / 11 Hz.
+        assert_eq!(14_318_181, periods_in(Clock::video(), 1));
+        assert_eq!(14_318_181 * 11 + 9, periods_in(Clock::video(), 11));
     }
 }

@@ -7,7 +7,7 @@ mod common;
 use common::System;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use dez80::Instruction;
-use hacchi::pc8001::{Pc8001, ROM_SIZE};
+use hacchi::pc8001::{Pc8001, CHARACTER_ROM_SIZE, ROM_SIZE};
 use std::time::Duration;
 
 const INSTRUCTION_STREAM: &[u8] = include_bytes!("benchstream.bin");
@@ -69,9 +69,10 @@ fn bench_step_nop(c: &mut Criterion) {
 /// The CPU has to run at 4 MHz for the machine to keep up with real time.
 fn bench_pc8001(c: &mut Criterion) {
     #[rustfmt::skip]
-    const DISPLAY: [(u8, u8); 14] = [
+    const DISPLAY: [(u8, u8); 15] = [
         (0x51, 0x00), (0x50, 0xCE), (0x50, 0x98), (0x50, 0x67), (0x50, 0xDE), (0x50, 0x13), (0x51, 0x43),
         (0x68, 0x80), (0x64, 0x00), (0x64, 0xF3), (0x65, 0xB7), (0x65, 0x8B), (0x68, 0xC4), (0x51, 0x20),
+        (0x30, 0x03),
     ];
     // LD HL, 0xC000; LD A, (HL); LD (HL), A; INC L; JR -5
     const LOOP: [u8; 8] = [0x21, 0x00, 0xC0, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
@@ -81,7 +82,7 @@ fn bench_pc8001(c: &mut Criterion) {
     let display = DISPLAY.iter().flat_map(|&(port, value)| [0x3E, value, 0xD3, port]);
     rom.iter_mut().zip(display.chain(LOOP)).for_each(|(byte, value)| *byte = value);
 
-    let mut machine = Pc8001::new([Some(&rom), None, None, None]);
+    let mut machine = Pc8001::new([Some(&rom), None, None, None], &[0; CHARACTER_ROM_SIZE]);
     for _ in 0..3 {
         machine.run_frame();
     }

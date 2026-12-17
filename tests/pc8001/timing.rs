@@ -57,7 +57,7 @@ fn display() {
     const FRAMES: u64 = 50;
     const BYTES_PER_FRAME: u64 = 25 * (80 + 2 * 20);
 
-    let mut program = display_program();
+    let mut program = display_program(FORMAT_25_ROWS);
     program.push(HALT);
     let mut machine = machine(&program);
     run_until_halt(&mut machine);
@@ -87,4 +87,29 @@ fn display() {
 
     // The CPU repeatedly fetches an opcode from ROM while it is halted.
     assert_eq!(6 * BYTES_PER_FRAME * FRAMES, cycles - (4 + 1) * instructions);
+}
+
+/// Every line lasts for one more dot while the character clock synchronizes with the CRT controller, which bit 3 of
+/// port 40 enables.
+#[test]
+fn synchronized_character_clock() {
+    const FRAMES: u64 = 50;
+
+    let mut program = display_program(FORMAT_25_ROWS);
+    program.extend(out(0x40, 0x08));
+    program.push(HALT);
+    let mut machine = machine(&program);
+    run_until_halt(&mut machine);
+    machine.run_frame();
+
+    let start = machine.elapsed_cycles();
+    for _ in 0..FRAMES {
+        machine.run_frame();
+    }
+    let cycles = machine.elapsed_cycles() - start;
+
+    let dot_frequency = 4.0 * 315_000_000.0 / 88.0;
+    let dots = (112 * 8 + 1) * 256 * FRAMES;
+    let expected_cycles = dots as f64 / dot_frequency * 3_993_600.0;
+    assert!((expected_cycles - cycles as f64).abs() < 10.0, "{expected_cycles} != {cycles}");
 }

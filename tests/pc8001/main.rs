@@ -1,10 +1,11 @@
 //! Tests of the PC-8001 as a whole, through programs that run in place of N-BASIC.
 
+mod display;
 mod n_basic;
 mod ports;
 mod timing;
 
-use hacchi::pc8001::{Pc8001, ROM_SIZE, ROM_SOCKETS};
+use hacchi::pc8001::{Pc8001, CHARACTER_ROM_SIZE, ROM_SIZE, ROM_SOCKETS};
 
 const CRTC_PARAMETER: u8 = 0x50;
 const CRTC_COMMAND: u8 = 0x51;
@@ -14,11 +15,20 @@ const DMAC_MODE: u8 = 0x68;
 
 const HALT: u8 = 0x76;
 
+/// The parameters of the CRT controller that N-BASIC uses to display 80x25 characters with 20 attributes per row.
+const FORMAT_25_ROWS: [u8; 5] = [0xCE, 0x98, 0x67, 0xDE, 0x13];
+
 /// Returns a machine that is about to run the given program from address 0.
 fn machine(program: &[u8]) -> Pc8001 {
+    machine_with_characters(program, &[0; CHARACTER_ROM_SIZE])
+}
+
+/// Returns a machine that is about to run the given program from address 0, with the given contents in its character
+/// generator.
+fn machine_with_characters(program: &[u8], characters: &[u8; CHARACTER_ROM_SIZE]) -> Pc8001 {
     let mut rom = [0; ROM_SIZE];
     rom[..program.len()].copy_from_slice(program);
-    let mut machine = Pc8001::new([Some(&rom), None, None, None]);
+    let mut machine = Pc8001::new([Some(&rom), None, None, None], characters);
     // The power-on reset is followed by a short reset pulse, which the first opcode fetch triggers.
     machine.step();
     machine.step();
@@ -38,21 +48,24 @@ fn out(port: u8, value: u8) -> [u8; 4] {
     [0x3E, value, 0xD3, port] // LD A, value; OUT (port), A
 }
 
-/// Returns a program that displays 80x25 characters with 20 attributes per row from address F300, like N-BASIC.
-fn display_program() -> Vec<u8> {
+/// Returns a program that displays text in the given format, with 120 bytes per row from address F300, like N-BASIC.
+fn display_program(format: [u8; 5]) -> Vec<u8> {
+    let rows = u16::from(format[1] & 0x3F) + 1;
+    let [count_low, count_high] = (0x8000 | (120 * rows - 1)).to_le_bytes(); // Read from memory
+
     [
         (CRTC_COMMAND, 0x00), // Reset, followed by the screen format
-        (CRTC_PARAMETER, 0xCE),
-        (CRTC_PARAMETER, 0x98),
-        (CRTC_PARAMETER, 0x67),
-        (CRTC_PARAMETER, 0xDE),
-        (CRTC_PARAMETER, 0x13),
+        (CRTC_PARAMETER, format[0]),
+        (CRTC_PARAMETER, format[1]),
+        (CRTC_PARAMETER, format[2]),
+        (CRTC_PARAMETER, format[3]),
+        (CRTC_PARAMETER, format[4]),
         (CRTC_COMMAND, 0x43), // Disable interrupts
         (DMAC_MODE, 0x80), // Auto load, so that the block is duplicated in channel 3, and repeated
         (DMAC_CHANNEL_2_ADDRESS, 0x00),
         (DMAC_CHANNEL_2_ADDRESS, 0xF3),
-        (DMAC_CHANNEL_2_COUNT, 0xB7), // 3000 bytes, read from memory
-        (DMAC_CHANNEL_2_COUNT, 0x8B),
+        (DMAC_CHANNEL_2_COUNT, count_low),
+        (DMAC_CHANNEL_2_COUNT, count_high),
         (DMAC_MODE, 0xC4),    // Channel 2, TC stop, auto load
         (CRTC_COMMAND, 0x20), // Start display
     ]

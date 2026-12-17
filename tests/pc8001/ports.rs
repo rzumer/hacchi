@@ -80,7 +80,7 @@ fn usart_status() {
 /// the CRT controller. Vertical retraces are visible on bit 5 of port 40.
 #[test]
 fn crtc_status() {
-    let mut program = display_program();
+    let mut program = display_program(FORMAT_25_ROWS);
     program.extend([0xDB, CRTC_COMMAND, 0x32, 0x00, 0xC0]); // IN A, (0x51); LD (0xC000), A
     program.extend([0xDB, 0x40, 0xE6, 0x20, 0x28, 0xFA]); // IN A, (0x40); AND 0x20; JR Z, -6
     program.extend([0xDB, CRTC_COMMAND, HALT]);
@@ -149,7 +149,7 @@ fn calendar() {
 fn power_on_reset() {
     let mut rom = [0; ROM_SIZE];
     rom[0] = HALT;
-    let mut machine = Pc8001::new([Some(&rom), None, None, None]);
+    let mut machine = Pc8001::new([Some(&rom), None, None, None], &[0; CHARACTER_ROM_SIZE]);
     let milliseconds = |machine: &Pc8001| machine.elapsed_cycles() as f64 / 3_993.6;
 
     machine.step();

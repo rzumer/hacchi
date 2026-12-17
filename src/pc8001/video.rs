@@ -1,0 +1,279 @@
+//! The circuits that turn the outputs of the CRT controller into video signals (schematic, pp. 5-6).
+//!
+//! The schematic is accurate, but four of its labels do not match the pins next to them, which prevail. The output of
+//! IC60 at pin 6 is QD rather than QB, that of IC71 at pin 14 is the complement of 4Q, pin 1 of IC65 is its clock
+//! instead of a second clear input, and pin 9 of IC89 is its clear input instead of a clock.
+//!
+//! The monochrome video output, which mixes colors into shades of gray through resistors, is not emulated yet.
+
+use crate::crtc;
+use crate::monitor::Monitor;
+
+/// The size of the character generator ROM (IC72), which holds 256 characters of 8 lines of 8 dots.
+pub const CHARACTER_ROM_SIZE: usize = 0x800;
+
+/// The state of the output ports that control the circuits.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Settings {
+    /// 80/40, which selects the width of characters.
+    pub has_80_columns: bool,
+    /// COLOR, which selects the source of the color and general purpose attributes.
+    pub has_color: bool,
+    /// /CLDS, which lets the character clock synchronize with the CRT controller.
+    pub is_synchronizing: bool,
+}
+
+/// The outputs of the CRT controller that are held for the duration of a character (IC48 and IC55).
+#[derive(Default)]
+struct Latches {
+    /// The color attributes, in the order that [`Monitor`] expects.
+    color: u8,
+    vsp: bool,
+    sl12: bool,
+    rvv: bool,
+    csr: bool,
+    hrtc: bool,
+    vrtc: bool,
+}
+
+/// The video circuits, including the clock of the CRT controller.
+pub(super) struct Video {
+    characters: [u8; CHARACTER_ROM_SIZE],
+    settings: Settings,
+
+    /// The number of dots that have elapsed since the last edge of the character clock, which is bits 0-2 of the counter
+    /// that generates it (IC65).
+    elapsed_dots: u8,
+    /// The number of dots that were sent to the monitor since then. Nothing else depends on them, so this is only done
+    /// once the character is over, or when the settings change.
+    displayed_dots: u8,
+    /// Whether this is the second half of a wide character (bit 3 of IC65).
+    is_second_half: bool,
+    /// Whether a horizontal retrace was in progress on the last edge of the character clock, if the counter synchronizes
+    /// with it (IC64).
+    is_synchronized: bool,
+    /// The number of dots that the counter has yet to miss while it is held in reset by the synchronization.
+    missed_dots: u8,
+
+    /// The line displayed within the row (IC71).
+    line: u8,
+    /// The shift register (IC89), with its output in bit 8. It shifts right after being loaded, so that the first dot
+    /// appears on the same edge.
+    shifter: u16,
+    latches: Latches,
+
+    /// The number of characters since the beginning of the horizontal retrace (IC66).
+    retrace_characters: u8,
+    /// Whether the latches already held HRTC on the last edge of the character clock, which lets this counter run.
+    is_retrace_counted: bool,
+    /// The number of lines since the beginning of the vertical retrace (IC60).
+    retrace_lines: u8,
+    /// The horizontal synchronization signal (IC59).
+    hsync: bool,
+}
+
+impl Video {
+    pub fn new(characters: &[u8; CHARACTER_ROM_SIZE]) -> Self {
+        Self {
+            characters: *characters,
+            settings: Settings::default(),
+            elapsed_dots: 0,
+            displayed_dots: 0,
+            is_second_half: false,
+            is_synchronized: false,
+            missed_dots: 0,
+            line: 0,
+            shifter: 0,
+            latches: Latches::default(),
+            retrace_characters: 0,
+            is_retrace_counted: false,
+            retrace_lines: 0,
+            hsync: false,
+        }
+    }
+
+    /// Returns whether the vertical retrace has reached the latches, which is when the last character that the CRT
+    /// controller outputs before it has been displayed.
+    pub fn is_vertical_retrace(&self) -> bool {
+        self.latches.vrtc
+    }
+
+    /// Changes the settings, which takes effect from the current dot.
+    pub fn set_settings(
+        &mut self,
+        settings: Settings,
+        crtc: &crtc::Upd3301,
+        monitor: &mut Monitor,
+    ) {
+        self.display_dots(self.elapsed_dots, crtc.outputs(), monitor);
+        self.settings = settings;
+        self.is_synchronized &= settings.is_synchronizing;
+    }
+
+    /// Advances by a number of dots, along with the CRT controller at the end of each character.
+    ///
+    /// The oscillator sets the frequency of dots in the mode with 80 columns. They last twice as long with 40 columns,
+    /// but always count as narrow ones here.
+    pub fn advance(&mut self, dots: u8, crtc: &mut crtc::Upd3301, monitor: &mut Monitor) {
+        // The monitor still receives the dots that the counter misses, which are part of the horizontal retrace.
+        let missed_dots = self.missed_dots.min(dots);
+        self.missed_dots -= missed_dots;
+        for _ in 0..missed_dots {
+            monitor.display(&[self.color(false)], self.hsync, self.vsync());
+        }
+
+        self.elapsed_dots += dots - missed_dots;
+        if self.elapsed_dots >= 8 {
+            self.display_dots(8, crtc.outputs(), monitor);
+            self.elapsed_dots -= 8;
+            self.displayed_dots = 0;
+            self.end_character(crtc);
+        }
+    }
+
+    /// Displays dots up to the given position from the last edge of the character clock.
+    fn display_dots(&mut self, end: u8, crtc: &crtc::Outputs, monitor: &mut Monitor) {
+        // Narrow characters are loaded on the edge of the character clock itself, but wide ones are loaded one dot early.
+        const WIDE_END: u8 = 7;
+        if !self.settings.has_80_columns && self.is_second_half && end > WIDE_END {
+            self.shift_dots(WIDE_END, monitor);
+            self.load(crtc);
+        }
+        self.shift_dots(end, monitor);
+    }
+
+    /// Displays dots from the shift register up to the given position.
+    fn shift_dots(&mut self, end: u8, monitor: &mut Monitor) {
+        let mut colors = [0; 8];
+        let colors = &mut colors[usize::from(self.displayed_dots)..usize::from(end)];
+        let palette = [self.color(false), self.color(true)];
+        // Wide dots only shift the register on odd positions.
+        let always_shifts = u8::from(self.settings.has_80_columns);
+
+        for (position, color) in (self.displayed_dots..end).zip(colors.iter_mut()) {
+            self.shifter <<= position & 1 | always_shifts;
+            *color = palette[usize::from(self.shifter >> 8 & 1)];
+        }
+
+        monitor.display(colors, self.hsync, self.vsync());
+        self.displayed_dots = end;
+    }
+
+    /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
+    fn end_character(&mut self, crtc: &mut crtc::Upd3301) {
+        // The counter comes first because the latches reach it after its clock when they change on the same edge.
+        self.count_retrace_character(crtc.outputs());
+        if self.settings.has_80_columns {
+            self.load(crtc.outputs());
+        }
+        self.is_retrace_counted = self.latches.hrtc;
+
+        self.is_second_half = !self.is_second_half;
+        self.synchronize(crtc.outputs());
+        crtc.tick(false);
+    }
+
+    /// Returns the color that results from an output of the shift register.
+    fn color(&self, dot: bool) -> u8 {
+        let Latches { color, vsp, sl12, rvv, csr, .. } = self.latches;
+        match (dot && !vsp || sl12 || csr) != rvv {
+            true if self.settings.has_color => color,
+            true => 0b111,
+            false => 0,
+        }
+    }
+
+    /// Returns the vertical synchronization signal, which lasts for 8 lines after the first 16 of the vertical retrace.
+    fn vsync(&self) -> bool {
+        self.retrace_lines & 0b0011_1000 == 0b0001_0000
+    }
+
+    /// Begins to display the character that the CRT controller outputs, with its attributes.
+    fn load(&mut self, crtc: &crtc::Outputs) {
+        let is_semigraphic =
+            if self.settings.has_color { crtc.color().general_purpose } else { crtc.gpa };
+        self.shifter = if self.line >= 8 {
+            // The shift register is held in reset past the 8th line.
+            0
+        } else if is_semigraphic {
+            // Each half of the character code is a column of 4 blocks from top to bottom, starting from the left
+            // (IC73).
+            let block = |column: u8| crtc.cc >> (4 * column + self.line / 2) & 1;
+            u16::from((0xF0 * block(0)) | (0x0F * block(1)))
+        } else {
+            self.characters[usize::from(crtc.cc) << 3 | usize::from(self.line)].into()
+        };
+
+        if !crtc.vrtc {
+            self.retrace_lines = 0;
+        } else if self.latches.vrtc && self.latches.hrtc && !crtc.hrtc {
+            self.retrace_lines = self.retrace_lines.wrapping_add(1);
+        }
+
+        self.latches = Latches {
+            color: crtc.lc >> 1,
+            vsp: crtc.vsp,
+            sl12: crtc.sl12,
+            rvv: crtc.rvv,
+            csr: crtc.csr,
+            hrtc: crtc.hrtc,
+            vrtc: crtc.vrtc,
+        };
+        if !crtc.hrtc {
+            self.set_retrace_characters(0);
+        }
+    }
+
+    /// Counts the characters of the horizontal retrace, on an edge of the character clock.
+    ///
+    /// The counter is held in reset until the latches hold HRTC. With 80 columns, they change on an edge of the character
+    /// clock, and release the counter about 30 ns after its clock given the typical delays of the chips in between, so
+    /// that edge does not count. With 40 columns, they change a dot earlier, but through a clock that two inverters
+    /// delay, which releases the counter about 15 ns before the next edge. A 74LS393 is only guaranteed to count from
+    /// 25 ns, and the chips in between slow down as they warm up, so real machines may go either way.
+    ///
+    /// The edge does not count here either, which puts the picture 1 dot to the left of the one with 80 columns. If it
+    /// did, HSYNC would start a character earlier, and the picture would be 7 dots to the right. The author of the j80
+    /// emulator reports both on real machines, as a picture that either hardly moves between the two modes or moves by
+    /// nearly a character of 80 columns (<http://upd780c1.g1.xrea.com/pc-8001/note.html>, release 6.45).
+    fn count_retrace_character(&mut self, crtc: &crtc::Outputs) {
+        if self.latches.hrtc && self.is_retrace_counted {
+            self.set_retrace_characters(self.retrace_characters.wrapping_add(1));
+        }
+        // HSYNC ends at the 18th character. The line counter is also latched at that point, since it shares the pins of
+        // color attributes, which take its place outside of the horizontal retrace.
+        if self.hsync && self.retrace_characters & 0b0001_0010 == 0b0001_0010 {
+            self.hsync = false;
+            self.line = crtc.lc;
+        }
+    }
+
+    /// Updates the counter of characters, which starts HSYNC at the 10th one.
+    ///
+    /// The signal is a flip-flop, whose clock is the end of a condition on the outputs of the counter. Therefore, it also
+    /// starts if the counter is cleared at the 8th or 9th character.
+    fn set_retrace_characters(&mut self, count: u8) {
+        let is_preceding_hsync = |count: u8| count & 0b0001_1010 == 0b0000_1000;
+        self.hsync |= is_preceding_hsync(self.retrace_characters) && !is_preceding_hsync(count);
+        self.retrace_characters = count;
+    }
+
+    /// Resets the counter of dots at the second character of the horizontal retrace.
+    ///
+    /// A flip-flop notices the retrace on an edge of the character clock, and another one turns it into a short pulse
+    /// (IC64). Given the typical delays of these chips, the pulse reaches the counter about a dot after that edge, when
+    /// its value is still 0, and holds it there for 45 ns or so. The counter therefore misses a dot, which makes the line
+    /// a dot longer for as long as the synchronization is on. Slower chips could make it miss a second one. N-BASIC only
+    /// turns it on twice for about 28 ms when it starts.
+    ///
+    /// The pulse also clears the upper bit of the counter, which determines the characters that are displayed with 40
+    /// columns: those in even positions, as long as the horizontal retrace lasts for an even number of characters.
+    fn synchronize(&mut self, crtc: &crtc::Outputs) {
+        let is_retrace = self.settings.is_synchronizing && crtc.vsp && crtc.hrtc;
+        if is_retrace && !self.is_synchronized {
+            self.is_second_half = false;
+            self.missed_dots = 1;
+        }
+        self.is_synchronized = is_retrace;
+    }
+}
