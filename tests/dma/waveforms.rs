@@ -123,6 +123,36 @@ fn consecutive_cycles() {
     );
 }
 
+/// A request that is withdrawn right after it was sampled, which is before the bus is even requested. It results in a DMA
+/// cycle regardless, since the chip waits for the bus in S0 from then on.
+#[test]
+fn withdrawn_request() {
+    let mut chip = I8257::default();
+    program(&mut chip, 0, 0x1234, READ);
+    chip.write(MODE_SET, 0b0001);
+
+    check_waveforms(
+        chip,
+        &[0x1234],
+        "
+               SI SI SI SI S0 S0 S1 S2 S3 S4 SI SI SI
+        drq0   .. .. .# .. .. .. .. .. .. .. .. .. ..
+        hrq    .. .. .. .# ## ## ## ## ## #. .. .. ..
+        hlda   .. .. .. .. .. .# ## ## ## ## ## .. ..
+        aen    .. .. .. .. .. .. ## ## ## ## #. .. ..
+        a0-a7  .. .. .. .. .. .. .1 11 11 11 1. .. ..
+        d0-d7  .. .. .. .. .. .. .1 1. .. .. .. .. ..
+        adstb  .. .. .. .. .. .. .# #. .. .. .. .. ..
+        dack0  .. .. .. .. .. .. .. ## ## ## .. .. ..
+        memr   .. .. .. .. .. .. .. .# ## ## .. .. ..
+        iow    .. .. .. .. .. .. .. .. .# #. .. .. ..
+        ready  .. .. .. .. .. .. .. .. #. .. .. .. ..
+        tc     .. .. .. .. .. .. .. .. .# #. .. .. ..
+        mark   .. .. .. .. .. .. .. .. .# #. .. .. ..
+        ",
+    );
+}
+
 /// Figure 12, with the same channel requesting both DMA cycles, and write commands extended as in its dashed lines.
 #[test]
 fn burst_with_extended_write() {
