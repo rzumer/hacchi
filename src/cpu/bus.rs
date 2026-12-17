@@ -6,111 +6,330 @@
 //!
 //! # Timing model
 //!
-//! On every edge, the CPU first samples its inputs, then updates its outputs. Therefore, it only reacts to the state
-//! in which other devices left the bus before the edge, which models the propagation delay of real signals.
+//! Instructions are asynchronous functions that request machine cycles, and are suspended until these are complete.
+//! In the meantime, the [`BusInterface`] goes through the machine cycle one clock edge at a time. This separation
+//! matters for performance, as resuming a function is much slower than advancing the bus interface.
 //!
-//! In between machine cycles, the CPU is suspended on the falling edge of the last clock cycle, which allows
-//! instructions to extend the current machine cycle as needed.
+//! On every edge, the bus interface first samples the inputs of the CPU, then updates its outputs. Therefore, it only
+//! reacts to the state in which other devices left the bus before the edge, which models the propagation delay of
+//! real signals.
+//!
+//! Instructions are resumed on the falling edge of the last clock cycle of a machine cycle, which allows them to
+//! extend the current machine cycle as needed.
 
 use super::*;
 use std::{
+    cell::Cell,
     future::{poll_fn, Future},
     mem,
+    pin::Pin,
     task::Poll,
 };
 
-/// Suspends the CPU until the next clock edge.
-fn next_edge() -> impl Future<Output = ()> {
-    let mut reached = false;
-    poll_fn(move |_| if mem::replace(&mut reached, true) { Poll::Ready(()) } else { Poll::Pending })
+/// Suspends a function until it is polled again.
+fn suspend() -> impl Future<Output = ()> {
+    let mut is_resumed = false;
+    poll_fn(
+        move |_| {
+            if mem::replace(&mut is_resumed, true) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        },
+    )
 }
 
-/// Runs an operation of the CPU, starting before a rising edge, until it completes or is aborted by a reset.
-/// Returns whether the operation was completed.
+/// The types of machine cycles.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum MachineCycle {
+    /// Does not use the bus.
+    #[default]
+    Internal,
+    /// Extends the previous machine cycle, instead of beginning a new one.
+    Extension,
+    OpcodeFetch,
+    InterruptAcknowledge,
+    MemoryRead,
+    MemoryWrite,
+    IoRead,
+    IoWrite,
+}
+
+/// The progress of a reset.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum ResetState {
+    #[default]
+    Inactive,
+    /// The RESET line was activated, and takes effect after the given number of clock edges.
+    Pending(u8),
+    /// The CPU is being reset, until it notices that the RESET line was released.
+    Active { is_released: bool },
+}
+
+/// The value of [`BusInterface::edge`] between the rising and falling edges of a clock cycle during which the bus is
+/// released.
+const BUS_RELEASED: u8 = u8::MAX;
+
+/// Runs machine cycles on behalf of instructions.
 ///
-/// The RESET line is sampled on every rising edge, and the operation is aborted on the falling edge of the following
-/// clock cycle. This is based on a simulation of the Visual 6502 project's Z80 netlist, as it is not documented. It implies
-/// that a memory write cycle only takes place if it has reached T2 when the line is sampled, and that the CPU can
-/// be reset while in a WAIT state.
-pub(super) async fn run_until_reset(pins: &PinSet, operation: impl Future<Output = ()>) -> bool {
-    let mut operation = pin!(operation);
-    let mut edge = 0; // The operation is first polled ahead of the first edge
-    let mut reset_edge = None;
+/// It is shared between the current operation of the CPU, which requests machine cycles, and the function that drives the
+/// CPU, which advances them and resumes the operation when [`BusInterface::clock_edge`] tells it to.
+#[derive(Default)]
+pub(super) struct BusInterface {
+    cycle: Cell<MachineCycle>,
+    /// Whether the machine cycle is in progress.
+    is_busy: Cell<bool>,
+    /// The next clock edge of the machine cycle, starting from 0 for T1 ↑. WAIT states are not counted.
+    edge: Cell<u8>,
+    /// The clock edge that completes the machine cycle, which is the falling edge of its last clock cycle.
+    last_edge: Cell<u8>,
+    address: Cell<u16>,
+    /// The address output during the second half of an M1 cycle to refresh memory.
+    refresh_address: Cell<u16>,
+    /// The value to write, or the last one read.
+    data: Cell<u8>,
 
-    poll_fn(|context| {
-        let is_rising_edge = edge % 2 == 1;
-        if is_rising_edge && pins.reset.get() {
-            reset_edge.get_or_insert(edge);
-        }
+    /// The state of the BUSRQ and INT lines and of the NMI edge detection on the rising edge of the last clock cycle.
+    busrq: Cell<bool>,
+    int: Cell<bool>,
+    nmi: Cell<bool>,
+    /// Set when a non-maskable interrupt response is complete, until the next machine cycle.
+    pub nmi_serviced: Cell<bool>,
 
-        let completed = operation.as_mut().poll(context).is_ready();
-        let aborted = reset_edge.is_some_and(|reset_edge| edge == reset_edge + 3);
-        edge += 1;
-
-        if completed || aborted {
-            Poll::Ready(completed && !aborted)
-        } else {
-            Poll::Pending
-        }
-    })
-    .await
+    reset_state: Cell<ResetState>,
 }
 
-impl Z80 {
-    /// Waits for the rising edge of the next clock cycle within a machine cycle.
+impl BusInterface {
+    /// Discards the current machine cycle and any outstanding requests.
+    pub fn reset(&self) {
+        self.is_busy.set(false);
+        self.busrq.set(false);
+        self.int.set(false);
+        self.nmi.set(false);
+        self.nmi_serviced.set(false);
+    }
+
+    /// Requests a machine cycle of the given type and duration in clock cycles, excluding WAIT states.
+    /// It begins on the next clock edge, which must be a rising edge.
+    fn begin(&self, cycle: MachineCycle, clock_cycles: u8) {
+        self.cycle.set(cycle);
+        self.is_busy.set(true);
+        self.edge.set(0);
+        self.last_edge.set(clock_cycles * 2 - 1);
+    }
+
+    /// Advances the CPU past the next clock edge. Returns whether the current operation must be resumed, which is when
+    /// its machine cycle is complete, or when it has to be aborted.
+    #[inline]
+    pub fn clock_edge(&self, pins: &PinSet) -> bool {
+        let is_rising_edge = self.edge.get() % 2 == 0;
+        let is_resetting =
+            self.reset_state.get() != ResetState::Inactive || is_rising_edge && pins.reset.get();
+        let is_aborted = is_resetting && self.advance_reset(pins, is_rising_edge);
+
+        self.advance_machine_cycle(pins);
+        !self.is_busy.get() || is_aborted
+    }
+
+    /// Advances a reset past the next clock edge, and returns whether the current operation is aborted.
     ///
-    /// The BUSRQ line is sampled on the rising edge of the last clock cycle of every machine cycle, and interrupt
-    /// requests on that of every instruction. Since instructions can extend machine cycles, the last clock cycle is
-    /// not known in advance. Instead, sample the lines every time: the last sampled values are the relevant ones.
-    async fn rising_edge(&mut self) {
-        next_edge().await;
-        self.busrq = self.pins.busrq.get();
-        self.int = self.iff1 && self.pins.int.get();
-        self.nmi = self.pins.nmi.triggered();
+    /// The RESET line is sampled on every rising edge, and the operation is aborted on the falling edge of the following
+    /// clock cycle. This is based on a simulation of the Visual 6502 project's Z80 netlist, as it is not documented. It
+    /// implies that a memory write cycle only takes place if it has reached T2 when the line is sampled, and that the
+    /// CPU can be reset while in a WAIT state.
+    #[cold]
+    fn advance_reset(&self, pins: &PinSet, is_rising_edge: bool) -> bool {
+        let (next_state, is_aborted) = match self.reset_state.get() {
+            ResetState::Inactive => (ResetState::Pending(3), false),
+            ResetState::Pending(1) => (ResetState::Active { is_released: false }, true),
+            ResetState::Pending(edges) => (ResetState::Pending(edges - 1), false),
+            ResetState::Active { .. } if is_rising_edge => {
+                (ResetState::Active { is_released: !pins.reset.get() }, false)
+            }
+            state => (state, false),
+        };
+        self.reset_state.set(next_state);
+
+        is_aborted
     }
 
-    /// Waits for the falling edge of the current clock cycle.
-    async fn falling_edge(&mut self) {
-        next_edge().await;
-    }
+    /// Advances the machine cycle past the next clock edge.
+    #[inline]
+    fn advance_machine_cycle(&self, pins: &PinSet) {
+        use MachineCycle::*;
 
-    /// Begins a new machine cycle, after releasing the bus if it was requested.
-    async fn begin_machine_cycle(&mut self) {
-        let is_bus_requested = self.busrq;
-        self.rising_edge().await; // T1 ↑
-        self.pins.rfsh.set(false);
-
-        // The NMI edge detection is held in reset throughout the response, up to this edge.
-        // Any further requests made in the meantime are lost, even if the line is still active.
-        if mem::take(&mut self.nmi_serviced) {
-            self.pins.nmi.reset();
+        let edge = self.edge.get();
+        if edge == BUS_RELEASED {
+            pins.busack.set(self.busrq.get());
+            self.edge.set(0);
+            return;
+        }
+        if edge == 0 && !self.begin_clock_cycle(pins) {
+            return;
         }
 
-        if is_bus_requested {
-            self.release_bus().await;
+        let mut next_edge = edge + 1;
+        match (self.cycle.get(), edge) {
+            (Internal | Extension, _) => {}
+
+            // T1 ↑
+            (OpcodeFetch | InterruptAcknowledge, 0) => {
+                pins.address.set(self.address.get());
+                pins.m1.set(true);
+            }
+            (MemoryRead | MemoryWrite | IoRead | IoWrite, 0) => {
+                pins.address.set(self.address.get());
+            }
+            // T1 ↓
+            (OpcodeFetch | MemoryRead, 1) => {
+                pins.mreq.set(true);
+                pins.rd.set(true);
+            }
+            (MemoryWrite, 1) => {
+                pins.mreq.set(true);
+                pins.data.set(self.data.get());
+            }
+            (IoWrite, 1) => pins.data.set(self.data.get()),
+            // T2 ↑
+            (IoRead, 2) => {
+                pins.iorq.set(true);
+                pins.rd.set(true);
+            }
+            (IoWrite, 2) => {
+                pins.iorq.set(true);
+                pins.wr.set(true);
+            }
+            // T2 ↓
+            (OpcodeFetch | MemoryRead, 3) => next_edge = Self::after_wait(pins, edge),
+            (MemoryWrite, 3) => {
+                pins.wr.set(true);
+                next_edge = Self::after_wait(pins, edge);
+            }
+
+            // A WAIT state is automatically inserted in I/O cycles, at the end of which the WAIT line is first sampled.
+            // Tw ↓
+            (IoRead | IoWrite, 5) => next_edge = Self::after_wait(pins, edge),
+
+            // Two WAIT states are automatically inserted in interrupt acknowledge cycles to leave enough time for
+            // devices to resolve their priority. IORQ signals that the interrupting device can use the data bus.
+            // Tw1 ↓
+            (InterruptAcknowledge, 5) => pins.iorq.set(true),
+            // Tw2 ↓
+            (InterruptAcknowledge, 7) => next_edge = Self::after_wait(pins, edge),
+
+            // T3 ↑ of M1 cycles, during the rest of which memory is refreshed
+            (OpcodeFetch, 4) | (InterruptAcknowledge, 8) => {
+                self.data.set(pins.data.get());
+                pins.mreq.set(false);
+                pins.iorq.set(false);
+                pins.rd.set(false);
+                pins.m1.set(false);
+                pins.address.set(self.refresh_address.get());
+                pins.rfsh.set(true); // Released on the rising edge that follows T4
+            }
+            // T3 ↓
+            (OpcodeFetch, 5) | (InterruptAcknowledge, 9) => pins.mreq.set(true),
+            // T4 ↓
+            (OpcodeFetch, 7) | (InterruptAcknowledge, 11) => pins.mreq.set(false),
+
+            // T3 ↓ of other cycles
+            (MemoryRead, 5) | (IoRead, 7) => {
+                self.data.set(pins.data.get());
+                pins.mreq.set(false);
+                pins.iorq.set(false);
+                pins.rd.set(false);
+            }
+            (MemoryWrite, 5) | (IoWrite, 7) => {
+                pins.mreq.set(false);
+                pins.iorq.set(false);
+                pins.wr.set(false);
+            }
+            _ => {}
         }
+
+        // The BUSRQ line is sampled on the rising edge of the last clock cycle of every machine cycle, and interrupt
+        // requests on that of every instruction. Since instructions can extend machine cycles, the last clock cycle
+        // is not known in advance. Instead, sample the lines at the end of every request: the last sampled values
+        // are the relevant ones.
+        if next_edge == self.last_edge.get() {
+            self.busrq.set(pins.busrq.get());
+            self.int.set(pins.int.get());
+            self.nmi.set(pins.nmi.triggered());
+        }
+
+        self.edge.set(next_edge);
+        self.is_busy.set(next_edge <= self.last_edge.get());
     }
 
-    /// Releases the bus for as long as the BUSRQ line is active, starting on a rising edge.
+    /// Handles the rising edge at the beginning of a machine cycle or extension.
+    /// Returns whether it can proceed, as opposed to the bus being released.
     ///
-    /// The line is sampled on every rising edge. When it is found to be inactive, the BUSACK line is released on the
-    /// following falling edge, and the next machine cycle begins on the rising edge after that.
+    /// The BUSRQ line is sampled on every rising edge while the bus is released. When it is found to be inactive, the
+    /// BUSACK line is released on the following falling edge, and the machine cycle begins on the rising edge after that.
     ///
     /// Interrupts sampled at the end of an instruction are serviced once the bus is available again, while those
     /// requested in the meantime wait until the end of the next instruction. Zilog documents that maskable interrupts
     /// are not accepted while BUSRQ is active, which is ambiguous as to whether they are merely delayed, or ignored
     /// until the end of the next instruction. The former is the case in a simulation of the Visual 6502 project's
     /// netlist, as in MAME and T80, although these sample the INT line again once the bus is returned.
-    async fn release_bus(&mut self) {
-        self.pins.busack.set(true);
+    fn begin_clock_cycle(&self, pins: &PinSet) -> bool {
+        // Memory refresh does not last any longer if an M1 cycle is extended. This is not documented, but it is also
+        // apparent in the simulation of the netlist.
+        pins.rfsh.set(false);
 
-        while self.busrq {
-            self.falling_edge().await; // Tx ↓
-            self.rising_edge().await; // Tx ↑
+        if self.cycle.get() == MachineCycle::Extension {
+            return true;
         }
-        self.falling_edge().await; // Tx ↓
-        self.pins.busack.set(false);
-        self.rising_edge().await; // T1 ↑
+
+        // The NMI edge detection is held in reset throughout the response, up to this edge.
+        // Any further requests made in the meantime are lost, even if the line is still active.
+        if self.nmi_serviced.take() {
+            pins.nmi.reset();
+        }
+
+        let is_released = self.busrq.get();
+        if is_released {
+            pins.busack.set(true);
+            self.busrq.set(pins.busrq.get());
+            self.edge.set(BUS_RELEASED);
+        }
+        !is_released
+    }
+
+    /// Returns the edge that follows the falling edge on which the WAIT line is sampled.
+    /// WAIT states repeat the clock cycle that precedes them, during which outputs do not change any further.
+    fn after_wait(pins: &PinSet, edge: u8) -> u8 {
+        if pins.wait.get() {
+            edge - 1
+        } else {
+            edge + 1
+        }
+    }
+}
+
+impl Z80 {
+    /// Runs an instruction until it completes, or is aborted by a reset. Returns whether it was completed.
+    pub(super) async fn run_until_reset(
+        bus: &BusInterface,
+        mut instruction: Pin<&mut impl Future<Output = ()>>,
+    ) -> bool {
+        bus.reset_state.set(ResetState::Inactive);
+
+        poll_fn(|context| {
+            // The instruction can still progress on the clock edge that aborts it.
+            let state = if bus.is_busy.get() {
+                Poll::Pending
+            } else {
+                instruction.as_mut().poll(context).map(|()| true)
+            };
+
+            match bus.reset_state.get() {
+                ResetState::Active { .. } => Poll::Ready(false),
+                _ => state,
+            }
+        })
+        .await
     }
 
     /// Waits for the RESET line to be released, starting on a falling edge.
@@ -118,180 +337,83 @@ impl Z80 {
     /// The first instruction is fetched two clock cycles after the line is found to be inactive, as documented in
     /// the Z80 CPU Product Specification. Requests on other lines are ignored in the meantime.
     pub(super) async fn leave_reset(&mut self) {
-        loop {
-            next_edge().await; // Tx ↑
-            let reset = self.pins.reset.get();
-            next_edge().await; // Tx ↓
-
-            if !reset {
-                break;
-            }
+        while self.bus.reset_state.get() != (ResetState::Active { is_released: true }) {
+            self.extend_machine_cycle(1).await;
         }
+        self.extend_machine_cycle(1).await;
 
-        next_edge().await; // Tx ↑
-        next_edge().await; // Tx ↓
+        self.bus.reset();
+        self.nmi = false;
         self.pins.nmi.reset();
     }
 
-    /// Inserts WAIT states for as long as the WAIT line is active, starting on a falling edge.
-    async fn insert_wait_states(&mut self) {
-        while self.pins.wait.get() {
-            self.rising_edge().await; // Tw ↑
-            self.falling_edge().await; // Tw ↓
-        }
+    /// Requests a machine cycle, and waits until it is complete. Returns the last value read from the data bus.
+    async fn run_machine_cycle(&mut self, cycle: MachineCycle, clock_cycles: u8) -> u8 {
+        self.bus.begin(cycle, clock_cycles);
+        suspend().await;
+        self.int = self.iff1 && self.bus.int.get();
+        self.nmi = self.bus.nmi.get();
+
+        self.bus.data.get()
     }
 
     /// Extends the current machine cycle by the given number of clock cycles.
-    pub(crate) async fn extend_machine_cycle(&mut self, clock_cycles: usize) {
-        for _ in 0..clock_cycles {
-            self.rising_edge().await;
-            self.pins.rfsh.set(false); // Memory refresh is not extended, see `refresh_memory`
-            self.falling_edge().await;
-        }
+    pub(crate) async fn extend_machine_cycle(&mut self, clock_cycles: u8) {
+        self.run_machine_cycle(MachineCycle::Extension, clock_cycles).await;
     }
 
     /// Runs an internal machine cycle with the given number of clock cycles, during which the bus is not used.
-    pub(crate) async fn internal_cycle(&mut self, clock_cycles: usize) {
-        self.begin_machine_cycle().await; // T1 ↑
-        self.falling_edge().await; // T1 ↓
-        self.extend_machine_cycle(clock_cycles - 1).await;
+    pub(crate) async fn internal_cycle(&mut self, clock_cycles: u8) {
+        self.run_machine_cycle(MachineCycle::Internal, clock_cycles).await;
     }
 
     /// Runs an opcode fetch (M1) cycle at the given address.
     pub(crate) async fn opcode_fetch_cycle(&mut self, address: u16) -> u8 {
-        self.begin_machine_cycle().await; // T1 ↑
-        self.pins.address.set(address);
-        self.pins.m1.set(true);
-        self.falling_edge().await; // T1 ↓
-        self.pins.mreq.set(true);
-        self.pins.rd.set(true);
-        self.rising_edge().await; // T2 ↑
-        self.falling_edge().await; // T2 ↓
-        self.insert_wait_states().await;
-        self.rising_edge().await; // T3 ↑
-        let opcode = self.pins.data.get();
-        self.pins.mreq.set(false);
-        self.pins.rd.set(false);
-        self.refresh_memory().await;
-
-        opcode
+        self.run_m1_cycle(MachineCycle::OpcodeFetch, 4, address).await
     }
 
     /// Runs an interrupt acknowledge cycle, which is an M1 cycle that reads a byte from the interrupting device.
     pub(crate) async fn interrupt_acknowledge_cycle(&mut self) -> u8 {
-        self.begin_machine_cycle().await; // T1 ↑
-        self.pins.address.set(self.registers[RegisterPairType::PC]);
-        self.pins.m1.set(true);
-        self.falling_edge().await; // T1 ↓
-        self.rising_edge().await; // T2 ↑
-        self.falling_edge().await; // T2 ↓
-
-        // Two WAIT states are automatically inserted to leave enough time for devices to resolve
-        // their priority. IORQ signals that the interrupting device can use the data bus.
-        self.rising_edge().await; // Tw1 ↑
-        self.falling_edge().await; // Tw1 ↓
-        self.pins.iorq.set(true);
-        self.rising_edge().await; // Tw2 ↑
-        self.falling_edge().await; // Tw2 ↓
-        self.insert_wait_states().await;
-        self.rising_edge().await; // T3 ↑
-        let value = self.pins.data.get();
-        self.pins.iorq.set(false);
-        self.refresh_memory().await;
-
-        value
+        let address = self.registers[RegisterPairType::PC];
+        self.run_m1_cycle(MachineCycle::InterruptAcknowledge, 6, address).await
     }
 
-    /// Completes an M1 cycle by refreshing memory while the opcode is being decoded, starting on T3 ↑.
-    async fn refresh_memory(&mut self) {
-        self.pins.m1.set(false);
-        self.pins.address.set(self.registers[RegisterPairType::IR]);
-        self.pins.rfsh.set(true); // Released on the rising edge that follows T4
+    /// Runs either type of M1 cycle, which also refreshes memory while the opcode is being decoded.
+    async fn run_m1_cycle(&mut self, cycle: MachineCycle, clock_cycles: u8, address: u16) -> u8 {
+        self.bus.address.set(address);
+        self.bus.refresh_address.set(self.registers[RegisterPairType::IR]);
+        let opcode = self.run_machine_cycle(cycle, clock_cycles).await;
 
         // Only the lower 7 bits are incremented.
         let r = &mut self.registers[SingleRegisterType::R];
         *r = *r & 0x80 | r.wrapping_add(1) & 0x7F;
 
-        self.falling_edge().await; // T3 ↓
-        self.pins.mreq.set(true);
-        self.rising_edge().await; // T4 ↑
-        self.falling_edge().await; // T4 ↓
-        self.pins.mreq.set(false);
+        opcode
     }
 
     /// Runs a memory read cycle.
     pub(crate) async fn memory_read_cycle(&mut self, address: u16) -> u8 {
-        self.begin_machine_cycle().await; // T1 ↑
-        self.pins.address.set(address);
-        self.falling_edge().await; // T1 ↓
-        self.pins.mreq.set(true);
-        self.pins.rd.set(true);
-        self.rising_edge().await; // T2 ↑
-        self.falling_edge().await; // T2 ↓
-        self.insert_wait_states().await;
-        self.rising_edge().await; // T3 ↑
-        self.falling_edge().await; // T3 ↓
-        let value = self.pins.data.get();
-        self.pins.mreq.set(false);
-        self.pins.rd.set(false);
-
-        value
+        self.bus.address.set(address);
+        self.run_machine_cycle(MachineCycle::MemoryRead, 3).await
     }
 
     /// Runs a memory write cycle.
     pub(crate) async fn memory_write_cycle(&mut self, address: u16, value: u8) {
-        self.begin_machine_cycle().await; // T1 ↑
-        self.pins.address.set(address);
-        self.falling_edge().await; // T1 ↓
-        self.pins.mreq.set(true);
-        self.pins.data.set(value);
-        self.rising_edge().await; // T2 ↑
-        self.falling_edge().await; // T2 ↓
-        self.pins.wr.set(true);
-        self.insert_wait_states().await;
-        self.rising_edge().await; // T3 ↑
-        self.falling_edge().await; // T3 ↓
-        self.pins.mreq.set(false);
-        self.pins.wr.set(false);
+        self.bus.address.set(address);
+        self.bus.data.set(value);
+        self.run_machine_cycle(MachineCycle::MemoryWrite, 3).await;
     }
 
     /// Runs an I/O read cycle, which includes an automatic WAIT state.
     pub(crate) async fn io_read_cycle(&mut self, address: u16) -> u8 {
-        self.begin_machine_cycle().await; // T1 ↑
-        self.pins.address.set(address);
-        self.falling_edge().await; // T1 ↓
-        self.rising_edge().await; // T2 ↑
-        self.pins.iorq.set(true);
-        self.pins.rd.set(true);
-        self.falling_edge().await; // T2 ↓
-        self.rising_edge().await; // Tw ↑
-        self.falling_edge().await; // Tw ↓
-        self.insert_wait_states().await;
-        self.rising_edge().await; // T3 ↑
-        self.falling_edge().await; // T3 ↓
-        let value = self.pins.data.get();
-        self.pins.iorq.set(false);
-        self.pins.rd.set(false);
-
-        value
+        self.bus.address.set(address);
+        self.run_machine_cycle(MachineCycle::IoRead, 4).await
     }
 
     /// Runs an I/O write cycle, which includes an automatic WAIT state.
     pub(crate) async fn io_write_cycle(&mut self, address: u16, value: u8) {
-        self.begin_machine_cycle().await; // T1 ↑
-        self.pins.address.set(address);
-        self.falling_edge().await; // T1 ↓
-        self.pins.data.set(value);
-        self.rising_edge().await; // T2 ↑
-        self.pins.iorq.set(true);
-        self.pins.wr.set(true);
-        self.falling_edge().await; // T2 ↓
-        self.rising_edge().await; // Tw ↑
-        self.falling_edge().await; // Tw ↓
-        self.insert_wait_states().await;
-        self.rising_edge().await; // T3 ↑
-        self.falling_edge().await; // T3 ↓
-        self.pins.iorq.set(false);
-        self.pins.wr.set(false);
+        self.bus.address.set(address);
+        self.bus.data.set(value);
+        self.run_machine_cycle(MachineCycle::IoWrite, 4).await;
     }
 }

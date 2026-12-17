@@ -9,12 +9,14 @@ mod implementation;
 pub mod io;
 pub mod storage;
 
+use bus::BusInterface;
 pub use dez80::*;
 use dez80::{instruction::*, register::*};
 use io::*;
 use std::{
-    future::Future,
-    pin::pin,
+    future::{poll_fn, Future},
+    mem,
+    pin::{pin, Pin},
     rc::Rc,
     task::{Context, Poll, Waker},
 };
@@ -56,10 +58,9 @@ enum FlagState {
 /// Represents a Z80 CPU.
 pub struct Z80 {
     flag_state: FlagState,
-    busrq: bool,        // Last sampled state of the bus request line
-    int: bool,          // Last sampled state of the maskable interrupt line, if enabled
-    nmi: bool,          // Last sampled state of the non-maskable interrupt edge detection
-    nmi_serviced: bool, // Set when a non-maskable interrupt response is complete, until the next machine cycle
+    bus: Rc<BusInterface>,
+    int: bool, // Last sampled state of the maskable interrupt line, if enabled
+    nmi: bool, // Last sampled state of the non-maskable interrupt edge detection
     pub registers: RegisterSet,
     pub pins: Rc<PinSet>,         // Shared with other components of the system
     pub instruction: Instruction, // Last decoded instruction
@@ -75,10 +76,9 @@ impl Default for Z80 {
     fn default() -> Self {
         Z80 {
             flag_state: FlagState::Stable,
-            busrq: false,
+            bus: Default::default(),
             int: false,
             nmi: false,
-            nmi_serviced: false,
             registers: Default::default(),
             pins: Default::default(),
             instruction: Default::default(),
@@ -119,10 +119,9 @@ impl Z80 {
         self.iff2 = false;
 
         // Discard any outstanding requests.
-        self.busrq = false;
+        self.bus.reset();
         self.int = false;
         self.nmi = false;
-        self.nmi_serviced = false;
         self.int_ack = false;
         self.nmi_ack = false;
         self.pins.nmi.reset();
@@ -174,7 +173,7 @@ impl Z80 {
                         // the beginning of the next instruction, which is always executed before servicing it.
                         self.nmi = false;
                         self.nmi_ack = false;
-                        self.nmi_serviced = true;
+                        self.bus.nmi_serviced.set(true);
                         break;
                     } else if self.int_ack {
                         match self.interrupt_mode {
@@ -383,13 +382,28 @@ impl Z80 {
     ///
     /// [special reset]: https://github.com/redcode/Z80/wiki/Z80-Special-Reset
     pub async fn execute(&mut self) {
-        let pins = self.pins.clone();
-        if bus::run_until_reset(&pins, self.run_instruction()).await {
-            return;
-        }
+        let (bus, pins) = (self.bus.clone(), self.pins.clone());
+        let mut operation = pin!(self.run_operation());
+        let mut has_started = false;
 
-        self.reset();
-        self.leave_reset().await;
+        poll_fn(|context| {
+            if !mem::replace(&mut has_started, true) || bus.clock_edge(&pins) {
+                operation.as_mut().poll(context)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+
+    /// Runs a single instruction or interrupt response, or a reset if the RESET line is activated.
+    /// This function has to be resumed by the [`BusInterface`].
+    async fn run_operation(&mut self) {
+        let bus = self.bus.clone();
+        if !Self::run_until_reset(&bus, pin!(self.run_instruction())).await {
+            self.reset();
+            self.leave_reset().await;
+        }
     }
 
     /// Runs a single instruction or interrupt response.
@@ -426,23 +440,23 @@ impl Z80 {
     /// The given function is called after every clock edge, so that other devices can react to the outputs of the CPU and
     /// drive its inputs, which are sampled on the following edges. At a minimum, it should respond to memory accesses.
     pub fn step(&mut self, on_clock_edge: impl FnMut(&PinSet)) {
-        let pins = self.pins.clone();
-        drive(&pins, self.execute(), on_clock_edge);
+        let (bus, pins) = (self.bus.clone(), self.pins.clone());
+        drive(&bus, &pins, pin!(self.run_operation()), on_clock_edge);
     }
 }
 
 /// Drives an operation of the CPU to completion, while toggling the CLK line and calling the given
 /// function on every clock edge.
 fn drive<T>(
+    bus: &BusInterface,
     pins: &PinSet,
-    operation: impl Future<Output = T>,
+    mut operation: Pin<&mut impl Future<Output = T>>,
     mut on_clock_edge: impl FnMut(&PinSet),
 ) -> T {
-    let mut operation = pin!(operation);
-    // The operation is always polled for the next clock edge, so it does not need to be woken up.
+    // The operation is resumed as needed, so it does not have to be woken up.
     let mut context = Context::from_waker(Waker::noop());
 
-    // Operations begin by waiting for a clock edge, unless they do not take any time.
+    // Operations begin by requesting a machine cycle, unless they do not take any time.
     let mut state = operation.as_mut().poll(&mut context);
     loop {
         if let Poll::Ready(output) = state {
@@ -450,7 +464,9 @@ fn drive<T>(
         }
 
         pins.clk.set(!pins.clk.get());
-        state = operation.as_mut().poll(&mut context);
+        if bus.clock_edge(pins) {
+            state = operation.as_mut().poll(&mut context);
+        }
         on_clock_edge(pins);
     }
 }
@@ -460,8 +476,9 @@ fn drive<T>(
 macro_rules! run {
     ($system:ident.$operation:ident($($argument:expr),* $(,)?)) => {{
         let System { cpu, bus } = &mut $system;
-        let pins = cpu.pins.clone();
-        $crate::cpu::drive(&pins, cpu.$operation($($argument),*), |pins| bus.update(pins))
+        let (bus_interface, pins) = (cpu.bus.clone(), cpu.pins.clone());
+        let operation = std::pin::pin!(cpu.$operation($($argument),*));
+        $crate::cpu::drive(&bus_interface, &pins, operation, |pins| bus.update(pins))
     }};
 }
 #[cfg(test)]
@@ -478,6 +495,29 @@ mod tests {
         cpu.bus.memory.write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
         cpu.step();
         assert_eq!(4, cpu.bus.elapsed_cycles());
+    }
+
+    /// A scheduler can poll `execute` on every clock edge instead of using `step`.
+    #[test]
+    fn execute_edge_by_edge() {
+        let mut cpu = Z80::default();
+        let pins = cpu.pins.clone();
+        pins.data.set(0x04); // INC B
+
+        {
+            let mut context = Context::from_waker(Waker::noop());
+            let mut instruction = pin!(cpu.execute());
+            let mut is_complete = || instruction.as_mut().poll(&mut context).is_ready();
+
+            // The first call precedes the first clock edge.
+            assert!(!is_complete());
+            for edge in 1..8 {
+                assert!(!is_complete());
+                assert_eq!(edge <= 4, pins.m1.get());
+            }
+            assert!(is_complete());
+        }
+        assert_eq!(1, cpu.registers[SingleRegisterType::B]);
     }
 
     #[test]
