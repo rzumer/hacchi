@@ -1,0 +1,426 @@
+//! The circuits that connect the CPU to memory and peripherals.
+
+use super::clock::Clock;
+use super::keyboard::Keyboard;
+use super::reset::ResetCircuit;
+use super::{ROM_SIZE, ROM_SOCKETS};
+use crate::calendar;
+use crate::cpu::io::PinSet;
+use crate::crtc;
+use crate::dma;
+use crate::memory::{MemoryChip, MemoryController};
+use crate::usart;
+
+/// The value read when nothing drives the data bus.
+///
+/// The CPU reads the bus through a buffer (IC21), whose inputs are joined by those of the output latches (IC14, IC15,
+/// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply current
+/// themselves, and are only low when something draws it. No measurement on a real machine was found to confirm it.
+const FLOATING_BUS: u8 = 0xFF;
+
+/// The names of the memory chips, after their position on the board. There are 8 RAM chips of 16 kbit in a bank.
+const ROM_NAMES: [&str; ROM_SOCKETS] = ["IC10", "IC11", "IC12", "IC13"];
+const RAM_NAME: &str = "RAM9-16";
+
+/// The outputs of the CPU that matter to synchronous circuits.
+#[derive(Clone, Copy, Default)]
+struct CpuOutputs {
+    address: u16,
+    data: u8,
+    m1: bool,
+    rd: bool,
+    /// IORQ and RD, or IOR (IC39).
+    io_read: bool,
+    /// IORQ and WR, or IOW (IC39).
+    io_write: bool,
+    busack: bool,
+}
+
+impl From<&PinSet> for CpuOutputs {
+    fn from(pins: &PinSet) -> Self {
+        Self {
+            address: pins.address.get(),
+            data: pins.data.get(),
+            m1: pins.m1.get(),
+            rd: pins.rd.get(),
+            io_read: pins.iorq.get() && pins.rd.get(),
+            io_write: pins.iorq.get() && pins.wr.get(),
+            busack: pins.busack.get(),
+        }
+    }
+}
+
+/// The peripheral selected by an I/O address.
+///
+/// A7 tells internal ports from those of the expansion bus (IC16), and a decoder selects a peripheral from A4-A6 (IC17).
+/// Each one occupies a block of 16 addresses as a result, where its registers are repeated. PC-Techknow 8000 (p. 246)
+/// and PC-8001活用研究 (p. 326) list these addresses as images of the documented ones.
+#[derive(Clone, Copy, PartialEq)]
+enum Port {
+    /// 00-0F: the rows of the keyboard, for reads.
+    Keyboard,
+    /// 10-1F: the data sent to the printer and to the calendar, for writes.
+    PrinterData,
+    /// 20-2F: the USART.
+    Usart,
+    /// 30-3F: the settings of the display and of the cassette interface, for writes.
+    Settings,
+    /// 40-4F: various control signals for writes, and status signals for reads.
+    Control,
+    /// 50-5F: the CRT controller.
+    Crtc,
+    /// 60-6F: the DMA controller.
+    Dmac,
+    /// 70-FF: nothing on the board. 70-7F are unused, and 80-FF belong to the expansion bus.
+    Expansion,
+}
+
+impl From<u16> for Port {
+    fn from(address: u16) -> Self {
+        match address >> 4 & 0x0F {
+            0x0 => Port::Keyboard,
+            0x1 => Port::PrinterData,
+            0x2 => Port::Usart,
+            0x3 => Port::Settings,
+            0x4 => Port::Control,
+            0x5 => Port::Crtc,
+            0x6 => Port::Dmac,
+            _ => Port::Expansion,
+        }
+    }
+}
+
+/// The signals controlled by port 40 (IC26). There are also unused outputs, and /CLDS, which restarts the character
+/// clock in synchronization with the CRT controller. The latter is not emulated yet.
+mod control {
+    pub const PRINTER_STROBE: u8 = 1 << 0; // Active low
+    pub const CALENDAR_STROBE: u8 = 1 << 1;
+    pub const CALENDAR_CLOCK: u8 = 1 << 2;
+}
+
+/// The signals read from port 40 (IC25). Bit 2 indicates that the cassette interface detects a carrier, which never
+/// occurs since it is not emulated yet. The buffer only has 6 outputs, so the last two bits are left floating.
+mod status {
+    pub const PRINTER_BUSY: u8 = 1 << 0;
+    pub const PRINTER_WAITING: u8 = 1 << 1;
+    pub const EXPANSION: u8 = 1 << 3; // Active low
+    pub const CALENDAR_DATA: u8 = 1 << 4;
+    pub const VERTICAL_RETRACE: u8 = 1 << 5;
+    pub const UNUSED: u8 = 0b1100_0000;
+}
+
+/// The board of the PC-8001, excluding the CPU.
+pub(super) struct Board {
+    memory: MemoryController<u16>,
+    dmac: dma::I8257,
+    crtc: crtc::Upd3301,
+    usart: usart::I8251,
+    calendar: calendar::Upd1990,
+    keyboard: Keyboard,
+    reset: ResetCircuit,
+
+    character_clock: Clock,
+    calendar_clock: Clock,
+    elapsed_edges: u64,
+
+    /// The outputs of the CPU after the last clock edge.
+    cpu: CpuOutputs,
+    /// The request for a WAIT state (IC43).
+    wait: bool,
+    /// The DMA request of the CRT controller, in synchronization with the CPU clock (IC46).
+    dma_request: bool,
+    /// The upper byte of the DMA address, which latches hold once the address strobe is over (IC23 and IC24).
+    dma_upper_address: u8,
+    /// The last value written to port 10 (IC14 and IC15).
+    printer_data: u8,
+    /// The last value written to port 40 (IC26).
+    control: u8,
+    /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
+    is_printer_waiting: bool,
+}
+
+impl Board {
+    /// Returns a board that was just powered on, with the given contents in its ROM sockets.
+    ///
+    /// The ROM sockets take up the lower half of the memory map. The upper half is made for two banks of RAM, of which
+    /// the base model only has the one at the top (schematic, p. 3). The sockets of the other one (RAM1-8), from address
+    /// 8000, are empty: they are meant for an upgrade to 32 KB, which is not emulated yet.
+    ///
+    /// The contents of memory and the state of the output latches, which are not reset, are unknown on a real machine
+    /// until they are first written to. They start out as zeros here.
+    pub fn new(roms: [Option<MemoryChip>; ROM_SOCKETS]) -> Self {
+        let mut memory = MemoryController::new();
+        memory.on_read_out_of_bounds = Box::new(|_| FLOATING_BUS);
+
+        for ((address, name), rom) in (0..).step_by(ROM_SIZE).zip(ROM_NAMES).zip(roms) {
+            if let Some(rom) = rom {
+                memory.chips.insert(name, rom);
+                memory.map.insert(address..=address + (ROM_SIZE as u16 - 1), name);
+            }
+        }
+        memory.chips.insert(RAM_NAME, MemoryChip::new(0x4000));
+        memory.map.insert(0xC000..=0xFFFF, RAM_NAME);
+
+        let mut board = Self {
+            memory,
+            dmac: dma::I8257::default(),
+            crtc: crtc::Upd3301::default(),
+            // The parts list calls for a µPD8251C, which precedes the µPD8251AC.
+            usart: usart::I8251::new(usart::Variant::I8251),
+            calendar: calendar::Upd1990::default(),
+            keyboard: Keyboard::default(),
+            reset: ResetCircuit::default(),
+            character_clock: Clock::character(),
+            calendar_clock: Clock::calendar(),
+            elapsed_edges: 0,
+            cpu: CpuOutputs::default(),
+            wait: false,
+            dma_request: false,
+            dma_upper_address: 0,
+            printer_data: 0,
+            control: 0,
+            is_printer_waiting: false,
+        };
+        // Resistors pull up the DSR and CTS lines of the serial connector (R45 and R49), which reach the USART through
+        // inverters (IC53 and IC62, p. 7). Both inputs are active as long as nothing is connected.
+        board.usart.set_dsr(true);
+        board.usart.set_cts(true);
+        board.update_printer();
+        board.update_calendar();
+
+        board
+    }
+
+    /// Advances the board past an edge of the CPU clock, which the CPU has already gone through.
+    ///
+    /// Synchronous circuits act on the state that signals had before the edge. Then, the other ones follow the resulting
+    /// changes, as they settle before the next edge.
+    pub fn clock_edge(&mut self, pins: &PinSet) {
+        self.elapsed_edges += 1;
+
+        let is_transfer_active = self.dmac.outputs().iow;
+        if pins.clk.get() {
+            self.rising_edge();
+        } else {
+            self.falling_edge();
+        }
+        if is_transfer_active && !self.dmac.outputs().iow {
+            self.transfer_byte();
+        }
+        if self.character_clock.tick() {
+            self.crtc.tick(false);
+        }
+        if self.calendar_clock.tick() {
+            self.calendar.tick();
+        }
+
+        let previous = std::mem::replace(&mut self.cpu, pins.into());
+        self.update_reset(!previous.m1 && self.cpu.m1);
+        self.update_dma();
+        // The flip-flop that requests WAIT states is held in reset outside of read cycles.
+        self.wait &= self.cpu.rd;
+
+        if pins.mreq.get() && pins.rd.get() {
+            pins.data.set(self.read_memory(self.cpu.address));
+        } else if pins.mreq.get() && pins.wr.get() {
+            self.memory.write_byte(self.cpu.address, self.cpu.data);
+        } else if self.cpu.io_read {
+            self.read_port(pins, !previous.io_read);
+        } else if pins.iorq.get() && pins.m1.get() {
+            // There is no interrupting device without an expansion.
+            pins.data.set(FLOATING_BUS);
+        }
+        if previous.io_read && !self.cpu.io_read {
+            self.end_port_read(&previous);
+        }
+        self.write_port(&previous);
+
+        pins.busrq.set(self.dmac.outputs().hrq);
+        pins.wait.set(self.wait);
+        pins.reset.set(self.reset.is_active());
+    }
+
+    /// Updates synchronous circuits on a rising edge.
+    fn rising_edge(&mut self) {
+        // The WAIT line is activated by the first rising edge that follows the beginning of a read cycle, then released
+        // by the next one (IC35, IC43 and IC51, p. 4). This inserts a WAIT state in opcode fetches, and in other read
+        // cycles while A15 is inactive, which is when they come from ROM.
+        //
+        // The circuit does not distinguish I/O read cycles: it only knows the RD output of the CPU, through a signal
+        // of its own that both pages of the schematic name IRD, rather than the memory read signal that selects ROMs
+        // next to it. Since the upper half of the address is then either the A or the B register, I/O reads also get
+        // an additional WAIT state if it is lower than 80h. This follows from the schematic alone: no document
+        // mentions it, and no measurement of an I/O cycle on a real PC-8001 was found.
+        let is_upper_half = self.cpu.address & 0x8000 != 0;
+        self.wait = !self.wait && self.cpu.rd && (self.cpu.m1 || !is_upper_half);
+
+        self.dma_request = self.crtc.drq();
+        // READY is always active.
+        self.dmac.rising_edge(true);
+    }
+
+    /// Updates synchronous circuits on a falling edge.
+    fn falling_edge(&mut self) {
+        // Only channel 2 is used.
+        self.dmac.falling_edge([false, false, self.dma_request, false], self.cpu.busack);
+    }
+
+    /// Updates the circuits that depend on the outputs of the DMA controller.
+    fn update_dma(&mut self) {
+        let outputs = self.dmac.outputs();
+        // The DMA controller only outputs the upper byte of the address at the beginning of a transfer, on the data
+        // bus. Buffers pass it on to the address bus (IC30 and IC31), through latches that follow it during the strobe.
+        if outputs.adstb {
+            self.dma_upper_address = outputs.data.unwrap_or(FLOATING_BUS);
+        }
+
+        let dack = outputs.dack[2];
+        self.crtc.set_dack(dack);
+        // The flip-flop that holds the request is cleared as soon as it is acknowledged. The DMA controller always finds
+        // it inactive at the end of a transfer as a result, and releases the bus after every byte.
+        self.dma_request &= !dack;
+    }
+
+    /// Completes the transfer of a byte from memory to the CRT controller.
+    ///
+    /// Transfers in the other direction are not possible, since the memory write output of the DMA controller is not
+    /// connected.
+    fn transfer_byte(&mut self) {
+        let outputs = self.dmac.outputs();
+        if let Some(lower_address) = outputs.address.filter(|_| outputs.memr) {
+            let address = u16::from_be_bytes([self.dma_upper_address, lower_address]);
+            self.crtc.write_dma(self.memory.read_byte(address));
+        }
+    }
+
+    /// Updates the reset circuit, and the peripherals that it is connected to. The CRT controller does not have
+    /// a reset input, and the output latches do not make use of theirs.
+    fn update_reset(&mut self, is_fetch_starting: bool) {
+        self.reset.clock_edge(is_fetch_starting);
+
+        if self.reset.is_active() {
+            self.dmac.reset();
+            self.usart.reset();
+            self.is_printer_waiting = false;
+            self.update_printer();
+        }
+    }
+
+    /// Updates the flip-flop that waits for the printer to acknowledge data (IC59, p. 4).
+    ///
+    /// The strobe signal is connected to its preset input, which has priority over the clock and over the reset signal
+    /// for as long as it is active. The printer would then clear it with its ACK signal.
+    fn update_printer(&mut self) {
+        self.is_printer_waiting |= self.control & control::PRINTER_STROBE == 0;
+    }
+
+    /// Drives the data bus for an I/O read cycle.
+    ///
+    /// Chips output the selected register for as long as the cycle lasts, like simple buffers, so what the CPU reads is
+    /// the value at the end of the cycle. The effects of the read itself are another matter. The DMA and CRT
+    /// controllers apply them once it is over: see [`Self::end_port_read`]. The USART deactivates RxRDY on the leading
+    /// edge of its RD input instead (Oki, MSM82C51A-2), so it is read once, at the beginning.
+    fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
+        let address = self.cpu.address as u8;
+        let value = match Port::from(self.cpu.address) {
+            Port::Keyboard => self.keyboard.read(address),
+            Port::Control => self.status(),
+            Port::Usart if is_starting => self.usart.read(address),
+            Port::Usart => return,
+            Port::Crtc => self.crtc.read(address),
+            Port::Dmac => self.dmac.read(address),
+            Port::PrinterData | Port::Settings | Port::Expansion => FLOATING_BUS,
+        };
+        pins.data.set(value);
+    }
+
+    /// Applies the effects of an I/O read cycle that has just ended, given the outputs that the CPU had during it.
+    fn end_port_read(&mut self, previous: &CpuOutputs) {
+        let address = previous.address as u8;
+        match Port::from(previous.address) {
+            Port::Crtc => self.crtc.end_read(address),
+            Port::Dmac => self.dmac.end_read(address),
+            _ => {}
+        }
+    }
+
+    /// Applies the effects of an I/O write cycle.
+    ///
+    /// Most peripherals take the data at the end of the write signal. Only port 10 is made of transparent latches, which
+    /// follow the data bus for as long as it is active.
+    fn write_port(&mut self, previous: &CpuOutputs) {
+        if self.cpu.io_write {
+            if Port::from(self.cpu.address) == Port::PrinterData {
+                self.printer_data = self.cpu.data;
+                self.update_calendar();
+            }
+            return;
+        }
+        if !previous.io_write {
+            return;
+        }
+
+        let &CpuOutputs { address, data, .. } = previous;
+        match Port::from(address) {
+            Port::Usart => self.usart.write(address as u8, data),
+            Port::Control => {
+                self.control = data;
+                self.update_printer();
+                self.update_calendar();
+            }
+            Port::Crtc => self.crtc.write(address as u8, data),
+            Port::Dmac => self.dmac.write(address as u8, data),
+            // The settings have no effect until the display and the cassette interface are emulated.
+            Port::Settings | Port::Keyboard | Port::PrinterData | Port::Expansion => {}
+        }
+    }
+
+    /// Returns the status signals that are read from port 40.
+    fn status(&self) -> u8 {
+        let signals = [
+            // The input of the buffer is left floating when there is no printer, which makes it high.
+            (status::PRINTER_BUSY, true),
+            (status::PRINTER_WAITING, self.is_printer_waiting),
+            // A resistor pulls the line up when there is no expansion unit (p. 2).
+            (status::EXPANSION, true),
+            (status::CALENDAR_DATA, self.calendar.data_out()),
+            (status::VERTICAL_RETRACE, self.is_vertical_retrace()),
+            (status::UNUSED, FLOATING_BUS != 0),
+        ];
+
+        signals.iter().filter(|(_, is_set)| *is_set).fold(0, |status, (signal, _)| status | signal)
+    }
+
+    /// Updates the inputs of the calendar, which shares the data lines of the printer (IC33, p. 4).
+    /// It is always selected, and its output is always enabled.
+    fn update_calendar(&mut self) {
+        self.calendar.set_inputs(calendar::Inputs {
+            command: self.printer_data & 0b0111,
+            data: self.printer_data & 0b1000 != 0,
+            strobe: self.control & control::CALENDAR_STROBE != 0,
+            clock: self.control & control::CALENDAR_CLOCK != 0,
+            chip_select: true,
+            output_enable: true,
+        });
+    }
+
+    pub fn read_memory(&self, address: u16) -> u8 {
+        self.memory.read_byte(address)
+    }
+
+    pub fn is_vertical_retrace(&self) -> bool {
+        self.crtc.outputs().vrtc
+    }
+
+    pub fn elapsed_edges(&self) -> u64 {
+        self.elapsed_edges
+    }
+
+    pub fn keyboard(&mut self) -> &mut Keyboard {
+        &mut self.keyboard
+    }
+
+    pub fn set_reset_button(&mut self, is_pressed: bool) {
+        self.reset.set_button(is_pressed);
+    }
+}
