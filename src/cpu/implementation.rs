@@ -3451,6 +3451,24 @@ mod tests {
     }
 
     #[test]
+    fn indexed_effective_address() {
+        // Runs LD A,(IX+d) and returns the resulting value of WZ, which is set to the effective address.
+        let run = |displacement: i8| {
+            let mut cpu = Z80::default();
+            cpu.registers[IX] = 0x1000;
+            for (i, byte) in [0xDD, 0x7E, displacement as u8].into_iter().enumerate() {
+                cpu.memory.write_byte(i as u16, byte);
+            }
+            cpu.step();
+            cpu.registers[WZ]
+        };
+
+        assert_eq!(0x107F, run(127));
+        assert_eq!(0x0FFF, run(-1));
+        assert_eq!(0x0F80, run(-128));
+    }
+
+    #[test]
     fn scf_ccf_bit_flags() {
         // Runs XOR A; CP 0x28, which sets both bit flags while A is 0,
         // followed by the given instructions, and returns the resulting bit flags.

@@ -257,7 +257,7 @@ impl Z80<'_> {
             match self.instruction.opcode.prefix {
                 Some(OpcodePrefix::Indexed(reg)) | Some(OpcodePrefix::IndexedBitwise(reg)) => {
                     self.registers[RegisterPairType::WZ] =
-                        (self.registers[reg] as i32 + idx as i32) as u16;
+                        self.registers[reg].wrapping_add_signed(idx as i8 as i16);
                 }
                 _ => unreachable!(),
             }
