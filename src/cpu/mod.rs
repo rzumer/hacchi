@@ -209,6 +209,12 @@ impl Z80 {
                     // which do not set the M1 output line or refresh memory.
                     let opcode = self.fetch_opcode().await;
 
+                    // Only the last of several consecutive DD and FD prefixes has an effect. Discard the others
+                    // since any number of them can precede an instruction, and the decoder is recursive.
+                    if matches!(opcode, 0xDD | 0xFD) && state == IndexedOpcode {
+                        self.decoder.reset();
+                    }
+
                     // DD and FD prefixes have no effect on DJNZ, so its M1 cycle is extended as usual.
                     if opcode == 0x10 && state == IndexedOpcode {
                         self.extend_machine_cycle(1).await;
@@ -463,6 +469,21 @@ mod tests {
         cpu.step();
 
         assert_eq!(0, cpu.registers[RegisterPairType::PC]);
+    }
+
+    #[test]
+    fn run_prefix_chain() {
+        let mut cpu = System::default();
+        cpu.bus.memory[..0x8000].fill(0xDD);
+        cpu.bus.memory[0x7FFF..0x8003].copy_from_slice(&[0xFD, 0x21, 0x34, 0x12]); // LD IY, 0x1234
+
+        cpu.step();
+
+        // Every prefix is fetched with a 4-cycle M1 cycle, but only the last one has an effect.
+        assert_eq!(0x8003, cpu.registers[RegisterPairType::PC]);
+        assert_eq!(0x1234, cpu.registers[RegisterPairType::IY]);
+        assert_eq!(0x0000, cpu.registers[RegisterPairType::IX]);
+        assert_eq!(0x8000 * 4 + 10, cpu.bus.elapsed_cycles());
     }
 
     #[test]
