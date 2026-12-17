@@ -103,11 +103,7 @@ impl Clock {
 
 impl Default for Clock {
     fn default() -> Self {
-        Clock {
-            machine_cycle: 1,
-            clock_cycle: 1,
-            clock_edge: ClockEdge::Rising,
-        }
+        Clock { machine_cycle: 1, clock_cycle: 1, clock_edge: ClockEdge::Rising }
     }
 }
 

@@ -110,10 +110,7 @@ fn run_zexall2_test(test_idx: usize) {
                 test_output.push(character);
             }
             0x1601 => {} // Ignore the ZX Spectrum ROM channel open routine.
-            val => assert!(
-                val > 0x8000,
-                "infinite loop detected (jump before the program)"
-            ),
+            val => assert!(val > 0x8000, "infinite loop detected (jump before the program)"),
         };
     }
 

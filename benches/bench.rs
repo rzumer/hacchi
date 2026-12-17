@@ -31,9 +31,7 @@ fn bench_instruction_cycle(c: &mut Criterion) {
     }
 
     for instruction in bench_stream {
-        group.throughput(Throughput::Elements(count_throughput_elements(
-            &instruction,
-        )));
+        group.throughput(Throughput::Elements(count_throughput_elements(&instruction)));
 
         group.bench_with_input(
             BenchmarkId::from_parameter(instruction.to_string()),
@@ -84,9 +82,7 @@ fn bench_execute_instruction(c: &mut Criterion) {
     }
 
     for instruction in bench_stream {
-        group.throughput(Throughput::Elements(count_throughput_elements(
-            &instruction,
-        )));
+        group.throughput(Throughput::Elements(count_throughput_elements(&instruction)));
 
         group.bench_with_input(
             BenchmarkId::from_parameter(instruction.to_string()),

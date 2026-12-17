@@ -30,10 +30,7 @@ fn bdos_syscall(cpu: &mut Z80) -> String {
             }
         }
         _ => {
-            panic!(
-                "unknown CP/M BDOS system call: 0x{:02X}",
-                cpu.registers[SingleRegisterType::C]
-            );
+            panic!("unknown CP/M BDOS system call: 0x{:02X}", cpu.registers[SingleRegisterType::C]);
         }
     }
 
@@ -63,10 +60,7 @@ fn run_exerciser_test(input_bytes: &[u8], test_idx: usize) -> Result<(), &str> {
         match cpu.registers[RegisterPairType::PC] {
             0x00 => break, // Test execution has completed.
             0x05 => test_output.push_str(&bdos_syscall(&mut cpu)),
-            val => assert!(
-                val > 0x100,
-                "infinite loop detected (jump before the program)"
-            ),
+            val => assert!(val > 0x100, "infinite loop detected (jump before the program)"),
         };
     }
 

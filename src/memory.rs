@@ -73,9 +73,7 @@ impl MemoryChip {
             panic!("memory chip size must be a non-zero power of 2");
         }
 
-        MemoryChip {
-            data: vec![0; size],
-        }
+        MemoryChip { data: vec![0; size] }
     }
 }
 

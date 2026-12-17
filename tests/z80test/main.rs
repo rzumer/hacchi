@@ -71,12 +71,8 @@ fn compare_screen_memory(cpu: &Z80, reference_image: &[u8]) {
     reader.set_format(ImageFormat::Png);
     let mut ref_img: RgbImage = reader.decode().unwrap().into();
     // Crop the reference image to the ZX Spectrum screen area for comparison.
-    let ref_screen_view = ref_img.sub_image(
-        BORDER_HORIZONTAL,
-        BORDER_VERTICAL,
-        SCREEN_WIDTH,
-        SCREEN_HEIGHT,
-    );
+    let ref_screen_view =
+        ref_img.sub_image(BORDER_HORIZONTAL, BORDER_VERTICAL, SCREEN_WIDTH, SCREEN_HEIGHT);
 
     // Compare the screen memory contents with the reference image.
     for y in 0..SCREEN_HEIGHT {
@@ -199,10 +195,7 @@ fn run_exerciser_test(
                 }
             }
             0x1601 => {} // Ignore the ZX Spectrum ROM channel open routine.
-            val => assert!(
-                val > 0x8000,
-                "infinite loop detected (jump before the program)"
-            ),
+            val => assert!(val > 0x8000, "infinite loop detected (jump before the program)"),
         };
     }
 

@@ -757,10 +757,8 @@ fn test_instruction_duration(opcode: &[u8], expected: usize) {
     cpu.reset();
     cpu.registers[RegisterPairType::PC] = 0;
     for i in 0..opcode.len() {
-        cpu.memory.write_byte(
-            cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
-            opcode[i],
-        );
+        cpu.memory
+            .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
     }
 
     let mut total_edges = ClockEdges(0);
@@ -787,10 +785,8 @@ fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[SingleRegisterType::B] = 1;
     for i in 0..opcode.len() {
-        cpu.memory.write_byte(
-            cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
-            opcode[i],
-        );
+        cpu.memory
+            .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
     }
 
     let mut total_edges = ClockEdges(0);
@@ -816,10 +812,8 @@ fn test_instruction_duration_bcz_early_exit(opcode: &[u8], expected: usize) {
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[RegisterPairType::BC] = 1;
     for i in 0..opcode.len() {
-        cpu.memory.write_byte(
-            cpu.registers[RegisterPairType::PC].wrapping_add(i as u16),
-            opcode[i],
-        );
+        cpu.memory
+            .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
     }
 
     let mut total_edges = ClockEdges(0);
