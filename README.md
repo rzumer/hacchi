@@ -55,6 +55,8 @@ N-BASIC is not included either for copyright reasons. To test it on the PC-8001,
 
 ## Benchmarking
 
+The performance of the whole machine is measured by `cargo bench -- PC-8001`, for the duration of a frame with a full screen of text. It is reported in CPU clock cycles/second.
+
 Single-instruction benchmarks for full fetch-decode-execute cycles can be run with optimizations enabled via `cargo bench`.
 
 Due to the large number of instruction variants and overhead required to stabilize measurements, it's best to filter benchmarks by instruction mnemonic.
