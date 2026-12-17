@@ -650,3 +650,27 @@ fn test_nmi_during_int_response() {
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
 }
+
+#[test]
+fn test_reset_clears_interrupt_state() {
+    let mut cpu: Z80 = Z80::default();
+    cpu.memory.write_byte(0x0000, 0x76); // HALT
+    cpu.step();
+    assert_eq!(true, cpu.pins.halt.get());
+    cpu.pins.nmi.pulse();
+
+    cpu.reset();
+    cpu.memory.write_byte(0x0000, 0x00); // NOP
+    cpu.step();
+    assert_eq!(false, cpu.pins.halt.get());
+    assert_eq!(false, cpu.nmi_ack);
+    assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
+
+    // An acknowledged request is also discarded.
+    cpu.pins.nmi.pulse();
+    cpu.step();
+    assert_eq!(true, cpu.nmi_ack);
+    cpu.reset();
+    cpu.step();
+    assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
+}
