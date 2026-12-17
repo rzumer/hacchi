@@ -2,6 +2,7 @@ pub mod cpu;
 pub mod crtc;
 pub mod dma;
 pub mod memory;
+pub mod usart;
 
 // Test utilities are shared between unit and integration tests.
 #[cfg(test)]
