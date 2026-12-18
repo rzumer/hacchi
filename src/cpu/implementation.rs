@@ -243,15 +243,26 @@ impl Z80 {
                 // Although we set flags before accepting interrupts, internal interrupt flip-flops are
                 // set by the time that we reach this operation, so we can rely on them to determine
                 // whether or not one will be accepted at the end of this cycle.
-                self.registers.set_flag(
-                    Flag::PV,
-                    match self.variant {
-                        Z80Variant::CMOS => self.iff2,
-                        Z80Variant::NMOS | Z80Variant::NEC | Z80Variant::ST => {
-                            self.iff2 && !(self.int && !self.nmi)
-                        }
-                    },
-                );
+                let parity = match self.variant {
+                    // Zilog fixed the flag on its later CMOS models by not accepting maskable interrupts after
+                    // these instructions, in the same way as after EI and DI. Andrey Titov found that a block
+                    // of them is never interrupted on the Z84C0006PEC, Z84C0010PEC and Z84C0020PEC, and others
+                    // reproduced it with his speed test, where the whole INT pulse goes by unnoticed:
+                    // https://github.com/dr-Titus/z80-silicon-rtl/issues/3
+                    // https://spectrumcomputing.co.uk/forums/viewtopic.php?t=15645
+                    // That the delay lasts for a single instruction, and does not apply to non-maskable
+                    // interrupts, is assumed from EI. Other CMOS models differ: according to the same tests,
+                    // those of Toshiba accept the interrupt and reset the flag, and David Banks observed that the
+                    // NEC µPD70008AC accepts it with the flag set (https://github.com/redcode/Z80/wiki/Z80-INT-Skip).
+                    Z80Variant::CMOS => {
+                        self.int = false;
+                        self.iff2
+                    }
+                    Z80Variant::NMOS | Z80Variant::NEC | Z80Variant::ST => {
+                        self.iff2 && !(self.int && !self.nmi)
+                    }
+                };
+                self.registers.set_flag(Flag::PV, parity);
             }
             (RegisterImplied(A), RegisterImplied(I)) | (RegisterImplied(A), RegisterImplied(R)) => {
                 let value = self.read_octet(source).await;
