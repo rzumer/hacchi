@@ -26,6 +26,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release --verbose -- --ignored z80test
+  test-zx-spectrum-next:
+    name: Build and run ZXSpectrumNextTests tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --verbose -- --ignored zx_spectrum_next
   test-single-step:
     name: Build and run single-step tests
     runs-on: ubuntu-latest
