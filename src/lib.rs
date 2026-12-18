@@ -5,6 +5,7 @@ pub mod dma;
 pub mod memory;
 pub mod monitor;
 pub mod pc8001;
+pub mod speaker;
 pub mod usart;
 
 // Test utilities are shared between unit and integration tests.
