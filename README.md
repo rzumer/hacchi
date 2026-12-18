@@ -1,10 +1,12 @@
 # Hacchi
 
-WIP Z80 CPU emulator written in Rust, using [DeZ80](https://github.com/rzumer/dez80) for instruction decoding.
+WIP NEC PC-8001 emulator written in Rust.
 
-Implements all official and unofficial instructions with clock-edge-precise synchronization and passes the Z80 Instruction Exerciser ZEXALL test suite.
+## Design
 
-Since Z80 CPUs can generally run quite quickly on modern hardware, I sacrificed performance for other quality attributes such as readability, modularity, and testability.
+The Z80 CPU core aims for perfect accuracy and precise timing. It was written almost entirely between 2022 and 2024. It is edge-stepped and passes all known Z80 CPU test suites. Behavioral quirks are thoroughly researched and noted in code comments. It uses [DeZ80](https://github.com/rzumer/dez80) for instruction decoding and supports multiple model variants.
+
+Other components are built with AI and follow the same standards: thorough research, perfect accuracy, high resolution, heavy documentation, and performance.
 
 ## Testing
 
