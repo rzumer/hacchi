@@ -3,6 +3,7 @@ mod common;
 use common::System;
 use dez80::register::*;
 use hacchi::cpu::io::PinSet;
+use hacchi::cpu::Z80Variant;
 use std::cell::Cell;
 use test_case::test_case;
 
@@ -666,21 +667,34 @@ fn test_nmi_after_ei() {
 
 /// Validates the P/V flag after LD A,I when interrupts are requested during the instruction.
 /// Only maskable interrupts clear IFF2, and non-maskable ones have priority over them.
-#[test_case(false, false, true; "no interrupt")]
-#[test_case(true, false, false; "INT")]
-#[test_case(false, true, true; "NMI")]
-#[test_case(true, true, true; "both")]
-fn test_ld_a_i_parity(int: bool, nmi: bool, expected: bool) {
+/// Zilog CMOS models keep the flag set by accepting maskable interrupts one instruction later.
+#[test_case(Z80Variant::NMOS, false, false, true; "no interrupt")]
+#[test_case(Z80Variant::NMOS, true, false, false; "INT")]
+#[test_case(Z80Variant::NMOS, false, true, true; "NMI")]
+#[test_case(Z80Variant::NMOS, true, true, true; "both")]
+#[test_case(Z80Variant::CMOS, false, false, true; "CMOS no interrupt")]
+#[test_case(Z80Variant::CMOS, true, false, true; "CMOS INT")]
+#[test_case(Z80Variant::CMOS, false, true, true; "CMOS NMI")]
+#[test_case(Z80Variant::CMOS, true, true, true; "CMOS both")]
+fn test_ld_a_i_parity(variant: Z80Variant, int: bool, nmi: bool, expected: bool) {
     let mut cpu = System::default();
+    cpu.variant = variant;
     cpu.iff1 = true;
     cpu.iff2 = true;
     cpu.bus.memory[..2].copy_from_slice(&[0xED, 0x57]); // LD A, I
     cpu.pins.int.set(int);
     cpu.pins.nmi.set(nmi);
     cpu.step();
-    assert_eq!(int && !nmi, cpu.int_ack);
+    let is_delayed = variant == Z80Variant::CMOS;
+    assert_eq!(int && !nmi && !is_delayed, cpu.int_ack);
     assert_eq!(nmi, cpu.nmi_ack);
     assert_eq!(expected, cpu.registers.flag(Flag::PV));
+
+    // A delayed interrupt is accepted after the next instruction.
+    if int && !nmi && is_delayed {
+        cpu.step();
+        assert!(cpu.int_ack);
+    }
 }
 
 #[test]

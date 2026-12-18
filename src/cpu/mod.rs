@@ -22,10 +22,19 @@ use storage::*;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Z80Variant {
-    NMOS, // Most Zilog and compatible NMOS-based CPUs
-    CMOS, // Most Zilog and compatible CMOS-based CPUs
-    NEC,  // NEC µPD780 family NMOS variant
-    ST,   // STMicroelectronics CMOS variant, modeled after the Z84C00HB6
+    /// Most Zilog and compatible NMOS-based CPUs
+    NMOS,
+    /// Later Zilog CMOS-based CPUs, such as the Z84C0006PEC. SCF and CCF set the undocumented flags as on NMOS
+    /// models, and consistently so on chips made from 1990 to 2019 according to David Banks:
+    /// <https://github.com/hoglet67/Z80Decoder/wiki/Unstable-CCF-SCF-Behaviour>
+    ///
+    /// Maskable interrupts are not accepted after LD A,I and LD A,R. CMOS models of other manufacturers differ
+    /// on both points, and only [`Z80Variant::ST`] is emulated among them.
+    CMOS,
+    /// NEC µPD780 family NMOS variant
+    NEC,
+    /// STMicroelectronics CMOS variant, modeled after the Z84C00HB6
+    ST,
 }
 
 /// Represents the state of the flags register.

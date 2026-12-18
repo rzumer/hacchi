@@ -97,12 +97,18 @@ fn run(
 }
 
 /// Z80IntSkip: interrupts are not accepted after EI, DI, and DD and FD prefixes. The INT line is active for long enough
-/// to interrupt its own service routine. On NMOS models, LD A,I and LD A,R read IFF2 as 0 when an interrupt follows.
-#[test_case(Z80Variant::NMOS, "CPU bug")]
-#[test_case(Z80Variant::CMOS, "correct")]
+/// to interrupt its own service routine.
+///
+/// On NMOS models, LD A,I and LD A,R read IFF2 as 0 when an interrupt follows. Zilog CMOS models do not accept
+/// an interrupt after these instructions, so the test of the flag cannot conclude on them, as its author expects:
+/// <https://github.com/dr-Titus/z80-silicon-rtl/issues/3#issuecomment-6004428787>
+#[test_case(Z80Variant::NMOS, "CPU bug", "  57 |   |allows ISR")]
+#[test_case(Z80Variant::CMOS, "tst fail", "   0 |   |inhibits ISR")]
 #[ignore]
-fn zx_spectrum_next_int_skip(variant: Z80Variant, iff2_reading: &str) {
-    let is_done = |text: &str| text.contains("LD A,R  |") && text.ends_with("ISR  \n");
+fn zx_spectrum_next_int_skip(variant: Z80Variant, iff2_reading: &str, load_verdict: &str) {
+    let is_done = |text: &str| {
+        text.contains("LD A,R  |") && text.ends_with('\n') && text.trim_end().ends_with("ISR")
+    };
     let (text, _) = run(include_bytes!("int_skip.tap"), variant, is_done);
     let has_line = |line: &str| text.lines().any(|printed| printed.trim_end() == line);
 
@@ -111,6 +117,7 @@ fn zx_spectrum_next_int_skip(variant: Z80Variant, iff2_reading: &str) {
     assert!(text.contains("ISR entries per /INT signal:  2\n"), "{text}");
     for instruction in ["LD A,I", "LD A,R"] {
         assert!(has_line(&format!("{instruction} IFF2 reading: {iff2_reading}")), "{text}");
+        assert!(has_line(&format!("{instruction}  |{load_verdict}")), "{text}");
     }
     for block in ["DD", "FD", "DDFD", "EI", "DI"] {
         assert!(has_line(&format!("{block:<8}|   0 |OK |inhibits ISR")), "{text}");
