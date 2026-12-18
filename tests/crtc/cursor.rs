@@ -130,9 +130,11 @@ fn light_pen_position() {
 
         system.command(READ_LIGHT_PEN);
         assert_eq!(system.status() & 1, 0);
-        assert_eq!([system.crtc.read(0), system.crtc.read(0)], [expected, 3]);
+        // The parameter does not change until the read is over.
+        assert_eq!([system.crtc.read(0), system.crtc.read(0)], [expected; 2]);
+        assert_eq!([system.read(0), system.read(0)], [expected, 3]);
         // There is nothing more to read.
-        assert_eq!(system.crtc.read(0), 0);
+        assert_eq!(system.read(0), 0);
     }
 }
 
@@ -147,7 +149,7 @@ fn light_pen_hold() {
         system.crtc.tick(level);
     }
     system.command(READ_LIGHT_PEN);
-    assert_eq!([system.crtc.read(0), system.crtc.read(0)], [10, 3]);
+    assert_eq!([system.read(0), system.read(0)], [10, 3]);
 
     // LPEN has to drop before another position is recorded.
     system.crtc.tick(true);

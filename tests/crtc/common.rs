@@ -95,6 +95,13 @@ impl System {
         self.crtc.read(1)
     }
 
+    /// Reads a register from start to end.
+    pub fn read(&mut self, address: u8) -> u8 {
+        let value = self.crtc.read(address);
+        self.crtc.end_read(address);
+        value
+    }
+
     /// Advances by one character clock, and transfers a byte if possible.
     pub fn tick(&mut self) -> &Outputs {
         self.crtc.tick(false);
