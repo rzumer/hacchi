@@ -44,6 +44,8 @@ impl DerefMut for Memory {
 /// The devices that are connected to the CPU.
 pub struct Bus<'a> {
     pub memory: Memory,
+    /// The size of the area at the beginning of memory that the CPU cannot write to. It is empty by default.
+    pub rom_size: u16,
     /// The last value read from or written to each port. Only the lower half of the port address is decoded.
     pub ports: [u8; 0x100],
     /// The number of clock edges elapsed.
@@ -62,7 +64,9 @@ impl Bus<'_> {
         if pins.mreq.get() && pins.rd.get() {
             pins.data.set(self.memory.read_byte(address));
         } else if pins.mreq.get() && pins.wr.get() {
-            self.memory.write_byte(address, pins.data.get());
+            if address >= self.rom_size {
+                self.memory.write_byte(address, pins.data.get());
+            }
         } else if pins.iorq.get() && pins.rd.get() {
             pins.data.set(self.ports[port]);
         } else if pins.iorq.get() && pins.wr.get() {
@@ -83,6 +87,7 @@ impl Default for Bus<'_> {
     fn default() -> Self {
         Bus {
             memory: Default::default(),
+            rom_size: 0,
             ports: [0; 0x100],
             elapsed_edges: 0,
             device: Box::new(|_| {}),
