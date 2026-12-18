@@ -34,7 +34,7 @@ fn run_cycle(chip: &mut I8257) {
 
 #[test]
 fn write_read_channel_registers() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
 
     // Each register is accessed from the lower to the upper byte through the same address.
     for register in 0..8 {
@@ -49,7 +49,7 @@ fn write_read_channel_registers() {
 
 #[test]
 fn first_last_flip_flop_is_shared() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(0, 0x11);
     chip.write(0, 0x22);
 
@@ -62,7 +62,7 @@ fn first_last_flip_flop_is_shared() {
 
 #[test]
 fn first_last_flip_flop_reset() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(0, 0x11);
     chip.write(0, 0x22);
 
@@ -80,7 +80,7 @@ fn first_last_flip_flop_reset() {
 
 #[test]
 fn status_read_clears_terminal_counts() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(MODE_SET, 0b0000_0010);
     assert_eq!(0b0000_0000, chip.read(STATUS));
     run_cycle(&mut chip);
@@ -94,7 +94,7 @@ fn status_read_clears_terminal_counts() {
 
 #[test]
 fn status_read_keeps_update_flag() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(MODE_SET, 0b1000_0100);
     run_cycle(&mut chip);
 
@@ -106,7 +106,7 @@ fn status_read_keeps_update_flag() {
 #[test_case(0b1000_0000, 0b0001_0000; "auto load mode with the channel disabled")]
 #[test_case(0b0000_0100, 0b0000_0000; "non-auto load mode")]
 fn update_flag_after_mode_set(mode: u8, expected: u8) {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(MODE_SET, 0b1000_0100);
     run_cycle(&mut chip);
     chip.read(STATUS);
@@ -117,7 +117,7 @@ fn update_flag_after_mode_set(mode: u8, expected: u8) {
 
 #[test]
 fn auto_load_duplicates_channel_2() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     let write = |chip: &mut I8257, register, value: u16| {
         let [lower, upper] = value.to_le_bytes();
         chip.write(register, lower);
@@ -150,7 +150,7 @@ fn auto_load_duplicates_channel_2() {
 
 #[test]
 fn reset() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(0, 0x11);
     chip.write(0, 0x22);
     chip.write(MODE_SET, 0b1000_0100);
@@ -159,7 +159,7 @@ fn reset() {
     chip.reset();
 
     // The bus is released immediately, and the status and mode set registers are cleared, which disables all channels.
-    assert_eq!(I8257::new().outputs(), chip.outputs());
+    assert_eq!(I8257::default().outputs(), chip.outputs());
     assert_eq!(0, chip.read(STATUS));
     for _ in 0..4 {
         chip.falling_edge([true; 4], false);
@@ -176,7 +176,7 @@ fn reset() {
 /// DMA function" (p. 5-72).
 #[test]
 fn deselected_during_dma_cycles() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(0, 0x11);
     chip.write(0, 0x22);
     chip.write(MODE_SET, 0b0000_0010);

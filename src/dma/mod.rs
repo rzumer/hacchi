@@ -97,10 +97,6 @@ pub struct I8257 {
 }
 
 impl I8257 {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Activates the asynchronous RESET input, which takes effect regardless of the clock.
     ///
     /// Intel states that it clears the mode set register, the status register and the first/last flip-flop, and floats

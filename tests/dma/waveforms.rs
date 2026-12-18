@@ -92,7 +92,7 @@ fn check_waveforms(mut chip: I8257, addresses: &[u16], waveforms: &str) {
 /// are in the figure, since each of these blocks has a single byte.
 #[test]
 fn consecutive_cycles() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 0, 0x1234, READ);
     program(&mut chip, 1, 0xABCD, WRITE);
     chip.write(MODE_SET, 0b0011);
@@ -126,7 +126,7 @@ fn consecutive_cycles() {
 /// Figure 12, with the same channel requesting both DMA cycles, and write commands extended as in its dashed lines.
 #[test]
 fn burst_with_extended_write() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 0, 0x00FF, READ | 1);
     chip.write(MODE_SET, 0b0001 | EXTENDED_WRITE);
 
@@ -158,7 +158,7 @@ fn burst_with_extended_write() {
 /// The figure starts from the first S1, and HRQ and AEN are the only outputs shown there.
 #[test]
 fn control_override() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 0, 0x1234, WRITE | 2);
     chip.write(MODE_SET, 0b0001);
 
@@ -185,7 +185,7 @@ fn control_override() {
 /// Figure 14, "Not Ready Sequence", in which 2 wait states are inserted. The figure starts from S0.
 #[test]
 fn not_ready() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 0, 0x1234, READ);
     chip.write(MODE_SET, 0b0001);
 
@@ -216,7 +216,7 @@ fn not_ready() {
 /// (p. 5-77).
 #[test]
 fn verify() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 0, 0x1234, VERIFY);
     chip.write(MODE_SET, 0b0001 | EXTENDED_WRITE);
 
@@ -244,7 +244,7 @@ fn verify() {
 /// The chip waits for the CPU in S0 in the meantime.
 #[test]
 fn request_withdrawn_on_acknowledge() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 1, 0x1234, READ);
     chip.write(MODE_SET, 0b0010);
 
