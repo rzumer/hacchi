@@ -256,22 +256,39 @@ impl Upd3301 {
         }
     }
 
-    /// Reads the status register (A0 high) or a parameter (A0 low).
-    pub fn read(&mut self, address: u8) -> u8 {
+    /// Returns the status register (A0 high) or a parameter (A0 low), which the chip outputs for as long as it is
+    /// selected and RD is active.
+    ///
+    /// This does not change anything by itself: [`Self::end_read`] moves on to the next parameter once the read is over.
+    /// Reading the status register does not have any effect, unlike on the Intel 8275.
+    pub fn read(&self, address: u8) -> u8 {
         if address & 1 != 0 {
             return self.status();
         }
 
         // A PC-8801FH reads 0 when there is no parameter to return, according to okuyam2y (PC88_MiSTer #237).
         // The same is assumed of further reads after both coordinates of the light pen.
-        let Parameter::LightPen(index) = &mut self.parameter else { return 0 };
-        *index += 1;
-        match index {
-            1 => self.light_pen.column,
-            _ => {
-                self.parameter = Parameter::None;
-                self.light_pen.row
-            }
+        match self.parameter {
+            Parameter::LightPen(0) => self.light_pen.column,
+            Parameter::LightPen(_) => self.light_pen.row,
+            _ => 0,
+        }
+    }
+
+    /// Completes a read, when RD or CS becomes inactive.
+    ///
+    /// NEC does not specify when the chip moves on to the next parameter. It is assumed to wait for the end of the read,
+    /// since the value would otherwise change while the CPU reads it. This is also when the 8257 toggles its first/last
+    /// flip-flop, and when the 8275 resets its interrupt request after its status is read (Intel).
+    pub fn end_read(&mut self, address: u8) {
+        if address & 1 != 0 {
+            return;
+        }
+
+        match &mut self.parameter {
+            Parameter::LightPen(index @ 0) => *index += 1,
+            Parameter::LightPen(_) => self.parameter = Parameter::None,
+            _ => {}
         }
     }
 

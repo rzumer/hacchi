@@ -13,7 +13,7 @@ fn system() -> System {
 #[test]
 fn parameter_port() {
     let mut system = system();
-    assert_eq!(system.crtc.read(0), 0);
+    assert_eq!(system.read(0), 0);
     assert_eq!(system.status(), 0x10);
 }
 
@@ -63,7 +63,7 @@ fn address_decoding() {
     let mut system = system();
     system.crtc.write(0x51, RESET);
     system.run(2);
-    assert_eq!([system.crtc.read(0x51), system.crtc.read(0x50)], [0, 0]);
+    assert_eq!([system.read(0x51), system.read(0x50)], [0, 0]);
 }
 
 /// No sequence of accesses may cause a panic, whatever the validity of the resulting format.
@@ -85,7 +85,7 @@ fn arbitrary_accesses() {
             // Commands to program and to start the display are more frequent, so that all the states are reached.
             1 => system.crtc.write(1, value & 0x20),
             2..=8 => system.crtc.write(0, value),
-            9 => _ = system.crtc.read(value),
+            9 => _ = system.read(value),
             10 => system.crtc.set_dack(value & 1 != 0),
             11 => system.crtc.write_dma(value),
             12 => system.crtc.tick(value & 1 != 0),
