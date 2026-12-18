@@ -42,8 +42,8 @@ fn write_read_channel_registers() {
         chip.write(register, 0xA0 | register);
     }
     for register in 0..8 {
-        assert_eq!(0x10 | register, chip.read(register));
-        assert_eq!(0xA0 | register, chip.read(register));
+        assert_eq!(0x10 | register, super::read(&mut chip, register));
+        assert_eq!(0xA0 | register, super::read(&mut chip, register));
     }
 }
 
@@ -54,10 +54,32 @@ fn first_last_flip_flop_is_shared() {
     chip.write(0, 0x22);
 
     // A single access leaves the flip-flop in the wrong state for any other register, and for both reads and writes.
-    chip.read(0);
+    super::read(&mut chip, 0);
     chip.write(3, 0x33);
-    assert_eq!(0x00, chip.read(3));
-    assert_eq!(0x33, chip.read(3));
+    assert_eq!(0x00, super::read(&mut chip, 3));
+    assert_eq!(0x33, super::read(&mut chip, 3));
+}
+
+/// The flip-flop "toggles at the completion of each channel program or read operation", and the terminal count bits
+/// of the status register are assumed to be cleared then as well. The value does not change during the read.
+#[test]
+fn read_completion() {
+    let mut chip = I8257::default();
+    chip.write(0, 0x11);
+    chip.write(0, 0x22);
+    assert_eq!([0x11, 0x11], [chip.read(0), chip.read(0)]);
+    chip.end_read(0);
+    assert_eq!(0x22, chip.read(0));
+    chip.end_read(0);
+
+    // Channel 1 reaches its terminal count after a single cycle.
+    chip.write(3, 0);
+    chip.write(3, 0);
+    chip.write(MODE_SET, 0b0000_0010);
+    run_cycle(&mut chip);
+    assert_eq!([0b0000_0010; 2], [chip.read(STATUS), chip.read(STATUS)]);
+    chip.end_read(STATUS);
+    assert_eq!(0, chip.read(STATUS));
 }
 
 #[test]
@@ -67,29 +89,29 @@ fn first_last_flip_flop_reset() {
     chip.write(0, 0x22);
 
     // "The F/L flip flop is reset by the RESET input and whenever the Mode Set register is loaded."
-    chip.read(0);
+    super::read(&mut chip, 0);
     chip.write(MODE_SET, 0);
-    assert_eq!(0x11, chip.read(0));
+    assert_eq!(0x11, super::read(&mut chip, 0));
     chip.reset();
-    assert_eq!(0x11, chip.read(0));
+    assert_eq!(0x11, super::read(&mut chip, 0));
 
     // Only channel registers toggle it, and reading the status register is not said to reset it.
-    chip.read(STATUS);
-    assert_eq!(0x22, chip.read(0));
+    super::read(&mut chip, STATUS);
+    assert_eq!(0x22, super::read(&mut chip, 0));
 }
 
 #[test]
 fn status_read_clears_terminal_counts() {
     let mut chip = I8257::default();
     chip.write(MODE_SET, 0b0000_0010);
-    assert_eq!(0b0000_0000, chip.read(STATUS));
+    assert_eq!(0b0000_0000, super::read(&mut chip, STATUS));
     run_cycle(&mut chip);
     chip.write(MODE_SET, 0b0000_1000);
     run_cycle(&mut chip);
 
     // The bits remain set until they are read, regardless of the mode.
-    assert_eq!(0b0000_1010, chip.read(STATUS));
-    assert_eq!(0b0000_0000, chip.read(STATUS));
+    assert_eq!(0b0000_1010, super::read(&mut chip, STATUS));
+    assert_eq!(0b0000_0000, super::read(&mut chip, STATUS));
 }
 
 #[test]
@@ -98,8 +120,8 @@ fn status_read_keeps_update_flag() {
     chip.write(MODE_SET, 0b1000_0100);
     run_cycle(&mut chip);
 
-    assert_eq!(0b0001_0100, chip.read(STATUS));
-    assert_eq!(0b0001_0000, chip.read(STATUS));
+    assert_eq!(0b0001_0100, super::read(&mut chip, STATUS));
+    assert_eq!(0b0001_0000, super::read(&mut chip, STATUS));
 }
 
 #[test_case(0b1000_0100, 0b0001_0000; "auto load mode")]
@@ -109,10 +131,10 @@ fn update_flag_after_mode_set(mode: u8, expected: u8) {
     let mut chip = I8257::default();
     chip.write(MODE_SET, 0b1000_0100);
     run_cycle(&mut chip);
-    chip.read(STATUS);
+    super::read(&mut chip, STATUS);
 
     chip.write(MODE_SET, mode);
-    assert_eq!(expected, chip.read(STATUS));
+    assert_eq!(expected, super::read(&mut chip, STATUS));
 }
 
 #[test]
@@ -124,8 +146,8 @@ fn auto_load_duplicates_channel_2() {
         chip.write(register, upper);
     };
     let read = |chip: &mut I8257, register| {
-        let lower = chip.read(register);
-        u16::from_le_bytes([lower, chip.read(register)])
+        let lower = super::read(chip, register);
+        u16::from_le_bytes([lower, super::read(chip, register)])
     };
 
     // Channels are independent by default.
@@ -160,7 +182,7 @@ fn reset() {
 
     // The bus is released immediately, and the status and mode set registers are cleared, which disables all channels.
     assert_eq!(I8257::default().outputs(), chip.outputs());
-    assert_eq!(0, chip.read(STATUS));
+    assert_eq!(0, super::read(&mut chip, STATUS));
     for _ in 0..4 {
         chip.falling_edge([true; 4], false);
         chip.rising_edge(true);
@@ -168,8 +190,8 @@ fn reset() {
     assert!(!chip.outputs().hrq);
 
     // Channel registers are not said to be affected.
-    assert_eq!(0x11, chip.read(0));
-    assert_eq!(0x22, chip.read(0));
+    assert_eq!(0x11, super::read(&mut chip, 0));
+    assert_eq!(0x22, super::read(&mut chip, 0));
 }
 
 /// "In the 'master' mode, CS is automatically disabled to prevent the chip from selecting itself while performing the
@@ -184,12 +206,12 @@ fn deselected_during_dma_cycles() {
 
     chip.write(0, 0x33);
     chip.write(MODE_SET, 0);
-    assert_eq!(0xFF, chip.read(0));
+    assert_eq!(0xFF, super::read(&mut chip, 0));
 
     // Neither the registers nor the first/last flip-flop have changed, and the channel is still enabled.
     release_bus(&mut chip);
-    assert_eq!(0b0000_0010, chip.read(STATUS));
-    assert_eq!(0x11, chip.read(0));
-    assert_eq!(0x22, chip.read(0));
+    assert_eq!(0b0000_0010, super::read(&mut chip, STATUS));
+    assert_eq!(0x11, super::read(&mut chip, 0));
+    assert_eq!(0x22, super::read(&mut chip, 0));
     run_cycle(&mut chip);
 }

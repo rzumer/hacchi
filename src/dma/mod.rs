@@ -110,24 +110,40 @@ impl I8257 {
         &self.outputs
     }
 
-    /// Reads a register, as selected by address lines A0-A3.
+    /// Returns the contents of a register, as selected by address lines A0-A3. The chip outputs them for as long as it
+    /// is selected and I/OR is active.
     ///
-    /// This must be called once per read, since it toggles the first/last flip-flop or clears the status register.
-    pub fn read(&mut self, address: u8) -> u8 {
+    /// This does not change anything by itself: [`Self::end_read`] applies the effects of a read once it is over.
+    pub fn read(&self, address: u8) -> u8 {
         // The chip deselects itself while it is in control of the system bus, which leaves the data bus floating.
         if self.outputs.aen {
             return 0xFF;
         }
 
         if selects_general_register(address) {
-            // Reading the status register clears the terminal count bits, but not the update flag.
-            let status = self.status;
-            self.status.clear_terminal_counts();
-            status.0
+            self.status.0
         } else {
-            let value = self.channel_register(address).to_le_bytes()[usize::from(self.upper_byte)];
+            let channel = &self.channels[selected_channel(address)];
+            let register = if address & 1 == 0 { channel.address } else { channel.terminal_count };
+            register.to_le_bytes()[usize::from(self.upper_byte)]
+        }
+    }
+
+    /// Completes the read of a register, when I/OR or CS becomes inactive.
+    ///
+    /// The first/last flip-flop "toggles at the completion of each channel program or read operation" (Intel, p. 5-76).
+    /// Reading the status register clears the terminal count bits, but not the update flag. Intel does not specify when,
+    /// so this is assumed to wait for the end of the read as well, since the value would otherwise change while the CPU
+    /// reads it.
+    pub fn end_read(&mut self, address: u8) {
+        if self.outputs.aen {
+            return;
+        }
+
+        if selects_general_register(address) {
+            self.status.clear_terminal_counts();
+        } else {
             self.upper_byte = !self.upper_byte;
-            value
         }
     }
 
