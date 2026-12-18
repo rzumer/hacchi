@@ -32,6 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release --verbose -- --ignored zx_spectrum_next
+  test-woody:
+    name: Build and run Mark Woodmass's tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --verbose -- --ignored woody
   test-single-step:
     name: Build and run single-step tests
     runs-on: ubuntu-latest
