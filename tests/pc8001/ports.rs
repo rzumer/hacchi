@@ -104,6 +104,26 @@ fn dmac_register() {
     assert_eq!(0x34, machine.peek(0xC000));
 }
 
+/// Bit 5 of port 40 lets a tone of 2400 Hz reach the speaker. Its duty cycle is 50%.
+#[test_case(0x20, 240; "on")]
+#[test_case(0x00, 0; "off")]
+fn speaker(control: u8, expected_periods: usize) {
+    let mut machine = machine(&[&out(0x40, control)[..], &[HALT]].concat());
+    run_until_halt(&mut machine);
+    machine.speaker().take_samples();
+    let start = machine.elapsed_cycles();
+    while machine.elapsed_cycles() - start < 399_360 {
+        machine.step();
+    }
+
+    let samples = machine.speaker().take_samples();
+    assert_eq!(4800, samples.len());
+    let periods = samples.windows(2).filter(|pair| pair[0] < 0.5 && pair[1] >= 0.5).count();
+    assert_eq!(expected_periods, periods);
+    let average = samples.iter().sum::<f32>() / samples.len() as f32;
+    assert!((average - if control == 0 { 0.0 } else { 0.5 }).abs() < 0.01, "{average}");
+}
+
 /// Sets the time of the calendar, then reads it back. Its inputs are spread over ports 10 and 40.
 #[test]
 fn calendar() {

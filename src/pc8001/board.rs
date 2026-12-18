@@ -1,6 +1,6 @@
 //! The circuits that connect the CPU to memory and peripherals.
 
-use super::clock::Clock;
+use super::clock::{Clock, Divider};
 use super::keyboard::Keyboard;
 use super::reset::ResetCircuit;
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
@@ -11,6 +11,7 @@ use crate::crtc;
 use crate::dma;
 use crate::memory::{MemoryChip, MemoryController};
 use crate::monitor::Monitor;
+use crate::speaker::Speaker;
 use crate::usart;
 
 /// The value read when nothing drives the data bus.
@@ -98,13 +99,13 @@ mod settings {
     pub const COLOR: u8 = 1 << 1; // Active low
 }
 
-/// The signals controlled by port 40 (IC26). Bit 5 activates the speaker, which is not emulated yet, and the others are
-/// not connected.
+/// The signals controlled by port 40 (IC26). The others are not connected.
 mod control {
     pub const PRINTER_STROBE: u8 = 1 << 0; // Active low
     pub const CALENDAR_STROBE: u8 = 1 << 1;
     pub const CALENDAR_CLOCK: u8 = 1 << 2;
     pub const CHARACTER_CLOCK_SYNC: u8 = 1 << 3;
+    pub const SPEAKER: u8 = 1 << 5;
 }
 
 /// The signals read from port 40 (IC25). Bit 2 indicates that the cassette interface detects a carrier, which never
@@ -132,6 +133,10 @@ pub(super) struct Board {
 
     video_clock: Clock,
     calendar_clock: Clock,
+    speaker: Speaker,
+    /// The input of the speaker, and the number of clock edges that had elapsed when the speaker last received it.
+    is_speaker_on: bool,
+    speaker_edges: u64,
     elapsed_edges: u64,
 
     /// The outputs of the CPU after the last clock edge.
@@ -191,6 +196,9 @@ impl Board {
             reset: ResetCircuit::default(),
             video_clock: Clock::video(),
             calendar_clock: Clock::calendar(),
+            speaker: Speaker::new(Clock::CPU_EDGES_PER_SECOND, super::SAMPLE_RATE),
+            is_speaker_on: false,
+            speaker_edges: 0,
             elapsed_edges: 0,
             cpu: CpuOutputs::default(),
             wait: false,
@@ -256,6 +264,22 @@ impl Board {
             self.end_port_read(&previous);
         }
         self.write_port(&previous);
+
+        // The speaker is on while the tone is high, if the output port lets it through (IC9, p. 7). PC-8001マシン語活用
+        // ハンドブック describes it likewise, as the AND of this bit and of a 2.4 kHz clock.
+        //
+        // This signal switches a transistor that drives the speaker through a transformer (TR1). The capacitor in
+        // between would cut a level that is held for more than a few milliseconds (C2, 2.2 µF, with R3 and R4), but
+        // the tone never lasts for more than 208 µs. With the values of the parts list, the transistor gets 1.6 mA
+        // or more whenever the signal is high, which is enough to switch it on. The current of the speaker is
+        // therefore this signal. What the transformer and the speaker make of it is not emulated, for lack of their
+        // characteristics.
+        let is_speaker_on =
+            self.control & control::SPEAKER != 0 && Divider::tone(self.elapsed_edges / 2);
+        if is_speaker_on != self.is_speaker_on {
+            self.update_speaker();
+            self.is_speaker_on = is_speaker_on;
+        }
 
         pins.busrq.set(self.dmac.outputs().hrq);
         pins.wait.set(self.wait);
@@ -455,6 +479,18 @@ impl Board {
 
     pub fn monitor(&self) -> &Monitor {
         &self.monitor
+    }
+
+    pub fn speaker(&mut self) -> &mut Speaker {
+        self.update_speaker();
+        &mut self.speaker
+    }
+
+    /// Tells the speaker about its input since the last time. This is only done when the input changes, or when
+    /// the speaker is accessed, since it changes far less often than the clock.
+    fn update_speaker(&mut self) {
+        self.speaker.drive(self.is_speaker_on, self.elapsed_edges - self.speaker_edges);
+        self.speaker_edges = self.elapsed_edges;
     }
 
     pub fn is_picture_complete(&self) -> bool {

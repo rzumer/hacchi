@@ -10,7 +10,6 @@
 //!
 //! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well.
 //! The following parts are not emulated yet, and behave as if nothing were connected to them:
-//! - the speaker
 //! - the cassette interface, and the clocks of the USART, which cannot send or receive anything without them
 //! - the printer
 //! - the expansion bus, which is the only source of interrupts
@@ -27,6 +26,7 @@ mod video;
 use crate::cpu::{Z80Variant, Z80};
 use crate::memory::MemoryChip;
 use crate::monitor::Monitor;
+use crate::speaker::Speaker;
 use board::Board;
 pub use keyboard::Keyboard;
 pub use video::CHARACTER_ROM_SIZE;
@@ -35,6 +35,9 @@ pub use video::CHARACTER_ROM_SIZE;
 pub const ROM_SOCKETS: usize = 4;
 /// The size of the ROM that a socket holds.
 pub const ROM_SIZE: usize = 0x2000;
+
+/// The rate of the audio samples in Hz, until [`Speaker::set_sample_rate`] changes it.
+pub const SAMPLE_RATE: u64 = 48_000;
 
 /// A NEC PC-8001.
 pub struct Pc8001 {
@@ -107,6 +110,14 @@ impl Pc8001 {
     /// Returns the monitor, whose picture is complete when [`Self::run_frame`] returns.
     pub fn monitor(&self) -> &Monitor {
         self.board.monitor()
+    }
+
+    /// Returns the speaker, in order to take the audio samples that it produces.
+    ///
+    /// It plays a tone of 2400 Hz for as long as bit 5 of port 40 is set. Programs make other sounds by changing that bit
+    /// faster.
+    pub fn speaker(&mut self) -> &mut Speaker {
+        self.board.speaker()
     }
 
     /// Returns the keyboard, in order to press or release keys.
