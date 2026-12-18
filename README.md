@@ -31,7 +31,7 @@ So far, the following standard Z80 test suites are included as integration tests
 
 Each set of suites above is implemented as a single unit, with the most exhaustive tests running first, and less exhaustive tests running on failure to help narrow errors down more precisely.
 
-The [SingleStepTests](https://github.com/SingleStepTests/z80) suite is also supported. It tests the full state of the CPU and memory before and after each instruction, with 1000 test cases per opcode, but it is too large to include here. To run it, clone its repository and set the `SINGLE_STEP_TESTS` environment variable to the path of its `v1` directory.
+The [SingleStepTests](https://github.com/SingleStepTests/z80) suite is also supported. It tests the full state of the CPU and memory before and after each instruction, with 1000 test cases per opcode. As it is over 1 GB in size, it is included as a submodule, which must be initialized with `git submodule update --init` to run it.
 
 They can be run via `cargo test --release -- --ignored`. To avoid running all integration test suites at once, which is redundant and time-consuming, append `zex_`, `zexall2`, `z80test`, `zx_spectrum_next`, `woody`, or `single_step` to the command line to filter to their respective group.
 

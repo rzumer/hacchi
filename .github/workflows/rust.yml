@@ -43,14 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
         with:
-          repository: SingleStepTests/z80
-          ref: ebe1875d48f374bcfd4b505d8eb8ee751568b5f7
-          path: single-step-tests
+          submodules: true
       - run: cargo test --release --verbose -- --ignored single_step
-        env:
-          SINGLE_STEP_TESTS: ${{ github.workspace }}/single-step-tests/v1
   test-zexall2:
     name: Build and run ZEXALL2 tests
     runs-on: ubuntu-latest

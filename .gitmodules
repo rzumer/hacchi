@@ -1,0 +1,4 @@
+[submodule "tests/single_step/z80"]
+	path = tests/single_step/z80
+	url = https://github.com/SingleStepTests/z80
+	shallow = true
