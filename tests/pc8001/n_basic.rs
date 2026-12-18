@@ -181,3 +181,22 @@ fn n_basic_update_flag() {
     let screen = read_screen(&machine);
     assert!(screen.lines().any(|line| line.trim() == "7"), "unexpected screen:\n{screen}");
 }
+
+/// The `BEEP` statement plays the tone of 2400 Hz for about 0.4 s (PC-8001・6001ハンドブック, 朝日ソノラマ, 1982). This
+/// duration comes from a loop of N-BASIC, so it depends on the speed of the CPU and on the display.
+#[ignore]
+#[test]
+fn n_basic_beep() {
+    let mut machine = boot();
+    machine.speaker().take_samples();
+    type_text(&mut machine, "beep\n");
+    run_frames(&mut machine, 30);
+
+    let samples = machine.speaker().take_samples();
+    let periods = samples.windows(2).filter(|pair| pair[0] < 0.5 && pair[1] >= 0.5).count();
+    let first = samples.iter().position(|sample| *sample > 0.0).expect("no sound");
+    let last = samples.iter().rposition(|sample| *sample > 0.0).unwrap();
+    let duration = (last - first) as f64 / 48_000.0;
+    assert!((periods as f64 / duration - 2400.0).abs() < 10.0, "{periods} periods in {duration} s");
+    assert!((duration - 0.4).abs() < 0.02, "{duration} s");
+}

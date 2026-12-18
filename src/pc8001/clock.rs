@@ -49,9 +49,47 @@ impl Clock {
     }
 }
 
+/// The counters that divide the clock of the CPU for the serial interface, for the cassette interface and for
+/// the speaker (schematic, pp. 2 and 7).
+///
+/// Unlike the clocks above, these are derived from the same crystal as the CPU clock, so their edges coincide with
+/// its own. The counter that makes the CPU clock has another output at half its frequency, φS (IC47, 1.9968 MHz), which
+/// changes on the falling edges of the CPU clock. A second counter divides it by 13 (IC54), and a third one divides
+/// the result by every power of 2 up to 256 (IC87). NEC documents the first output of the latter as a clock of 76.8 kHz
+/// with a duty cycle of 50% (PC-8011B Expansion Unit Reference Manual, SCLOCK).
+///
+/// These counters are never reset, so their outputs only depend on the time elapsed since the machine was powered on.
+/// Their state is unknown at that point, and is taken to be 0 here.
+pub(super) struct Divider;
+
+impl Divider {
+    /// Returns the value of IC87 after the given number of CPU clock cycles, without the limit of its 8 bits.
+    fn value(cpu_cycles: u64) -> u64 {
+        // IC54 counts the rising edges of φS, which take place every other cycle from the first one, and IC87 counts
+        // its periods of 13.
+        cpu_cycles.div_ceil(2) / 13
+    }
+
+    /// Returns the output of IC87 at 2400 Hz, which is the tone of the speaker, after the given number of CPU clock
+    /// cycles.
+    pub fn tone(cpu_cycles: u64) -> bool {
+        Self::value(cpu_cycles) & 1 << 5 != 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tone_frequency() {
+        let cycles = Clock::CPU_EDGES_PER_SECOND / 2;
+        let periods =
+            (0..cycles).filter(|cycle| Divider::tone(cycle + 1) && !Divider::tone(*cycle)).count();
+        assert_eq!(2400, periods);
+        // The duty cycle is 50%.
+        assert_eq!(cycles / 2, (0..cycles).filter(|cycle| Divider::tone(*cycle)).count() as u64);
+    }
 
     #[test]
     fn frequencies() {

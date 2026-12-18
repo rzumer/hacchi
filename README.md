@@ -20,8 +20,9 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `memory` | ROM and RAM chips, and their mapping |
 | `monitor` | Color monitor |
 | `pc8001` | The machine that connects them |
+| `speaker` | Speaker |
 
-The machine can run and display N-BASIC, but does not have sound or a cassette interface yet.
+The machine can run and display N-BASIC and drive the speaker, but does not have a cassette interface yet.
 
 ## Testing
 
