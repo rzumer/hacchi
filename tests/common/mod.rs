@@ -3,6 +3,8 @@
 // Not every test needs all of the functionality.
 #![allow(dead_code)]
 
+pub mod zx_spectrum;
+
 use hacchi::cpu::{io::PinSet, Z80};
 use std::ops::{Deref, DerefMut};
 
