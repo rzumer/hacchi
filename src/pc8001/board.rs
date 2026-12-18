@@ -316,19 +316,20 @@ impl Board {
 
     /// Drives the data bus for an I/O read cycle.
     ///
-    /// Chips output the selected register for as long as the cycle lasts, like simple buffers, so what the CPU reads is
-    /// the value at the end of the cycle. The effects of the read itself are another matter. The DMA and CRT
-    /// controllers apply them once it is over: see [`Self::end_port_read`]. The USART deactivates RxRDY on the leading
-    /// edge of its RD input instead (Oki, MSM82C51A-2), so it is read once, at the beginning.
+    /// The signals that go through simple buffers can change during the whole cycle. The registers of chips are read
+    /// once, at the beginning, since their data sheets do not say whether the value can still change before the CPU
+    /// takes it. The effects of the read itself are another matter. The DMA and CRT controllers apply them once it is
+    /// over, in [`Self::end_port_read`], whereas the USART deactivates RxRDY on the leading edge of its RD input (Oki,
+    /// MSM82C51A-2).
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
         let address = self.cpu.address as u8;
         let value = match Port::from(self.cpu.address) {
             Port::Keyboard => self.keyboard.read(address),
             Port::Control => self.status(),
             Port::Usart if is_starting => self.usart.read(address),
-            Port::Usart => return,
-            Port::Crtc => self.crtc.read(address),
-            Port::Dmac => self.dmac.read(address),
+            Port::Crtc if is_starting => self.crtc.start_read(address),
+            Port::Dmac if is_starting => self.dmac.start_read(address),
+            Port::Usart | Port::Crtc | Port::Dmac => return,
             Port::PrinterData | Port::Settings | Port::Expansion => FLOATING_BUS,
         };
         pins.data.set(value);
