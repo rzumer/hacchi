@@ -67,9 +67,9 @@ fn read_completion() {
     let mut chip = I8257::default();
     chip.write(0, 0x11);
     chip.write(0, 0x22);
-    assert_eq!([0x11, 0x11], [chip.read(0), chip.read(0)]);
+    assert_eq!([0x11, 0x11], [chip.start_read(0), chip.start_read(0)]);
     chip.end_read(0);
-    assert_eq!(0x22, chip.read(0));
+    assert_eq!(0x22, chip.start_read(0));
     chip.end_read(0);
 
     // Channel 1 reaches its terminal count after a single cycle.
@@ -77,9 +77,9 @@ fn read_completion() {
     chip.write(3, 0);
     chip.write(MODE_SET, 0b0000_0010);
     run_cycle(&mut chip);
-    assert_eq!([0b0000_0010; 2], [chip.read(STATUS), chip.read(STATUS)]);
+    assert_eq!([0b0000_0010; 2], [chip.start_read(STATUS), chip.start_read(STATUS)]);
     chip.end_read(STATUS);
-    assert_eq!(0, chip.read(STATUS));
+    assert_eq!(0, chip.start_read(STATUS));
 }
 
 #[test]

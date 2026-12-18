@@ -256,12 +256,12 @@ impl Upd3301 {
         }
     }
 
-    /// Returns the status register (A0 high) or a parameter (A0 low), which the chip outputs for as long as it is
-    /// selected and RD is active.
+    /// Begins a read, and returns the status register (A0 high) or a parameter (A0 low). The chip outputs it for as
+    /// long as it is selected and RD is active.
     ///
     /// This does not change anything by itself: [`Self::end_read`] moves on to the next parameter once the read is over.
     /// Reading the status register does not have any effect, unlike on the Intel 8275.
-    pub fn read(&self, address: u8) -> u8 {
+    pub fn start_read(&self, address: u8) -> u8 {
         if address & 1 != 0 {
             return self.status();
         }

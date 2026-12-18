@@ -72,7 +72,7 @@ pub struct Outputs {
     /// The read and write command lines float at the same time.
     pub address: Option<u8>,
     /// The upper address byte on the data bus (D0-D7), or `None` while the chip does not drive it.
-    /// Register reads are not reflected here, since [`I8257::read`] returns their value.
+    /// Register reads are not reflected here, since [`I8257::start_read`] returns their value.
     pub data: Option<u8>,
 }
 
@@ -110,11 +110,11 @@ impl I8257 {
         &self.outputs
     }
 
-    /// Returns the contents of a register, as selected by address lines A0-A3. The chip outputs them for as long as it
-    /// is selected and I/OR is active.
+    /// Begins the read of a register, as selected by address lines A0-A3, and returns its contents. The chip outputs
+    /// them for as long as it is selected and I/OR is active.
     ///
-    /// This does not change anything by itself: [`Self::end_read`] applies the effects of a read once it is over.
-    pub fn read(&self, address: u8) -> u8 {
+    /// This does not change anything by itself: [`Self::end_read`] applies the effects of the read once it is over.
+    pub fn start_read(&self, address: u8) -> u8 {
         // The chip deselects itself while it is in control of the system bus, which leaves the data bus floating.
         if self.outputs.aen {
             return 0xFF;
