@@ -3,7 +3,7 @@
 // Not every test needs all of the functionality.
 #![allow(dead_code)]
 
-use hacchi::cpu::{io::PinSet, Z80};
+use hacchi::z80::{io::PinSet, Z80};
 use std::ops::{Deref, DerefMut};
 
 /// Memory that spans the whole address space.

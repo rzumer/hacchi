@@ -1,5 +1,5 @@
-pub mod cpu;
 pub mod memory;
+pub mod z80;
 
 // Test utilities are shared between unit and integration tests.
 #[cfg(test)]

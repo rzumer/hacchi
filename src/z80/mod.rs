@@ -446,7 +446,7 @@ macro_rules! run {
     ($system:ident.$operation:ident($($argument:expr),* $(,)?)) => {{
         let System { cpu, bus } = &mut $system;
         let pins = cpu.pins.clone();
-        $crate::cpu::drive(&pins, cpu.$operation($($argument),*), |pins| bus.update(pins))
+        $crate::z80::drive(&pins, cpu.$operation($($argument),*), |pins| bus.update(pins))
     }};
 }
 #[cfg(test)]

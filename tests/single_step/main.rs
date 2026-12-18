@@ -14,7 +14,7 @@ mod common;
 
 use common::System;
 use dez80::register::{RegisterPairType::*, SingleRegisterType::*};
-use hacchi::cpu::io::PinSet;
+use hacchi::z80::io::PinSet;
 use serde::Deserialize;
 use std::{cell::RefCell, env, fs, path::PathBuf};
 use test_case::test_case;

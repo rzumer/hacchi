@@ -2,7 +2,7 @@ mod common;
 
 use common::System;
 use dez80::register::*;
-use hacchi::cpu::io::PinSet;
+use hacchi::z80::io::PinSet;
 use std::cell::Cell;
 use test_case::test_case;
 

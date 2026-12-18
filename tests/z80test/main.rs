@@ -4,7 +4,7 @@ mod common;
 use common::System;
 use dez80::instruction::Operand;
 use dez80::register::{RegisterPairType, SingleRegisterType};
-use hacchi::cpu::Z80Variant;
+use hacchi::z80::Z80Variant;
 use image::io::Reader as ImageReader;
 use image::{GenericImage, GenericImageView, ImageBuffer, ImageFormat, Rgb, RgbImage};
 use std::io::Cursor;

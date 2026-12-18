@@ -1688,7 +1688,7 @@ impl Z80 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{common::System, cpu::run};
+    use crate::{common::System, z80::run};
 
     // A mask used to exclude undocumented flags from comparisons
     const DOCUMENTED_FLAGS: u8 = !(Flag::F3 as u8 | Flag::F5 as u8);

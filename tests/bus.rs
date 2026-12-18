@@ -6,7 +6,7 @@
 mod common;
 
 use common::System;
-use hacchi::cpu::{
+use hacchi::z80::{
     io::PinSet,
     register::{RegisterPairType, SingleRegisterType::*},
 };
