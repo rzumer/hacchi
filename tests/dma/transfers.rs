@@ -39,8 +39,8 @@ fn program(chip: &mut I8257, channel: u8, address: u16, terminal_count: u16) {
 /// Reads the address and terminal count registers of a channel.
 fn read_channel(chip: &mut I8257, channel: u8) -> (u16, u16) {
     let mut read = |register| {
-        let lower = chip.read(register);
-        u16::from_le_bytes([lower, chip.read(register)])
+        let lower = super::read(chip, register);
+        u16::from_le_bytes([lower, super::read(chip, register)])
     };
     (read(2 * channel), read(2 * channel + 1))
 }
@@ -106,10 +106,10 @@ fn terminal_count_and_mark(count: u16, expected_marks: &[u16]) {
             tc: byte == count + 1,
             mark: expected_marks.contains(&byte),
         };
-        assert_eq!(0, chip.read(STATUS));
+        assert_eq!(0, super::read(&mut chip, STATUS));
         assert_eq!(Some(expected), run_single_cycle(&mut chip, 3));
     }
-    assert_eq!(0b1000, chip.read(STATUS));
+    assert_eq!(0b1000, super::read(&mut chip, STATUS));
 }
 
 /// Without the TC stop option, "the occurrence of the TC output has no effect on the channel enable bits" (p. 5-74).
@@ -140,7 +140,7 @@ fn terminal_count_stop() {
 
     // The remaining cycle was already requested.
     assert_eq!(vec![1], run_burst(&mut chip, [true, false, false, false], 8));
-    assert_eq!(0b0001, chip.read(STATUS));
+    assert_eq!(0b0001, super::read(&mut chip, STATUS));
 
     // The channel must be enabled again to continue.
     chip.write(MODE_SET, TC_STOP | 0b0011);
@@ -159,16 +159,16 @@ fn auto_load_block_chaining() {
     program(&mut chip, 2, 0x1000, READ | 1);
     program(&mut chip, 3, 0x2000, WRITE | 2);
     assert_eq!(cycle(0x1000, false), run_single_cycle(&mut chip, 2));
-    assert_eq!(0, chip.read(STATUS));
+    assert_eq!(0, super::read(&mut chip, STATUS));
 
     // The update flag is set along with the TC output, but channel 2 is only loaded by its next cycle.
     assert_eq!(cycle(0x1001, true), run_single_cycle(&mut chip, 2));
-    assert_eq!(UPDATE | 0b0100, chip.read(STATUS));
+    assert_eq!(UPDATE | 0b0100, super::read(&mut chip, STATUS));
     assert_eq!((0x1002, READ | 0x3FFF), read_channel(&mut chip, 2));
 
     // The next cycle is the first one of the new block, and clears the update flag.
     assert_eq!(cycle(0x2000, false), run_single_cycle(&mut chip, 2));
-    assert_eq!(0, chip.read(STATUS));
+    assert_eq!(0, super::read(&mut chip, STATUS));
     assert_eq!((0x2001, WRITE | 1), read_channel(&mut chip, 2));
 
     // Channel 3 is not modified, and can now be loaded with the parameters of another block.
@@ -203,7 +203,7 @@ fn auto_load_single_byte_block() {
     for _ in 0..3 {
         let expected = Cycle { channel: 2, address: 0x1000, tc: true, mark: true };
         assert_eq!(Some(expected), run_single_cycle(&mut chip, 2));
-        assert_eq!(UPDATE | 0b0100, chip.read(STATUS));
+        assert_eq!(UPDATE | 0b0100, super::read(&mut chip, STATUS));
     }
 }
 
