@@ -95,7 +95,7 @@ fn run_burst(chip: &mut I8257, drq: [bool; 4], length: usize) -> Vec<usize> {
 #[test_case(255, &[128, 256]; "256 bytes")]
 #[test_case(299, &[44, 172, 300]; "300 bytes")]
 fn terminal_count_and_mark(count: u16, expected_marks: &[u16]) {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 3, 0xFFF0, WRITE | count);
     chip.write(MODE_SET, 0b1000);
 
@@ -116,7 +116,7 @@ fn terminal_count_and_mark(count: u16, expected_marks: &[u16]) {
 /// The count then wraps around without affecting the cycle type.
 #[test]
 fn terminal_count_without_stop() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 0, 0x1000, READ);
     chip.write(MODE_SET, 0b0001);
 
@@ -130,7 +130,7 @@ fn terminal_count_without_stop() {
 
 #[test]
 fn terminal_count_stop() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 0, 0x1000, READ | 1);
     program(&mut chip, 1, 0x2000, READ | 9);
     chip.write(MODE_SET, TC_STOP | 0b0011);
@@ -151,7 +151,7 @@ fn terminal_count_stop() {
 /// This follows the block chaining example in Figure 5, "Autoload Timing" (p. 5-75).
 #[test]
 fn auto_load_block_chaining() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     let cycle = |address, tc| Some(Cycle { channel: 2, address, tc, mark: tc });
 
     // TC stop has no effect on channel 2 in this mode.
@@ -182,7 +182,7 @@ fn auto_load_block_chaining() {
 /// Repeats a block that was programmed once, in a single burst.
 #[test]
 fn auto_load_block_repeat() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(MODE_SET, AUTO_LOAD | 0b0100);
     program(&mut chip, 2, 0x1000, READ | 2);
 
@@ -196,7 +196,7 @@ fn auto_load_block_repeat() {
 /// This is inferred from the description of the flag, since this case is not documented.
 #[test]
 fn auto_load_single_byte_block() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(MODE_SET, AUTO_LOAD | 0b0100);
     program(&mut chip, 2, 0x1000, READ);
 
@@ -211,7 +211,7 @@ fn auto_load_single_byte_block() {
 /// the values to be auto loaded into Channel 2" (p. 5-75).
 #[test]
 fn auto_load_with_channel_3_enabled() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(MODE_SET, AUTO_LOAD | 0b1100);
     program(&mut chip, 2, 0x1000, READ);
     program(&mut chip, 3, 0x2000, READ | 7);
@@ -225,7 +225,7 @@ fn auto_load_with_channel_3_enabled() {
 /// This is inferred from the description of the flag as well.
 #[test]
 fn auto_load_cancelled() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     chip.write(MODE_SET, AUTO_LOAD | 0b0100);
     program(&mut chip, 2, 0x1000, READ);
     run_single_cycle(&mut chip, 2);
@@ -236,7 +236,7 @@ fn auto_load_cancelled() {
 
 #[test]
 fn disabled_channels() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     (0..4).for_each(|channel| program(&mut chip, channel, 0, READ | 9));
     assert_eq!(None, run_cycle(&mut chip, |_| [true; 4]));
 
@@ -248,7 +248,7 @@ fn disabled_channels() {
 /// "Channel 0 has the highest priority and Channel 3 has the lowest priority" (p. 5-74).
 #[test]
 fn fixed_priority() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     (0..4).for_each(|channel| program(&mut chip, channel, 0, READ | 9));
     chip.write(MODE_SET, 0b1111);
     assert_eq!(vec![0, 0, 0], run_burst(&mut chip, [true; 4], 3));
@@ -264,7 +264,7 @@ fn fixed_priority() {
 /// Priorities are resolved in S0, so a request that is made after HRQ is active can still be served first.
 #[test]
 fn priority_while_waiting_for_acknowledge() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     (0..4).for_each(|channel| program(&mut chip, channel, 0, READ | 9));
     chip.write(MODE_SET, 0b1111);
 
@@ -275,7 +275,7 @@ fn priority_while_waiting_for_acknowledge() {
 /// "The channel which has just been serviced moves to the lowest priority assignment" (p. 5-74).
 #[test]
 fn rotating_priority() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     (0..4).for_each(|channel| program(&mut chip, channel, 0, READ | 99));
     chip.write(MODE_SET, ROTATING_PRIORITY | 0b1111);
 
@@ -290,7 +290,7 @@ fn rotating_priority() {
 #[test_case(ROTATING_PRIORITY | 0b1111, 2; "rotating priority")]
 #[test_case(0b1111, 0; "fixed priority")]
 fn rotating_priority_after_mode_set(mode: u8, expected: usize) {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     (0..4).for_each(|channel| program(&mut chip, channel, 0, READ | 9));
     chip.write(MODE_SET, ROTATING_PRIORITY | 0b1111);
     run_single_cycle(&mut chip, 1);
@@ -307,7 +307,7 @@ fn rotating_priority_after_mode_set(mode: u8, expected: usize) {
 #[test_case(3, [0, 1, 2, 3])]
 fn rotating_priority_assignments(served: usize, expected: [usize; 4]) {
     for lowest in 1..=4 {
-        let mut chip = I8257::new();
+        let mut chip = I8257::default();
         (0..4).for_each(|channel| program(&mut chip, channel, 0, READ | 9));
         chip.write(MODE_SET, ROTATING_PRIORITY | 0b1111);
         run_single_cycle(&mut chip, served);
@@ -322,7 +322,7 @@ fn rotating_priority_assignments(served: usize, expected: [usize; 4]) {
 /// "No overhead is incurred by switching from one channel to another" (p. 5-77), which takes 4 clock cycles per byte.
 #[test]
 fn consecutive_cycle_duration() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     (0..4).for_each(|channel| program(&mut chip, channel, 0, READ | 99));
     chip.write(MODE_SET, ROTATING_PRIORITY | 0b1111);
     run_cycle(&mut chip, |_| [true; 4]);
@@ -341,7 +341,7 @@ fn consecutive_cycle_duration() {
 /// This documents what this implementation does, rather than the actual chip.
 #[test]
 fn illegal_cycle_type() {
-    let mut chip = I8257::new();
+    let mut chip = I8257::default();
     program(&mut chip, 0, 0x1000, READ | WRITE);
     chip.write(MODE_SET, 0b0001);
 

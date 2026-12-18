@@ -32,7 +32,7 @@ struct DmaCircuit {
 
 impl DmaCircuit {
     fn new(length: usize) -> Self {
-        let mut dmac = I8257::new();
+        let mut dmac = I8257::default();
         if length > 0 {
             let [lower, upper] = (0x8000 | (length - 1) as u16).to_le_bytes();
             dmac.write(CHANNEL_2_ADDRESS, 0xC8);
