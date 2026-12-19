@@ -25,7 +25,7 @@ mod video;
 use crate::cpu::{Z80Variant, Z80};
 use crate::memory::MemoryChip;
 use crate::monitor::Monitor;
-use crate::printer::Printer;
+use crate::printer::Pc8023;
 use crate::speaker::Speaker;
 use board::Board;
 pub use clock::CPU_FREQUENCY;
@@ -233,7 +233,7 @@ impl Pc8001 {
     }
 
     /// Returns the printer, if one is connected, in order to take what it has received.
-    pub fn printer(&mut self) -> Option<&mut Printer> {
+    pub fn printer(&mut self) -> Option<&mut Pc8023> {
         self.board.printer()
     }
 

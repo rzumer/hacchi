@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{monochrome_level, Configuration, Ram};
+use hacchi::printer::Mark;
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -80,7 +81,7 @@ pub struct App {
     is_muted: bool,
     has_printer: bool,
     /// What the printer has printed since its paper was last torn off.
-    paper: Vec<u8>,
+    paper: Vec<Mark>,
     is_printer_window_open: bool,
     has_cassette: bool,
     cassette: Cassette,
@@ -718,11 +719,11 @@ impl App {
         self.is_cassette_window_open = is_open;
     }
 
-    /// Saves the bytes that the printer has received in a file that the user selects.
+    /// Saves the text that the printer has printed in a file that the user selects.
     fn save_paper(&mut self, frame: &eframe::Frame) {
         let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
         let Some(path) = dialog.set_file_name("printer.txt").save_file() else { return };
-        if let Err(error) = std::fs::write(&path, &self.paper) {
+        if let Err(error) = std::fs::write(&path, crate::printer::text(&self.paper)) {
             self.error = Some(format!("{} cannot be written: {error}.", path.display()));
         }
     }

@@ -12,7 +12,7 @@ use crate::crtc;
 use crate::dma;
 use crate::memory::{MemoryChip, MemoryController};
 use crate::monitor::Monitor;
-use crate::printer::Printer;
+use crate::printer::Pc8023;
 use crate::speaker::Speaker;
 
 /// The value read when nothing drives the data bus.
@@ -167,7 +167,7 @@ pub(super) struct Board {
     control: u8,
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
-    printer: Option<Printer>,
+    printer: Option<Pc8023>,
 }
 
 impl Board {
@@ -466,7 +466,7 @@ impl Board {
     fn status(&self) -> u8 {
         let signals = [
             // The input of the buffer is left floating when there is no printer, which makes it high.
-            (status::PRINTER_BUSY, self.printer.as_ref().is_none_or(Printer::is_busy)),
+            (status::PRINTER_BUSY, self.printer.as_ref().is_none_or(Pc8023::is_busy)),
             (status::PRINTER_WAITING, self.is_printer_waiting),
             (status::CARRIER, self.serial.carrier()),
             // A resistor pulls the line up when there is no expansion unit (p. 2).
@@ -519,7 +519,10 @@ impl Board {
     }
 
     pub fn connect_printer(&mut self) {
-        self.printer = Some(Printer::new(Clock::CPU_EDGES_PER_SECOND));
+        // The printer is not selected when it is turned on, until its SEL switch is pressed.
+        let mut printer = Pc8023::new(Clock::CPU_EDGES_PER_SECOND);
+        printer.press_select();
+        self.printer = Some(printer);
     }
 
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
@@ -563,7 +566,7 @@ impl Board {
         self.printer = None;
     }
 
-    pub fn printer(&mut self) -> Option<&mut Printer> {
+    pub fn printer(&mut self) -> Option<&mut Pc8023> {
         self.printer.as_mut()
     }
 

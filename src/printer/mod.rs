@@ -1,0 +1,1351 @@
+//! An emulator of the NEC PC-8023, the dot matrix printer of the PC-8001 that prints its graphic characters and
+//! images made of dots.
+//!
+//! It follows the manual of the model that NEC sold abroad (PC-8023A-C Dot Matrix Printer User's Manual, NEC,
+//! Computer History Museum 102803203), whose pages are the ones given here. The Japanese model has the same codes
+//! and switches (PC-Techknow 8000, System Soft, 1982, pp. 113-115).
+
+use std::collections::VecDeque;
+
+mod font;
+
+/// The shapes of the 256 characters, each made of 8 columns from left to right. Bit 0 of a column is the top pin of
+/// the head, and bit 8 is the ninth one.
+type Font = [[u16; 8]; 256];
+
+static FONT: Font = font::font();
+
+/// What a mark on the paper is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Shape {
+    /// A character, by its code in the 8-bit Japanese table (p. 63), which is the character set of the PC-8001.
+    Character(u8),
+    /// A column of an image. Bit 0 is the top pin of the head, and bit 7 is the eighth one (p. 20).
+    Dots(u8),
+}
+
+/// A character or a column of dots that the printer has put on the paper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Mark {
+    pub shape: Shape,
+    /// The distance from the left end of the line to the left of the mark, in [`Pc8023::UNITS_PER_INCH`].
+    pub x: u32,
+    /// The distance that the paper had advanced when the mark was made, in [`Pc8023::FEED_UNITS_PER_INCH`], which
+    /// gives the position of the top pin. It is negative above the line where the paper was when the printer was
+    /// turned on, which a reverse line feed can reach.
+    pub y: i32,
+    /// The distance between two columns of dots, in [`Pc8023::UNITS_PER_INCH`].
+    pub dot_width: u32,
+    pub is_enlarged: bool,
+    pub is_enhanced: bool,
+    pub is_underlined: bool,
+    /// Whether the character is the hiragana of the same sound as the katakana of its code.
+    pub is_hiragana: bool,
+    /// Whether the character has the shape and the width of the proportional mode.
+    pub is_proportional: bool,
+}
+
+/// The pins that strike the paper at a position of the head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Strike {
+    /// The position of the head, in [`Pc8023::UNITS_PER_INCH`] from the left end of the line.
+    pub x: u32,
+    /// The position of the top pin, in [`Pc8023::FEED_UNITS_PER_INCH`].
+    pub y: i32,
+    /// The pins, from the top one in bit 0 to the ninth one in bit 8.
+    pub pins: u16,
+}
+
+impl Strike {
+    /// The distance between two pins, in [`Pc8023::FEED_UNITS_PER_INCH`]. A line spacing of 2/144 inch is that of
+    /// one dot (p. 22).
+    pub const PIN_SPACING: i32 = 2;
+}
+
+impl Mark {
+    /// The number of columns of dots in a character. The printer has 10, 12 and 17 characters per inch (p. 2) for
+    /// 80, 96 and 136 dots (PC-8023A-C User's Manual for Apple Users, 1982, p. 11), which is 8 dots per character.
+    const CHARACTER_COLUMNS: u32 = 8;
+    /// The pin that underlines, which is the ninth one (p. 50).
+    const UNDERLINE: u16 = 1 << 8;
+
+    /// Returns the columns of dots of the mark, from left to right.
+    fn columns(&self) -> std::borrow::Cow<'static, [u16]> {
+        match self.shape {
+            Shape::Character(code) if self.is_proportional => {
+                font::PROPORTIONAL[usize::from(code - font::FIRST)].into()
+            }
+            Shape::Character(code) => {
+                let is_hiragana = self.is_hiragana && Pc8023::HIRAGANA.contains(&code);
+                let hiragana = is_hiragana.then(|| code - Pc8023::HIRAGANA.start());
+                let shape = hiragana.and_then(|index| font::HIRAGANA.get(usize::from(index)));
+                shape.unwrap_or(&FONT[usize::from(code)]).as_slice().into()
+            }
+            Shape::Dots(pins) => vec![u16::from(pins)].into(),
+        }
+    }
+
+    /// Returns the width of the mark, in [`Pc8023::UNITS_PER_INCH`]. Enlarged characters are twice as wide (p. 2).
+    pub fn width(&self) -> u32 {
+        self.columns().len() as u32 * self.dot_width * (1 + u32::from(self.is_enlarged))
+    }
+
+    /// Returns the strikes of the head that make the mark.
+    ///
+    /// The manuals do not tell where the dots of enlarged and enhanced characters go, so this follows what the
+    /// printer prints in its manual for Apple users, where single dots can be measured. The columns of an enlarged
+    /// character are struck once each, twice as far apart (p. 16). The enhanced mode prints each dot twice with a
+    /// slight horizontal offset (p. 18), which makes vertical strokes wider by 0.47 of the distance between two
+    /// columns there, and by 0.43 of it in the print sample of the C.Itoh 8510A (User's Manual, November 1982,
+    /// p. 62). The offset is taken to be half of that distance, and to the right, which the samples do not tell.
+    pub fn strikes(&self) -> Vec<Strike> {
+        let columns = self.columns();
+        let spacing = self.dot_width * (1 + u32::from(self.is_enlarged));
+        let offsets = [0, self.dot_width / 2];
+        let offsets = &offsets[..1 + usize::from(self.is_enhanced)];
+        let underline = if self.is_underlined { Self::UNDERLINE } else { 0 };
+
+        let mut strikes = vec![];
+        for (index, column) in (0..).zip(columns.iter()) {
+            let (x, pins) = (self.x + index * spacing, column | underline);
+            let column = offsets.iter().map(|offset| Strike { x: x + offset, y: self.y, pins });
+            strikes.extend(column.filter(|strike| strike.pins != 0));
+        }
+        strikes
+    }
+}
+
+/// The sizes of characters, which are also those of the dots of an image (pp. 45-46).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum Pitch {
+    Pica,
+    Elite,
+    Condensed,
+    Proportional,
+}
+
+impl Pitch {
+    /// Returns the distance between two columns of dots, in [`Pc8023::UNITS_PER_INCH`]. A line has 640, 768, 1088
+    /// and 1280 dots (Apple Users, p. 11; p. 45 for the last).
+    fn dot_width(self) -> u32 {
+        let dots_per_inch = match self {
+            Self::Pica => 80,
+            Self::Elite => 96,
+            Self::Condensed => 136,
+            Self::Proportional => 160,
+        };
+        Pc8023::UNITS_PER_INCH / dots_per_inch
+    }
+}
+
+/// What the printer expects after the bytes that begin a command of several bytes.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum Command {
+    None,
+    Escape,
+    /// The decimal digits that follow ESC and the given letter, with those received so far.
+    Number {
+        letter: u8,
+        digits: Vec<u8>,
+    },
+    /// The given number of bytes of an image.
+    Image(usize),
+    /// The list of tab stops to set or to clear, with the stops received so far and the digits of the next one.
+    Tabs {
+        is_setting: bool,
+        stops: Vec<u32>,
+        digits: Vec<u8>,
+    },
+    /// The lines of a format, with the bytes received so far.
+    Format(Vec<u8>),
+    /// The byte that tells how far US feeds the paper.
+    Feed,
+}
+
+/// Something that the mechanism does, which takes time.
+#[derive(Clone)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+struct Operation {
+    /// The number of periods of the input rate that the head or the paper moves for.
+    periods: u64,
+    /// The mark that the head then makes, if any.
+    mark: Option<Mark>,
+}
+
+/// A PC-8023 with its switches as NEC sets them for Japan (PC-Techknow 8000, p. 115), in which it prints the
+/// character set of the PC-8001 from 8-bit codes.
+///
+/// It reads the data lines when DATA STROBE becomes active, then acknowledges the byte with a pulse on ACK. Its
+/// INPUT BUSY signal, which is the one on the pin that the PC-8001 reads (p. 54), is active in between, from the
+/// beginning of the strobe to that of ACK (p. 59). It is also active while the printer is not selected, and while it
+/// has no room for more bytes.
+///
+/// Characters and images go to the paper as [`Mark`]s, at the times when the head makes them.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Pc8023 {
+    input_rate: u64,
+    /// The last state of DATA STROBE, which is unknown until the printer is first told about it.
+    is_strobe_active: Option<bool>,
+    /// The number of periods of the input rate until the end of the ACK pulse, which only begins once the last
+    /// [`Self::ack_periods`] of them remain.
+    ack_periods_left: u64,
+    /// The number of periods until the printer shows that its buffer is full.
+    full_periods_left: u64,
+    /// Whether the printer is selected, and whether it has stopped printing the bytes that it received while it was
+    /// selected.
+    is_selected: bool,
+    is_paused: bool,
+    /// Whether the LF switch was pressed and the printer has yet to act on it.
+    is_line_feed_requested: bool,
+    /// The bytes that were received and that the printer has yet to read.
+    buffer: VecDeque<u8>,
+    command: Command,
+
+    pitch: Pitch,
+    is_enlarged: bool,
+    is_enhanced: bool,
+    is_underlined: bool,
+    /// Whether codes 20h to 5Fh print the graphic characters (p. 46).
+    is_graphic: bool,
+    /// Whether the codes of the katakana print hiragana.
+    is_hiragana: bool,
+    is_incremental: bool,
+    /// The distance that a line feed moves the paper by, in [`Self::FEED_UNITS_PER_INCH`], and whether it does so
+    /// backwards.
+    line_spacing: u32,
+    is_reverse: bool,
+    /// The left margin and the tab stops, in [`Self::UNITS_PER_INCH`] from the left end of the line.
+    margin: u32,
+    tabs: Vec<u32>,
+    /// The channels of each line of the form, from channel 1 in bit 0 to channel 6 in bit 5.
+    format: Vec<u8>,
+
+    /// The marks of the line that has yet to be printed, and where the next one goes.
+    line: Vec<Mark>,
+    x: u32,
+    /// The position of the paper, in [`Self::FEED_UNITS_PER_INCH`] and in lines of the form.
+    y: i32,
+    form_line: usize,
+    /// Where the head is once it has done all of [`Self::operations`].
+    head: u32,
+    operations: VecDeque<Operation>,
+    printed: Vec<Mark>,
+}
+
+impl Pc8023 {
+    /// The unit of horizontal positions, in which the dots of every pitch are a whole number apart: 80, 96, 136 and
+    /// 160 per inch.
+    pub const UNITS_PER_INCH: u32 = 8160;
+    /// The unit of vertical positions, which is that of the line spacing (p. 48).
+    pub const FEED_UNITS_PER_INCH: u32 = 144;
+    /// The length of a line, in [`Self::UNITS_PER_INCH`]: 80 characters at 10 per inch (p. 2).
+    pub const LINE_WIDTH: u32 = 8 * Self::UNITS_PER_INCH;
+    /// The number of lines of a form unless a format is loaded (p. 34), and the default line spacing, 1/6 inch
+    /// (p. 48).
+    pub const FORM_LENGTH: usize = 66;
+    pub const LINE_SPACING: u32 = Self::FEED_UNITS_PER_INCH / 6;
+
+    /// The delay between the beginning of the strobe and the ACK pulse, in microseconds. The manual gives it as
+    /// 0.1 to 0.5 ms (p. 59), of which this is the middle.
+    const ACK_DELAY: u64 = 300;
+    /// The duration of the ACK pulse in microseconds (p. 56).
+    const ACK_DURATION: u64 = 7;
+    /// The delay between the beginning of the strobe of the byte that fills the buffer and the time when the
+    /// printer shows it, in microseconds. The manual gives it as 0.2 to 1 ms (p. 59), of which this is the middle.
+    const FULL_DELAY: u64 = 600;
+    /// The size of the buffer in bytes. NEC's manual does not give it, so it is that of the C.Itoh 8510A, a printer
+    /// with the same commands and mechanism (User's Manual, November 1982, p. 21).
+    const BUFFER_SIZE: usize = 1024;
+
+    /// The speed of the head, in [`Self::UNITS_PER_INCH`] per second. The printer prints 100 ordinary characters
+    /// per second (p. 1), which are 10 inches at 10 characters per inch. The head is taken to move at this speed for
+    /// every pitch, and when it passes over blank paper.
+    const HEAD_SPEED: u64 = 10 * Self::UNITS_PER_INCH as u64;
+    /// The time that a line feed of 1/6 inch takes, in milliseconds, which the manual gives as a maximum (p. 2).
+    const LINE_FEED_DURATION: u64 = 100;
+
+    /// The number of tab stops that can be set (p. 49).
+    const MAX_TABS: usize = 16;
+    /// The channels of the format that mark the top of the form and its bottom (p. 43).
+    const TOP: u8 = 0b01;
+    const BOTTOM: u8 = 0b11;
+    const VERTICAL_TAB: u8 = 0b10;
+    const CHANNELS: u8 = 0b11_1111;
+
+    /// The codes that print hiragana once ESC & is received, which are those of the katakana of the same sounds.
+    ///
+    /// A program for the PC-6001 sends them to a PC-8023 after ESC &, and what it prints is shown (PC-Techknow 6000
+    /// Vol. 1, pp. 123-124). The table of NEC's later printers with the same commands has hiragana for these codes,
+    /// and the same signs as the katakana around them (201PL Reference Manual, p. 125).
+    pub const HIRAGANA: std::ops::RangeInclusive<u8> = 0xA6..=0xDD;
+
+    /// The last code that has a shape of its own in the proportional mode.
+    const LAST_PROPORTIONAL: u8 = 0x7E;
+
+    const BACKSPACE: u8 = 0x08;
+    const TAB: u8 = 0x09;
+    const LINE_FEED: u8 = 0x0A;
+    const VERTICAL_TAB_CODE: u8 = 0x0B;
+    const FORM_FEED: u8 = 0x0C;
+    const CARRIAGE_RETURN: u8 = 0x0D;
+    const SHIFT_OUT: u8 = 0x0E;
+    const SHIFT_IN: u8 = 0x0F;
+    const SELECT: u8 = 0x11;
+    const DESELECT: u8 = 0x13;
+    const CANCEL: u8 = 0x18;
+    const ESCAPE: u8 = 0x1B;
+    const FORMAT_START: u8 = 0x1D;
+    const FORMAT_END: u8 = 0x1E;
+    const FEED: u8 = 0x1F;
+
+    /// Returns a printer that was just turned on, whose inputs are given at `input_rate`, in Hz. It is not selected
+    /// until its SEL switch is pressed (p. 37).
+    pub fn new(input_rate: u64) -> Self {
+        Self {
+            input_rate,
+            is_strobe_active: None,
+            ack_periods_left: 0,
+            full_periods_left: 0,
+            is_selected: false,
+            is_paused: false,
+            is_line_feed_requested: false,
+            buffer: VecDeque::new(),
+            command: Command::None,
+            pitch: Pitch::Pica,
+            is_enlarged: false,
+            is_enhanced: false,
+            is_underlined: false,
+            is_graphic: false,
+            is_hiragana: false,
+            is_incremental: false,
+            line_spacing: Self::LINE_SPACING,
+            is_reverse: false,
+            margin: 0,
+            tabs: vec![],
+            format: Self::default_format(),
+            line: vec![],
+            x: 0,
+            y: 0,
+            form_line: 0,
+            head: 0,
+            operations: VecDeque::new(),
+            printed: vec![],
+        }
+    }
+
+    /// Returns the format that the printer has until one is loaded: channel 2 every 6 lines from the top of the
+    /// form (p. 42).
+    fn default_format() -> Vec<u8> {
+        let line = |index| match index {
+            0 => Self::TOP,
+            _ if index % 6 == 0 => Self::VERTICAL_TAB,
+            _ => 0,
+        };
+        (0..Self::FORM_LENGTH).map(line).collect()
+    }
+
+    /// Presses the SEL switch, which selects the printer or deselects it (p. 57). The printer sends an ACK pulse
+    /// when it becomes selected (p. 55).
+    ///
+    /// The switches work as the firmware of the 8510S and 8510SR, two later models of the C.Itoh 8510 on which the
+    /// PC-8023 is built, has them (dumps on bitsavers, `pdf/citoh/printer/C.Itoh_TEC_8510`; no dump of the PC-8023
+    /// or of the 8510A is known). The schematic of the M-8510CP has SEL toggle a flip-flop that the firmware reads
+    /// (Howard W. Sams Photofact, p. 9), and it reads requests from the LF and TOF switches at any time:
+    /// - A deselected printer stops receiving data at once, but goes on printing what it has received, until it is
+    ///   done or until an LF request pauses it (routine 1D7Ch of the 8510S). The press that pauses it does not feed
+    ///   the paper. This is how both manuals stop the printing "temporarily": NEC's has LF pressed after SEL (p. 8),
+    ///   and C.Itoh's has SEL pressed while LF is held (8510A User's Manual, section 3-1).
+    /// - Once the printer is done or paused, LF feeds a line and TOF feeds the paper to the top of the next form, as
+    ///   the codes LF and FF do (p. 8). Requests that come earlier are dropped then, but for the one that pauses.
+    /// - SEL makes the printer go on printing and receiving.
+    ///
+    /// The firmware that runs the mechanism was not dumped, so the printer is taken to finish the line that it is
+    /// printing before it pauses.
+    pub fn press_select(&mut self) {
+        self.is_selected = !self.is_selected;
+        if self.is_selected {
+            self.ack_periods_left = self.ack_periods();
+            self.is_paused = false;
+        }
+    }
+
+    /// Returns whether the printer acts on the LF and TOF switches: it is deselected, and done or paused.
+    fn is_in_deselected_loop(&self) -> bool {
+        !self.is_selected && (self.is_paused || self.buffer.is_empty())
+    }
+
+    /// Presses the LF switch (see [`Self::press_select`]).
+    pub fn press_line_feed(&mut self) {
+        if self.is_in_deselected_loop() {
+            self.feed_lines(1);
+        } else {
+            self.is_line_feed_requested = true;
+        }
+    }
+
+    /// Presses the TOF switch (see [`Self::press_select`]).
+    pub fn press_top_of_form(&mut self) {
+        if self.is_in_deselected_loop() {
+            self.feed_to_top();
+        }
+    }
+
+    /// Returns whether the printer is selected, which its SELECT lamp shows.
+    pub fn is_selected(&self) -> bool {
+        self.is_selected
+    }
+
+    /// Receives the state of the data lines and of DATA STROBE for one period of the input rate.
+    pub fn tick(&mut self, data: u8, is_strobe_active: bool) {
+        self.ack_periods_left = self.ack_periods_left.saturating_sub(1);
+        self.full_periods_left = self.full_periods_left.saturating_sub(1);
+
+        let was_strobe_active = self.is_strobe_active.replace(is_strobe_active);
+        if was_strobe_active == Some(false) && is_strobe_active {
+            // A printer that is not selected only accepts the code that selects it (p. 56). A byte that is sent
+            // although the printer is busy otherwise is lost.
+            if !self.is_selected && data == Self::SELECT {
+                self.press_select();
+            } else if !self.is_busy_after_strobe() {
+                self.buffer.push_back(data);
+                self.ack_periods_left = self.periods(Self::ACK_DELAY) + self.ack_periods();
+                // The printer may accept one more byte before it shows that the buffer is full.
+                if self.buffer.len() == Self::BUFFER_SIZE {
+                    self.full_periods_left = self.periods(Self::FULL_DELAY);
+                }
+            }
+        }
+
+        // A deselected printer pauses if the LF switch was pressed while it has bytes left, and forgets that request
+        // otherwise once it is done.
+        if !self.is_selected && !self.is_paused {
+            let is_requested = std::mem::take(&mut self.is_line_feed_requested);
+            self.is_paused = is_requested && !self.buffer.is_empty();
+        }
+
+        self.operate();
+        // The printer reads its buffer whenever its mechanism has nothing left to do.
+        while self.operations.is_empty() && !self.is_paused {
+            let Some(byte) = self.buffer.pop_front() else { break };
+            self.read(byte);
+        }
+    }
+
+    /// Returns the number of periods of the input rate in the given number of microseconds.
+    fn periods(&self, microseconds: u64) -> u64 {
+        (self.input_rate * microseconds).div_ceil(1_000_000)
+    }
+
+    /// Returns the duration of the ACK pulse in periods of the input rate.
+    fn ack_periods(&self) -> u64 {
+        self.periods(Self::ACK_DURATION)
+    }
+
+    /// Returns whether the printer is busy for a reason other than the strobe itself.
+    ///
+    /// The printer is busy from the strobe to the beginning of ACK. Once its buffer is full, it stops being busy
+    /// then as for any byte, and becomes busy again a little later, until there is room (p. 59).
+    fn is_busy_after_strobe(&self) -> bool {
+        let is_full = self.buffer.len() >= Self::BUFFER_SIZE && self.full_periods_left == 0;
+        !self.is_selected || self.ack_periods_left > self.ack_periods() || is_full
+    }
+
+    /// Returns whether INPUT BUSY is active, which means that the printer cannot receive a byte. The printer takes
+    /// up to 100 ns to raise it once the strobe is active (p. 59), which is neglected.
+    pub fn is_busy(&self) -> bool {
+        self.is_strobe_active == Some(true) || self.is_busy_after_strobe()
+    }
+
+    /// Returns whether ACK is active.
+    pub fn is_acknowledging(&self) -> bool {
+        (1..=self.ack_periods()).contains(&self.ack_periods_left)
+    }
+
+    /// Removes and returns the marks made since the last call, in the order in which the head made them.
+    pub fn take_output(&mut self) -> Vec<Mark> {
+        std::mem::take(&mut self.printed)
+    }
+
+    /// Moves the mechanism for one period of the input rate.
+    fn operate(&mut self) {
+        if let Some(operation) = self.operations.front_mut() {
+            operation.periods = operation.periods.saturating_sub(1);
+        }
+        while let Some(operation) =
+            self.operations.front().filter(|operation| operation.periods == 0)
+        {
+            self.printed.extend(operation.mark);
+            self.operations.pop_front();
+        }
+    }
+
+    /// Reads a byte from the buffer.
+    fn read(&mut self, byte: u8) {
+        match std::mem::replace(&mut self.command, Command::None) {
+            Command::None => self.read_code(byte),
+            Command::Escape => self.read_escape(byte),
+            Command::Number { letter, mut digits } => {
+                // The manual does not tell what a byte that is not a digit does. It is taken to end the command.
+                if byte.is_ascii_digit() {
+                    digits.push(byte - b'0');
+                    self.read_number(letter, digits);
+                }
+            }
+            Command::Image(count) => {
+                self.print(Shape::Dots(byte));
+                if count > 1 {
+                    self.command = Command::Image(count - 1);
+                }
+            }
+            Command::Tabs { is_setting, stops, digits } => {
+                self.read_tabs(byte, is_setting, stops, digits)
+            }
+            Command::Format(bytes) => self.read_format(byte, bytes),
+            Command::Feed => self.feed_by_command(byte),
+        }
+    }
+
+    /// Reads a byte that is not part of a command: a character or a function code (pp. 38-42).
+    fn read_code(&mut self, byte: u8) {
+        match byte {
+            // The carriage return is the print command. It does not feed the paper, as SW1-8 is off.
+            Self::CARRIAGE_RETURN => {
+                self.print_line();
+                self.x = self.margin;
+                // In the incremental mode, the head itself returns.
+                if self.is_incremental {
+                    self.move_head(self.margin);
+                }
+            }
+            Self::LINE_FEED => self.feed_lines(1),
+            Self::VERTICAL_TAB_CODE => self.feed_to_channel(Self::VERTICAL_TAB),
+            Self::FORM_FEED => self.feed_to_top(),
+            // The cancel code only exists where a line waits to be printed.
+            Self::CANCEL if !self.is_incremental => {
+                self.line.clear();
+                self.x = self.margin;
+            }
+            Self::SHIFT_OUT => self.is_enlarged = true,
+            Self::SHIFT_IN => self.is_enlarged = false,
+            // The printer first prints what it has, and its head stays at the end of it (p. 52).
+            Self::DESELECT => {
+                self.print_line();
+                self.is_selected = false;
+            }
+            // The backspace only exists in the incremental mode, and does nothing at the home position.
+            Self::BACKSPACE if self.is_incremental => {
+                let width = self.blank(Shape::Character(b' ')).width();
+                if self.x >= self.margin + width {
+                    self.x -= width;
+                }
+            }
+            Self::TAB => {
+                if let Some(stop) = self.tabs.iter().copied().filter(|stop| *stop > self.x).min() {
+                    self.x = stop;
+                }
+            }
+            Self::ESCAPE => self.command = Command::Escape,
+            Self::FORMAT_START => self.command = Command::Format(vec![]),
+            Self::FEED => self.command = Command::Feed,
+            // The graphic characters take the place of codes 20h to 5Fh in the order of the table, which is that of
+            // codes 80h to 9Fh and E0h to FFh (p. 65).
+            0x20..=0x3F if self.is_graphic => self.print(Shape::Character(byte + 0x60)),
+            0x40..=0x5F if self.is_graphic => self.print(Shape::Character(byte + 0xA0)),
+            0x20.. => self.print(Shape::Character(byte)),
+            // The other codes do nothing. Among them are DC2 and DC4, which only have a function for 7-bit codes.
+            _ => {}
+        }
+    }
+
+    /// Reads the byte that follows ESC (pp. 45-51).
+    fn read_escape(&mut self, byte: u8) {
+        match byte {
+            b'N' => self.pitch = Pitch::Pica,
+            b'E' => self.pitch = Pitch::Elite,
+            b'Q' => self.pitch = Pitch::Condensed,
+            b'P' => self.pitch = Pitch::Proportional,
+            // Spaces of 1 to 6 dots, which only exist in the proportional mode.
+            1..=6 if self.pitch == Pitch::Proportional => {
+                let width = u32::from(byte) * self.pitch.dot_width();
+                self.x = (self.x + width).min(Self::LINE_WIDTH);
+            }
+            // The character sets, each of which ends the others. The hiragana are those of the Japanese model
+            // (PC-Techknow 8000, p. 113), which has Greek letters abroad.
+            b'$' => (self.is_graphic, self.is_hiragana) = (false, false),
+            b'#' => (self.is_graphic, self.is_hiragana) = (true, false),
+            b'&' => (self.is_graphic, self.is_hiragana) = (false, true),
+            b'!' => self.is_enhanced = true,
+            b'"' => self.is_enhanced = false,
+            b'X' => self.is_underlined = true,
+            b'Y' => self.is_underlined = false,
+            b'[' => {
+                self.print_line();
+                self.is_incremental = true;
+            }
+            b']' => self.is_incremental = false,
+            b'A' => self.line_spacing = Self::LINE_SPACING,
+            b'B' => self.line_spacing = Self::FEED_UNITS_PER_INCH / 8,
+            b'f' => self.is_reverse = false,
+            b'r' => self.is_reverse = true,
+            b'2' => self.tabs.clear(),
+            b'S' | b'T' | b'L' => self.command = Command::Number { letter: byte, digits: vec![] },
+            b'(' | b')' => {
+                self.command =
+                    Command::Tabs { is_setting: byte == b'(', stops: vec![], digits: vec![] };
+            }
+            // The other codes do nothing. Among them are those that select one printer out of several, which SW2-2
+            // turns off.
+            _ => {}
+        }
+    }
+
+    /// Reads a digit of the number that follows ESC and a letter, and carries the command out after the last one.
+    fn read_number(&mut self, letter: u8, digits: Vec<u8>) {
+        let length = match letter {
+            b'S' => 4,
+            b'T' => 2,
+            _ => 3,
+        };
+        if digits.len() < length {
+            self.command = Command::Number { letter, digits };
+            return;
+        }
+        let number = digits.iter().fold(0, |number, digit| number * 10 + u32::from(*digit));
+        match letter {
+            // The number of bytes of the image that follows (p. 47).
+            b'S' if number > 0 => self.command = Command::Image(number as usize),
+            b'S' => {}
+            // The line spacing in 1/144 inch (p. 48).
+            b'T' => self.line_spacing = number,
+            // The left margin in characters (p. 51).
+            _ => {
+                self.margin = (number * self.character_width()).min(Self::LINE_WIDTH);
+                if self.line.is_empty() {
+                    self.x = self.margin;
+                }
+            }
+        }
+    }
+
+    /// Reads a byte of a list of tab stops: numbers of 3 digits with commas in between and a period at the end
+    /// (pp. 49-50).
+    fn read_tabs(&mut self, byte: u8, is_setting: bool, mut stops: Vec<u32>, mut digits: Vec<u8>) {
+        match byte {
+            b'0'..=b'9' if digits.len() < 3 => {
+                digits.push(byte - b'0');
+                self.command = Command::Tabs { is_setting, stops, digits };
+            }
+            b',' | b'.' if digits.len() == 3 => {
+                let column = digits.iter().fold(0, |column, digit| column * 10 + u32::from(*digit));
+                stops.push(column);
+                if byte == b',' {
+                    self.command = Command::Tabs { is_setting, stops, digits: vec![] };
+                    return;
+                }
+
+                // The stops are greater than 0 and less than 135. Any error clears every stop.
+                let is_valid = stops.iter().all(|column| (1..135).contains(column));
+                let stops: Vec<_> =
+                    stops.iter().map(|column| column * self.character_width()).collect();
+                if !is_setting {
+                    self.tabs.retain(|stop| !stops.contains(stop));
+                } else if is_valid && self.tabs.len() + stops.len() <= Self::MAX_TABS {
+                    self.tabs.extend(stops);
+                } else {
+                    self.tabs.clear();
+                }
+            }
+            _ if is_setting => self.tabs.clear(),
+            _ => {}
+        }
+    }
+
+    /// Reads a byte of a format, which has 2 bytes per line: the channels of the line with bit 6 set, then a byte
+    /// that only has to have bit 6 set. The first and the last lines have to be the top of the form, and the latter
+    /// is that of the next form (pp. 41-44).
+    fn read_format(&mut self, byte: u8, mut bytes: Vec<u8>) {
+        const MARKER: u8 = 1 << 6;
+        let is_top = |byte: u8| byte & Pc8023::CHANNELS == Pc8023::TOP;
+        let is_first_valid = !bytes.is_empty() || (byte & MARKER != 0 && is_top(byte));
+
+        if byte == Self::FORMAT_END {
+            let lines: Vec<_> = bytes.iter().step_by(2).map(|line| line & Self::CHANNELS).collect();
+            let is_complete = bytes.len() % 2 == 0 && lines.len() >= 2;
+            let is_valid = is_complete
+                && lines.last().copied().is_some_and(is_top)
+                && lines.len() - 1 <= Self::FORM_LENGTH;
+            self.format = match is_valid {
+                true => lines[..lines.len() - 1].to_vec(),
+                false => Self::default_format(),
+            };
+            self.form_line = 0;
+        } else if byte & MARKER != 0 && is_first_valid {
+            bytes.push(byte);
+            self.command = Command::Format(bytes);
+        } else {
+            // Any other byte cancels the command, and the printer goes back to its own format.
+            self.format = Self::default_format();
+            self.form_line = 0;
+        }
+    }
+
+    /// Feeds the paper as the byte that follows US tells: by a number of lines if bit 4 is set, or else to the next
+    /// line of a channel from 1 to 6 (pp. 41-42).
+    fn feed_by_command(&mut self, byte: u8) {
+        match (byte & 0b1_0000 != 0, byte & 0b111) {
+            (true, _) => self.feed_lines(usize::from(byte & 0b1111)),
+            (false, channel @ 1..=6) => self.feed_to_channel(1 << (channel - 1)),
+            _ => {}
+        }
+    }
+
+    /// Returns the width of a character of the current pitch that is not enlarged, in [`Self::UNITS_PER_INCH`],
+    /// which is the unit of the left margin and of the tab stops. In the proportional mode, the printer counts the
+    /// width of the pica pitch for them (Apple Users, pp. 21-23).
+    fn character_width(&self) -> u32 {
+        Mark::CHARACTER_COLUMNS * self.fixed_pitch().dot_width()
+    }
+
+    /// Returns the pitch of the characters that have no shape of their own in the proportional mode, which the
+    /// printer prints as in the pica pitch: the katakana and the graphic characters.
+    fn fixed_pitch(&self) -> Pitch {
+        match self.pitch {
+            Pitch::Proportional => Pitch::Pica,
+            pitch => pitch,
+        }
+    }
+
+    /// Returns a mark of the given shape at the current position, in the current modes.
+    fn blank(&self, shape: Shape) -> Mark {
+        let is_proportional = self.pitch == Pitch::Proportional
+            && matches!(shape, Shape::Character(font::FIRST..=Self::LAST_PROPORTIONAL));
+        let dot_width = match shape {
+            Shape::Character(_) if !is_proportional => self.fixed_pitch().dot_width(),
+            _ => self.pitch.dot_width(),
+        };
+        Mark {
+            shape,
+            x: self.x,
+            y: self.y,
+            dot_width,
+            is_enlarged: self.is_enlarged,
+            is_enhanced: self.is_enhanced,
+            is_underlined: self.is_underlined,
+            is_hiragana: self.is_hiragana
+                && matches!(shape, Shape::Character(code) if Self::HIRAGANA.contains(&code)),
+            is_proportional,
+        }
+    }
+
+    /// Prints a character or a column of an image.
+    ///
+    /// In the logical-seeking mode, which the printer starts in, marks wait until a print command comes or until
+    /// they make a whole line. In the latter case, the paper is also fed by a line, as SW1-6 is on (p. 52). The
+    /// manual says that images cannot be printed in the incremental mode, nor in the elite and condensed pitches
+    /// (pp. 18, 47), but a printer that was tried prints them (Apple Users, pp. 15-16, 30).
+    fn print(&mut self, shape: Shape) {
+        let mark = self.blank(shape);
+        let has_room = self.x + 2 * mark.width() <= Self::LINE_WIDTH;
+
+        if self.is_incremental {
+            // Once the line is whole, characters are printed over its last one until a carriage return (p. 47).
+            self.strike(mark);
+            if has_room {
+                self.x += mark.width();
+            }
+            return;
+        }
+
+        // A space leaves no mark, but the head still has to pass over it.
+        self.line.push(mark);
+        self.x += mark.width();
+        if !has_room {
+            self.print_line();
+            self.x = self.margin;
+            self.feed_lines(1);
+        }
+    }
+
+    /// Prints the line that was waiting. The head begins at the end of the line that is nearest to it, and prints
+    /// in either direction (p. 2).
+    fn print_line(&mut self) {
+        let mut line = std::mem::take(&mut self.line);
+        let (Some(first), Some(last)) = (line.first(), line.last()) else { return };
+        if self.head.abs_diff(last.x) < self.head.abs_diff(first.x) {
+            line.reverse();
+        }
+        for mut mark in line {
+            mark.y = self.y;
+            self.strike(mark);
+        }
+    }
+
+    /// Moves the head to the given mark, then makes it.
+    fn strike(&mut self, mark: Mark) {
+        self.move_head(mark.x);
+        let is_blank = mark.shape == Shape::Character(b' ') && !mark.is_underlined;
+        if let Some(operation) = self.operations.back_mut().filter(|_| !is_blank) {
+            operation.mark = Some(mark);
+        }
+    }
+
+    /// Moves the head to the given position.
+    fn move_head(&mut self, x: u32) {
+        let distance = u64::from(self.head.abs_diff(x));
+        let periods = (distance * self.input_rate).div_ceil(Self::HEAD_SPEED);
+        self.operations.push_back(Operation { periods, mark: None });
+        self.head = x;
+    }
+
+    /// Feeds the paper by the given number of lines, in the current direction.
+    ///
+    /// Going forward, the paper does not stop at the bottom of the form, and goes on to the top of the next one
+    /// (p. 38). What the manual says of the reverse direction is unclear, so the bottom is an ordinary line then.
+    fn feed_lines(&mut self, count: usize) {
+        let length = self.format.len();
+        let mut lines = 0;
+        for _ in 0..count {
+            let step = if self.is_reverse { length - 1 } else { 1 };
+            self.form_line = (self.form_line + step) % length;
+            lines += 1;
+            while !self.is_reverse && self.format[self.form_line] == Self::BOTTOM {
+                lines += length - self.form_line;
+                self.form_line = 0;
+            }
+        }
+        self.feed(lines);
+    }
+
+    /// Feeds the paper to the next line of the given channel, or to the top of the next form if there is none
+    /// before it (pp. 38-39, 41-42). The bottom of the form is a line of channels 1 and 2.
+    fn feed_to_channel(&mut self, channel: u8) {
+        let length = self.format.len();
+        let step = if self.is_reverse { length - 1 } else { 1 };
+        let mut lines = 0;
+        loop {
+            self.form_line = (self.form_line + step) % length;
+            lines += 1;
+            if self.form_line == 0 || self.format[self.form_line] & channel != 0 {
+                break;
+            }
+        }
+        self.feed(lines);
+    }
+
+    /// Feeds the paper to the top of the next form, without stopping at the bottom of this one (p. 39).
+    fn feed_to_top(&mut self) {
+        let length = self.format.len();
+        let lines = match (self.is_reverse, self.form_line) {
+            (false, line) => length - line,
+            (true, 0) => length,
+            (true, line) => line,
+        };
+        self.form_line = 0;
+        self.feed(lines);
+    }
+
+    /// Moves the paper by the given number of lines of the current spacing, in the current direction.
+    fn feed(&mut self, lines: usize) {
+        let distance = lines as u64 * u64::from(self.line_spacing);
+        let periods = distance * self.input_rate * Self::LINE_FEED_DURATION
+            / (1000 * u64::from(Self::LINE_SPACING));
+        self.operations.push_back(Operation { periods, mark: None });
+        let distance = i32::try_from(distance).unwrap_or(i32::MAX);
+        self.y += if self.is_reverse { -distance } else { distance };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u64 = 1_000_000;
+    const PICA: u32 = Pc8023::UNITS_PER_INCH / 10;
+
+    /// Returns a printer that is selected.
+    fn printer() -> Pc8023 {
+        let mut printer = Pc8023::new(RATE);
+        printer.press_select();
+        (0..10).for_each(|_| printer.tick(0, false));
+        printer
+    }
+
+    /// Sends a byte with a strobe of 2 periods, then waits for the printer to be ready. Returns the time that this
+    /// took, in periods.
+    fn send(printer: &mut Pc8023, byte: u8) -> u64 {
+        printer.tick(byte, false);
+        printer.tick(byte, true);
+        printer.tick(byte, true);
+        let mut periods = 3;
+        while printer.is_busy() {
+            printer.tick(0, false);
+            periods += 1;
+        }
+        periods
+    }
+
+    /// Sends the given bytes, waits for the printer to finish, and returns the marks that it made.
+    fn print(printer: &mut Pc8023, bytes: &[u8]) -> Vec<Mark> {
+        for byte in bytes {
+            send(printer, *byte);
+        }
+        while !(printer.operations.is_empty() && printer.buffer.is_empty()) {
+            printer.tick(0, false);
+        }
+        printer.take_output()
+    }
+
+    /// Returns the codes and the positions of the given marks, the latter in characters of the pica pitch and in
+    /// lines of 1/6 inch.
+    fn characters(marks: &[Mark]) -> Vec<(u8, u32, i32)> {
+        let character = |mark: &Mark| match mark.shape {
+            Shape::Character(code) => Some((code, mark.x / PICA, mark.y / 24)),
+            Shape::Dots(_) => None,
+        };
+        marks.iter().filter_map(character).collect()
+    }
+
+    /// A byte is read at the beginning of the strobe, and acknowledged for 7 µs, 0.3 ms later. The printer is busy
+    /// in between.
+    #[test]
+    fn byte() {
+        let mut printer = printer();
+        printer.tick(0x41, false);
+        assert!(!printer.is_busy());
+        printer.tick(0x42, true);
+        assert!(printer.is_busy());
+
+        let states: Vec<_> = (0..400)
+            .map(|_| {
+                printer.tick(0, false);
+                (printer.is_busy(), printer.is_acknowledging())
+            })
+            .collect();
+        let busy: Vec<_> = (0..400).filter(|index| states[*index].0).collect();
+        let acknowledged: Vec<_> = (0..400).filter(|index| states[*index].1).collect();
+        assert_eq!((0..299).collect::<Vec<_>>(), busy);
+        assert_eq!((299..306).collect::<Vec<_>>(), acknowledged);
+        let shapes: Vec<_> = printer.line.iter().map(|mark| mark.shape).collect();
+        assert_eq!(vec![Shape::Character(0x42)], shapes);
+    }
+
+    /// The printer is busy until its SEL switch is pressed, or until it receives the code that selects it. It
+    /// prints what it has before the code that deselects it takes effect.
+    #[test]
+    fn selection() {
+        let mut printer = Pc8023::new(RATE);
+        printer.tick(b'A', false);
+        assert!(printer.is_busy());
+        printer.tick(b'A', true);
+        printer.tick(Pc8023::SELECT, false);
+        printer.tick(Pc8023::SELECT, true);
+        printer.tick(0, false);
+        assert!(printer.is_acknowledging() && !printer.is_busy());
+
+        send(&mut printer, b'B');
+        printer.tick(Pc8023::DESELECT, true);
+        (0..1000).for_each(|_| printer.tick(0, false));
+        let marks = printer.take_output();
+        assert_eq!(vec![(b'B', 0, 0)], characters(&marks));
+        assert!(printer.is_busy());
+        printer.press_select();
+        assert!(!printer.is_busy());
+    }
+
+    /// Characters are only printed once a print command follows them, at 100 per second. The carriage return does
+    /// not feed the paper, which the line feed does in 100 ms.
+    #[test]
+    fn line() {
+        let mut printer = printer();
+        for byte in *b"AB CD" {
+            send(&mut printer, byte);
+        }
+        (0..1_000_000).for_each(|_| printer.tick(0, false));
+        assert!(printer.take_output().is_empty());
+
+        send(&mut printer, b'\r');
+        let mut times = vec![];
+        for time in 0..100_000u64 {
+            printer.tick(0, false);
+            times.extend(std::iter::repeat_n(time, printer.take_output().len()));
+        }
+        // The space leaves no mark, but takes as long as a character.
+        assert_eq!(4, times.len());
+        assert!((times[2] - times[1]).abs_diff(RATE / 50) <= 1, "{times:?}");
+        assert!((times[3] - times[2]).abs_diff(RATE / 100) <= 1, "{times:?}");
+
+        let marks = print(&mut printer, b"D\r");
+        assert_eq!(vec![(b'D', 0, 0)], characters(&marks));
+        send(&mut printer, b'\n');
+        let periods = (0..RATE).find(|_| {
+            printer.tick(0, false);
+            printer.operations.is_empty()
+        });
+        assert!(periods.unwrap().abs_diff(RATE / 10) <= 310, "{periods:?}");
+        let marks = print(&mut printer, b"E\r");
+        assert_eq!(vec![(b'E', 0, 1)], characters(&marks));
+    }
+
+    /// A line is printed from the end that the head is nearest to.
+
+    /// The LF and TOF switches only feed the paper while the printer is deselected.
+    #[test]
+    fn panel_switches() {
+        const LINE: i32 = Pc8023::LINE_SPACING as i32;
+        let mut printer = Pc8023::new(RATE);
+        let y = printer.y;
+        printer.press_line_feed();
+        assert_eq!(y + LINE, printer.y);
+        printer.press_top_of_form();
+        assert_eq!(y + 66 * LINE, printer.y);
+        printer.press_select();
+        printer.press_line_feed();
+        printer.press_top_of_form();
+        assert_eq!(y + 66 * LINE, printer.y);
+    }
+
+    /// A deselected printer goes on printing what it has received, until LF pauses it after the line that it is
+    /// printing, without a line feed. LF and TOF then feed the paper, and SEL makes it go on. An LF that was
+    /// pressed while the printer was selected pauses it too, as soon as it is deselected.
+    #[test]
+    fn pause() {
+        const LINE: i32 = Pc8023::LINE_SPACING as i32;
+        for is_pressed_first in [false, true] {
+            let mut printer = printer();
+            for byte in b"AB\r\nCD\r\n" {
+                send(&mut printer, *byte);
+            }
+            if is_pressed_first {
+                printer.press_line_feed();
+            }
+            printer.press_select();
+            assert!(printer.is_busy());
+            let mut marks = vec![];
+            while marks.is_empty() {
+                printer.tick(0, false);
+                marks.extend(printer.take_output());
+            }
+            if !is_pressed_first {
+                printer.press_line_feed();
+            }
+            (0..2 * RATE).for_each(|_| printer.tick(0, false));
+            marks.extend(printer.take_output());
+            let shapes: Vec<Shape> = marks.iter().map(|mark| mark.shape).collect();
+            assert_eq!(shapes, [Shape::Character(b'A'), Shape::Character(b'B')]);
+
+            // While paused, LF feeds a line.
+            let y = printer.y;
+            printer.press_line_feed();
+            assert_eq!(y + LINE, printer.y);
+
+            printer.press_select();
+            (0..2 * RATE).for_each(|_| printer.tick(0, false));
+            marks.extend(printer.take_output());
+            assert_eq!(4, marks.len());
+            assert_eq!(marks[2].y, marks[0].y + 2 * LINE);
+        }
+    }
+
+    /// An LF that was pressed while the printer was selected is forgotten when it is deselected with nothing left to
+    /// print, and TOF is ignored while it prints what it has left.
+    #[test]
+    fn dropped_requests() {
+        let mut idle = printer();
+        let y = idle.y;
+        idle.press_line_feed();
+        idle.press_top_of_form();
+        idle.press_select();
+        idle.tick(0, false);
+        assert_eq!(y, idle.y);
+        idle.press_line_feed();
+        assert_eq!(y + Pc8023::LINE_SPACING as i32, idle.y);
+
+        let mut printer = printer();
+        for byte in b"AB\r\n" {
+            send(&mut printer, *byte);
+        }
+        printer.press_select();
+        printer.press_top_of_form();
+        (0..2 * RATE).for_each(|_| printer.tick(0, false));
+        let marks = printer.take_output();
+        assert_eq!(2, marks.len());
+        assert_eq!(marks[0].y + Pc8023::LINE_SPACING as i32, printer.y);
+    }
+
+    #[test]
+    fn logical_seeking() {
+        let mut printer = printer();
+        let marks = print(&mut printer, b"ABCDEFGH\r\nIJ\r\nKL\r");
+        let codes: Vec<_> = characters(&marks).iter().map(|(code, ..)| *code).collect();
+        assert_eq!(b"ABCDEFGHJIKL".to_vec(), codes);
+        assert_eq!((b'J', 1, 1), characters(&marks)[8]);
+    }
+
+    /// A whole line is printed without a print command, and the paper is fed by a line.
+    #[test]
+    fn whole_line() {
+        let mut printer = printer();
+        let marks = print(&mut printer, &[b'A'; 81]);
+        assert_eq!(80, marks.len());
+        assert!(marks.iter().all(|mark| mark.y == 0));
+        let marks = print(&mut printer, b"\r");
+        assert_eq!(vec![(b'A', 0, 1)], characters(&marks));
+    }
+
+    /// The pitches have 80, 96 and 136 characters per line, and enlarged characters are twice as wide.
+    #[test]
+    fn pitches() {
+        let mut printer = printer();
+        for (letter, count) in [(b'N', 80), (b'E', 96), (b'Q', 136)] {
+            let mut bytes = vec![Pc8023::ESCAPE, letter];
+            bytes.extend(vec![b'A'; count + 1]);
+            bytes.extend([Pc8023::CANCEL, Pc8023::SHIFT_OUT]);
+            bytes.extend(vec![b'B'; count / 2 + 1]);
+            bytes.extend([Pc8023::CANCEL, Pc8023::SHIFT_IN]);
+            let marks = print(&mut printer, &bytes);
+            let line = |y: i32| marks.iter().filter(|mark| mark.y == y * 24).count();
+            let first = marks[0].y / 24;
+            assert_eq!((count, count / 2), (line(first), line(first + 1)));
+            assert_eq!(Pc8023::LINE_WIDTH / count as u32, marks[0].width());
+        }
+    }
+
+    /// In the proportional mode, letters, digits and signs have widths of their own in dots of 1/160 inch, and
+    /// spaces of 1 to 6 dots can be added. The katakana stay as wide as in the pica pitch.
+    #[test]
+    fn proportional() {
+        let mut printer = printer();
+        let marks = print(&mut printer, b"\x1BPiMj\x1B\x06.\xB1A\x1BNA\r");
+        let dot = PICA / 16;
+        let positions: Vec<_> =
+            marks.iter().map(|mark| (mark.x / dot, mark.width() / dot)).collect();
+        assert_eq!(
+            vec![(0, 8), (8, 18), (26, 6), (38, 7), (45, 16), (61, 16), (77, 16)],
+            positions
+        );
+        let flags: Vec<_> = marks.iter().map(|mark| mark.is_proportional).collect();
+        assert_eq!(vec![true, true, true, true, false, true, false], flags);
+
+        // The capital I has serifs in this mode, on both sides of a stem of 7 dots.
+        let strikes = print(&mut printer, b"\x1BPI\r")[0].strikes();
+        assert!(strikes.len() > 3);
+        assert_eq!(1, strikes.iter().filter(|strike| strike.pins == 0b111_1111).count());
+    }
+
+    /// An image is a number of columns of dots, as wide as those of the characters. The modes of the characters
+    /// apply once it ends.
+    #[test]
+    fn image() {
+        let mut printer = printer();
+        let marks = print(&mut printer, b"A\x1BS0003\x01\x80\xFFB\r");
+        let shapes: Vec<_> = marks.iter().map(|mark| (mark.shape, mark.x)).collect();
+        let dot = PICA / 8;
+        assert_eq!(
+            vec![
+                (Shape::Character(b'A'), 0),
+                (Shape::Dots(0x01), 8 * dot),
+                (Shape::Dots(0x80), 9 * dot),
+                (Shape::Dots(0xFF), 10 * dot),
+                (Shape::Character(b'B'), 11 * dot),
+            ],
+            shapes
+        );
+
+        // A line has 640 dots, after which the image goes on on the next line. A spacing of 16/144 inch joins the
+        // lines.
+        let mut bytes = b"\x1BT16\x1BS0641".to_vec();
+        bytes.extend([0xFF; 641]);
+        bytes.push(b'\r');
+        let marks = print(&mut printer, &bytes);
+        assert_eq!(641, marks.len());
+        assert_eq!((639 * dot, 0), (marks[639].x, marks[639].y));
+        assert_eq!((0, 16), (marks[640].x, marks[640].y));
+    }
+
+    /// The strikes of a mark are those of its columns, twice for an enlarged or an enhanced one, with the ninth pin
+    /// for an underlined one.
+    #[test]
+    fn strikes() {
+        // The exclamation mark is a single column: 4 dots, a gap of 2, and a dot.
+        const SHAPE: u16 = 0b100_1111;
+        let mut printer = printer();
+        let marks = print(&mut printer, b"!\x0E!\x0F\x1B!!\x1B\"\x1BX!\x1BY\x1BS0001\x05\r");
+        let dot = PICA / 8;
+        let strikes = |index: usize| {
+            let strikes = marks[index].strikes();
+            strikes
+                .iter()
+                .map(|strike| (strike.x - marks[index].x, strike.pins))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(vec![(3 * dot, SHAPE)], strikes(0));
+        assert_eq!(vec![(6 * dot, SHAPE)], strikes(1));
+        assert_eq!(vec![(3 * dot, SHAPE), (3 * dot + dot / 2, SHAPE)], strikes(2));
+        assert_eq!(8, strikes(3).len());
+        assert_eq!(((0, 0b1_0000_0000), (3 * dot, 0b1_0100_1111)), (strikes(3)[0], strikes(3)[3]));
+        assert_eq!(vec![(0, 0b101)], strikes(4));
+    }
+
+    /// The letter A, as the printer draws it.
+    #[test]
+    fn shapes() {
+        let rows = (0..9).map(|pin| {
+            let dots = FONT[usize::from(b'A')]
+                .map(|column| if column >> pin & 1 != 0 { '#' } else { '.' });
+            String::from_iter(dots)
+        });
+        let expected = [
+            "...#....", "..#.#...", ".#...#..", "#.....#.", "#######.", "#.....#.", "#.....#.",
+            "........", "........",
+        ];
+        assert_eq!(expected.to_vec(), rows.collect::<Vec<_>>());
+        assert_eq!([0x0FF; 8], FONT[0x87]);
+        assert_eq!([[0; 8]; 2], [FONT[0x1F], FONT[0xF8]]);
+    }
+
+    /// The graphic characters can be printed with the codes of the letters, and hiragana with those of the katakana.
+    #[test]
+    fn character_sets() {
+        let mut printer = printer();
+        let marks = print(&mut printer, b"\x1B# ?@_\x1B$A\x80\r");
+        let codes: Vec<_> = characters(&marks).iter().map(|(code, ..)| *code).collect();
+        assert_eq!(vec![0x80, 0x9F, 0xE0, 0xFF, b'A', 0x80], codes);
+
+        let marks = print(&mut printer, b"\x1B&A\xA5\xA6\xDD\xDE\x1B#A\x1B$\xB1\r");
+        let mut marks: Vec<_> =
+            marks.iter().map(|mark| (mark.x, mark.shape, mark.is_hiragana)).collect();
+        marks.sort_by_key(|(x, ..)| *x);
+        let codes = [(b'A', false), (0xA5, false), (0xA6, true), (0xDD, true), (0xDE, false)];
+        let expected = codes.iter().chain(&[(0xE1, false), (0xB1, false)]);
+        let marks = marks.iter().map(|(_, shape, is_hiragana)| (*shape, *is_hiragana));
+        assert!(
+            marks.eq(expected.map(|(code, is_hiragana)| (Shape::Character(*code), *is_hiragana)))
+        );
+
+        // The hiragana differ from the katakana of the same codes, but for the long vowel mark.
+        let mut strikes = |bytes: &[u8]| {
+            let mark = print(&mut printer, bytes)[0];
+            mark.strikes().iter().map(|strike| strike.pins).collect::<Vec<_>>()
+        };
+        for code in Pc8023::HIRAGANA {
+            let (hiragana, katakana) =
+                (strikes(&[0x1B, b'&', code, b'\r']), strikes(&[0x1B, b'$', code, b'\r']));
+            assert_eq!(code == 0xB0, hiragana == katakana, "{code:02X}");
+        }
+    }
+
+    /// The left margin and the tab stops are counted in characters, and a wrong list clears the stops.
+    #[test]
+    fn margin_and_tabs() {
+        let mut printer = printer();
+        let marks = print(&mut printer, b"\x1BL005\x1B(010,020.A\tB\tC\tD\r");
+        assert_eq!(
+            vec![(b'A', 5, 0), (b'B', 10, 0), (b'C', 20, 0), (b'D', 21, 0)],
+            characters(&marks)
+        );
+
+        let marks = print(&mut printer, b"\x1B)010.A\tB\r\x1B(030,200.A\tB\r");
+        assert_eq!(
+            vec![(b'B', 20, 0), (b'A', 5, 0), (b'A', 5, 0), (b'B', 6, 0)],
+            characters(&marks)
+        );
+        let marks = print(&mut printer, b"\x1B(030.\x1B2\x1BL000A\tB\r");
+        assert_eq!(vec![(b'B', 1, 0), (b'A', 0, 0)], characters(&marks));
+    }
+
+    /// In the incremental mode, characters are printed as they come, and the backspace moves back by one.
+    #[test]
+    fn incremental() {
+        let mut printer = printer();
+        let marks = print(&mut printer, b"\x1B[AB");
+        assert_eq!(vec![(b'A', 0, 0), (b'B', 1, 0)], characters(&marks));
+        let marks = print(&mut printer, b"\x08\x08\x08_\rC\x1B]D");
+        assert_eq!(vec![(b'_', 0, 0), (b'C', 0, 0)], characters(&marks));
+    }
+
+    /// The paper is fed by the line spacing, forward or backward, and by several lines at once.
+    #[test]
+    fn line_feeds() {
+        let mut printer = printer();
+        let y = |printer: &mut Pc8023, bytes: &[u8]| {
+            print(printer, bytes);
+            printer.y
+        };
+        assert_eq!(24, y(&mut printer, b"\n"));
+        assert_eq!(24 + 18, y(&mut printer, b"\x1BB\n"));
+        assert_eq!(24 + 18 + 5, y(&mut printer, b"\x1BT05\n"));
+        assert_eq!(24 + 18, y(&mut printer, b"\x1Br\n"));
+        assert_eq!(24 + 18 + 3 * 24, y(&mut printer, b"\x1Bf\x1BA\x1F\x13"));
+        assert_eq!(5, printer.form_line);
+    }
+
+    /// The vertical tab feeds the paper to the next line that is a multiple of 6, and the form feed to the top of
+    /// the next form of 66 lines.
+    #[test]
+    fn form() {
+        let mut printer = printer();
+        print(&mut printer, b"\n\x0B");
+        assert_eq!((6, 6 * 24), (printer.form_line, printer.y));
+        print(&mut printer, b"\x0B\x1F\x02");
+        assert_eq!((18, 18 * 24), (printer.form_line, printer.y));
+        print(&mut printer, b"\x0C");
+        assert_eq!((0, 66 * 24), (printer.form_line, printer.y));
+        print(&mut printer, &[b'\n'; 61]);
+        print(&mut printer, b"\x0B");
+        assert_eq!((0, 132 * 24), (printer.form_line, printer.y));
+    }
+
+    /// A format gives the length of the form, its bottom, which line feeds skip, and the lines of each channel.
+    #[test]
+    fn format() {
+        let mut printer = printer();
+        // 6 lines: the top, a line of channel 3, 2 lines without a channel, the bottom, and another line.
+        let lines = [0b01, 0b100, 0, 0, 0b11, 0, 0b01];
+        let mut bytes = vec![Pc8023::FORMAT_START];
+        bytes.extend(lines.iter().flat_map(|line| [0x40 | line, 0x40]));
+        bytes.push(Pc8023::FORMAT_END);
+        print(&mut printer, &bytes);
+        assert_eq!(lines[..6].to_vec(), printer.format);
+
+        print(&mut printer, b"\x1F\x03");
+        assert_eq!(1, printer.form_line);
+        // The bottom is the only line of channel 2, and the form feed does not stop there.
+        print(&mut printer, b"\x0B");
+        assert_eq!((4, 4 * 24), (printer.form_line, printer.y));
+        print(&mut printer, b"\x1F\x03\x0C");
+        assert_eq!((0, 12 * 24), (printer.form_line, printer.y));
+        // The fourth line feed reaches the bottom and goes on to the top, while US with channel 1 stops there.
+        print(&mut printer, b"\n\n\n\n");
+        assert_eq!((0, 18 * 24), (printer.form_line, printer.y));
+        print(&mut printer, b"\x1F\x01");
+        assert_eq!(4, printer.form_line);
+
+        // A format that does not begin with the top of the form is refused.
+        print(&mut printer, &[Pc8023::FORMAT_START, 0x42, 0x40, 0x41, 0x40, Pc8023::FORMAT_END]);
+        assert_eq!(Pc8023::default_format(), printer.format);
+    }
+
+    /// The printer stays busy once its buffer is full, until its mechanism has caught up.
+    #[test]
+    fn full_buffer() {
+        let mut printer = printer();
+        // Line feeds of 1/144 inch take 4.2 ms each, which is longer than it takes to send them.
+        print(&mut printer, b"\x1BT01");
+        let mut longest = 0;
+        let mut sent = 0;
+        while longest < 2000 {
+            longest = send(&mut printer, b'\n');
+            sent += 1;
+        }
+        assert!(sent > Pc8023::BUFFER_SIZE, "{sent}");
+        // The buffer has room again once 2 line feeds are done, as it holds one byte more than its size.
+        assert!(longest <= 2 * RATE / 240 + 1000, "{longest}");
+        print(&mut printer, b"");
+        assert_eq!(sent as i32, printer.y);
+    }
+}

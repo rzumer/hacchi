@@ -127,9 +127,11 @@ fn speaker(control: u8, expected_periods: usize) {
 }
 
 /// A printer receives the byte of port 10 when bit 0 of port 40 is cleared. It is busy until it acknowledges the byte,
-/// which takes up to 2 ms and clears bit 1. It prints the line once it has received a carriage return.
+/// which takes 0.3 ms and clears bit 1. It prints the line once it has received a carriage return.
 #[test]
 fn printer() {
+    use hacchi::printer::Shape;
+
     // Wait for about 4 ms.
     const WAIT: [u8; 8] = [0x21, 0x00, 0x02, 0x2B, 0x7C, 0xB5, 0x20, 0xFB]; // LD HL, 0x0200; DEC HL; LD A, H; OR L; JR NZ, -5
     #[rustfmt::skip]
@@ -150,14 +152,9 @@ fn printer() {
     let last = run(&mut machine);
     let statuses = [machine.peek(0xC000), machine.peek(0xC001), last].map(|status| status & !0x20);
     assert_eq!([0b1100_1111, 0b1100_1100, 0b1100_1100], statuses);
-    assert!(machine.printer().unwrap().take_output().is_empty());
-
-    // The character takes 1/120 s, and the carriage return 186 ms.
-    let start = machine.elapsed_cycles();
-    while machine.elapsed_cycles() - start < 800_000 {
-        machine.step();
-    }
-    assert_eq!(b"A\r".to_vec(), machine.printer().unwrap().take_output());
+    let shapes: Vec<_> =
+        machine.printer().unwrap().take_output().iter().map(|mark| mark.shape).collect();
+    assert_eq!(vec![Shape::Character(b'A')], shapes);
 
     // The printer can be taken away.
     machine.disconnect_printer();

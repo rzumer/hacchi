@@ -106,7 +106,7 @@ impl Machine {
     }
 
     /// Removes and returns what the printer has printed since the last call.
-    pub fn take_printed(&mut self) -> Vec<u8> {
+    pub fn take_printed(&mut self) -> Vec<hacchi::printer::Mark> {
         self.pc8001.printer().map(|printer| printer.take_output()).unwrap_or_default()
     }
 
