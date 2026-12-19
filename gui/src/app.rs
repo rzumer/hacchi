@@ -56,6 +56,14 @@ struct Settings {
     bindings: Vec<(winit::keyboard::KeyCode, Option<(usize, usize)>)>,
 }
 
+/// The settings that the user is changing in the Settings window, which only apply once they are accepted.
+struct SettingsDraft {
+    /// The location of each ROM image, in the order of [`Kind::ALL`].
+    rom_paths: [String; 2],
+    has_printer: bool,
+    has_cassette: bool,
+}
+
 /// The state of the window.
 pub struct App {
     roms: Roms,
@@ -78,7 +86,9 @@ pub struct App {
     is_monochrome: bool,
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
-    is_rom_window_open: bool,
+    settings_draft: Option<SettingsDraft>,
+    /// Where each of the other windows was opened, by its title.
+    window_positions: std::collections::HashMap<&'static str, egui::Pos2>,
     has_keycaps: bool,
     keycaps: Keycaps,
     /// Whether the user is changing the keys of the host that stand for those of the machine.
@@ -124,7 +134,8 @@ impl App {
             is_stretched: settings.is_stretched,
             is_monochrome: settings.is_monochrome,
             picture_scale: 1.0,
-            is_rom_window_open: false,
+            settings_draft: None,
+            window_positions: Default::default(),
             has_keycaps: settings.has_keycaps,
             keycaps: Keycaps::new(&context.egui_ctx),
             is_editing_layout: false,
@@ -220,33 +231,59 @@ impl App {
         }
     }
 
-    /// Opens the ROM image of the given kind that the user selects in a dialog.
-    fn select_rom(&mut self, kind: Kind, frame: &eframe::Frame) {
-        let title = format!("Choose the ROM image: {}", kind.description());
-        let dialog = rfd::FileDialog::new().set_title(title).set_parent(frame);
-        let Some(path) = dialog.pick_file() else { return };
-        match self.roms.open(&path, Some(kind)) {
-            Ok(()) => self.power_on(),
-            Err(error) => self.error = Some(error),
+    /// Opens the Settings window with the current settings, or brings it to the front.
+    fn open_settings(&mut self, ctx: &Context) {
+        if self.settings_draft.is_some() {
+            focus_window(ctx, "Settings");
+            return;
         }
+        let path = |kind| self.roms.path(kind).map(|path| path.display().to_string());
+        self.settings_draft = Some(SettingsDraft {
+            rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
+            has_printer: self.has_printer,
+            has_cassette: self.has_cassette,
+        });
     }
 
-    /// Lists the ROM images that the machine needs, with the location of those that are open and a button to choose
-    /// each of them.
-    fn show_roms(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        egui::Grid::new("roms").num_columns(3).show(ui, |ui| {
-            for kind in Kind::ALL {
-                ui.strong(kind.description());
-                match self.roms.path(kind) {
-                    Some(path) => ui.label(path.display().to_string()),
-                    None => ui.weak("Not set"),
-                };
-                if ui.button("Choose…").clicked() {
-                    self.select_rom(kind, frame);
-                }
-                ui.end_row();
+    /// Applies the settings that the user has accepted. The machine starts again if a ROM image has changed. Returns
+    /// whether all of them could be applied.
+    fn apply_settings(&mut self, draft: &SettingsDraft) -> bool {
+        let mut errors = Vec::new();
+        let mut is_changed = false;
+        for (kind, path) in Kind::ALL.into_iter().zip(&draft.rom_paths) {
+            let path = std::path::Path::new(path.trim());
+            if path.as_os_str().is_empty() || self.roms.path(kind) == Some(path) {
+                continue;
             }
-        });
+            match self.roms.open(path, Some(kind)) {
+                Ok(()) => is_changed = true,
+                Err(error) => errors.push(error),
+            }
+        }
+        if is_changed {
+            self.power_on();
+        }
+
+        self.is_printer_window_open |= draft.has_printer && !self.has_printer;
+        self.is_cassette_window_open |= draft.has_cassette && !self.has_cassette;
+        (self.has_printer, self.has_cassette) = (draft.has_printer, draft.has_cassette);
+        self.connect_peripherals();
+
+        if !errors.is_empty() {
+            self.error = Some(errors.join("\n"));
+        }
+        errors.is_empty()
+    }
+
+    /// Lists the peripherals, each with a box to connect it to the machine.
+    fn show_peripherals(&mut self, ui: &mut Ui) {
+        if ui.checkbox(&mut self.has_printer, "Printer").changed() {
+            self.connect_peripherals();
+            self.is_printer_window_open = self.has_printer;
+        }
+        if ui.checkbox(&mut self.has_cassette, "Cassette recorder").changed() {
+            self.is_cassette_window_open = self.has_cassette;
+        }
     }
 
     /// Starts the machine from its initial state.
@@ -295,8 +332,8 @@ impl App {
     fn show_menu(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Machine", |ui| {
-                if ui.button("ROM images…").clicked() {
-                    self.is_rom_window_open = true;
+                if ui.button("Settings…").clicked() {
+                    self.open_settings(ui.ctx());
                 }
                 ui.separator();
                 ui.add_enabled_ui(self.machine.is_some(), |ui| {
@@ -357,21 +394,17 @@ impl App {
             });
 
             ui.menu_button("Peripherals", |ui| {
-                if ui.checkbox(&mut self.has_printer, "Printer").changed() {
-                    self.connect_peripherals();
-                    self.is_printer_window_open = self.has_printer;
-                }
+                self.show_peripherals(ui);
+                ui.separator();
                 ui.add_enabled_ui(self.has_printer, |ui| {
                     if ui.button("Show the printer…").clicked() {
+                        focus_window(ui.ctx(), "Printer");
                         self.is_printer_window_open = true;
                     }
                 });
-                ui.separator();
-                if ui.checkbox(&mut self.has_cassette, "Cassette recorder").changed() {
-                    self.is_cassette_window_open = self.has_cassette;
-                }
                 ui.add_enabled_ui(self.has_cassette, |ui| {
                     if ui.button("Show the cassette recorder…").clicked() {
+                        focus_window(ui.ctx(), "Cassette recorder");
                         self.is_cassette_window_open = true;
                     }
                 });
@@ -448,106 +481,155 @@ impl App {
     }
 
     /// Asks for the ROM images that are missing.
-    fn show_missing_roms(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+    fn show_missing_roms(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 3.0);
-            ui.heading("Choose the ROM images of a PC-8001 to start it");
-            ui.add_space(8.0);
-            ui.label("They are not included for copyright reasons. You can also drop them here.");
-            ui.add_space(8.0);
-            // The grid is as wide as its contents, which centers it.
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 480.0).max(0.0) / 2.0);
-                self.show_roms(ui, frame);
-            });
+            ui.heading("The ROM images of the PC-8001 are not set");
+            ui.add_space(12.0);
+            if ui.button("Settings…").clicked() {
+                self.open_settings(ui.ctx());
+            }
         });
     }
 
-    fn show_rom_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let mut is_open = self.is_rom_window_open;
-        egui::Window::new("ROM images")
-            .open(&mut is_open)
-            .resizable(false)
-            .show(ctx, |ui| self.show_roms(ui, frame));
-        self.is_rom_window_open = is_open;
+    /// Shows the settings of the machine, which are its ROM images and its peripherals. They apply once the user
+    /// accepts them.
+    fn show_settings_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let Some(mut draft) = self.settings_draft.take() else { return };
+        let mut is_open = true;
+        let (mut is_accepted, mut is_cancelled) = (false, false);
+        let position = self.window_position(ctx, "Settings", vec2(560.0, 300.0));
+        show_window(ctx, "Settings", position, vec2(560.0, 300.0), &mut is_open, |ui| {
+            ui.heading("ROM images");
+            for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
+                ui.add_space(12.0);
+                ui.label(kind.description());
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let width = ui.available_width() - 90.0;
+                    ui.add(egui::TextEdit::singleline(path).desired_width(width));
+                    if ui.button("Browse…").clicked() {
+                        let title = format!("Choose the {}", kind.description());
+                        let dialog = rfd::FileDialog::new().set_title(title).set_parent(frame);
+                        if let Some(file) = dialog.pick_file() {
+                            *path = file.display().to_string();
+                        }
+                    }
+                });
+            }
+
+            ui.add_space(24.0);
+            ui.heading("Peripherals");
+            ui.add_space(8.0);
+            ui.checkbox(&mut draft.has_printer, "Printer");
+            ui.checkbox(&mut draft.has_cassette, "Cassette recorder");
+
+            ui.add_space(24.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                is_cancelled = ui.button("Cancel").clicked();
+                is_accepted = ui.button("OK").clicked();
+            });
+        });
+
+        // The window stays open if a ROM image could not be used, so that the user can correct it.
+        if is_cancelled || is_accepted && self.apply_settings(&draft) {
+            is_open = false;
+        }
+        if is_open {
+            self.settings_draft = Some(draft);
+        } else {
+            self.window_positions.remove("Settings");
+        }
+    }
+
+    /// Returns where a window of the given size opens, which is over the middle of the main window. The window then
+    /// stays where the user puts it.
+    fn window_position(
+        &mut self,
+        ctx: &Context,
+        title: &'static str,
+        size: Vec2,
+    ) -> Option<egui::Pos2> {
+        let main_window = ctx.input(|input| input.viewport().outer_rect)?;
+        Some(*self.window_positions.entry(title).or_insert(main_window.center() - size / 2.0))
     }
 
     /// Shows what the printer has printed, which can be saved or torn off.
     fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let mut is_open = self.is_printer_window_open && self.has_printer;
-        egui::Window::new("Printer").open(&mut is_open).default_size([480.0, 320.0]).show(
-            ctx,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(!self.paper.is_empty(), |ui| {
-                        if ui.button("Save…").clicked() {
-                            self.save_paper(frame);
-                        }
-                        if ui.button("Tear off").clicked() {
-                            self.paper.clear();
-                        }
-                    });
+        let position = self.window_position(ctx, "Printer", vec2(480.0, 320.0));
+        show_window(ctx, "Printer", position, vec2(480.0, 320.0), &mut is_open, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!self.paper.is_empty(), |ui| {
+                    if ui.button("Save…").clicked() {
+                        self.save_paper(frame);
+                    }
+                    if ui.button("Tear off").clicked() {
+                        self.paper.clear();
+                    }
                 });
-                ui.separator();
-                egui::ScrollArea::both().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                    ui.monospace(crate::printer::text(&self.paper));
-                });
-            },
-        );
+            });
+            ui.separator();
+            egui::ScrollArea::both().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+                ui.monospace(crate::printer::text(&self.paper));
+            });
+        });
         self.is_printer_window_open = is_open;
     }
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let mut is_open = self.is_cassette_window_open && self.has_cassette;
-        egui::Window::new("Cassette recorder").open(&mut is_open).resizable(false).show(
-            ctx,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong(self.cassette.name());
-                    if ui.button("Open…").clicked() {
-                        let dialog = rfd::FileDialog::new().set_title("Open a tape image");
-                        let dialog = dialog.add_filter("Tape images", &cassette::EXTENSIONS);
-                        if let Some(path) = dialog.set_parent(frame).pick_file() {
-                            self.open_tape(&path);
-                        }
+        let position = self.window_position(ctx, "Cassette recorder", vec2(360.0, 110.0));
+        show_window(ctx, "Cassette recorder", position, vec2(360.0, 110.0), &mut is_open, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(self.cassette.name());
+                if ui.button("Open…").clicked() {
+                    let dialog = rfd::FileDialog::new().set_title("Open a tape image");
+                    let dialog = dialog.add_filter("Tape images", &cassette::EXTENSIONS);
+                    if let Some(path) = dialog.set_parent(frame).pick_file() {
+                        self.open_tape(&path);
                     }
-                    if ui.button("Save as…").clicked() {
-                        let dialog = rfd::FileDialog::new().set_title("Save the tape as an image");
-                        let dialog = dialog
-                            .add_filter("T88 image", &["t88"])
-                            .add_filter("CMT image", &["cmt"]);
-                        if let Some(path) =
-                            dialog.set_file_name("tape.t88").set_parent(frame).save_file()
-                        {
-                            self.error = self.cassette.save(&path).err();
-                        }
-                    }
-                    if ui.button("New tape").clicked() {
-                        self.cassette.eject();
-                    }
-                });
-                ui.separator();
-
-                ui.horizontal(|ui| {
-                    let recorder = &mut self.cassette.recorder;
-                    if ui.button("Rewind").clicked() {
-                        recorder.rewind();
-                    }
-                    for (mode, label) in
-                        [(Mode::Play, "Play"), (Mode::Record, "Record"), (Mode::Stop, "Stop")]
+                }
+                if ui.button("Save as…").clicked() {
+                    let dialog = rfd::FileDialog::new().set_title("Save the tape as an image");
+                    let dialog =
+                        dialog.add_filter("T88 image", &["t88"]).add_filter("CMT image", &["cmt"]);
+                    if let Some(path) =
+                        dialog.set_file_name("tape.t88").set_parent(frame).save_file()
                     {
-                        if ui.selectable_label(recorder.mode() == mode, label).clicked() {
-                            recorder.set_mode(mode);
-                        }
+                        self.error = self.cassette.save(&path).err();
                     }
-                });
-                let (position, duration) = self.cassette.times();
-                let time =
-                    |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
+                }
+                if ui.button("New tape").clicked() {
+                    self.cassette.eject();
+                }
+            });
+            ui.separator();
+
+            ui.horizontal(|ui| {
+                let recorder = &mut self.cassette.recorder;
+                if ui.button("Rewind").clicked() {
+                    recorder.rewind();
+                }
+                for (mode, label) in
+                    [(Mode::Play, "Play"), (Mode::Record, "Record"), (Mode::Stop, "Stop")]
+                {
+                    if ui.selectable_label(recorder.mode() == mode, label).clicked() {
+                        recorder.set_mode(mode);
+                    }
+                }
+            });
+            let (position, duration) = self.cassette.times();
+            let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
+            // The tape only moves while the machine lets the motor run, which N-BASIC does from the start until its
+            // first cassette command ends, and then during each command.
+            let is_motor_on = self.machine.as_ref().is_some_and(Machine::is_tape_motor_on);
+            ui.horizontal(|ui| {
                 ui.monospace(format!("{} / {}", time(position), time(duration)));
-            },
-        );
+                ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+            });
+        });
         self.is_cassette_window_open = is_open;
     }
 
@@ -576,7 +658,9 @@ impl App {
 impl eframe::App for App {
     /// Runs the machine. This is also called while the window is hidden.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        let is_interface_active = self.error.is_some() || ctx.any_popup_open();
+        // The Settings window has text to type in, so the keyboard is its own while it is open.
+        let is_interface_active =
+            self.error.is_some() || ctx.any_popup_open() || self.settings_draft.is_some();
         let mut keyboard = self.keyboard.borrow_mut();
         keyboard.set_connected(self.machine.is_some() && !is_interface_active);
 
@@ -636,13 +720,11 @@ impl eframe::App for App {
                 if self.machine.is_some() {
                     self.show_picture(ui);
                 } else {
-                    self.show_missing_roms(ui, frame);
+                    self.show_missing_roms(ui);
                 }
             },
         );
-        if self.machine.is_some() {
-            self.show_rom_window(ui.ctx(), frame);
-        }
+        self.show_settings_window(ui.ctx(), frame);
         self.show_printer_window(ui.ctx(), frame);
         self.show_cassette_window(ui.ctx(), frame);
         self.show_error(ui.ctx());
@@ -661,6 +743,41 @@ impl eframe::App for App {
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
+}
+
+/// Shows a window of its own beside the main one, until the user closes it. Where the host cannot open one, it is
+/// shown inside the main window instead.
+fn show_window(
+    ctx: &Context,
+    title: &str,
+    position: Option<egui::Pos2>,
+    size: Vec2,
+    is_open: &mut bool,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    if !*is_open {
+        return;
+    }
+
+    let id = egui::ViewportId::from_hash_of(title);
+    let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size);
+    if let Some(position) = position {
+        builder = builder.with_position(position);
+    }
+    let mut add_contents = Some(add_contents);
+    ctx.show_viewport_immediate(id, builder, |ui, _| {
+        *is_open &= !ui.input(|input| input.viewport().close_requested());
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(add_contents) = add_contents.take() {
+                add_contents(ui);
+            }
+        });
+    });
+}
+
+/// Brings one of the other windows to the front, if it is open.
+fn focus_window(ctx: &Context, title: &str) {
+    ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(title), ViewportCommand::Focus);
 }
 
 fn is_full_screen(ctx: &Context) -> bool {
@@ -751,11 +868,11 @@ mod tests {
     fn open_roms() {
         let mut window = window(&[ROM_SIZE]);
         assert!(window.state().machine.is_none());
-        window.get_by_label("Not set");
+        window.get_by_label("The ROM images of the PC-8001 are not set");
 
         open_rom(&mut window, CHARACTER_ROM_SIZE);
         assert!(window.state().machine.is_some());
-        assert!(window.query_by_label("Not set").is_none());
+        assert!(window.query_by_label("The ROM images of the PC-8001 are not set").is_none());
 
         window.state_mut().is_paused = true;
         open_rom(&mut window, 100);
@@ -792,6 +909,40 @@ mod tests {
         assert!(other.state().error.is_some());
     }
 
+    /// The Settings window only changes the machine once its settings are accepted, and stays open if a ROM image
+    /// cannot be used.
+    #[test]
+    fn settings() {
+        let mut window = window(&[]);
+        let (program, font) = (rom_image(ROM_SIZE), rom_image(CHARACTER_ROM_SIZE));
+        let path = |file: &NamedTempFile| file.path().display().to_string();
+
+        window.state_mut().open_settings(&egui::Context::default());
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.rom_paths = [path(&program), path(&font)];
+        draft.has_printer = true;
+        window.run_steps(5);
+        click(&mut window, "Cancel");
+        assert!(window.state().machine.is_none() && !window.state().has_printer);
+
+        window.state_mut().open_settings(&egui::Context::default());
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.rom_paths = [path(&font), path(&font)];
+        draft.has_printer = true;
+        window.run_steps(5);
+        click(&mut window, "OK");
+        // The font is not a program, which is reported. The font itself is accepted, as is the printer.
+        assert!(window.state().error.is_some() && window.state().settings_draft.is_some());
+        assert!(window.state().machine.is_none() && window.state().has_printer);
+        window.state_mut().error = None;
+
+        window.state_mut().settings_draft.as_mut().unwrap().rom_paths[0] = path(&program);
+        window.run_steps(5);
+        click(&mut window, "OK");
+        assert!(window.state().settings_draft.is_none() && window.state().error.is_none());
+        assert!(window.state().machine.is_some());
+    }
+
     #[test]
     fn menus() {
         let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
@@ -806,12 +957,14 @@ mod tests {
         assert!(!window.state().is_paused);
 
         // The window of the ROM images tells where each one is, and lets the user choose another.
-        assert!(window.query_by_label("Choose…").is_none());
-        if window.query_by_label("ROM images…").is_none() {
+        assert!(window.query_by_label("Browse…").is_none());
+        if window.query_by_label("Settings…").is_none() {
             click(&mut window, "Machine");
         }
-        click(&mut window, "ROM images…");
-        assert_eq!(2, window.query_all_by_label("Choose…").count());
+        click(&mut window, "Settings…");
+        assert_eq!(2, window.query_all_by_label("Browse…").count());
+        click(&mut window, "Cancel");
+        assert!(window.state().settings_draft.is_none());
 
         click(&mut window, "View");
         click(&mut window, "4:3 proportions");
