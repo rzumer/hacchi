@@ -2,6 +2,7 @@
 
 /// The way in which the bytes of a row are requested from the DMA controller.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum DmaMode {
     /// All the bytes of a row are transferred at once.
     Burst,
@@ -11,6 +12,7 @@ pub(crate) enum DmaMode {
 
 /// The decoded parameters of the RESET command, which Enri names SCREEN FORMAT 1 to 5.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct ScreenFormat {
     pub dma_mode: DmaMode,
     /// Number of characters displayed on each line.

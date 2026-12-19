@@ -25,9 +25,12 @@ const FLOATING_BUS: u8 = 0xFF;
 /// The names of the memory chips, after their position on the board. There are 8 RAM chips of 16 kbit in a bank.
 const ROM_NAMES: [&str; ROM_SOCKETS] = ["IC10", "IC11", "IC12", "IC13"];
 const RAM_NAME: &str = "RAM9-16";
+/// The size of a bank of RAM in bytes.
+const RAM_SIZE: usize = 0x4000;
 
 /// The outputs of the CPU that matter to synchronous circuits.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct CpuOutputs {
     address: u16,
     data: u8,
@@ -60,6 +63,7 @@ impl From<&PinSet> for CpuOutputs {
 /// Each one occupies a block of 16 addresses as a result, where its registers are repeated. PC-Techknow 8000 (p. 246)
 /// and PC-8001活用研究 (p. 326) list these addresses as images of the documented ones.
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Port {
     /// 00-0F: the rows of the keyboard, for reads.
     Keyboard,
@@ -121,7 +125,10 @@ mod status {
 }
 
 /// The board of the PC-8001, excluding the CPU.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Board {
+    /// The memory is saved apart from the rest of the state, so as to leave out the contents of the ROMs.
+    #[cfg_attr(feature = "state", serde(skip))]
     memory: MemoryController<u16>,
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
@@ -185,7 +192,7 @@ impl Board {
                 memory.map.insert(address..=address + (ROM_SIZE as u16 - 1), name);
             }
         }
-        memory.chips.insert(RAM_NAME, MemoryChip::new(0x4000));
+        memory.chips.insert(RAM_NAME, MemoryChip::new(RAM_SIZE));
         memory.map.insert(0xC000..=0xFFFF, RAM_NAME);
 
         let mut board = Self {
@@ -503,6 +510,37 @@ impl Board {
 
     pub fn connect_printer(&mut self) {
         self.printer = Some(Printer::new(Clock::CPU_EDGES_PER_SECOND));
+    }
+
+    /// Returns the contents of the RAM.
+    #[cfg(feature = "state")]
+    pub fn ram(&self) -> &[u8] {
+        &self.memory.chips[RAM_NAME][0..RAM_SIZE]
+    }
+
+    /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
+    /// the ROMs that it was made with. It is an FNV-1a hash of the contents of each socket in turn.
+    #[cfg(feature = "state")]
+    pub fn rom_checksum(&self) -> u64 {
+        let mut checksum = 0xCBF2_9CE4_8422_2325u64;
+        let mut add =
+            |byte: u8| checksum = (checksum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
+        for name in ROM_NAMES {
+            match self.memory.chips.get(name) {
+                Some(rom) => rom[0..ROM_SIZE].iter().for_each(|byte| add(*byte)),
+                None => add(0),
+            }
+        }
+        checksum
+    }
+
+    /// Takes the state of another board and the given contents of the RAM, and keeps its own ROMs.
+    #[cfg(feature = "state")]
+    pub fn restore(&mut self, mut state: Self, ram: &[u8]) {
+        std::mem::swap(&mut state.memory, &mut self.memory);
+        state.video.set_characters(self.video.characters());
+        state.memory.chips.get_mut(RAM_NAME).unwrap()[0..RAM_SIZE].copy_from_slice(ram);
+        *self = state;
     }
 
     pub fn disconnect_printer(&mut self) {

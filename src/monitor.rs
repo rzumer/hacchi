@@ -23,6 +23,7 @@
 /// The area covered by the screen is arbitrary, since it depends on the model and on its settings. Here, it is centered
 /// on the pictures of N-BASIC as the PC-8001 emulator outputs them: those of 20 rows are 4 lines lower than those of
 /// 25 rows, and those of 40 columns are 1 dot to the left of those of 80 columns.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Monitor {
     /// The colors of the picture, from left to right, then from top to bottom
     picture: Vec<u8>,

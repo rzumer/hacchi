@@ -5,6 +5,7 @@
 /// the next periods, so it does not accumulate any error over time. The CPU cannot tell
 /// the difference: the signals that depend on them either go through a flip-flop that the CPU clock drives (IC46, for
 /// DMA requests), or are read at a time that has no relation with them anyway.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Clock {
     /// The frequency of this clock, in the same unit as that of the CPU clock edges.
     frequency: u64,
@@ -61,6 +62,7 @@ impl Clock {
 ///
 /// These counters are never reset, so their outputs only depend on the time elapsed since the machine was powered on.
 /// Their state is unknown at that point, and is taken to be 0 here.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Divider;
 
 impl Divider {

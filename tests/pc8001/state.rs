@@ -1,0 +1,88 @@
+//! Tests of saved states.
+
+use super::*;
+use hacchi::pc8001::StateError;
+
+/// A program that keeps the machine busy: it turns the display on, then keeps changing the text and sounds the
+/// speaker.
+fn program() -> Vec<u8> {
+    let mut program = display_program(FORMAT_25_ROWS);
+    #[rustfmt::skip]
+    program.extend([
+        0x21, 0x00, 0xF3,       // LD HL, 0xF300
+        0x34, 0x7E, 0xD3, 0x40, // loop: INC (HL); LD A, (HL); OUT (0x40), A
+        0x2C, 0x18, 0xF9,       // INC L; JR loop
+    ]);
+    program
+}
+
+/// Returns a machine that runs the program, with characters made of stripes.
+fn busy_machine() -> Pc8001 {
+    machine_with_characters(&program(), &[0xAA; CHARACTER_ROM_SIZE])
+}
+
+/// Runs a machine for a number of instructions.
+fn run(machine: &mut Pc8001, steps: usize) {
+    (0..steps).for_each(|_| machine.step());
+}
+
+/// A machine that restores a state goes on exactly like the one that saved it, whenever the state is taken, including
+/// in the middle of a frame and during the reset that follows the power on.
+#[test]
+fn restored_machine() {
+    for steps in [0, 1, 2, 777, 54_321, 200_000] {
+        let mut machine = busy_machine();
+        run(&mut machine, steps);
+        let state = machine.save_state();
+
+        // The other machine is in another state to begin with.
+        let mut other = busy_machine();
+        run(&mut other, 1000);
+        assert_ne!(state, other.save_state());
+        assert_eq!(Ok(()), other.load_state(&state));
+        assert_eq!(state, other.save_state(), "after {steps} steps");
+
+        for _ in 0..3 {
+            machine.run_frame();
+            other.run_frame();
+        }
+        assert_eq!(machine.elapsed_cycles(), other.elapsed_cycles(), "after {steps} steps");
+        assert_eq!(machine.monitor().picture(), other.monitor().picture(), "after {steps} steps");
+        assert_eq!(machine.speaker().take_samples(), other.speaker().take_samples());
+        assert!(machine.save_state() == other.save_state(), "after {steps} steps");
+    }
+}
+
+/// A printer that is connected to the machine is part of its state.
+#[test]
+fn printer() {
+    let mut machine = busy_machine();
+    machine.connect_printer();
+    run(&mut machine, 1000);
+    let mut other = busy_machine();
+    assert_eq!(Ok(()), other.load_state(&machine.save_state()));
+    assert!(other.printer().is_some());
+}
+
+/// A state is refused by a machine with other ROMs, and anything else than a state is refused as well. The machine
+/// is not affected.
+#[test]
+fn refused_states() {
+    let mut machine = busy_machine();
+    run(&mut machine, 1000);
+    let state = machine.save_state();
+
+    let mut other = super::machine(&[HALT]);
+    let before = other.save_state();
+    assert_eq!(Err(StateError::Roms), other.load_state(&state));
+    assert_eq!(Err(StateError::Format), other.load_state(b"hacchi"));
+    assert_eq!(Err(StateError::Format), other.load_state(&state[..state.len() / 2]));
+    let mut damaged = state.clone();
+    damaged[7] ^= 0xFF;
+    assert_eq!(Err(StateError::Format), other.load_state(&damaged));
+    assert!(before == other.save_state());
+
+    // The contents of the ROMs are not in the state.
+    let rom = program();
+    assert!(!state.windows(rom.len()).any(|bytes| bytes == rom));
+}

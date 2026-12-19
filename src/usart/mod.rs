@@ -49,6 +49,7 @@ use transmitter::Transmitter;
 
 /// The version of the chip.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Variant {
     /// The original version, such as the NEC µPD8251C used in the PC-8001. Contrary to the 8251A:
     /// - Commands share a register with the data to transmit, and overwrite a character that waits
@@ -68,6 +69,7 @@ pub enum Variant {
 
 /// What the next write to the control register stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum ControlWord {
     Mode,
     FirstSync,
@@ -80,6 +82,7 @@ enum ControlWord {
 /// The RxD and TxD signals are `true` when they are at the high level, which represents a one and is
 /// also called a mark, as opposed to a space. Other signals are `true` when they are active.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct I8251 {
     format: Format,
     next_control_word: ControlWord,

@@ -4,6 +4,7 @@ use super::Variant;
 
 /// The mode instruction, which follows a reset and defines the format of characters.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Mode(pub u8);
 
 impl Mode {
@@ -74,6 +75,7 @@ impl Mode {
 
 /// The properties of the chip that the transmitter and the receiver both depend on.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Format {
     pub variant: Variant,
     pub mode: Mode,

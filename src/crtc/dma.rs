@@ -20,6 +20,7 @@ const FIRST_REQUEST_DELAY: u8 = 20;
 
 /// A row to transfer.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum Fetch {
     /// The first row of the next frame
     FirstRow,
@@ -51,6 +52,7 @@ pub(crate) fn fetch_at(row: u8, format: &ScreenFormat) -> Option<Fetch> {
 
 /// The transfer of a row.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Transfer {
     mode: DmaMode,
     /// Remaining character clocks before the first request

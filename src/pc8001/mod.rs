@@ -41,6 +41,33 @@ pub const ROM_SIZE: usize = 0x2000;
 /// The rate of the audio samples in Hz, until [`Speaker::set_sample_rate`] changes it.
 pub const SAMPLE_RATE: u64 = 48_000;
 
+/// What saved states begin with: a name, and a number that changes with their format.
+#[cfg(feature = "state")]
+const STATE_HEADER: [u8; 8] = *b"hacchi\0\x01";
+
+/// The reason for which a saved state cannot be restored.
+#[cfg(feature = "state")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StateError {
+    /// It is not a state of this version of the emulator, or it is damaged.
+    Format,
+    /// It was saved with other ROMs than those of the machine.
+    Roms,
+}
+
+#[cfg(feature = "state")]
+impl std::fmt::Display for StateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            StateError::Format => "it is not a state of this version of the emulator",
+            StateError::Roms => "it was saved with other ROM images",
+        })
+    }
+}
+
+#[cfg(feature = "state")]
+impl std::error::Error for StateError {}
+
 /// A NEC PC-8001.
 pub struct Pc8001 {
     cpu: Z80,
@@ -82,6 +109,42 @@ impl Pc8001 {
     /// a character, so that the last one of the picture has been displayed.
     pub fn run_frame(&mut self) {
         self.run_frame_with(|_| {});
+    }
+
+    /// Returns the state of the machine, which [`Self::load_state`] restores. It holds the RAM and everything that
+    /// the components keep track of, but not the contents of the ROMs.
+    #[cfg(feature = "state")]
+    pub fn save_state(&self) -> Vec<u8> {
+        let state =
+            (STATE_HEADER, self.board.rom_checksum(), self.board.ram(), &self.cpu, &self.board);
+        postcard::to_stdvec(&state).expect("the state of the machine can always be written")
+    }
+
+    /// Restores a state that was saved by a machine with the same ROMs, which then goes on from where that one was.
+    /// The machine is left as it is if the state cannot be used.
+    ///
+    /// The format of states follows the inner workings of the emulator, so one that was saved by another version of
+    /// it may be refused.
+    #[cfg(feature = "state")]
+    pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
+        type State = ([u8; 8], u64, Vec<u8>, Z80, Board);
+
+        let header = state.get(..STATE_HEADER.len());
+        if header != Some(&STATE_HEADER[..]) {
+            return Err(StateError::Format);
+        }
+        let (_, rom_checksum, ram, cpu, board): State =
+            postcard::from_bytes(state).map_err(|_| StateError::Format)?;
+        if rom_checksum != self.board.rom_checksum() {
+            return Err(StateError::Roms);
+        }
+        if ram.len() != self.board.ram().len() {
+            return Err(StateError::Format);
+        }
+
+        self.cpu = cpu;
+        self.board.restore(board, &ram);
+        Ok(())
     }
 
     /// Runs the machine like [`Self::run_frame`], and calls the given function after each step. This is how something

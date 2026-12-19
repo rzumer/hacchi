@@ -3,6 +3,8 @@
 mod display;
 mod n_basic;
 mod ports;
+#[cfg(feature = "state")]
+mod state;
 mod timing;
 
 use hacchi::pc8001::{Pc8001, CHARACTER_ROM_SIZE, ROM_SIZE, ROM_SOCKETS};

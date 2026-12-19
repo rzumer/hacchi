@@ -11,6 +11,7 @@
 /// The last point was confirmed by Koichi Yasuoka from row to row on a PC-8001, and by okuyam2y from frame to frame
 /// on a PC-8801FH (PC88_MiSTer #229). M88 agrees, but CSCP starts every frame with white characters.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Attributes {
     pub vertical_line: bool,
     pub underline: bool,
@@ -83,6 +84,7 @@ impl Default for Attributes {
 /// It is identified by its column, 60h or E0h according to Enri. okuyam2y observed on a PC-8801FH that any column with
 /// bits 6-4 equal to 110 works, but only in the last attribute of a row. M88 only checks the last attribute as well.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct SpecialControl {
     /// Stop transferring rows for the remainder of the frame.
     pub stop_dma: bool,

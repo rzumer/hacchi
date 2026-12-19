@@ -15,6 +15,7 @@ use super::clock::Clock;
 ///
 /// C98 starts out discharged like C81, so the flip-flop is also cleared at power-on, and the first opcode fetch that
 /// follows the power-on reset triggers the pulse as well.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct ResetCircuit {
     is_button_pressed: bool,
     /// Whether the flip-flop was cleared, and the pulse has yet to be triggered (IC43, inverted).

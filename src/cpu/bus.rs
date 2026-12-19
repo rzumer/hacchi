@@ -42,6 +42,7 @@ fn suspend() -> impl Future<Output = ()> {
 
 /// The types of machine cycles.
 #[derive(Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum MachineCycle {
     /// Does not use the bus.
     #[default]
@@ -58,6 +59,7 @@ enum MachineCycle {
 
 /// The progress of a reset.
 #[derive(Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum ResetState {
     #[default]
     Inactive,
@@ -76,6 +78,7 @@ const BUS_RELEASED: u8 = u8::MAX;
 /// It is shared between the current operation of the CPU, which requests machine cycles, and the function that drives the
 /// CPU, which advances them and resumes the operation when [`BusInterface::clock_edge`] tells it to.
 #[derive(Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct BusInterface {
     cycle: Cell<MachineCycle>,
     /// Whether the machine cycle is in progress.
