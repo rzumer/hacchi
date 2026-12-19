@@ -82,8 +82,9 @@ fn display_then(
     rom[usize::from(SOLID) * 8..][..8].copy_from_slice(&[0xFF; 8]);
 
     let mut machine = machine_with_characters(&program, &rom);
-    // The program ends within a frame, and the display starts at the end of the next one.
-    for _ in 0..5 {
+    // The program ends within a frame, and the display starts at the end of the next one. The monitor then takes up to
+    // 1500 lines to lock onto it.
+    for _ in 0..12 {
         machine.run_frame();
     }
     machine
