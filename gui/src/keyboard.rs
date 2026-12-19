@@ -7,6 +7,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// A position in the keyboard matrix, which is a row followed by a column (schematic, p. 1).
 pub type Position = (usize, usize);
+/// A key of the PC-8001 that a key of the host stands for, and whether it presses SHIFT along with it.
+pub type Binding = (Position, bool);
 
 pub const SHIFT: Position = (8, 6);
 pub const KANA: Position = (8, 5);
@@ -92,7 +94,7 @@ const DEFAULT_BINDINGS: &[(KeyCode, Position, bool)] = {
         (IntlRo, (7, 7), false), // _
         (IntlBackslash, (7, 7), false), // _
 
-        (Home, (8, 0), false), // HOME CLR
+        (Home, (8, 0), true), // HOME, which is CLR with SHIFT
         (ArrowUp, (8, 1), false),
         (ArrowRight, (8, 2), false),
         (Backspace, (8, 3), false), // INS DEL
@@ -147,7 +149,7 @@ pub struct HostKeyboard {
     /// Whether the KANA key is down. It stays in this position until it is pressed again.
     pub is_kana_locked: bool,
     /// The keys of the host that the user has bound to another key of the PC-8001 than the default one, or to none.
-    bindings: HashMap<KeyCode, Option<Position>>,
+    bindings: HashMap<KeyCode, Option<Binding>>,
     /// Whether the next key that is pressed is kept for the interface, which is how the user chooses a key to bind.
     is_capturing: bool,
     captured: Option<KeyCode>,
@@ -163,9 +165,9 @@ impl HostKeyboard {
     }
 
     /// Returns the key of the PC-8001 that a key of the host stands for, and whether it has to be combined with SHIFT.
-    fn position(&self, key: KeyCode) -> Option<(Position, bool)> {
+    pub fn position(&self, key: KeyCode) -> Option<Binding> {
         match self.bindings.get(&key) {
-            Some(position) => position.map(|position| (position, false)),
+            Some(binding) => *binding,
             None => default_position(key),
         }
     }
@@ -184,25 +186,22 @@ impl HostKeyboard {
     }
 
     /// Binds a key of the host to a key of the PC-8001, or to none.
-    pub fn bind(&mut self, key: KeyCode, position: Option<Position>) {
-        self.bindings.insert(key, position);
+    pub fn bind(&mut self, key: KeyCode, binding: Option<Binding>) {
+        self.bindings.insert(key, binding);
         // A binding that is the default one does not have to be remembered.
-        if position.map(|position| (position, false)) == default_position(key) {
+        if binding == default_position(key) {
             self.bindings.remove(&key);
         }
         self.pressed.clear();
     }
 
     /// Returns the bindings that differ from the default ones.
-    pub fn bindings(&self) -> Vec<(KeyCode, Option<Position>)> {
-        self.bindings.iter().map(|(key, position)| (*key, *position)).collect()
+    pub fn bindings(&self) -> Vec<(KeyCode, Option<Binding>)> {
+        self.bindings.iter().map(|(key, binding)| (*key, *binding)).collect()
     }
 
     /// Replaces the bindings that differ from the default ones.
-    pub fn set_bindings(
-        &mut self,
-        bindings: impl IntoIterator<Item = (KeyCode, Option<Position>)>,
-    ) {
+    pub fn set_bindings(&mut self, bindings: impl IntoIterator<Item = (KeyCode, Option<Binding>)>) {
         self.bindings = bindings.into_iter().collect();
         self.pressed.clear();
     }
@@ -224,6 +223,13 @@ impl HostKeyboard {
     pub fn process_event(&mut self, event: &WindowEvent) -> bool {
         match event {
             WindowEvent::KeyboardInput { event, .. } if self.is_capturing => {
+                // The host keeps some keys for itself, such as the one that opens its menu.
+                if matches!(
+                    event.physical_key,
+                    PhysicalKey::Code(KeyCode::SuperLeft | KeyCode::SuperRight | KeyCode::Meta)
+                ) {
+                    return false;
+                }
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if event.state == ElementState::Pressed && !event.repeat {
                         self.captured = Some(key);
@@ -262,12 +268,20 @@ impl HostKeyboard {
     }
 
     /// Returns the keys of the machine that are pressed, by their position in its matrix.
+    ///
+    /// A key of the host that presses SHIFT along with a key of the machine does the opposite while SHIFT itself is
+    /// held: it then presses that key alone. Home thus gives HOME, and CLR with SHIFT.
     pub fn positions(&self) -> Vec<Position> {
-        let keys = self.pressed.iter().filter_map(|key| self.position(*key));
-        let mut positions: Vec<_> = keys
-            .flat_map(|(position, is_shifted)| [Some(position), is_shifted.then_some(SHIFT)])
-            .flatten()
-            .collect();
+        let bindings: Vec<_> = self.pressed.iter().filter_map(|key| self.position(*key)).collect();
+        let is_shift_held = bindings.contains(&(SHIFT, false));
+        let is_inverted = is_shift_held && bindings.iter().any(|(_, is_shifted)| *is_shifted);
+
+        let mut positions: Vec<_> = bindings.iter().map(|(position, _)| *position).collect();
+        if is_inverted {
+            positions.retain(|position| *position != SHIFT);
+        } else if bindings.iter().any(|(_, is_shifted)| *is_shifted) {
+            positions.push(SHIFT);
+        }
         positions.extend(self.is_kana_locked.then_some(KANA));
         positions
     }
@@ -321,7 +335,8 @@ mod tests {
         for (key, is_pressed, expected) in [
             (KeyCode::KeyA, true, &[(2, 1)][..]),
             (KeyCode::ArrowDown, true, &[(2, 1), (8, 1), SHIFT]),
-            (KeyCode::ShiftLeft, true, &[(2, 1), (8, 1), SHIFT]),
+            // SHIFT turns the key back into the one that it shares, without SHIFT.
+            (KeyCode::ShiftLeft, true, &[(2, 1), (8, 1)]),
             (KeyCode::ArrowDown, false, &[(2, 1), SHIFT]),
             (KeyCode::ShiftLeft, false, &[(2, 1)]),
         ] {
@@ -360,17 +375,28 @@ mod tests {
         let mut host = HostKeyboard::default();
         assert_eq!(vec![(KeyCode::End, false), (KeyCode::Pause, false)], host.host_keys((9, 0)));
 
-        host.bind(KeyCode::F12, Some((9, 0)));
+        host.bind(KeyCode::F12, Some(((9, 0), false)));
         host.bind(KeyCode::Pause, None);
-        host.bind(KeyCode::KeyA, Some((2, 2)));
+        host.bind(KeyCode::KeyA, Some(((2, 2), false)));
         assert_eq!(vec![(KeyCode::End, false), (KeyCode::F12, false)], host.host_keys((9, 0)));
         assert!(host.host_keys((2, 1)).is_empty());
         assert!(host.set_key(KeyCode::KeyA, true) && host.set_key(KeyCode::F12, true));
         assert!(!host.set_key(KeyCode::Pause, true));
         assert_eq!(keyboard(&[(2, 2), (9, 0)]), host.state([]));
 
-        host.bind(KeyCode::KeyA, Some((2, 1)));
+        host.bind(KeyCode::KeyA, Some(((2, 1), false)));
         assert_eq!(2, host.bindings().len());
+        // A key can press SHIFT along with the key that it is bound to.
+        host.bind(KeyCode::F12, Some(((8, 3), true)));
+        assert_eq!(
+            vec![
+                (KeyCode::Backspace, false),
+                (KeyCode::Delete, false),
+                (KeyCode::Insert, true),
+                (KeyCode::F12, true)
+            ],
+            host.host_keys((8, 3))
+        );
         let mut other = HostKeyboard::default();
         other.set_bindings(host.bindings());
         assert_eq!(host.host_keys((9, 0)), other.host_keys((9, 0)));

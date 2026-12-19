@@ -11,25 +11,23 @@
 
 use crate::keyboard::{HostKeyboard, Position, KANA, SHIFT};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, ColorImage, Context, CornerRadius, FontFamily, FontId, Rect,
-    Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
 };
-use std::sync::Arc;
+use winit::keyboard::KeyCode;
 
 /// The width of the keyboard and its height, in keys, with a margin around the keys.
 const SIZE: Vec2 = vec2(20.0, 6.5);
-/// The size of the picture that holds the characters of the machine, which are 16 per row.
-const CHARACTERS_SIZE: usize = 16 * 8;
 /// The size of legends as a share of that of a key: the character of the key alone, its other characters, and words,
 /// which are all written at the same size.
 const CHARACTER_SIZE: f32 = 0.3;
-const OTHER_CHARACTER_SIZE: f32 = 0.24;
-const WORD_SIZE: f32 = 0.22;
-/// Where the characters of a key are written from its center, as shares of its size: the key alone at the upper left,
-/// the one with SHIFT raised next to it, the one with KANA and SHIFT on the right, and the one with KANA below, as on
-/// the keys of the photograph.
+const OTHER_CHARACTER_SIZE: f32 = 0.2;
+const WORD_SIZE: f32 = 0.2;
+/// Where the characters of a key are written from its center, as shares of its size: the key alone on the left, the
+/// one with SHIFT raised next to it, the one with KANA and SHIFT on the right, and the one with KANA below, as on the
+/// keys of a PC-8001. Together, they are in the middle of the key.
 const CHARACTER_OFFSETS: [Vec2; 4] =
-    [vec2(-0.2, -0.1), vec2(0.03, -0.19), vec2(0.04, 0.19), vec2(0.24, -0.08)];
+    [vec2(-0.2, -0.12), vec2(0.03, -0.2), vec2(0.04, 0.17), vec2(0.25, -0.1)];
 
 const CASE: Color32 = Color32::from_rgb(72, 66, 62);
 const LIGHT_KEY: Color32 = Color32::from_rgb(204, 200, 182);
@@ -56,30 +54,12 @@ const GRAPH_CHARACTERS: [[u8; 8]; 8] = [
     [0xF5, 0xF6, 0x94, 0x89, 0x87, 0x88, 0x97, 0x00],
 ];
 
-/// The name of the font that legends are written with, which is one of the host that has kana.
-const FONT: &str = "keycaps";
-/// Where such fonts are on Windows, macOS and Linux.
-const FONT_PATHS: [&str; 8] = [
-    "C:/Windows/Fonts/YuGothM.ttc",
-    "C:/Windows/Fonts/meiryo.ttc",
-    "C:/Windows/Fonts/msgothic.ttc",
-    "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc",
-    "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
-];
-
-/// The characters of the PC-8001 from A1h to DFh, which are those of JIS X 0201.
-const KANA_CHARACTERS: &str =
-    "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜";
-
-/// Returns the character that a font has for a character of the PC-8001, if it is a letter, a digit, a sign or a kana.
+/// Returns the character that the fonts of the interface have for a character of the PC-8001, if it is a letter, a
+/// digit or a sign.
 fn character(code: u8) -> Option<char> {
     match code {
         b'\\' => Some('¥'),
         0x21..=0x7E => Some(char::from(code)),
-        0xA1..=0xDF => KANA_CHARACTERS.chars().nth(usize::from(code - 0xA1)),
         _ => None,
     }
 }
@@ -105,18 +85,19 @@ struct Key {
 }
 
 impl Key {
-    /// Returns what the key is called, which is its legend.
+    /// Returns what the key is called, which is its legend where the fonts of the interface can write it.
     fn name(&self) -> String {
         let text =
             |codes: &[u8]| codes.iter().filter_map(|code| character(*code)).collect::<String>();
         match &self.legend {
+            _ if self.position == KANA => "KANA".to_string(),
             Legend::Characters(codes) => text(&codes[..2]),
             Legend::Words([]) => "Space".to_string(),
             Legend::Words(words) => {
                 words.iter().map(|word| text(word)).collect::<Vec<_>>().join(" ")
             }
-            Legend::Arrows([2, _]) => "↑↓".to_string(),
-            Legend::Arrows(_) => "→←".to_string(),
+            Legend::Arrows([2, _]) => "Up / Down".to_string(),
+            Legend::Arrows(_) => "Right / Left".to_string(),
         }
     }
 }
@@ -133,7 +114,7 @@ fn keys() -> Vec<Key> {
     };
 
     let function_keys: [&'static [&'static [u8]]; 5] =
-        [&[b"f\xA51"], &[b"f\xA52"], &[b"f\xA53"], &[b"f\xA54"], &[b"f\xA55"]];
+        [&[b"f \xA5 1"], &[b"f \xA5 2"], &[b"f \xA5 3"], &[b"f \xA5 4"], &[b"f \xA5 5"]];
     for (index, label) in function_keys.into_iter().enumerate() {
         add(2.5 + 2.0 * index as f32, 0, 2.0, Words(label), (9, 1 + index));
     }
@@ -255,50 +236,54 @@ fn keys() -> Vec<Key> {
     keys
 }
 
+/// A key of the host that the user wants to bind to the selected key, although it stands for another one.
+struct PendingBinding {
+    key: KeyCode,
+    /// The name of the key that it stands for.
+    current: String,
+}
+
 /// The keyboard that is drawn under the picture.
 pub struct Keycaps {
     keys: Vec<Key>,
-    /// The characters of the machine, in rows of 16, for the legends that fonts do not have.
-    characters: TextureHandle,
-    /// Whether a font of the host with kana was found. The characters of the machine stand for it otherwise.
-    has_font: bool,
+    /// The contents of the character generator of the machine, with which the legends are written.
+    characters: Vec<u8>,
+    /// Pictures of all the characters, in rows of 16, for each number of pixels that a dot was drawn with.
+    pictures: std::cell::RefCell<std::collections::HashMap<usize, egui::TextureHandle>>,
     /// The key that the pointer holds down, and the modifiers that a click has left down.
     held: Option<Position>,
     latched: Vec<Position>,
     /// The key whose bindings are being changed.
     selected: Option<Position>,
+    /// Whether the machine is powered on, which its lamp shows.
+    pub is_powered: bool,
+    /// Whether the next key of the host that is bound presses SHIFT along with the selected key.
+    is_binding_with_shift: bool,
+    pending: Option<PendingBinding>,
 }
 
 impl Keycaps {
     /// The height of the keyboard for a width of 1.
     pub const PROPORTIONS: f32 = SIZE.y / SIZE.x;
-    /// The height of the bar that is shown above the keyboard while its layout is edited, in points.
-    pub const BAR_HEIGHT: f32 = 36.0;
-
-    pub fn new(ctx: &Context) -> Self {
-        let blank = ColorImage::filled([CHARACTERS_SIZE; 2], Color32::TRANSPARENT);
+    pub fn new() -> Self {
         Self {
             keys: keys(),
-            // The characters are made of dots, which stay sharp when they are not blended.
-            characters: ctx.load_texture("characters", blank, TextureOptions::NEAREST),
-            has_font: load_font(ctx),
+            characters: Vec::new(),
+            pictures: Default::default(),
             held: None,
             latched: Vec::new(),
             selected: None,
+            is_powered: true,
+            is_binding_with_shift: false,
+            pending: None,
         }
     }
 
     /// Takes the shape of the characters from the character generator of the machine, which has 8 lines of 8 dots
     /// for each of them.
     pub fn set_characters(&mut self, rom: &[u8]) {
-        let mut image = ColorImage::filled([CHARACTERS_SIZE; 2], Color32::TRANSPARENT);
-        for (index, line) in rom.iter().enumerate().take(256 * 8) {
-            let (code, y) = (index / 8, index % 8);
-            for x in (0..8).filter(|x| line << x & 0x80 != 0) {
-                image[(code % 16 * 8 + x, code / 16 * 8 + y)] = Color32::WHITE;
-            }
-        }
-        self.characters.set(image, TextureOptions::NEAREST);
+        self.characters = rom.to_vec();
+        self.pictures.borrow_mut().clear();
     }
 
     /// Returns the keys that are pressed on this keyboard.
@@ -310,24 +295,17 @@ impl Keycaps {
     /// highlighted. While the layout is edited, a click selects a key instead, and the next key of the host that is
     /// pressed is bound to it.
     pub fn show(&mut self, ui: &mut Ui, keyboard: &mut HostKeyboard, is_editing: bool) {
-        let mut area = ui.available_rect_before_wrap();
+        let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, CornerRadius::ZERO, CASE);
-        if is_editing {
-            let bar = area.split_top_bottom_at_y(area.top() + Self::BAR_HEIGHT).0;
-            area.min.y = bar.bottom();
-            self.show_bindings(
-                &mut ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink(6.0))),
-                keyboard,
-            );
-        } else {
-            self.selected = None;
+        if !is_editing {
+            (self.selected, self.pending) = (None, None);
         }
-        keyboard.set_capturing(self.selected.is_some());
 
         let unit = (area.size() / SIZE).min_elem();
         let origin = pos2(area.center().x - unit * SIZE.x / 2.0, area.top());
         let host_keys = keyboard.positions();
         let is_graph = self.latched.contains(&GRAPH) || host_keys.contains(&GRAPH);
+        draw_badge(ui, origin, unit, self.is_powered);
 
         let mut held = None;
         let mut is_released = false;
@@ -339,6 +317,7 @@ impl Keycaps {
             if is_editing {
                 if response.clicked() {
                     self.selected = (self.selected != Some(key.position)).then_some(key.position);
+                    self.pending = None;
                 }
             } else if key.position == KANA {
                 keyboard.is_kana_locked ^= response.clicked();
@@ -389,58 +368,150 @@ impl Keycaps {
     }
 
     /// Shows the keys of the host that stand for the selected key, each with a button to remove it, and binds the
-    /// next key that is pressed to it.
-    fn show_bindings(&mut self, ui: &mut Ui, keyboard: &mut HostKeyboard) {
-        ui.horizontal_centered(|ui| {
-            let Some(position) = self.selected else {
-                ui.label(
-                    "Click a key to see or change the keys of your keyboard that stand for it.",
-                );
-                return;
-            };
-            if let Some(key) = keyboard.take_captured() {
-                keyboard.bind(key, Some(position));
-            }
+    /// next key that is pressed to it. A key that stands for another one is only bound once the user agrees.
+    pub fn show_bindings(&mut self, ui: &mut Ui, keyboard: &mut HostKeyboard) {
+        let key_name = |key: KeyCode| format!("{key:?}").replace("Key", "").replace("Digit", "");
+        let name = |position| self.keys.iter().find(|key| key.position == position).map(Key::name);
+        keyboard.set_capturing(self.selected.is_some() && self.pending.is_none());
+        let Some(position) = self.selected else {
+            ui.label("Click a key to view and edit its bindings.");
+            return;
+        };
+        let binding = Some((position, self.is_binding_with_shift));
 
-            let name = self.keys.iter().find(|key| key.position == position).map(Key::name);
-            ui.strong(name.unwrap_or_default());
+        if let Some(pending) = &self.pending {
+            let (key, new) = (key_name(pending.key), name(position).unwrap_or_default());
+            ui.label(format!("{key} is bound to {}. Rebind it to {new}?", pending.current));
+            let (mut is_accepted, mut is_refused) = (false, false);
+            ui.horizontal(|ui| {
+                is_accepted = ui.button("Yes").clicked();
+                is_refused = ui.button("No").clicked();
+            });
+            if is_accepted {
+                keyboard.bind(pending.key, binding);
+            }
+            if is_accepted || is_refused {
+                self.pending = None;
+            }
+            return;
+        }
+
+        if let Some(key) = keyboard.take_captured() {
+            match keyboard.position(key).filter(|(other, _)| *other != position) {
+                Some((other, _)) => {
+                    let current = name(other).unwrap_or_default();
+                    self.pending = Some(PendingBinding { key, current });
+                }
+                None => keyboard.bind(key, binding),
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.strong(name(position).unwrap_or_default());
             for (key, is_shifted) in keyboard.host_keys(position) {
-                let name = format!("{key:?}").replace("Key", "").replace("Digit", "");
-                let shift = if is_shifted { " (with SHIFT)" } else { "" };
-                if ui.button(format!("{name}{shift}  ✖")).clicked() {
+                let shift = if is_shifted { " (SHIFT inverted)" } else { "" };
+                if ui.button(format!("{}{shift}  \u{d7}", key_name(key))).clicked() {
                     keyboard.bind(key, None);
                 }
             }
-            ui.weak("Press a key to add it.");
-            if ui.button("Reset all keys").clicked() {
-                keyboard.set_bindings([]);
-            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Press a key to bind it.");
+            ui.checkbox(&mut self.is_binding_with_shift, "Invert SHIFT state");
         });
     }
 
-    /// Draws a character with the dots that it has on the machine.
-    fn draw_dots(&self, ui: &Ui, code: u8, center: egui::Pos2, size: f32, color: Color32) {
-        let corner = pos2(f32::from(code % 16), f32::from(code / 16)) * 8.0;
-        let uv = Rect::from_min_size(corner, Vec2::splat(8.0)) / CHARACTERS_SIZE as f32;
-        let dots = Rect::from_center_size(center, Vec2::splat(size));
-        ui.painter().image(self.characters.id(), dots, uv, color);
-    }
-
-    /// Writes characters around a point, with the font of the host if it has one.
-    fn draw_text(&self, ui: &Ui, codes: &[u8], center: egui::Pos2, size: f32, color: Color32) {
-        let text: Option<String> = codes.iter().map(|code| character(*code)).collect();
-        match text.filter(|_| self.has_font) {
-            Some(text) => {
-                let font = FontId::new(size, FontFamily::Name(FONT.into()));
-                ui.painter().text(center, Align2::CENTER_CENTER, text, font, color);
-            }
-            None => {
-                for (index, code) in codes.iter().enumerate() {
-                    let offset = (index as f32 - (codes.len() as f32 - 1.0) / 2.0) * size * 0.8;
-                    self.draw_dots(ui, *code, center + vec2(offset, 0.0), size * 0.8, color);
+    /// Returns a picture of all the characters, in which each dot has the given number of pixels. Every character
+    /// has an empty pixel on each side, so that its neighbors do not show through.
+    fn picture(&self, ctx: &egui::Context, scale: usize) -> egui::TextureHandle {
+        let mut pictures = self.pictures.borrow_mut();
+        let picture = pictures.entry(scale).or_insert_with(|| {
+            let cell = 8 * scale + 2;
+            let mut image = egui::ColorImage::filled([16 * cell; 2], Color32::TRANSPARENT);
+            for (index, line) in self.characters.iter().enumerate().take(256 * 8) {
+                let (code, y) = (index / 8, index % 8);
+                let corner = (code % 16 * cell + 1, code / 16 * cell + 1 + y * scale);
+                for x in (0..8).filter(|x| line << x & 0x80 != 0) {
+                    for pixel in 0..scale * scale {
+                        let position =
+                            (corner.0 + x * scale + pixel % scale, corner.1 + pixel / scale);
+                        image[position] = Color32::WHITE;
+                    }
                 }
             }
+            ctx.load_texture(format!("characters {scale}"), image, egui::TextureOptions::LINEAR)
+        });
+        picture.clone()
+    }
+
+    /// Draws a character with the dots that it has on the machine, at any size.
+    ///
+    /// The character comes from a picture whose dots have a whole number of pixels, the smallest one that is not
+    /// smaller than the character is drawn. It is exact when the size is a multiple of 8 pixels, and its dots are
+    /// blended evenly in between.
+    fn draw_dots(&self, ui: &Ui, code: u8, center: egui::Pos2, size: f32, color: Color32) {
+        /// The largest number of pixels per dot of a picture.
+        const MAX_SCALE: usize = 8;
+
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let scale = ((size * pixels_per_point / 8.0 - 0.01).ceil() as usize).clamp(1, MAX_SCALE);
+        let picture = self.picture(ui.ctx(), scale);
+        let cell = (8 * scale + 2) as f32;
+        let corner = pos2(f32::from(code % 16), f32::from(code / 16)) * cell + Vec2::splat(1.0);
+        let uv = Rect::from_min_size(corner, Vec2::splat(cell - 2.0)) / (16.0 * cell);
+
+        // The character begins on a pixel of the host.
+        let corner = center - Vec2::splat(size / 2.0);
+        let corner = (corner.to_vec2() * pixels_per_point).round() / pixels_per_point;
+        let dots = Rect::from_min_size(corner.to_pos2(), Vec2::splat(size));
+        ui.painter().image(picture.id(), dots, uv, color);
+    }
+
+    /// Returns the columns of a character that have dots, as the first one and their number. A blank is 3 columns
+    /// wide.
+    fn columns(&self, code: u8) -> (usize, usize) {
+        let lines = self.characters.get(usize::from(code) * 8..usize::from(code) * 8 + 8);
+        let dots = lines.map_or(0, |lines| lines.iter().fold(0, |dots, line| dots | line));
+        if dots == 0 {
+            return (0, 3);
         }
+        let first = dots.leading_zeros() as usize;
+        (first, 8 - dots.trailing_zeros() as usize - first)
+    }
+
+    /// Returns the width of a word in dots, with one empty column between its characters.
+    fn word_width(&self, word: &[u8]) -> usize {
+        word.iter().map(|code| self.columns(*code).1 + 1).sum::<usize>().saturating_sub(1)
+    }
+
+    /// Writes characters around a point, at about the given size, with one empty column of dots between them.
+    fn draw_text(&self, ui: &Ui, codes: &[u8], center: egui::Pos2, size: f32, color: Color32) {
+        let dot = size / 8.0;
+        let mut x = center.x - self.word_width(codes) as f32 * dot / 2.0;
+        for code in codes {
+            let (first, width) = self.columns(*code);
+            // The character is drawn so that its first column with dots is at the current position.
+            let character_center = pos2(x + (4.0 - first as f32) * dot, center.y);
+            self.draw_dots(ui, *code, character_center, size, color);
+            x += (width + 1) as f32 * dot;
+        }
+    }
+
+    /// Returns the size at which words are written on keys of the given size. It is the same for all of them, and
+    /// small enough for the longest word to stay clear of the edges of its key.
+    fn word_size(&self, unit: f32) -> f32 {
+        /// The share of the width of a key that its legend can take up.
+        const WIDTH: f32 = 0.84;
+
+        let longest =
+            |words: &[&[u8]]| words.iter().map(|word| self.word_width(word)).max().unwrap_or(0);
+        let sizes = self.keys.iter().filter_map(|key| match &key.legend {
+            Legend::Words(words) if longest(words) > 0 => {
+                Some(key.width * unit * WIDTH * 8.0 / longest(words) as f32)
+            }
+            _ => None,
+        });
+        (unit * WORD_SIZE).min(sizes.fold(f32::INFINITY, f32::min))
     }
 
     fn draw_legend(&self, ui: &Ui, rect: Rect, unit: f32, legend: &Legend, color: Color32) {
@@ -466,7 +537,7 @@ impl Keycaps {
                 }
             }
             Legend::Words(words) => {
-                let size = unit * WORD_SIZE;
+                let size = self.word_size(unit);
                 for (line, word) in words.iter().enumerate() {
                     let offset = (line as f32 - (words.len() as f32 - 1.0) / 2.0) * size * 1.15;
                     self.draw_text(ui, word, center + vec2(0.0, offset), size, color);
@@ -491,20 +562,106 @@ impl Keycaps {
     }
 }
 
-/// Adds a font of the host that has kana to those of the interface, under the name [`FONT`]. Returns whether there is
-/// one.
-fn load_font(ctx: &Context) -> bool {
-    let Some(font) = FONT_PATHS.iter().find_map(|path| std::fs::read(path).ok()) else {
-        return false;
-    };
+/// The names of the fonts of the badge: one for the name of the maker, one for the kind of machine, and one for its
+/// model.
+const LOGO_FONT: &str = "badge logo";
+const KIND_FONT: &str = "badge kind";
+const MODEL_FONT: &str = "badge model";
+/// Where fonts that look like those of the badge are on Windows, macOS and Linux: a heavy slanted serif for the name
+/// of the maker, a sans serif for the kind of machine, and a bold one for its model.
+const LOGO_FONT_PATHS: [&str; 5] = [
+    "C:/Windows/Fonts/BOOKOSBI.TTF",
+    "C:/Windows/Fonts/timesbi.ttf",
+    "C:/Windows/Fonts/georgiaz.ttf",
+    "/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
+];
+const KIND_FONT_PATHS: [&str; 3] = [
+    "C:/Windows/Fonts/arial.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+];
+const MODEL_FONT_PATHS: [&str; 3] = [
+    "C:/Windows/Fonts/arialbd.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+];
+
+/// Adds the fonts of the badge to those of the interface. The default font stands for those that the host lacks.
+pub fn load_badge_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(FONT.to_string(), Arc::new(egui::FontData::from_owned(font)));
-    // The default fonts follow, for the few signs that the font may lack.
-    let mut names = vec![FONT.to_string()];
-    names.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
-    fonts.families.insert(FontFamily::Name(FONT.into()), names);
+    let defaults = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let badge_fonts = [
+        (LOGO_FONT, &LOGO_FONT_PATHS[..]),
+        (KIND_FONT, &KIND_FONT_PATHS[..]),
+        (MODEL_FONT, &MODEL_FONT_PATHS[..]),
+    ];
+    for (name, paths) in badge_fonts {
+        let mut names = defaults.clone();
+        if let Some(font) = paths.iter().find_map(|path| std::fs::read(path).ok()) {
+            let font = std::sync::Arc::new(egui::FontData::from_owned(font));
+            fonts.font_data.insert(name.to_string(), font);
+            names.insert(0, name.to_string());
+        }
+        fonts.families.insert(FontFamily::Name(name.into()), names);
+    }
     ctx.set_fonts(fonts);
-    true
+}
+
+/// Draws the badge of the machine and its power lamp at the top right of the keyboard. Their place and their
+/// proportions are those of the photograph: the badge begins above the STOP key, and ends a little past the middle of
+/// the key with the left and right arrows.
+fn draw_badge(ui: &Ui, origin: egui::Pos2, unit: f32, is_powered: bool) {
+    let badge = Rect::from_min_size(origin + unit * vec2(13.85, 0.2), unit * vec2(4.5, 0.78));
+    let (white, height) = (Color32::WHITE, badge.height());
+    let painter = ui.painter();
+    painter.rect_filled(badge, 0.0, Color32::BLACK);
+    // A thin line runs inside the edge of the plate, and separates the two names.
+    let line = Stroke::new(height * 0.035, white);
+    let frame = badge.shrink(height * 0.07);
+    painter.rect_stroke(frame, 0.0, line, StrokeKind::Middle);
+    let divider = badge.left() + badge.width() * 0.43;
+    painter.vline(divider, frame.y_range(), line);
+
+    let logo = pos2((frame.left() + divider) / 2.0, badge.center().y);
+    let font = FontId::new(height * 0.74, FontFamily::Name(LOGO_FONT.into()));
+    painter.text(logo, Align2::CENTER_CENTER, "NEC", font, white);
+
+    // The upper line is written small, with its letters spread over the width between the divider and the frame.
+    let margin = height * 0.1;
+    let (left, right) = (divider + margin, frame.right() - margin);
+    let kind = "Personal Computer";
+    let layout = |spacing: f32| {
+        let format = egui::TextFormat {
+            font_id: FontId::new(height * 0.31, FontFamily::Name(KIND_FONT.into())),
+            extra_letter_spacing: spacing,
+            color: white,
+            ..Default::default()
+        };
+        painter.layout_job(egui::text::LayoutJob::single_section(kind.to_string(), format))
+    };
+    let spacing = (right - left - layout(0.0).size().x) / (kind.len() - 1) as f32;
+    let upper = layout(spacing.max(0.0));
+    painter.galley(pos2(left, badge.center().y + height * 0.03 - upper.size().y), upper, white);
+
+    // The lower line is larger and bold. Its dash is a short bar, which is drawn between the two parts.
+    let font = FontId::new(height * 0.37, FontFamily::Name(MODEL_FONT.into()));
+    let top = badge.center().y + height * 0.01;
+    let letters = painter.text(pos2(left, top), Align2::LEFT_TOP, "PC", font.clone(), white);
+    let dash = Rect::from_min_size(
+        pos2(letters.right() + height * 0.035, letters.center().y - height * 0.005),
+        height * vec2(0.075, 0.05),
+    );
+    painter.rect_filled(dash, 0.0, white);
+    painter.text(pos2(dash.right() + height * 0.035, top), Align2::LEFT_TOP, "8001", font, white);
+
+    // The power lamp is above the last column of the numeric keypad, in a rim that is about half as wide as a key.
+    // It is lit while the machine is powered on.
+    let lamp = origin + unit * vec2(19.25, 0.59);
+    let light =
+        if is_powered { Color32::from_rgb(60, 190, 80) } else { Color32::from_rgb(30, 62, 36) };
+    painter.circle_filled(lamp, unit * 0.26, Color32::from_rgb(20, 40, 20));
+    painter.circle_filled(lamp, unit * 0.17, light);
 }
 
 #[cfg(test)]
@@ -543,8 +700,8 @@ mod tests {
         assert_eq!("1!", name((6, 1)));
         assert_eq!("¥", name((5, 4)));
         assert_eq!("HOME CLR", name((8, 0)));
-        assert_eq!("カ ナ", name(KANA));
+        assert_eq!("KANA", name(KANA));
+        assert_eq!("Up / Down", name((8, 1)));
         assert_eq!("Space", name((9, 6)));
-        assert_eq!(Some('゜'), character(0xDF));
     }
 }
