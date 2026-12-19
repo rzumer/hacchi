@@ -361,17 +361,6 @@ fn n_basic_printer() {
 fn n_basic_tape_image() {
     use hacchi::tape::{Mode, Recorder, Tape};
 
-    /// Runs a cassette command with a recorder, which is told about every instruction.
-    fn run_recorder(machine: &mut Pc8001, recorder: &mut Recorder) {
-        let mut last = 0;
-        run_tape(machine, |machine, time| {
-            let (motor, output) = (machine.is_tape_motor_on(), machine.tape_output());
-            let input = recorder.advance((time - last) as u32, motor, output);
-            machine.set_tape_input(input);
-            last = time;
-        });
-    }
-
     let mut machine = boot();
     type_text(&mut machine, "10 print 6*7\n");
     type_text(&mut machine, "csave \"abc\"");
@@ -379,7 +368,7 @@ fn n_basic_tape_image() {
     recorder.set_mode(Mode::Record);
     run_recorder(&mut machine, &mut recorder);
 
-    let bytes = recorder.tape().bytes();
+    let bytes = recorder.tape().to_cmt();
     assert_eq!([&[0xD3; 10][..], b"abc\0\0\0"].concat(), bytes[..16]);
     assert_eq!([0; 12], bytes[bytes.len() - 12..]);
 
@@ -394,4 +383,55 @@ fn n_basic_tape_image() {
     run_frames(&mut machine, 30);
     let screen = read_screen(&machine);
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+}
+
+/// Runs a cassette command with a recorder, which is told about every instruction.
+fn run_recorder(machine: &mut Pc8001, recorder: &mut hacchi::tape::Recorder) {
+    let mut last = 0;
+    run_tape(machine, |machine, time| {
+        let (motor, output) = (machine.is_tape_motor_on(), machine.tape_output());
+        let input = recorder.advance((time - last) as u32, motor, output);
+        machine.set_tape_input(input);
+        last = time;
+    });
+}
+
+/// A tape read from a CMT image, which only has the bytes of its files, can be loaded: first a program with `CLOAD`,
+/// then memory with the `L` command of the monitor. The image is made of what `CSAVE` and the `W` command record.
+#[ignore]
+#[test]
+fn n_basic_cmt_image() {
+    use hacchi::tape::{Mode, Recorder, Tape};
+
+    const ADDRESS: u16 = 0xD100;
+    const VALUES: [u8; 3] = [17, 52, 65];
+
+    let mut machine = boot();
+    type_text(&mut machine, "10 print 6*7\n");
+    type_text(&mut machine, "csave \"abc\"");
+    let mut recorder = Recorder::default();
+    recorder.set_mode(Mode::Record);
+    run_recorder(&mut machine, &mut recorder);
+    for (index, value) in VALUES.into_iter().enumerate() {
+        type_text(&mut machine, &format!("poke {},{value}\n", usize::from(ADDRESS) + index));
+    }
+    type_text(&mut machine, "mon\nwd100,d102");
+    run_recorder(&mut machine, &mut recorder);
+    let image = recorder.tape().to_cmt();
+
+    let mut recorder = Recorder::new(Tape::from_cmt(&image));
+    recorder.set_mode(Mode::Play);
+    let mut machine = boot();
+    type_text(&mut machine, "cload \"abc\"");
+    run_recorder(&mut machine, &mut recorder);
+    type_text(&mut machine, "run\n");
+    run_frames(&mut machine, 30);
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+
+    assert_eq!(0, machine.peek(ADDRESS));
+    type_text(&mut machine, "mon\nl");
+    run_recorder(&mut machine, &mut recorder);
+    let loaded: Vec<_> = (0..3).map(|index| machine.peek(ADDRESS + index)).collect();
+    assert_eq!(VALUES.to_vec(), loaded, "unexpected screen:\n{}", read_screen(&machine));
 }

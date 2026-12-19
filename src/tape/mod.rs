@@ -1,9 +1,13 @@
 //! Cassette tapes, and a recorder that plays and records them for the cassette interface of a computer such as the NEC
 //! PC-8001.
 //!
-//! A [`Tape`] holds the signal of a cassette. It can be read from a T88 image, which describes a tape as a sequence of
-//! data, of tones and of silence, and written as one. See [`Tape::from_t88`] and [`Tape::to_t88`].
+//! A [`Tape`] holds the signal of a cassette. It can be read from and written to two kinds of images:
+//! - T88 images describe a tape as a sequence of data, of tones and of silence, with the time that each one takes.
+//!   See [`Tape::from_t88`] and [`Tape::to_t88`].
+//! - CMT images only hold the bytes of a tape. Reading one means putting the tones back where N-BASIC records them,
+//!   and writing one leaves them out. See [`Tape::from_cmt`] and [`Tape::to_cmt`].
 
+mod cmt;
 mod t88;
 
 pub use t88::T88Error;
@@ -56,16 +60,6 @@ impl Tape {
     /// Returns the duration of the tape in units of [`Tape::RATE`].
     pub fn duration(&self) -> u64 {
         self.intervals.iter().map(|interval| u64::from(*interval)).sum()
-    }
-
-    /// Returns the bytes recorded on the tape, without the tones and silences in between. This is what CMT images
-    /// are made of.
-    pub fn bytes(&self) -> Vec<u8> {
-        let data = self.areas().into_iter().filter_map(|area| match area {
-            Area::Data(bytes) => Some(bytes),
-            _ => None,
-        });
-        data.flatten().collect()
     }
 
     /// Returns a tape on which the given areas are recorded, with the signal that the PC-8001 makes for them.
@@ -380,7 +374,6 @@ mod tests {
     fn areas_from_signal() {
         let tape = Tape::from_areas(&areas());
         assert_same_areas(&areas(), &tape.areas());
-        assert_eq!(b"\xD3\xD3\xD3name\x00\xFF\x55\xAA".to_vec(), tape.bytes());
     }
 
     /// A recorder plays back what it has recorded, and only while the motor is on.
