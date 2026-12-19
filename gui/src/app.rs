@@ -4,7 +4,8 @@ use crate::audio::Audio;
 use crate::cassette::{self, Cassette};
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
-use crate::machine::Machine;
+use crate::machine::{Machine, PrinterSwitch};
+use crate::printer::Paper;
 use crate::roms::{Kind, Roms};
 use eframe::egui::{
     self, vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
@@ -12,7 +13,6 @@ use eframe::egui::{
 };
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{monochrome_level, Configuration, Ram};
-use hacchi::printer::Mark;
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -32,6 +32,8 @@ const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as 
 const STRETCH: f32 = 1.2;
 
 const FULL_SCREEN_KEY: Key = Key::F11;
+/// How long the printer has to stop printing for what it prints next to open its window again.
+const PRINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 /// The extension of the files that hold a state of the machine.
 const STATE_EXTENSION: &str = "state";
 
@@ -81,8 +83,10 @@ pub struct App {
     is_muted: bool,
     has_printer: bool,
     /// What the printer has printed since its paper was last torn off.
-    paper: Vec<Mark>,
+    paper: Paper,
     is_printer_window_open: bool,
+    /// When the printer last printed something, which opens its window when it begins again after a pause.
+    last_print: Option<Instant>,
     has_cassette: bool,
     cassette: Cassette,
     /// The hardware of the machine that stays the same while it runs.
@@ -137,8 +141,9 @@ impl App {
             audio,
             is_muted: settings.is_muted,
             has_printer: settings.has_printer,
-            paper: Vec::new(),
+            paper: Paper::new(),
             is_printer_window_open: false,
+            last_print: None,
             has_cassette: settings.has_cassette,
             configuration: Configuration {
                 ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
@@ -635,9 +640,35 @@ impl App {
     /// Shows what the printer has printed, which can be saved or torn off.
     fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let mut is_open = self.is_printer_window_open && self.has_printer;
-        let placement = self.window_placement(ctx, "Printer", vec2(480.0, 320.0));
-        show_window(ctx, "Printer", placement, vec2(480.0, 320.0), &mut is_open, |ui| {
+        // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
+        const SIZE: Vec2 = vec2(440.0, 600.0);
+        let placement = self.window_placement(ctx, "Printer", SIZE);
+        show_window(ctx, "Printer", placement, SIZE, &mut is_open, |ui| {
             ui.horizontal(|ui| {
+                // The control panel: the SEL lamp, which is green while the printer is selected, and the switches.
+                if let Some(machine) = &mut self.machine {
+                    if let Some(is_selected) = machine.is_printer_selected() {
+                        let (lamp, _) =
+                            ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                        let color = if is_selected {
+                            Color32::from_rgb(60, 220, 80)
+                        } else {
+                            Color32::from_rgb(20, 60, 25)
+                        };
+                        ui.painter().circle_filled(lamp.center(), 4.0, color);
+                        let switches = [
+                            ("SEL", PrinterSwitch::Select),
+                            ("LF", PrinterSwitch::LineFeed),
+                            ("TOF", PrinterSwitch::TopOfForm),
+                        ];
+                        for (label, switch) in switches {
+                            if ui.button(label).clicked() {
+                                machine.press_printer_switch(switch);
+                            }
+                        }
+                        ui.separator();
+                    }
+                }
                 ui.add_enabled_ui(!self.paper.is_empty(), |ui| {
                     if ui.button("Save…").clicked() {
                         self.save_paper(frame);
@@ -648,8 +679,10 @@ impl App {
                 });
             });
             ui.separator();
-            egui::ScrollArea::both().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                ui.monospace(crate::printer::text(&self.paper));
+            // A whole sheet fits in the window, and the last one stays in view.
+            let height = ui.available_height();
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+                self.paper.show(ui, height);
             });
         });
         if !is_open {
@@ -719,11 +752,12 @@ impl App {
         self.is_cassette_window_open = is_open;
     }
 
-    /// Saves the text that the printer has printed in a file that the user selects.
+    /// Saves what the printer has printed as a PDF document that the user selects.
     fn save_paper(&mut self, frame: &eframe::Frame) {
         let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
-        let Some(path) = dialog.set_file_name("printer.txt").save_file() else { return };
-        if let Err(error) = std::fs::write(&path, crate::printer::text(&self.paper)) {
+        let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
+        let Some(path) = dialog.save_file() else { return };
+        if let Err(error) = std::fs::write(&path, self.paper.pdf()) {
             self.error = Some(format!("{} cannot be written: {error}.", path.display()));
         }
     }
@@ -773,7 +807,15 @@ impl eframe::App for App {
         let recorder = self.has_cassette.then_some(&mut self.cassette.recorder);
         let is_updated = machine.run_until(now, recorder);
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
-        self.paper.extend(machine.take_printed());
+        let marks = machine.take_printed();
+        if !marks.is_empty() {
+            // The window of the printer opens when it begins to print, but stays closed if the user closes it while
+            // it prints.
+            let is_beginning = self.last_print.is_none_or(|time| now - time > PRINT_PAUSE);
+            self.is_printer_window_open |= is_beginning;
+            self.last_print = Some(now);
+        }
+        self.paper.extend(marks);
         let samples = machine.take_samples();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             audio.play(&samples);
@@ -1099,6 +1141,27 @@ mod tests {
         }
         click(&mut window, "Show the printer…");
         window.get_by_label("Tear off");
+        // The SEL switch deselects the printer, which is selected once connected, and LF then feeds the paper.
+        click(&mut window, "SEL");
+        assert_eq!(Some(false), window.state_mut().machine.as_mut().unwrap().is_printer_selected());
+        click(&mut window, "LF");
+        click(&mut window, "TOF");
+        // What it has printed is drawn on the paper, until the paper is torn off.
+        let mark = hacchi::printer::Mark {
+            shape: hacchi::printer::Shape::Dots(0xFF),
+            x: 0,
+            y: 0,
+            dot_width: 102,
+            is_enlarged: false,
+            is_enhanced: false,
+            is_underlined: false,
+            is_hiragana: false,
+            is_proportional: false,
+        };
+        window.state_mut().paper.extend([mark]);
+        window.run_steps(5);
+        click(&mut window, "Tear off");
+        assert!(window.state().paper.is_empty());
         window.state_mut().is_printer_window_open = false;
         window.run_steps(5);
 

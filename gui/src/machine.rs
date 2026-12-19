@@ -5,6 +5,14 @@ use hacchi::pc8001::{Configuration, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
 
+/// The switches on the control panel of the printer.
+#[derive(Clone, Copy)]
+pub enum PrinterSwitch {
+    Select,
+    LineFeed,
+    TopOfForm,
+}
+
 /// A machine that runs at its original speed.
 pub struct Machine {
     pc8001: Pc8001,
@@ -102,6 +110,22 @@ impl Machine {
             (true, false) => self.pc8001.connect_printer(),
             (false, true) => self.pc8001.disconnect_printer(),
             _ => {}
+        }
+    }
+
+    /// Returns whether the printer is selected, if one is connected.
+    pub fn is_printer_selected(&mut self) -> Option<bool> {
+        self.pc8001.printer().map(|printer| printer.is_selected())
+    }
+
+    /// Presses a switch of the printer, if one is connected.
+    pub fn press_printer_switch(&mut self, switch: PrinterSwitch) {
+        if let Some(printer) = self.pc8001.printer() {
+            match switch {
+                PrinterSwitch::Select => printer.press_select(),
+                PrinterSwitch::LineFeed => printer.press_line_feed(),
+                PrinterSwitch::TopOfForm => printer.press_top_of_form(),
+            }
         }
     }
 
