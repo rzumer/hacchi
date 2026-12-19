@@ -233,6 +233,13 @@ impl Recorder {
         intervals.extend(rest.iter().rev());
     }
 
+    /// Returns the time that the tape takes to reach its current position from its beginning, in units of
+    /// [`Tape::RATE`].
+    pub fn position(&self) -> u64 {
+        let intervals = self.tape.intervals.iter().take(self.interval);
+        intervals.map(|interval| u64::from(*interval)).sum::<u64>() + u64::from(self.time)
+    }
+
     /// Goes back to the beginning of the tape, and stops.
     pub fn rewind(&mut self) {
         self.set_mode(Mode::Stop);
@@ -417,6 +424,8 @@ mod tests {
         assert_eq!(vec![100, 50, 30, 220, 100, 100], recorder.tape().intervals());
         recorder.set_mode(Mode::Stop);
         assert_eq!(vec![100, 50, 30, 220, 100, 100], recorder.tape().intervals());
+
+        assert_eq!(350, recorder.position());
 
         // Playing goes on from where the recording ended.
         recorder.set_mode(Mode::Play);
