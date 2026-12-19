@@ -74,6 +74,21 @@ impl Machine {
         self.pc8001.speaker().take_samples()
     }
 
+    /// Returns the state of the machine, which does not include the contents of its ROMs.
+    pub fn save_state(&self) -> Vec<u8> {
+        self.pc8001.save_state()
+    }
+
+    /// Restores a state that was saved with the same ROMs.
+    pub fn load_state(&mut self, state: &[u8]) -> Result<(), String> {
+        self.pc8001.load_state(state).map_err(|error| error.to_string())
+    }
+
+    /// Returns whether a printer is connected to the machine.
+    pub fn has_printer(&mut self) -> bool {
+        self.pc8001.printer().is_some()
+    }
+
     /// Connects a printer to the machine, or disconnects it.
     pub fn set_printer(&mut self, is_connected: bool) {
         match (is_connected, self.pc8001.printer().is_some()) {
