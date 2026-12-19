@@ -1,16 +1,20 @@
 //! Cassette tapes, and a recorder that plays and records them for the cassette interface of a computer such as the NEC
 //! PC-8001.
 //!
-//! A [`Tape`] holds the signal of a cassette. It can be read from and written to two kinds of images:
+//! A [`Tape`] holds the signal of a cassette. It can be read from and written to three kinds of files:
 //! - T88 images describe a tape as a sequence of data, of tones and of silence, with the time that each one takes.
 //!   See [`Tape::from_t88`] and [`Tape::to_t88`].
 //! - CMT images only hold the bytes of a tape. Reading one means putting the tones back where N-BASIC records them,
 //!   and writing one leaves them out. See [`Tape::from_cmt`] and [`Tape::to_cmt`].
+//! - WAV files are audio recordings of a tape. Reading and writing one goes through the circuits that connect the
+//!   PC-8001 to a cassette recorder. See [`Tape::from_wav`] and [`Tape::to_wav`].
 
 mod cmt;
 mod t88;
+mod wav;
 
 pub use t88::T88Error;
+pub use wav::WavError;
 
 /// The signal of a tape, which is either low or high.
 ///
