@@ -1,12 +1,15 @@
-//! The cassette recorder, and the tape images that it opens and saves.
+//! The cassette recorder, and the tape images and recordings that it opens and saves.
 
 use hacchi::tape::{Recorder, Tape};
 use std::path::{Path, PathBuf};
 
-/// The header of a T88 image, which tells it apart from a CMT image.
+/// The headers of a T88 image and of a WAV file, which tell them apart from a CMT image.
 const T88_HEADER: &[u8] = b"PC-8801 Tape Image(T88)";
-/// The extensions of the tape images that can be opened.
-pub const EXTENSIONS: [&str; 2] = ["t88", "cmt"];
+const WAV_HEADER: &[u8] = b"RIFF";
+/// The extensions of the tape images and recordings that can be opened.
+pub const EXTENSIONS: [&str; 3] = ["t88", "cmt", "wav"];
+/// The number of samples per second of the recordings that are saved.
+const SAMPLE_RATE: u32 = 44_100;
 
 /// A cassette recorder and the name of its tape.
 #[derive(Default)]
@@ -28,6 +31,8 @@ impl Cassette {
         let tape = std::fs::read(path).map_err(|error| error.to_string()).and_then(|image| {
             if image.starts_with(T88_HEADER) {
                 Tape::from_t88(&image).map_err(|error| error.to_string())
+            } else if image.starts_with(WAV_HEADER) {
+                Tape::from_wav(&image).map_err(|error| error.to_string())
             } else {
                 Ok(Tape::from_cmt(&image))
             }
@@ -39,12 +44,19 @@ impl Cassette {
         Ok(())
     }
 
-    /// Saves the tape as an image, which is a CMT image if its name says so, and a T88 image otherwise.
+    /// Saves the tape as a CMT image or as a recording if its name says so, and as a T88 image otherwise.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
-        let is_cmt =
-            path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("cmt"));
+        let has_extension = |extension: &str| {
+            path.extension().is_some_and(|other| other.eq_ignore_ascii_case(extension))
+        };
         let tape = self.recorder.tape();
-        let image = if is_cmt { tape.to_cmt() } else { tape.to_t88() };
+        let image = if has_extension("cmt") {
+            tape.to_cmt()
+        } else if has_extension("wav") {
+            tape.to_wav(SAMPLE_RATE)
+        } else {
+            tape.to_t88()
+        };
         std::fs::write(path, image)
             .map_err(|error| format!("{} cannot be written: {error}.", path.display()))?;
         self.path = Some(path.into());
@@ -85,7 +97,7 @@ mod tests {
             [&[0xD3; 10][..], b"name\0\0", &[0x2B, 0xC0, 0x0A, 0x00, 0x91, 0x00], &[0; 11]];
         cassette.recorder = Recorder::new(Tape::from_cmt(&program.concat()));
 
-        for name in ["tape.t88", "tape.CMT"] {
+        for name in ["tape.t88", "tape.CMT", "tape.wav"] {
             let path = directory.path().join(name);
             assert!(Cassette::is_image(&path));
             cassette.save(&path).unwrap();
