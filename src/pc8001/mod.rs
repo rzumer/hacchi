@@ -53,6 +53,8 @@ pub enum StateError {
     Format,
     /// It was saved with other ROMs than those of the machine.
     Roms,
+    /// It was saved by a machine with another configuration.
+    Configuration,
 }
 
 #[cfg(feature = "state")]
@@ -61,12 +63,32 @@ impl std::fmt::Display for StateError {
         f.write_str(match self {
             StateError::Format => "it is not a state of this version of the emulator",
             StateError::Roms => "it was saved with other ROM images",
+            StateError::Configuration => "it was saved by a machine with another configuration",
         })
     }
 }
 
 #[cfg(feature = "state")]
 impl std::error::Error for StateError {}
+
+/// The amount of RAM of a PC-8001.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Ram {
+    /// 16 KB from address C000, which is what the base model has.
+    #[default]
+    Kb16,
+    /// 32 KB from address 8000, once a second bank of 8 chips is added to the board.
+    Kb32,
+}
+
+/// The hardware of a PC-8001 that stays the same while it runs.
+///
+/// Peripherals on its external connectors, such as a printer or a cassette recorder, are not part of it, as they can
+/// be connected and disconnected while the machine runs, with [`Pc8001::connect_printer`] for example.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Configuration {
+    pub ram: Ram,
+}
 
 /// A NEC PC-8001.
 pub struct Pc8001 {
@@ -82,19 +104,26 @@ impl Pc8001 {
     /// without contents is empty. The character generator has its own ROM, with 8 bytes per character, from top to
     /// bottom.
     ///
-    /// This is the base model, with 16 KB of RAM.
+    /// This is the base model, with 16 KB of RAM. See [`Self::with_configuration`] for other ones.
     pub fn new(
         roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS],
         characters: &[u8; CHARACTER_ROM_SIZE],
+    ) -> Self {
+        Self::with_configuration(roms, characters, Configuration::default())
+    }
+
+    /// Returns a machine that was just powered on, like [`Self::new`], with what the given configuration calls for.
+    pub fn with_configuration(
+        roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS],
+        characters: &[u8; CHARACTER_ROM_SIZE],
+        configuration: Configuration,
     ) -> Self {
         let mut cpu = Z80::default();
         cpu.variant = Z80Variant::NEC;
         cpu.power_on();
 
-        Self {
-            cpu,
-            board: Board::new(roms.map(|rom| rom.map(|rom| MemoryChip::rom(rom))), characters),
-        }
+        let roms = roms.map(|rom| rom.map(|rom| MemoryChip::rom(rom)));
+        Self { cpu, board: Board::new(roms, characters, configuration) }
     }
 
     /// Runs the machine for the duration of a CPU instruction or interrupt response, or of a reset from start to end.
@@ -120,7 +149,8 @@ impl Pc8001 {
         postcard::to_stdvec(&state).expect("the state of the machine can always be written")
     }
 
-    /// Restores a state that was saved by a machine with the same ROMs, which then goes on from where that one was.
+    /// Restores a state that was saved by a machine with the same ROMs and the same configuration, which then goes on
+    /// from where that one was.
     /// The machine is left as it is if the state cannot be used.
     ///
     /// The format of states follows the inner workings of the emulator, so one that was saved by another version of
@@ -139,7 +169,7 @@ impl Pc8001 {
             return Err(StateError::Roms);
         }
         if ram.len() != self.board.ram().len() {
-            return Err(StateError::Format);
+            return Err(StateError::Configuration);
         }
 
         self.cpu = cpu;
