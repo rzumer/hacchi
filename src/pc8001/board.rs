@@ -12,6 +12,7 @@ use crate::crtc;
 use crate::dma;
 use crate::memory::{MemoryChip, MemoryController};
 use crate::monitor::Monitor;
+use crate::printer::Printer;
 use crate::speaker::Speaker;
 
 /// The value read when nothing drives the data bus.
@@ -158,6 +159,7 @@ pub(super) struct Board {
     control: u8,
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
+    printer: Option<Printer>,
 }
 
 impl Board {
@@ -211,6 +213,7 @@ impl Board {
             settings: 0,
             control: 0,
             is_printer_waiting: false,
+            printer: None,
         };
         board.update_printer();
         board.update_calendar();
@@ -263,6 +266,16 @@ impl Board {
             self.end_port_read(&previous);
         }
         self.write_port(&previous);
+
+        if let Some(printer) = &mut self.printer {
+            let was_acknowledging = printer.is_acknowledging();
+            printer.tick(self.printer_data, self.control & control::PRINTER_STROBE == 0);
+            // The flip-flop is cleared when the ACK signal begins, unless the strobe signal is still active.
+            if printer.is_acknowledging() && !was_acknowledging {
+                self.is_printer_waiting = false;
+                self.update_printer();
+            }
+        }
 
         // The speaker is on while the tone is high, if the output port lets it through (IC9, p. 7). PC-8001マシン語活用
         // ハンドブック describes it likewise, as the AND of this bit and of a 2.4 kHz clock.
@@ -360,7 +373,7 @@ impl Board {
     /// Updates the flip-flop that waits for the printer to acknowledge data (IC59, p. 4).
     ///
     /// The strobe signal is connected to its preset input, which has priority over the clock and over the reset signal
-    /// for as long as it is active. The printer would then clear it with its ACK signal.
+    /// for as long as it is active. The printer then clears it with its ACK signal.
     fn update_printer(&mut self) {
         self.is_printer_waiting |= self.control & control::PRINTER_STROBE == 0;
     }
@@ -436,7 +449,7 @@ impl Board {
     fn status(&self) -> u8 {
         let signals = [
             // The input of the buffer is left floating when there is no printer, which makes it high.
-            (status::PRINTER_BUSY, true),
+            (status::PRINTER_BUSY, self.printer.as_ref().is_none_or(Printer::is_busy)),
             (status::PRINTER_WAITING, self.is_printer_waiting),
             (status::CARRIER, self.serial.carrier()),
             // A resistor pulls the line up when there is no expansion unit (p. 2).
@@ -486,6 +499,14 @@ impl Board {
 
     pub fn monitor(&self) -> &Monitor {
         &self.monitor
+    }
+
+    pub fn connect_printer(&mut self) {
+        self.printer = Some(Printer::new(Clock::CPU_EDGES_PER_SECOND));
+    }
+
+    pub fn printer(&mut self) -> Option<&mut Printer> {
+        self.printer.as_mut()
     }
 
     pub fn tape_output(&self) -> bool {

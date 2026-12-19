@@ -75,6 +75,7 @@ fn key(character: char) -> ((usize, usize), bool) {
         ':' => ((7, 2), false),
         '*' => ((7, 2), true),
         '+' => ((7, 3), true),
+        ';' => ((7, 3), false),
         ',' => ((7, 4), false),
         '?' => ((7, 6), true),
         '=' => ((5, 7), true),
@@ -334,4 +335,20 @@ fn n_basic_cassette() {
     let screen = read_screen(&machine);
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
     assert!(screen.lines().any(|line| line.trim() == "tape"), "unexpected screen:\n{screen}");
+}
+
+/// `LPRINT` sends a line to the printer, followed by a carriage return and a line feed. The printer takes about 0.4 s
+/// to print it.
+#[ignore]
+#[test]
+fn n_basic_printer() {
+    let mut machine = boot();
+    machine.connect_printer();
+    type_text(&mut machine, "lprint \"hacchi\";6*7\n");
+    run_frames(&mut machine, 15);
+    let mut output = machine.printer().unwrap().take_output();
+    assert!(output.len() < 12, "{output:?}");
+    run_frames(&mut machine, 15);
+    output.extend(machine.printer().unwrap().take_output());
+    assert_eq!(b"hacchi 42 \r\n".to_vec(), output);
 }
