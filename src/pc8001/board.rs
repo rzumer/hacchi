@@ -5,7 +5,7 @@ use super::keyboard::Keyboard;
 use super::reset::ResetCircuit;
 use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
-use super::{ROM_SIZE, ROM_SOCKETS};
+use super::{Configuration, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
 use crate::cpu::io::PinSet;
 use crate::crtc;
@@ -24,9 +24,10 @@ const FLOATING_BUS: u8 = 0xFF;
 
 /// The names of the memory chips, after their position on the board. There are 8 RAM chips of 16 kbit in a bank.
 const ROM_NAMES: [&str; ROM_SOCKETS] = ["IC10", "IC11", "IC12", "IC13"];
-const RAM_NAME: &str = "RAM9-16";
-/// The size of a bank of RAM in bytes.
+const RAM_NAMES: [&str; 2] = ["RAM1-8", "RAM9-16"];
+/// The size of a bank of RAM in bytes, and the address of the first one. The other one follows it.
 const RAM_SIZE: usize = 0x4000;
+const RAM_ADDRESS: u16 = 0x8000;
 
 /// The outputs of the CPU that matter to synchronous circuits.
 #[derive(Clone, Copy, Default)]
@@ -175,13 +176,14 @@ impl Board {
     ///
     /// The ROM sockets take up the lower half of the memory map. The upper half is made for two banks of RAM, of which
     /// the base model only has the one at the top (schematic, p. 3). The sockets of the other one (RAM1-8), from address
-    /// 8000, are empty: they are meant for an upgrade to 32 KB, which is not emulated yet.
+    /// 8000, are empty unless the machine has 32 KB.
     ///
     /// The contents of memory and the state of the output latches, which are not reset, are unknown on a real machine
     /// until they are first written to. They start out as zeros here.
     pub fn new(
         roms: [Option<MemoryChip>; ROM_SOCKETS],
         characters: &[u8; CHARACTER_ROM_SIZE],
+        configuration: Configuration,
     ) -> Self {
         let mut memory = MemoryController::new();
         memory.on_read_out_of_bounds = Box::new(|_| FLOATING_BUS);
@@ -192,8 +194,16 @@ impl Board {
                 memory.map.insert(address..=address + (ROM_SIZE as u16 - 1), name);
             }
         }
-        memory.chips.insert(RAM_NAME, MemoryChip::new(RAM_SIZE));
-        memory.map.insert(0xC000..=0xFFFF, RAM_NAME);
+        let banks = match configuration.ram {
+            Ram::Kb16 => 1,
+            Ram::Kb32 => 2,
+        };
+        // The base model has the bank at the top, which is the last one.
+        for (index, name) in RAM_NAMES.into_iter().enumerate().skip(RAM_NAMES.len() - banks) {
+            let address = RAM_ADDRESS + (index * RAM_SIZE) as u16;
+            memory.chips.insert(name, MemoryChip::new(RAM_SIZE));
+            memory.map.insert(address..=address + (RAM_SIZE as u16 - 1), name);
+        }
 
         let mut board = Self {
             memory,
@@ -512,10 +522,11 @@ impl Board {
         self.printer = Some(Printer::new(Clock::CPU_EDGES_PER_SECOND));
     }
 
-    /// Returns the contents of the RAM.
+    /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
     #[cfg(feature = "state")]
-    pub fn ram(&self) -> &[u8] {
-        &self.memory.chips[RAM_NAME][0..RAM_SIZE]
+    pub fn ram(&self) -> Vec<u8> {
+        let banks = RAM_NAMES.iter().filter_map(|name| self.memory.chips.get(name));
+        banks.flat_map(|bank| bank[0..RAM_SIZE].to_vec()).collect()
     }
 
     /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
@@ -539,7 +550,12 @@ impl Board {
     pub fn restore(&mut self, mut state: Self, ram: &[u8]) {
         std::mem::swap(&mut state.memory, &mut self.memory);
         state.video.set_characters(self.video.characters());
-        state.memory.chips.get_mut(RAM_NAME).unwrap()[0..RAM_SIZE].copy_from_slice(ram);
+        let mut contents = ram.chunks_exact(RAM_SIZE);
+        for name in RAM_NAMES {
+            if let Some(bank) = state.memory.chips.get_mut(name) {
+                bank[0..RAM_SIZE].copy_from_slice(contents.next().unwrap_or(&[0; RAM_SIZE]));
+            }
+        }
         *self = state;
     }
 
