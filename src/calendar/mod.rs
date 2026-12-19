@@ -33,6 +33,7 @@ const TEST_STAGE: u32 = 5;
 
 /// The operation of the shift register, as controlled by commands of group 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum RegisterMode {
     /// Register hold (000): the shift register does not change.
     Hold,
@@ -49,6 +50,7 @@ enum RegisterMode {
 /// Enri associates a pulse of 32 Hz with the register shift, time set and time read commands. This
 /// is only the case in test mode according to NEC.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum PulseMode {
     /// 64 Hz (100).
     Slow,
@@ -62,6 +64,7 @@ enum PulseMode {
 
 /// The levels of the input pins.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Inputs {
     /// Command (C0-C2), in the lower three bits.
     pub command: u8,
@@ -79,6 +82,7 @@ pub struct Inputs {
 
 /// An NEC µPD1990AC calendar clock.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Upd1990 {
     inputs: Inputs,
     register_mode: RegisterMode,

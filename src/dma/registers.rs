@@ -2,6 +2,7 @@
 
 /// The pair of registers that describes the block transferred by a DMA channel.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Channel {
     /// The memory address of the next DMA cycle.
     pub address: u16,
@@ -47,6 +48,7 @@ impl Channel {
 
 /// The mode set register, which enables the channels and the options of the chip.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Mode(pub u8);
 
 impl Mode {
@@ -83,6 +85,7 @@ impl Mode {
 
 /// The status register.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Status(pub u8);
 
 impl Status {

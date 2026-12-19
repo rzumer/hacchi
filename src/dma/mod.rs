@@ -27,6 +27,7 @@ const AUTO_LOAD_SOURCE: usize = 3;
 
 /// The states of the DMA operation state diagram. Each one lasts a clock cycle, from a falling edge to the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum State {
     /// Idle: waits for a DMA request.
     #[default]
@@ -47,6 +48,7 @@ enum State {
 
 /// The levels of the output pins.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Outputs {
     /// Hold request (HRQ), which asks the CPU to release the system bus.
     pub hrq: bool,
@@ -78,6 +80,7 @@ pub struct Outputs {
 
 /// An Intel 8257 DMA controller.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct I8257 {
     channels: [Channel; 4],
     mode: Mode,

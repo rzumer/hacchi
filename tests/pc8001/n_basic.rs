@@ -435,3 +435,20 @@ fn n_basic_cmt_image() {
     let loaded: Vec<_> = (0..3).map(|index| machine.peek(ADDRESS + index)).collect();
     assert_eq!(VALUES.to_vec(), loaded, "unexpected screen:\n{}", read_screen(&machine));
 }
+
+/// A machine that restores the state of another one has its program, and runs it.
+#[cfg(feature = "state")]
+#[ignore]
+#[test]
+fn n_basic_state() {
+    let mut machine = boot();
+    type_text(&mut machine, "10 print 6*7\n");
+    let state = machine.save_state();
+
+    let mut other = boot();
+    assert_eq!(Ok(()), other.load_state(&state));
+    type_text(&mut other, "run\n");
+    run_frames(&mut other, 30);
+    let screen = read_screen(&other);
+    assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+}

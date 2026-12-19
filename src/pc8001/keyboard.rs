@@ -3,6 +3,7 @@
 /// Every row corresponds to an I/O port, and every key to a bit of it, which is 0 when the key is pressed. Some keys share
 /// a position: both SHIFT keys, and the RETURN keys of the main and of the numeric pads.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Keyboard {
     /// The keys that are pressed in every row, with one bit per column.
     pressed: [u8; Self::ROWS],

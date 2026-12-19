@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 ///
 /// The bytes wait in a buffer until they are printed, which takes as long as it does for the 8510A. Once the buffer is
 /// full, the printer stays busy and does not acknowledge the last byte until there is room again (p. 25).
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Printer {
     input_rate: u64,
     /// The bytes that were received and have yet to be printed, and the number of print commands among them.

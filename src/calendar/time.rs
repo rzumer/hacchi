@@ -6,6 +6,7 @@
 /// The chip accepts invalid values, but how it counts from them is not documented. Here, a field
 /// above its last value rolls over as if it had reached it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Time {
     /// The second (00 to 59).
     pub second: u8,

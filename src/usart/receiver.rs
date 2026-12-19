@@ -5,6 +5,7 @@ use super::Variant;
 
 /// What the receiver does with the next bit.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Phase {
     /// Wait for the line to be marking (high), before any start bit can be recognized.
     Initialization,
@@ -20,6 +21,7 @@ enum Phase {
 
 /// The receiver: a serial-to-parallel converter followed by a data buffer.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Receiver {
     phase: Phase,
     /// The number of clock periods that remain until the next bit is sampled.

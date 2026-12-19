@@ -43,8 +43,15 @@ pub fn monochrome_level(color: u8) -> f32 {
     (voltage(color) - voltage(0)) / (voltage(0b111) - voltage(0))
 }
 
+/// Returns a character generator without contents, which stands for the real one while a state is being restored.
+#[cfg(feature = "state")]
+fn blank_characters() -> [u8; CHARACTER_ROM_SIZE] {
+    [0; CHARACTER_ROM_SIZE]
+}
+
 /// The state of the output ports that control the circuits.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Settings {
     /// 80/40, which selects the width of characters.
     pub has_80_columns: bool,
@@ -56,6 +63,7 @@ pub(super) struct Settings {
 
 /// The outputs of the CRT controller that are held for the duration of a character (IC48 and IC55).
 #[derive(Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Latches {
     /// The color attributes, in the order that [`Monitor`] expects.
     color: u8,
@@ -68,7 +76,10 @@ struct Latches {
 }
 
 /// The video circuits, including the clock of the CRT controller.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Video {
+    /// The contents of the character generator, which are not part of a saved state.
+    #[cfg_attr(feature = "state", serde(skip, default = "blank_characters"))]
     characters: [u8; CHARACTER_ROM_SIZE],
     settings: Settings,
 
@@ -104,6 +115,16 @@ pub(super) struct Video {
 }
 
 impl Video {
+    #[cfg(feature = "state")]
+    pub fn characters(&self) -> &[u8; CHARACTER_ROM_SIZE] {
+        &self.characters
+    }
+
+    #[cfg(feature = "state")]
+    pub fn set_characters(&mut self, characters: &[u8; CHARACTER_ROM_SIZE]) {
+        self.characters = *characters;
+    }
+
     pub fn new(characters: &[u8; CHARACTER_ROM_SIZE]) -> Self {
         Self {
             characters: *characters,

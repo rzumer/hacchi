@@ -7,6 +7,8 @@ pub mod monitor;
 pub mod pc8001;
 pub mod printer;
 pub mod speaker;
+#[cfg(feature = "state")]
+mod state;
 pub mod tape;
 pub mod usart;
 

@@ -7,6 +7,7 @@ use std::ops::{Index, IndexMut};
 /// Provides interfaces to read and write any register or
 /// register pair available.
 #[derive(Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct RegisterSet {
     /// All registers stored as pairs and indexed by `RegisterPairType`.
     registers: [u16; 14],

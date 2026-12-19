@@ -7,6 +7,7 @@ pub type ControlPin = Cell<bool>;
 
 /// An edge-triggered control pin that detects and records a transition in value from `false` to `true`.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct EdgeTriggeredControlPin {
     pin: Cell<bool>,
     triggered: Cell<bool>,
@@ -43,6 +44,7 @@ impl EdgeTriggeredControlPin {
 
 /// The set of functional pins used to interface with the Z80 CPU.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct PinSet {
     pub address: AddressPins<u16>,
     pub data: DataPins<u8>,

@@ -57,6 +57,7 @@ const UNDERLINE_CURSOR_MIN_LINES: u8 = 14;
 
 /// The state of the display.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Display {
     /// The display and DMA requests are stopped.
     Stopped,
@@ -69,6 +70,7 @@ enum Display {
 /// The register accessed through the parameter port, which depends on the last command,
 /// along with the index of the next parameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Parameter {
     None,
     ScreenFormat(u8),
@@ -78,6 +80,7 @@ enum Parameter {
 
 /// A CPU write that has not taken effect yet.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct PendingWrite {
     address: u8,
     value: u8,
@@ -87,6 +90,7 @@ struct PendingWrite {
 
 /// The events that the chip reports through its status register.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Events {
     /// A row was not entirely transferred by the time it had to be displayed (U).
     underrun: bool,
@@ -100,12 +104,14 @@ struct Events {
 
 /// The interrupt sources that are disabled by the SET INTERRUPT MASK command.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct InterruptMask {
     special_control: bool,
     end_of_screen: bool,
 }
 
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Cursor {
     enabled: bool,
     column: u8,
@@ -113,6 +119,7 @@ struct Cursor {
 }
 
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct LightPen {
     /// Last level sampled on the LPEN pin
     level: bool,
@@ -126,6 +133,7 @@ struct LightPen {
 /// The signals related to the CPU and the DMA controller are asynchronous to the character clock,
 /// and can be driven at any time between two calls to [`Upd3301::tick`].
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Upd3301 {
     format: ScreenFormat,
     display: Display,

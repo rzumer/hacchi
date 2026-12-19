@@ -5,6 +5,7 @@ use super::Variant;
 
 /// The transmitter: a data buffer followed by a parallel-to-serial converter.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Transmitter {
     /// The character written by the CPU that waits for the converter to be available.
     buffer: Option<u8>,

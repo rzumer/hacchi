@@ -23,6 +23,7 @@ use std::{
 use storage::*;
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Z80Variant {
     /// Most Zilog and compatible NMOS-based CPUs
     NMOS,
@@ -46,6 +47,7 @@ pub enum Z80Variant {
 /// due to the design complexity this would entail, we track the state of the flags register
 /// to determine whether to ignore flags when executing an SCF or CCF instructions.
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum FlagState {
     /// Flags are assigned as part of an instruction, but have not yet been processed.
     Assigned,
@@ -56,19 +58,22 @@ enum FlagState {
 }
 
 /// Represents a Z80 CPU.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Z80 {
     flag_state: FlagState,
     bus: Rc<BusInterface>,
     int: bool, // Last sampled state of the maskable interrupt line, if enabled
     nmi: bool, // Last sampled state of the non-maskable interrupt edge detection
     pub registers: RegisterSet,
-    pub pins: Rc<PinSet>,         // Shared with other components of the system
+    pub pins: Rc<PinSet>, // Shared with other components of the system
+    // It is decoded again whenever it is needed, so it is not part of a saved state.
+    #[cfg_attr(feature = "state", serde(skip))]
     pub instruction: Instruction, // Last decoded instruction
-    pub nmi_ack: bool,            // Non-maskable interrupt request acknowledged flag
-    pub int_ack: bool,            // Maskable interrupt request acknowledged flag
-    pub iff1: bool,               // Maskable interrupts enabled flip-flop IFF1
-    pub iff2: bool,               // Maskable interrupts enabled flip-flop IFF2
-    pub interrupt_mode: u8,       // Affected by the IM instruction, valid at 0..=2
+    pub nmi_ack: bool,      // Non-maskable interrupt request acknowledged flag
+    pub int_ack: bool,      // Maskable interrupt request acknowledged flag
+    pub iff1: bool,         // Maskable interrupts enabled flip-flop IFF1
+    pub iff2: bool,         // Maskable interrupts enabled flip-flop IFF2
+    pub interrupt_mode: u8, // Affected by the IM instruction, valid at 0..=2
     pub variant: Z80Variant,
 }
 

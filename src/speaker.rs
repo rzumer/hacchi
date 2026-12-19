@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 ///
 /// The response of a real speaker is not emulated. It favors some frequencies over others, and it only reproduces
 /// the changes of its input, so removing the constant part of the samples is left to whoever plays them.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Speaker {
     input_rate: u64,
     sample_rate: u64,

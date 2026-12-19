@@ -11,6 +11,7 @@ const CODES: usize = 20;
 
 /// A character of the row buffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Cell {
     pub character: u8,
     /// Whether an attribute code is read from the FIFO at this position
@@ -33,8 +34,11 @@ pub(crate) struct Cell {
 /// on the same machine, and the author of "PC-8801 Programing" as well as M88 (cisc) reached the same conclusion
 /// for the PC-8801. Other emulators that keep each pair together, such as MAME, require special cases.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct RowBuffer {
+    #[cfg_attr(feature = "state", serde(with = "crate::state::array"))]
     cells: [Cell; COLUMNS],
+    #[cfg_attr(feature = "state", serde(with = "crate::state::array"))]
     codes: [u8; CODES],
     special_control: SpecialControl,
     /// Whether the last column written identifies a special control character

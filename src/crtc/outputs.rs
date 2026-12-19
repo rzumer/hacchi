@@ -3,6 +3,7 @@
 /// All of them belong to the same character. They change after the rising edge of the character clock, as the data
 /// sheet specifies, and remain stable until the next one.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Outputs {
     /// Character code (CC0-7)
     pub cc: u8,
@@ -48,6 +49,7 @@ impl Outputs {
 
 /// The color attributes of a character.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Color {
     pub green: bool,
     pub red: bool,

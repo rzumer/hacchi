@@ -19,6 +19,7 @@ mod divider {
 
 /// What the USART is connected to, as selected by bits 5 and 4 of port 30 (BS2 and BS1).
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Channel {
     /// 00: the cassette interface at 600 baud, which is the only rate that N-BASIC uses.
     Cassette600,
@@ -33,6 +34,7 @@ enum Channel {
 /// The rate of the serial connector, which a jumper selects among the outputs of the divider (CN8), from the first one
 /// at 76.8 kHz. The USART divides it by 16, or by 64 for a quarter of these rates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum SerialRate {
     Baud4800,
     Baud2400,
@@ -46,6 +48,7 @@ pub enum SerialRate {
 /// The lines of the serial connector that the machine reads, as their levels on the connector. They are all high when
 /// nothing is connected: resistors pull up CTS, DSR and CD (R49, R45 and R73), and RxD is left floating.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct SerialInputs {
     /// The data, which is low for a 1, and when the line is idle.
     pub rxd: bool,
@@ -65,6 +68,7 @@ impl Default for SerialInputs {
 
 /// The lines of the serial connector that the machine drives, as their levels on the connector.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct SerialOutputs {
     /// The data, which is low for a 1, and when the line is idle.
     pub txd: bool,
@@ -78,6 +82,7 @@ pub struct SerialOutputs {
 ///
 /// Data is recorded on tape as a tone of 2400 Hz for a 1, and of 1200 Hz for a 0. The lines of the connector go through
 /// inverters, at the levels of the logic chips of the machine (IC53, IC58 and IC62).
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct SerialInterface {
     pub usart: I8251,
     channel: Channel,

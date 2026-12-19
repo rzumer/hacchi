@@ -4,6 +4,7 @@ use super::format::ScreenFormat;
 
 /// The boundary crossed by the raster counters on a character clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum Boundary {
     None,
     /// A line ended, and the horizontal retrace leading to another line of the same row begins.
@@ -21,6 +22,7 @@ pub(crate) enum Boundary {
 /// The character counter restarts when the retrace begins, as light pen readings show: the HR flag is set
 /// past the last character, and the count restarts from 0 (Monthly Micom, January 1981, p. 130).
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Raster {
     /// Character within the line, or within the horizontal retrace interval
     pub character: u8,
