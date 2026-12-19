@@ -3,6 +3,7 @@
 use super::clock::{Clock, Divider};
 use super::keyboard::Keyboard;
 use super::reset::ResetCircuit;
+use super::serial::SerialInterface;
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
@@ -12,7 +13,6 @@ use crate::dma;
 use crate::memory::{MemoryChip, MemoryController};
 use crate::monitor::Monitor;
 use crate::speaker::Speaker;
-use crate::usart;
 
 /// The value read when nothing drives the data bus.
 ///
@@ -93,7 +93,7 @@ impl From<u16> for Port {
     }
 }
 
-/// The signals controlled by port 30 (IC27). The others belong to the cassette interface, which is not emulated yet.
+/// The signals controlled by port 30 (IC27). The others belong to the serial interface.
 mod settings {
     pub const COLUMNS_80: u8 = 1 << 0;
     pub const COLOR: u8 = 1 << 1; // Active low
@@ -108,11 +108,11 @@ mod control {
     pub const SPEAKER: u8 = 1 << 5;
 }
 
-/// The signals read from port 40 (IC25). Bit 2 indicates that the cassette interface detects a carrier, which never
-/// occurs since it is not emulated yet. The buffer only has 6 outputs, so the last two bits are left floating.
+/// The signals read from port 40 (IC25). The buffer only has 6 outputs, so the last two bits are left floating.
 mod status {
     pub const PRINTER_BUSY: u8 = 1 << 0;
     pub const PRINTER_WAITING: u8 = 1 << 1;
+    pub const CARRIER: u8 = 1 << 2;
     pub const EXPANSION: u8 = 1 << 3; // Active low
     pub const CALENDAR_DATA: u8 = 1 << 4;
     pub const VERTICAL_RETRACE: u8 = 1 << 5;
@@ -126,7 +126,7 @@ pub(super) struct Board {
     crtc: crtc::Upd3301,
     video: Video,
     monitor: Monitor,
-    usart: usart::I8251,
+    serial: SerialInterface,
     calendar: calendar::Upd1990,
     keyboard: Keyboard,
     reset: ResetCircuit,
@@ -134,6 +134,9 @@ pub(super) struct Board {
     video_clock: Clock,
     calendar_clock: Clock,
     speaker: Speaker,
+    /// The number of clock edges after which the serial interface is updated next, which is when the value of the
+    /// divider changes.
+    serial_edges: u64,
     /// The input of the speaker, and the number of clock edges that had elapsed when the speaker last received it.
     is_speaker_on: bool,
     speaker_edges: u64,
@@ -189,14 +192,14 @@ impl Board {
             crtc: crtc::Upd3301::default(),
             video: Video::new(characters),
             monitor: Monitor::new(),
-            // The parts list calls for a µPD8251C, which precedes the µPD8251AC.
-            usart: usart::I8251::new(usart::Variant::I8251),
+            serial: SerialInterface::default(),
             calendar: calendar::Upd1990::default(),
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
             video_clock: Clock::video(),
             calendar_clock: Clock::calendar(),
             speaker: Speaker::new(Clock::CPU_EDGES_PER_SECOND, super::SAMPLE_RATE),
+            serial_edges: 2 * (Divider::PERIOD - 1),
             is_speaker_on: false,
             speaker_edges: 0,
             elapsed_edges: 0,
@@ -209,10 +212,6 @@ impl Board {
             control: 0,
             is_printer_waiting: false,
         };
-        // Resistors pull up the DSR and CTS lines of the serial connector (R45 and R49), which reach the USART through
-        // inverters (IC53 and IC62, p. 7). Both inputs are active as long as nothing is connected.
-        board.usart.set_dsr(true);
-        board.usart.set_cts(true);
         board.update_printer();
         board.update_calendar();
         board.update_video();
@@ -309,6 +308,12 @@ impl Board {
     fn falling_edge(&mut self) {
         // Only channel 2 is used.
         self.dmac.falling_edge([false, false, self.dma_request, false], self.cpu.busack);
+
+        // The divider of the serial interface changes at the end of each of its periods.
+        if self.elapsed_edges == self.serial_edges {
+            self.serial_edges += 2 * Divider::PERIOD;
+            self.serial.set_divider(Divider::value(self.elapsed_edges / 2));
+        }
     }
 
     /// Updates the circuits that depend on the outputs of the DMA controller.
@@ -346,7 +351,7 @@ impl Board {
 
         if self.reset.is_active() {
             self.dmac.reset();
-            self.usart.reset();
+            self.serial.usart.reset();
             self.is_printer_waiting = false;
             self.update_printer();
         }
@@ -372,7 +377,7 @@ impl Board {
         let value = match Port::from(self.cpu.address) {
             Port::Keyboard => self.keyboard.read(address),
             Port::Control => self.status(),
-            Port::Usart if is_starting => self.usart.read(address),
+            Port::Usart if is_starting => self.serial.usart.read(address),
             Port::Crtc if is_starting => self.crtc.start_read(address),
             Port::Dmac if is_starting => self.dmac.start_read(address),
             Port::Usart | Port::Crtc | Port::Dmac => return,
@@ -409,9 +414,10 @@ impl Board {
 
         let &CpuOutputs { address, data, .. } = previous;
         match Port::from(address) {
-            Port::Usart => self.usart.write(address as u8, data),
+            Port::Usart => self.serial.usart.write(address as u8, data),
             Port::Settings => {
                 self.settings = data;
+                self.serial.set_settings(data);
                 self.update_video();
             }
             Port::Control => {
@@ -432,6 +438,7 @@ impl Board {
             // The input of the buffer is left floating when there is no printer, which makes it high.
             (status::PRINTER_BUSY, true),
             (status::PRINTER_WAITING, self.is_printer_waiting),
+            (status::CARRIER, self.serial.carrier()),
             // A resistor pulls the line up when there is no expansion unit (p. 2).
             (status::EXPANSION, true),
             (status::CALENDAR_DATA, self.calendar.data_out()),
@@ -479,6 +486,18 @@ impl Board {
 
     pub fn monitor(&self) -> &Monitor {
         &self.monitor
+    }
+
+    pub fn tape_output(&self) -> bool {
+        self.serial.tape_output()
+    }
+
+    pub fn set_tape_input(&mut self, level: bool) {
+        self.serial.set_tape_input(level);
+    }
+
+    pub fn is_tape_motor_on(&self) -> bool {
+        self.serial.is_motor_on()
     }
 
     pub fn speaker(&mut self) -> &mut Speaker {

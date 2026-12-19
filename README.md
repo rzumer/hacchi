@@ -22,7 +22,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `pc8001` | The machine that connects them |
 | `speaker` | Speaker |
 
-The machine can run and display N-BASIC and drive the speaker, but does not have a cassette interface yet.
+The machine can run and display N-BASIC, drive the speaker, and save and load programs through its cassette interface. Tape images are not supported yet.
 
 ## Testing
 

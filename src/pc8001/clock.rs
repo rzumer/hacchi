@@ -63,8 +63,12 @@ impl Clock {
 pub(super) struct Divider;
 
 impl Divider {
-    /// Returns the value of IC87 after the given number of CPU clock cycles, without the limit of its 8 bits.
-    fn value(cpu_cycles: u64) -> u64 {
+    /// The number of CPU clock cycles after which the value of IC87 changes.
+    pub const PERIOD: u64 = 26;
+
+    /// Returns the value of IC87 after the given number of CPU clock cycles, without the limit of its 8 bits. It changes
+    /// at the end of a period.
+    pub fn value(cpu_cycles: u64) -> u64 {
         // IC54 counts the rising edges of φS, which take place every other cycle from the first one, and IC87 counts
         // its periods of 13.
         cpu_cycles.div_ceil(2) / 13
