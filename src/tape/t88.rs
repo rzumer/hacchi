@@ -1,0 +1,182 @@
+//! T88 images, as specified by Manuke (<https://quagma.sakura.ne.jp/manuke/t88format.html>).
+//!
+//! The format describes a tape as a sequence of areas, which are data, tones without data, and silence. Its unit of
+//! time is 1/4800 s, which is half a period of the higher tone.
+
+use super::{Area, Tape};
+use std::fmt;
+
+/// An error in a T88 image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum T88Error {
+    /// The image does not begin with the header of the format.
+    Header,
+    /// A tag goes past the end of the image, or is shorter than its type requires.
+    Truncated,
+    /// The data is recorded in a way that the PC-8001 cannot read: only 600 baud, 8 bits without parity are supported.
+    Unsupported,
+}
+
+impl fmt::Display for T88Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            T88Error::Header => "it is not a T88 image",
+            T88Error::Truncated => "it is incomplete",
+            T88Error::Unsupported => {
+                "its data is not recorded at 600 baud with 8 bits and no parity"
+            }
+        })
+    }
+}
+
+impl std::error::Error for T88Error {}
+
+const HEADER: &[u8] = b"PC-8801 Tape Image(T88)\0";
+const END: u16 = 0x0000;
+const VERSION: u16 = 0x0001;
+const BLANK: u16 = 0x0100;
+const DATA: u16 = 0x0101;
+const SPACE: u16 = 0x0102;
+const MARK: u16 = 0x0103;
+/// The type of data at 600 baud, with 8 bits, no parity and 2 stop bits.
+const DATA_TYPE: u16 = 0x00CC;
+/// The bits of the data type that matter: the rate, the length of the bytes and the parity.
+const DATA_TYPE_MASK: u16 = 0x011C;
+const MAX_BYTES: usize = 32768;
+
+impl Tape {
+    /// Reads a T88 image.
+    pub fn from_t88(image: &[u8]) -> Result<Self, T88Error> {
+        let mut rest = image.strip_prefix(HEADER).ok_or(T88Error::Header)?;
+        let mut areas = vec![];
+        // The time that the areas read so far take up, in ticks.
+        let mut time = 0;
+
+        loop {
+            let (id, data) = take_tag(&mut rest)?;
+            let field = |index: usize, size: usize| {
+                data.get(index..index + size).ok_or(T88Error::Truncated)
+            };
+            let u32_at =
+                |index| field(index, 4).map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
+            let u16_at =
+                |index| field(index, 2).map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()));
+
+            let area = match id {
+                END => break,
+                BLANK => Area::Blank(u32_at(4)?),
+                SPACE => Area::Space(u32_at(4)?),
+                MARK => Area::Mark(u32_at(4)?),
+                DATA => {
+                    if u16_at(10)? & DATA_TYPE_MASK != DATA_TYPE & DATA_TYPE_MASK {
+                        return Err(T88Error::Unsupported);
+                    }
+                    Area::Data(field(12, u16_at(8)?.into())?.to_vec())
+                }
+                // Other tags are to be skipped, as the format may be extended.
+                _ => continue,
+            };
+
+            // Areas give the time at which they start. Nothing is recorded in between.
+            let start = u32_at(0)?;
+            if start > time {
+                areas.push(Area::Blank(start - time));
+            }
+            time = start.max(time) + area.ticks();
+            areas.push(area);
+        }
+
+        Ok(Self::from_areas(&areas))
+    }
+
+    /// Writes the tape as a T88 image.
+    pub fn to_t88(&self) -> Vec<u8> {
+        let mut image = HEADER.to_vec();
+        let mut tag = |id: u16, data: &[u8]| {
+            image.extend(id.to_le_bytes());
+            image.extend((data.len() as u16).to_le_bytes());
+            image.extend(data);
+        };
+        tag(VERSION, &0x0100u16.to_le_bytes());
+
+        let mut time = 0u32;
+        for area in self.areas() {
+            let ticks = area.ticks();
+            let times = [time.to_le_bytes(), ticks.to_le_bytes()].concat();
+            match area {
+                Area::Blank(_) => tag(BLANK, &times),
+                Area::Space(_) => tag(SPACE, &times),
+                Area::Mark(_) => tag(MARK, &times),
+                Area::Data(bytes) => {
+                    let mut start = time;
+                    for bytes in bytes.chunks(MAX_BYTES) {
+                        let ticks = (bytes.len() * Self::BYTE_TICKS) as u32;
+                        let header = [
+                            &start.to_le_bytes()[..],
+                            &ticks.to_le_bytes(),
+                            &(bytes.len() as u16).to_le_bytes(),
+                            &DATA_TYPE.to_le_bytes(),
+                        ];
+                        tag(DATA, &[&header.concat(), bytes].concat());
+                        start += ticks;
+                    }
+                }
+            }
+            time += ticks;
+        }
+        tag(END, &[]);
+
+        image
+    }
+}
+
+/// Reads the tag at the beginning of what is left of a T88 image, and moves past it. Returns its identifier and its
+/// data.
+fn take_tag<'a>(rest: &mut &'a [u8]) -> Result<(u16, &'a [u8]), T88Error> {
+    let header = rest.get(..4).ok_or(T88Error::Truncated)?;
+    let id = u16::from_le_bytes([header[0], header[1]]);
+    let length = usize::from(u16::from_le_bytes([header[2], header[3]]));
+    let data = rest.get(4..4 + length).ok_or(T88Error::Truncated)?;
+    *rest = &rest[4 + length..];
+
+    Ok((id, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{areas, assert_same_areas};
+    use super::*;
+
+    /// A tape that is written to a T88 image and read back has the same areas.
+    #[test]
+    fn t88() {
+        let image = Tape::from_areas(&areas()).to_t88();
+        assert_same_areas(&areas(), &Tape::from_t88(&image).unwrap().areas());
+
+        // The example of the specification, but for the rate: "ABCDEF" from the fifth second.
+        let example = [
+            &HEADER[..],
+            &[
+                0x01, 0x01, 0x12, 0x00, 0xC0, 0x5D, 0x00, 0x00, 0x10, 0x02, 0x00, 0x00, 0x06, 0x00,
+                0xCC, 0x00,
+            ],
+            b"ABCDEF",
+            &[0x00, 0x00, 0x00, 0x00],
+        ]
+        .concat();
+        let expected = [Area::Blank(24000), Area::Data(b"ABCDEF".to_vec())];
+        assert_eq!(Ok(Tape::from_areas(&expected)), Tape::from_t88(&example));
+    }
+
+    #[test]
+    fn t88_errors() {
+        assert_eq!(Err(T88Error::Header), Tape::from_t88(b"PC-8801 Tape Image"));
+        let image = Tape::from_areas(&areas()).to_t88();
+        assert_eq!(Err(T88Error::Truncated), Tape::from_t88(&image[..image.len() - 1]));
+        // Data at 1200 baud, which is a rate of the PC-8801.
+        let mut image = image;
+        let data_type = image.windows(2).position(|bytes| bytes == [0xCC, 0x00]).unwrap();
+        image[data_type + 1] = 0x01;
+        assert_eq!(Err(T88Error::Unsupported), Tape::from_t88(&image));
+    }
+}
