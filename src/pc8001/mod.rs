@@ -11,7 +11,6 @@
 //! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well.
 //! The following parts are not emulated yet, and behave as if nothing were connected to them:
 //! - the serial connector
-//! - the printer
 //! - the expansion bus, which is the only source of interrupts
 //!
 //! The delays of the chips and the timing of dynamic memory are not emulated either: signals change on the edges of
@@ -27,6 +26,7 @@ mod video;
 use crate::cpu::{Z80Variant, Z80};
 use crate::memory::MemoryChip;
 use crate::monitor::Monitor;
+use crate::printer::Printer;
 use crate::speaker::Speaker;
 use board::Board;
 pub use keyboard::Keyboard;
@@ -119,6 +119,17 @@ impl Pc8001 {
     /// faster.
     pub fn speaker(&mut self) -> &mut Speaker {
         self.board.speaker()
+    }
+
+    /// Connects a printer to the machine. Without one, the BUSY signal reads as active, and N-BASIC waits forever when
+    /// it has something to print.
+    pub fn connect_printer(&mut self) {
+        self.board.connect_printer();
+    }
+
+    /// Returns the printer, if one is connected, in order to take what it has received.
+    pub fn printer(&mut self) -> Option<&mut Printer> {
+        self.board.printer()
     }
 
     /// Returns the signal that the cassette interface sends to a recorder, which is high or low.
