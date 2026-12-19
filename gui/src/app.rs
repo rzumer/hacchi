@@ -5,6 +5,7 @@ use crate::cassette::{self, Cassette};
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
 use crate::machine::Machine;
+use crate::printer::Paper;
 use crate::roms::{Kind, Roms};
 use eframe::egui::{
     self, vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
@@ -77,7 +78,7 @@ pub struct App {
     is_muted: bool,
     has_printer: bool,
     /// What the printer has printed since its paper was last torn off.
-    paper: Vec<u8>,
+    paper: Paper,
     is_printer_window_open: bool,
     has_cassette: bool,
     cassette: Cassette,
@@ -131,7 +132,7 @@ impl App {
             audio,
             is_muted: settings.is_muted,
             has_printer: settings.has_printer,
-            paper: Vec::new(),
+            paper: Paper::new(),
             is_printer_window_open: false,
             has_cassette: settings.has_cassette,
             cassette: Cassette::default(),
@@ -615,8 +616,8 @@ impl App {
     /// Shows what the printer has printed, which can be saved or torn off.
     fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let mut is_open = self.is_printer_window_open && self.has_printer;
-        let placement = self.window_placement(ctx, "Printer", vec2(480.0, 320.0));
-        show_window(ctx, "Printer", placement, vec2(480.0, 320.0), &mut is_open, |ui| {
+        let placement = self.window_placement(ctx, "Printer", vec2(640.0, 480.0));
+        show_window(ctx, "Printer", placement, vec2(640.0, 480.0), &mut is_open, |ui| {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.paper.is_empty(), |ui| {
                     if ui.button("Save…").clicked() {
@@ -628,8 +629,8 @@ impl App {
                 });
             });
             ui.separator();
-            egui::ScrollArea::both().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                ui.monospace(crate::printer::text(&self.paper));
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+                self.paper.show(ui);
             });
         });
         if !is_open {
@@ -697,11 +698,12 @@ impl App {
         self.is_cassette_window_open = is_open;
     }
 
-    /// Saves the bytes that the printer has received in a file that the user selects.
+    /// Saves what the printer has printed as a PDF document that the user selects.
     fn save_paper(&mut self, frame: &eframe::Frame) {
         let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
-        let Some(path) = dialog.set_file_name("printer.txt").save_file() else { return };
-        if let Err(error) = std::fs::write(&path, &self.paper) {
+        let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
+        let Some(path) = dialog.save_file() else { return };
+        if let Err(error) = std::fs::write(&path, self.paper.pdf()) {
             self.error = Some(format!("{} cannot be written: {error}.", path.display()));
         }
     }
@@ -1067,6 +1069,20 @@ mod tests {
         }
         click(&mut window, "Show the printer…");
         window.get_by_label("Tear off");
+        // What it has printed is drawn on the paper, until the paper is torn off.
+        let mark = hacchi::printer::Mark {
+            shape: hacchi::printer::Shape::Dots(0xFF),
+            x: 0,
+            y: 0,
+            dot_width: 102,
+            is_enlarged: false,
+            is_enhanced: false,
+            is_underlined: false,
+        };
+        window.state_mut().paper.extend([mark]);
+        window.run_steps(5);
+        click(&mut window, "Tear off");
+        assert!(window.state().paper.is_empty());
         window.state_mut().is_printer_window_open = false;
         window.run_steps(5);
 
