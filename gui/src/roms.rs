@@ -41,11 +41,11 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Self; 2] = [Self::Program, Self::Characters];
 
-    /// Returns what the image is, and the sizes that it can have.
+    /// Returns the name of the image.
     pub fn description(self) -> &'static str {
         match self {
-            Self::Program => "N-BASIC, or another program (8 to 32 KB)",
-            Self::Characters => "Character generator (2 KB)",
+            Self::Program => "N-BASIC ROM",
+            Self::Characters => "Character generator ROM",
         }
     }
 }

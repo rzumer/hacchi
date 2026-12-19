@@ -74,6 +74,11 @@ impl Machine {
         self.pc8001.speaker().take_samples()
     }
 
+    /// Returns whether the machine lets the motor of the cassette recorder run.
+    pub fn is_tape_motor_on(&self) -> bool {
+        self.pc8001.is_tape_motor_on()
+    }
+
     /// Returns the state of the machine, which does not include the contents of its ROMs.
     pub fn save_state(&self) -> Vec<u8> {
         self.pc8001.save_state()
@@ -200,7 +205,7 @@ mod tests {
             machine.run_until(start + Duration::from_millis(100), Some(&mut recorder));
             machine.run_until(start + Duration::from_millis(200), Some(&mut recorder));
             assert_eq!(expected_position, recorder.position() > u64::from(Tape::RATE / 20));
-            assert_eq!(expected_position, machine.pc8001.is_tape_motor_on());
+            assert_eq!(expected_position, machine.is_tape_motor_on());
         }
     }
 }
