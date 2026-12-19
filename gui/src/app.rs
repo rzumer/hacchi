@@ -1,6 +1,7 @@
 //! The window, which displays the picture of the machine under a menu.
 
 use crate::audio::Audio;
+use crate::cassette::{self, Cassette};
 use crate::keyboard::HostKeyboard;
 use crate::machine::Machine;
 use crate::roms::{Kind, Roms};
@@ -10,6 +11,7 @@ use eframe::egui::{
 };
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::monochrome_level;
+use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -56,6 +58,8 @@ struct Settings {
     is_muted: bool,
     /// Whether a printer is connected to the machine.
     has_printer: bool,
+    /// Whether a cassette recorder is connected to the machine.
+    has_cassette: bool,
 }
 
 /// The state of the window.
@@ -71,6 +75,9 @@ pub struct App {
     /// What the printer has printed since its paper was last torn off.
     paper: Vec<u8>,
     is_printer_window_open: bool,
+    has_cassette: bool,
+    cassette: Cassette,
+    is_cassette_window_open: bool,
 
     texture: TextureHandle,
     is_stretched: bool,
@@ -109,6 +116,9 @@ impl App {
             has_printer: settings.has_printer,
             paper: Vec::new(),
             is_printer_window_open: false,
+            has_cassette: settings.has_cassette,
+            cassette: Cassette::default(),
+            is_cassette_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_stretched: settings.is_stretched,
             is_monochrome: settings.is_monochrome,
@@ -122,18 +132,36 @@ impl App {
         app
     }
 
+    /// Puts the tape of an image in the cassette recorder, which is connected if it was not.
+    fn open_tape(&mut self, path: &std::path::Path) {
+        match self.cassette.open(path) {
+            Ok(()) => {
+                self.has_cassette = true;
+                self.is_cassette_window_open = true;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     /// Opens ROM images, then starts the machine again with them. It is not affected if none of them are valid.
+    /// Tape images among them go to the cassette recorder instead.
     fn open_roms(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         let mut errors = Vec::new();
         let mut is_changed = false;
         for path in paths {
+            if Cassette::is_image(&path) {
+                self.open_tape(&path);
+                continue;
+            }
             match self.roms.open(&path, None) {
                 Ok(()) => is_changed = true,
                 Err(error) => errors.push(error),
             }
         }
 
-        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+        if !errors.is_empty() {
+            self.error = Some(errors.join("\n"));
+        }
         if is_changed {
             self.power_on();
         }
@@ -269,6 +297,15 @@ impl App {
                         self.is_printer_window_open = true;
                     }
                 });
+                ui.separator();
+                if ui.checkbox(&mut self.has_cassette, "Cassette recorder").changed() {
+                    self.is_cassette_window_open = self.has_cassette;
+                }
+                ui.add_enabled_ui(self.has_cassette, |ui| {
+                    if ui.button("Show the cassette recorder…").clicked() {
+                        self.is_cassette_window_open = true;
+                    }
+                });
             });
 
             ui.menu_button("Keyboard", |ui| {
@@ -349,6 +386,60 @@ impl App {
         self.is_printer_window_open = is_open;
     }
 
+    /// Shows the cassette recorder: its tape, its buttons and its counter.
+    fn show_cassette_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let mut is_open = self.is_cassette_window_open && self.has_cassette;
+        egui::Window::new("Cassette recorder").open(&mut is_open).resizable(false).show(
+            ctx,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(self.cassette.name());
+                    if ui.button("Open…").clicked() {
+                        let dialog = rfd::FileDialog::new().set_title("Open a tape image");
+                        let dialog = dialog.add_filter("Tape images", &cassette::EXTENSIONS);
+                        if let Some(path) = dialog.set_parent(frame).pick_file() {
+                            self.open_tape(&path);
+                        }
+                    }
+                    if ui.button("Save as…").clicked() {
+                        let dialog = rfd::FileDialog::new().set_title("Save the tape as an image");
+                        let dialog = dialog
+                            .add_filter("T88 image", &["t88"])
+                            .add_filter("CMT image", &["cmt"]);
+                        if let Some(path) =
+                            dialog.set_file_name("tape.t88").set_parent(frame).save_file()
+                        {
+                            self.error = self.cassette.save(&path).err();
+                        }
+                    }
+                    if ui.button("New tape").clicked() {
+                        self.cassette.eject();
+                    }
+                });
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    let recorder = &mut self.cassette.recorder;
+                    if ui.button("Rewind").clicked() {
+                        recorder.rewind();
+                    }
+                    for (mode, label) in
+                        [(Mode::Play, "Play"), (Mode::Record, "Record"), (Mode::Stop, "Stop")]
+                    {
+                        if ui.selectable_label(recorder.mode() == mode, label).clicked() {
+                            recorder.set_mode(mode);
+                        }
+                    }
+                });
+                let (position, duration) = self.cassette.times();
+                let time =
+                    |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
+                ui.monospace(format!("{} / {}", time(position), time(duration)));
+            },
+        );
+        self.is_cassette_window_open = is_open;
+    }
+
     /// Saves the bytes that the printer has received in a file that the user selects.
     fn save_paper(&mut self, frame: &eframe::Frame) {
         let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
@@ -403,7 +494,8 @@ impl eframe::App for App {
             machine.pause_until(now);
             return;
         }
-        let is_updated = machine.run_until(now);
+        let recorder = self.has_cassette.then_some(&mut self.cassette.recorder);
+        let is_updated = machine.run_until(now, recorder);
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
         self.paper.extend(machine.take_printed());
         let samples = machine.take_samples();
@@ -443,6 +535,7 @@ impl eframe::App for App {
             self.show_rom_window(ui.ctx(), frame);
         }
         self.show_printer_window(ui.ctx(), frame);
+        self.show_cassette_window(ui.ctx(), frame);
         self.show_keyboard_help(ui.ctx());
         self.show_error(ui.ctx());
     }
@@ -454,6 +547,7 @@ impl eframe::App for App {
             is_monochrome: self.is_monochrome,
             is_muted: self.is_muted,
             has_printer: self.has_printer,
+            has_cassette: self.has_cassette,
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
@@ -586,6 +680,18 @@ mod tests {
         click(&mut window, "Printer");
         assert!(window.state().has_printer);
         window.get_by_label("Tear off");
+
+        // The cassette recorder has its buttons once it is connected.
+        if window.query_by_label("Cassette recorder").is_none() {
+            click(&mut window, "Peripherals");
+        }
+        click(&mut window, "Cassette recorder");
+        assert!(window.state().has_cassette);
+        window.get_by_label("Blank tape");
+        click(&mut window, "Record");
+        assert_eq!(Mode::Record, window.state().cassette.recorder.mode());
+        click(&mut window, "Rewind");
+        assert_eq!(Mode::Stop, window.state().cassette.recorder.mode());
 
         click(&mut window, "Keyboard");
         click(&mut window, "KANA");
