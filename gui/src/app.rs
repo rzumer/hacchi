@@ -31,6 +31,8 @@ const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as 
 const STRETCH: f32 = 1.2;
 
 const FULL_SCREEN_KEY: Key = Key::F11;
+/// The extension of the files that hold a state of the machine.
+const STATE_EXTENSION: &str = "state";
 
 /// The state that is saved when the program exits.
 #[derive(Default, Deserialize, Serialize)]
@@ -146,14 +148,59 @@ impl App {
         }
     }
 
+    /// Saves the state of the machine in a file that the user selects.
+    fn save_state(&mut self, frame: &eframe::Frame) {
+        let Some(machine) = &self.machine else { return };
+        let dialog = rfd::FileDialog::new().set_title("Save the state of the machine");
+        let dialog = dialog.add_filter("State", &[STATE_EXTENSION]).set_parent(frame);
+        let Some(path) = dialog.set_file_name("machine.state").save_file() else { return };
+        if let Err(error) = std::fs::write(&path, machine.save_state()) {
+            self.error = Some(format!("{} cannot be written: {error}.", path.display()));
+        }
+    }
+
+    /// Restores the state of the machine from a file. The peripherals that the state has are connected.
+    fn load_state(&mut self, path: &std::path::Path) {
+        let Some(machine) = &mut self.machine else {
+            self.error =
+                Some("A state can only be loaded once the ROM images are open.".to_string());
+            return;
+        };
+        let result = std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|state| machine.load_state(&state));
+        match result {
+            Ok(()) => {
+                self.has_printer = machine.has_printer();
+                // The state has the sample rate of the host that saved it.
+                if let Some(audio) = &self.audio {
+                    machine.set_sample_rate(audio.sample_rate());
+                }
+                self.is_paused = false;
+            }
+            Err(error) => {
+                self.error = Some(format!("{} cannot be used: {error}.", path.display()));
+            }
+        }
+    }
+
     /// Opens ROM images, then starts the machine again with them. It is not affected if none of them are valid.
-    /// Tape images among them go to the cassette recorder instead.
+    /// Tape images among them go to the cassette recorder instead, and a state is restored once the machine has
+    /// started.
     fn open_roms(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         let mut errors = Vec::new();
         let mut is_changed = false;
+        let mut state = None;
         for path in paths {
             if Cassette::is_image(&path) {
                 self.open_tape(&path);
+                continue;
+            }
+            if path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case(STATE_EXTENSION))
+            {
+                state = Some(path);
                 continue;
             }
             match self.roms.open(&path, None) {
@@ -167,6 +214,9 @@ impl App {
         }
         if is_changed {
             self.power_on();
+        }
+        if let Some(state) = state {
+            self.load_state(&state);
         }
     }
 
@@ -242,7 +292,7 @@ impl App {
         self.texture.set(image, options);
     }
 
-    fn show_menu(&mut self, ui: &mut Ui) {
+    fn show_menu(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Machine", |ui| {
                 if ui.button("ROM images…").clicked() {
@@ -256,6 +306,19 @@ impl App {
                     }
                     if ui.button("Hard reset").clicked() {
                         self.power_on();
+                    }
+                    ui.separator();
+                    if ui.button("Save state…").clicked() {
+                        self.save_state(frame);
+                    }
+                    if ui.button("Load state…").clicked() {
+                        let dialog =
+                            rfd::FileDialog::new().set_title("Load a state of the machine");
+                        let dialog =
+                            dialog.add_filter("State", &[STATE_EXTENSION]).set_parent(frame);
+                        if let Some(path) = dialog.pick_file() {
+                            self.load_state(&path);
+                        }
                     }
                 });
                 ui.add_enabled_ui(self.audio.is_some(), |ui| {
@@ -551,7 +614,7 @@ impl eframe::App for App {
 
         self.update_layout(ui.ctx());
         if !is_full_screen(ui.ctx()) {
-            let menu = egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui));
+            let menu = egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui, frame));
             self.menu_height = menu.response.rect.height();
         }
         if self.has_keycaps && self.machine.is_some() && !is_full_screen(ui.ctx()) {
@@ -700,6 +763,33 @@ mod tests {
         window.get_by_label_contains("it has 100 bytes");
         click(&mut window, "Close");
         assert!(window.query_by_label_contains("it has 100 bytes").is_none());
+    }
+
+    /// A state that is saved by a window restores the machine in another one, with its printer.
+    #[test]
+    fn states() {
+        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().has_printer = true;
+        window.state_mut().connect_peripherals();
+        window.run_steps(5);
+        let state = window.state().machine.as_ref().unwrap().save_state();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine.state");
+        std::fs::write(&path, &state).unwrap();
+
+        let mut other = self::window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        assert!(!other.state().has_printer);
+        other.state_mut().is_paused = true;
+        other.state_mut().open_roms([path.clone()]);
+        assert!(other.state().has_printer);
+        assert!(other.state().error.is_none());
+        assert!(state == other.state().machine.as_ref().unwrap().save_state());
+
+        // A state that was saved with other ROMs is refused.
+        let mut other = self::window(&[2 * ROM_SIZE, CHARACTER_ROM_SIZE]);
+        std::fs::write(&path, &state[..state.len() - 1]).unwrap();
+        other.state_mut().open_roms([path]);
+        assert!(other.state().error.is_some());
     }
 
     #[test]
