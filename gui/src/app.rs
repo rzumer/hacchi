@@ -3,6 +3,7 @@
 use crate::audio::Audio;
 use crate::cassette::{self, Cassette};
 use crate::keyboard::HostKeyboard;
+use crate::keycaps::Keycaps;
 use crate::machine::Machine;
 use crate::roms::{Kind, Roms};
 use eframe::egui::{
@@ -31,19 +32,6 @@ const STRETCH: f32 = 1.2;
 
 const FULL_SCREEN_KEY: Key = Key::F11;
 
-/// The keys of the PC-8001 which are not obvious from those of the host.
-const KEYBOARD_HELP: [(&str, &str); 9] = [
-    ("STOP", "End, Pause"),
-    ("HOME CLR", "Home"),
-    ("INS DEL", "Backspace, Delete (Insert with SHIFT)"),
-    ("GRAPH", "Alt"),
-    ("KANA", "Caps Lock (stays down until it is pressed again)"),
-    ("@ [ ]", "The keys to the right of P, and above or next to Enter"),
-    (": ^", "The keys to the right of ; and -"),
-    ("¥", "The key above Tab"),
-    ("f6 to f10", "F6 to F10 (f1 to f5 with SHIFT)"),
-];
-
 /// The state that is saved when the program exits.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -60,6 +48,10 @@ struct Settings {
     has_printer: bool,
     /// Whether a cassette recorder is connected to the machine.
     has_cassette: bool,
+    /// Whether the keyboard of the machine is shown under the picture.
+    has_keycaps: bool,
+    /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
+    bindings: Vec<(winit::keyboard::KeyCode, Option<(usize, usize)>)>,
 }
 
 /// The state of the window.
@@ -85,7 +77,14 @@ pub struct App {
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
     is_rom_window_open: bool,
-    is_keyboard_help_open: bool,
+    has_keycaps: bool,
+    keycaps: Keycaps,
+    /// Whether the user is changing the keys of the host that stand for those of the machine.
+    is_editing_layout: bool,
+    /// A change of the proportions of the picture and of the presence of the keyboard that waits for the window to
+    /// take its new size, so that the picture does not move in between. It comes with the size of the window when it
+    /// was asked for, and the number of frames since.
+    pending_layout: Option<(bool, bool, Option<Vec2>, u8)>,
     /// The height of the menu during the last update.
     menu_height: f32,
     error: Option<String>,
@@ -124,10 +123,14 @@ impl App {
             is_monochrome: settings.is_monochrome,
             picture_scale: 1.0,
             is_rom_window_open: false,
-            is_keyboard_help_open: false,
+            has_keycaps: settings.has_keycaps,
+            keycaps: Keycaps::new(&context.egui_ctx),
+            is_editing_layout: false,
+            pending_layout: None,
             menu_height: 0.0,
             error: None,
         };
+        app.keyboard.borrow_mut().set_bindings(settings.bindings);
         app.open_roms(settings.roms.into_iter().chain(roms));
         app
     }
@@ -199,6 +202,9 @@ impl App {
     /// Starts the machine from its initial state.
     fn power_on(&mut self) {
         self.machine = Machine::new(&self.roms, Instant::now());
+        if let Some((_, characters)) = self.roms.contents() {
+            self.keycaps.set_characters(characters);
+        }
         if let (Some(machine), Some(audio)) = (&mut self.machine, &self.audio) {
             machine.set_sample_rate(audio.sample_rate());
         }
@@ -271,9 +277,9 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.checkbox(&mut self.is_stretched, "4:3 proportions").changed() {
-                    self.resize_window(ui.ctx(), self.picture_scale);
-                    self.update_texture();
+                let (mut is_stretched, has_keycaps) = self.next_layout();
+                if ui.checkbox(&mut is_stretched, "4:3 proportions").changed() {
+                    self.set_layout(ui.ctx(), is_stretched, has_keycaps);
                 }
                 if ui.checkbox(&mut self.is_monochrome, "Monochrome monitor").changed() {
                     self.update_texture();
@@ -310,16 +316,58 @@ impl App {
 
             ui.menu_button("Keyboard", |ui| {
                 ui.checkbox(&mut self.keyboard.borrow_mut().is_kana_locked, "KANA");
-                ui.checkbox(&mut self.is_keyboard_help_open, "Special keys");
+                let (is_stretched, mut has_keycaps) = self.next_layout();
+                if ui.checkbox(&mut has_keycaps, "Show the keyboard").changed() {
+                    self.is_editing_layout &= has_keycaps;
+                    self.set_layout(ui.ctx(), is_stretched, has_keycaps);
+                }
+                if ui.checkbox(&mut self.is_editing_layout, "Edit the layout").changed()
+                    && self.is_editing_layout
+                    && !has_keycaps
+                {
+                    self.set_layout(ui.ctx(), is_stretched, true);
+                }
             });
         });
     }
 
     /// Resizes the window to fit the picture, whose size is multiplied by the given factor.
     fn resize_window(&self, ctx: &Context, scale: f32) {
-        let stretch = if self.is_stretched { STRETCH } else { 1.0 };
-        let size = PICTURE_SIZE * vec2(1.0, stretch) * scale / ctx.pixels_per_point();
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size + vec2(0.0, self.menu_height)));
+        let (is_stretched, has_keycaps) = self.next_layout();
+        let width = PICTURE_SIZE.x * scale / ctx.pixels_per_point();
+        let height = width * content_proportions(is_stretched, has_keycaps) + self.menu_height;
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(width, height)));
+    }
+
+    /// Returns whether the picture is stretched and whether the keyboard is shown, once the change that is under way
+    /// is done.
+    fn next_layout(&self) -> (bool, bool) {
+        let current = (self.is_stretched, self.has_keycaps);
+        self.pending_layout
+            .map_or(current, |(is_stretched, has_keycaps, ..)| (is_stretched, has_keycaps))
+    }
+
+    /// Changes the proportions of the picture and the presence of the keyboard, and resizes the window so that the
+    /// picture keeps its width. The change waits for the window to have its new size.
+    fn set_layout(&mut self, ctx: &Context, is_stretched: bool, has_keycaps: bool) {
+        self.pending_layout = Some((is_stretched, has_keycaps, window_size(ctx), 0));
+        self.resize_window(ctx, self.picture_scale);
+    }
+
+    /// Carries out a change of layout once the window has been resized for it. A window that cannot be resized, such
+    /// as a maximized one, only makes it wait for a few frames.
+    fn update_layout(&mut self, ctx: &Context) {
+        const MAX_FRAMES: u8 = 5;
+
+        let Some((is_stretched, has_keycaps, size, frames)) = &mut self.pending_layout else {
+            return;
+        };
+        *frames += 1;
+        if size.is_none() || window_size(ctx) != *size || *frames > MAX_FRAMES {
+            (self.is_stretched, self.has_keycaps) = (*is_stretched, *has_keycaps);
+            self.pending_layout = None;
+            self.update_texture();
+        }
     }
 
     /// Shows the picture at the center of the window, as large as it can be.
@@ -449,22 +497,6 @@ impl App {
         }
     }
 
-    fn show_keyboard_help(&mut self, ctx: &Context) {
-        egui::Window::new("Special keys")
-            .open(&mut self.is_keyboard_help_open)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label("Other keys are at the same position as on a Japanese keyboard.");
-                egui::Grid::new("keys").num_columns(2).show(ui, |ui| {
-                    for (key, host_keys) in KEYBOARD_HELP {
-                        ui.strong(key);
-                        ui.label(host_keys);
-                        ui.end_row();
-                    }
-                });
-            });
-    }
-
     fn show_error(&mut self, ctx: &Context) {
         let Some(error) = &self.error else { return };
         let is_closed = egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
@@ -486,7 +518,7 @@ impl eframe::App for App {
         keyboard.set_connected(self.machine.is_some() && !is_interface_active);
 
         let Some(machine) = &mut self.machine else { return };
-        machine.set_keyboard(keyboard.state());
+        machine.set_keyboard(keyboard.state(self.keycaps.pressed()));
         drop(keyboard);
 
         let now = Instant::now();
@@ -517,9 +549,23 @@ impl eframe::App for App {
             toggle_full_screen(ui.ctx());
         }
 
+        self.update_layout(ui.ctx());
         if !is_full_screen(ui.ctx()) {
             let menu = egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui));
             self.menu_height = menu.response.rect.height();
+        }
+        if self.has_keycaps && self.machine.is_some() && !is_full_screen(ui.ctx()) {
+            // The keyboard is as wide as the picture, and both are as large as the window lets them be.
+            let available = ui.available_size();
+            let proportions = content_proportions(self.is_stretched, true);
+            let bar_height = if self.is_editing_layout { Keycaps::BAR_HEIGHT } else { 0.0 };
+            let width = available.x.min((available.y - bar_height) / proportions);
+            let height = width * Keycaps::PROPORTIONS + bar_height;
+            let frame = egui::Frame::new();
+            egui::Panel::bottom("keyboard").exact_size(height).frame(frame).show(ui, |ui| {
+                let mut keyboard = self.keyboard.borrow_mut();
+                self.keycaps.show(ui, &mut keyboard, self.is_editing_layout);
+            });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(
             ui,
@@ -536,7 +582,6 @@ impl eframe::App for App {
         }
         self.show_printer_window(ui.ctx(), frame);
         self.show_cassette_window(ui.ctx(), frame);
-        self.show_keyboard_help(ui.ctx());
         self.show_error(ui.ctx());
     }
 
@@ -548,6 +593,8 @@ impl eframe::App for App {
             is_muted: self.is_muted,
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
+            has_keycaps: self.has_keycaps,
+            bindings: self.keyboard.borrow().bindings(),
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
@@ -559,6 +606,18 @@ fn is_full_screen(ctx: &Context) -> bool {
 
 fn toggle_full_screen(ctx: &Context) {
     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!is_full_screen(ctx)));
+}
+
+/// Returns the size of the window, if the host tells it.
+fn window_size(ctx: &Context) -> Option<Vec2> {
+    ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.size()))
+}
+
+/// Returns the height of the picture, and of the keyboard if it is shown, for a width of 1.
+fn content_proportions(is_stretched: bool, has_keycaps: bool) -> f32 {
+    let stretch = if is_stretched { STRETCH } else { 1.0 };
+    let keycaps = if has_keycaps { Keycaps::PROPORTIONS } else { 0.0 };
+    PICTURE_SIZE.y / PICTURE_SIZE.x * stretch + keycaps
 }
 
 /// Returns the largest size of the picture that fits in the given one with its proportions, in pixels.
@@ -696,5 +755,16 @@ mod tests {
         click(&mut window, "Keyboard");
         click(&mut window, "KANA");
         assert!(window.state().keyboard.borrow().is_kana_locked);
+        if window.query_by_label("Show the keyboard").is_none() {
+            click(&mut window, "Keyboard");
+        }
+        click(&mut window, "Show the keyboard");
+        assert!(window.state().has_keycaps);
+        if window.query_by_label("Edit the layout").is_none() {
+            click(&mut window, "Keyboard");
+        }
+        click(&mut window, "Edit the layout");
+        assert!(window.state().is_editing_layout);
+        window.get_by_label_contains("Click a key to see or change");
     }
 }
