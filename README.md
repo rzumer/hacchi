@@ -34,7 +34,7 @@ The `gui` directory has a graphical interface for the emulator. To run it from t
 cargo run --release -p hacchi-gui
 ```
 
-Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The special keys, such as STOP, are listed in the Keyboard menu.
+Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the PC-8001 under the picture: its keys can be clicked, and those that are elsewhere on your keyboard, such as STOP, tell where when the pointer is over them.
 
 ## Testing
 

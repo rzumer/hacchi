@@ -18,7 +18,7 @@ hacchi = { path = ".." }
 rfd = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 # This must be the version that eframe depends on.
-winit = { version = "0.30", default-features = false }
+winit = { version = "0.30", default-features = false, features = ["serde"] }
 
 [dependencies.eframe]
 version = "0.38"
