@@ -7,6 +7,7 @@ mod app;
 mod audio;
 mod keyboard;
 mod machine;
+mod printer;
 mod roms;
 
 use app::App;

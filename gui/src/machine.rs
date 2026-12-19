@@ -59,6 +59,20 @@ impl Machine {
         self.pc8001.speaker().take_samples()
     }
 
+    /// Connects a printer to the machine, or disconnects it.
+    pub fn set_printer(&mut self, is_connected: bool) {
+        match (is_connected, self.pc8001.printer().is_some()) {
+            (true, false) => self.pc8001.connect_printer(),
+            (false, true) => self.pc8001.disconnect_printer(),
+            _ => {}
+        }
+    }
+
+    /// Removes and returns what the printer has printed since the last call.
+    pub fn take_printed(&mut self) -> Vec<u8> {
+        self.pc8001.printer().map(|printer| printer.take_output()).unwrap_or_default()
+    }
+
     /// Returns the color of each dot of the picture.
     pub fn picture(&self) -> &[u8] {
         self.pc8001.monitor().picture()
