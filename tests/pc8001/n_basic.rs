@@ -6,6 +6,7 @@
 use super::*;
 use hacchi::monitor::Monitor;
 use std::{env, fs};
+use test_case::test_case;
 
 /// The address of the text displayed by N-BASIC, with 80 characters and 40 bytes of attributes per row.
 const TEXT_ADDRESS: u16 = 0xF300;
@@ -21,13 +22,21 @@ fn boot() -> Pc8001 {
 
 /// Returns a machine that displays the prompt of N-BASIC, with the given contents in its character generator.
 fn boot_with_characters(characters: &[u8; CHARACTER_ROM_SIZE]) -> Pc8001 {
+    boot_with_configuration(characters, Configuration::default())
+}
+
+/// Returns a machine with the given configuration that displays the prompt of N-BASIC.
+fn boot_with_configuration(
+    characters: &[u8; CHARACTER_ROM_SIZE],
+    configuration: Configuration,
+) -> Pc8001 {
     let path = env::var("N_BASIC_ROM").expect("N_BASIC_ROM must be set to the path of a ROM image");
     let image = fs::read(path).unwrap();
     let mut roms = [None; ROM_SOCKETS];
     for (socket, rom) in roms.iter_mut().zip(image.chunks(ROM_SIZE)) {
         *socket = Some(rom.try_into().unwrap());
     }
-    let mut machine = Pc8001::new(roms, characters);
+    let mut machine = Pc8001::with_configuration(roms, characters, configuration);
     run_frames(&mut machine, 120);
 
     machine
@@ -138,14 +147,15 @@ fn n_basic_expression() {
 }
 
 /// N-BASIC finds 10402 bytes of free memory after it is powered on with 16 KB of RAM (PC-8001・6001ハンドブック,
-/// 朝日ソノラマ, 1982, on `FRE`).
+/// 朝日ソノラマ, 1982, on `FRE`), and 26786 bytes with 32 KB (PC-Techknow 8000).
+#[test_case(Ram::Kb16, "10402"; "16 KB")]
+#[test_case(Ram::Kb32, "26786"; "32 KB")]
 #[ignore]
-#[test]
-fn n_basic_free_memory() {
-    let mut machine = boot();
+fn n_basic_free_memory(ram: Ram, expected: &str) {
+    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], Configuration { ram });
     type_text(&mut machine, "?fre(0)\n");
     let screen = read_screen(&machine);
-    assert!(screen.lines().any(|line| line.trim() == "10402"), "unexpected screen:\n{screen}");
+    assert!(screen.lines().any(|line| line.trim() == expected), "unexpected screen:\n{screen}");
 }
 
 /// A listing followed by its output, which is 4 seconds, demonstrates how slow it is to clear an array with a loop

@@ -82,6 +82,24 @@ fn refused_states() {
     assert_eq!(Err(StateError::Format), other.load_state(&damaged));
     assert!(before == other.save_state());
 
+    // A machine with more RAM refuses it too, and the other way around.
+    let rom: [u8; ROM_SIZE] =
+        std::array::from_fn(|index| program().get(index).copied().unwrap_or(0));
+    let mut large = Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0xAA; CHARACTER_ROM_SIZE],
+        Configuration { ram: Ram::Kb32 },
+    );
+    assert_eq!(Err(StateError::Configuration), large.load_state(&state));
+    run(&mut large, 1000);
+    let large_state = large.save_state();
+    assert!(large_state.len() > state.len() + 0x3000);
+    assert_eq!(Err(StateError::Configuration), machine.load_state(&large_state));
+    // It restores its own state, with both banks of RAM.
+    run(&mut large, 1000);
+    assert_eq!(Ok(()), large.load_state(&large_state));
+    assert!(large_state == large.save_state());
+
     // The contents of the ROMs are not in the state.
     let rom = program();
     assert!(!state.windows(rom.len()).any(|bytes| bytes == rom));
