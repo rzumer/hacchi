@@ -158,6 +158,10 @@ fn printer() {
         machine.step();
     }
     assert_eq!(b"A\r".to_vec(), machine.printer().unwrap().take_output());
+
+    // The printer can be taken away.
+    machine.disconnect_printer();
+    assert!(machine.printer().is_none());
 }
 
 /// A byte that the USART sends through the cassette interface comes back when the output of the interface is connected

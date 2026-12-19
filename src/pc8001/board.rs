@@ -505,6 +505,10 @@ impl Board {
         self.printer = Some(Printer::new(Clock::CPU_EDGES_PER_SECOND));
     }
 
+    pub fn disconnect_printer(&mut self) {
+        self.printer = None;
+    }
+
     pub fn printer(&mut self) -> Option<&mut Printer> {
         self.printer.as_mut()
     }

@@ -128,6 +128,11 @@ impl Pc8001 {
         self.board.connect_printer();
     }
 
+    /// Disconnects the printer, along with what it has yet to print.
+    pub fn disconnect_printer(&mut self) {
+        self.board.disconnect_printer();
+    }
+
     /// Returns the printer, if one is connected, in order to take what it has received.
     pub fn printer(&mut self) -> Option<&mut Printer> {
         self.board.printer()
