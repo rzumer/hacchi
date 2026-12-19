@@ -185,6 +185,7 @@ impl Area {
 pub enum Mode {
     #[default]
     Stop,
+    /// Plays the tape from its current position, and stops at its end.
     Play,
     /// Records over the tape from its current position, for as long as it lasts. What comes after on the tape stays.
     Record,
@@ -294,6 +295,11 @@ impl Recorder {
                     }
                     self.time -= interval;
                     self.interval += 1;
+                }
+                // The recorder stops by itself at the end of the tape.
+                if self.interval >= self.tape.intervals.len() {
+                    self.time = 0;
+                    self.mode = Mode::Stop;
                 }
             }
             Mode::Record => {
@@ -431,6 +437,11 @@ mod tests {
         recorder.set_mode(Mode::Play);
         assert!(recorder.advance(49, true, false));
         assert!(!recorder.advance(1, true, false));
+
+        // It stops at the end of the tape.
+        recorder.advance(1000, true, false);
+        assert_eq!(Mode::Stop, recorder.mode());
+        assert_eq!(recorder.tape().duration(), recorder.position());
 
         // A recording that ends where the tape has the same level, which it extends, then one that goes past the end of
         // the tape.
