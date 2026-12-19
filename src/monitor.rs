@@ -1,12 +1,24 @@
 //! An emulator of a color monitor with digital inputs, such as those of the NEC PC-8001.
 //!
-//! The position of the beam only depends on the synchronization signals, so programs that alter the timing of the screen
-//! move or distort the picture.
+//! The beam is deflected by two oscillators, which run on their own and are only kept in step by the synchronization
+//! signals. Programs that alter the timing of the screen therefore move or distort the picture, and the horizontal
+//! oscillator takes many lines to follow a change, which makes the picture sway.
+//!
+//! No schematic of NEC's monitors was found, so the characteristics of the oscillators are those of typical designs of
+//! the time:
+//! - AN921: Motorola application note AN921, "Horizontal APC/AFC Loops" (1984), whose standard circuit around the
+//!   MC1391 gives the horizontal loop.
+//! - Philips: the data sheets of the TDA2577A and TDA2654S (Philips data handbook IC02b, 1986), for the vertical
+//!   oscillator.
+//!
+//! The author of the j80 emulator reports that the same program makes the picture sway gently on one monitor, and
+//! thrash about on others (<http://upd780c1.g1.xrea.com/pc-8001/j80-23.html>). A single set of characteristics cannot
+//! account for that.
 
 /// A monitor, whose inputs are sampled for every dot of the picture.
 ///
-/// Colors are made of 3 bits: blue (bit 0), red (bit 1) and green (bit 2). This is the order of the color codes of
-/// N-BASIC.
+/// Dots are expected at the rate of the PC-8001, 14.31818 MHz. Colors are made of 3 bits: blue (bit 0), red (bit 1) and
+/// green (bit 2). This is the order of the color codes of N-BASIC.
 ///
 /// The area covered by the screen is arbitrary, since it depends on the model and on its settings. Here, it is centered
 /// on the pictures of N-BASIC as the PC-8001 emulator outputs them: those of 20 rows are 4 lines lower than those of
@@ -14,12 +26,24 @@
 pub struct Monitor {
     /// The colors of the picture, from left to right, then from top to bottom
     picture: Vec<u8>,
-    /// The number of dots displayed since the beginning of HSYNC
-    dot: usize,
-    /// The number of lines displayed since the beginning of VSYNC
-    line: usize,
     hsync: bool,
     vsync: bool,
+
+    /// The position of the horizontal oscillator within its period in dots, which is that of the beam on its line.
+    phase: f64,
+    /// The period of the horizontal oscillator in dots.
+    period: f64,
+    /// The output of the phase detector in Hz, after the capacitor of the loop filter.
+    filtered_error: f64,
+    /// The number of dots since the loop filter was last updated.
+    filter_dots: u32,
+    /// Whether HSYNC has begun during the current period of the oscillator.
+    is_line_synchronized: bool,
+
+    /// The number of lines displayed since the beginning of the vertical retrace.
+    line: usize,
+    /// The number of dots since the beginning of the vertical retrace, which is the position of the vertical oscillator.
+    frame_dots: u32,
 }
 
 impl Monitor {
@@ -28,22 +52,51 @@ impl Monitor {
     /// The height of the picture in lines.
     pub const HEIGHT: usize = 224;
 
-    /// The position of the picture from the beginning of the synchronization signals.
-    const LEFT: usize = 136;
+    /// The position of the picture from the beginning of the retraces.
+    const LEFT: usize = 134;
     const TOP: usize = 31;
 
-    /// The duration of lines and frames in the absence of synchronization signals. Monitors start the retrace on their
-    /// own in that case, after a duration which is longer than usual.
-    const MAX_DOTS: usize = 1000;
-    const MAX_LINES: usize = 350;
+    /// The frequency of dots in Hz.
+    const DOT_FREQUENCY: f64 = 4.0 * 315_000_000.0 / 88.0;
+
+    /// The frequency of the horizontal oscillator when it is left to itself, in Hz. NEC specifies its color monitors
+    /// for 15.75 kHz, "adjusted to 15.909 kHz", which is a period of 900 dots (advertisement for the PC-8042 and
+    /// PC-8043, ASCII, October 1980). The PC-8001 normally outputs lines of 896 dots.
+    const HORIZONTAL_FREQUENCY: f64 = Self::DOT_FREQUENCY / 900.0;
+
+    /// The gain of the horizontal loop: the change of frequency in Hz for a phase error of one radian (AN921).
+    const LOOP_GAIN: f64 = 7040.0;
+    /// The largest change of frequency that the phase detector can ask for, in Hz. The loop cannot hold onto a signal
+    /// that is further away from the frequency of the oscillator (AN921).
+    const HOLD_RANGE: f64 = 1000.0;
+    /// The width in seconds of the interval around the retrace where the phase detector works as intended. It is that
+    /// of a synchronization pulse with the MC1391 (AN921). Elsewhere, its output decreases with the distance instead.
+    const DETECTOR_WIDTH: f64 = 4.7e-6;
+    /// The time constants of the loop filter in seconds: a capacitor of 1 µF which is charged through 150 kΩ and
+    /// 3.3 kΩ, the latter of which lets part of the phase error through at once (AN921). They make the loop resonate
+    /// at 85 Hz with a damping coefficient of 0.8.
+    const FILTER_TIME: f64 = 1e-6 * (150e3 + 3.3e3);
+    const FILTER_LEAD_TIME: f64 = 1e-6 * 3.3e3;
+
+    /// The period of the vertical oscillator when it is left to itself, in dots. It is set below the frequency of
+    /// the signal, which is nominally 60 Hz for NEC's monitors: 46 Hz for a signal of 50 Hz (Philips).
+    const VERTICAL_PERIOD: u32 = (Self::DOT_FREQUENCY / (60.0 * 46.0 / 50.0)) as u32;
+    /// The earliest that VSYNC can start the vertical retrace, in dots. The oscillator follows frequencies that are up
+    /// to 22% above its own (Philips), and ignores pulses that come any sooner.
+    const VERTICAL_LOCK_PERIOD: u32 = (Self::VERTICAL_PERIOD as f64 / 1.22) as u32;
 
     pub fn new() -> Self {
         Self {
             picture: vec![0; Self::WIDTH * Self::HEIGHT],
-            dot: 0,
-            line: 0,
             hsync: false,
             vsync: false,
+            phase: 0.0,
+            period: Self::DOT_FREQUENCY / Self::HORIZONTAL_FREQUENCY,
+            filtered_error: 0.0,
+            filter_dots: 0,
+            is_line_synchronized: false,
+            line: 0,
+            frame_dots: 0,
         }
     }
 
@@ -53,31 +106,57 @@ impl Monitor {
     }
 
     /// Displays successive dots, for the duration of which the synchronization signals do not change.
-    pub fn display(&mut self, colors: &[u8], hsync: bool, vsync: bool) {
+    pub fn display(&mut self, mut colors: &[u8], hsync: bool, vsync: bool) {
         let was_hsync = std::mem::replace(&mut self.hsync, hsync);
-        if hsync && !was_hsync || self.dot >= Self::MAX_DOTS {
-            self.begin_line();
+        if hsync && !was_hsync {
+            self.synchronize_line();
         }
         let was_vsync = std::mem::replace(&mut self.vsync, vsync);
-        if vsync && !was_vsync || self.line >= Self::MAX_LINES {
+        let is_triggered = vsync && !was_vsync && self.frame_dots >= Self::VERTICAL_LOCK_PERIOD;
+        if is_triggered || self.frame_dots >= Self::VERTICAL_PERIOD {
             self.begin_frame();
         }
 
-        // The left edge of the picture may be reached in the middle of these dots.
-        let hidden_dots = Self::LEFT.saturating_sub(self.dot).min(colors.len());
-        self.dot += hidden_dots;
-        if let Some(line) = self.beam() {
-            line.iter_mut().zip(&colors[hidden_dots..]).for_each(|(dot, color)| *dot = *color);
+        self.frame_dots += colors.len() as u32;
+        self.filter_dots += colors.len() as u32;
+        while !colors.is_empty() {
+            // Display dots up to the end of the line at most.
+            let remaining = (self.period - self.phase).ceil().max(1.0) as usize;
+            let (line_colors, rest) = colors.split_at(remaining.min(colors.len()));
+            self.display_on_line(line_colors);
+            colors = rest;
+
+            self.phase += line_colors.len() as f64;
+            if self.phase >= self.period {
+                self.phase -= self.period;
+                self.begin_line();
+            }
         }
-        self.dot += colors.len() - hidden_dots;
     }
 
-    /// Starts the horizontal retrace. The rest of the line is left black, as the beam does not reach it.
-    fn begin_line(&mut self) {
-        if let Some(line) = self.beam() {
-            line.fill(0);
+    /// Displays dots that all fit on the current line.
+    fn display_on_line(&mut self, colors: &[u8]) {
+        let row = self.line.wrapping_sub(Self::TOP);
+        if row >= Self::HEIGHT {
+            return;
         }
-        self.dot = 0;
+
+        // Both ends of the picture may be reached in the middle of these dots.
+        let position = self.phase as usize;
+        let hidden_dots = Self::LEFT.saturating_sub(position).min(colors.len());
+        let column = (position + hidden_dots).saturating_sub(Self::LEFT).min(Self::WIDTH);
+        let line = &mut self.picture[row * Self::WIDTH + column..(row + 1) * Self::WIDTH];
+        line.iter_mut().zip(&colors[hidden_dots..]).for_each(|(dot, color)| *dot = *color);
+    }
+
+    /// Starts the horizontal retrace, at the end of a period of the oscillator.
+    fn begin_line(&mut self) {
+        // The phase detector only outputs a current during a pulse. Without one, the capacitor of the loop filter
+        // discharges through its resistors, which is what an error of 0 Hz amounts to, and the oscillator goes back
+        // to its own frequency within a few tenths of a second.
+        if !std::mem::take(&mut self.is_line_synchronized) {
+            self.update_frequency(0.0);
+        }
         self.line += 1;
     }
 
@@ -88,18 +167,45 @@ impl Monitor {
             rest.fill(0);
         }
         self.line = 0;
+        self.frame_dots = 0;
     }
 
-    /// Returns the dots from the position of the beam to the end of the line, if it is inside of the picture.
-    fn beam(&mut self) -> Option<&mut [u8]> {
-        let column = self.dot.wrapping_sub(Self::LEFT);
-        let row = self.line.wrapping_sub(Self::TOP);
-        if column >= Self::WIDTH || row >= Self::HEIGHT {
-            return None;
-        }
+    /// Compares the phase of the horizontal oscillator with a synchronization pulse that has just begun, and adjusts
+    /// its frequency to bring its retrace closer to the pulse.
+    fn synchronize_line(&mut self) {
+        // The time by which the oscillator is ahead of the pulse.
+        let lead =
+            if self.phase < self.period / 2.0 { self.phase } else { self.phase - self.period };
+        let lead = lead / Self::DOT_FREQUENCY;
+        let line_time = self.period / Self::DOT_FREQUENCY;
 
-        let start = row * Self::WIDTH;
-        Some(&mut self.picture[start + column..start + Self::WIDTH])
+        // The phase detector compares the pulse with a sawtooth that is made from the retrace of the oscillator. Its
+        // output is proportional to the error on the steep side of the sawtooth, up to a limit. On the other side,
+        // which takes up the rest of the line, it goes all the way to the opposite limit (AN921, figure 7).
+        let half_width = Self::DETECTOR_WIDTH / 2.0;
+        let error = if lead.abs() <= half_width {
+            let radians = std::f64::consts::TAU * lead / line_time;
+            (Self::LOOP_GAIN * radians).clamp(-Self::HOLD_RANGE, Self::HOLD_RANGE)
+        } else {
+            let distance = (lead.abs() - half_width) / (line_time - Self::DETECTOR_WIDTH);
+            lead.signum() * Self::HOLD_RANGE * (1.0 - 2.0 * distance)
+        };
+
+        self.is_line_synchronized = true;
+        self.update_frequency(error);
+    }
+
+    /// Passes the output of the phase detector in Hz through the loop filter, and sets the frequency of the horizontal
+    /// oscillator accordingly.
+    fn update_frequency(&mut self, error: f64) {
+        let elapsed_time = f64::from(std::mem::take(&mut self.filter_dots)) / Self::DOT_FREQUENCY;
+        self.filtered_error +=
+            (error - self.filtered_error) * (1.0 - (-elapsed_time / Self::FILTER_TIME).exp());
+        let lead = Self::FILTER_LEAD_TIME / Self::FILTER_TIME * (error - self.filtered_error);
+
+        // An oscillator that is ahead of the pulses has to slow down.
+        let frequency = Self::HORIZONTAL_FREQUENCY - self.filtered_error - lead;
+        self.period = Self::DOT_FREQUENCY / frequency;
     }
 }
 
@@ -113,52 +219,118 @@ impl Default for Monitor {
 mod tests {
     use super::*;
 
-    /// Displays a white line, which starts with HSYNC, then ends after the given number of dots.
+    const LINE_DOTS: usize = 896;
+    const FRAME_LINES: usize = 256;
+    /// The position of a white dot on each line, from the beginning of HSYNC.
+    const MARK: usize = 400;
+
+    /// Displays a line that begins with HSYNC, and that is black but for a white dot.
     fn display_line(monitor: &mut Monitor, dots: usize, vsync: bool) {
-        monitor.display(&[7; 64], true, vsync);
-        for _ in 64..dots {
-            monitor.display(&[7], false, vsync);
-        }
+        let mut colors = vec![0; dots];
+        colors[MARK] = 7;
+        monitor.display(&colors[..64], true, vsync);
+        monitor.display(&colors[64..], false, vsync);
     }
 
-    /// Displays a white frame, which starts with VSYNC, then ends after the given number of lines.
-    fn display_frame(monitor: &mut Monitor, dots: usize, lines: usize) {
-        for line in 0..lines {
-            display_line(monitor, dots, line < 8);
-        }
-    }
-
-    /// The beam only reaches part of the screen if lines and frames are too short.
-    #[test]
-    fn short_frame() {
-        const DOTS: usize = 600;
-        const LINES: usize = 200;
-
-        let mut monitor = Monitor::new();
-        // The first line of a frame lasts until the next HSYNC, so the first frame is one line late.
-        display_frame(&mut monitor, 900, 260);
-        assert!(monitor.picture().iter().all(|color| *color == 7));
-        for _ in 0..2 {
-            display_frame(&mut monitor, DOTS, LINES);
-        }
-        display_line(&mut monitor, DOTS, true);
-
-        for (index, color) in monitor.picture().iter().enumerate() {
-            let (column, row) = (index % Monitor::WIDTH, index / Monitor::WIDTH);
-            let is_reached = column < DOTS - Monitor::LEFT && row < LINES - Monitor::TOP;
-            assert_eq!(if is_reached { 7 } else { 0 }, *color, "column {column}, row {row}");
-        }
-    }
-
-    /// The beam still goes through the whole screen without synchronization signals.
-    #[test]
-    fn no_synchronization() {
-        let mut monitor = Monitor::new();
-        for color in [7, 1] {
-            for _ in 0..Monitor::MAX_DOTS * Monitor::MAX_LINES / 8 {
-                monitor.display(&[color; 8], false, false);
+    /// Displays frames that begin with VSYNC.
+    fn display_frames(monitor: &mut Monitor, frames: usize, lines: usize) {
+        for _ in 0..frames {
+            for line in 0..lines {
+                display_line(monitor, LINE_DOTS, line < 8);
             }
-            assert!(monitor.picture().iter().all(|dot| *dot == color));
         }
+    }
+
+    /// Returns the column of the white dot on each row of the picture.
+    fn marks(monitor: &Monitor) -> Vec<Option<usize>> {
+        monitor
+            .picture()
+            .chunks(Monitor::WIDTH)
+            .map(|row| row.iter().position(|c| *c == 7))
+            .collect()
+    }
+
+    /// The number of frames after which the horizontal oscillator has locked onto a regular signal. It takes up to
+    /// 1500 lines, depending on where it starts from.
+    const LOCK_FRAMES: usize = 8;
+
+    /// The picture is steady once the oscillators have locked onto regular signals.
+    #[test]
+    fn lock() {
+        let mut monitor = Monitor::new();
+        display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
+        let expected = Some(MARK - Monitor::LEFT - 2);
+        assert!(marks(&monitor).iter().all(|mark| *mark == expected), "{:?}", marks(&monitor));
+    }
+
+    /// After HSYNC is delayed for good, the picture is off by the whole delay on the next line, then returns to its
+    /// place like a loop that resonates at 85 Hz with a damping ratio of 0.89 (AN921): it gets there after 1.9 ms, or
+    /// 31 lines, overshoots by 16% of the delay after 3.9 ms, or 62 lines, and settles. This holds for a delay that
+    /// the phase detector can measure in full, which is up to 20 dots.
+    #[test]
+    fn phase_step() {
+        const DELAY: i32 = 20;
+        const STEP_LINE: usize = 40;
+
+        let mut monitor = Monitor::new();
+        display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
+        for line in 0..FRAME_LINES {
+            let dots = if line == STEP_LINE { LINE_DOTS + DELAY as usize } else { LINE_DOTS };
+            display_line(&mut monitor, dots, line < 8);
+        }
+
+        let marks = marks(&monitor);
+        let steady = marks[0].unwrap() as i32;
+        // The shift of the picture, a number of lines after the first one that is delayed.
+        let first = marks.iter().position(|mark| *mark != marks[0]).unwrap();
+        let shift = |lines: usize| marks[first + lines].unwrap() as i32 - steady;
+
+        assert_eq!(DELAY, shift(0));
+        assert!((DELAY - 2..DELAY).contains(&shift(1)), "{}", shift(1));
+        let crossing = (0..100).find(|lines| shift(*lines) <= 0).unwrap();
+        assert!((29..=33).contains(&crossing), "{crossing}");
+        let overshoot = (0..150).map(shift).min().unwrap();
+        assert!((-4..=-3).contains(&overshoot), "{overshoot}");
+        assert_eq!(overshoot, shift(62));
+        assert!(shift(180).abs() <= 1, "{}", shift(180));
+    }
+
+    /// The horizontal oscillator runs at its own frequency without HSYNC, so the lines of the signal drift.
+    #[test]
+    fn no_horizontal_synchronization() {
+        let mut monitor = Monitor::new();
+        for _ in 0..2 * FRAME_LINES {
+            let mut colors = [0; LINE_DOTS];
+            colors[MARK] = 7;
+            monitor.display(&colors, false, false);
+        }
+        // Lines of 896 dots gain 4 dots on a period of 900 dots.
+        let marks: Vec<_> = marks(&monitor).into_iter().flatten().collect();
+        assert!(marks.len() > 100);
+        assert!(marks.windows(2).all(|pair| pair[0] + 896 - 900 == pair[1] || pair[1] > pair[0]));
+        assert!(marks.windows(2).any(|pair| pair[0] + 896 - 900 == pair[1]));
+    }
+
+    /// VSYNC only starts the vertical retrace if it comes late enough. Otherwise, the oscillator runs at its own
+    /// frequency, and the picture rolls.
+    #[test_case::test_case(256, true; "62 Hz")]
+    #[test_case::test_case(300, false; "53 Hz")]
+    #[test_case::test_case(200, false; "80 Hz")]
+    fn vertical_lock(lines: usize, is_locked: bool) {
+        let mut monitor = Monitor::new();
+        display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
+        let mut tops = vec![];
+        for _ in 0..6 {
+            // Only the first line after VSYNC has a white dot.
+            for line in 0..lines {
+                let mut colors = vec![0; LINE_DOTS];
+                colors[MARK] = if line == 40 { 7 } else { 0 };
+                monitor.display(&colors[..64], true, line < 8);
+                monitor.display(&colors[64..], false, line < 8);
+            }
+            tops.push(marks(&monitor).iter().position(|mark| mark.is_some()));
+        }
+        let is_steady = tops[2..].windows(2).all(|pair| pair[0] == pair[1] && pair[0].is_some());
+        assert_eq!(is_locked, is_steady, "{tops:?}");
     }
 }

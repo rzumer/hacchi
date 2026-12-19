@@ -4,6 +4,7 @@
 //! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
 
 use super::*;
+use hacchi::monitor::Monitor;
 use std::{env, fs};
 
 /// The address of the text displayed by N-BASIC, with 80 characters and 40 bytes of attributes per row.
@@ -15,13 +16,18 @@ const SHIFT: (usize, usize) = (8, 6);
 
 /// Returns a machine that displays the prompt of N-BASIC.
 fn boot() -> Pc8001 {
+    boot_with_characters(&[0; CHARACTER_ROM_SIZE])
+}
+
+/// Returns a machine that displays the prompt of N-BASIC, with the given contents in its character generator.
+fn boot_with_characters(characters: &[u8; CHARACTER_ROM_SIZE]) -> Pc8001 {
     let path = env::var("N_BASIC_ROM").expect("N_BASIC_ROM must be set to the path of a ROM image");
     let image = fs::read(path).unwrap();
     let mut roms = [None; ROM_SOCKETS];
     for (socket, rom) in roms.iter_mut().zip(image.chunks(ROM_SIZE)) {
         *socket = Some(rom.try_into().unwrap());
     }
-    let mut machine = Pc8001::new(roms, &[0; CHARACTER_ROM_SIZE]);
+    let mut machine = Pc8001::new(roms, characters);
     run_frames(&mut machine, 120);
 
     machine
@@ -60,6 +66,8 @@ fn key(character: char) -> ((usize, usize), bool) {
             ((2 + position / 8, position % 8), false)
         }
         '0'..='7' => ((6, offset_from('0')), false),
+        '8'..='9' => ((7, offset_from('8')), false),
+        '-' => ((5, 7), false),
         '"' => ((6, 2), true),
         '$' => ((6, 4), true),
         '(' => ((7, 0), true),
@@ -199,4 +207,51 @@ fn n_basic_beep() {
     let duration = (last - first) as f64 / 48_000.0;
     assert!((periods as f64 / duration - 2400.0).abs() < 10.0, "{periods} periods in {duration} s");
     assert!((duration - 0.4).abs() < 0.02, "{duration} s");
+}
+
+/// Returns the position of the left edge of the picture on each of its lines, with characters that are entirely lit.
+fn left_edges(machine: &Pc8001) -> Vec<usize> {
+    let rows = machine.monitor().picture().chunks(Monitor::WIDTH);
+    rows.filter_map(|row| row.iter().position(|color| *color != 0)).collect()
+}
+
+/// "ムカデ・シミュレーション" by Takehiro Ichinose (ASCII, September 1982, p. 190) makes part of the picture sway from side
+/// to side by turning the synchronization of the character clock on and off, with spaces to set the pace. Its loop is
+/// reduced to what the j80 emulator comes with as a sample. Each line is a dot longer while the synchronization is on,
+/// which the horizontal oscillator of the monitor follows with a delay.
+#[ignore]
+#[test]
+fn n_basic_sway() {
+    /// The position of the STOP key in the keyboard matrix.
+    const STOP: (usize, usize) = (9, 0);
+
+    let mut machine = boot_with_characters(&[0xFF; CHARACTER_ROM_SIZE]);
+    type_text(&mut machine, "100 defint a-z:width 80,20:console 1,25,0,1:print chr$(12)\n");
+    type_text(&mut machine, "300 out 65,8:            out 65,0:              goto 300\n");
+    type_text(&mut machine, "run\n");
+
+    run_frames(&mut machine, 60);
+    let first = left_edges(&machine);
+    run_frames(&mut machine, 1);
+    let second = left_edges(&machine);
+    // The loop does not keep pace with the frames, so the bends move.
+    assert_ne!(first, second);
+
+    // The picture is steady again once the program is interrupted.
+    for is_pressed in [true, false] {
+        machine.keyboard().set_key(STOP.0, STOP.1, is_pressed);
+        run_frames(&mut machine, 20);
+    }
+    // The cursor hides the first character of a row, which moves the edge by a whole character there.
+    let steady = left_edges(&machine);
+    assert!(steady.iter().all(|edge| *edge == steady[0] || *edge == steady[0] + 8), "{steady:?}");
+
+    for edges in [&first, &second] {
+        let (min, max) = (*edges.iter().min().unwrap(), *edges.iter().max().unwrap());
+        assert!((6..30).contains(&(max - min)), "{edges:?}");
+        assert!(min < steady[0] && steady[0] < max, "{edges:?}");
+        // The picture bends by a dot per line at most, instead of being torn. Each row ends with 2 blank lines, which
+        // do not have an edge.
+        assert!(edges.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 3), "{edges:?}");
+    }
 }
