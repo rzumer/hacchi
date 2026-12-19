@@ -10,7 +10,6 @@
 //!
 //! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well.
 //! The following parts are not emulated yet, and behave as if nothing were connected to them:
-//! - the serial connector
 //! - the expansion bus, which is the only source of interrupts
 //!
 //! The delays of the chips and the timing of dynamic memory are not emulated either: signals change on the edges of
@@ -30,6 +29,7 @@ use crate::printer::Printer;
 use crate::speaker::Speaker;
 use board::Board;
 pub use keyboard::Keyboard;
+pub use serial::{SerialInputs, SerialOutputs, SerialRate};
 pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
 
 /// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.
@@ -130,6 +130,22 @@ impl Pc8001 {
     /// Returns the printer, if one is connected, in order to take what it has received.
     pub fn printer(&mut self) -> Option<&mut Printer> {
         self.board.printer()
+    }
+
+    /// Sets the lines of the serial connector that the machine reads. They are all high until then, as when nothing is
+    /// connected.
+    pub fn set_serial_inputs(&mut self, inputs: SerialInputs) {
+        self.board.set_serial_inputs(inputs);
+    }
+
+    /// Returns the lines of the serial connector that the machine drives.
+    pub fn serial_outputs(&self) -> SerialOutputs {
+        self.board.serial_outputs()
+    }
+
+    /// Sets the jumper that selects the rate of the serial connector.
+    pub fn set_serial_rate(&mut self, rate: SerialRate) {
+        self.board.set_serial_rate(rate);
     }
 
     /// Returns the signal that the cassette interface sends to a recorder, which is high or low.
