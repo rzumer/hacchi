@@ -7,6 +7,7 @@ pub mod monitor;
 pub mod pc8001;
 pub mod printer;
 pub mod speaker;
+pub mod tape;
 pub mod usart;
 
 // Test utilities are shared between unit and integration tests.
