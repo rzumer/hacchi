@@ -352,3 +352,46 @@ fn n_basic_printer() {
     output.extend(machine.printer().unwrap().take_output());
     assert_eq!(b"hacchi 42 \r\n".to_vec(), output);
 }
+
+/// A cassette recorder records what `CSAVE` sends. The tape holds the bytes that Enri describes for a program: its
+/// name after ten D3h, then its lines, which end with zeros. It can be written to a T88 image, and `CLOAD` reads the
+/// tape that the image describes.
+#[ignore]
+#[test]
+fn n_basic_tape_image() {
+    use hacchi::tape::{Mode, Recorder, Tape};
+
+    /// Runs a cassette command with a recorder, which is told about every instruction.
+    fn run_recorder(machine: &mut Pc8001, recorder: &mut Recorder) {
+        let mut last = 0;
+        run_tape(machine, |machine, time| {
+            let (motor, output) = (machine.is_tape_motor_on(), machine.tape_output());
+            let input = recorder.advance((time - last) as u32, motor, output);
+            machine.set_tape_input(input);
+            last = time;
+        });
+    }
+
+    let mut machine = boot();
+    type_text(&mut machine, "10 print 6*7\n");
+    type_text(&mut machine, "csave \"abc\"");
+    let mut recorder = Recorder::default();
+    recorder.set_mode(Mode::Record);
+    run_recorder(&mut machine, &mut recorder);
+
+    let bytes = recorder.tape().bytes();
+    assert_eq!([&[0xD3; 10][..], b"abc\0\0\0"].concat(), bytes[..16]);
+    assert_eq!([0; 12], bytes[bytes.len() - 12..]);
+
+    let image = recorder.tape().to_t88();
+    let mut recorder = Recorder::new(Tape::from_t88(&image).unwrap());
+    recorder.set_mode(Mode::Play);
+    let mut machine = boot();
+    type_text(&mut machine, "cload \"abc\"");
+    run_recorder(&mut machine, &mut recorder);
+
+    type_text(&mut machine, "run\n");
+    run_frames(&mut machine, 30);
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+}
