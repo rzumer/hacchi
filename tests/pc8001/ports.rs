@@ -2,6 +2,7 @@
 
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
+use hacchi::pc8001::{SerialInputs, SerialRate};
 use test_case::test_case;
 
 /// Runs a program, then returns the value of the A register.
@@ -192,6 +193,57 @@ fn cassette_loopback(settings: u8) {
         assert!(machine.elapsed_cycles() < 3_993_600, "nothing was received");
     }
     assert_eq!(BYTE, machine.cpu().registers[SingleRegisterType::A]);
+}
+
+/// A byte that the USART sends through the serial connector comes back when its data lines are connected to each
+/// other, at the rate of the jumper. Bit 5 of port 30 selects the connector, whose CD line is then bit 2 of port 40.
+#[test_case(SerialRate::Baud300, 300)]
+#[test_case(SerialRate::Baud4800, 4800)]
+fn serial_loopback(rate: SerialRate, baud_rate: u64) {
+    const BYTE: u8 = 0xA5;
+    const USART_DATA: u8 = 0x20;
+    const USART_CONTROL: u8 = 0x21;
+
+    #[rustfmt::skip]
+    let program = [
+        &out(0x30, 0x20)[..],
+        // Reset the USART, set it for 8 bits, 2 stop bits and a clock of 16 times the rate, and enable it.
+        &out(USART_CONTROL, 0x0E), &out(USART_CONTROL, 0x40), &out(USART_CONTROL, 0xCE), &out(USART_CONTROL, 0x15),
+        // Wait for about 30 ms, so that the receiver sees an idle line, then discard what it received.
+        &[0x21, 0x00, 0x10, 0x2B, 0x7C, 0xB5, 0x20, 0xFB], // LD HL, 0x1000; DEC HL; LD A, H; OR L; JR NZ, -5
+        &[0xDB, USART_DATA],
+        &out(USART_DATA, BYTE),
+        &[0xDB, USART_CONTROL, 0xE6, 0x02, 0x28, 0xFA], // IN A, (0x21); AND 2; JR Z, -6
+        &[0xDB, 0x40, 0x32, 0x00, 0xC0], // IN A, (0x40); LD (0xC000), A
+        &[0xDB, USART_DATA, HALT],
+    ]
+    .concat();
+
+    let mut machine = machine(&program);
+    machine.set_serial_rate(rate);
+    // The time for which the data line is low, which begins with the start bit.
+    let mut spacing_cycles = 0;
+    while !machine.cpu().pins.halt.get() {
+        let start = machine.elapsed_cycles();
+        machine.step();
+        let outputs = machine.serial_outputs();
+        machine.set_serial_inputs(SerialInputs {
+            rxd: outputs.txd,
+            cd: false,
+            ..Default::default()
+        });
+        // The line is high for a 0.
+        if outputs.txd {
+            spacing_cycles += machine.elapsed_cycles() - start;
+        }
+        assert!(machine.elapsed_cycles() < 3_993_600, "nothing was received");
+    }
+    assert_eq!(BYTE, machine.cpu().registers[SingleRegisterType::A]);
+    assert_eq!(0, machine.peek(0xC000) & 0b100);
+
+    // The byte has 4 bits at 0, as does its start bit.
+    let bit_cycles = 3_993_600 / baud_rate;
+    assert!(spacing_cycles.abs_diff(5 * bit_cycles) < bit_cycles / 8, "{spacing_cycles}");
 }
 
 /// Sets the time of the calendar, then reads it back. Its inputs are spread over ports 10 and 40.

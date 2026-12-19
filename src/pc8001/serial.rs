@@ -30,10 +30,54 @@ enum Channel {
     Unused,
 }
 
-/// The USART, and the circuits that connect it to a cassette recorder.
+/// The rate of the serial connector, which a jumper selects among the outputs of the divider (CN8), from the first one
+/// at 76.8 kHz. The USART divides it by 16, or by 64 for a quarter of these rates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SerialRate {
+    Baud4800,
+    Baud2400,
+    Baud1200,
+    Baud600,
+    /// The setting of a new machine (PC-8001・6001ハンドブック, p. 90).
+    #[default]
+    Baud300,
+}
+
+/// The lines of the serial connector that the machine reads, as their levels on the connector. They are all high when
+/// nothing is connected: resistors pull up CTS, DSR and CD (R49, R45 and R73), and RxD is left floating.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SerialInputs {
+    /// The data, which is low for a 1, and when the line is idle.
+    pub rxd: bool,
+    /// Lets the machine send data when it is high.
+    pub cts: bool,
+    /// Bit 7 of the status of the USART.
+    pub dsr: bool,
+    /// Bit 2 of port 40, while the serial connector is selected.
+    pub cd: bool,
+}
+
+impl Default for SerialInputs {
+    fn default() -> Self {
+        Self { rxd: true, cts: true, dsr: true, cd: true }
+    }
+}
+
+/// The lines of the serial connector that the machine drives, as their levels on the connector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SerialOutputs {
+    /// The data, which is low for a 1, and when the line is idle.
+    pub txd: bool,
+    /// High while the USART requests to send.
+    pub rts: bool,
+    /// High while the USART is ready.
+    pub dtr: bool,
+}
+
+/// The USART, and the circuits that connect it to a cassette recorder and to the serial connector.
 ///
-/// Data is recorded as a tone of 2400 Hz for a 1, and of 1200 Hz for a 0. The serial connector is not emulated yet, and
-/// behaves as if nothing were connected to it.
+/// Data is recorded on tape as a tone of 2400 Hz for a 1, and of 1200 Hz for a 0. The lines of the connector go through
+/// inverters, at the levels of the logic chips of the machine (IC53, IC58 and IC62).
 pub(super) struct SerialInterface {
     pub usart: I8251,
     channel: Channel,
@@ -53,6 +97,9 @@ pub(super) struct SerialInterface {
     is_interval_long: bool,
     /// Whether the interval between the last two edges was short, which is the data that is received (IC83, pin 12).
     is_mark: bool,
+
+    connector: SerialInputs,
+    connector_rate: SerialRate,
 }
 
 impl Default for SerialInterface {
@@ -64,16 +111,9 @@ impl Default for SerialInterface {
     /// received. This is a 1, which is the level of a serial line at rest, so the USART does not see the beginning of
     /// a byte before a tape is played.
     fn default() -> Self {
-        // The parts list calls for a µPD8251C, which precedes the µPD8251AC.
-        let mut usart = I8251::new(Variant::I8251);
-        // Resistors pull up the DSR and CTS lines of the serial connector (R45 and R49), which reach the USART through
-        // inverters (IC53 and IC62). Both inputs are active as long as nothing is connected. CTS is also active
-        // whenever the cassette interface is selected, whatever the state of the connector.
-        usart.set_dsr(true);
-        usart.set_cts(true);
-
-        Self {
-            usart,
+        let mut interface = Self {
+            // The parts list calls for a µPD8251C, which precedes the µPD8251AC.
+            usart: I8251::new(Variant::I8251),
             channel: Channel::Cassette600,
             is_carrier_inhibited: false,
             is_motor_on: false,
@@ -82,14 +122,39 @@ impl Default for SerialInterface {
             interval: 0,
             is_interval_long: false,
             is_mark: true,
-        }
+            connector: SerialInputs::default(),
+            connector_rate: SerialRate::default(),
+        };
+        interface.update_modem_inputs();
+
+        interface
     }
 }
 
 impl SerialInterface {
-    /// The output of the divider that the jumper selects for the serial connector. It is set for 300 baud when the
-    /// machine is new (PC-8001・6001ハンドブック, p. 90).
-    const CONNECTOR_BAUD: u32 = divider::BAUD_300;
+    /// Updates the DSR and CTS inputs of the USART, which are active while the lines of the connector are high. CTS is
+    /// also active whenever the cassette interface is selected, which bit 5 of port 30 tells (IC53 and IC62).
+    fn update_modem_inputs(&mut self) {
+        let is_cassette = matches!(self.channel, Channel::Cassette600 | Channel::Cassette300);
+        self.usart.set_dsr(self.connector.dsr);
+        self.usart.set_cts(self.connector.cts || is_cassette);
+    }
+
+    /// Sets the lines of the serial connector that the machine reads.
+    pub fn set_connector(&mut self, inputs: SerialInputs) {
+        self.connector = inputs;
+        self.update_modem_inputs();
+    }
+
+    /// Returns the lines of the serial connector that the machine drives.
+    pub fn connector_outputs(&self) -> SerialOutputs {
+        SerialOutputs { txd: !self.usart.txd(), rts: self.usart.rts(), dtr: self.usart.dtr() }
+    }
+
+    /// Sets the jumper that selects the rate of the serial connector.
+    pub fn set_connector_rate(&mut self, rate: SerialRate) {
+        self.connector_rate = rate;
+    }
 
     /// Applies the bits of port 30 that control the interface.
     pub fn set_settings(&mut self, settings: u8) {
@@ -104,6 +169,7 @@ impl SerialInterface {
             _ => Channel::Unused,
         };
         self.update_receiver_clock(was_receiver_clock_high);
+        self.update_modem_inputs();
     }
 
     /// Advances the divider that makes the clocks of the interface to the given value (IC87).
@@ -178,7 +244,8 @@ impl SerialInterface {
         match self.channel {
             Channel::Cassette600 => Some(divider::BAUD_600),
             Channel::Cassette300 => Some(divider::BAUD_300),
-            Channel::Connector => Some(Self::CONNECTOR_BAUD),
+            // The rates are in the order of the outputs of the divider.
+            Channel::Connector => Some(self.connector_rate as u32),
             Channel::Unused => None,
         }
     }
@@ -209,8 +276,7 @@ impl SerialInterface {
     fn received_data(&self) -> bool {
         match self.channel {
             Channel::Cassette600 | Channel::Cassette300 => self.is_mark,
-            // The input of the connector is left floating, which makes it high, and it goes through an inverter (IC58).
-            Channel::Connector => false,
+            Channel::Connector => !self.connector.rxd,
             Channel::Unused => true,
         }
     }
@@ -218,11 +284,12 @@ impl SerialInterface {
     /// Returns the carrier detection signal, which is bit 2 of port 40.
     ///
     /// With the cassette interface, this is the data itself, which is high while a tone of 2400 Hz is received. With the
-    /// serial connector, it is the CD line, which a resistor pulls up (R73).
+    /// serial connector, it is the CD line.
     pub fn carrier(&self) -> bool {
         match self.channel {
             Channel::Cassette600 | Channel::Cassette300 => self.is_mark,
-            Channel::Connector | Channel::Unused => true,
+            Channel::Connector => self.connector.cd,
+            Channel::Unused => true,
         }
     }
 

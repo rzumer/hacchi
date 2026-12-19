@@ -3,7 +3,7 @@
 use super::clock::{Clock, Divider};
 use super::keyboard::Keyboard;
 use super::reset::ResetCircuit;
-use super::serial::SerialInterface;
+use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
@@ -507,6 +507,18 @@ impl Board {
 
     pub fn printer(&mut self) -> Option<&mut Printer> {
         self.printer.as_mut()
+    }
+
+    pub fn set_serial_inputs(&mut self, inputs: SerialInputs) {
+        self.serial.set_connector(inputs);
+    }
+
+    pub fn serial_outputs(&self) -> SerialOutputs {
+        self.serial.connector_outputs()
+    }
+
+    pub fn set_serial_rate(&mut self, rate: SerialRate) {
+        self.serial.set_connector_rate(rate);
     }
 
     pub fn tape_output(&self) -> bool {
