@@ -81,11 +81,17 @@ impl Pc8001 {
     /// This is when the vertical retrace reaches the video circuits, which follow the CRT controller by the duration of
     /// a character, so that the last one of the picture has been displayed.
     pub fn run_frame(&mut self) {
-        while self.board.is_picture_complete() {
-            self.step();
-        }
-        while !self.board.is_picture_complete() {
-            self.step();
+        self.run_frame_with(|_| {});
+    }
+
+    /// Runs the machine like [`Self::run_frame`], and calls the given function after each step. This is how something
+    /// that is connected to the machine, such as a cassette recorder, keeps up with it.
+    pub fn run_frame_with(&mut self, mut after_step: impl FnMut(&mut Self)) {
+        for is_complete in [true, false] {
+            while self.board.is_picture_complete() == is_complete {
+                self.step();
+                after_step(self);
+            }
         }
     }
 
