@@ -50,11 +50,12 @@ fn keyboard(port: u8, expected: u8) {
 
 /// The printer is busy and the expansion unit is absent when nothing is connected, and unused bits are floating.
 /// The strobe signal of the printer sets bit 1 for as long as it is active, which is the case of a latch full of zeros.
+/// Bit 2 is the data that the cassette interface receives, which is high until a tone of 1200 Hz comes in.
 /// The registers of every peripheral are repeated within a block of 16 ports.
 #[test_case(0x40)]
 #[test_case(0x4F)]
 fn status(port: u8) {
-    assert_eq!(0b1100_1011, run(&mut machine(&[0xDB, port, HALT])));
+    assert_eq!(0b1100_1111, run(&mut machine(&[0xDB, port, HALT])));
 }
 
 /// Bit 1 remains set after the strobe signal of the printer, until the printer acknowledges it or the machine is reset.
@@ -62,12 +63,12 @@ fn status(port: u8) {
 fn printer_strobe() {
     let program = [&out(0x40, 0x01)[..], &[0xDB, 0x40, HALT]].concat();
     let mut machine = machine(&program);
-    assert_eq!(0b1100_1011, run(&mut machine));
+    assert_eq!(0b1100_1111, run(&mut machine));
 
     machine.set_reset_button(true);
     machine.set_reset_button(false);
     machine.step();
-    assert_eq!(0b1100_1001, run(&mut machine));
+    assert_eq!(0b1100_1101, run(&mut machine));
 }
 
 /// The DSR input of the USART is active when nothing is connected to the serial interface, and its transmitter is empty.
@@ -122,6 +123,41 @@ fn speaker(control: u8, expected_periods: usize) {
     assert_eq!(expected_periods, periods);
     let average = samples.iter().sum::<f32>() / samples.len() as f32;
     assert!((average - if control == 0 { 0.0 } else { 0.5 }).abs() < 0.01, "{average}");
+}
+
+/// A byte that the USART sends through the cassette interface comes back when the output of the interface is connected
+/// to its input. Bits 4 and 5 of port 30 select the cassette interface and its rate, which the USART divides by 16.
+#[test_case(0x00; "600 baud")]
+#[test_case(0x10; "300 baud")]
+fn cassette_loopback(settings: u8) {
+    const BYTE: u8 = 0x5A;
+    const USART_DATA: u8 = 0x20;
+    const USART_CONTROL: u8 = 0x21;
+
+    #[rustfmt::skip]
+    let program = [
+        &out(0x30, settings)[..],
+        // Reset the USART like N-BASIC does, then set it for 8 bits, 2 stop bits and a clock of 16 times the rate.
+        &out(USART_CONTROL, 0x0E), &out(USART_CONTROL, 0x40), &out(USART_CONTROL, 0xCE),
+        // Enable the transmitter and the receiver.
+        &out(USART_CONTROL, 0x15),
+        // Wait for about 30 ms, so that the receiver sees the tone of an idle line, then discard what it received.
+        &[0x21, 0x00, 0x10, 0x2B, 0x7C, 0xB5, 0x20, 0xFB], // LD HL, 0x1000; DEC HL; LD A, H; OR L; JR NZ, -5
+        &[0xDB, USART_DATA],
+        &out(USART_DATA, BYTE),
+        // Wait until a byte is received.
+        &[0xDB, USART_CONTROL, 0xE6, 0x02, 0x28, 0xFA], // IN A, (0x21); AND 2; JR Z, -6
+        &[0xDB, USART_DATA, HALT],
+    ]
+    .concat();
+
+    let mut machine = machine(&program);
+    while !machine.cpu().pins.halt.get() {
+        machine.step();
+        machine.set_tape_input(machine.tape_output());
+        assert!(machine.elapsed_cycles() < 3_993_600, "nothing was received");
+    }
+    assert_eq!(BYTE, machine.cpu().registers[SingleRegisterType::A]);
 }
 
 /// Sets the time of the calendar, then reads it back. Its inputs are spread over ports 10 and 40.

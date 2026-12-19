@@ -255,3 +255,83 @@ fn n_basic_sway() {
         assert!(edges.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 3), "{edges:?}");
     }
 }
+
+/// The position of the RETURN key in the keyboard matrix.
+const RETURN: (usize, usize) = (1, 7);
+
+/// Presses RETURN to start a cassette command, then runs the machine until it switches the motor of the recorder off,
+/// which is how the command ends. N-BASIC leaves the motor on until then when it starts.
+///
+/// Calls the given function after every instruction, with the number of clock cycles since the key was pressed.
+fn run_tape(machine: &mut Pc8001, mut on_step: impl FnMut(&mut Pc8001, u64)) {
+    const CPU_FREQUENCY: u64 = 3_993_600;
+
+    let start = machine.elapsed_cycles();
+    let mut was_motor_on = false;
+    while machine.is_tape_motor_on() || !was_motor_on {
+        let time = machine.elapsed_cycles() - start;
+        was_motor_on |= machine.is_tape_motor_on();
+        machine.keyboard().set_key(RETURN.0, RETURN.1, time < CPU_FREQUENCY / 10);
+        on_step(machine, time);
+        machine.step();
+        assert!(time < 60 * CPU_FREQUENCY, "unexpected screen:\n{}", read_screen(machine));
+    }
+}
+
+/// A program that `CSAVE` records can be loaded back by `CLOAD` on another machine, from the signal alone.
+///
+/// The signal is made of tones of 2400 Hz and 1200 Hz. N-BASIC begins with 1200 Hz for a count of 60000h, which is about
+/// 2.5 s according to Enri, then with 2400 Hz for a count of 10000h.
+#[ignore]
+#[test]
+fn n_basic_cassette() {
+    const PROGRAM: &str = "10 print 6*7\n20 print \"tape\"\n";
+    /// The duration of half a period of 2400 Hz in CPU clock cycles.
+    const HALF_PERIOD: u64 = 832;
+
+    let mut machine = boot();
+    type_text(&mut machine, PROGRAM);
+    type_text(&mut machine, "csave \"t\"");
+    // The times at which the signal changes, starting from a low level.
+    let mut edges = vec![];
+    run_tape(&mut machine, |machine, time| {
+        if machine.tape_output() != (edges.len() % 2 == 1) {
+            edges.push(time);
+        }
+    });
+
+    // The signal is only observed in between instructions, which can last for dozens of clock cycles.
+    let intervals: Vec<u64> = edges.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    for interval in &intervals[1..] {
+        let half_periods = (*interval as f64 / HALF_PERIOD as f64).round() as u64;
+        assert!((1..=2).contains(&half_periods), "{interval}");
+        assert!(interval.abs_diff(half_periods * HALF_PERIOD) < 64, "{interval}");
+    }
+    let is_long = |interval: &u64| *interval > HALF_PERIOD * 3 / 2;
+    let leader = intervals.iter().position(is_long).unwrap();
+    let mark = leader + intervals[leader..].iter().position(|interval| !is_long(interval)).unwrap();
+    let data = mark + intervals[mark..].iter().position(is_long).unwrap();
+    let seconds = |from: usize, to: usize| (edges[to] - edges[from]) as f64 / 3_993_600.0;
+    assert!((seconds(leader, mark) - 2.5).abs() < 0.15, "{} s", seconds(leader, mark));
+    let ratio = seconds(leader, mark) / seconds(mark, data);
+    assert!((ratio - 6.0).abs() < 0.1, "{ratio}");
+
+    let mut machine = boot();
+    type_text(&mut machine, "cload \"t\"");
+    let mut next_edge = 0;
+    run_tape(&mut machine, |machine, time| {
+        while next_edge < edges.len() && edges[next_edge] <= time {
+            next_edge += 1;
+        }
+        machine.set_tape_input(next_edge % 2 == 1);
+    });
+    run_frames(&mut machine, 30);
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line.trim() == "Found:t"), "unexpected screen:\n{screen}");
+
+    type_text(&mut machine, "run\n");
+    run_frames(&mut machine, 30);
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+    assert!(screen.lines().any(|line| line.trim() == "tape"), "unexpected screen:\n{screen}");
+}

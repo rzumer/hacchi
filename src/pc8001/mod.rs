@@ -10,7 +10,7 @@
 //!
 //! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well.
 //! The following parts are not emulated yet, and behave as if nothing were connected to them:
-//! - the cassette interface, and the clocks of the USART, which cannot send or receive anything without them
+//! - the serial connector
 //! - the printer
 //! - the expansion bus, which is the only source of interrupts
 //!
@@ -21,6 +21,7 @@ mod board;
 mod clock;
 mod keyboard;
 mod reset;
+mod serial;
 mod video;
 
 use crate::cpu::{Z80Variant, Z80};
@@ -118,6 +119,25 @@ impl Pc8001 {
     /// faster.
     pub fn speaker(&mut self) -> &mut Speaker {
         self.board.speaker()
+    }
+
+    /// Returns the signal that the cassette interface sends to a recorder, which is high or low.
+    ///
+    /// It is a tone of 2400 Hz for a 1 and of 1200 Hz for a 0, and it is always present, whether or not data is being
+    /// saved.
+    pub fn tape_output(&self) -> bool {
+        self.board.tape_output()
+    }
+
+    /// Sets the signal that a cassette recorder plays back, as the comparator of the cassette interface sees it: high
+    /// or low.
+    pub fn set_tape_input(&mut self, level: bool) {
+        self.board.set_tape_input(level);
+    }
+
+    /// Returns whether the machine lets the motor of the cassette recorder run, through its remote control plug.
+    pub fn is_tape_motor_on(&self) -> bool {
+        self.board.is_tape_motor_on()
     }
 
     /// Returns the keyboard, in order to press or release keys.
