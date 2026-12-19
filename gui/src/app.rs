@@ -8,6 +8,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 use hacchi::monitor::Monitor;
+use hacchi::pc8001::monochrome_level;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -48,6 +49,8 @@ struct Settings {
     roms: Vec<PathBuf>,
     /// Whether the picture has the proportions of a screen, rather than dots of the same size.
     is_stretched: bool,
+    /// Whether the monitor is connected to the monochrome video output, rather than to the color one.
+    is_monochrome: bool,
 }
 
 /// The state of the window.
@@ -59,6 +62,7 @@ pub struct App {
 
     texture: TextureHandle,
     is_stretched: bool,
+    is_monochrome: bool,
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
     is_rom_window_open: bool,
@@ -89,6 +93,7 @@ impl App {
             keyboard,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_stretched: settings.is_stretched,
+            is_monochrome: settings.is_monochrome,
             picture_scale: 1.0,
             is_rom_window_open: false,
             is_keyboard_help_open: false,
@@ -154,10 +159,19 @@ impl App {
     /// Displays the picture of the machine.
     fn update_texture(&mut self) {
         let Some(machine) = &self.machine else { return };
-        let pixels = machine.picture().iter().map(|color| {
-            let level = |bit: u8| if color >> bit & 1 != 0 { 0xFF } else { 0x00 };
-            Color32::from_rgb(level(1), level(2), level(0))
+        // The colors of the monitor for each color of the picture, whose bits are green, red and blue from the highest.
+        // The monochrome output has a level of gray for each of them, which is shown as is, since the voltage of a video
+        // signal and the values of the pixels of the host follow about the same curve.
+        let colors: [Color32; 8] = std::array::from_fn(|color| {
+            let color = color as u8;
+            if self.is_monochrome {
+                Color32::from_gray((monochrome_level(color) * 255.0).round() as u8)
+            } else {
+                let level = |bit: u8| if color >> bit & 1 != 0 { 0xFF } else { 0x00 };
+                Color32::from_rgb(level(1), level(2), level(0))
+            }
         });
+        let pixels = machine.picture().iter().map(|color| colors[usize::from(color & 0b111)]);
         let image = ColorImage::new([Monitor::WIDTH, Monitor::HEIGHT], pixels.collect());
         // Dots cannot all have the same size unless they take up a whole number of pixels, so they are blended with
         // each other otherwise.
@@ -197,6 +211,9 @@ impl App {
                 ui.separator();
                 if ui.checkbox(&mut self.is_stretched, "4:3 proportions").changed() {
                     self.resize_window(ui.ctx(), self.picture_scale);
+                    self.update_texture();
+                }
+                if ui.checkbox(&mut self.is_monochrome, "Monochrome monitor").changed() {
                     self.update_texture();
                 }
                 let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
@@ -346,6 +363,7 @@ impl eframe::App for App {
         let settings = Settings {
             roms: self.roms.paths().map(Into::into).collect(),
             is_stretched: self.is_stretched,
+            is_monochrome: self.is_monochrome,
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
@@ -465,6 +483,12 @@ mod tests {
         click(&mut window, "View");
         click(&mut window, "4:3 proportions");
         assert!(window.state().is_stretched);
+
+        if window.query_by_label("Monochrome monitor").is_none() {
+            click(&mut window, "View");
+        }
+        click(&mut window, "Monochrome monitor");
+        assert!(window.state().is_monochrome);
 
         click(&mut window, "Keyboard");
         click(&mut window, "KANA");
