@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod audio;
 mod keyboard;
 mod machine;
 mod roms;
@@ -80,7 +81,7 @@ fn main() -> eframe::Result {
         Box::new({
             let keyboard = keyboard.clone();
             let roms = std::env::args_os().skip(1).map(Into::into).collect();
-            |context| Ok(Box::new(App::new(context, keyboard, roms)))
+            |context| Ok(Box::new(App::new(context, keyboard, audio::Audio::new(), roms)))
         }),
         &event_loop,
     );

@@ -1,5 +1,6 @@
 //! The window, which displays the picture of the machine under a menu.
 
+use crate::audio::Audio;
 use crate::keyboard::HostKeyboard;
 use crate::machine::Machine;
 use crate::roms::{Kind, Roms};
@@ -51,6 +52,8 @@ struct Settings {
     is_stretched: bool,
     /// Whether the monitor is connected to the monochrome video output, rather than to the color one.
     is_monochrome: bool,
+    /// Whether the sound of the machine is left out.
+    is_muted: bool,
 }
 
 /// The state of the window.
@@ -59,6 +62,9 @@ pub struct App {
     machine: Option<Machine>,
     is_paused: bool,
     keyboard: Rc<RefCell<HostKeyboard>>,
+    /// The output device for the sound, if the host has one.
+    audio: Option<Audio>,
+    is_muted: bool,
 
     texture: TextureHandle,
     is_stretched: bool,
@@ -78,6 +84,7 @@ impl App {
     pub fn new(
         context: &eframe::CreationContext,
         keyboard: Rc<RefCell<HostKeyboard>>,
+        audio: Option<Audio>,
         roms: Vec<PathBuf>,
     ) -> Self {
         let settings: Settings = context
@@ -91,6 +98,8 @@ impl App {
             machine: None,
             is_paused: false,
             keyboard,
+            audio,
+            is_muted: settings.is_muted,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_stretched: settings.is_stretched,
             is_monochrome: settings.is_monochrome,
@@ -153,6 +162,9 @@ impl App {
     /// Starts the machine from its initial state.
     fn power_on(&mut self) {
         self.machine = Machine::new(&self.roms, Instant::now());
+        if let (Some(machine), Some(audio)) = (&mut self.machine, &self.audio) {
+            machine.set_sample_rate(audio.sample_rate());
+        }
         self.is_paused = false;
     }
 
@@ -194,6 +206,12 @@ impl App {
                     }
                     if ui.button("Hard reset").clicked() {
                         self.power_on();
+                    }
+                });
+                ui.add_enabled_ui(self.audio.is_some(), |ui| {
+                    let mut has_sound = self.audio.is_some() && !self.is_muted;
+                    if ui.checkbox(&mut has_sound, "Sound").changed() {
+                        self.is_muted = !has_sound;
                     }
                 });
                 ui.separator();
@@ -323,7 +341,13 @@ impl eframe::App for App {
             machine.pause_until(now);
             return;
         }
-        if machine.run_until(now) {
+        let is_updated = machine.run_until(now);
+        // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
+        let samples = machine.take_samples();
+        if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
+            audio.play(&samples);
+        }
+        if is_updated {
             self.update_texture();
         }
         ctx.request_repaint();
@@ -364,6 +388,7 @@ impl eframe::App for App {
             roms: self.roms.paths().map(Into::into).collect(),
             is_stretched: self.is_stretched,
             is_monochrome: self.is_monochrome,
+            is_muted: self.is_muted,
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
@@ -405,7 +430,7 @@ mod tests {
         let paths = roms.iter().map(|rom| rom.path().into()).collect();
         Harness::builder()
             .with_size(DEFAULT_SIZE)
-            .build_eframe(|context| App::new(context, Rc::default(), paths))
+            .build_eframe(|context| App::new(context, Rc::default(), None, paths))
     }
 
     /// Opens a ROM image of the given size in an existing window.

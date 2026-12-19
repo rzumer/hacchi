@@ -49,6 +49,16 @@ impl Machine {
         self.elapse(now);
     }
 
+    /// Sets the number of samples per second of the sound.
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        self.pc8001.speaker().set_sample_rate(sample_rate.into());
+    }
+
+    /// Removes and returns the samples of the speaker since the last call.
+    pub fn take_samples(&mut self) -> Vec<f32> {
+        self.pc8001.speaker().take_samples()
+    }
+
     /// Returns the color of each dot of the picture.
     pub fn picture(&self) -> &[u8] {
         self.pc8001.monitor().picture()
