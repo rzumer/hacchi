@@ -22,7 +22,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `pc8001` | The machine that connects them |
 | `printer` | Printer |
 | `speaker` | Speaker |
-| `tape` | Cassette recorder, and tapes in the T88 and CMT formats |
+| `tape` | Cassette recorder, and tapes in the T88, CMT and WAV formats |
 
 The machine can run and display N-BASIC, drive the speaker, print, and save and load programs on tapes.
 

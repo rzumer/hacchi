@@ -385,6 +385,35 @@ fn n_basic_tape_image() {
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
 }
 
+/// What `CSAVE` records can be written as an audio recording, and `CLOAD` reads the tape that such a recording gives,
+/// through the input circuit of the cassette interface. A recording at a low sample rate is enough.
+#[ignore]
+#[test]
+fn n_basic_tape_recording() {
+    use hacchi::tape::{Mode, Recorder, Tape};
+
+    let mut machine = boot();
+    type_text(&mut machine, "10 print 6*7\n");
+    type_text(&mut machine, "csave \"abc\"");
+    let mut recorder = Recorder::default();
+    recorder.set_mode(Mode::Record);
+    run_recorder(&mut machine, &mut recorder);
+
+    for sample_rate in [44100, 11025] {
+        let recording = recorder.tape().to_wav(sample_rate);
+        let mut recorder = Recorder::new(Tape::from_wav(&recording).unwrap());
+        recorder.set_mode(Mode::Play);
+        let mut machine = boot();
+        type_text(&mut machine, "cload \"abc\"");
+        run_recorder(&mut machine, &mut recorder);
+
+        type_text(&mut machine, "run\n");
+        run_frames(&mut machine, 30);
+        let screen = read_screen(&machine);
+        assert!(screen.lines().any(|line| line.trim() == "42"), "{sample_rate} Hz:\n{screen}");
+    }
+}
+
 /// Runs a cassette command with a recorder, which is told about every instruction.
 fn run_recorder(machine: &mut Pc8001, recorder: &mut hacchi::tape::Recorder) {
     let mut last = 0;
