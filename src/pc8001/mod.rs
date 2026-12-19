@@ -29,7 +29,7 @@ use crate::monitor::Monitor;
 use crate::speaker::Speaker;
 use board::Board;
 pub use keyboard::Keyboard;
-pub use video::CHARACTER_ROM_SIZE;
+pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
 
 /// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.
 pub const ROM_SOCKETS: usize = 4;
