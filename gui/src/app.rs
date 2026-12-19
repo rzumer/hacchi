@@ -11,7 +11,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::monochrome_level;
+use hacchi::pc8001::{monochrome_level, Configuration, Ram};
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -50,6 +50,8 @@ struct Settings {
     has_printer: bool,
     /// Whether a cassette recorder is connected to the machine.
     has_cassette: bool,
+    /// Whether the machine has 32 KB of RAM, rather than 16 KB.
+    has_32_kb: bool,
     /// Whether the keyboard of the machine is shown under the picture.
     has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
@@ -60,6 +62,7 @@ struct Settings {
 struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
     rom_paths: [String; 2],
+    ram: Ram,
     has_printer: bool,
     has_cassette: bool,
 }
@@ -81,6 +84,8 @@ pub struct App {
     is_printer_window_open: bool,
     has_cassette: bool,
     cassette: Cassette,
+    /// What the machine is fitted with.
+    configuration: Configuration,
     is_cassette_window_open: bool,
 
     texture: TextureHandle,
@@ -134,6 +139,9 @@ impl App {
             paper: Vec::new(),
             is_printer_window_open: false,
             has_cassette: settings.has_cassette,
+            configuration: Configuration {
+                ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
+            },
             cassette: Cassette::default(),
             is_cassette_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
@@ -247,13 +255,14 @@ impl App {
         let path = |kind| self.roms.path(kind).map(|path| path.display().to_string());
         self.settings_draft = Some(SettingsDraft {
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
+            ram: self.configuration.ram,
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
         });
     }
 
-    /// Applies the settings that the user has accepted. The machine starts again if a ROM image has changed. Returns
-    /// whether all of them could be applied.
+    /// Applies the settings that the user has accepted. The machine starts again if a ROM image or its memory has
+    /// changed. Returns whether all of them could be applied.
     fn apply_settings(&mut self, draft: &SettingsDraft) -> bool {
         let mut errors = Vec::new();
         let mut is_changed = false;
@@ -267,6 +276,8 @@ impl App {
                 Err(error) => errors.push(error),
             }
         }
+        is_changed |= draft.ram != self.configuration.ram;
+        self.configuration.ram = draft.ram;
         if is_changed {
             self.power_on();
         }
@@ -302,7 +313,7 @@ impl App {
 
     /// Starts the machine from its initial state.
     fn power_on(&mut self) {
-        self.machine = Machine::new(&self.roms, Instant::now());
+        self.machine = Machine::new(&self.roms, self.configuration, Instant::now());
         if let Some((_, characters)) = self.roms.contents() {
             self.keycaps.set_characters(characters);
             self.layout_keycaps.set_characters(characters);
@@ -512,8 +523,8 @@ impl App {
         let Some(mut draft) = self.settings_draft.take() else { return };
         let mut is_open = true;
         let (mut is_accepted, mut is_cancelled) = (false, false);
-        let placement = self.window_placement(ctx, "Settings", vec2(560.0, 340.0));
-        show_window(ctx, "Settings", placement, vec2(560.0, 340.0), &mut is_open, |ui| {
+        let placement = self.window_placement(ctx, "Settings", vec2(560.0, 420.0));
+        show_window(ctx, "Settings", placement, vec2(560.0, 420.0), &mut is_open, |ui| {
             ui.heading("ROM images");
             for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
                 ui.add_space(12.0);
@@ -538,6 +549,14 @@ impl App {
                     }
                 });
             }
+
+            ui.add_space(24.0);
+            ui.heading("Memory");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
+                ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
+            });
 
             ui.add_space(24.0);
             ui.heading("Peripherals");
@@ -814,6 +833,7 @@ impl eframe::App for App {
             is_muted: self.is_muted,
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
+            has_32_kb: self.configuration.ram == Ram::Kb32,
             has_keycaps: self.has_keycaps,
             key_bindings: self.keyboard.borrow().bindings(),
         };
@@ -1018,6 +1038,15 @@ mod tests {
         click(&mut window, "OK");
         assert!(window.state().settings_draft.is_none() && window.state().error.is_none());
         assert!(window.state().machine.is_some());
+
+        // A change of the memory starts the machine again, which takes it out of a pause.
+        window.state_mut().is_paused = true;
+        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().settings_draft.as_mut().unwrap().ram = Ram::Kb32;
+        window.run_steps(5);
+        click(&mut window, "OK");
+        assert_eq!(Ram::Kb32, window.state().configuration.ram);
+        assert!(!window.state().is_paused);
     }
 
     #[test]

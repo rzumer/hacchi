@@ -1,7 +1,7 @@
 //! The synchronization of the machine with real time.
 
 use crate::roms::Roms;
-use hacchi::pc8001::{Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
+use hacchi::pc8001::{Configuration, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,9 @@ impl Machine {
     /// It slows down instead if the host is not fast enough, or was suspended.
     const MAX_DELAY: f64 = 0.1;
 
-    /// Returns a machine that was just powered on, unless some of its ROM images are missing.
-    pub fn new(roms: &Roms, now: Instant) -> Option<Self> {
+    /// Returns a machine with the given configuration that was just powered on, unless some of its ROM images are
+    /// missing.
+    pub fn new(roms: &Roms, configuration: Configuration, now: Instant) -> Option<Self> {
         let (program, characters) = roms.contents()?;
         // The program fills the first sockets, and leaves the other ones empty.
         let mut sockets = [None; ROM_SOCKETS];
@@ -27,7 +28,8 @@ impl Machine {
             *socket = Some(rom);
         }
 
-        Some(Self { pc8001: Pc8001::new(sockets, characters), last_update: now, delay: 0.0 })
+        let pc8001 = Pc8001::with_configuration(sockets, characters, configuration);
+        Some(Self { pc8001, last_update: now, delay: 0.0 })
     }
 
     /// Runs the machine up to the given time, and returns whether it has displayed a new frame. The cassette recorder
