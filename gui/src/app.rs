@@ -54,6 +54,8 @@ struct Settings {
     is_monochrome: bool,
     /// Whether the sound of the machine is left out.
     is_muted: bool,
+    /// Whether a printer is connected to the machine.
+    has_printer: bool,
 }
 
 /// The state of the window.
@@ -65,6 +67,10 @@ pub struct App {
     /// The output device for the sound, if the host has one.
     audio: Option<Audio>,
     is_muted: bool,
+    has_printer: bool,
+    /// What the printer has printed since its paper was last torn off.
+    paper: Vec<u8>,
+    is_printer_window_open: bool,
 
     texture: TextureHandle,
     is_stretched: bool,
@@ -100,6 +106,9 @@ impl App {
             keyboard,
             audio,
             is_muted: settings.is_muted,
+            has_printer: settings.has_printer,
+            paper: Vec::new(),
+            is_printer_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_stretched: settings.is_stretched,
             is_monochrome: settings.is_monochrome,
@@ -165,6 +174,13 @@ impl App {
         if let (Some(machine), Some(audio)) = (&mut self.machine, &self.audio) {
             machine.set_sample_rate(audio.sample_rate());
         }
+        self.connect_peripherals();
+    }
+
+    /// Connects the peripherals that the user has chosen to the machine, and disconnects the others.
+    fn connect_peripherals(&mut self) {
+        let Some(machine) = &mut self.machine else { return };
+        machine.set_printer(self.has_printer);
         self.is_paused = false;
     }
 
@@ -243,6 +259,18 @@ impl App {
                 }
             });
 
+            ui.menu_button("Peripherals", |ui| {
+                if ui.checkbox(&mut self.has_printer, "Printer").changed() {
+                    self.connect_peripherals();
+                    self.is_printer_window_open = self.has_printer;
+                }
+                ui.add_enabled_ui(self.has_printer, |ui| {
+                    if ui.button("Show the printer…").clicked() {
+                        self.is_printer_window_open = true;
+                    }
+                });
+            });
+
             ui.menu_button("Keyboard", |ui| {
                 ui.checkbox(&mut self.keyboard.borrow_mut().is_kana_locked, "KANA");
                 ui.checkbox(&mut self.is_keyboard_help_open, "Special keys");
@@ -296,6 +324,40 @@ impl App {
         self.is_rom_window_open = is_open;
     }
 
+    /// Shows what the printer has printed, which can be saved or torn off.
+    fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let mut is_open = self.is_printer_window_open && self.has_printer;
+        egui::Window::new("Printer").open(&mut is_open).default_size([480.0, 320.0]).show(
+            ctx,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!self.paper.is_empty(), |ui| {
+                        if ui.button("Save…").clicked() {
+                            self.save_paper(frame);
+                        }
+                        if ui.button("Tear off").clicked() {
+                            self.paper.clear();
+                        }
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::both().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+                    ui.monospace(crate::printer::text(&self.paper));
+                });
+            },
+        );
+        self.is_printer_window_open = is_open;
+    }
+
+    /// Saves the bytes that the printer has received in a file that the user selects.
+    fn save_paper(&mut self, frame: &eframe::Frame) {
+        let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
+        let Some(path) = dialog.set_file_name("printer.txt").save_file() else { return };
+        if let Err(error) = std::fs::write(&path, &self.paper) {
+            self.error = Some(format!("{} cannot be written: {error}.", path.display()));
+        }
+    }
+
     fn show_keyboard_help(&mut self, ctx: &Context) {
         egui::Window::new("Special keys")
             .open(&mut self.is_keyboard_help_open)
@@ -343,6 +405,7 @@ impl eframe::App for App {
         }
         let is_updated = machine.run_until(now);
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
+        self.paper.extend(machine.take_printed());
         let samples = machine.take_samples();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             audio.play(&samples);
@@ -379,6 +442,7 @@ impl eframe::App for App {
         if self.machine.is_some() {
             self.show_rom_window(ui.ctx(), frame);
         }
+        self.show_printer_window(ui.ctx(), frame);
         self.show_keyboard_help(ui.ctx());
         self.show_error(ui.ctx());
     }
@@ -389,6 +453,7 @@ impl eframe::App for App {
             is_stretched: self.is_stretched,
             is_monochrome: self.is_monochrome,
             is_muted: self.is_muted,
+            has_printer: self.has_printer,
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
@@ -514,6 +579,13 @@ mod tests {
         }
         click(&mut window, "Monochrome monitor");
         assert!(window.state().is_monochrome);
+
+        // The printer shows its paper once it is connected.
+        click(&mut window, "Peripherals");
+        assert!(window.query_by_label("Tear off").is_none());
+        click(&mut window, "Printer");
+        assert!(window.state().has_printer);
+        window.get_by_label("Tear off");
 
         click(&mut window, "Keyboard");
         click(&mut window, "KANA");
