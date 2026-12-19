@@ -289,6 +289,34 @@ fn calendar() {
     assert_eq!(TIME, time, "expected {TIME:010X}, got {time:010X}");
 }
 
+/// The second bank of RAM, from address 8000, is only there in a machine with 32 KB. Its place reads as FF otherwise.
+#[test_case(Ram::Kb16, 0xFF; "16 KB")]
+#[test_case(Ram::Kb32, 0x5A; "32 KB")]
+fn ram(ram: Ram, expected: u8) {
+    let mut rom = [0; ROM_SIZE];
+    #[rustfmt::skip]
+    let program = [
+        0x3E, 0x5A,       // LD A, 0x5A
+        0x32, 0x00, 0x80, // LD (0x8000), A
+        0x3A, 0xFF, 0xBF, // LD A, (0xBFFF)
+        0x3A, 0x00, 0x80, // LD A, (0x8000)
+        0x32, 0x00, 0xC0, // LD (0xC000), A
+        HALT,
+    ];
+    rom[..program.len()].copy_from_slice(&program);
+    let configuration = Configuration { ram };
+    let mut machine = Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0; CHARACTER_ROM_SIZE],
+        configuration,
+    );
+    machine.step();
+    machine.step();
+    run_until_halt(&mut machine);
+    assert_eq!(expected, machine.peek(0xC000));
+    assert_eq!(expected, machine.peek(0x8000));
+}
+
 /// The CPU is held in reset for about 70 ms after the machine is powered on. Its first opcode fetch then triggers
 /// the same pulse of about 20 µs as the reset button, after which the program starts over.
 #[test]
