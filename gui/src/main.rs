@@ -5,6 +5,7 @@
 
 mod app;
 mod audio;
+mod cassette;
 mod keyboard;
 mod machine;
 mod printer;

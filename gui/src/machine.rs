@@ -2,6 +2,7 @@
 
 use crate::roms::Roms;
 use hacchi::pc8001::{Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
+use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
 
 /// A machine that runs at its original speed.
@@ -29,15 +30,29 @@ impl Machine {
         Some(Self { pc8001: Pc8001::new(sockets, characters), last_update: now, delay: 0.0 })
     }
 
-    /// Runs the machine up to the given time, and returns whether it has displayed a new frame.
-    pub fn run_until(&mut self, now: Instant) -> bool {
+    /// Runs the machine up to the given time, and returns whether it has displayed a new frame. The cassette recorder
+    /// that is connected to it, if any, runs along with it.
+    pub fn run_until(&mut self, now: Instant, mut recorder: Option<&mut Recorder>) -> bool {
         self.delay += self.elapse(now).as_secs_f64();
         self.delay = self.delay.min(Self::MAX_DELAY);
 
         let is_late = self.delay > 0.0;
         while self.delay > 0.0 {
             let start = self.pc8001.elapsed_cycles();
-            self.pc8001.run_frame();
+            match &mut recorder {
+                Some(recorder) => {
+                    // The recorder follows every step of the machine, as their signals depend on each other.
+                    let mut last = start;
+                    self.pc8001.run_frame_with(|pc8001| {
+                        let cycles = pc8001.elapsed_cycles();
+                        let (motor, output) = (pc8001.is_tape_motor_on(), pc8001.tape_output());
+                        let input = recorder.advance((cycles - last) as u32, motor, output);
+                        pc8001.set_tape_input(input);
+                        last = cycles;
+                    });
+                }
+                None => self.pc8001.run_frame(),
+            }
             self.delay -= (self.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64;
         }
 
@@ -123,7 +138,7 @@ mod tests {
             let mut machine = machine(start);
             let frames = (1..=refresh_rate / 2)
                 .filter(|index| {
-                    machine.run_until(start + Duration::from_secs(1) * *index / refresh_rate)
+                    machine.run_until(start + Duration::from_secs(1) * *index / refresh_rate, None)
                 })
                 .count();
 
@@ -140,12 +155,37 @@ mod tests {
     fn interruptions() {
         let start = Instant::now();
         let mut machine = machine(start);
-        machine.run_until(start + Duration::from_secs(10));
+        machine.run_until(start + Duration::from_secs(10), None);
         assert!((0.1..0.12).contains(&elapsed_time(&machine)));
 
         let time = elapsed_time(&machine);
         machine.pause_until(start + Duration::from_secs(20));
-        machine.run_until(start + Duration::from_secs(20));
+        machine.run_until(start + Duration::from_secs(20), None);
         assert_eq!(time, elapsed_time(&machine));
+    }
+
+    /// A cassette recorder that is connected to the machine plays its tape while the machine lets its motor run.
+    #[test]
+    fn recorder() {
+        use hacchi::tape::{Mode, Tape};
+
+        for (motor, expected_position) in [(0x08, true), (0x00, false)] {
+            // LD A, motor; OUT (0x30), A; JR -2
+            let mut rom = [0; hacchi::pc8001::ROM_SIZE];
+            rom[..6].copy_from_slice(&[0x3E, motor, 0xD3, 0x30, 0x18, 0xFE]);
+            let mut sockets = [None; ROM_SOCKETS];
+            sockets[0] = Some(&rom);
+            let pc8001 = Pc8001::new(sockets, &[0; hacchi::pc8001::CHARACTER_ROM_SIZE]);
+            let start = Instant::now();
+            let mut machine = Machine { pc8001, last_update: start, delay: 0.0 };
+
+            let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::RATE; 4]));
+            recorder.set_mode(Mode::Play);
+            // The power-on reset of the machine takes most of the first tenth of a second.
+            machine.run_until(start + Duration::from_millis(100), Some(&mut recorder));
+            machine.run_until(start + Duration::from_millis(200), Some(&mut recorder));
+            assert_eq!(expected_position, recorder.position() > u64::from(Tape::RATE / 20));
+            assert_eq!(expected_position, machine.pc8001.is_tape_motor_on());
+        }
     }
 }
