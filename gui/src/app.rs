@@ -53,7 +53,7 @@ struct Settings {
     /// Whether the keyboard of the machine is shown under the picture.
     has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
-    bindings: Vec<(winit::keyboard::KeyCode, Option<(usize, usize)>)>,
+    key_bindings: Vec<(winit::keyboard::KeyCode, Option<crate::keyboard::Binding>)>,
 }
 
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
@@ -69,6 +69,8 @@ pub struct App {
     roms: Roms,
     machine: Option<Machine>,
     is_paused: bool,
+    /// When the machine is powered on again, while a hard reset has it powered off.
+    power_on_time: Option<Instant>,
     keyboard: Rc<RefCell<HostKeyboard>>,
     /// The output device for the sound, if the host has one.
     audio: Option<Audio>,
@@ -87,12 +89,14 @@ pub struct App {
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
     settings_draft: Option<SettingsDraft>,
-    /// Where each of the other windows was opened, by its title.
-    window_positions: std::collections::HashMap<&'static str, egui::Pos2>,
+    /// Where each of the other windows was opened, by its title, and for how many frames it has been open.
+    window_positions: std::collections::HashMap<&'static str, (egui::Pos2, u8)>,
     has_keycaps: bool,
     keycaps: Keycaps,
-    /// Whether the user is changing the keys of the host that stand for those of the machine.
-    is_editing_layout: bool,
+    /// The keyboard of the window in which the user changes the keys of the host that stand for those of the
+    /// machine, and whether that window is open.
+    layout_keycaps: Keycaps,
+    is_layout_window_open: bool,
     /// A change of the proportions of the picture and of the presence of the keyboard that waits for the window to
     /// take its new size, so that the picture does not move in between. It comes with the size of the window when it
     /// was asked for, and the number of frames since.
@@ -117,10 +121,12 @@ impl App {
             .unwrap_or_default();
         let black = ColorImage::filled([Monitor::WIDTH, Monitor::HEIGHT], Color32::BLACK);
 
+        crate::keycaps::load_badge_fonts(&context.egui_ctx);
         let mut app = Self {
             roms: Roms::default(),
             machine: None,
             is_paused: false,
+            power_on_time: None,
             keyboard,
             audio,
             is_muted: settings.is_muted,
@@ -137,13 +143,14 @@ impl App {
             settings_draft: None,
             window_positions: Default::default(),
             has_keycaps: settings.has_keycaps,
-            keycaps: Keycaps::new(&context.egui_ctx),
-            is_editing_layout: false,
+            keycaps: Keycaps::new(),
+            layout_keycaps: Keycaps::new(),
+            is_layout_window_open: false,
             pending_layout: None,
             menu_height: 0.0,
             error: None,
         };
-        app.keyboard.borrow_mut().set_bindings(settings.bindings);
+        app.keyboard.borrow_mut().set_bindings(settings.key_bindings);
         app.open_roms(settings.roms.into_iter().chain(roms));
         app
     }
@@ -264,8 +271,6 @@ impl App {
             self.power_on();
         }
 
-        self.is_printer_window_open |= draft.has_printer && !self.has_printer;
-        self.is_cassette_window_open |= draft.has_cassette && !self.has_cassette;
         (self.has_printer, self.has_cassette) = (draft.has_printer, draft.has_cassette);
         self.connect_peripherals();
 
@@ -279,11 +284,20 @@ impl App {
     fn show_peripherals(&mut self, ui: &mut Ui) {
         if ui.checkbox(&mut self.has_printer, "Printer").changed() {
             self.connect_peripherals();
-            self.is_printer_window_open = self.has_printer;
         }
-        if ui.checkbox(&mut self.has_cassette, "Cassette recorder").changed() {
-            self.is_cassette_window_open = self.has_cassette;
-        }
+        ui.checkbox(&mut self.has_cassette, "Cassette recorder");
+    }
+
+    /// Powers the machine off for a short while, as when its switch is flipped off and on. The picture goes away and
+    /// the power lamp goes out in the meantime.
+    fn power_off(&mut self) {
+        /// How long the machine stays off.
+        const DURATION: std::time::Duration = std::time::Duration::from_millis(300);
+
+        self.power_on_time = Some(Instant::now() + DURATION);
+        self.is_paused = false;
+        let black = ColorImage::filled([Monitor::WIDTH, Monitor::HEIGHT], Color32::BLACK);
+        self.texture.set(black, TextureOptions::NEAREST);
     }
 
     /// Starts the machine from its initial state.
@@ -291,6 +305,7 @@ impl App {
         self.machine = Machine::new(&self.roms, Instant::now());
         if let Some((_, characters)) = self.roms.contents() {
             self.keycaps.set_characters(characters);
+            self.layout_keycaps.set_characters(characters);
         }
         if let (Some(machine), Some(audio)) = (&mut self.machine, &self.audio) {
             machine.set_sample_rate(audio.sample_rate());
@@ -342,7 +357,7 @@ impl App {
                         self.machine.iter_mut().for_each(Machine::reset);
                     }
                     if ui.button("Hard reset").clicked() {
-                        self.power_on();
+                        self.power_off();
                     }
                     ui.separator();
                     if ui.button("Save state…").clicked() {
@@ -414,15 +429,14 @@ impl App {
                 ui.checkbox(&mut self.keyboard.borrow_mut().is_kana_locked, "KANA");
                 let (is_stretched, mut has_keycaps) = self.next_layout();
                 if ui.checkbox(&mut has_keycaps, "Show the keyboard").changed() {
-                    self.is_editing_layout &= has_keycaps;
                     self.set_layout(ui.ctx(), is_stretched, has_keycaps);
                 }
-                if ui.checkbox(&mut self.is_editing_layout, "Edit the layout").changed()
-                    && self.is_editing_layout
-                    && !has_keycaps
-                {
-                    self.set_layout(ui.ctx(), is_stretched, true);
-                }
+                ui.add_enabled_ui(self.machine.is_some(), |ui| {
+                    if ui.button("Layout…").clicked() {
+                        focus_window(ui.ctx(), "Keyboard layout");
+                        self.is_layout_window_open = true;
+                    }
+                });
             });
         });
     }
@@ -494,12 +508,12 @@ impl App {
 
     /// Shows the settings of the machine, which are its ROM images and its peripherals. They apply once the user
     /// accepts them.
-    fn show_settings_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
+    fn show_settings_window(&mut self, ctx: &Context) {
         let Some(mut draft) = self.settings_draft.take() else { return };
         let mut is_open = true;
         let (mut is_accepted, mut is_cancelled) = (false, false);
-        let position = self.window_position(ctx, "Settings", vec2(560.0, 300.0));
-        show_window(ctx, "Settings", position, vec2(560.0, 300.0), &mut is_open, |ui| {
+        let placement = self.window_placement(ctx, "Settings", vec2(560.0, 340.0));
+        show_window(ctx, "Settings", placement, vec2(560.0, 340.0), &mut is_open, |ui| {
             ui.heading("ROM images");
             for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
                 ui.add_space(12.0);
@@ -510,10 +524,17 @@ impl App {
                     ui.add(egui::TextEdit::singleline(path).desired_width(width));
                     if ui.button("Browse…").clicked() {
                         let title = format!("Choose the {}", kind.description());
-                        let dialog = rfd::FileDialog::new().set_title(title).set_parent(frame);
+                        // The dialog is not attached to the main window, which would come in front of this one.
+                        let mut dialog = rfd::FileDialog::new().set_title(title);
+                        // The dialog starts where the current image is.
+                        let directory = std::path::Path::new(path.trim()).parent();
+                        if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
+                            dialog = dialog.set_directory(directory);
+                        }
                         if let Some(file) = dialog.pick_file() {
                             *path = file.display().to_string();
                         }
+                        focus_window(ui.ctx(), "Settings");
                     }
                 });
             }
@@ -524,10 +545,14 @@ impl App {
             ui.checkbox(&mut draft.has_printer, "Printer");
             ui.checkbox(&mut draft.has_cassette, "Cassette recorder");
 
-            ui.add_space(24.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                is_cancelled = ui.button("Cancel").clicked();
-                is_accepted = ui.button("OK").clicked();
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        is_cancelled = ui.button("Cancel").clicked();
+                        is_accepted = ui.button("OK").clicked();
+                    });
+                });
             });
         });
 
@@ -542,23 +567,56 @@ impl App {
         }
     }
 
-    /// Returns where a window of the given size opens, which is over the middle of the main window. The window then
-    /// stays where the user puts it.
-    fn window_position(
+    /// Returns where a window of the given size opens, which is over the middle of the main window, and whether it
+    /// can be shown yet. The host takes a frame to put a new window in its place, during which it stays hidden.
+    fn window_placement(
         &mut self,
         ctx: &Context,
         title: &'static str,
         size: Vec2,
-    ) -> Option<egui::Pos2> {
-        let main_window = ctx.input(|input| input.viewport().outer_rect)?;
-        Some(*self.window_positions.entry(title).or_insert(main_window.center() - size / 2.0))
+    ) -> (Option<egui::Pos2>, bool) {
+        let Some(main_window) = ctx.input(|input| input.viewport().outer_rect) else {
+            return (None, true);
+        };
+        let center = main_window.center() - size / 2.0;
+        let (position, frames) = self.window_positions.entry(title).or_insert((center, 0));
+        *frames = frames.saturating_add(1);
+        (Some(*position), *frames > 2)
+    }
+
+    /// Shows the window in which the user changes the keys of the host that stand for those of the machine: a
+    /// keyboard to choose a key from, the keys of the host that stand for it, and a button to undo all changes.
+    fn show_layout_window(&mut self, ctx: &Context) {
+        const SIZE: Vec2 = vec2(900.0, 420.0);
+
+        let mut is_open = self.is_layout_window_open;
+        let placement = self.window_placement(ctx, "Keyboard layout", SIZE);
+        show_window(ctx, "Keyboard layout", placement, SIZE, &mut is_open, |ui| {
+            let mut keyboard = self.keyboard.borrow_mut();
+            egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
+                ui.add_space(8.0);
+                self.layout_keycaps.show_bindings(ui, &mut keyboard);
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                    ui.add_space(8.0);
+                    if ui.button("Reset to defaults").clicked() {
+                        keyboard.set_bindings([]);
+                    }
+                });
+            });
+            self.layout_keycaps.show(ui, &mut keyboard, true);
+        });
+        if !is_open {
+            self.keyboard.borrow_mut().set_capturing(false);
+            self.window_positions.remove("Keyboard layout");
+        }
+        self.is_layout_window_open = is_open;
     }
 
     /// Shows what the printer has printed, which can be saved or torn off.
     fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let mut is_open = self.is_printer_window_open && self.has_printer;
-        let position = self.window_position(ctx, "Printer", vec2(480.0, 320.0));
-        show_window(ctx, "Printer", position, vec2(480.0, 320.0), &mut is_open, |ui| {
+        let placement = self.window_placement(ctx, "Printer", vec2(480.0, 320.0));
+        show_window(ctx, "Printer", placement, vec2(480.0, 320.0), &mut is_open, |ui| {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.paper.is_empty(), |ui| {
                     if ui.button("Save…").clicked() {
@@ -574,14 +632,17 @@ impl App {
                 ui.monospace(crate::printer::text(&self.paper));
             });
         });
+        if !is_open {
+            self.window_positions.remove("Printer");
+        }
         self.is_printer_window_open = is_open;
     }
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let mut is_open = self.is_cassette_window_open && self.has_cassette;
-        let position = self.window_position(ctx, "Cassette recorder", vec2(360.0, 110.0));
-        show_window(ctx, "Cassette recorder", position, vec2(360.0, 110.0), &mut is_open, |ui| {
+        let placement = self.window_placement(ctx, "Cassette recorder", vec2(360.0, 110.0));
+        show_window(ctx, "Cassette recorder", placement, vec2(360.0, 110.0), &mut is_open, |ui| {
             ui.horizontal(|ui| {
                 ui.strong(self.cassette.name());
                 if ui.button("Open…").clicked() {
@@ -630,6 +691,9 @@ impl App {
                 ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
             });
         });
+        if !is_open {
+            self.window_positions.remove("Cassette recorder");
+        }
         self.is_cassette_window_open = is_open;
     }
 
@@ -658,6 +722,17 @@ impl App {
 impl eframe::App for App {
     /// Runs the machine. This is also called while the window is hidden.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if let Some(time) = self.power_on_time {
+            if Instant::now() < time {
+                // The machine is off: time goes by without it.
+                self.machine.iter_mut().for_each(|machine| machine.pause_until(Instant::now()));
+                ctx.request_repaint();
+                return;
+            }
+            self.power_on_time = None;
+            self.power_on();
+        }
+
         // The Settings window has text to type in, so the keyboard is its own while it is open.
         let is_interface_active =
             self.error.is_some() || ctx.any_popup_open() || self.settings_draft.is_some();
@@ -705,13 +780,13 @@ impl eframe::App for App {
             // The keyboard is as wide as the picture, and both are as large as the window lets them be.
             let available = ui.available_size();
             let proportions = content_proportions(self.is_stretched, true);
-            let bar_height = if self.is_editing_layout { Keycaps::BAR_HEIGHT } else { 0.0 };
-            let width = available.x.min((available.y - bar_height) / proportions);
-            let height = width * Keycaps::PROPORTIONS + bar_height;
+            let width = available.x.min(available.y / proportions);
+            let height = width * Keycaps::PROPORTIONS;
             let frame = egui::Frame::new();
             egui::Panel::bottom("keyboard").exact_size(height).frame(frame).show(ui, |ui| {
                 let mut keyboard = self.keyboard.borrow_mut();
-                self.keycaps.show(ui, &mut keyboard, self.is_editing_layout);
+                self.keycaps.is_powered = self.power_on_time.is_none();
+                self.keycaps.show(ui, &mut keyboard, false);
             });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(
@@ -724,7 +799,8 @@ impl eframe::App for App {
                 }
             },
         );
-        self.show_settings_window(ui.ctx(), frame);
+        self.show_settings_window(ui.ctx());
+        self.show_layout_window(ui.ctx());
         self.show_printer_window(ui.ctx(), frame);
         self.show_cassette_window(ui.ctx(), frame);
         self.show_error(ui.ctx());
@@ -739,7 +815,7 @@ impl eframe::App for App {
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
             has_keycaps: self.has_keycaps,
-            bindings: self.keyboard.borrow().bindings(),
+            key_bindings: self.keyboard.borrow().bindings(),
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
@@ -750,7 +826,7 @@ impl eframe::App for App {
 fn show_window(
     ctx: &Context,
     title: &str,
-    position: Option<egui::Pos2>,
+    (position, is_visible): (Option<egui::Pos2>, bool),
     size: Vec2,
     is_open: &mut bool,
     add_contents: impl FnOnce(&mut Ui),
@@ -760,7 +836,8 @@ fn show_window(
     }
 
     let id = egui::ViewportId::from_hash_of(title);
-    let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size);
+    let builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size);
+    let mut builder = builder.with_visible(is_visible);
     if let Some(position) = position {
         builder = builder.with_position(position);
     }
@@ -955,6 +1032,10 @@ mod tests {
         }
         click(&mut window, "Hard reset");
         assert!(!window.state().is_paused);
+        // The machine comes back on after a short while.
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        window.run_steps(2);
+        assert!(window.state().power_on_time.is_none() && window.state().machine.is_some());
 
         // The window of the ROM images tells where each one is, and lets the user choose another.
         assert!(window.query_by_label("Browse…").is_none());
@@ -976,12 +1057,18 @@ mod tests {
         click(&mut window, "Monochrome monitor");
         assert!(window.state().is_monochrome);
 
-        // The printer shows its paper once it is connected.
+        // The printer can show its paper once it is connected.
         click(&mut window, "Peripherals");
-        assert!(window.query_by_label("Tear off").is_none());
         click(&mut window, "Printer");
         assert!(window.state().has_printer);
+        assert!(window.query_by_label("Tear off").is_none());
+        if window.query_by_label("Show the printer…").is_none() {
+            click(&mut window, "Peripherals");
+        }
+        click(&mut window, "Show the printer…");
         window.get_by_label("Tear off");
+        window.state_mut().is_printer_window_open = false;
+        window.run_steps(5);
 
         // The cassette recorder has its buttons once it is connected.
         if window.query_by_label("Cassette recorder").is_none() {
@@ -989,6 +1076,10 @@ mod tests {
         }
         click(&mut window, "Cassette recorder");
         assert!(window.state().has_cassette);
+        if window.query_by_label("Show the cassette recorder…").is_none() {
+            click(&mut window, "Peripherals");
+        }
+        click(&mut window, "Show the cassette recorder…");
         window.get_by_label("Blank tape");
         click(&mut window, "Record");
         assert_eq!(Mode::Record, window.state().cassette.recorder.mode());
@@ -1003,11 +1094,12 @@ mod tests {
         }
         click(&mut window, "Show the keyboard");
         assert!(window.state().has_keycaps);
-        if window.query_by_label("Edit the layout").is_none() {
+        if window.query_by_label("Layout…").is_none() {
             click(&mut window, "Keyboard");
         }
-        click(&mut window, "Edit the layout");
-        assert!(window.state().is_editing_layout);
-        window.get_by_label_contains("Click a key to see or change");
+        click(&mut window, "Layout…");
+        assert!(window.state().is_layout_window_open);
+        window.get_by_label_contains("Click a key to view and edit");
+        click(&mut window, "Reset to defaults");
     }
 }
