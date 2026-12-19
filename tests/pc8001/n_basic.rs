@@ -337,20 +337,30 @@ fn n_basic_cassette() {
     assert!(screen.lines().any(|line| line.trim() == "tape"), "unexpected screen:\n{screen}");
 }
 
-/// `LPRINT` sends a line to the printer, followed by a carriage return and a line feed. The printer takes about 0.4 s
-/// to print it.
+/// `LPRINT` sends a line to the printer, followed by a carriage return and a line feed, which make the printer print
+/// the line and feed the paper.
 #[ignore]
 #[test]
 fn n_basic_printer() {
+    use hacchi::printer::{Pc8023, Shape};
+
     let mut machine = boot();
     machine.connect_printer();
     type_text(&mut machine, "lprint \"hacchi\";6*7\n");
-    run_frames(&mut machine, 15);
-    let mut output = machine.printer().unwrap().take_output();
-    assert!(output.len() < 12, "{output:?}");
-    run_frames(&mut machine, 15);
-    output.extend(machine.printer().unwrap().take_output());
-    assert_eq!(b"hacchi 42 \r\n".to_vec(), output);
+    type_text(&mut machine, "lprint \"a\"\n");
+    run_frames(&mut machine, 30);
+
+    let character = Pc8023::UNITS_PER_INCH / 10;
+    let line = i32::try_from(Pc8023::LINE_SPACING).unwrap();
+    let marks = machine.printer().unwrap().take_output();
+    let marks: Vec<_> =
+        marks.iter().map(|mark| (mark.shape, mark.x / character, mark.y / line)).collect();
+    // The spaces around the number leave no mark.
+    let mut expected: Vec<_> =
+        (0..).zip(*b"hacchi 42").map(|(x, code)| (Shape::Character(code), x, 0)).collect();
+    expected.remove(6);
+    expected.push((Shape::Character(b'a'), 0, 1));
+    assert_eq!(expected, marks);
 }
 
 /// A cassette recorder records what `CSAVE` sends. The tape holds the bytes that Enri describes for a program: its
