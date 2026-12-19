@@ -20,7 +20,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `memory` | ROM and RAM chips, and their mapping |
 | `monitor` | Color monitor |
 | `pc8001` | The machine that connects them |
-| `printer` | Printer |
+| `printer` | PC-8023 printer |
 | `speaker` | Speaker |
 | `tape` | Cassette recorder, and tapes in the T88, CMT and WAV formats |
 
