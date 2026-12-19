@@ -646,16 +646,18 @@ impl App {
             ui.horizontal(|ui| {
                 ui.strong(self.cassette.name());
                 if ui.button("Open…").clicked() {
-                    let dialog = rfd::FileDialog::new().set_title("Open a tape image");
-                    let dialog = dialog.add_filter("Tape images", &cassette::EXTENSIONS);
+                    let dialog = rfd::FileDialog::new().set_title("Open a tape");
+                    let dialog =
+                        dialog.add_filter("Tape images and recordings", &cassette::EXTENSIONS);
                     if let Some(path) = dialog.set_parent(frame).pick_file() {
                         self.open_tape(&path);
                     }
                 }
                 if ui.button("Save as…").clicked() {
-                    let dialog = rfd::FileDialog::new().set_title("Save the tape as an image");
+                    let dialog = rfd::FileDialog::new().set_title("Save the tape");
                     let dialog =
                         dialog.add_filter("T88 image", &["t88"]).add_filter("CMT image", &["cmt"]);
+                    let dialog = dialog.add_filter("WAV recording", &["wav"]);
                     if let Some(path) =
                         dialog.set_file_name("tape.t88").set_parent(frame).save_file()
                     {
