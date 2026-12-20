@@ -14,6 +14,8 @@
 //! - BT.601: ITU-R Recommendation BT.601-7 (2011), table 2.6.1, which gives the colors of the phosphors of the tubes
 //!   of the time for 525-line systems, from SMPTE RP 145.
 //! - BT.1886: ITU-R Recommendation BT.1886 (2011), which gives the response of a tube to the voltage of the signal.
+//! - Tektronix: C. DeVere, "Circuit Concepts: Cathode-Ray Tubes" (Tektronix, 1967), fig. 11-2, which gives the decay
+//!   of P31 from 10 µs to 10 s after a long excitation.
 //! - Leverenz: H. W. Leverenz, "An Introduction to Luminescence of Solids" (1950), fig. 138, which gives how the decay
 //!   of zinc sulfide phosphors steepens from 10 ms to 10 s.
 //! - US 5,825,124: Matsushita, "Cathode-ray tube having activated green and blue phosphors" (1998), table 1, which
@@ -101,7 +103,8 @@ impl Afterglow {
     /// power law leaves over time only converges for exponents above 1. The phosphors that Leverenz gives decay with
     /// exponents of 0.85 to 1.2 from 10 ms to 1 s (fig. 138), the end of the curve of P31 with an exponent of about 1
     /// (RCA, p. 16), and Groner et al. find about 1.3 for P31 ("On the Confounding Effects of Phosphor Persistence in
-    /// Oscilloscopic Displays", Vision Research 33, 1993, p. 917). The upper end of the range of Leverenz is taken.
+    /// Oscilloscopic Displays", Vision Research 33, 1993, p. 917). The curves of P31 that Tektronix gives decay with an
+    /// exponent of about 1.2 from 8 ms to 100 ms. That exponent, the upper end of the range of Leverenz, is taken.
     const TAIL_EXPONENT: f32 = 1.2;
     /// The time after which nothing is left of the light of a phosphor, in seconds, which no source measures beyond.
     pub const END: f32 = 1.0;
@@ -117,6 +120,19 @@ impl Afterglow {
             time_constant: f32::INFINITY,
             knee: later_time,
             tail_exponent: Self::TAIL_EXPONENT,
+        }
+    }
+
+    /// Returns the afterglow of a phosphor that decays by a power law of the given exponent, from the fraction of its
+    /// light that is left at a given time.
+    fn power_law_from((time, level): (f32, f32), exponent: f32) -> Self {
+        Self {
+            level,
+            time,
+            exponent,
+            time_constant: f32::INFINITY,
+            knee: f32::INFINITY,
+            tail_exponent: 0.0,
         }
     }
 
@@ -182,13 +198,18 @@ impl Phosphor {
     /// Returns the green phosphor P31, which is ZnS:Cu, with its color from RCA (p. 7). NEC only says that the tube of
     /// the PC-8041 is green. Green monitors that others sold at the time had P31, such as the KG-12C of Kaga Denshi
     /// (月刊マイコン, October 1979, p. 8), or a tube that Toei calls B31 in the TMC-120H (月刊ASCII, October 1980,
-    /// p. 35), which is taken to be the same. RCA only gives the time it takes to fall to 10%, 38 µs, which says
-    /// nothing of what is left after a frame. It is taken to decay like ZnS:Cu,Al, the green phosphor of P22
-    /// (US 5,825,124).
+    /// p. 35), which is taken to be the same.
+    ///
+    /// RCA only gives the time it takes to fall to 10% after a short excitation, 38 µs. Tektronix gives its decay after
+    /// a pulse of 5 ms, which brings it to about its steady light, as it rises to 90% of it in about 500 µs. This is
+    /// what is left of a phosphor that the beam stops striking. Read from the figure, it is about 1.3% after 8 ms for a
+    /// current of 0.1 µA/cm² and about 0.7% for 10 µA/cm², relative to the light after 10 µs, and it then decays by a
+    /// power law whose exponent is about 1.2 up to 100 ms for both. The density of the current of the tube of the
+    /// PC-8041 is not known, and 0.9% is taken between them.
     fn p31() -> Self {
         Self {
             chromaticity: [0.245, 0.523],
-            afterglow: Afterglow::power_law((8e-3, 0.0095), (16e-3, 0.006)),
+            afterglow: Afterglow::power_law_from((8e-3, 0.009), Afterglow::TAIL_EXPONENT),
         }
     }
 }
@@ -752,6 +773,12 @@ mod tests {
             assert_close(at_16 * (100.0f32 / 16.0).powf(-1.2), afterglow.remaining(0.1), 1e-7);
             assert_eq!(0.0, afterglow.remaining(1.0));
         }
+
+        // P31 decays with the exponent of the tails of zinc sulfides from 8 ms, as Tektronix measures it.
+        let p31 = Phosphor::p31().afterglow;
+        assert_close(0.009, p31.remaining(8e-3), 1e-7);
+        assert_close(0.009 * (1000.0f32 / 60.0 / 8.0).powf(-1.2), p31.remaining(1.0 / 60.0), 1e-7);
+        assert!((p31.remaining(1.0 / 60.0) - 0.0037).abs() < 1e-4, "{}", p31.remaining(1.0 / 60.0));
         // A phosphor that has just been struck emits all of its light.
         assert_eq!(1.0, green.remaining(0.0));
         assert_eq!(1.0, green.remaining(1e-9));
