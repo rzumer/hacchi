@@ -1,6 +1,7 @@
 pub mod calendar;
 pub mod cpu;
 pub mod crtc;
+pub mod disk;
 pub mod dma;
 pub mod memory;
 pub mod monitor;
