@@ -1136,19 +1136,17 @@ impl App {
         match action {
             DiskAction::Open => {
                 let dialog = rfd::FileDialog::new().set_title("Open a disk image");
-                let path = dialog.add_filter("D88 image", &disks::EXTENSIONS).pick_file();
+                let path = dialog.add_filter("Disk images", &disks::EXTENSIONS).pick_file();
                 focus_window(ctx, "Disk unit");
                 if let Some(path) = path {
                     self.open_disk(drive, &path);
                 }
             }
             DiskAction::Save => {
-                let name = self.disk_paths[drive].as_ref().and_then(|path| path.file_name());
-                let name =
-                    name.map_or("disk.d88".into(), |name| name.to_string_lossy().into_owned());
+                let name = disks::saved_name(self.disk_paths[drive].as_deref());
                 let dialog = rfd::FileDialog::new().set_title("Save the disk as an image");
-                let dialog = dialog.add_filter("D88 image", &disks::EXTENSIONS);
-                let path = dialog.set_file_name(name).save_file();
+                let dialog = dialog.add_filter("D88 image", &[disks::SAVED_EXTENSION]);
+                let path = dialog.set_file_name(name.to_string_lossy()).save_file();
                 focus_window(ctx, "Disk unit");
                 let Some(path) = path else { return };
                 let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
