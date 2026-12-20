@@ -26,16 +26,21 @@ vec3 spot_size(vec3 light, float sigma, float blooming) {
 }
 
 // The afterglow of each phosphor (see `Afterglow`): the fraction of its light that is left at a reference time after
-// it was struck, that time in seconds, the exponent of the power law that it decays by, and the rate at which it
-// decays exponentially, per second.
+// it was struck, that time in seconds, the exponent of the power law that it decays by, the rate at which it decays
+// exponentially, per second, the time after which its power law steepens and the exponent beyond it, and the time after
+// which nothing is left of any of them.
 uniform vec3 u_afterglow_level;
 uniform vec3 u_afterglow_time;
 uniform vec3 u_afterglow_exponent;
 uniform vec3 u_afterglow_rate;
+uniform vec3 u_afterglow_knee;
+uniform vec3 u_afterglow_tail;
+uniform float u_afterglow_end;
 
 // Returns the fraction of its light that each phosphor emits, a time after it was struck, in seconds.
 vec3 remaining(vec3 age) {
-    vec3 decay = u_afterglow_level * pow(age / u_afterglow_time, -u_afterglow_exponent)
-        * exp(-(age - u_afterglow_time) * u_afterglow_rate);
+    vec3 decay = u_afterglow_level * pow(min(age, u_afterglow_knee) / u_afterglow_time, -u_afterglow_exponent)
+        * pow(max(age / u_afterglow_knee, 1.0), -u_afterglow_tail) * exp(-(age - u_afterglow_time) * u_afterglow_rate);
+    decay = mix(decay, vec3(0.0), greaterThanEqual(age, vec3(u_afterglow_end)));
     return mix(min(decay, 1.0), vec3(1.0), equal(age, vec3(0.0)));
 }

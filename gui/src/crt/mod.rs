@@ -14,6 +14,8 @@
 //! - BT.601: ITU-R Recommendation BT.601-7 (2011), table 2.6.1, which gives the colors of the phosphors of the tubes
 //!   of the time for 525-line systems, from SMPTE RP 145.
 //! - BT.1886: ITU-R Recommendation BT.1886 (2011), which gives the response of a tube to the voltage of the signal.
+//! - Leverenz: H. W. Leverenz, "An Introduction to Luminescence of Solids" (1950), fig. 138, which gives how the decay
+//!   of zinc sulfide phosphors steepens from 10 ms to 10 s.
 //! - US 5,825,124: Matsushita, "Cathode-ray tube having activated green and blue phosphors" (1998), table 1, which
 //!   gives the light that the phosphors of a color tube still emit 8 and 16 ms after they were last struck.
 //! - US 6,605,898: Matsushita, "CRT device with improved resolution" (2003), which relates the size of the spot to the
@@ -72,11 +74,13 @@ impl std::fmt::Display for Model {
 
 /// The decay of the light of a phosphor after the beam has struck it. The fraction that is left after a time `t` is
 /// `level * (t / time)^-exponent * exp(-(t - time) / time_constant)`, as some phosphors decay by a power law and
-/// others exponentially (RCA, pp. 13-19).
+/// others exponentially (RCA, pp. 13-19). Beyond a later time, the knee, the power law steepens to another exponent,
+/// and nothing is left after [`Afterglow::END`].
 ///
 /// The fraction is relative to the light of a phosphor that the beam keeps striking, which is what the eye sees of it.
-/// US 5,825,124 does not say what its afterglow is relative to, and it is taken to be that light, which a measurement
-/// on a tube that displays a picture would compare it with.
+/// US 5,825,124 gives its afterglow relative to the peak of the light after an excitation, which is longer than that
+/// of a point of a raster ("at most 0.5% of the maximum afterglow intensity peak"), and is taken as an upper bound of
+/// that fraction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Afterglow {
     level: f32,
@@ -85,20 +89,48 @@ pub struct Afterglow {
     exponent: f32,
     /// In seconds, or infinite for a phosphor that only decays by a power law.
     time_constant: f32,
+    /// The time after which the power law steepens, in seconds, or infinite where it does not.
+    knee: f32,
+    /// The exponent of the power law after the knee.
+    tail_exponent: f32,
 }
 
 impl Afterglow {
+    /// The exponent of the power law of zinc sulfides beyond the last time that US 5,825,124 gives, 16 ms. The
+    /// exponents that are fitted to its times, 0.66 and 0.85, would leave light without end, since the light that a
+    /// power law leaves over time only converges for exponents above 1. The phosphors that Leverenz gives decay with
+    /// exponents of 0.85 to 1.2 from 10 ms to 1 s (fig. 138), the end of the curve of P31 with an exponent of about 1
+    /// (RCA, p. 16), and Groner et al. find about 1.3 for P31 ("On the Confounding Effects of Phosphor Persistence in
+    /// Oscilloscopic Displays", Vision Research 33, 1993, p. 917). The upper end of the range of Leverenz is taken.
+    const TAIL_EXPONENT: f32 = 1.2;
+    /// The time after which nothing is left of the light of a phosphor, in seconds, which no source measures beyond.
+    pub const END: f32 = 1.0;
+
     /// Returns the afterglow of a phosphor that decays by a power law, from the fraction of its light that is left at
-    /// two times.
+    /// two times. Beyond the later one, its decay steepens.
     fn power_law((time, level): (f32, f32), (later_time, later_level): (f32, f32)) -> Self {
         let exponent = (level / later_level).ln() / (later_time / time).ln();
-        Self { level, time, exponent, time_constant: f32::INFINITY }
+        Self {
+            level,
+            time,
+            exponent,
+            time_constant: f32::INFINITY,
+            knee: later_time,
+            tail_exponent: Self::TAIL_EXPONENT,
+        }
     }
 
     /// Returns the afterglow of a phosphor that decays exponentially, from the fraction of its light that is left at a
     /// given time.
     fn exponential(time: f32, level: f32) -> Self {
-        Self { level, time, exponent: 0.0, time_constant: time / -level.ln() }
+        Self {
+            level,
+            time,
+            exponent: 0.0,
+            time_constant: time / -level.ln(),
+            knee: f32::INFINITY,
+            tail_exponent: 0.0,
+        }
     }
 
     /// Returns the fraction of its light that a phosphor emits a time after it was struck, in seconds. This is the
@@ -108,7 +140,11 @@ impl Afterglow {
         if age == 0.0 {
             return 1.0;
         }
-        let decay = (age / self.time).powf(-self.exponent)
+        if age >= Self::END {
+            return 0.0;
+        }
+        let decay = (age.min(self.knee) / self.time).powf(-self.exponent)
+            * (age / self.knee).max(1.0).powf(-self.tail_exponent)
             * (-(age - self.time) / self.time_constant).exp();
         (self.level * decay).min(1.0)
     }
@@ -593,6 +629,10 @@ impl Uniforms {
             program.vec3(gl, "afterglow_time", values(|afterglow| afterglow.time));
             program.vec3(gl, "afterglow_exponent", values(|afterglow| afterglow.exponent));
             program.vec3(gl, "afterglow_rate", values(|afterglow| afterglow.time_constant.recip()));
+            // The shaders take the largest number of single precision for a knee that is infinite.
+            program.vec3(gl, "afterglow_knee", values(|afterglow| afterglow.knee.min(f32::MAX)));
+            program.vec3(gl, "afterglow_tail", values(|afterglow| afterglow.tail_exponent));
+            program.float(gl, "afterglow_end", Afterglow::END);
         }
     }
 
@@ -708,7 +748,9 @@ mod tests {
         for (afterglow, at_8, at_16) in [(green, 0.0095, 0.006), (blue, 0.009, 0.005)] {
             assert_close(at_8, afterglow.remaining(8e-3), 1e-6);
             assert_close(at_16, afterglow.remaining(16e-3), 1e-6);
-            assert!(afterglow.remaining(1.0) < afterglow.remaining(0.1));
+            // Beyond 16 ms, the light decays with an exponent of 1.2, until nothing is left after 1 s.
+            assert_close(at_16 * (100.0f32 / 16.0).powf(-1.2), afterglow.remaining(0.1), 1e-7);
+            assert_eq!(0.0, afterglow.remaining(1.0));
         }
         // A phosphor that has just been struck emits all of its light.
         assert_eq!(1.0, green.remaining(0.0));
