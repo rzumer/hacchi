@@ -5,7 +5,7 @@
 //!    of the last time that each phosphor was struck, and the time since, from which the light that is left is known.
 //!    Its targets have [`SAMPLES`] columns per dot, so that the signal can be filtered.
 //! 2. `spot` spreads the light of each line horizontally, by the size of the beam spot.
-//! 3. `screen` spreads it vertically, between lines, and draws it on the screen through the glass.
+//! 3. `screen` spreads it vertically, between lines, and draws it on the screen through the glass and the mask.
 //!
 //! Light is kept in floating-point textures, since the phosphors can emit more than the host can display, and the
 //! light that persists from one frame to the next fades to levels that 8 bits cannot tell apart.
@@ -242,6 +242,11 @@ impl Program {
     pub unsafe fn vec3(&self, gl: &glow::Context, name: &str, [x, y, z]: [f32; 3]) {
         // SAFETY: the program is bound.
         unsafe { gl.uniform_3_f32(self.location(gl, name).as_ref(), x, y, z) };
+    }
+
+    pub unsafe fn vec2_array(&self, gl: &glow::Context, name: &str, values: &[[f32; 2]]) {
+        // SAFETY: the program is bound.
+        unsafe { gl.uniform_2_f32_slice(self.location(gl, name).as_ref(), values.as_flattened()) };
     }
 
     /// Sets a 3x3 matrix from its columns.
