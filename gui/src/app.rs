@@ -14,7 +14,9 @@ use eframe::egui::{
 };
 use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{monochrome_level, Configuration, Expansion, Ram};
+use hacchi::pc8001::{
+    monochrome_level, Configuration, Expansion, MemoryMode, Ram, RamCard, RAM_CARD_BANKS,
+};
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -72,9 +74,9 @@ struct Settings {
     has_cassette: bool,
     /// Whether the machine has 32 KB of RAM, rather than 16 KB.
     has_32_kb: bool,
-    /// Whether a PC-8033 is connected to the expansion bus.
-    has_pc8033: bool,
-    /// Whether a disk unit is connected to the PC-8033, and the location of its firmware.
+    /// The unit on the expansion bus.
+    expansion: ExpansionChoice,
+    /// Whether a disk unit is connected to the expansion unit, and the location of its firmware.
     has_disk_unit: bool,
     disk_unit_rom: Option<PathBuf>,
     /// The model of the disk unit, and whether it has the drives of its expansion.
@@ -111,7 +113,7 @@ impl Default for Settings {
             has_printer: false,
             has_cassette: false,
             has_32_kb: false,
-            has_pc8033: false,
+            expansion: Default::default(),
             has_disk_unit: false,
             disk_unit_rom: None,
             disk_unit_model: Default::default(),
@@ -130,13 +132,187 @@ struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
     rom_paths: [String; 3],
     ram: Ram,
-    has_pc8033: bool,
+    expansion: ExpansionChoice,
     has_printer: bool,
     has_cassette: bool,
     has_disk_unit: bool,
     disk_unit_model: Model,
     has_disk_unit_expansion: bool,
     has_disk_unit_printer: bool,
+}
+
+/// The units that can be connected to the expansion bus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+enum ExpansionUnit {
+    #[default]
+    None,
+    Pc8033,
+    Pc8011,
+    Pc8012,
+    Pc8013,
+}
+
+impl ExpansionUnit {
+    const ALL: [Self; 5] = [Self::None, Self::Pc8033, Self::Pc8011, Self::Pc8012, Self::Pc8013];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Pc8033 => "PC-8033",
+            Self::Pc8011 => "PC-8011",
+            Self::Pc8012 => "PC-8012",
+            Self::Pc8013 => "PC-8013",
+        }
+    }
+
+    /// Returns what the unit is, in the words of NEC.
+    fn description(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Pc8033 => "FDC I/O port",
+            Self::Pc8011 => "Expansion unit",
+            Self::Pc8012 | Self::Pc8013 => "I/O unit",
+        }
+    }
+}
+
+/// What can be chosen of a PC-8011.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+struct Pc8011Choice {
+    /// The memory mode that switch SW1 chooses.
+    start_mode: MemoryMode,
+    has_pc8006: bool,
+}
+
+impl Pc8011Choice {
+    /// The memory modes that switch SW1 can choose.
+    const START_MODES: [(MemoryMode, &str); 3] = [
+        (MemoryMode::Mode0, "Mode 0"),
+        (MemoryMode::Mode1, "Mode 1"),
+        (MemoryMode::Mode3, "Mode 3"),
+    ];
+
+    fn show(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Memory mode on reset");
+            for (mode, name) in Self::START_MODES {
+                ui.radio_value(&mut self.start_mode, mode, name);
+            }
+        });
+        ui.checkbox(&mut self.has_pc8006, "PC-8006");
+    }
+}
+
+/// What can be chosen of a PC-8012 or a PC-8013.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+struct IoUnitChoice {
+    /// The number of PC-8012-02 cards, with the one that comes with a PC-8013.
+    ram_cards: usize,
+}
+
+impl IoUnitChoice {
+    /// Returns the cards in the slots of the unit, each one in its own bank from the given one.
+    fn ram_cards<const SLOTS: usize>(self, first_bank: u8) -> [Option<RamCard>; SLOTS] {
+        let cards = (0..RAM_CARD_BANKS).map(RamCard::bank).take(self.ram_cards);
+        let mut cards = cards.skip(first_bank.into());
+        std::array::from_fn(|_| cards.next())
+    }
+
+    /// Shows the number of cards, which is at least the given one. A card holds 32 KB in one of 4 banks, so that 4
+    /// cards are the most that is of use, for 128 KB (パソコンPCシリーズ 8001・6001 ハンドブック, p. 76).
+    fn show(&mut self, ui: &mut Ui, min: usize) {
+        ui.horizontal(|ui| {
+            ui.label("PC-8012-02 RAM cards");
+            let cards = min..=usize::from(RAM_CARD_BANKS);
+            ui.add(egui::DragValue::new(&mut self.ram_cards).range(cards));
+            ui.weak(format!("{} KB of RAM", 32 * self.ram_cards));
+        });
+    }
+}
+
+/// The unit on the expansion bus, with what can be chosen of each unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+struct ExpansionChoice {
+    unit: ExpansionUnit,
+    pc8011: Pc8011Choice,
+    pc8012: IoUnitChoice,
+    pc8013: IoUnitChoice,
+}
+
+impl Default for ExpansionChoice {
+    /// Returns no unit. A PC-8013 comes with a card.
+    fn default() -> Self {
+        Self {
+            unit: ExpansionUnit::None,
+            pc8011: Default::default(),
+            pc8012: IoUnitChoice { ram_cards: 0 },
+            pc8013: IoUnitChoice { ram_cards: 1 },
+        }
+    }
+}
+
+impl ExpansionChoice {
+    /// Returns the expansion of the machine.
+    fn expansion(self) -> Option<Expansion> {
+        match self.unit {
+            ExpansionUnit::None => None,
+            ExpansionUnit::Pc8033 => Some(Expansion::Pc8033),
+            ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
+                start_mode: self.pc8011.start_mode,
+                has_ram: self.pc8011.has_pc8006,
+            }),
+            ExpansionUnit::Pc8012 => {
+                Some(Expansion::Pc8012 { ram_cards: self.pc8012.ram_cards(0) })
+            }
+            ExpansionUnit::Pc8013 => Some(Expansion::Pc8013 {
+                ram_card: RamCard::bank(0),
+                ram_cards: self.pc8013.ram_cards(1),
+            }),
+        }
+    }
+
+    /// Returns the choice that gives an expansion of the machine.
+    fn of(expansion: Option<Expansion>) -> Self {
+        let count = |cards: &[Option<RamCard>]| cards.iter().flatten().count();
+        let unit = |unit| Self { unit, ..Self::default() };
+        match expansion {
+            None => Self::default(),
+            Some(Expansion::Pc8033) => unit(ExpansionUnit::Pc8033),
+            Some(Expansion::Pc8011 { start_mode, has_ram }) => Self {
+                pc8011: Pc8011Choice { start_mode, has_pc8006: has_ram },
+                ..unit(ExpansionUnit::Pc8011)
+            },
+            Some(Expansion::Pc8012 { ram_cards }) => Self {
+                pc8012: IoUnitChoice { ram_cards: count(&ram_cards) },
+                ..unit(ExpansionUnit::Pc8012)
+            },
+            Some(Expansion::Pc8013 { ram_cards, .. }) => Self {
+                pc8013: IoUnitChoice { ram_cards: 1 + count(&ram_cards) },
+                ..unit(ExpansionUnit::Pc8013)
+            },
+        }
+    }
+
+    /// Shows the choice of the unit, with what can be chosen of it below.
+    fn show(&mut self, ui: &mut Ui) {
+        for unit in ExpansionUnit::ALL {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.unit, unit, unit.name());
+                ui.weak(unit.description());
+            });
+            if self.unit == unit {
+                ui.indent("expansion unit", |ui| match unit {
+                    ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
+                    ExpansionUnit::Pc8011 => self.pc8011.show(ui),
+                    ExpansionUnit::Pc8012 => self.pc8012.show(ui, 0),
+                    ExpansionUnit::Pc8013 => self.pc8013.show(ui, 1),
+                });
+            }
+        }
+    }
 }
 
 /// The printer ports that a printer can be connected to.
@@ -260,7 +436,7 @@ impl App {
             has_cassette: settings.has_cassette,
             configuration: Configuration {
                 ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
-                expansion: settings.has_pc8033.then_some(Expansion::Pc8033),
+                expansion: settings.expansion.expansion(),
             },
             cassette: Cassette::default(),
             is_cassette_window_open: false,
@@ -469,7 +645,7 @@ impl App {
         self.settings_draft = Some(SettingsDraft {
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
             ram: self.configuration.ram,
-            has_pc8033: self.configuration.expansion == Some(Expansion::Pc8033),
+            expansion: ExpansionChoice::of(self.configuration.expansion),
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
             has_disk_unit: self.has_disk_unit,
@@ -500,7 +676,7 @@ impl App {
                 Err(error) => errors.push(error),
             }
         }
-        let expansion = draft.has_pc8033.then_some(Expansion::Pc8033);
+        let expansion = draft.expansion.expansion();
         is_changed |=
             draft.ram != self.configuration.ram || expansion != self.configuration.expansion;
         self.configuration.ram = draft.ram;
@@ -532,8 +708,9 @@ impl App {
         });
     }
 
-    fn has_pc8033(&self) -> bool {
-        self.configuration.expansion == Some(Expansion::Pc8033)
+    /// Returns whether the expansion unit has a port for a disk unit, which they all do.
+    fn has_disk_port(&self) -> bool {
+        self.configuration.expansion.is_some()
     }
 
     /// Powers the machine off for a short while, as when its switch is flipped off and on. The picture goes away and
@@ -568,7 +745,7 @@ impl App {
 
     /// Connects the peripherals that the user has chosen to the machine, and disconnects the others.
     fn connect_peripherals(&mut self) {
-        let firmware = self.roms.disk_unit().filter(|_| self.has_disk_unit && self.has_pc8033());
+        let firmware = self.roms.disk_unit().filter(|_| self.has_disk_unit && self.has_disk_port());
         let Some(machine) = &mut self.machine else { return };
         machine.set_printer(self.has_printer);
         machine.set_disk_unit(firmware, self.disk_unit_model, self.has_disk_unit_expansion);
@@ -838,10 +1015,7 @@ impl App {
                 ui.add_space(24.0);
                 ui.heading("Expansion unit");
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut draft.has_pc8033, false, "None");
-                    ui.radio_value(&mut draft.has_pc8033, true, "PC-8033");
-                });
+                draft.expansion.show(ui);
 
                 ui.add_space(24.0);
                 ui.heading("Peripherals");
@@ -851,10 +1025,10 @@ impl App {
                     ui.weak("PC-8023");
                 });
                 ui.checkbox(&mut draft.has_cassette, "Cassette recorder");
-                // The disk unit needs a PC-8033 and its firmware. It is shown unchecked without them, but keeps its
-                // setting for when they are there.
-                let missing = if !draft.has_pc8033 {
-                    Some("Needs a PC-8033")
+                // The disk unit needs an expansion unit and its firmware. It is shown unchecked without them, but keeps
+                // its setting for when they are there.
+                let missing = if draft.expansion.unit == ExpansionUnit::None {
+                    Some("Needs an expansion unit")
                 } else if draft.rom_paths[Kind::DiskUnit as usize].trim().is_empty() {
                     Some("Needs the disk unit ROM")
                 } else {
@@ -1354,7 +1528,7 @@ impl eframe::App for App {
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
             has_32_kb: self.configuration.ram == Ram::Kb32,
-            has_pc8033: self.has_pc8033(),
+            expansion: ExpansionChoice::of(self.configuration.expansion),
             has_disk_unit: self.has_disk_unit,
             has_disk_unit_printer: self.has_disk_unit_printer,
             disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
@@ -1762,7 +1936,7 @@ mod tests {
             window.state_mut().open_settings(&egui::Context::default());
             let draft = window.state_mut().settings_draft.as_mut().unwrap();
             draft.rom_paths[2] = firmware.path().display().to_string();
-            (draft.has_pc8033, draft.has_disk_unit) = (true, true);
+            (draft.expansion.unit, draft.has_disk_unit) = (ExpansionUnit::Pc8033, true);
             window.run_steps(5);
             click(&mut window, "OK");
             window
@@ -1803,7 +1977,44 @@ mod tests {
         assert!(unit.drive(1).unwrap().disk().is_none());
     }
 
-    /// A disk unit is connected to the PC-8033 once its firmware is chosen, takes disk images in its drives, and
+    /// A PC-8013 has the card that comes with it in bank 0, and the others in the next banks.
+    #[test]
+    fn expansion_units() {
+        // The units are below the part of the settings that is in view.
+        let choose = |window: &mut Harness<App>, unit| {
+            window.state_mut().is_paused = true;
+            window.get_by_label(unit).scroll_to_me();
+            window.run_steps(30);
+            click(window, unit);
+        };
+        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().open_settings(&egui::Context::default());
+        window.run_steps(5);
+        choose(&mut window, "PC-8013");
+        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8013.ram_cards = 2;
+        window.run_steps(5);
+        window.get_by_label("PC-8012-02 RAM cards");
+        click(&mut window, "OK");
+        let mut ram_cards = [None; hacchi::pc8001::PC8013_SLOTS];
+        ram_cards[0] = Some(RamCard::bank(1));
+        let expected = Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards };
+        assert_eq!(Some(expected), window.state().configuration.expansion);
+        let choice = ExpansionChoice::of(Some(expected));
+        assert_eq!((ExpansionUnit::Pc8013, 2), (choice.unit, choice.pc8013.ram_cards));
+
+        // A PC-8011 starts in the mode of its switch, with or without a PC-8006.
+        window.state_mut().open_settings(&egui::Context::default());
+        window.run_steps(5);
+        choose(&mut window, "PC-8011");
+        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.start_mode =
+            MemoryMode::Mode3;
+        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.has_pc8006 = true;
+        click(&mut window, "OK");
+        let expected = Expansion::Pc8011 { start_mode: MemoryMode::Mode3, has_ram: true };
+        assert_eq!(Some(expected), window.state().configuration.expansion);
+    }
+
+    /// A disk unit is connected to the expansion unit once its firmware is chosen, takes disk images in its drives, and
     /// stays as it is when the machine is powered on again.
     #[test]
     fn disk_unit() {
@@ -1814,7 +2025,7 @@ mod tests {
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
         draft.rom_paths[2] = firmware.path().display().to_string();
-        draft.has_pc8033 = true;
+        draft.expansion.unit = ExpansionUnit::Pc8033;
         draft.has_disk_unit = true;
         window.run_steps(5);
         click(&mut window, "OK");
@@ -1863,11 +2074,11 @@ mod tests {
         assert_eq!(None, window.state().roms.path(Kind::DiskUnit));
         assert!(window.state_mut().machine.as_mut().unwrap().disk_unit().is_none());
 
-        // Nor without a PC-8033.
+        // Nor without an expansion unit.
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
         draft.rom_paths[2] = firmware.path().display().to_string();
-        draft.has_pc8033 = false;
+        draft.expansion.unit = ExpansionUnit::None;
         window.run_steps(5);
         click(&mut window, "OK");
         assert!(window.state().roms.disk_unit().is_some());
