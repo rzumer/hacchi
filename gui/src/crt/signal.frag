@@ -11,8 +11,9 @@ uniform sampler2D u_previous_age;
 uniform float u_elapsed;
 // The exponent of the power law that turns a voltage into light.
 uniform float u_gamma;
-// The standard deviation of the impulse response of the video amplifiers in dots (see `Amplifier`).
-uniform float u_bandwidth;
+// The natural frequency of the video amplifiers in radians per dot, and their damping ratio (see `Amplifier`).
+uniform float u_natural_frequency;
+uniform float u_damping;
 // The standard deviation of the noise, relative to the difference between black and white, and whether the signal is
 // that of a single gun, which carries the same noise on the three channels.
 uniform float u_noise;
@@ -31,15 +32,26 @@ OUTPUT(1) out vec4 f_age;
 // The age beyond which nothing is left of the light, in seconds, which keeps it within the range of the targets.
 const float LONG_AGO = 1000.0;
 
+// Returns the response of the video amplifiers to a step at time 0, at a time in dots.
+float step_response(float time) {
+    if (time <= 0.0) {
+        return 0.0;
+    }
+    float root = sqrt(1.0 - u_damping * u_damping);
+    float damped = u_natural_frequency * root;
+    return 1.0 - exp(-u_damping * u_natural_frequency * time)
+        * (cos(damped * time) + u_damping / root * sin(damped * time));
+}
+
 // Returns the voltage of each gun at a position on a line, in dots, after the video amplifiers. Each dot holds its
-// voltage for the whole period of the dot clock, and the amplifiers spread it by their impulse response.
+// voltage for the whole period of the dot clock, and the amplifiers respond to the steps between them, after them.
 vec3 amplified(float x, int line) {
     int width = textureSize(u_picture, 0).x;
     vec3 voltage = vec3(0.0);
-    float reach = 4.0 * u_bandwidth;
-    for (int dot = max(int(floor(x - reach)), 0); dot <= min(int(floor(x + reach)), width - 1); dot++) {
-        float scale = 1.0 / (sqrt(2.0) * u_bandwidth);
-        float weight = 0.5 * (erf((x - float(dot)) * scale) - erf((x - float(dot) - 1.0) * scale));
+    // The response has settled within a thousandth of the step after 7 time constants of its envelope.
+    float reach = 7.0 / (u_damping * u_natural_frequency);
+    for (int dot = max(int(floor(x - reach)), 0); dot <= min(int(floor(x)), width - 1); dot++) {
+        float weight = step_response(x - float(dot)) - step_response(x - float(dot) - 1.0);
         voltage += weight * texelFetch(u_picture, ivec2(dot, line), 0).rgb;
     }
     return voltage;
