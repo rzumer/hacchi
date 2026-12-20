@@ -22,13 +22,26 @@
 //! place of the free ROM socket of the PC-8001, where N-BASIC 1.1 calls 6002 when it starts if 6000 and 6001 hold 41
 //! and 42 (17A1). Versions 1.01 and 1.02 meant to do so, but compare the first byte twice, and never call it.
 //!
-//! Of the rest, the interrupt controller is emulated, with the real-time interrupt (see
-//! [`super::interrupts`]). The unit grounds EXTON, so that N-BASIC looks for a disk unit
+//! The serial ports are those of the manual (chapter 3):
+//! - Two µPD8251C, at ports C0 and C1 for the first channel and C2 and C3 for the second, which 月刊マイコン shows
+//!   decoded from the whole lower byte (June 1981, p. 82, figure 1). Switch SW2 gives each channel a clock for
+//!   transmission and reception at one of 5 rates, 4800 to 300 baud with a factor of 16 (tables 3-3 and 3-4). The
+//!   first is the frequency of SCLOCK, 76.8 kHz, and the others are taken to come from a binary counter of its
+//!   periods. The connector has TxD, RxD, RTS, CTS, DSR and DTR (MICOM, p. 82, table 1), and no clock, so that only
+//!   the asynchronous mode is of use.
+//! - RxRDY of each channel asks for an interrupt on levels 4 and 5, for as long as it is active: N-BASIC's handlers do
+//!   nothing else than read the data to clear the request. A reset of the PC-8001 is taken to reset the chips, though
+//!   N-BASIC does not program them until a program asks (p. 3-4).
+//!
+//! Of the rest, the interrupt controller is emulated, with the real-time interrupt (see [`super::interrupts`]). The
+//! parallel ports are left out. The unit grounds EXTON, so that N-BASIC looks for a disk unit
 //! (PC-8001マシン語活用ハンドブック, p. 198). No schematic of it was found, so the 8255 of the disk port is taken to
 //! be selected as in the PC-8033.
 
 use super::interrupts::InterruptController;
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
+use crate::pc8001::serial::{SerialInputs, SerialOutputs, SerialRate};
+use crate::usart::{Variant, I8251};
 
 /// The size of the RAM of a PC-8006, and how many of them the unit takes.
 const MEMORY_PACK_SIZE: usize = 0x4000;
@@ -38,6 +51,67 @@ const PROM_SOCKETS: usize = 4;
 pub const PROM_AREA_SIZE: usize = PROM_SOCKETS * PROM_SIZE;
 /// The first of the ports that select the modes.
 const MODE_PORT: u8 = 0xE0;
+/// The first port of the serial channels.
+const SERIAL_PORT: u8 = 0xC0;
+/// The number of serial channels.
+pub const SERIAL_CHANNELS: usize = 2;
+
+/// A serial channel, with the lines of its connector and the rate of its clock.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+struct SerialChannel {
+    usart: I8251,
+    inputs: SerialInputs,
+    rate: SerialRate,
+    /// The level of the clock of the channel after the previous edge.
+    clock: bool,
+}
+
+impl SerialChannel {
+    fn new(rate: SerialRate) -> Self {
+        let mut channel = Self {
+            usart: I8251::new(Variant::I8251),
+            inputs: SerialInputs::default(),
+            rate,
+            clock: false,
+        };
+        channel.set_inputs(SerialInputs::default());
+        channel
+    }
+
+    /// Sets the lines of the connector, whose drivers invert them, as on the serial connector of the PC-8001.
+    fn set_inputs(&mut self, inputs: SerialInputs) {
+        self.inputs = inputs;
+        self.usart.set_cts(inputs.cts);
+        self.usart.set_dsr(inputs.dsr);
+    }
+
+    fn outputs(&self) -> SerialOutputs {
+        SerialOutputs { txd: !self.usart.txd(), rts: self.usart.rts(), dtr: self.usart.dtr() }
+    }
+
+    /// Advances the clock of the channel to its level for the given level of SCLOCK and count of its periods.
+    fn tick(&mut self, sclock: bool, periods: u8) {
+        let clock = match self.rate {
+            SerialRate::Baud4800 => sclock,
+            SerialRate::Baud2400 => periods & 1 != 0,
+            SerialRate::Baud1200 => periods & 2 != 0,
+            SerialRate::Baud600 => periods & 4 != 0,
+            SerialRate::Baud300 => periods & 8 != 0,
+        };
+        match (self.clock, clock) {
+            (false, true) => {
+                self.usart.txc_rising_edge();
+                self.usart.rxc_rising_edge(!self.inputs.rxd);
+            }
+            (true, false) => {
+                self.usart.txc_falling_edge();
+                self.usart.rxc_falling_edge(false);
+            }
+            _ => {}
+        }
+        self.clock = clock;
+    }
+}
 
 /// The DIP switch SW1, which holds two small switches, numbered 1 and 2. They choose the memory mode after a power-up or
 /// a reset (table 2-1), and have no effect until then. SW2, beside it on the front of the unit, is another DIP switch,
@@ -120,13 +194,25 @@ pub struct Pc8011 {
     /// SW1, and the current mode.
     pub(super) mode_switch: ModeSwitch,
     mode: MemoryMode,
+    serial: [SerialChannel; SERIAL_CHANNELS],
+    /// The count of the periods of SCLOCK that makes the clocks of the serial channels, and the level of SCLOCK after
+    /// the previous edge.
+    sclock_periods: u8,
+    sclock: bool,
+    /// The value of the port that the read cycle under way reads, if it reads one of the serial ports.
+    read_value: Option<u8>,
     /// The state of the bus after the previous edge.
     previous: BusOutputs,
 }
 
 impl Pc8011 {
-    /// Returns a unit with the given setting of SW1 and number of PC-8006 memory packs, up to [`MAX_MEMORY_PACKS`].
-    pub fn new(mode_switch: ModeSwitch, memory_packs: usize) -> Self {
+    /// Returns a unit with the given setting of SW1, number of PC-8006 memory packs, up to [`MAX_MEMORY_PACKS`], and rates
+    /// of its serial channels.
+    pub fn new(
+        mode_switch: ModeSwitch,
+        memory_packs: usize,
+        serial_rates: [SerialRate; SERIAL_CHANNELS],
+    ) -> Self {
         assert!(memory_packs <= MAX_MEMORY_PACKS, "a PC-8011 takes two memory packs");
         Self {
             disk_port: DiskPort::default(),
@@ -135,7 +221,46 @@ impl Pc8011 {
             proms: Vec::new(),
             mode_switch,
             mode: mode_switch.mode(),
+            serial: serial_rates.map(SerialChannel::new),
+            sclock_periods: 0,
+            sclock: false,
+            read_value: None,
             previous: BusOutputs::default(),
+        }
+    }
+
+    /// Returns the rates of the serial channels, which switch SW2 sets.
+    #[cfg(feature = "state")]
+    pub fn serial_rates(&self) -> [SerialRate; SERIAL_CHANNELS] {
+        [self.serial[0].rate, self.serial[1].rate]
+    }
+
+    /// Sets the lines of the connector of a serial channel, from 0, that the unit reads.
+    pub fn set_serial_inputs(&mut self, channel: usize, inputs: SerialInputs) {
+        self.serial[channel].set_inputs(inputs);
+    }
+
+    /// Returns the lines of the connector of a serial channel, from 0, that the unit drives.
+    pub fn serial_outputs(&self, channel: usize) -> SerialOutputs {
+        self.serial[channel].outputs()
+    }
+
+    /// Returns the value of a serial port, and applies the effects of reading it.
+    fn read_port(&mut self, port: u8) -> Option<u8> {
+        match port {
+            SERIAL_PORT..=0xC3 => Some(self.serial[usize::from(port >> 1 & 1)].usart.read(port)),
+            _ => None,
+        }
+    }
+
+    fn write_port(&mut self, port: u8, value: u8) {
+        match port {
+            SERIAL_PORT..=0xC3 => self.serial[usize::from(port >> 1 & 1)].usart.write(port, value),
+            _ => {
+                if let Some(mode) = MemoryMode::ALL.get(usize::from(port.wrapping_sub(MODE_PORT))) {
+                    self.mode = *mode;
+                }
+            }
         }
     }
 
@@ -149,18 +274,35 @@ impl Device for Pc8011 {
     fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
         if bus.reset {
             self.mode = self.mode_switch.mode();
+            for channel in &mut self.serial {
+                channel.usart.reset();
+            }
         }
-        // The mode changes at the end of the write cycle, as the register of an output port takes its data.
+        // Ports take their data at the end of a write cycle, and are read at the beginning of a read cycle.
         let is_writing = |bus: &BusOutputs| bus.iorq && bus.wr;
         if is_writing(&self.previous) && !is_writing(bus) {
-            let port = (self.previous.address as u8).wrapping_sub(MODE_PORT);
-            if let Some(mode) = MemoryMode::ALL.get(usize::from(port)) {
-                self.mode = *mode;
-            }
+            self.write_port(self.previous.address as u8, self.previous.data);
+        }
+        let is_reading = |bus: &BusOutputs| bus.iorq && bus.rd;
+        if is_reading(bus) && !is_reading(&self.previous) {
+            self.read_value = self.read_port(bus.address as u8);
+        } else if !is_reading(bus) {
+            self.read_value = None;
         }
         self.previous = *bus;
 
-        let mut data = self.disk_port.clock_edge(bus, |bus| bus.address as u8 & 0xFC == 0xFC);
+        if bus.sclock && !self.sclock {
+            self.sclock_periods = self.sclock_periods.wrapping_add(1);
+        }
+        self.sclock = bus.sclock;
+        for channel in &mut self.serial {
+            channel.tick(bus.sclock, self.sclock_periods);
+        }
+
+        let mut data = self
+            .disk_port
+            .clock_edge(bus, |bus| bus.address as u8 & 0xFC == 0xFC)
+            .or(self.read_value);
         let address = usize::from(bus.address);
         if bus.mreq {
             if let Some(byte) = self.ram.get_mut(address) {
@@ -178,7 +320,9 @@ impl Device for Pc8011 {
                 data = Some(*byte);
             }
         }
-        let (vector, int) = self.interrupts.clock_edge(bus);
+        let levels = u8::from(self.serial[0].usart.rxrdy()) << 4
+            | u8::from(self.serial[1].usart.rxrdy()) << 5;
+        let (vector, int) = self.interrupts.clock_edge(bus, &[levels]);
         BusInputs {
             data: vector.or(data),
             int,

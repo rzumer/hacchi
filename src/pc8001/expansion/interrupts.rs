@@ -88,9 +88,10 @@ impl InterruptController {
         }
     }
 
-    /// Updates the controller after an edge of the clock, and returns the vector that it drives on the data bus during
-    /// an interrupt acknowledge cycle, if any, and whether it asks the CPU for an interrupt.
-    pub fn clock_edge(&mut self, bus: &BusOutputs) -> (Option<u8>, bool) {
+    /// Updates the controller after an edge of the clock, given the requests of the other parts of the unit to each
+    /// chip, bit n for level n, and returns the vector that it drives on the data bus during an interrupt acknowledge
+    /// cycle, if any, and whether it asks the CPU for an interrupt.
+    pub fn clock_edge(&mut self, bus: &BusOutputs, levels: &[u8]) -> (Option<u8>, bool) {
         if bus.reset {
             self.is_requesting = false;
             self.is_timer_enabled = false;
@@ -121,16 +122,18 @@ impl InterruptController {
         }
         let data = self.acknowledged;
 
-        // R7 is the highest request of a chip, which is level 0.
-        let timer = if self.is_timer_requesting { 0x80 >> self.timer_level } else { 0 };
+        let timer = if self.is_timer_requesting { 1 << self.timer_level } else { 0 };
         let mut etlg = true;
         let mut is_interrupting = false;
         let mut level = 0b0111;
         let mut enlg = false;
         let has_second_chip = self.chips.len() > 1;
         for (index, chip) in self.chips.iter_mut().enumerate() {
+            let levels =
+                levels.get(index).copied().unwrap_or(0) | if index == 0 { timer } else { 0 };
             let inputs = Inputs {
-                requests: if index == 0 { timer } else { 0 },
+                // R7 is the highest request of a chip, which is level 0.
+                requests: levels.reverse_bits(),
                 status: bus.data & 0x0F,
                 ecs: is_writing && address == STATUS_PORT + index as u8,
                 clock: bus.clock,

@@ -16,7 +16,8 @@ use eframe::egui::{
 use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    monochrome_level, Configuration, Expansion, ModeSwitch, Ram, RamCard, RAM_CARD_BANKS,
+    monochrome_level, Configuration, Expansion, ModeSwitch, Ram, RamCard, SerialRate,
+    RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
@@ -187,11 +188,13 @@ impl ExpansionUnit {
 }
 
 /// What can be chosen of a PC-8011.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 struct Pc8011Choice {
     /// The number of PC-8006 memory packs of 16 KB.
     memory_packs: usize,
+    /// The rates of the serial channels that switch SW2 chooses, which nothing in the interface connects to yet.
+    serial_rates: [SerialRate; SERIAL_CHANNELS],
 }
 
 impl Pc8011Choice {
@@ -234,7 +237,7 @@ impl IoUnitChoice {
 }
 
 /// The unit on the expansion bus, with what can be chosen of each unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 struct ExpansionChoice {
     unit: ExpansionUnit,
@@ -264,6 +267,7 @@ impl ExpansionChoice {
             ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
                 mode_switch: ModeSwitch::default(),
                 memory_packs: self.pc8011.memory_packs,
+                serial_rates: self.pc8011.serial_rates,
             }),
             ExpansionUnit::Pc8012 => {
                 Some(Expansion::Pc8012 { ram_cards: self.pc8012.ram_cards(0) })
@@ -282,9 +286,10 @@ impl ExpansionChoice {
         match expansion {
             None => Self::default(),
             Some(Expansion::Pc8033) => unit(ExpansionUnit::Pc8033),
-            Some(Expansion::Pc8011 { memory_packs, .. }) => {
-                Self { pc8011: Pc8011Choice { memory_packs }, ..unit(ExpansionUnit::Pc8011) }
-            }
+            Some(Expansion::Pc8011 { memory_packs, serial_rates, .. }) => Self {
+                pc8011: Pc8011Choice { memory_packs, serial_rates },
+                ..unit(ExpansionUnit::Pc8011)
+            },
             Some(Expansion::Pc8012 { ram_cards }) => Self {
                 pc8012: IoUnitChoice { ram_cards: count(&ram_cards) },
                 ..unit(ExpansionUnit::Pc8012)
@@ -2081,7 +2086,11 @@ mod tests {
         choose(&mut window, "PC-8011");
         window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.memory_packs = 2;
         click(&mut window, "OK");
-        let expected = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), memory_packs: 2 };
+        let expected = Expansion::Pc8011 {
+            mode_switch: ModeSwitch::default(),
+            memory_packs: 2,
+            serial_rates: Default::default(),
+        };
         assert_eq!(Some(expected), window.state().configuration.expansion);
     }
 

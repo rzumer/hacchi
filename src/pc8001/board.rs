@@ -607,6 +607,11 @@ impl Board {
         }
     }
 
+    /// Returns the unit on the expansion bus, if any.
+    pub fn expansion_unit(&mut self) -> Option<&mut Unit> {
+        self.expansion.as_mut()
+    }
+
     /// Returns the port for a mini disk unit of the unit on the expansion bus, if it has one.
     pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
         self.expansion.as_mut().and_then(Unit::disk_port)
