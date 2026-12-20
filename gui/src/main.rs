@@ -75,6 +75,11 @@ fn main() -> eframe::Result {
             .with_inner_size(app::DEFAULT_SIZE)
             // The default icon is that of the GUI library.
             .with_icon(egui::IconData::default()),
+        // The window opens with the size that it had when the program last closed, which may be too small.
+        window_builder: Some(Box::new(|builder| {
+            let size = builder.inner_size.unwrap_or(app::DEFAULT_SIZE).max(app::MIN_SIZE);
+            builder.with_inner_size(size)
+        })),
         ..NativeOptions::default()
     };
     let event_loop = EventLoop::with_user_event().build()?;
