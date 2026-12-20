@@ -1,4 +1,4 @@
-use hacchi::disk::{crc, d88, Density, Disk, Drive, Id, Sector, Track, TrackByte};
+use hacchi::disk::{crc, d88, imd, Density, Disk, Drive, Id, Sector, Track, TrackByte};
 
 /// Returns the sectors of a track of the PC-8031-2W: 16 sectors of 256 bytes, numbered from 1.
 fn sectors(cylinder: u8, head: u8) -> Vec<Sector> {
@@ -198,4 +198,54 @@ fn drive_one_head() {
     assert!(!drive.is_modified());
     drive.write(0, Density::Mfm, TrackByte { value: 0xA1, is_mark: true });
     assert!(drive.is_modified() && drive.track(0).is_some());
+}
+
+/// Returns an IMD image with the given track records.
+fn imd_image(tracks: &[&[u8]]) -> Vec<u8> {
+    [&b"IMD 1.20: 01/01/2026 00:00:00\r\nComment\x1A"[..], &tracks.concat()].concat()
+}
+
+/// An IMD image gives each track its density and its sectors, with their IDs from the maps of the record, deleted
+/// marks, data errors and data that could not be read.
+#[test]
+fn imd_tracks() {
+    let data: Vec<u8> = (0..=255).collect();
+    #[rustfmt::skip]
+    let mfm = [
+        &[5, 0, 0x40, 3, 1][..],      // 250 kbit/s MFM, cylinder 0, head 0 with a map of heads, 3 sectors of 256 bytes
+        &[2, 1, 3],                   // R
+        &[1, 1, 1],                   // H
+        &[1], &data,                  // data
+        &[4, 0xE5],                   // deleted data, all E5
+        &[5], &data,                  // data with an error
+    ]
+    .concat();
+    let fm = [1, 1, 1, 1, 0, 1, 0]; // 300 kbit/s FM, cylinder 1, head 1, a sector of 128 bytes that could not be read
+    let disk = imd::read(&imd_image(&[&mfm, &fm])).unwrap();
+
+    let track = disk.track(0, 0).unwrap();
+    assert_eq!(Density::Mfm, track.density);
+    let sectors = track.sectors();
+    let ids: Vec<_> =
+        sectors.iter().map(|sector| (sector.id.c, sector.id.h, sector.id.r, sector.id.n)).collect();
+    assert_eq!(vec![(0, 1, 2, 1), (0, 1, 1, 1), (0, 1, 3, 1)], ids);
+    assert_eq!(Some((data.clone(), false)), sectors[0].data);
+    assert!(sectors[1].is_deleted);
+    assert_eq!(Some((vec![0xE5; 256], false)), sectors[1].data);
+    assert_eq!(Some((data, true)), sectors[2].data);
+
+    let track = disk.track(1, 1).unwrap();
+    assert_eq!(Density::Fm, track.density);
+    assert_eq!(None, track.sectors()[0].data);
+    assert!(disk.track(1, 0).is_none());
+}
+
+/// Images that are not IMD, that are cut short, or that have tracks of high density are refused.
+#[test]
+fn imd_errors() {
+    assert_eq!(Err(imd::Error::Header), imd::read(b"D88"));
+    assert_eq!(Err(imd::Error::Truncated), imd::read(&imd_image(&[&[5, 0, 0, 1, 1, 1, 1, 0]])));
+    assert_eq!(Err(imd::Error::Mode(3)), imd::read(&imd_image(&[&[3, 0, 0, 1, 1, 1, 2, 0]])));
+    assert_eq!(Err(imd::Error::SectorSize(7)), imd::read(&imd_image(&[&[5, 0, 0, 1, 7, 1, 2, 0]])));
+    assert_eq!(Err(imd::Error::Record(9)), imd::read(&imd_image(&[&[5, 0, 0, 1, 1, 1, 9]])));
 }
