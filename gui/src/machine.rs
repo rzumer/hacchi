@@ -140,7 +140,7 @@ impl Machine {
         }
     }
 
-    /// Returns the disk unit, if one is connected to the PC-8033 of the machine.
+    /// Returns the disk unit, if one is connected to the expansion unit of the machine.
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
         self.pc8001.disk_unit()
     }
@@ -150,7 +150,7 @@ impl Machine {
         self.pc8001.disconnect_disk_unit()
     }
 
-    /// Connects a disk unit, which only works if the machine has a PC-8033. Returns whether it did.
+    /// Connects a disk unit, which only works if the machine has an expansion unit. Returns whether it did.
     pub fn connect_disk_unit(&mut self, unit: Pc8031) -> bool {
         self.pc8001.connect_disk_unit(unit).is_ok()
     }
