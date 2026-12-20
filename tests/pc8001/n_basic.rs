@@ -4,7 +4,7 @@
 
 use super::*;
 use hacchi::disk::d88;
-use hacchi::disk_unit::Pc8031;
+use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::CPU_FREQUENCY;
 use std::{env, fs};
@@ -536,8 +536,8 @@ fn n_basic_pc8033_without_disk_unit() {
 fn n_basic_disk_basic() {
     let rom = fs::read(env::var("DISK_UNIT_ROM").expect("DISK_UNIT_ROM must be set")).unwrap();
     let image = fs::read(env::var("DISK_IMAGE").expect("DISK_IMAGE must be set")).unwrap();
-    let mut unit = Pc8031::new(&rom.try_into().unwrap());
-    unit.drive(0).insert(d88::read(&image).unwrap());
+    let mut unit = Pc8031::new(&rom.try_into().unwrap(), Model::Pc8031_2W, false);
+    unit.drive(0).unwrap().insert(d88::read(&image).unwrap());
 
     let configuration =
         Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };

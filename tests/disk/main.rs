@@ -116,7 +116,7 @@ fn d88_truncated() {
 /// A clock of 1 MHz gives 200000 periods per revolution.
 #[test]
 fn drive_rotation() {
-    let mut drive = Drive::new(1_000_000);
+    let mut drive = Drive::new(1_000_000, 2);
     let mut disk = Disk::unformatted(84);
     disk.tracks[0] = Some(Track::new(Density::Mfm, &sectors(0, 0)));
     drive.insert(disk);
@@ -147,7 +147,7 @@ fn drive_rotation() {
 
 #[test]
 fn drive_head() {
-    let mut drive = Drive::new(1_000_000);
+    let mut drive = Drive::new(1_000_000, 2);
     assert!(drive.is_track_0());
     drive.step(false);
     assert_eq!(0, drive.cylinder());
@@ -157,11 +157,18 @@ fn drive_head() {
     assert_eq!(41, drive.cylinder());
     drive.step(false);
     assert_eq!(40, drive.cylinder());
+
+    // The head of a drive with one side stops at the last of its 35 tracks.
+    let mut drive = Drive::new(1_000_000, 1);
+    for _ in 0..50 {
+        drive.step(true);
+    }
+    assert_eq!(34, drive.cylinder());
 }
 
 #[test]
 fn drive_write() {
-    let mut drive = Drive::new(1_000_000);
+    let mut drive = Drive::new(1_000_000, 2);
     drive.insert(Disk::unformatted(84));
     drive.set_motor(true);
     drive.write(1, Density::Mfm, TrackByte { value: 0xA1, is_mark: true });
@@ -176,4 +183,19 @@ fn drive_write() {
     drive.insert(disk);
     drive.write(0, Density::Mfm, TrackByte { value: 0x00, is_mark: false });
     assert!(drive.track(0).is_none() && !drive.is_modified());
+}
+
+/// A drive with one head neither reads nor writes side 1 of a disk, even one that has it.
+#[test]
+fn drive_one_head() {
+    let mut drive = Drive::new(1_000_000, 1);
+    let mut disk = Disk::unformatted(84);
+    disk.tracks[1] = Some(Track::new(Density::Mfm, &sectors(0, 1)));
+    drive.insert(disk);
+    drive.set_motor(true);
+    assert!(drive.track(1).is_none());
+    drive.write(1, Density::Mfm, TrackByte { value: 0xA1, is_mark: true });
+    assert!(!drive.is_modified());
+    drive.write(0, Density::Mfm, TrackByte { value: 0xA1, is_mark: true });
+    assert!(drive.is_modified() && drive.track(0).is_some());
 }

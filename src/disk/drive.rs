@@ -1,22 +1,26 @@
-//! A drive of 5¼ inch with two heads, of the kind that the PC-8031-2W has.
+//! A drive of 5¼ inch with one or two heads, of the kind that the PC-8031 family has.
 //!
 //! The drives of the PC-8031 family are not documented beyond their tracks and their sides: 40 cylinders for the 2D
-//! disks of the PC-8031-2W (PC-Techknow 8801 Vol. 1, p. 154), at 300 revolutions per minute. Users replaced them with
-//! YE Data YD-274, Matsushita JK-875 or TEAC FB-50B drives (I/O, September 1985, p. 195). Their signals behave here as
-//! follows, which is what drives of that era commonly do, without a source for those of the PC-8031-2W:
+//! disks of the PC-8031-2W (PC-Techknow 8801 Vol. 1, p. 154), 35 tracks on one side for the other models (NEC
+//! catalogues of the PC-8031-1V, December 1981, and of the PC-8031-1W, June 1982), at 300 revolutions per minute.
+//! Users replaced them with YE Data YD-274, Matsushita JK-875 or TEAC FB-50B drives (I/O, September 1985, p. 195).
+//! Their signals behave here as follows, which is what drives of that era commonly do, without a source for those of
+//! the PC-8031-2W:
 //! - The disk turns while the motor is on, and is at full speed at once. NEC gives about 2 seconds for the motor to
 //!   start (PC-8031B/32B Mini Disk Unit Reference Manual, section 4), and the firmware waits that long.
 //! - READY is active once the disk has turned past the index hole twice since the motor started, and as long as the
 //!   motor is on.
 //! - The index pulse lasts 2 ms, from the edge of the hole.
-//! - The head stops at cylinder 0, and inward at cylinder 41, two beyond the last one of a 2D disk. No document gives
-//!   the inner stop of these drives, but TEAC's next drive lets its head step several tracks past the last one, until
-//!   it stops short of the edge of the window of the disk (FD-55 Maintenance Manual, 1983, p. 306), taken here as two.
+//! - The head stops at cylinder 0. Inward, the head of a drive with one side stops at track 34, the last of the 35
+//!   that NEC gives and that DISK BASIC allocates (PC-8001mkII User's Manual, table 8.5), as a drive of the time
+//!   could have a stop that kept its head within 35 tracks, which a user removed to use 40 (I/O, September 1985,
+//!   p. 195). That of a drive with two sides stops at cylinder 41, two beyond the last one of a 2D disk. No document
+//!   gives the inner stop of these drives, but TEAC's next drive lets its head step several tracks past the last one,
+//!   until it stops short of the edge of the window of the disk (FD-55 Maintenance Manual, 1983, p. 306), taken here
+//!   as two.
 
 use super::{Density, Disk, Track, TrackByte, ROTATION_SPEED};
 
-/// The number of the last cylinder that the head can reach.
-const LAST_CYLINDER: u8 = 41;
 /// The duration of the index pulse in milliseconds.
 const INDEX_PULSE_MS: u64 = 2;
 /// The number of index pulses after which the drive becomes ready.
@@ -27,6 +31,8 @@ const READY_PULSES: u8 = 2;
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Drive {
     disk: Option<Disk>,
+    /// The number of heads, 1 or 2. A drive with one only reads and writes side 0.
+    heads: u8,
     /// Whether the disk was written since it was inserted.
     is_modified: bool,
     cylinder: u8,
@@ -40,10 +46,12 @@ pub struct Drive {
 }
 
 impl Drive {
-    /// Returns an empty drive, driven by a clock of the given frequency in Hz.
-    pub fn new(clock_frequency: u64) -> Self {
+    /// Returns an empty drive with the given number of heads, 1 or 2, driven by a clock of the given frequency in Hz.
+    pub fn new(clock_frequency: u64, heads: u8) -> Self {
+        assert!(matches!(heads, 1 | 2), "a drive has one or two heads");
         Self {
             disk: None,
+            heads,
             is_modified: false,
             cylinder: 0,
             is_motor_on: false,
@@ -113,10 +121,24 @@ impl Drive {
     /// Moves the head by a cylinder, towards the center of the disk if `is_inward`.
     pub fn step(&mut self, is_inward: bool) {
         self.cylinder = if is_inward {
-            (self.cylinder + 1).min(LAST_CYLINDER)
+            (self.cylinder + 1).min(self.last_cylinder())
         } else {
             self.cylinder.saturating_sub(1)
         };
+    }
+
+    /// Returns the number of the last cylinder that the head can reach: 34 with one side and 41 with two (see the
+    /// module documentation).
+    fn last_cylinder(&self) -> u8 {
+        if self.heads == 1 {
+            34
+        } else {
+            41
+        }
+    }
+
+    pub fn heads(&self) -> u8 {
+        self.heads
     }
 
     pub fn cylinder(&self) -> u8 {
@@ -157,9 +179,10 @@ impl Drive {
         (self.is_motor_on && self.disk.is_some()).then(|| self.position_in(density.track_length()))
     }
 
-    /// Returns the track under the given head, if it is formatted.
+    /// Returns the track under the given head, if the drive has that head and the track is formatted.
     pub fn track(&self, head: u8) -> Option<&Track> {
-        self.disk.as_ref().and_then(|disk| disk.track(self.cylinder, head))
+        let disk = self.disk.as_ref().filter(|_| head < self.heads)?;
+        disk.track(self.cylinder, head)
     }
 
     /// Returns the byte under the given head, with its position on the track, if the track is formatted with the given
@@ -174,7 +197,9 @@ impl Drive {
     pub fn write(&mut self, head: u8, density: Density, byte: TrackByte) {
         let (cylinder, length) = (self.cylinder, density.track_length());
         let position = self.position_in(length);
-        let Some(disk) = self.disk.as_mut().filter(|disk| !disk.is_write_protected) else {
+        let Some(disk) =
+            self.disk.as_mut().filter(|disk| !disk.is_write_protected && head < self.heads)
+        else {
             return;
         };
         let index = super::track_index(cylinder, head);

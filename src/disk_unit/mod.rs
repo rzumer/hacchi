@@ -1,8 +1,9 @@
 //! NEC's mini disk units with a processor of their own, which connect to the PC-8001 through a PC-8033 or a PC-8011,
 //! and to the PC-8801.
 //!
-//! The PC-8031-2W has two drives of 5¼ inch, with 40 cylinders on two sides (PC-Techknow 8801 Vol. 1, p. 154), and
-//! the same board as the single-sided PC-8031 (I/O, September 1985, p. 194). The board has a µPD780C-1, a µPD765AC,
+//! The models differ by their drives (see [`Model`]). The PC-8031-2W has the same board as the single-sided PC-8031
+//! (I/O, September 1985, p. 194), but the firmware of the single-sided models differs from its own by at least a byte
+//! (PC-Techknow 8801mkII, p. 403), and no dump of it is known. The board of the PC-8031-2W has a µPD780C-1, a µPD765AC,
 //! a µPD8255AC-5, its firmware in a 2716 of 2 KB at IC25, and a crystal of 16 MHz (photograph of a PC-8031-2W on
 //! the Internet Archive, item `pc-8031-2w-bios`). No schematic of it was found. The built-in disk subsystem of the
 //! PC-8801mkII is "the same system" (平松, 八木, PC-Techknow 8801mkII, 1985, p. 163), and that book describes it:
@@ -50,8 +51,6 @@
 //! drive at 8, and moves the window around it to retry a sector that it failed to read, with the values of the table
 //! at 07F0. Disk images only hold the bytes that the data separator would give, so the window has no effect, and only
 //! its value is kept.
-//!
-//! The PC-8032, which adds two more drives, is left out.
 
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
 use crate::cpu::{Z80Variant, Z80};
@@ -73,14 +72,72 @@ const RAM_ADDRESS: u16 = 0x4000;
 const FLOATING_BUS: u8 = 0xFF;
 /// The frequency of the clock of the processor and of the disk controller.
 pub const CLOCK_FREQUENCY: u64 = 4_000_000;
-/// The number of drives.
-pub const DRIVES: usize = 2;
+/// The largest number of drives, which the firmware selects by their unit number on the disk controller.
+pub const MAX_DRIVES: usize = 4;
+
+/// The models of the unit, which have the same board and differ by their drives (NEC catalogues of the PC-8031-1V,
+/// December 1981, and of the PC-8031-1W and PC-8031-2W, June 1982; PC-8031B/32B Mini Disk Unit Reference Manual).
+/// Each can take more drives from another unit or from a drive that is fitted inside it, which the firmware selects
+/// after its own (PC-8001mkII User's Manual, table 8.2, p. 8-5).
+#[allow(non_camel_case_types, reason = "these are NEC's part numbers")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Model {
+    /// Two drives of 35 tracks on one side. The PC-8032 adds two more.
+    Pc8031,
+    /// One drive of 35 tracks on one side. The PC-8031-FD1 adds one more.
+    Pc8031_1V,
+    /// Two drives of 35 tracks on one side. The PC-8032-1W adds two more.
+    Pc8031_1W,
+    /// Two drives of 40 cylinders on two sides. The PC-8032-2W adds two more.
+    #[default]
+    Pc8031_2W,
+}
+
+impl Model {
+    pub const ALL: [Self; 4] = [Self::Pc8031, Self::Pc8031_1V, Self::Pc8031_1W, Self::Pc8031_2W];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pc8031 => "PC-8031",
+            Self::Pc8031_1V => "PC-8031-1V",
+            Self::Pc8031_1W => "PC-8031-1W",
+            Self::Pc8031_2W => "PC-8031-2W",
+        }
+    }
+
+    /// Returns the name of what adds drives to the unit.
+    pub fn expansion_name(self) -> &'static str {
+        match self {
+            Self::Pc8031 => "PC-8032",
+            Self::Pc8031_1V => "PC-8031-FD1",
+            Self::Pc8031_1W => "PC-8032-1W",
+            Self::Pc8031_2W => "PC-8032-2W",
+        }
+    }
+
+    /// Returns the number of drives, with or without the expansion.
+    pub fn drives(self, has_expansion: bool) -> usize {
+        match (self, has_expansion) {
+            (Self::Pc8031_1V, false) => 1,
+            (Self::Pc8031_1V, true) | (_, false) => 2,
+            (_, true) => 4,
+        }
+    }
+
+    /// Returns the number of heads of each drive.
+    pub fn heads(self) -> u8 {
+        match self {
+            Self::Pc8031_2W => 2,
+            _ => 1,
+        }
+    }
+}
 
 /// The bits of the latch of port F8, which is cleared on reset.
 mod drive_control {
-    /// The bit that turns on the motor of each drive that the firmware can select. The second and the fourth drive
-    /// share one.
-    pub const MOTORS: [u8; 4] = [0x01, 0x02, 0x04, 0x02];
+    /// The bit that turns on the motor of each drive. The second and the fourth drive share one.
+    pub const MOTORS: [u8; super::MAX_DRIVES] = [0x01, 0x02, 0x04, 0x02];
     /// Write precompensation, for the inner cylinders, which has no effect on disk images.
     pub const PRECOMPENSATION: u8 = 0x08;
 }
@@ -99,7 +156,7 @@ mod port {
 /// firmware has its motor on.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-struct UnitDrives([Drive; DRIVES]);
+struct UnitDrives(Vec<Drive>);
 
 impl UnitDrives {
     fn get(&self, unit: u8) -> Option<&Drive> {
@@ -123,10 +180,10 @@ impl DriveSet for UnitDrives {
     fn is_write_protected(&self, unit: u8) -> bool {
         self.get(unit).is_some_and(Drive::is_write_protected)
     }
-    /// The drives have two heads, which they say on pin 34 of their connector. The board passes it to the two-sided
-    /// input of the disk controller (PC-Techknow 8801mkII, p. 324), and Sense Drive Status reports it (p. 197).
+    /// Drives with two heads say so on pin 34 of their connector. The board passes it to the two-sided input of the
+    /// disk controller (PC-Techknow 8801mkII, p. 324), and Sense Drive Status reports it (p. 197).
     fn is_two_sided(&self, unit: u8) -> bool {
-        self.get(unit).is_some()
+        self.get(unit).is_some_and(|drive| drive.heads() == 2)
     }
     fn step(&mut self, unit: u8, is_inward: bool) {
         if let Some(drive) = self.0.get_mut(usize::from(unit)) {
@@ -153,9 +210,12 @@ impl DriveSet for UnitDrives {
 /// which takes the processor and gives it back when the instruction completes.
 type Instruction = Pin<Box<dyn Future<Output = Z80>>>;
 
-/// A PC-8031-2W, which runs the given firmware.
+/// A unit of the PC-8031 family, which runs the given firmware.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8031 {
+    model: Model,
+    /// Whether the unit has the drives of its expansion.
+    has_expansion: bool,
     /// The processor, or none while the future of an instruction holds it. A future cannot be saved, so that a state
     /// can only be saved between two instructions.
     cpu: Option<Z80>,
@@ -181,13 +241,17 @@ pub struct Pc8031 {
 }
 
 impl Pc8031 {
-    /// Returns a unit that was just powered on, with the given firmware and no disks.
-    pub fn new(rom: &[u8; ROM_SIZE]) -> Self {
+    /// Returns a unit of the given model that was just powered on, with the given firmware and no disks.
+    pub fn new(rom: &[u8; ROM_SIZE], model: Model, has_expansion: bool) -> Self {
         let mut cpu = Z80::default();
         cpu.variant = Z80Variant::NEC;
         cpu.power_on();
         let pins = cpu.pins.clone();
+        let drives =
+            (0..model.drives(has_expansion)).map(|_| Drive::new(CLOCK_FREQUENCY, model.heads()));
         Self {
+            model,
+            has_expansion,
             cpu: Some(cpu),
             instruction: None,
             pins,
@@ -195,7 +259,7 @@ impl Pc8031 {
             ram: vec![0; RAM_SIZE],
             ppi: I8255::default(),
             fdc: Upd765a::default(),
-            drives: UnitDrives([Drive::new(CLOCK_FREQUENCY), Drive::new(CLOCK_FREQUENCY)]),
+            drives: UnitDrives(drives.collect()),
             drive_control: 0,
             printer_data: 0,
             is_printer_strobe_active: false,
@@ -204,9 +268,22 @@ impl Pc8031 {
         }
     }
 
-    /// Returns the drive with the given index, the first one being 0.
-    pub fn drive(&mut self, index: usize) -> &mut Drive {
-        &mut self.drives.0[index]
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    pub fn has_expansion(&self) -> bool {
+        self.has_expansion
+    }
+
+    /// Returns the number of drives.
+    pub fn drive_count(&self) -> usize {
+        self.drives.0.len()
+    }
+
+    /// Returns the drive with the given index, the first one being 0, if the unit has it.
+    pub fn drive(&mut self, index: usize) -> Option<&mut Drive> {
+        self.drives.0.get_mut(index)
     }
 
     /// Returns whether write precompensation is enabled, which only matters for the magnetic flux on a real disk.
