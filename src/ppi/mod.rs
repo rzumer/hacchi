@@ -90,6 +90,23 @@ pub struct PortOutputs {
     pub driven: u8,
 }
 
+impl PortOutputs {
+    /// Returns the levels of the pins, with those that the chip does not drive pulled up.
+    pub fn pulled_up(&self) -> u8 {
+        self.levels | !self.driven
+    }
+}
+
+/// The bus as the chip sees it at an edge of the clock of the processor: whether it is selected for a read or for a
+/// write, and the address and the data on the bus.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Access {
+    pub address: u8,
+    pub data: u8,
+    pub is_read: bool,
+    pub is_write: bool,
+}
+
 /// The bits of port C that carry a handshake in one direction: a strobe input, which is STB for an input and ACK for
 /// an output, and a flag output, which is IBF for an input and OBF for an output.
 #[derive(Clone, Copy)]
@@ -186,6 +203,23 @@ impl I8255 {
         self.set_mode(mode::RESET);
         self.reading = None;
         self.writing = None;
+    }
+
+    /// Follows the read and write cycles of the bus from an edge of the clock of the processor to the next: a read
+    /// begins and ends with RD, and a write takes its data at the end of WR.
+    pub fn follow_bus(&mut self, now: Access, previous: Access) {
+        if previous.is_read && !now.is_read {
+            self.end_read(previous.address);
+        }
+        if previous.is_write && !now.is_write {
+            self.write(previous.address, previous.data);
+        }
+        if now.is_read && !previous.is_read {
+            self.start_read(now.address);
+        }
+        if now.is_write && !previous.is_write {
+            self.start_write(now.address);
+        }
     }
 
     /// Begins a read cycle, on the falling edge of RD.

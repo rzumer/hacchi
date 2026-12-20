@@ -118,3 +118,39 @@ fn refused_states() {
     let rom = program();
     assert!(!state.windows(rom.len()).any(|bytes| bytes == rom));
 }
+
+/// A state saved with a disk unit holds it, without its firmware, and is refused without the same firmware.
+#[test]
+fn disk_unit() {
+    let firmware = |byte| {
+        let mut rom = [byte; hacchi::disk_unit::ROM_SIZE];
+        // A loop that keeps incrementing B: INC B; JR -3.
+        rom[..3].copy_from_slice(&[0x04, 0x18, 0xFD]);
+        rom
+    };
+    let new_machine = |byte| {
+        let configuration =
+            Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };
+        let mut machine = Pc8001::with_configuration(
+            [Some(&[0x18; ROM_SIZE]), None, None, None],
+            &[0; CHARACTER_ROM_SIZE],
+            configuration,
+        );
+        assert!(machine.connect_disk_unit(hacchi::disk_unit::Pc8031::new(&firmware(byte))).is_ok());
+        machine
+    };
+    let mut machine = new_machine(0x00);
+    run(&mut machine, 1000);
+    let state = machine.save_state();
+
+    let mut other = new_machine(0x00);
+    assert_eq!(Ok(()), other.load_state(&state));
+    assert!(state == other.save_state());
+    run(&mut machine, 1000);
+    run(&mut other, 1000);
+    assert!(machine.save_state() == other.save_state());
+
+    // Another firmware is refused.
+    let mut different = new_machine(0xFF);
+    assert_eq!(Err(StateError::Roms), different.load_state(&state));
+}

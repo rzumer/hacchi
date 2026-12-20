@@ -1,15 +1,16 @@
 //! The circuits that connect the CPU to memory and peripherals.
 
 use super::clock::{Clock, Divider};
-use super::expansion::{BusInputs, BusOutputs, Device, Unit};
+use super::expansion::{BusInputs, BusOutputs, Device, Pc8033, Unit};
 use super::keyboard::Keyboard;
 use super::reset::ResetCircuit;
 use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{Configuration, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
-use crate::cpu::io::PinSet;
+use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
 use crate::crtc;
+use crate::disk_unit::Pc8031;
 use crate::dma;
 use crate::memory::{MemoryChip, MemoryController};
 use crate::monitor::Monitor;
@@ -34,35 +35,6 @@ const RAM_NAMES: [&str; 2] = ["RAM1-8", "RAM9-16"];
 /// The size of a bank of RAM in bytes, and the address of the first one. The other one follows it.
 const RAM_SIZE: usize = 0x4000;
 const RAM_ADDRESS: u16 = 0x8000;
-
-/// The outputs of the CPU that matter to synchronous circuits.
-#[derive(Clone, Copy, Default)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-struct CpuOutputs {
-    address: u16,
-    data: u8,
-    m1: bool,
-    rd: bool,
-    /// IORQ and RD, or IOR (IC39).
-    io_read: bool,
-    /// IORQ and WR, or IOW (IC39).
-    io_write: bool,
-    busack: bool,
-}
-
-impl From<&PinSet> for CpuOutputs {
-    fn from(pins: &PinSet) -> Self {
-        Self {
-            address: pins.address.get(),
-            data: pins.data.get(),
-            m1: pins.m1.get(),
-            rd: pins.rd.get(),
-            io_read: pins.iorq.get() && pins.rd.get(),
-            io_write: pins.iorq.get() && pins.wr.get(),
-            busack: pins.busack.get(),
-        }
-    }
-}
 
 /// The peripheral selected by an I/O address.
 ///
@@ -157,7 +129,7 @@ pub(super) struct Board {
     speaker_edges: u64,
     elapsed_edges: u64,
 
-    /// The outputs of the CPU after the last clock edge.
+    /// The outputs of the CPU after the last clock edge. IC39 gates IORQ with RD and WR into IOR and IOW.
     cpu: CpuOutputs,
     /// The request for a WAIT state (IC43).
     wait: bool,
@@ -285,13 +257,13 @@ impl Board {
             }
         } else if pins.mreq.get() && pins.wr.get() {
             self.memory.write_byte(self.cpu.address, self.cpu.data);
-        } else if self.cpu.io_read {
-            self.read_port(pins, !previous.io_read);
+        } else if self.cpu.is_io_read() {
+            self.read_port(pins, !previous.is_io_read());
         } else if pins.iorq.get() && pins.m1.get() {
             // The board has no source of interrupts, and leaves the vector to the expansion bus.
             pins.data.set(self.bus_data());
         }
-        if previous.io_read && !self.cpu.io_read {
+        if previous.is_io_read() && !self.cpu.is_io_read() {
             self.end_port_read(&previous);
         }
         self.write_port(&previous);
@@ -474,14 +446,14 @@ impl Board {
     /// Most peripherals take the data at the end of the write signal. Only port 10 is made of transparent latches, which
     /// follow the data bus for as long as it is active.
     fn write_port(&mut self, previous: &CpuOutputs) {
-        if self.cpu.io_write {
+        if self.cpu.is_io_write() {
             if Port::from(self.cpu.address) == Port::PrinterData {
                 self.printer_data = self.cpu.data;
                 self.update_calendar();
             }
             return;
         }
-        if !previous.io_write {
+        if !previous.is_io_write() {
             return;
         }
 
@@ -601,6 +573,10 @@ impl Board {
                 None => add(0),
             }
         }
+        // So does the firmware of the disk unit, if any.
+        if let Some(unit) = self.disk_unit_ref() {
+            unit.rom().iter().for_each(|byte| add(*byte));
+        }
         checksum
     }
 
@@ -615,7 +591,30 @@ impl Board {
                 bank[0..RAM_SIZE].copy_from_slice(contents.next().unwrap_or(&[0; RAM_SIZE]));
             }
         }
+        if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
+            unit.restore(own);
+        }
         *self = state;
+    }
+
+    /// Returns the PC-8033 on the expansion bus, if any.
+    pub fn pc8033(&mut self) -> Option<&mut Pc8033> {
+        match &mut self.expansion {
+            Some(Unit::Pc8033(pc8033)) => Some(pc8033),
+            _ => None,
+        }
+    }
+
+    pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
+        self.pc8033().and_then(Pc8033::disk_unit)
+    }
+
+    #[cfg(feature = "state")]
+    pub fn disk_unit_ref(&self) -> Option<&Pc8031> {
+        match &self.expansion {
+            Some(Unit::Pc8033(pc8033)) => pc8033.disk_unit_ref(),
+            _ => None,
+        }
     }
 
     pub fn disconnect_printer(&mut self) {

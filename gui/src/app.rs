@@ -224,10 +224,10 @@ impl App {
 
     /// Saves the state of the machine in a file that the user selects.
     fn save_state(&mut self, frame: &eframe::Frame) {
-        let Some(machine) = &self.machine else { return };
         let dialog = rfd::FileDialog::new().set_title("Save the state of the machine");
         let dialog = dialog.add_filter("State", &[STATE_EXTENSION]).set_parent(frame);
         let Some(path) = dialog.set_file_name("machine.state").save_file() else { return };
+        let Some(machine) = &mut self.machine else { return };
         if let Err(error) = std::fs::write(&path, machine.save_state()) {
             self.error = Some(format!("{} cannot be written: {error}.", path.display()));
         }
@@ -1155,7 +1155,7 @@ mod tests {
         window.state_mut().has_printer = true;
         window.state_mut().connect_peripherals();
         window.run_steps(5);
-        let state = window.state().machine.as_ref().unwrap().save_state();
+        let state = window.state_mut().machine.as_mut().unwrap().save_state();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("machine.state");
         std::fs::write(&path, &state).unwrap();
@@ -1166,7 +1166,7 @@ mod tests {
         other.state_mut().open_roms([path.clone()]);
         assert!(other.state().has_printer);
         assert!(other.state().error.is_none());
-        assert!(state == other.state().machine.as_ref().unwrap().save_state());
+        assert!(state == other.state_mut().machine.as_mut().unwrap().save_state());
 
         // A state that was saved with other ROMs is refused.
         let mut other = self::window(&[2 * ROM_SIZE, CHARACTER_ROM_SIZE]);
