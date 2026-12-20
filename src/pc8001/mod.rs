@@ -32,8 +32,9 @@ use board::Board;
 pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
 pub use expansion::{
-    Expansion, ModeSwitch, RamCard, PC8011_MAX_MEMORY_PACKS, PC8011_PROM_AREA_SIZE, PC8012_SLOTS,
-    PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS,
+    Expansion, ModeSwitch, Pc8011, Pc8012, Pc8033, RamCard, Unit as ExpansionUnit,
+    PC8011_MAX_MEMORY_PACKS, PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
+    RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
 pub use serial::{SerialInputs, SerialOutputs, SerialRate};
@@ -259,6 +260,11 @@ impl Pc8001 {
 
     pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {
         self.board.disk_port().and_then(DiskPort::disconnect)
+    }
+
+    /// Returns the unit on the expansion bus, if any, for example to reach the serial and parallel ports of a PC-8011.
+    pub fn expansion_unit(&mut self) -> Option<&mut ExpansionUnit> {
+        self.board.expansion_unit()
     }
 
     /// Returns the disk unit on the expansion unit, if any, for example to insert disks in its drives.

@@ -538,6 +538,7 @@ fn n_basic_expansion_proms() {
     let expansion = Expansion::Pc8011 {
         mode_switch: ModeSwitch { is_1_on: false, is_2_on: false },
         memory_packs: 0,
+        serial_rates: Default::default(),
     };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);

@@ -20,10 +20,12 @@ mod pc8012;
 mod pc8033;
 mod ram_card;
 
+use super::serial::SerialRate;
+
 pub use disk_port::DiskPort;
 pub use pc8011::{
     ModeSwitch, Pc8011, MAX_MEMORY_PACKS as PC8011_MAX_MEMORY_PACKS,
-    PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE,
+    PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE, SERIAL_CHANNELS,
 };
 pub use pc8012::Pc8012;
 pub use pc8033::Pc8033;
@@ -40,9 +42,14 @@ pub const PC8013_SLOTS: usize = 6;
 pub enum Expansion {
     /// An I/O port for a floppy disk unit, without the disk unit.
     Pc8033,
-    /// An expansion unit with serial and parallel ports, with its mode-setting switch configuration and a number of
-    /// optional PC-8006 memory packs of 16 KB, up to [`PC8011_MAX_MEMORY_PACKS`].
-    Pc8011 { mode_switch: ModeSwitch, memory_packs: usize },
+    /// An expansion unit with serial and parallel ports, with its mode-setting switch configuration, a number of
+    /// optional PC-8006 memory packs of 16 KB, up to [`PC8011_MAX_MEMORY_PACKS`], and the rates of its serial channels
+    /// that its switch SW2 chooses.
+    Pc8011 {
+        mode_switch: ModeSwitch,
+        memory_packs: usize,
+        serial_rates: [SerialRate; SERIAL_CHANNELS],
+    },
     /// An I/O unit with expansion card slots, which only support PC-8012-02 RAM cards of 32 KB for now.
     Pc8012 { ram_cards: [Option<RamCard>; PC8012_SLOTS] },
     /// A PC-8012 that comes with a PC-8012-02 card, `ram_card`. More of them can be added in its other slots.
@@ -112,7 +119,7 @@ pub(super) trait Device {
 /// with, as a value that its configuration holds, while the board holds the unit itself, which tests can replace with
 /// a device that drives the bus.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) enum Unit {
+pub enum Unit {
     Pc8033(Pc8033),
     Pc8011(Pc8011),
     Pc8012(Pc8012),
@@ -124,11 +131,11 @@ pub(super) enum Unit {
 }
 
 impl Unit {
-    pub fn new(expansion: Expansion) -> Self {
+    pub(super) fn new(expansion: Expansion) -> Self {
         match expansion {
             Expansion::Pc8033 => Unit::Pc8033(Pc8033::default()),
-            Expansion::Pc8011 { mode_switch, memory_packs } => {
-                Unit::Pc8011(Pc8011::new(mode_switch, memory_packs))
+            Expansion::Pc8011 { mode_switch, memory_packs, serial_rates } => {
+                Unit::Pc8011(Pc8011::new(mode_switch, memory_packs, serial_rates))
             }
             Expansion::Pc8012 { ram_cards } => {
                 Unit::Pc8012(Pc8012::new(ram_cards.into_iter().flatten()))
@@ -141,12 +148,13 @@ impl Unit {
 
     /// Returns the configuration that gives this unit, or nothing for a device that only tests the bus.
     #[cfg(feature = "state")]
-    pub fn configuration(&self) -> Option<Expansion> {
+    pub(super) fn configuration(&self) -> Option<Expansion> {
         match self {
             Unit::Pc8033(_) => Some(Expansion::Pc8033),
             Unit::Pc8011(unit) => Some(Expansion::Pc8011 {
                 mode_switch: unit.mode_switch,
                 memory_packs: unit.memory_packs(),
+                serial_rates: unit.serial_rates(),
             }),
             Unit::Pc8012(unit) => {
                 let mut ram_cards = [None; PC8012_SLOTS];
@@ -168,7 +176,7 @@ impl Unit {
     }
 
     /// Puts PROMs with the given contents in the sockets of the unit, from the first one, if it has them.
-    pub fn set_proms(&mut self, contents: &[u8]) {
+    pub(super) fn set_proms(&mut self, contents: &[u8]) {
         let (proms, size) = match self {
             Unit::Pc8011(unit) => (&mut unit.proms, PC8011_PROM_AREA_SIZE),
             Unit::Pc8012(unit) | Unit::Pc8013(unit) => (&mut unit.prom, PROM_SIZE),
@@ -180,7 +188,7 @@ impl Unit {
 
     /// Returns the contents of the PROMs of the unit, which are empty if it has none.
     #[cfg(feature = "state")]
-    pub fn proms(&self) -> &[u8] {
+    pub(super) fn proms(&self) -> &[u8] {
         match self {
             Unit::Pc8011(unit) => &unit.proms,
             Unit::Pc8012(unit) | Unit::Pc8013(unit) => &unit.prom,
@@ -189,7 +197,7 @@ impl Unit {
     }
 
     /// Returns the port of the unit for a mini disk unit, if it has one.
-    pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
+    pub(super) fn disk_port(&mut self) -> Option<&mut DiskPort> {
         match self {
             Unit::Pc8033(pc8033) => Some(&mut pc8033.disk_port),
             Unit::Pc8011(unit) => Some(&mut unit.disk_port),
@@ -200,7 +208,7 @@ impl Unit {
     }
 
     #[cfg(feature = "state")]
-    pub fn disk_port_ref(&self) -> Option<&DiskPort> {
+    pub(super) fn disk_port_ref(&self) -> Option<&DiskPort> {
         match self {
             Unit::Pc8033(pc8033) => Some(&pc8033.disk_port),
             Unit::Pc8011(unit) => Some(&unit.disk_port),

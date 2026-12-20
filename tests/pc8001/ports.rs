@@ -3,7 +3,8 @@
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::{
-    ModeSwitch, RamCard, SerialInputs, SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
+    ExpansionUnit, ModeSwitch, Pc8011, RamCard, SerialInputs, SerialRate, PC8012_SLOTS,
+    PC8013_SLOTS, PROM_SIZE, SERIAL_CHANNELS,
 };
 use test_case::test_case;
 
@@ -476,7 +477,11 @@ fn pc8011_memory_modes() {
     ];
     let mut rom = [0; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
-    let expansion = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), memory_packs: 2 };
+    let expansion = Expansion::Pc8011 {
+        mode_switch: ModeSwitch::default(),
+        memory_packs: 2,
+        serial_rates: Default::default(),
+    };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = Pc8001::with_configuration(
         [Some(&rom), None, None, None],
@@ -514,6 +519,7 @@ fn pc8011_proms() {
     let expansion = Expansion::Pc8011 {
         mode_switch: ModeSwitch { is_1_on: false, is_2_on: true },
         memory_packs: 0,
+        serial_rates: Default::default(),
     };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let rom = [0x5A; ROM_SIZE];
@@ -548,7 +554,11 @@ fn pc8011_mode_switch() {
     ];
     for ((is_1_on, is_2_on), expected) in settings {
         let mode_switch = ModeSwitch { is_1_on, is_2_on };
-        let expansion = Some(Expansion::Pc8011 { mode_switch, memory_packs: 0 });
+        let expansion = Some(Expansion::Pc8011 {
+            mode_switch,
+            memory_packs: 0,
+            serial_rates: Default::default(),
+        });
         let configuration = Configuration { expansion, ..Configuration::default() };
         let roms = [Some(&rom), None, None, None];
         let mut machine = Pc8001::with_configuration(roms, &[0; CHARACTER_ROM_SIZE], configuration);
@@ -585,7 +595,11 @@ fn pc8011_memory_packs() {
     ];
     let mut rom = [0; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
-    let expansion = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), memory_packs: 1 };
+    let expansion = Expansion::Pc8011 {
+        mode_switch: ModeSwitch::default(),
+        memory_packs: 1,
+        serial_rates: Default::default(),
+    };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = Pc8001::with_configuration(
         [Some(&rom), None, None, None],
@@ -682,8 +696,11 @@ fn interrupt_counter(vector: u8, status: u8) -> (Vec<u8>, u16) {
 }
 
 /// A PC-8011 without RAM.
-const PC8011: Expansion =
-    Expansion::Pc8011 { mode_switch: ModeSwitch { is_1_on: true, is_2_on: true }, memory_packs: 0 };
+const PC8011: Expansion = Expansion::Pc8011 {
+    mode_switch: ModeSwitch { is_1_on: true, is_2_on: true },
+    memory_packs: 0,
+    serial_rates: [SerialRate::Baud300; SERIAL_CHANNELS],
+};
 
 /// The real-time interrupt of the PC-8011 comes 600 times a second on level 2 of its first interrupt controller, whose
 /// vector is 04. That of the PC-8012 is on level 0, with vector 00. A handler that writes the level of the interrupt
@@ -715,4 +732,93 @@ fn real_time_interrupt(
         machine.step();
     }
     assert!(expected.contains(&machine.peek(0xC100)), "{} interrupts", machine.peek(0xC100));
+}
+
+/// Returns a machine with a PC-8011, about to run the given program.
+fn machine_with_pc8011(program: &[u8]) -> Pc8001 {
+    let mut rom = [0; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(program);
+    let expansion = Expansion::Pc8011 {
+        mode_switch: ModeSwitch::default(),
+        memory_packs: 0,
+        serial_rates: [SerialRate::Baud4800; SERIAL_CHANNELS],
+    };
+    let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
+    Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0; CHARACTER_ROM_SIZE],
+        configuration,
+    )
+}
+
+/// Returns the PC-8011 on the expansion bus of a machine.
+fn pc8011(machine: &mut Pc8001) -> &mut Pc8011 {
+    match machine.expansion_unit() {
+        Some(ExpansionUnit::Pc8011(unit)) => unit,
+        _ => panic!("the machine has no PC-8011"),
+    }
+}
+
+/// The first serial channel receives the byte that it sends, when its TxD line is connected to its RxD line.
+#[test]
+fn pc8011_serial_loopback() {
+    #[rustfmt::skip]
+    let program = [
+        0x3E, 0x4E,             // LD A, 0x4E: asynchronous, 8 bits, 1 stop bit, rate divided by 16
+        0xD3, 0xC1,             // OUT (0xC1), A
+        0x3E, 0x37,             // LD A, 0x37: transmitter and receiver enabled, RTS and DTR active
+        0xD3, 0xC1,             // OUT (0xC1), A
+        0x3E, 0xA5,             // LD A, 0xA5
+        0xD3, 0xC0,             // OUT (0xC0), A
+        0xDB, 0xC1,             // IN A, (0xC1)
+        0xE6, 0x02,             // AND 0x02
+        0x28, 0xFA,             // JR Z, -6
+        0xDB, 0xC0,             // IN A, (0xC0)
+        HALT,
+    ];
+    let mut machine = machine_with_pc8011(&program);
+    while !machine.cpu().pins.halt.get() {
+        machine.step();
+        let unit = pc8011(&mut machine);
+        let outputs = unit.serial_outputs(0);
+        unit.set_serial_inputs(0, SerialInputs { rxd: outputs.txd, ..SerialInputs::default() });
+    }
+    assert_eq!(0xA5, machine.cpu().registers[SingleRegisterType::A]);
+    let outputs = pc8011(&mut machine).serial_outputs(0);
+    assert!(outputs.rts && outputs.dtr);
+}
+
+/// A byte received by the first serial channel asks for an interrupt on level 4, whose vector is 08, until it is read.
+#[test]
+fn pc8011_serial_interrupt() {
+    const HANDLER: u8 = 0x40;
+    #[rustfmt::skip]
+    let mut program = vec![
+        0x31, 0x00, 0xFF,       // LD SP, 0xFF00
+        0x3E, 0xC0,             // LD A, 0xC0
+        0xED, 0x47,             // LD I, A
+        0xED, 0x5E,             // IM 2
+        0x21, HANDLER, 0x00,    // LD HL, HANDLER
+        0x22, 0x08, 0xC0,       // LD (0xC008), HL
+        0x3E, 0xFF,             // LD A, 0xFF
+        0xD3, 0xE4,             // OUT (0xE4), A
+        0x3E, 0x4E,             // LD A, 0x4E
+        0xD3, 0xC1,             // OUT (0xC1), A
+        0x3E, 0x37,             // LD A, 0x37
+        0xD3, 0xC1,             // OUT (0xC1), A
+        0x3E, 0xA5,             // LD A, 0xA5
+        0xD3, 0xC0,             // OUT (0xC0), A
+        0xFB,                   // EI
+        0x18, 0xFE,             // JR -2
+    ];
+    program.resize(usize::from(HANDLER), 0);
+    program.extend([0xDB, 0xC0, HALT]); // IN A, (0xC0)
+    let mut machine = machine_with_pc8011(&program);
+    while !machine.cpu().pins.halt.get() {
+        machine.step();
+        let unit = pc8011(&mut machine);
+        let outputs = unit.serial_outputs(0);
+        unit.set_serial_inputs(0, SerialInputs { rxd: outputs.txd, ..SerialInputs::default() });
+    }
+    assert_eq!(0xA5, machine.cpu().registers[SingleRegisterType::A]);
 }
