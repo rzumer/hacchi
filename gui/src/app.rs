@@ -22,7 +22,11 @@ use std::time::Instant;
 
 /// The initial size of the window, which holds the picture at twice its size, and leaves enough space for the menu.
 /// The interface measures everything in fractional points, which are pixels unless the screen of the host is scaled.
-pub const DEFAULT_SIZE: Vec2 = vec2(2.0 * PICTURE_SIZE.x, 2.0 * PICTURE_SIZE.y + 32.0);
+pub const DEFAULT_SIZE: Vec2 = vec2(2.0 * PICTURE_SIZE.x, 2.0 * PICTURE_SIZE.y + MENU_SPACE);
+/// The smallest size that the window opens with, which holds the picture at its size, and the menu.
+pub const MIN_SIZE: Vec2 = vec2(PICTURE_SIZE.x, PICTURE_SIZE.y + MENU_SPACE);
+/// The space left for the menu above the picture.
+const MENU_SPACE: f32 = 32.0;
 
 /// The size of the picture when each dot is made of 1x2 pixels.
 const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as f32);
