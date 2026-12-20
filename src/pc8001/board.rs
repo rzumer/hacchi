@@ -547,10 +547,7 @@ impl Board {
     }
 
     pub fn connect_printer(&mut self) {
-        // The printer is not selected when it is turned on, until its SEL switch is pressed.
-        let mut printer = Pc8023::new(Clock::CPU_EDGES_PER_SECOND);
-        printer.press_select();
-        self.printer = Some(printer);
+        self.printer = Some(Pc8023::selected(Clock::CPU_EDGES_PER_SECOND));
     }
 
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.

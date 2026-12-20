@@ -37,16 +37,28 @@
 //! and so the PC-8031 family is taken to be wired as the PC-8801mkII is. At power-on, the firmware writes 05 before
 //! FF, so that the first drive of each unit starts before the second.
 //!
-//! The following parts are left out:
-//! - The printer port of the PC-8031-2W on ports F6 and F7, which the PC-80S31 does not have.
-//! - The window of the data separator (F7), which only matters for marginal disks.
-//! - The PC-8032, which adds two more drives.
+//! The board also has a printer port, which the PC-80S31 and the PC-8801mkII lack (p. 342). PC-8001マシン語活用ハンドブック
+//! describes it on the PC-8031 as the middle connector at the back, with the same pins as the printer connector of the
+//! PC-8001, which NEC's manual calls unused and for which NEC provided no software (p. 227):
+//! - Writing port F7 sets the data lines of the printer. Its lower 4 bits also set the window of the data separator.
+//! - Writing port F6 sets /PSTB, the strobe signal, to the level of BUSY at that time, whatever the data. A program
+//!   that waits for BUSY to be low before it writes the port therefore makes /PSTB active, and the next write after
+//!   the printer becomes busy makes it inactive again.
+//! - Reading port F7 gives BUSY on bit 0. What the other bits give is not described.
+//!
+//! The window of the data separator decides when a pulse from the drive counts as a bit. The firmware starts every
+//! drive at 8, and moves the window around it to retry a sector that it failed to read, with the values of the table
+//! at 07F0. Disk images only hold the bytes that the data separator would give, so the window has no effect, and only
+//! its value is kept.
+//!
+//! The PC-8032, which adds two more drives, is left out.
 
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk::{Density, Drive, TrackByte};
 use crate::fdc::{DriveSet, Upd765a};
 use crate::ppi::{Access, Port, I8255};
+use crate::printer::Pc8023;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -75,6 +87,8 @@ mod drive_control {
 
 /// The I/O ports (PC-Techknow 8801mkII, p. 342).
 mod port {
+    pub const PRINTER_STROBE: u8 = 0xF6;
+    pub const PRINTER: u8 = 0xF7;
     pub const DRIVE_CONTROL: u8 = 0xF8;
     pub const FDC_STATUS: u8 = 0xFA;
     pub const FDC_DATA: u8 = 0xFB;
@@ -158,6 +172,11 @@ pub struct Pc8031 {
     drives: UnitDrives,
     /// The latch of port F8, which turns the motors on and enables write precompensation.
     drive_control: u8,
+    /// The latch of port F7: the data lines of the printer, and the window of the data separator in its lower 4 bits.
+    printer_data: u8,
+    /// The flip-flop that drives /PSTB, set when the signal is active.
+    is_printer_strobe_active: bool,
+    printer: Option<Pc8023>,
     previous: CpuOutputs,
 }
 
@@ -178,6 +197,9 @@ impl Pc8031 {
             fdc: Upd765a::default(),
             drives: UnitDrives([Drive::new(CLOCK_FREQUENCY), Drive::new(CLOCK_FREQUENCY)]),
             drive_control: 0,
+            printer_data: 0,
+            is_printer_strobe_active: false,
+            printer: None,
             previous: CpuOutputs::default(),
         }
     }
@@ -190,6 +212,26 @@ impl Pc8031 {
     /// Returns whether write precompensation is enabled, which only matters for the magnetic flux on a real disk.
     pub fn is_precompensation_enabled(&self) -> bool {
         self.drive_control & drive_control::PRECOMPENSATION != 0
+    }
+
+    /// Connects a printer to the printer port.
+    pub fn connect_printer(&mut self) {
+        self.printer = Some(Pc8023::selected(CLOCK_FREQUENCY * 2));
+    }
+
+    /// Disconnects the printer, along with what it has yet to print.
+    pub fn disconnect_printer(&mut self) {
+        self.printer = None;
+    }
+
+    /// Returns the printer, if one is connected, in order to take what it has printed and to press its switches.
+    pub fn printer(&mut self) -> Option<&mut Pc8023> {
+        self.printer.as_mut()
+    }
+
+    /// Returns the level of BUSY. Without a printer, the input is taken to float high, as on the PC-8001.
+    fn is_printer_busy(&self) -> bool {
+        self.printer.as_ref().is_none_or(Pc8023::is_busy)
     }
 
     /// Returns whether the processor is between two instructions, which is when the state of the unit can be saved: an
@@ -261,6 +303,10 @@ impl Pc8031 {
             }
         }
 
+        if let Some(printer) = &mut self.printer {
+            printer.tick(self.printer_data, self.is_printer_strobe_active);
+        }
+
         let outputs = CpuOutputs::from(pins);
         let previous = std::mem::replace(&mut self.previous, outputs);
         let port = outputs.address as u8;
@@ -316,6 +362,7 @@ impl Pc8031 {
                 }
                 Some(FLOATING_BUS)
             }
+            port::PRINTER => Some(FLOATING_BUS & !1 | u8::from(self.is_printer_busy())),
             port::FDC_STATUS => Some(self.fdc.status()),
             port::FDC_DATA if is_starting => Some(self.fdc.read_data()),
             port::FDC_DATA => None,
@@ -326,6 +373,9 @@ impl Pc8031 {
 
     fn write_port(&mut self, port: u8, value: u8) {
         match port {
+            // The flip-flop takes the level of BUSY, which is active high, and drives /PSTB, which is active low.
+            port::PRINTER_STROBE => self.is_printer_strobe_active = !self.is_printer_busy(),
+            port::PRINTER => self.printer_data = value,
             port::DRIVE_CONTROL => {
                 self.drive_control = value & 0x0F;
                 for (index, drive) in self.drives.0.iter_mut().enumerate() {
