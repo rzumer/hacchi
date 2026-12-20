@@ -5,12 +5,15 @@
 //!    of the last time that each phosphor was struck, and the time since, from which the light that is left is known.
 //!    Its targets have [`SAMPLES`] columns per dot, so that the signal can be filtered.
 //! 2. `spot` spreads the light of each line horizontally, by the size of the beam spot.
-//! 3. `screen` spreads it vertically, between lines, and draws it on the screen through the glass and the mask.
+//! 3. `cells` averages the light of the lines over cells of the screen, and `halation` spreads it by the kernel of the
+//!    faceplate, which gives the light that the glass returns to the screen around each cell (see [`Faceplate`]).
+//! 4. `screen` spreads it vertically, between lines, and draws it on the screen through the glass and the mask, with
+//!    the light that the glass returns.
 //!
 //! Light is kept in floating-point textures, since the phosphors can emit more than the host can display, and the
 //! light that persists from one frame to the next fades to levels that 8 bits cannot tell apart.
 
-use super::Uniforms;
+use super::{Faceplate, Uniforms};
 use eframe::egui_glow::{self, ShaderVersion};
 use eframe::glow::{self, HasContext};
 use std::time::Instant;
@@ -22,6 +25,8 @@ const VERTEX_SHADER: &str = include_str!("triangle.vert");
 const COMMON_SHADER: &str = include_str!("common.glsl");
 const SIGNAL_SHADER: &str = include_str!("signal.frag");
 const SPOT_SHADER: &str = include_str!("spot.frag");
+const CELLS_SHADER: &str = include_str!("cells.frag");
+const HALATION_SHADER: &str = include_str!("halation.frag");
 const SCREEN_SHADER: &str = include_str!("screen.frag");
 
 /// The outputs of the fragment shaders, in the order of the textures of their targets.
@@ -33,6 +38,8 @@ pub struct Renderer {
     vertex_array: glow::VertexArray,
     signal: Program,
     spot: Program,
+    cells: Program,
+    halation: Program,
     screen: Program,
     /// The light of the phosphors when they were last struck, and the time since, in the targets of the last frame and
     /// of the next one.
@@ -41,6 +48,8 @@ pub struct Renderer {
     last: usize,
     /// The light of each line after it is spread horizontally.
     lines: Target,
+    /// The targets and the kernel of the halation of the last faceplate, if it was drawn.
+    returned: Option<Halation>,
     /// When the last frame was drawn, which tells how much its light has faded.
     last_time: Option<Instant>,
 }
@@ -72,6 +81,8 @@ impl Renderer {
                 vertex_array,
                 signal: program(SIGNAL_SHADER)?,
                 spot: program(SPOT_SHADER)?,
+                cells: program(CELLS_SHADER)?,
+                halation: program(HALATION_SHADER)?,
                 screen: program(SCREEN_SHADER)?,
                 light: [
                     Target::new(gl, light_width, height, 2)?,
@@ -79,6 +90,7 @@ impl Renderer {
                 ],
                 last: 0,
                 lines: Target::new(gl, light_width, height, 1)?,
+                returned: None,
                 last_time: None,
             })
         }
@@ -124,6 +136,10 @@ impl Renderer {
             uniforms.set_spot(gl, &self.spot);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
+            let halation = uniforms
+                .halation
+                .and_then(|faceplate| self.draw_halation(gl, faceplate, uniforms.glass));
+
             // The screen is drawn where the interface wants it, over what is already there.
             gl.bind_framebuffer(glow::FRAMEBUFFER, painter.intermediate_fbo());
             let viewport = info.viewport_in_pixels();
@@ -138,6 +154,12 @@ impl Renderer {
             gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
             self.screen.bind(gl);
             self.screen.texture(gl, "lines", 0, self.lines.textures[0]);
+            if let Some((returned, total)) = halation {
+                self.screen.texture(gl, "halation", 1, returned);
+                self.screen.float(gl, "halation_total", total);
+            } else {
+                self.screen.float(gl, "halation_total", 0.0);
+            }
             // The viewport in pixels is cut to the window, unlike the area of the picture.
             let area = info.viewport * info.pixels_per_point;
             let origin = [area.min.x, info.screen_size_px[1] as f32 - area.max.y];
@@ -152,18 +174,127 @@ impl Renderer {
         }
     }
 
+    /// Draws the light that the faceplate returns to each cell of a screen of the given size, from the light of the
+    /// lines, and returns its texture and the fraction of the light of a large area that it adds to it. The targets and
+    /// the kernel are prepared again when the faceplate or the screen changes. Nothing is drawn if they cannot be.
+    unsafe fn draw_halation(
+        &mut self,
+        gl: &glow::Context,
+        faceplate: Faceplate,
+        screen: [f32; 2],
+    ) -> Option<(glow::Texture, f32)> {
+        if self.returned.as_ref().is_none_or(|halation| halation.key != (faceplate, screen)) {
+            // SAFETY: the objects are only used with the context that created them.
+            unsafe {
+                if let Some(halation) = self.returned.take() {
+                    halation.destroy(gl);
+                }
+                self.returned = Halation::new(gl, faceplate, screen).ok();
+            }
+        }
+        let halation = self.returned.as_ref()?;
+        // SAFETY: the objects are only used with the context that created them.
+        unsafe {
+            halation.cells.bind(gl);
+            self.cells.bind(gl);
+            self.cells.texture(gl, "lines", 0, self.lines.textures[0]);
+            self.cells.vec2(
+                gl,
+                "cells",
+                [halation.cells.width as f32, halation.cells.height as f32],
+            );
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+            halation.returned.bind(gl);
+            self.halation.bind(gl);
+            self.halation.texture(gl, "cells", 0, halation.cells.textures[0]);
+            self.halation.texture(gl, "kernel", 1, halation.kernel);
+            self.halation.vec2(gl, "radius", halation.radius.map(|radius| radius as f32));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        }
+        Some((halation.returned.textures[0], halation.total))
+    }
+
     /// Deletes the programs and the textures.
     pub fn destroy(&self, gl: &glow::Context) {
         // SAFETY: the objects are only used with the context that created them, and are not used afterwards.
         unsafe {
             gl.delete_vertex_array(self.vertex_array);
-            for program in [&self.signal, &self.spot, &self.screen] {
+            for program in [&self.signal, &self.spot, &self.cells, &self.halation, &self.screen] {
                 gl.delete_program(program.program);
             }
             for target in self.light.iter().chain([&self.lines]) {
-                gl.delete_framebuffer(target.framebuffer);
-                target.textures.iter().for_each(|texture| gl.delete_texture(*texture));
+                target.destroy(gl);
             }
+            if let Some(halation) = &self.returned {
+                halation.destroy(gl);
+            }
+        }
+    }
+}
+
+/// The targets and the kernel that draw the halation of a faceplate on a screen.
+struct Halation {
+    /// The faceplate, and the size of the screen in millimeters.
+    key: (Faceplate, [f32; 2]),
+    /// The light of the screen averaged over each cell.
+    cells: Target,
+    /// The light that the glass returns to each cell.
+    returned: Target,
+    /// The light that each cell sends back to the one at the center, in a single channel of 32-bit floating-point
+    /// numbers, and the number of cells on each side of the center.
+    kernel: glow::Texture,
+    radius: [usize; 2],
+    /// The fraction of the light of a large area that the glass adds to it.
+    total: f32,
+}
+
+impl Halation {
+    /// Creates the targets of a grid of cells of about [`Faceplate::CELL`] over the screen, and the kernel.
+    unsafe fn new(
+        gl: &glow::Context,
+        faceplate: Faceplate,
+        screen: [f32; 2],
+    ) -> Result<Self, String> {
+        let count = screen.map(|size| (size / Faceplate::CELL).round().max(1.0) as usize);
+        let cell = [screen[0] / count[0] as f32, screen[1] / count[1] as f32];
+        let (weights, radius) = faceplate.kernel(cell);
+        let bytes: Vec<u8> = weights.iter().flat_map(|weight| weight.to_ne_bytes()).collect();
+        // SAFETY: the caller only uses the objects with this context.
+        unsafe {
+            let kernel = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(kernel));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::R32F as i32,
+                2 * radius[0] as i32 + 1,
+                2 * radius[1] as i32 + 1,
+                0,
+                glow::RED,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(&bytes)),
+            );
+            for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::NEAREST as i32);
+            }
+            Ok(Self {
+                key: (faceplate, screen),
+                cells: Target::new(gl, count[0], count[1], 1)?,
+                returned: Target::new(gl, count[0], count[1], 1)?,
+                kernel,
+                radius,
+                total: weights.iter().sum(),
+            })
+        }
+    }
+
+    unsafe fn destroy(&self, gl: &glow::Context) {
+        // SAFETY: the caller does not use the objects afterwards.
+        unsafe {
+            self.cells.destroy(gl);
+            self.returned.destroy(gl);
+            gl.delete_texture(self.kernel);
         }
     }
 }
@@ -335,6 +466,14 @@ impl Target {
                 return Err(format!("floating-point textures cannot be drawn in ({status:#x})"));
             }
             Ok(Self { textures, framebuffer, width, height })
+        }
+    }
+
+    unsafe fn destroy(&self, gl: &glow::Context) {
+        // SAFETY: the caller does not use the objects afterwards.
+        unsafe {
+            gl.delete_framebuffer(self.framebuffer);
+            self.textures.iter().for_each(|texture| gl.delete_texture(*texture));
         }
     }
 

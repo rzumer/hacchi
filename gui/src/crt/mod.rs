@@ -2,13 +2,12 @@
 //!
 //! The picture of [`Monitor`] gives the voltage of each gun for each dot. The tube turns it into light: each line is
 //! drawn by a beam whose spot has a size, the light falls on phosphors through a mask, and it is seen through curved
-//! glass.
+//! glass, which returns part of it to the screen around bright areas.
 //!
 //! The deflection also distorts the raster, as pincushion for instance. Data displays of the time allowed the edges of
 //! the raster to bow by 1 to 1.25% of its size (Teleray 10 Series, August 1980, a 12" tube of 90°), or any part of the
 //! picture to move by 2% of its height (Ball TV-50/90/120, November 1977), either way. Nothing tells how much these
-//! monitors kept, or in which direction, so it is left out. So is the light that the glass scatters around bright
-//! areas, which no document measures for tubes of the time.
+//! monitors kept, or in which direction, so it is left out.
 //!
 //! Sources:
 //! - RCA: "RCA Phosphors", TPM-1508A (1961), which gives the decay and the color of standard phosphors.
@@ -19,6 +18,12 @@
 //!   gives the light that the phosphors of a color tube still emit 8 and 16 ms after they were last struck.
 //! - US 6,605,898: Matsushita, "CRT device with improved resolution" (2003), which relates the size of the spot to the
 //!   current of the beam.
+//! - Law: R. R. Law, "Contrast in Kinescopes", Proc. IRE, August 1939, pp. 511-524, which models the light that the
+//!   glass returns to the screen.
+//! - Morrell et al.: A. M. Morrell, H. B. Law, E. G. Ramberg and E. W. Herold, "Color Television Picture Tubes"
+//!   (1974), which gives the transmission of the glass and the reflectance of the screen of color tubes.
+//! - Compton: K. Compton, "CRT glass—not just sand", Information Display, November 1990, which gives the thickness
+//!   and the transmission of the glass of monochrome tubes.
 
 mod renderer;
 
@@ -46,6 +51,8 @@ struct Effects {
     mask: bool,
     /// Whether the beams of the guns miss each other as much as the monitor allows.
     convergence: bool,
+    /// Whether the glass returns light to the screen around bright areas.
+    halation: bool,
 }
 
 impl Effects {
@@ -57,6 +64,7 @@ impl Effects {
         curvature: true,
         mask: true,
         convergence: true,
+        halation: true,
     };
 }
 
@@ -265,6 +273,112 @@ pub struct Convergence {
     periphery: f32,
 }
 
+/// The faceplate of a tube. Its glass traps the light that the phosphors emit into it beyond the critical angle, by
+/// total internal reflection, and returns it to the screen in rings around where it was emitted, which the screen
+/// sends back to the viewer. This is halation, whose model is that of Law (pp. 516-519).
+///
+/// The phosphors emit light into the glass where they touch it, in all directions, and through the vacuum elsewhere,
+/// within the critical angle (eqs. 4-9). Light that the glass returns at a distance `r` from where it was emitted
+/// crossed it at an angle `θ` from its normal, where `r = 2ns tan θ` for `n` reflections and a thickness `s`, so it
+/// starts beyond `2ns tan θc` (eq. 12). Where it returns, the phosphors that touch the glass take it in and send part
+/// of it back, and the rest is reflected again, further away (eqs. 13-15). The glass absorbs light along its path.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Faceplate {
+    /// The thickness of the glass at the center of the screen, in millimeters. Compton gives 8.3 mm for the standard
+    /// 12" faceplate of monochrome tubes, which is taken for all of these tubes.
+    thickness: f32,
+    /// The fraction of the light that crosses the glass at the center of the screen that it transmits.
+    transmission: f32,
+    /// The fraction of the light that the phosphors take in from the glass that the screen sends back into it. The
+    /// screen of a color tube without a black matrix reflects 80% of the light that it receives (Morrell et al., fig.
+    /// 5.44), which the matrix absorbs where it covers the screen, and the aluminum film behind the phosphors keeps the
+    /// rest from being lost (p. 90). That of the green tube is taken to be the same.
+    reflectance: f32,
+}
+
+impl Faceplate {
+    /// The index of refraction of the glass, which Law takes to be "in the neighborhood of 1.5" for the glasses
+    /// commonly available (p. 519).
+    const INDEX: f32 = 1.5;
+    /// The fraction of the glass that the phosphors touch, which Law gives for the screens of his time (p. 519). No
+    /// document gives that of later ones.
+    const CONTACT: f32 = 0.3;
+    /// The reflectance of the phosphors.
+    const SCREEN_REFLECTANCE: f32 = 0.8;
+    /// The distance from a point of the screen within which the light that it returns is counted, in millimeters,
+    /// which covers 98% of that of the color tubes.
+    const REACH: f32 = 128.0;
+    /// The size of the cells over which the light of the screen is averaged to draw halation, in millimeters. The
+    /// first ring starts at 15 mm, and the light of each cell is integrated over its area.
+    pub const CELL: f32 = 4.0;
+
+    /// Returns the faceplate of a tube whose glass transmits the given fraction of light, behind which the phosphors
+    /// cover the screen but where the mask has a black matrix.
+    fn new(transmission: f32, mask: Option<Mask>) -> Self {
+        let phosphors = mask.map_or(1.0, |mask| 3.0 * mask.coverage());
+        Self { thickness: 8.3, transmission, reflectance: Self::SCREEN_REFLECTANCE * phosphors }
+    }
+
+    /// Returns the light that the screen sends back to the viewer at a distance from a point that emits light, per
+    /// square millimeter, relative to the light of that point that reaches the viewer directly.
+    fn halation(&self, distance: f32) -> f32 {
+        let squared_index = Self::INDEX * Self::INDEX;
+        // The fraction of the light that the phosphors emit into the glass that they emit where they touch it, which
+        // spreads in all directions there, while the rest only spreads within the critical angle (eqs. 4-9). The
+        // viewer sees a fraction of all of it, whether emitted or sent back, so this is relative to what they see.
+        let contact = Self::CONTACT * squared_index / (1.0 + Self::CONTACT * (squared_index - 1.0));
+        let absorption = -self.transmission.ln() / self.thickness;
+        let tan_critical = (squared_index - 1.0).sqrt().recip();
+        // The rings of all the reflections that reach that distance.
+        let orders = (distance / (2.0 * self.thickness * tan_critical)) as i32;
+        let rings: f32 = (1..=orders)
+            .map(|order| {
+                // A ray returns at a distance `m tan θ`, after a path of `m / cos θ` in the glass. The light of an
+                // emitter that follows Lambert's law falls on the screen there with an irradiance of
+                // `cos⁴ θ / (π m²)` per unit of light.
+                let m = 2.0 * order as f32 * self.thickness;
+                let secant = (1.0 + (distance / m).powi(2)).sqrt();
+                (1.0 - Self::CONTACT).powi(order - 1) * (-absorption * m * secant).exp()
+                    / (std::f32::consts::PI * m * m * secant.powi(4))
+            })
+            .sum();
+        contact * rings * Self::CONTACT * self.reflectance
+    }
+
+    /// Returns the light that each cell of a grid sends back to the viewer at the cell at the center of the grid,
+    /// relative to its own light, row by row, and the number of cells on each side of the center.
+    pub fn kernel(&self, cell: [f32; 2]) -> (Vec<f32>, [usize; 2]) {
+        const SUBDIVISIONS: usize = 8;
+        let radius = cell.map(|size| (Self::REACH / size).ceil() as usize);
+        let [width, height] = radius.map(|radius| 2 * radius + 1);
+        let area = cell[0] * cell[1] / (SUBDIVISIONS * SUBDIVISIONS) as f32;
+        let weights = (0..width * height)
+            .map(|index| {
+                let offset = [index % width, index / width];
+                let center: [f32; 2] = std::array::from_fn(|axis| {
+                    (offset[axis] as f32 - radius[axis] as f32) * cell[axis]
+                });
+                // The light is integrated over the area of the cell, as the first ring starts sharply.
+                (0..SUBDIVISIONS * SUBDIVISIONS)
+                    .map(|sample| {
+                        let fraction = [sample % SUBDIVISIONS, sample / SUBDIVISIONS]
+                            .map(|position| (position as f32 + 0.5) / SUBDIVISIONS as f32 - 0.5);
+                        let x = center[0] + fraction[0] * cell[0];
+                        let y = center[1] + fraction[1] * cell[1];
+                        let distance = x.hypot(y);
+                        if distance > Self::REACH {
+                            0.0
+                        } else {
+                            self.halation(distance) * area
+                        }
+                    })
+                    .sum()
+            })
+            .collect();
+        (weights, radius)
+    }
+}
+
 /// A monitor: its tube, and the circuits that drive it.
 #[derive(Clone, Copy)]
 pub struct Tube {
@@ -281,13 +395,21 @@ pub struct Tube {
     phosphors: [Phosphor; 3],
     mask: Option<Mask>,
     convergence: Option<Convergence>,
+    faceplate: Faceplate,
 }
 
 impl Tube {
     const RADIUS: f32 = 1.63 * 12.0 * 25.4;
+    /// The fraction of the light that the glass of the color tubes transmits. Tubes with a black matrix had evolved to
+    /// about 85% by 1973, "the highest value it is practical to get without objectionable tint" (Morrell et al., p.
+    /// 121). That of NEC's monitors is not known, and they have no filter (NEC's product database).
+    const COLOR_TRANSMISSION: f32 = 0.85;
 
     /// The PC-8041, NEC's green monitor, which takes the monochrome output, and displays 640 dots across its screen of
-    /// 210x150 mm (NEC's product database). A single gun lights all of its phosphor.
+    /// 210x150 mm (NEC's product database). A single gun lights all of its phosphor. The glass of 12" monochrome tubes
+    /// was tinted, as that of the M31-330 of Philips, a tube of 90° for data displays with the same phosphor, which
+    /// transmits about 50% of the light ("Monitor tubes M31-330 series", March 1978, p. 2), and as Compton's standard
+    /// tint, which transmits 42% through 10.16 mm, or 49% through 8.3 mm.
     fn pc8041() -> Self {
         Self {
             size: [210.0, 150.0],
@@ -297,6 +419,7 @@ impl Tube {
             phosphors: [Phosphor::p31(); 3],
             mask: None,
             convergence: None,
+            faceplate: Faceplate::new(0.5, None),
         }
     }
 
@@ -305,9 +428,11 @@ impl Tube {
     /// (NEC, 月刊ASCII, September 1982, p. 22). Nothing is known of its guns, which are taken to be those of the
     /// PC-8043.
     fn pc8042() -> Self {
+        let mask = Mask { kind: MaskKind::Slots, pitch: 0.63 };
         Self {
             spot: Spot::from_resolution(243.0, 340.0),
-            mask: Some(Mask { kind: MaskKind::Slots, pitch: 0.63 }),
+            mask: Some(mask),
+            faceplate: Faceplate::new(Self::COLOR_TRANSMISSION, Some(mask)),
             ..Self::pc8043()
         }
     }
@@ -319,14 +444,16 @@ impl Tube {
     /// center of the screen, and by 1 mm at its periphery, which is what NEC gives for the PC-8049 (NEC's product
     /// database).
     fn pc8043() -> Self {
+        let mask = Mask { kind: MaskKind::Dots, pitch: 0.31 };
         Self {
             size: [243.0, 183.0],
             radius: Self::RADIUS,
             gamma: 2.4,
             spot: Spot::from_resolution(243.0, 680.0),
             phosphors: Phosphor::p22(),
-            mask: Some(Mask { kind: MaskKind::Dots, pitch: 0.31 }),
+            mask: Some(mask),
             convergence: Some(Convergence { center: 0.5, periphery: 1.0 }),
+            faceplate: Faceplate::new(Self::COLOR_TRANSMISSION, Some(mask)),
         }
     }
 
@@ -442,6 +569,8 @@ pub struct Uniforms {
     mask: (i32, f32, f32),
     /// The offset of the beam of each gun, in millimeters, at the center of the screen and at its corners.
     offsets: [[[f32; 2]; 3]; 2],
+    /// The faceplate whose halation is drawn, if it is.
+    halation: Option<Faceplate>,
 }
 
 impl Uniforms {
@@ -493,6 +622,7 @@ impl Uniforms {
             radius,
             mask,
             offsets,
+            halation: effects.halation.then_some(tube.faceplate),
         }
     }
 
@@ -724,5 +854,52 @@ mod tests {
         // The green monitor has a single gun.
         let uniforms = Uniforms::new(&Tube::new(Model::Pc8041), &effects);
         assert_eq!([[[0.0; 2]; 3]; 2], uniforms.offsets);
+    }
+
+    /// Returns the light that a faceplate returns over the whole screen, relative to that of a point, by integrating
+    /// over rings of the given width up to a distance.
+    fn halation_total(faceplate: &Faceplate, reach: f32, width: f32) -> f32 {
+        (0..(reach / width) as usize)
+            .map(|ring| {
+                let distance = (ring as f32 + 0.5) * width;
+                2.0 * std::f32::consts::PI * distance * faceplate.halation(distance) * width
+            })
+            .sum()
+    }
+
+    /// Law computes a contrast of about 6 between a large bright field and a small dark spot in it, for a screen of
+    /// willemite on clear glass whose phosphors touch 30% of the glass and transmit 30% of their light (p. 519), and
+    /// measures about 5 or 6 (p. 516).
+    #[test]
+    fn law() {
+        let faceplate = Faceplate { thickness: 10.0, transmission: 1.0, reflectance: 0.7 };
+        let contrast = 1.0 / halation_total(&faceplate, 3000.0, 0.1);
+        assert!((5.0..6.0).contains(&contrast), "{contrast}");
+    }
+
+    /// The glass returns no light within the critical angle, which is 41.8° for an index of 1.5, so the first ring
+    /// starts at 2 × 8.3 mm × tan 41.8°.
+    #[test]
+    fn rings() {
+        let faceplate = Tube::pc8043().faceplate;
+        let start = 2.0 * 8.3 / 1.25f32.sqrt();
+        assert_eq!(0.0, faceplate.halation(start - 0.01));
+        assert!(faceplate.halation(start + 0.01) > 0.0);
+    }
+
+    /// The kernel of a color tube gives about 3% of the light of a large area to the areas around it, most of what the
+    /// faceplate returns, and the green tube, whose glass absorbs more, returns much less.
+    #[test]
+    fn kernel() {
+        let faceplate = Tube::pc8043().faceplate;
+        let (weights, [x, y]) = faceplate.kernel([Faceplate::CELL; 2]);
+        assert_eq!((2 * x + 1) * (2 * y + 1), weights.len());
+        let total: f32 = weights.iter().sum();
+        let returned = halation_total(&faceplate, 1500.0, 0.05);
+        assert_close(0.030, returned, 1e-3);
+        assert!(total < returned && total > 0.97 * returned, "{total} {returned}");
+
+        let green = halation_total(&Tube::pc8041().faceplate, 1500.0, 0.05);
+        assert!(green < returned / 4.0, "{green}");
     }
 }
