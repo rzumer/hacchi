@@ -5,6 +5,7 @@ pub mod dma;
 pub mod memory;
 pub mod monitor;
 pub mod pc8001;
+pub mod ppi;
 pub mod printer;
 pub mod speaker;
 #[cfg(feature = "state")]
