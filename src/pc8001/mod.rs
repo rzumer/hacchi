@@ -8,15 +8,15 @@
 //! a µPD8257C-5 DMA controller, a µPD3301D CRT controller, a µPD8251C USART and a µPD1990C calendar. The documentation
 //! of Enri (<http://www43.tok2.com/home/cmpslv/>) describes the I/O ports from the point of view of software.
 //!
-//! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well.
-//! The following parts are not emulated yet, and behave as if nothing were connected to them:
-//! - the expansion bus, which is the only source of interrupts
+//! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well, and
+//! so does the device on its expansion bus, if any.
 //!
 //! The delays of the chips and the timing of dynamic memory are not emulated either: signals change on the edges of
 //! the CPU clock.
 
 mod board;
 mod clock;
+mod expansion;
 mod keyboard;
 mod reset;
 mod serial;
