@@ -40,6 +40,11 @@ uniform float u_coverage;
 uniform float u_fill;
 uniform float u_slot_height;
 
+// The light that the glass returns to each cell of the screen, and the fraction of the light of a large area that it
+// adds to it, or 0 where there is no halation (see `Faceplate`).
+uniform sampler2D u_halation;
+uniform float u_halation_total;
+
 // The color that each phosphor emits, in the linear sRGB space.
 uniform mat3 u_phosphors;
 
@@ -155,6 +160,39 @@ vec3 picture_light(vec2 position, vec2 footprint) {
     return light / footprint.y;
 }
 
+// Returns the light of a texture at a position, from its texels around it, weighted by a cubic B-spline, so that the
+// light of the coarse cells of the halation changes smoothly across them, without the kinks of linear interpolation.
+// The 16 texels are read with 4 bilinear samples, each placed where it blends two pairs of them in the right proportions
+// (M. Sigg and M. Hadwiger, "Fast Third-Order Texture Filtering", GPU Gems 2, 2005, chapter 20).
+vec3 smooth_texture(sampler2D sampler, vec2 position) {
+    vec2 size = vec2(textureSize(sampler, 0));
+    vec2 texel = position * size - 0.5;
+    vec2 index = floor(texel);
+    vec2 f = texel - index;
+    vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    vec2 w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    vec2 w2 = (1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f) / 6.0;
+    vec2 w3 = f * f * f / 6.0;
+    vec2 g0 = w0 + w1;
+    vec2 g1 = w2 + w3;
+    vec2 h0 = (index - 0.5 + w1 / g0) / size;
+    vec2 h1 = (index + 1.5 + w3 / g1) / size;
+    return g0.y * (g0.x * texture(sampler, vec2(h0.x, h0.y)).rgb + g1.x * texture(sampler, vec2(h1.x, h0.y)).rgb)
+        + g1.y * (g0.x * texture(sampler, vec2(h0.x, h1.y)).rgb + g1.x * texture(sampler, vec2(h1.x, h1.y)).rgb);
+}
+
+// Returns a number from 0 to 1 that looks random, for a pixel (C. Wellons, "Prospecting for Hash Functions", 2018,
+// lowbias32).
+float hash(uvec2 pixel) {
+    uint h = pixel.x * 0x9E3779B9u ^ pixel.y;
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return float(h) / 4294967295.0;
+}
+
 // Returns the position in the picture, in dots and lines, of the raster at a position on the glass.
 vec2 picture_position(vec2 on_glass) {
     vec2 size = vec2(textureSize(u_lines, 0)) / vec2(float(u_samples), 1.0);
@@ -183,8 +221,19 @@ void main() {
     }
 
     light *= mask(on_glass, fwidth(on_glass));
+    if (u_halation_total > 0.0) {
+        // The phosphors send back the light that the glass returns to them whatever their color, so it does not go
+        // through the mask. The light of a large area already includes what the glass adds to it.
+        vec2 size = vec2(textureSize(u_lines, 0)) / vec2(float(u_samples), 1.0);
+        light = (light + smooth_texture(u_halation, center / size)) / (1.0 + u_halation_total);
+    }
     vec3 color = clamp(u_phosphors * light, 0.0, 1.0);
     // The interface draws in the sRGB space without converting colors (IEC 61966-2-1).
     vec3 encoded = mix(12.92 * color, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, color));
-    f_color = vec4(encoded, 1.0);
+    // The interface keeps 8 bits per channel, whose steps show in the faint gradients of the light that the glass
+    // returns and of the light that the phosphors keep. Noise of one step, whose distribution is triangular, hides them
+    // without changing the average color.
+    uvec2 pixel = uvec2(gl_FragCoord.xy);
+    float noise = hash(pixel) + hash(pixel + uvec2(7919u, 104729u)) - 1.0;
+    f_color = vec4(encoded + noise / 255.0, 1.0);
 }
