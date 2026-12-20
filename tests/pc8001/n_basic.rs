@@ -3,7 +3,7 @@
 //! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
 
 use super::*;
-use hacchi::disk::d88;
+use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::CPU_FREQUENCY;
@@ -527,6 +527,23 @@ fn n_basic_pc8033_without_disk_unit() {
     assert!(screen.contains("NEC PC-8001 BASIC"), "unexpected screen:\n{screen}");
 }
 
+/// Returns a disk unit of the given model, with the firmware in the `DISK_UNIT_ROM` environment variable and the disk
+/// of the image in the given one in its first drive. The image is in the IMD format if its name ends with `.imd`, and
+/// in the D88 format otherwise.
+fn disk_unit(model: Model, image: &str) -> Pc8031 {
+    let rom = fs::read(env::var("DISK_UNIT_ROM").expect("DISK_UNIT_ROM must be set")).unwrap();
+    let path = env::var(image).unwrap_or_else(|_| panic!("{image} must be set"));
+    let image = fs::read(&path).unwrap();
+    let disk = if path.to_lowercase().ends_with(".imd") {
+        imd::read(&image).unwrap()
+    } else {
+        d88::read(&image).unwrap()
+    };
+    let mut unit = Pc8031::new(&rom.try_into().unwrap(), model, false);
+    unit.drive(0).unwrap().insert(disk);
+    unit
+}
+
 /// With a PC-8033 and a PC-8031-2W, N-BASIC starts DISK BASIC from a system disk. NEC describes the start as about 9
 /// seconds until the LED of drive 1 lights, and about 9 more until DISK BASIC asks for the number of files
 /// (PC-8031B/32B Mini Disk Unit Reference Manual, software section, chapter 2). The firmware of the disk unit and the
@@ -534,11 +551,20 @@ fn n_basic_pc8033_without_disk_unit() {
 #[test]
 #[ignore]
 fn n_basic_disk_basic() {
-    let rom = fs::read(env::var("DISK_UNIT_ROM").expect("DISK_UNIT_ROM must be set")).unwrap();
-    let image = fs::read(env::var("DISK_IMAGE").expect("DISK_IMAGE must be set")).unwrap();
-    let mut unit = Pc8031::new(&rom.try_into().unwrap(), Model::Pc8031_2W, false);
-    unit.drive(0).unwrap().insert(d88::read(&image).unwrap());
+    start_disk_basic(disk_unit(Model::Pc8031_2W, "DISK_IMAGE"));
+}
 
+/// The same with a single-sided PC-8031 and a single-sided system disk, whose image must be given in the
+/// `SINGLE_SIDED_DISK_IMAGE` environment variable. The firmware of the single-sided units was not dumped, so the
+/// test runs with that of the PC-8031-2W.
+#[test]
+#[ignore]
+fn n_basic_single_sided_disk_basic() {
+    start_disk_basic(disk_unit(Model::Pc8031, "SINGLE_SIDED_DISK_IMAGE"));
+}
+
+/// Starts DISK BASIC with a PC-8033 and the given disk unit, until it asks for the number of files.
+fn start_disk_basic(unit: Pc8031) {
     let configuration =
         Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
