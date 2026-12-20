@@ -302,6 +302,14 @@ impl Pc8023 {
     const FORMAT_END: u8 = 0x1E;
     const FEED: u8 = 0x1F;
 
+    /// Returns a printer that was just turned on and then selected with its SEL switch, ready to print what a computer
+    /// sends it, whose inputs are given at `input_rate`, in Hz.
+    pub fn selected(input_rate: u64) -> Self {
+        let mut printer = Self::new(input_rate);
+        printer.press_select();
+        printer
+    }
+
     /// Returns a printer that was just turned on, whose inputs are given at `input_rate`, in Hz. It is not selected
     /// until its SEL switch is pressed (p. 37).
     pub fn new(input_rate: u64) -> Self {

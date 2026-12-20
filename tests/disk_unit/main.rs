@@ -1,5 +1,6 @@
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{Pc8031, ROM_SIZE};
+use hacchi::printer::Shape;
 
 /// Returns a unit that runs the given program from address 0, until it reaches the end of it.
 fn run(program: &[u8]) -> Pc8031 {
@@ -76,4 +77,38 @@ fn drive_control() {
     unit.clock_edge();
     assert!(!unit.drive(0).is_motor_on() && unit.drive(1).is_motor_on());
     assert!(unit.is_precompensation_enabled());
+}
+
+/// The unit prints through ports F6 and F7. Each write of port F6 gives /PSTB the level of BUSY, so a program that
+/// waits for the printer to be ready, then for it to be busy, sends a byte with two writes.
+#[test]
+fn printer() {
+    let mut program = Vec::new();
+    for byte in [b'A', b'\r'] {
+        #[rustfmt::skip]
+        program.extend_from_slice(&[
+            0xDB, 0xF7,       // IN A, (0xF7)
+            0x0F,             // RRCA
+            0x38, 0xFB,       // JR C, -5
+            0x3E, byte,       // LD A, byte
+            0xD3, 0xF7,       // OUT (0xF7), A
+            0xD3, 0xF6,       // OUT (0xF6), A
+            0xDB, 0xF7,       // IN A, (0xF7)
+            0x0F,             // RRCA
+            0x30, 0xFB,       // JR NC, -5
+            0xD3, 0xF6,       // OUT (0xF6), A
+        ]);
+    }
+    program.extend_from_slice(&[0x18, 0xFE]); // JR -2
+    let mut rom = [0xFF; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    let mut unit = Pc8031::new(&rom);
+    unit.connect_printer();
+    let mut shapes = Vec::new();
+    // Printing the line takes well under a second.
+    for _ in 0..8_000_000 {
+        unit.clock_edge();
+        shapes.extend(unit.printer().unwrap().take_output().iter().map(|mark| mark.shape));
+    }
+    assert_eq!(vec![Shape::Character(b'A')], shapes);
 }
