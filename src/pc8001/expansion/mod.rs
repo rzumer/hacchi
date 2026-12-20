@@ -24,8 +24,9 @@ use super::serial::SerialRate;
 
 pub use disk_port::DiskPort;
 pub use pc8011::{
-    ModeSwitch, Pc8011, MAX_MEMORY_PACKS as PC8011_MAX_MEMORY_PACKS,
-    PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE, SERIAL_CHANNELS,
+    ModeSwitch, ParallelInputs, ParallelOutputs, Pc8011,
+    MAX_MEMORY_PACKS as PC8011_MAX_MEMORY_PACKS, PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE,
+    SERIAL_CHANNELS,
 };
 pub use pc8012::Pc8012;
 pub use pc8033::Pc8033;

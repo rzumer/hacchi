@@ -22,7 +22,7 @@
 //! place of the free ROM socket of the PC-8001, where N-BASIC 1.1 calls 6002 when it starts if 6000 and 6001 hold 41
 //! and 42 (17A1). Versions 1.01 and 1.02 meant to do so, but compare the first byte twice, and never call it.
 //!
-//! The serial ports are those of the manual (chapter 3):
+//! The serial and parallel ports are those of the manual (chapters 3 and 4):
 //! - Two µPD8251C, at ports C0 and C1 for the first channel and C2 and C3 for the second, which 月刊マイコン shows
 //!   decoded from the whole lower byte (June 1981, p. 82, figure 1). Switch SW2 gives each channel a clock for
 //!   transmission and reception at one of 5 rates, 4800 to 300 baud with a factor of 16 (tables 3-3 and 3-4). The
@@ -32,11 +32,14 @@
 //! - RxRDY of each channel asks for an interrupt on levels 4 and 5, for as long as it is active: N-BASIC's handlers do
 //!   nothing else than read the data to clear the request. A reset of the PC-8001 is taken to reset the chips, though
 //!   N-BASIC does not program them until a program asks (p. 3-4).
+//! - Port B0 reads 8 inputs, and port B1 writes 8 outputs. Port B2 reads 4 inputs on bits 0 to 3, and the others are
+//!   taken to read high, as nothing is said to drive them. Port B3 writes 4 outputs from bits 0 to 3, inverted, and a
+//!   reset sets them all high (pp. 4-2 to 4-4).
+//! - Lines 9 and 8 of the parallel connector ask for interrupts on levels 6 and 7 (table 7-1).
 //!
 //! Of the rest, the interrupt controller is emulated, with the real-time interrupt (see [`super::interrupts`]). The
-//! parallel ports are left out. The unit grounds EXTON, so that N-BASIC looks for a disk unit
-//! (PC-8001マシン語活用ハンドブック, p. 198). No schematic of it was found, so the 8255 of the disk port is taken to
-//! be selected as in the PC-8033.
+//! unit grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198). No schematic of
+//! it was found, so the 8255 of the disk port is taken to be selected as in the PC-8033.
 
 use super::interrupts::InterruptController;
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
@@ -51,10 +54,41 @@ const PROM_SOCKETS: usize = 4;
 pub const PROM_AREA_SIZE: usize = PROM_SOCKETS * PROM_SIZE;
 /// The first of the ports that select the modes.
 const MODE_PORT: u8 = 0xE0;
-/// The first port of the serial channels.
+/// The ports of the serial channels, and of the parallel ports.
 const SERIAL_PORT: u8 = 0xC0;
+const PARALLEL_PORT: u8 = 0xB0;
 /// The number of serial channels.
 pub const SERIAL_CHANNELS: usize = 2;
+
+/// The lines of the parallel connector that the unit reads, as their levels. Inputs that are not connected are taken
+/// to read high, as those of TTL chips do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct ParallelInputs {
+    /// DI0 to DI7, which port B0 reads.
+    pub data: u8,
+    /// IN0 to IN3, in bits 0 to 3, which port B2 reads.
+    pub inputs: u8,
+    /// Whether /INT8 and /INT9 are active, which ask for interrupts.
+    pub int8: bool,
+    pub int9: bool,
+}
+
+impl Default for ParallelInputs {
+    fn default() -> Self {
+        Self { data: 0xFF, inputs: 0x0F, int8: false, int9: false }
+    }
+}
+
+/// The lines of the parallel connector that the unit drives, as their levels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct ParallelOutputs {
+    /// DO0 to DO7, which port B1 writes.
+    pub data: u8,
+    /// /OUT0 to /OUT3, in bits 0 to 3, the complement of what port B3 writes.
+    pub outputs: u8,
+}
 
 /// A serial channel, with the lines of its connector and the rate of its clock.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -199,7 +233,11 @@ pub struct Pc8011 {
     /// the previous edge.
     sclock_periods: u8,
     sclock: bool,
-    /// The value of the port that the read cycle under way reads, if it reads one of the serial ports.
+    parallel_inputs: ParallelInputs,
+    /// The latches of ports B1 and B3.
+    parallel_data: u8,
+    parallel_outputs: u8,
+    /// The value of the port that the read cycle under way reads, if it reads one of the serial or parallel ports.
     read_value: Option<u8>,
     /// The state of the bus after the previous edge.
     previous: BusOutputs,
@@ -224,6 +262,9 @@ impl Pc8011 {
             serial: serial_rates.map(SerialChannel::new),
             sclock_periods: 0,
             sclock: false,
+            parallel_inputs: ParallelInputs::default(),
+            parallel_data: 0,
+            parallel_outputs: 0,
             read_value: None,
             previous: BusOutputs::default(),
         }
@@ -245,9 +286,19 @@ impl Pc8011 {
         self.serial[channel].outputs()
     }
 
-    /// Returns the value of a serial port, and applies the effects of reading it.
+    pub fn set_parallel_inputs(&mut self, inputs: ParallelInputs) {
+        self.parallel_inputs = inputs;
+    }
+
+    pub fn parallel_outputs(&self) -> ParallelOutputs {
+        ParallelOutputs { data: self.parallel_data, outputs: !self.parallel_outputs & 0x0F }
+    }
+
+    /// Returns the value of a serial or parallel port, and applies the effects of reading it.
     fn read_port(&mut self, port: u8) -> Option<u8> {
         match port {
+            PARALLEL_PORT => Some(self.parallel_inputs.data),
+            0xB2 => Some(self.parallel_inputs.inputs | 0xF0),
             SERIAL_PORT..=0xC3 => Some(self.serial[usize::from(port >> 1 & 1)].usart.read(port)),
             _ => None,
         }
@@ -255,6 +306,8 @@ impl Pc8011 {
 
     fn write_port(&mut self, port: u8, value: u8) {
         match port {
+            0xB1 => self.parallel_data = value,
+            0xB3 => self.parallel_outputs = value & 0x0F,
             SERIAL_PORT..=0xC3 => self.serial[usize::from(port >> 1 & 1)].usart.write(port, value),
             _ => {
                 if let Some(mode) = MemoryMode::ALL.get(usize::from(port.wrapping_sub(MODE_PORT))) {
@@ -274,6 +327,7 @@ impl Device for Pc8011 {
     fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
         if bus.reset {
             self.mode = self.mode_switch.mode();
+            self.parallel_outputs = 0;
             for channel in &mut self.serial {
                 channel.usart.reset();
             }
@@ -321,7 +375,9 @@ impl Device for Pc8011 {
             }
         }
         let levels = u8::from(self.serial[0].usart.rxrdy()) << 4
-            | u8::from(self.serial[1].usart.rxrdy()) << 5;
+            | u8::from(self.serial[1].usart.rxrdy()) << 5
+            | u8::from(self.parallel_inputs.int9) << 6
+            | u8::from(self.parallel_inputs.int8) << 7;
         let (vector, int) = self.interrupts.clock_edge(bus, &[levels]);
         BusInputs {
             data: vector.or(data),
