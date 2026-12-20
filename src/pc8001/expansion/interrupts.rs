@@ -1,0 +1,161 @@
+//! The interrupt controller of NEC's expansion units, around one or two µPB8214, with the real-time interrupt.
+//!
+//! What NEC documents (PC-8011B Expansion Unit Reference Manual, chapter 7, and 月刊マイコン, June 1981, pp. 122-123):
+//! - The PC-8011 has two µPB8214, the first at port E4 and the second at port E5, which together handle 16 levels.
+//!   Level 0 of the first is the highest, and the ENLG output of the first enables the second through its ETLG input.
+//!   The PC-8012 and PC-8013 have one.
+//! - An OUT to the port of a chip writes its current status from bits 0 to 3 of the data, which go to B0 to B2 and
+//!   SGS. Writing level n stops the levels from n down, and FF accepts all of them.
+//! - The levels of the first chip of the PC-8011 are those of the IEEE-488 interface (0 and 1), the real-time
+//!   interrupt (2), the two serial channels (4 and 5), and lines 9 and 8 of the parallel connector (6 and 7). Those of
+//!   the second chip are lines 7 to 0 of the extended I/O bus. The CPU runs in mode 2, and the vector is twice the
+//!   level, plus 10 for the second chip.
+//! - The real-time interrupt divides SCLOCK, 76.8 kHz, by 128, to 600 Hz. An OUT to port E6 with bit 0 set enables
+//!   it, and with bit 0 clear disables it.
+//!
+//! The pages of the manual with the logic of the controller and of the real-time interrupt are missing from the only
+//! known scan, so the rest follows the circuits that Intel gives for the 8214 (8080 Microcomputer Systems User's
+//! Manual, September 1975, pp. 5-157 to 5-159), which the documented behavior requires:
+//! - The 8214 asks for an interrupt for a single clock period, so a µPB8212 latches the level, from A0 to A2 on data
+//!   bits 1 to 3, and asks the CPU for an interrupt until the acknowledge cycle reads it. Bit 4 is the ENLG output of
+//!   the first chip, which is only high when the second one has the interrupt. A reset clears its request. MAME
+//!   describes the PC-8001mkII the same way ("a µPB8212 too, with DI2-DI4 connected to 8214 A0-A2").
+//! - The chips share their INT line, as the data sheet describes, so an interrupt from either disables both until
+//!   their current status is written. N-BASIC only writes that of the first, so a program that takes the interrupts
+//!   of the second chip writes its port as well.
+//! - CLK is the clock of the CPU, INTE is always high, and ELR always active.
+//! - The real-time interrupt sets a flip-flop every 128 periods of SCLOCK, which the acknowledge of its level clears,
+//!   as NEC has external devices do for their requests (figure 7-2). Without it, a request that is still there once
+//!   the handler writes the current status again would be taken again. Disabling the interrupt clears the
+//!   flip-flop, and a reset disables it, as 月刊マイコン describes it as off until a program enables it.
+//!
+//! The PC-8012 and PC-8013 have jumpers that only Enri describes: CN1 puts the chip at port E4 or E5, CN3 gives level
+//! 0 to line 7 of the slots or to the real-time interrupt, and CN5 gives the vectors of the first or of the second
+//! chip of the PC-8011. They are taken to be at E4, the real-time interrupt, and the first.
+
+use super::BusOutputs;
+use crate::pic::{Inputs, I8214};
+
+/// The port of the current status of the first chip, and the port that enables the real-time interrupt.
+const STATUS_PORT: u8 = 0xE4;
+const TIMER_PORT: u8 = 0xE6;
+/// The number of periods of SCLOCK between two real-time interrupts.
+const TIMER_DIVISOR: u8 = 128;
+
+/// The interrupt controller of an expansion unit.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub(super) struct InterruptController {
+    chips: Vec<I8214>,
+    /// The level of the real-time interrupt on the first chip, 0 for the highest.
+    timer_level: u8,
+    /// The data of the µPB8212 and whether it asks the CPU for an interrupt.
+    vector: u8,
+    is_requesting: bool,
+    /// The vector that the µPB8212 drives during the acknowledge cycle that is under way, if it has one.
+    acknowledged: Option<u8>,
+    /// Whether the INT line of the chips was active after the previous edge.
+    was_interrupting: bool,
+    /// The real-time interrupt: whether it is enabled, the periods of SCLOCK counted towards it, and its flip-flop.
+    is_timer_enabled: bool,
+    timer_count: u8,
+    is_timer_requesting: bool,
+    sclock: bool,
+}
+
+impl InterruptController {
+    /// Returns the controller of the PC-8011, with two chips and the real-time interrupt on level 2.
+    pub fn pc8011() -> Self {
+        Self::new(2, 2)
+    }
+
+    /// Returns the controller of the PC-8012 and of the PC-8013, with a chip and the real-time interrupt on level 0.
+    pub fn pc8012() -> Self {
+        Self::new(1, 0)
+    }
+
+    fn new(chips: usize, timer_level: u8) -> Self {
+        Self {
+            chips: vec![I8214::default(); chips],
+            timer_level,
+            vector: 0,
+            is_requesting: false,
+            acknowledged: None,
+            was_interrupting: false,
+            is_timer_enabled: false,
+            timer_count: 0,
+            is_timer_requesting: false,
+            sclock: false,
+        }
+    }
+
+    /// Updates the controller after an edge of the clock, and returns the vector that it drives on the data bus during
+    /// an interrupt acknowledge cycle, if any, and whether it asks the CPU for an interrupt.
+    pub fn clock_edge(&mut self, bus: &BusOutputs) -> (Option<u8>, bool) {
+        if bus.reset {
+            self.is_requesting = false;
+            self.is_timer_enabled = false;
+            self.is_timer_requesting = false;
+        }
+        let address = bus.address as u8;
+        let is_writing = bus.iorq && bus.wr;
+        if is_writing && address == TIMER_PORT {
+            self.is_timer_enabled = bus.data & 1 != 0;
+            self.is_timer_requesting &= self.is_timer_enabled;
+        }
+        if bus.sclock && !self.sclock {
+            self.timer_count = (self.timer_count + 1) % TIMER_DIVISOR;
+            self.is_timer_requesting |= self.is_timer_enabled && self.timer_count == 0;
+        }
+        self.sclock = bus.sclock;
+
+        // The acknowledge cycle reads the vector, which clears the request of the µPB8212, and that of the
+        // real-time interrupt if it is the one that is taken.
+        if !(bus.iorq && bus.m1) {
+            self.acknowledged = None;
+        } else if self.acknowledged.is_none() && self.is_requesting {
+            self.acknowledged = Some(self.vector);
+            self.is_requesting = false;
+            if self.vector == self.timer_level << 1 {
+                self.is_timer_requesting = false;
+            }
+        }
+        let data = self.acknowledged;
+
+        // R7 is the highest request of a chip, which is level 0.
+        let timer = if self.is_timer_requesting { 0x80 >> self.timer_level } else { 0 };
+        let mut etlg = true;
+        let mut is_interrupting = false;
+        let mut level = 0b0111;
+        let mut enlg = false;
+        let has_second_chip = self.chips.len() > 1;
+        for (index, chip) in self.chips.iter_mut().enumerate() {
+            let inputs = Inputs {
+                requests: if index == 0 { timer } else { 0 },
+                status: bus.data & 0x0F,
+                ecs: is_writing && address == STATUS_PORT + index as u8,
+                clock: bus.clock,
+                inte: true,
+                elr: true,
+                etlg,
+            };
+            is_interrupting |= chip.update(&inputs);
+            level &= chip.level(&inputs);
+            let next = chip.enlg(&inputs);
+            if index == 0 {
+                enlg = next && has_second_chip;
+            }
+            etlg = next;
+        }
+        for chip in &mut self.chips {
+            chip.set_int_line(is_interrupting);
+        }
+        // The latch follows its inputs while INT is active, and asks for an interrupt once it ends.
+        if is_interrupting {
+            self.vector = u8::from(enlg) << 4 | level << 1;
+        } else if self.was_interrupting {
+            self.is_requesting = true;
+        }
+        self.was_interrupting = is_interrupting;
+        (data, self.is_requesting)
+    }
+}

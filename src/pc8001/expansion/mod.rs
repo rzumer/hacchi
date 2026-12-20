@@ -14,6 +14,7 @@
 //! The lines that devices drive have pull-up resistors (IC5, p. 2), so they are inactive when nothing is connected.
 
 mod disk_port;
+mod interrupts;
 mod pc8011;
 mod pc8012;
 mod pc8033;
