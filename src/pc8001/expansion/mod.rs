@@ -1,0 +1,116 @@
+//! The expansion bus of the PC-8001, a 50-pin connector at the back of the machine that carries the bus of the CPU.
+//!
+//! NEC's expansion units connect to it with a flat cable (PC-8011B Expansion Unit Reference Manual, p. B-1). No NEC
+//! table of its pins was found, only Enri's (<http://cmpslv3.stars.ne.jp/Pc80/EnrPc.htm>). The signals themselves
+//! appear on the schematic (pp. 2 to 4), and NEC describes most of them for the PC-8011 (pp. 6-3 to 6-5).
+//!
+//! The CPU reaches the connector through buffers that are only disabled while the DMA controller has the bus (IC21 for
+//! data, IC38 for the control signals, schematic p. 2). The data bus of the connector is also that of the board: the
+//! buffer points towards the CPU during every read cycle and interrupt acknowledge cycle, so a device can answer reads
+//! of memory and I/O ports, and provide the vector of an interrupt. The schematic swaps the pin numbers of the enable
+//! and direction inputs of IC21, a 74LS245 according to the parts list, but only its labels let the CPU write to
+//! the memory and ports of the board.
+//!
+//! The lines that devices drive have pull-up resistors (IC5, p. 2), so they are inactive when nothing is connected.
+
+/// The signals that the PC-8001 drives on the expansion bus, with active signals as `true` whatever their level.
+///
+/// The memory and I/O strobes only come from the CPU: while the DMA controller has the bus, IC38 leaves them inactive,
+/// so devices do not take part in its transfers.
+///
+/// The bus also carries the timing signals of the dynamic RAM of the board (RAS0, RAS1, MUX and WE, p. 3), for
+/// additional memory to share. They are left out, as no source describes how an expansion unit uses them, and a device
+/// can find the cycles that they time from the other signals.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct BusOutputs {
+    /// AB0-AB15.
+    pub address: u16,
+    /// DB0-DB7, which only hold data from the CPU during a write cycle.
+    pub data: u8,
+    pub m1: bool,
+    pub mreq: bool,
+    pub iorq: bool,
+    pub rd: bool,
+    pub wr: bool,
+    pub rfsh: bool,
+    pub reset: bool,
+    /// φ, the CPU clock (3.9936 MHz).
+    pub clock: bool,
+    /// SCLOCK, a clock of 76.8 kHz with a duty cycle of 50%, which NEC suggests for baud rates (PC-8011B manual,
+    /// p. 6-5). Its expansion units divide it down to 600 Hz for interrupts (月刊マイコン, June 1981, p. 123).
+    pub sclock: bool,
+}
+
+/// The signals that devices on the expansion bus drive, with active signals as `true` whatever their level.
+///
+/// The default value is what the board sees when nothing is connected.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct BusInputs {
+    /// The value that a device puts on DB0-DB7, during a read cycle or an interrupt acknowledge cycle.
+    pub data: Option<u8>,
+    /// INT, which goes straight to the CPU. The board has no source of interrupts of its own.
+    pub int: bool,
+    /// NMI, which goes straight to the CPU.
+    pub nmi: bool,
+    /// WAIT, which is combined with the WAIT signal of the board (IC9). NEC warns that the dynamic RAM is not refreshed
+    /// during WAIT states, and may lose its contents if they last too long (PC-8011B manual, p. 6-4).
+    pub wait: bool,
+    /// EXTON, which expansion units activate to tell N-BASIC that they are there. It is read from bit 3 of port 40.
+    pub exton: bool,
+    /// ROMDS0-ROMDS3, each of which disables one of the ROM sockets, in the order of their addresses (IC6, p. 4). This
+    /// lets a device answer reads from the addresses of that socket instead.
+    pub rom_disable: [bool; super::ROM_SOCKETS],
+}
+
+/// A device on the expansion bus.
+pub(super) trait Device {
+    /// Updates the device after an edge of the CPU clock, given the new state of the bus, and returns the signals that
+    /// it drives until the next one. The board takes those that select memory or provide data as soon as they change,
+    /// as their delays are shorter than a clock cycle.
+    fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs;
+}
+
+/// A device on the expansion bus.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub(super) enum Unit {
+    /// A device that tests the bus, by driving the signals that it is given.
+    #[cfg(test)]
+    Test(tests::Driver),
+}
+
+impl Unit {
+    fn device(&mut self) -> &mut dyn Device {
+        match *self {
+            #[cfg(test)]
+            Unit::Test(ref mut device) => device,
+        }
+    }
+}
+
+impl Device for Unit {
+    fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
+        self.device().clock_edge(bus)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    /// Drives the given signals, and records the state of the bus after each edge.
+    #[derive(Default)]
+    #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+    pub struct Driver {
+        pub inputs: BusInputs,
+        pub outputs: Vec<BusOutputs>,
+    }
+
+    impl Device for Driver {
+        fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
+            self.outputs.push(*bus);
+            self.inputs
+        }
+    }
+}

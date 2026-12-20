@@ -1,6 +1,7 @@
 //! The circuits that connect the CPU to memory and peripherals.
 
 use super::clock::{Clock, Divider};
+use super::expansion::{BusInputs, BusOutputs, Device, Unit};
 use super::keyboard::Keyboard;
 use super::reset::ResetCircuit;
 use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
@@ -20,6 +21,11 @@ use crate::speaker::Speaker;
 /// The CPU reads the bus through a buffer (IC21), whose inputs are joined by those of the output latches (IC14, IC15,
 /// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply current
 /// themselves, and are only low when something draws it. No measurement on a real machine was found to confirm it.
+///
+/// When a device on the expansion bus drives the data bus at the same time as the board, which working hardware never
+/// does, the result is taken to be the AND of both. A low output wins, as LS-TTL outputs sink more current at a low
+/// level than they source at a high one: 24 mA against 2.6 mA for the 74LS367 that buffers the status of port 40
+/// (IC25), and against 15 mA for a 74LS245 (Texas Instruments, SN74LS367A and SN74LS245 data sheets).
 const FLOATING_BUS: u8 = 0xFF;
 
 /// The names of the memory chips, after their position on the board. There are 8 RAM chips of 16 kbit in a bank.
@@ -168,6 +174,9 @@ pub(super) struct Board {
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
     printer: Option<Pc8023>,
+    /// The device on the expansion bus, and the signals that it drives.
+    expansion: Option<Unit>,
+    bus: BusInputs,
 }
 
 impl Board {
@@ -231,6 +240,8 @@ impl Board {
             control: 0,
             is_printer_waiting: false,
             printer: None,
+            expansion: None,
+            bus: BusInputs::default(),
         };
         board.update_printer();
         board.update_calendar();
@@ -265,19 +276,20 @@ impl Board {
         self.update_dma();
         // The flip-flop that requests WAIT states is held in reset outside of read cycles.
         self.wait &= self.cpu.rd;
+        self.update_expansion(pins);
 
         if pins.mreq.get() && pins.rd.get() {
             // Neither the address nor the contents of memory change during a read cycle.
             if !previous.rd {
-                pins.data.set(self.read_memory(self.cpu.address));
+                pins.data.set(self.read_memory(self.cpu.address) & self.bus_data());
             }
         } else if pins.mreq.get() && pins.wr.get() {
             self.memory.write_byte(self.cpu.address, self.cpu.data);
         } else if self.cpu.io_read {
             self.read_port(pins, !previous.io_read);
         } else if pins.iorq.get() && pins.m1.get() {
-            // There is no interrupting device without an expansion.
-            pins.data.set(FLOATING_BUS);
+            // The board has no source of interrupts, and leaves the vector to the expansion bus.
+            pins.data.set(self.bus_data());
         }
         if previous.io_read && !self.cpu.io_read {
             self.end_port_read(&previous);
@@ -311,8 +323,39 @@ impl Board {
         }
 
         pins.busrq.set(self.dmac.outputs().hrq);
-        pins.wait.set(self.wait);
+        // The WAIT signals of the board and of the expansion bus are combined by an AND gate, as they are active low
+        // (IC9).
+        pins.wait.set(self.wait || self.bus.wait);
+        pins.int.set(self.bus.int);
+        pins.nmi.set(self.bus.nmi);
         pins.reset.set(self.reset.is_active());
+    }
+
+    /// Updates the device on the expansion bus, if any, with the outputs of the CPU after the last clock edge.
+    fn update_expansion(&mut self, pins: &PinSet) {
+        let Some(expansion) = &mut self.expansion else {
+            return;
+        };
+        let bus = BusOutputs {
+            address: pins.address.get(),
+            data: pins.data.get(),
+            m1: pins.m1.get(),
+            mreq: pins.mreq.get(),
+            iorq: pins.iorq.get(),
+            rd: pins.rd.get(),
+            wr: pins.wr.get(),
+            rfsh: pins.rfsh.get(),
+            reset: self.reset.is_active(),
+            clock: pins.clk.get(),
+            // SCLOCK is the first output of IC87 (p. 7).
+            sclock: Divider::value(self.elapsed_edges / 2) & 1 != 0,
+        };
+        self.bus = expansion.clock_edge(&bus);
+    }
+
+    /// Returns the value that the expansion bus puts on the data bus.
+    fn bus_data(&self) -> u8 {
+        self.bus.data.unwrap_or(FLOATING_BUS)
     }
 
     /// Updates synchronous circuits on a rising edge.
@@ -370,7 +413,7 @@ impl Board {
         let outputs = self.dmac.outputs();
         if let Some(lower_address) = outputs.address.filter(|_| outputs.memr) {
             let address = u16::from_be_bytes([self.dma_upper_address, lower_address]);
-            self.crtc.write_dma(self.memory.read_byte(address));
+            self.crtc.write_dma(self.read_memory(address));
         }
     }
 
@@ -413,7 +456,7 @@ impl Board {
             Port::Usart | Port::Crtc | Port::Dmac => return,
             Port::PrinterData | Port::Settings | Port::Expansion => FLOATING_BUS,
         };
-        pins.data.set(value);
+        pins.data.set(value & self.bus_data());
     }
 
     /// Applies the effects of an I/O read cycle that has just ended, given the outputs that the CPU had during it.
@@ -470,7 +513,7 @@ impl Board {
             (status::PRINTER_WAITING, self.is_printer_waiting),
             (status::CARRIER, self.serial.carrier()),
             // A resistor pulls the line up when there is no expansion unit (p. 2).
-            (status::EXPANSION, true),
+            (status::EXPANSION, !self.bus.exton),
             (status::CALENDAR_DATA, self.calendar.data_out()),
             (status::VERTICAL_RETRACE, self.is_vertical_retrace()),
             (status::UNUSED, FLOATING_BUS != 0),
@@ -502,7 +545,14 @@ impl Board {
         self.video.set_settings(settings, &self.crtc, &mut self.monitor);
     }
 
+    /// Returns the value that the memory of the board outputs at the given address.
+    ///
+    /// A ROM socket is selected by A13 and A14 when A15 is low, unless the expansion bus disables it (IC8 and IC6, p. 4).
     pub fn read_memory(&self, address: u16) -> u8 {
+        let socket = usize::from(address >> 13);
+        if self.bus.rom_disable.get(socket).copied().unwrap_or(false) {
+            return FLOATING_BUS;
+        }
         self.memory.read_byte(address)
     }
 
@@ -616,5 +666,157 @@ impl Board {
 
     pub fn set_reset_button(&mut self, is_pressed: bool) {
         self.reset.set_button(is_pressed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pc8001::clock::CPU_FREQUENCY;
+    use crate::pc8001::expansion::tests::Driver;
+
+    /// Returns a board with a device that drives the given signals on the expansion bus, and whose first ROM socket
+    /// holds the given value everywhere.
+    fn board_with(inputs: BusInputs, rom: u8) -> Board {
+        let roms = [Some(MemoryChip::rom(&[rom; ROM_SIZE])), None, None, None];
+        let mut board = Board::new(roms, &[0; CHARACTER_ROM_SIZE], Configuration::default());
+        board.expansion = Some(Unit::Test(Driver { inputs, outputs: Vec::new() }));
+        board
+    }
+
+    fn driver(board: &Board) -> &Driver {
+        match &board.expansion {
+            Some(Unit::Test(driver)) => driver,
+            None => unreachable!(),
+        }
+    }
+
+    /// Goes through a clock cycle with the given outputs of the CPU.
+    fn cycle(board: &mut Board, pins: &PinSet) {
+        for level in [true, false] {
+            pins.clk.set(level);
+            board.clock_edge(pins);
+        }
+    }
+
+    fn io_read(address: u16) -> PinSet {
+        let pins = PinSet::default();
+        pins.address.set(address);
+        pins.iorq.set(true);
+        pins.rd.set(true);
+        pins
+    }
+
+    #[test]
+    fn exton() {
+        for exton in [false, true] {
+            let mut board = board_with(BusInputs { exton, ..Default::default() }, 0);
+            let pins = io_read(0x40);
+            cycle(&mut board, &pins);
+            assert_eq!(!exton, pins.data.get() & status::EXPANSION != 0);
+        }
+    }
+
+    #[test]
+    fn port_read() {
+        let mut board = board_with(BusInputs { data: Some(0x5A), ..Default::default() }, 0);
+        let pins = io_read(0xFC);
+        cycle(&mut board, &pins);
+        assert_eq!(0x5A, pins.data.get());
+
+        // Nothing answers when the device leaves the data bus alone.
+        let mut board = board_with(BusInputs::default(), 0);
+        cycle(&mut board, &pins);
+        assert_eq!(FLOATING_BUS, pins.data.get());
+    }
+
+    #[test]
+    fn interrupt_vector() {
+        let inputs = BusInputs { data: Some(0x04), int: true, ..Default::default() };
+        let mut board = board_with(inputs, 0);
+        let pins = PinSet::default();
+        cycle(&mut board, &pins);
+        assert!(pins.int.get());
+
+        pins.m1.set(true);
+        pins.iorq.set(true);
+        cycle(&mut board, &pins);
+        assert_eq!(0x04, pins.data.get());
+    }
+
+    #[test]
+    fn control_inputs() {
+        let mut board = board_with(BusInputs { nmi: true, wait: true, ..Default::default() }, 0);
+        let pins = PinSet::default();
+        cycle(&mut board, &pins);
+        assert!(pins.nmi.triggered());
+        assert!(pins.wait.get());
+        assert!(!pins.int.get());
+    }
+
+    #[test]
+    fn rom_disable() {
+        let memory_read = |address| {
+            let pins = PinSet::default();
+            pins.address.set(address);
+            pins.mreq.set(true);
+            pins.rd.set(true);
+            pins
+        };
+
+        let mut board = board_with(BusInputs { data: Some(0x34), ..Default::default() }, 0x12);
+        let pins = memory_read(0x0000);
+        cycle(&mut board, &pins);
+        // The ROM and the device both drive the data bus.
+        assert_eq!(0x12 & 0x34, pins.data.get());
+
+        let mut rom_disable = [false; ROM_SOCKETS];
+        rom_disable[0] = true;
+        let inputs = BusInputs { data: Some(0x34), rom_disable, ..Default::default() };
+        let mut board = board_with(inputs, 0x12);
+        cycle(&mut board, &pins);
+        assert_eq!(0x34, pins.data.get());
+        assert_eq!(FLOATING_BUS, board.read_memory(0x1FFF));
+        // The other sockets and the RAM are not affected.
+        assert_eq!(0, board.read_memory(0xC000));
+    }
+
+    #[test]
+    fn outputs() {
+        let mut board = board_with(BusInputs::default(), 0);
+        let pins = PinSet::default();
+        pins.address.set(0xE6);
+        pins.data.set(0x01);
+        pins.iorq.set(true);
+        pins.wr.set(true);
+        cycle(&mut board, &pins);
+
+        let outputs = &driver(&board).outputs;
+        // The board is still in the reset that follows power-on.
+        let expected = BusOutputs {
+            address: 0xE6,
+            data: 0x01,
+            iorq: true,
+            wr: true,
+            reset: true,
+            ..Default::default()
+        };
+        assert_eq!(vec![BusOutputs { clock: true, ..expected }, expected], *outputs);
+    }
+
+    #[test]
+    fn sclock() {
+        let mut board = board_with(BusInputs::default(), 0);
+        let pins = PinSet::default();
+        for _ in 0..CPU_FREQUENCY / 10 {
+            cycle(&mut board, &pins);
+        }
+
+        // There are 7680 periods in a tenth of a second, with a duty cycle of 50%.
+        let levels: Vec<bool> =
+            driver(&board).outputs.iter().map(|outputs| outputs.sclock).collect();
+        let periods = levels.windows(2).filter(|pair| !pair[0] && pair[1]).count();
+        assert!((7679..=7680).contains(&periods));
+        assert_eq!(levels.len() / 2, levels.iter().filter(|level| **level).count());
     }
 }
