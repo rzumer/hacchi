@@ -16,13 +16,12 @@ uniform vec2 u_glass;
 // The distances from the center of the plane of the viewport at which the edges of the picture are seen, in
 // millimeters (see `edges`).
 uniform vec2 u_edges;
-// The radius of the faceplate, and the distance from the eye of the viewer to it, in millimeters. A radius of 0 is a
-// flat faceplate.
+// The radius of the faceplate, and the distance from the eye of the viewer to it, in millimeters.
 uniform float u_radius;
 uniform float u_distance;
 
-// The standard deviation of the spot in lines at the largest current of the beam, or 0 for lines that fill the space
-// between them, and the exponent of the power law that relates its size to the current.
+// The standard deviation of the spot in lines at the largest current of the beam, and the exponent of the power law that
+// relates its size to the current.
 uniform float u_sigma;
 uniform float u_blooming;
 
@@ -41,7 +40,7 @@ uniform float u_fill;
 uniform float u_slot_height;
 
 // The light that the glass returns to each cell of the screen, and the fraction of the light of a large area that it
-// adds to it, or 0 where there is no halation (see `Faceplate`).
+// adds to it, or 0 where the host cannot draw it (see `Faceplate`).
 uniform sampler2D u_halation;
 uniform float u_halation_total;
 
@@ -53,9 +52,6 @@ out vec4 f_color;
 // Returns the position on the glass that is seen through a point of the plane of the viewport, which touches the
 // faceplate at its center. The viewer looks at the center of the faceplate, which is a sphere.
 vec2 glass(vec2 point) {
-    if (u_radius == 0.0) {
-        return point;
-    }
     // The ray from the eye through the point meets the sphere, whose center is behind the plane, where
     // |eye + t * (point - eye) - center|² = radius², with the eye at z = distance and the center at z = -radius.
     float a = dot(point, point) + u_distance * u_distance;
@@ -135,19 +131,11 @@ vec3 line_light(int line, float from, float to) {
     return light / float(taps);
 }
 
-// The fraction of the light of a line that falls between two distances from its center, in lines, for each gun.
-vec3 line_spread(float from, float to, vec3 sigma) {
-    if (u_sigma == 0.0) {
-        return vec3(max(min(to, 0.5) - max(from, -0.5), 0.0));
-    }
-    return spread(from, to, sigma);
-}
-
 // Returns the light of each gun, averaged over an area of the picture around a position, in dots and lines.
 vec3 picture_light(vec2 position, vec2 footprint) {
     vec2 from = position - footprint / 2.0;
     vec2 to = position + footprint / 2.0;
-    float reach = u_sigma == 0.0 ? 0.5 : 3.0 * u_sigma;
+    float reach = 3.0 * u_sigma;
     int first = max(int(floor(from.y - reach)), 0);
     int last = min(int(floor(to.y + reach)), textureSize(u_lines, 0).y - 1);
     vec3 light = vec3(0.0);
@@ -155,7 +143,7 @@ vec3 picture_light(vec2 position, vec2 footprint) {
         float center = float(line) + 0.5;
         vec3 source = line_light(line, from.x * float(u_samples), to.x * float(u_samples));
         vec3 sigma = spot_size(source, u_sigma, u_blooming);
-        light += source * line_spread(from.y - center, to.y - center, sigma);
+        light += source * spread(from.y - center, to.y - center, sigma);
     }
     return light / footprint.y;
 }

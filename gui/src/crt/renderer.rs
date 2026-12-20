@@ -136,9 +136,7 @@ impl Renderer {
             uniforms.set_spot(gl, &self.spot);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
-            let halation = uniforms
-                .halation
-                .and_then(|faceplate| self.draw_halation(gl, faceplate, uniforms.glass));
+            let halation = self.draw_halation(gl, uniforms.halation, uniforms.glass);
 
             // The screen is drawn where the interface wants it, over what is already there.
             gl.bind_framebuffer(glow::FRAMEBUFFER, painter.intermediate_fbo());
