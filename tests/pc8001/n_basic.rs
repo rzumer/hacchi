@@ -151,7 +151,10 @@ fn n_basic_expression() {
 #[test_case(Ram::Kb32, "26786"; "32 KB")]
 #[ignore]
 fn n_basic_free_memory(ram: Ram, expected: &str) {
-    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], Configuration { ram });
+    let mut machine = boot_with_configuration(
+        &[0; CHARACTER_ROM_SIZE],
+        Configuration { ram, ..Configuration::default() },
+    );
     type_text(&mut machine, "?fre(0)\n");
     let screen = read_screen(&machine);
     assert!(screen.lines().any(|line| line.trim() == expected), "unexpected screen:\n{screen}");
@@ -499,4 +502,19 @@ fn n_basic_state() {
     run_frames(&mut other, 30);
     let screen = read_screen(&other);
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+}
+
+/// With a PC-8033 but no disk unit, N-BASIC tries to reach the disk unit when it starts, and gives up after a timeout
+/// of about 3.7 seconds, after which it starts as usual. No measurement of this on a real machine was found.
+#[test]
+#[ignore]
+fn n_basic_pc8033_without_disk_unit() {
+    let configuration =
+        Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };
+    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], configuration);
+    assert!(!read_screen(&machine).contains("NEC PC-8001 BASIC"));
+
+    run_frames(&mut machine, 150);
+    let screen = read_screen(&machine);
+    assert!(screen.contains("NEC PC-8001 BASIC"), "unexpected screen:\n{screen}");
 }

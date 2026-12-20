@@ -13,6 +13,17 @@
 //!
 //! The lines that devices drive have pull-up resistors (IC5, p. 2), so they are inactive when nothing is connected.
 
+mod pc8033;
+
+pub use pc8033::Pc8033;
+
+/// An expansion unit that can be connected to the expansion bus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Expansion {
+    /// The interface of a mini disk unit, without the disk unit.
+    Pc8033,
+}
+
 /// The signals that the PC-8001 drives on the expansion bus, with active signals as `true` whatever their level.
 ///
 /// The memory and I/O strobes only come from the CPU: while the DMA controller has the bus, IC38 leaves them inactive,
@@ -72,17 +83,37 @@ pub(super) trait Device {
     fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs;
 }
 
-/// A device on the expansion bus.
+/// A device on the expansion bus, with its state. [`Expansion`] only names the units that a machine can be configured
+/// with, as a value that its configuration holds, while the board holds the unit itself, which tests can replace with
+/// a device that drives the bus.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) enum Unit {
+    Pc8033(Pc8033),
     /// A device that tests the bus, by driving the signals that it is given.
     #[cfg(test)]
     Test(tests::Driver),
 }
 
 impl Unit {
+    pub fn new(expansion: Expansion) -> Self {
+        match expansion {
+            Expansion::Pc8033 => Unit::Pc8033(Pc8033::default()),
+        }
+    }
+
+    /// Returns the expansion unit that this device is, or nothing for a device that only tests the bus.
+    #[cfg(feature = "state")]
+    pub fn expansion(&self) -> Option<Expansion> {
+        match self {
+            Unit::Pc8033(_) => Some(Expansion::Pc8033),
+            #[cfg(test)]
+            Unit::Test(_) => None,
+        }
+    }
+
     fn device(&mut self) -> &mut dyn Device {
         match *self {
+            Unit::Pc8033(ref mut device) => device,
             #[cfg(test)]
             Unit::Test(ref mut device) => device,
         }

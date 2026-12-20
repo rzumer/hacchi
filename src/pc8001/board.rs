@@ -240,7 +240,7 @@ impl Board {
             control: 0,
             is_printer_waiting: false,
             printer: None,
-            expansion: None,
+            expansion: configuration.expansion.map(Unit::new),
             bus: BusInputs::default(),
         };
         board.update_printer();
@@ -568,6 +568,12 @@ impl Board {
         &self.monitor
     }
 
+    /// Returns the unit on the expansion bus, if any.
+    #[cfg(feature = "state")]
+    pub fn expansion(&self) -> Option<super::Expansion> {
+        self.expansion.as_ref().and_then(Unit::expansion)
+    }
+
     pub fn connect_printer(&mut self) {
         // The printer is not selected when it is turned on, until its SEL switch is pressed.
         let mut printer = Pc8023::new(Clock::CPU_EDGES_PER_SECOND);
@@ -687,7 +693,7 @@ mod tests {
     fn driver(board: &Board) -> &Driver {
         match &board.expansion {
             Some(Unit::Test(driver)) => driver,
-            None => unreachable!(),
+            _ => unreachable!(),
         }
     }
 
