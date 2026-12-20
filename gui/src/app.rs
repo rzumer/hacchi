@@ -45,8 +45,8 @@ struct Settings {
     roms: Vec<PathBuf>,
     /// Whether the picture has the proportions of a screen, rather than dots of the same size.
     is_stretched: bool,
-    /// Whether the monitor is connected to the monochrome video output, rather than to the color one.
-    is_monochrome: bool,
+    /// The monitor that is emulated, if any, rather than the output of the machine displayed as it is.
+    monitor: Option<crate::crt::Model>,
     /// Whether the sound of the machine is left out.
     is_muted: bool,
     /// Whether a printer is connected to the machine.
@@ -97,7 +97,7 @@ pub struct App {
 
     texture: TextureHandle,
     is_stretched: bool,
-    is_monochrome: bool,
+    crt: crate::crt::Crt,
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
     settings_draft: Option<SettingsDraft>,
@@ -156,7 +156,7 @@ impl App {
             is_cassette_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_stretched: settings.is_stretched,
-            is_monochrome: settings.is_monochrome,
+            crt: crate::crt::Crt::new(context.gl.as_ref(), settings.monitor),
             picture_scale: 1.0,
             settings_draft: None,
             window_positions: Default::default(),
@@ -354,7 +354,7 @@ impl App {
         // signal and the values of the pixels of the host follow about the same curve.
         let colors: [Color32; 8] = std::array::from_fn(|color| {
             let color = color as u8;
-            if self.is_monochrome {
+            if self.crt.monitor.is_some_and(crate::crt::Model::is_monochrome) {
                 Color32::from_gray((monochrome_level(color) * 255.0).round() as u8)
             } else {
                 let level = |bit: u8| if color >> bit & 1 != 0 { 0xFF } else { 0x00 };
@@ -422,9 +422,16 @@ impl App {
                 if ui.checkbox(&mut is_stretched, "4:3 proportions").changed() {
                     self.set_layout(ui.ctx(), is_stretched, has_keycaps);
                 }
-                if ui.checkbox(&mut self.is_monochrome, "Monochrome monitor").changed() {
-                    self.update_texture();
-                }
+                ui.menu_button("Monitor", |ui| {
+                    let monitor = self.crt.monitor;
+                    ui.radio_value(&mut self.crt.monitor, None, "Direct output");
+                    for model in crate::crt::Model::ALL {
+                        ui.radio_value(&mut self.crt.monitor, Some(model), model.to_string());
+                    }
+                    if self.crt.monitor != monitor {
+                        self.update_texture();
+                    }
+                });
                 let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
                     egui::Modifiers::NONE,
                     FULL_SCREEN_KEY,
@@ -516,8 +523,10 @@ impl App {
         let corner = ((area.center() * pixels_per_point).to_vec2() - size / 2.0).round();
         let picture = Rect::from_min_size(corner.to_pos2(), size) / pixels_per_point;
 
-        let texture_area = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        ui.painter().image(self.texture.id(), picture, texture_area, Color32::WHITE);
+        if !self.crt.paint(ui.painter(), picture, self.texture.id()) {
+            let texture_area = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter().image(self.texture.id(), picture, texture_area, Color32::WHITE);
+        }
     }
 
     /// Asks for the ROM images that are missing.
@@ -906,7 +915,7 @@ impl eframe::App for App {
         let settings = Settings {
             roms: self.roms.paths().map(Into::into).collect(),
             is_stretched: self.is_stretched,
-            is_monochrome: self.is_monochrome,
+            monitor: self.crt.monitor,
             is_muted: self.is_muted,
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
@@ -920,6 +929,12 @@ impl eframe::App for App {
                 .collect(),
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            self.crt.destroy(gl);
+        }
     }
 }
 
@@ -1198,11 +1213,14 @@ mod tests {
         click(&mut window, "4:3 proportions");
         assert!(window.state().is_stretched);
 
-        if window.query_by_label("Monochrome monitor").is_none() {
+        // The monitor decides which output of the machine is displayed, even without the tube, which needs OpenGL,
+        // which the window of the tests does not have.
+        if window.query_by_label("Monitor").is_none() {
             click(&mut window, "View");
         }
-        click(&mut window, "Monochrome monitor");
-        assert!(window.state().is_monochrome);
+        click(&mut window, "Monitor");
+        click(&mut window, "PC-8041 (monochrome)");
+        assert_eq!(Some(crate::crt::Model::Pc8041), window.state().crt.monitor);
 
         // The printer can show its paper once it is connected.
         click(&mut window, "Peripherals");

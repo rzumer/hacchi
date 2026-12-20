@@ -6,6 +6,7 @@
 mod app;
 mod audio;
 mod cassette;
+mod crt;
 mod keyboard;
 mod keycaps;
 mod machine;
