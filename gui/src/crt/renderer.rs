@@ -52,6 +52,8 @@ pub struct Renderer {
     returned: Option<Halation>,
     /// When the last frame was drawn, which tells how much its light has faded.
     last_time: Option<Instant>,
+    /// The number of frames drawn, from which the noise of each one is made.
+    frame: u32,
 }
 
 impl Renderer {
@@ -92,6 +94,7 @@ impl Renderer {
                 lines: Target::new(gl, light_width, height, 1)?,
                 returned: None,
                 last_time: None,
+                frame: 0,
             })
         }
     }
@@ -124,6 +127,8 @@ impl Renderer {
             self.signal.texture(gl, "previous_light", 1, self.light[self.last].textures[0]);
             self.signal.texture(gl, "previous_age", 2, self.light[self.last].textures[1]);
             self.signal.float(gl, "elapsed", elapsed);
+            self.frame = self.frame.wrapping_add(1);
+            self.signal.uint(gl, "frame", self.frame);
             self.signal.int(gl, "samples", SAMPLES as i32);
             uniforms.set_signal(gl, &self.signal);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
@@ -361,6 +366,11 @@ impl Program {
     pub unsafe fn int(&self, gl: &glow::Context, name: &str, value: i32) {
         // SAFETY: the program is bound.
         unsafe { gl.uniform_1_i32(self.location(gl, name).as_ref(), value) };
+    }
+
+    pub unsafe fn uint(&self, gl: &glow::Context, name: &str, value: u32) {
+        // SAFETY: the program is bound.
+        unsafe { gl.uniform_1_u32(self.location(gl, name).as_ref(), value) };
     }
 
     pub unsafe fn vec2(&self, gl: &glow::Context, name: &str, [x, y]: [f32; 2]) {
