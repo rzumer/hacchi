@@ -63,57 +63,90 @@ vec2 glass(vec2 point) {
     return u_radius * atan(hit.xy, vec2(hit.z + u_radius));
 }
 
-// Returns the phosphor at a position on the glass, as 1 for its color and 0 for the others, or 0 for all three where
-// there is none.
-vec3 phosphor(vec2 position) {
-    vec3 color = vec3(0.0);
-    if (u_mask == 1) {
-        // The dots are on a triangular lattice with horizontal rows, where each dot has neighbors of the two other
-        // colors. The nearest dot is the nearest one of the row above or of the row below.
-        float spacing = u_pitch / sqrt(3.0);
-        float row_height = spacing * sqrt(3.0) / 2.0;
-        float nearest = 1e9;
-        int index = 0;
-        for (float row = floor(position.y / row_height); row <= floor(position.y / row_height) + 1.0; row++) {
-            float column = floor((position.x - row * spacing / 2.0) / spacing + 0.5);
-            float distance = length(position - vec2((column + row / 2.0) * spacing, row * row_height));
-            if (distance < nearest) {
-                nearest = distance;
-                index = int(mod(column - row, 3.0));
-            }
+// Returns how much of a square of the given side around a position on the glass the dot of phosphor that is nearest to
+// it covers, for its color, and 0 for the others. The square is taken to be small next to the space between dots, so
+// that only the nearest one matters, and its coverage is approximated by the distance from its center to the edge of
+// the dot, over a side of the square.
+vec3 dot_coverage(vec2 position, float side) {
+    // The dots are on a triangular lattice with horizontal rows, where each dot has neighbors of the two other colors.
+    // The nearest dot is the nearest one of the row above or of the row below.
+    float spacing = u_pitch / sqrt(3.0);
+    float row_height = spacing * sqrt(3.0) / 2.0;
+    float nearest = 1e9;
+    int index = 0;
+    for (float row = floor(position.y / row_height); row <= floor(position.y / row_height) + 1.0; row++) {
+        float column = floor((position.x - row * spacing / 2.0) / spacing + 0.5);
+        float distance = length(position - vec2((column + row / 2.0) * spacing, row * row_height));
+        if (distance < nearest) {
+            nearest = distance;
+            index = int(mod(column - row, 3.0));
         }
-        color[index] = nearest < u_fill * spacing / 2.0 ? 1.0 : 0.0;
-    } else if (u_mask == 2) {
-        // The stripes of a triad are red, green and blue from the left. The slots of a triad are offset by half a slot
-        // from those of the next one.
-        float stripe = u_pitch / 3.0;
-        float column = floor(position.x / stripe);
-        float height = mod(position.y + mod(floor(column / 3.0), 2.0) * u_pitch / 2.0, u_pitch);
-        bool is_lit = abs(position.x - (column + 0.5) * stripe) < u_fill * stripe / 2.0
-            && height < u_slot_height * u_pitch;
-        color[int(mod(column, 3.0))] = is_lit ? 1.0 : 0.0;
     }
+    vec3 color = vec3(0.0);
+    color[index] = clamp((u_fill * spacing / 2.0 - nearest) / side + 0.5, 0.0, 1.0);
     return color;
+}
+
+// Returns the length of the range from `from` to `to` that intervals of the given length cover, which start at every
+// multiple of a period after an offset.
+float periodic_overlap(float from, float to, float offset, float period, float length) {
+    float start = from - offset;
+    float end = to - offset;
+    // The length that the intervals cover from the offset up to a position, which grows by the length of an interval in
+    // every period.
+    float covered_start = floor(start / period) * length + min(mod(start, period), length);
+    float covered_end = floor(end / period) * length + min(mod(end, period), length);
+    return covered_end - covered_start;
+}
+
+// Returns how much of the area of a pixel on the glass, around a position, the slots of each color cover. The stripes
+// of a triad are red, green and blue from the left. The slots of a triad are offset by half a slot from those of the
+// next one. They are rectangles, so the area is that of their overlaps with the pixel across and down, which has no
+// steps where their edges cross it.
+vec3 slot_coverage(vec2 position, vec2 pixel) {
+    float stripe = u_pitch / 3.0;
+    vec2 from = position - pixel / 2.0;
+    vec2 to = position + pixel / 2.0;
+    vec3 coverage = vec3(0.0);
+    // The mask fades away before a pixel spans more than a few triads (see `mask`).
+    int first = int(floor(from.x / stripe));
+    int last = min(int(floor(to.x / stripe)), first + 11);
+    for (int column = first; column <= last; column++) {
+        float center = (float(column) + 0.5) * stripe;
+        float half_width = u_fill * stripe / 2.0;
+        float across = max(min(to.x, center + half_width) - max(from.x, center - half_width), 0.0);
+        if (across > 0.0) {
+            float offset = -mod(floor(float(column) / 3.0), 2.0) * u_pitch / 2.0;
+            float down = periodic_overlap(from.y, to.y, offset, u_pitch, u_slot_height * u_pitch);
+            coverage[int(mod(float(column), 3.0))] += across * down;
+        }
+    }
+    return coverage / (pixel.x * pixel.y);
 }
 
 // Returns how much more or less light each color has than on average through the mask, over the area of a pixel on the
 // glass. A mask that is too fine for the pixels of the host cannot be seen without aliasing, so it fades away.
 vec3 mask(vec2 position, vec2 pixel) {
-    if (u_mask == 0) {
+    vec3 coverage;
+    if (u_mask == 1) {
+        // The dots are averaged over 4x4 squares of the pixel, each of which takes its share of the edge of a dot.
+        const int SAMPLES = 4;
+        coverage = vec3(0.0);
+        for (int x = 0; x < SAMPLES; x++) {
+            for (int y = 0; y < SAMPLES; y++) {
+                vec2 offset = (vec2(float(x), float(y)) + 0.5) / float(SAMPLES) - 0.5;
+                coverage += dot_coverage(position + offset * pixel, max(pixel.x, pixel.y) / float(SAMPLES));
+            }
+        }
+        coverage /= float(SAMPLES * SAMPLES);
+    } else if (u_mask == 2) {
+        coverage = slot_coverage(position, pixel);
+    } else {
         return vec3(1.0);
     }
-    const int SAMPLES = 4;
-    vec3 coverage = vec3(0.0);
-    for (int x = 0; x < SAMPLES; x++) {
-        for (int y = 0; y < SAMPLES; y++) {
-            vec2 offset = (vec2(float(x), float(y)) + 0.5) / float(SAMPLES) - 0.5;
-            coverage += phosphor(position + offset * pixel);
-        }
-    }
-    coverage /= float(SAMPLES * SAMPLES) * u_coverage;
     // Three pixels per triad are needed to show its colors.
     float visibility = smoothstep(0.5, 0.33, max(pixel.x, pixel.y) / u_pitch);
-    return mix(vec3(1.0), coverage, visibility);
+    return mix(vec3(1.0), coverage / u_coverage, visibility);
 }
 
 // Returns the light of each gun, averaged over a range of samples of a line.
