@@ -14,16 +14,28 @@
 //! The lines that devices drive have pull-up resistors (IC5, p. 2), so they are inactive when nothing is connected.
 
 mod disk_port;
+mod pc8012;
 mod pc8033;
+mod ram_card;
 
 pub use disk_port::DiskPort;
+pub use pc8012::Pc8012;
 pub use pc8033::Pc8033;
+pub use ram_card::{RamCard, BANKS as RAM_CARD_BANKS};
+
+/// The number of free slots of the PC-8012 and of the PC-8013.
+pub const PC8012_SLOTS: usize = 7;
+pub const PC8013_SLOTS: usize = 6;
 
 /// An expansion unit that can be connected to the expansion bus.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Expansion {
     /// An I/O port for a floppy disk unit, without the disk unit.
     Pc8033,
+    /// An I/O unit with expansion card slots, which only support PC-8012-02 RAM cards of 32 KB for now.
+    Pc8012 { ram_cards: [Option<RamCard>; PC8012_SLOTS] },
+    /// A PC-8012 that comes with a PC-8012-02 card, `ram_card`. More of them can be added in its other slots.
+    Pc8013 { ram_card: RamCard, ram_cards: [Option<RamCard>; PC8013_SLOTS] },
 }
 
 /// The signals that the PC-8001 drives on the expansion bus, with active signals as `true` whatever their level.
@@ -91,6 +103,9 @@ pub(super) trait Device {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) enum Unit {
     Pc8033(Pc8033),
+    Pc8012(Pc8012),
+    /// A PC-8013, which is a PC-8012 that comes with a RAM card.
+    Pc8013(Pc8012),
     /// A device that tests the bus, by driving the signals that it is given.
     #[cfg(test)]
     Test(tests::Driver),
@@ -100,6 +115,12 @@ impl Unit {
     pub fn new(expansion: Expansion) -> Self {
         match expansion {
             Expansion::Pc8033 => Unit::Pc8033(Pc8033::default()),
+            Expansion::Pc8012 { ram_cards } => {
+                Unit::Pc8012(Pc8012::new(ram_cards.into_iter().flatten()))
+            }
+            Expansion::Pc8013 { ram_card, ram_cards } => Unit::Pc8013(Pc8012::new(
+                std::iter::once(ram_card).chain(ram_cards.into_iter().flatten()),
+            )),
         }
     }
 
@@ -108,6 +129,20 @@ impl Unit {
     pub fn expansion(&self) -> Option<Expansion> {
         match self {
             Unit::Pc8033(_) => Some(Expansion::Pc8033),
+            Unit::Pc8012(unit) => {
+                let mut ram_cards = [None; PC8012_SLOTS];
+                for (slot, card) in ram_cards.iter_mut().zip(&unit.ram_cards) {
+                    *slot = Some(card.jumpers);
+                }
+                Some(Expansion::Pc8012 { ram_cards })
+            }
+            Unit::Pc8013(unit) => {
+                let mut ram_cards = [None; PC8013_SLOTS];
+                for (slot, card) in ram_cards.iter_mut().zip(&unit.ram_cards[1..]) {
+                    *slot = Some(card.jumpers);
+                }
+                Some(Expansion::Pc8013 { ram_card: unit.ram_cards[0].jumpers, ram_cards })
+            }
             #[cfg(test)]
             Unit::Test(_) => None,
         }
@@ -117,6 +152,7 @@ impl Unit {
     pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
         match self {
             Unit::Pc8033(pc8033) => Some(&mut pc8033.disk_port),
+            Unit::Pc8012(unit) | Unit::Pc8013(unit) => Some(&mut unit.disk_port),
             #[cfg(test)]
             Unit::Test(_) => None,
         }
@@ -126,6 +162,7 @@ impl Unit {
     pub fn disk_port_ref(&self) -> Option<&DiskPort> {
         match self {
             Unit::Pc8033(pc8033) => Some(&pc8033.disk_port),
+            Unit::Pc8012(unit) | Unit::Pc8013(unit) => Some(&unit.disk_port),
             #[cfg(test)]
             Unit::Test(_) => None,
         }
@@ -134,6 +171,7 @@ impl Unit {
     fn device(&mut self) -> &mut dyn Device {
         match *self {
             Unit::Pc8033(ref mut device) => device,
+            Unit::Pc8012(ref mut device) | Unit::Pc8013(ref mut device) => device,
             #[cfg(test)]
             Unit::Test(ref mut device) => device,
         }

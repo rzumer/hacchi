@@ -31,7 +31,7 @@ use crate::speaker::Speaker;
 use board::Board;
 pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
-pub use expansion::Expansion;
+pub use expansion::{Expansion, RamCard, PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS};
 pub use keyboard::Keyboard;
 pub use serial::{SerialInputs, SerialOutputs, SerialRate};
 pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
