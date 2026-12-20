@@ -3,8 +3,8 @@
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::{
-    ExpansionUnit, ModeSwitch, Pc8011, RamCard, SerialInputs, SerialRate, PC8012_SLOTS,
-    PC8013_SLOTS, PROM_SIZE, SERIAL_CHANNELS,
+    ExpansionUnit, ModeSwitch, ParallelInputs, ParallelOutputs, Pc8011, RamCard, SerialInputs,
+    SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, SERIAL_CHANNELS,
 };
 use test_case::test_case;
 
@@ -759,6 +759,38 @@ fn pc8011(machine: &mut Pc8001) -> &mut Pc8011 {
     }
 }
 
+/// Port B0 reads 8 inputs and port B2 4, with the upper bits high. Port B1 writes 8 outputs and port B3 4, inverted.
+#[test]
+fn pc8011_parallel_ports() {
+    #[rustfmt::skip]
+    let program = [
+        0xDB, 0xB0,             // IN A, (0xB0)
+        0x47,                   // LD B, A
+        0xDB, 0xB2,             // IN A, (0xB2)
+        0x4F,                   // LD C, A
+        0x3E, 0x5A,             // LD A, 0x5A
+        0xD3, 0xB1,             // OUT (0xB1), A
+        0x3E, 0x05,             // LD A, 0x05
+        0xD3, 0xB3,             // OUT (0xB3), A
+        HALT,
+    ];
+    let mut machine = machine_with_pc8011(&program);
+    let unit = pc8011(&mut machine);
+    assert_eq!(ParallelOutputs { data: 0, outputs: 0x0F }, unit.parallel_outputs());
+    unit.set_parallel_inputs(ParallelInputs {
+        data: 0x3C,
+        inputs: 0x09,
+        ..ParallelInputs::default()
+    });
+    run_until_halt(&mut machine);
+    let registers = &machine.cpu().registers;
+    assert_eq!((0x3C, 0xF9), (registers[SingleRegisterType::B], registers[SingleRegisterType::C]));
+    assert_eq!(
+        ParallelOutputs { data: 0x5A, outputs: 0x0A },
+        pc8011(&mut machine).parallel_outputs()
+    );
+}
+
 /// The first serial channel receives the byte that it sends, when its TxD line is connected to its RxD line.
 #[test]
 fn pc8011_serial_loopback() {
@@ -786,6 +818,33 @@ fn pc8011_serial_loopback() {
     assert_eq!(0xA5, machine.cpu().registers[SingleRegisterType::A]);
     let outputs = pc8011(&mut machine).serial_outputs(0);
     assert!(outputs.rts && outputs.dtr);
+}
+
+/// Line 8 of the parallel connector asks for an interrupt on level 7 of the first interrupt controller, whose vector
+/// is 0E.
+#[test]
+fn pc8011_parallel_interrupt() {
+    const HANDLER: u8 = 0x40;
+    #[rustfmt::skip]
+    let mut program = vec![
+        0x31, 0x00, 0xFF,       // LD SP, 0xFF00
+        0x3E, 0xC0,             // LD A, 0xC0
+        0xED, 0x47,             // LD I, A
+        0xED, 0x5E,             // IM 2
+        0x21, HANDLER, 0x00,    // LD HL, HANDLER
+        0x22, 0x0E, 0xC0,       // LD (0xC00E), HL
+        0x3E, 0xFF,             // LD A, 0xFF
+        0xD3, 0xE4,             // OUT (0xE4), A
+        0xFB,                   // EI
+        0x18, 0xFE,             // JR -2
+    ];
+    program.resize(usize::from(HANDLER), 0);
+    program.push(HALT);
+    let mut machine = machine_with_pc8011(&program);
+    pc8011(&mut machine)
+        .set_parallel_inputs(ParallelInputs { int8: true, ..ParallelInputs::default() });
+    run_until_halt(&mut machine);
+    assert_eq!(u16::from(HANDLER) + 1, machine.cpu().registers[RegisterPairType::PC]);
 }
 
 /// A byte received by the first serial channel asks for an interrupt on level 4, whose vector is 08, until it is read.
