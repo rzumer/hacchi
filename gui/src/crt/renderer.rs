@@ -1,16 +1,19 @@
 //! The shaders that render the picture as a tube displays it, through OpenGL.
 //!
 //! The picture goes through three passes, each of which draws a triangle that covers its target:
-//! 1. `signal` turns the voltages of the picture into the light that the beam makes the phosphors emit. Its target has
-//!    [`SAMPLES`] columns per dot, so that the signal can be filtered.
+//! 1. `signal` turns the voltages of the picture into the light that the beam makes the phosphors emit. It keeps that
+//!    of the last time that each phosphor was struck, and the time since, from which the light that is left is known.
+//!    Its targets have [`SAMPLES`] columns per dot, so that the signal can be filtered.
 //! 2. `spot` spreads the light of each line horizontally, by the size of the beam spot.
 //! 3. `screen` spreads it vertically, between lines, and draws it on the screen.
 //!
-//! Light is kept in floating-point textures, which are more precise than the 8 bits of the picture.
+//! Light is kept in floating-point textures, since the phosphors can emit more than the host can display, and the
+//! light that persists from one frame to the next fades to levels that 8 bits cannot tell apart.
 
 use super::Uniforms;
 use eframe::egui_glow::{self, ShaderVersion};
 use eframe::glow::{self, HasContext};
+use std::time::Instant;
 
 /// The number of samples of each line of the signal per dot.
 pub const SAMPLES: usize = 4;
@@ -21,6 +24,9 @@ const SIGNAL_SHADER: &str = include_str!("signal.frag");
 const SPOT_SHADER: &str = include_str!("spot.frag");
 const SCREEN_SHADER: &str = include_str!("screen.frag");
 
+/// The outputs of the fragment shaders, in the order of the textures of their targets.
+const OUTPUTS: [&str; 2] = ["f_light", "f_age"];
+
 /// The programs and the textures of the passes.
 pub struct Renderer {
     /// The programs only read the index of each vertex, but OpenGL cannot draw without a vertex array.
@@ -28,10 +34,15 @@ pub struct Renderer {
     signal: Program,
     spot: Program,
     screen: Program,
-    /// The light of the phosphors.
-    light: Target,
+    /// The light of the phosphors when they were last struck, and the time since, in the targets of the last frame and
+    /// of the next one.
+    light: [Target; 2],
+    /// Which of [`Self::light`] holds the last frame.
+    last: usize,
     /// The light of each line after it is spread horizontally.
     lines: Target,
+    /// When the last frame was drawn, which tells how much its light has faded.
+    last_time: Option<Instant>,
 }
 
 impl Renderer {
@@ -43,15 +54,14 @@ impl Renderer {
         if !version.is_new_shader_interface() {
             return Err(format!("{version:?} does not support the shaders of the monitor"));
         }
-        let header = format!(
-            "{}{}",
-            version.version_declaration(),
-            if version.is_embedded() {
-                "precision highp float;\nprecision highp int;\n"
-            } else {
-                ""
-            }
-        );
+        // Programs with several outputs give their locations in GLSL ES 3.00, which GLSL 1.40 cannot do. They are
+        // bound before the programs are linked there instead.
+        let header = if version.is_embedded() {
+            "precision highp float;\nprecision highp int;\n#define OUTPUT(location) layout(location = location)\n"
+        } else {
+            "#define OUTPUT(location)\n"
+        };
+        let header = format!("{}{header}", version.version_declaration());
 
         // SAFETY: the objects are only used with the context that created them.
         unsafe {
@@ -63,8 +73,13 @@ impl Renderer {
                 signal: program(SIGNAL_SHADER)?,
                 spot: program(SPOT_SHADER)?,
                 screen: program(SCREEN_SHADER)?,
-                light: Target::new(gl, light_width, height, 1)?,
+                light: [
+                    Target::new(gl, light_width, height, 2)?,
+                    Target::new(gl, light_width, height, 2)?,
+                ],
+                last: 0,
                 lines: Target::new(gl, light_width, height, 1)?,
+                last_time: None,
             })
         }
     }
@@ -78,6 +93,12 @@ impl Renderer {
         uniforms: &Uniforms,
     ) {
         let gl = painter.gl();
+        let now = Instant::now();
+        // A frame that has never been drawn was struck long ago.
+        let elapsed = self.last_time.map_or(Uniforms::LONG_AGO, |time| (now - time).as_secs_f32());
+        self.last_time = Some(now);
+
+        let next = 1 - self.last;
         // SAFETY: the objects are only used with the context that created them, and the state that the painter of the
         // interface relies on is restored by it after the callback, but for the framebuffer.
         unsafe {
@@ -85,16 +106,21 @@ impl Renderer {
             gl.disable(glow::BLEND);
             gl.disable(glow::SCISSOR_TEST);
 
-            self.light.bind(gl);
+            self.light[next].bind(gl);
             self.signal.bind(gl);
             self.signal.texture(gl, "picture", 0, picture);
+            self.signal.texture(gl, "previous_light", 1, self.light[self.last].textures[0]);
+            self.signal.texture(gl, "previous_age", 2, self.light[self.last].textures[1]);
+            self.signal.float(gl, "elapsed", elapsed);
             self.signal.int(gl, "samples", SAMPLES as i32);
             uniforms.set_signal(gl, &self.signal);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            self.last = next;
 
             self.lines.bind(gl);
             self.spot.bind(gl);
-            self.spot.texture(gl, "light", 0, self.light.textures[0]);
+            self.spot.texture(gl, "light", 0, self.light[next].textures[0]);
+            self.spot.texture(gl, "age", 1, self.light[next].textures[1]);
             uniforms.set_spot(gl, &self.spot);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
@@ -134,7 +160,7 @@ impl Renderer {
             for program in [&self.signal, &self.spot, &self.screen] {
                 gl.delete_program(program.program);
             }
-            for target in [&self.light, &self.lines] {
+            for target in self.light.iter().chain([&self.lines]) {
                 gl.delete_framebuffer(target.framebuffer);
                 target.textures.iter().for_each(|texture| gl.delete_texture(*texture));
             }
@@ -167,6 +193,11 @@ impl Program {
                 }
                 gl.attach_shader(program, shader);
                 shaders.push(shader);
+            }
+            if !gl.version().is_embedded {
+                for (location, output) in OUTPUTS.iter().enumerate() {
+                    gl.bind_frag_data_location(program, location as u32, output);
+                }
             }
             gl.link_program(program);
             let is_linked = gl.get_program_link_status(program);
@@ -206,6 +237,23 @@ impl Program {
     pub unsafe fn vec2(&self, gl: &glow::Context, name: &str, [x, y]: [f32; 2]) {
         // SAFETY: the program is bound.
         unsafe { gl.uniform_2_f32(self.location(gl, name).as_ref(), x, y) };
+    }
+
+    pub unsafe fn vec3(&self, gl: &glow::Context, name: &str, [x, y, z]: [f32; 3]) {
+        // SAFETY: the program is bound.
+        unsafe { gl.uniform_3_f32(self.location(gl, name).as_ref(), x, y, z) };
+    }
+
+    /// Sets a 3x3 matrix from its columns.
+    pub unsafe fn mat3(&self, gl: &glow::Context, name: &str, columns: [[f32; 3]; 3]) {
+        // SAFETY: the program is bound.
+        unsafe {
+            gl.uniform_matrix_3_f32_slice(
+                self.location(gl, name).as_ref(),
+                false,
+                columns.as_flattened(),
+            )
+        };
     }
 
     /// Binds a texture to a unit, and has a sampler read from it.
