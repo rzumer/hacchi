@@ -13,14 +13,16 @@
 //!
 //! The lines that devices drive have pull-up resistors (IC5, p. 2), so they are inactive when nothing is connected.
 
+mod disk_port;
 mod pc8033;
 
+pub use disk_port::DiskPort;
 pub use pc8033::Pc8033;
 
 /// An expansion unit that can be connected to the expansion bus.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Expansion {
-    /// The interface of a mini disk unit, without the disk unit.
+    /// An I/O port for a floppy disk unit, without the disk unit.
     Pc8033,
 }
 
@@ -106,6 +108,24 @@ impl Unit {
     pub fn expansion(&self) -> Option<Expansion> {
         match self {
             Unit::Pc8033(_) => Some(Expansion::Pc8033),
+            #[cfg(test)]
+            Unit::Test(_) => None,
+        }
+    }
+
+    /// Returns the port of the unit for a mini disk unit, if it has one.
+    pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
+        match self {
+            Unit::Pc8033(pc8033) => Some(&mut pc8033.disk_port),
+            #[cfg(test)]
+            Unit::Test(_) => None,
+        }
+    }
+
+    #[cfg(feature = "state")]
+    pub fn disk_port_ref(&self) -> Option<&DiskPort> {
+        match self {
+            Unit::Pc8033(pc8033) => Some(&pc8033.disk_port),
             #[cfg(test)]
             Unit::Test(_) => None,
         }

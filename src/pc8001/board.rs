@@ -1,7 +1,7 @@
 //! The circuits that connect the CPU to memory and peripherals.
 
 use super::clock::{Clock, Divider};
-use super::expansion::{BusInputs, BusOutputs, Device, Pc8033, Unit};
+use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
 use super::reset::ResetCircuit;
 use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
@@ -594,24 +594,18 @@ impl Board {
         *self = state;
     }
 
-    /// Returns the PC-8033 on the expansion bus, if any.
-    pub fn pc8033(&mut self) -> Option<&mut Pc8033> {
-        match &mut self.expansion {
-            Some(Unit::Pc8033(pc8033)) => Some(pc8033),
-            _ => None,
-        }
+    /// Returns the port for a mini disk unit of the unit on the expansion bus, if it has one.
+    pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
+        self.expansion.as_mut().and_then(Unit::disk_port)
     }
 
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
-        self.pc8033().and_then(Pc8033::disk_unit)
+        self.disk_port().and_then(DiskPort::disk_unit)
     }
 
     #[cfg(feature = "state")]
     pub fn disk_unit_ref(&self) -> Option<&Pc8031> {
-        match &self.expansion {
-            Some(Unit::Pc8033(pc8033)) => pc8033.disk_unit_ref(),
-            _ => None,
-        }
+        self.expansion.as_ref().and_then(Unit::disk_port_ref).and_then(DiskPort::disk_unit_ref)
     }
 
     pub fn disconnect_printer(&mut self) {

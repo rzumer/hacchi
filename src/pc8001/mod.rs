@@ -30,6 +30,7 @@ use crate::printer::Pc8023;
 use crate::speaker::Speaker;
 use board::Board;
 pub use clock::CPU_FREQUENCY;
+use expansion::DiskPort;
 pub use expansion::Expansion;
 pub use keyboard::Keyboard;
 pub use serial::{SerialInputs, SerialOutputs, SerialRate};
@@ -232,11 +233,12 @@ impl Pc8001 {
         self.board.speaker()
     }
 
-    /// Connects a disk unit to the PC-8033 on the expansion bus. Without a PC-8033, the unit is given back.
+    /// Connects a disk unit to the port of the expansion unit for it, such as a PC-8033. Without one, the unit is given
+    /// back.
     pub fn connect_disk_unit(&mut self, unit: Pc8031) -> Result<(), Box<Pc8031>> {
-        match self.board.pc8033() {
-            Some(pc8033) => {
-                pc8033.connect(unit);
+        match self.board.disk_port() {
+            Some(port) => {
+                port.connect(unit);
                 Ok(())
             }
             None => Err(Box::new(unit)),
@@ -244,10 +246,10 @@ impl Pc8001 {
     }
 
     pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {
-        self.board.pc8033().and_then(|pc8033| pc8033.disconnect())
+        self.board.disk_port().and_then(DiskPort::disconnect)
     }
 
-    /// Returns the disk unit on the PC-8033, if any, for example to insert disks in its drives.
+    /// Returns the disk unit on the expansion unit, if any, for example to insert disks in its drives.
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
         self.board.disk_unit()
     }
