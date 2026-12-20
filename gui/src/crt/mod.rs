@@ -34,40 +34,6 @@ use renderer::{Program, Renderer};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
-/// The effects of the tube, all of which are drawn when a monitor is emulated. The tests draw them one at a time.
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Effects {
-    /// Whether lines are drawn by a beam spot, with gaps between them, rather than as rows of rectangles.
-    scan_lines: bool,
-    /// Whether the spot grows with the current of the beam.
-    blooming: bool,
-    /// Whether the phosphors keep emitting light after the beam has left them.
-    persistence: bool,
-    /// Whether colors are those of the phosphors, rather than those of the host.
-    phosphor_colors: bool,
-    /// Whether the picture is seen on the curved glass of the tube.
-    curvature: bool,
-    /// Whether the light goes through the mask of the tube, and falls on the phosphors of the right color.
-    mask: bool,
-    /// Whether the beams of the guns miss each other as much as the monitor allows.
-    convergence: bool,
-    /// Whether the glass returns light to the screen around bright areas.
-    halation: bool,
-}
-
-impl Effects {
-    const ALL: Self = Self {
-        scan_lines: true,
-        blooming: true,
-        persistence: true,
-        phosphor_colors: true,
-        curvature: true,
-        mask: true,
-        convergence: true,
-        halation: true,
-    };
-}
-
 /// The monitors that NEC sold with the PC-8001, all of which have a 12" tube (NEC, 月刊マイコン, October 1979, p. 2).
 /// The green one takes the monochrome video output, which is composite, and the color ones take the color output,
 /// which is separate digital RGB, and nothing else (NEC's product database).
@@ -120,9 +86,6 @@ pub struct Afterglow {
 }
 
 impl Afterglow {
-    /// A phosphor whose light ends with the beam.
-    const NONE: Self = Self { level: 0.0, time: 1.0, exponent: 0.0, time_constant: f32::INFINITY };
-
     /// Returns the afterglow of a phosphor that decays by a power law, from the fraction of its light that is left at
     /// two times.
     fn power_law((time, level): (f32, f32), (later_time, later_level): (f32, f32)) -> Self {
@@ -555,7 +518,7 @@ fn phosphor_colors(phosphors: &[Phosphor; 3]) -> [[f32; 3]; 3] {
 #[derive(Clone, Copy)]
 pub struct Uniforms {
     gamma: f32,
-    /// The standard deviation of the spot in dots and in lines, or 0 for rows of rectangles.
+    /// The standard deviation of the spot in dots and in lines.
     spot: [f32; 2],
     blooming: f32,
     afterglow: [Afterglow; 3],
@@ -563,66 +526,44 @@ pub struct Uniforms {
     phosphors: [[f32; 3]; 3],
     glass: [f32; 2],
     edges: [f32; 2],
-    /// The radius of the faceplate, or 0 for a flat one.
+    /// The radius of the faceplate.
     radius: f32,
     /// The kind of mask, or 0 for none, its pitch, and the fraction of the screen that each color covers.
     mask: (i32, f32, f32),
     /// The offset of the beam of each gun, in millimeters, at the center of the screen and at its corners.
     offsets: [[[f32; 2]; 3]; 2],
-    /// The faceplate whose halation is drawn, if it is.
-    halation: Option<Faceplate>,
+    /// The faceplate whose halation is drawn.
+    halation: Faceplate,
 }
 
 impl Uniforms {
     /// An age beyond which nothing is left of the light of a phosphor, in seconds.
     const LONG_AGO: f32 = 1000.0;
 
-    /// Returns the values that draw the picture of a tube with the given effects.
-    fn new(tube: &Tube, effects: &Effects) -> Self {
+    /// Returns the values that draw the picture of a tube with all of its effects.
+    fn new(tube: &Tube) -> Self {
         let [dot_width, line_height] = tube.dot_size();
-        let spot = if effects.scan_lines {
-            [tube.spot.sigma / dot_width, tube.spot.sigma / line_height]
-        } else {
-            [0.0; 2]
-        };
-        let blooming = if effects.blooming { tube.spot.blooming } else { 0.0 };
-        let afterglow = if effects.persistence {
-            tube.phosphors.map(|phosphor| phosphor.afterglow)
-        } else {
-            [Afterglow::NONE; 3]
-        };
-        let phosphors = if effects.phosphor_colors {
-            phosphor_colors(&tube.phosphors)
-        } else {
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        };
-        let radius = if effects.curvature { tube.radius } else { 0.0 };
-        let mask = match tube.mask.filter(|_| effects.mask) {
-            Some(mask) => (mask.kind as i32, mask.pitch, mask.coverage()),
-            None => (0, 1.0, 1.0),
-        };
         // The red beam is on the left of the green one, and the blue one on its right.
-        let offsets = match tube.convergence.filter(|_| effects.convergence) {
+        let offsets = match tube.convergence {
             Some(convergence) => [convergence.center, convergence.periphery]
                 .map(|distance| [[-distance / 2.0, 0.0], [0.0; 2], [distance / 2.0, 0.0]]),
             None => [[[0.0; 2]; 3]; 2],
         };
         Self {
             gamma: tube.gamma,
-            spot,
-            blooming,
-            afterglow,
-            phosphors,
+            spot: [tube.spot.sigma / dot_width, tube.spot.sigma / line_height],
+            blooming: tube.spot.blooming,
+            afterglow: tube.phosphors.map(|phosphor| phosphor.afterglow),
+            phosphors: phosphor_colors(&tube.phosphors),
             glass: tube.size,
-            edges: if radius == 0.0 {
-                tube.size.map(|size| size / 2.0)
-            } else {
-                edges(tube.size, radius)
+            edges: edges(tube.size, tube.radius),
+            radius: tube.radius,
+            mask: match tube.mask {
+                Some(mask) => (mask.kind as i32, mask.pitch, mask.coverage()),
+                None => (0, 1.0, 1.0),
             },
-            radius,
-            mask,
             offsets,
-            halation: effects.halation.then_some(tube.faceplate),
+            halation: tube.faceplate,
         }
     }
 
@@ -703,7 +644,7 @@ impl Crt {
     pub fn callback(&self, rect: Rect, picture: TextureId) -> Option<egui::PaintCallback> {
         let renderer = self.renderer.clone().ok()?;
         let tube = Tube::new(self.monitor?);
-        let uniforms = Uniforms::new(&tube, &Effects::ALL);
+        let uniforms = Uniforms::new(&tube);
         let callback = egui_glow::CallbackFn::new(move |info, painter| {
             let Some(picture) = painter.texture(picture) else { return };
             renderer.lock().unwrap().paint(&info, painter, picture, &uniforms);
@@ -746,10 +687,9 @@ mod tests {
             assert_close(at_16, afterglow.remaining(16e-3), 1e-6);
             assert!(afterglow.remaining(1.0) < afterglow.remaining(0.1));
         }
-        // A phosphor that has just been struck emits all of its light, and nothing is left of it without persistence.
+        // A phosphor that has just been struck emits all of its light.
         assert_eq!(1.0, green.remaining(0.0));
         assert_eq!(1.0, green.remaining(1e-9));
-        assert_eq!(0.0, Afterglow::NONE.remaining(1e-3));
     }
 
     /// The spot is as wide as a dot at half of its peak.
@@ -823,21 +763,10 @@ mod tests {
         assert!(total[0] < 0.5 && total[2] < 0.6, "{total:?}");
     }
 
-    /// Without effects, the picture is displayed as it is.
-    #[test]
-    fn plain() {
-        let uniforms = Uniforms::new(&Tube::pc8043(), &Effects::default());
-        assert_eq!([0.0; 2], uniforms.spot);
-        assert_eq!(0.0, uniforms.radius);
-        assert_eq!(0, uniforms.mask.0);
-        assert_eq!([[[0.0; 2]; 3]; 2], uniforms.offsets);
-    }
-
     /// The spot is measured in dots and lines.
     #[test]
     fn spot_size() {
-        let effects = Effects { scan_lines: true, ..Effects::default() };
-        let uniforms = Uniforms::new(&Tube::pc8043(), &effects);
+        let uniforms = Uniforms::new(&Tube::pc8043());
         let sigma = Tube::pc8043().spot.sigma;
         assert_close(sigma / (243.0 / 720.0), uniforms.spot[0], 1e-6);
         assert_close(sigma / (183.0 / 224.0), uniforms.spot[1], 1e-6);
@@ -846,13 +775,12 @@ mod tests {
     /// The beams of the outer guns miss the green one by half of the allowed distance each.
     #[test]
     fn convergence() {
-        let effects = Effects { convergence: true, ..Effects::default() };
-        let uniforms = Uniforms::new(&Tube::pc8043(), &effects);
+        let uniforms = Uniforms::new(&Tube::pc8043());
         assert_eq!([[-0.25, 0.0], [0.0, 0.0], [0.25, 0.0]], uniforms.offsets[0]);
         assert_eq!([[-0.5, 0.0], [0.0, 0.0], [0.5, 0.0]], uniforms.offsets[1]);
 
         // The green monitor has a single gun.
-        let uniforms = Uniforms::new(&Tube::new(Model::Pc8041), &effects);
+        let uniforms = Uniforms::new(&Tube::new(Model::Pc8041));
         assert_eq!([[[0.0; 2]; 3]; 2], uniforms.offsets);
     }
 
