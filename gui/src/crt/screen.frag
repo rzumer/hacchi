@@ -1,5 +1,5 @@
 // Draws the screen of the tube as it is seen from the front: the light of the lines, spread vertically between them by
-// the beam spot, on the glass of the tube.
+// the beam spot, on the glass of the tube, through the mask.
 //
 // Positions on the screen are in millimeters from its center, with y upward. Those on the glass are measured along
 // its surface. Positions in the picture are in dots from its left edge and in lines from its top edge.
@@ -26,6 +26,20 @@ uniform float u_distance;
 uniform float u_sigma;
 uniform float u_blooming;
 
+// Whether the beams of the guns meet, and otherwise the position of the beam of each gun relative to the raster, in
+// millimeters, at the center of the screen and at its corners.
+uniform bool u_converged;
+uniform vec2 u_center_offsets[3];
+uniform vec2 u_corner_offsets[3];
+
+// The kind of mask (see `MaskKind`), 0 for none, its pitch in millimeters, and the fraction of the screen that each
+// color covers. The other values give the proportions of the phosphors (see `Mask`).
+uniform int u_mask;
+uniform float u_pitch;
+uniform float u_coverage;
+uniform float u_fill;
+uniform float u_slot_height;
+
 // The color that each phosphor emits, in the linear sRGB space.
 uniform mat3 u_phosphors;
 
@@ -46,6 +60,59 @@ vec2 glass(vec2 point) {
     vec3 hit = vec3(t * point, u_distance * (1.0 - t));
     // The angles from the center of the sphere, along both axes, give the distances along the glass.
     return u_radius * atan(hit.xy, vec2(hit.z + u_radius));
+}
+
+// Returns the phosphor at a position on the glass, as 1 for its color and 0 for the others, or 0 for all three where
+// there is none.
+vec3 phosphor(vec2 position) {
+    vec3 color = vec3(0.0);
+    if (u_mask == 1) {
+        // The dots are on a triangular lattice with horizontal rows, where each dot has neighbors of the two other
+        // colors. The nearest dot is the nearest one of the row above or of the row below.
+        float spacing = u_pitch / sqrt(3.0);
+        float row_height = spacing * sqrt(3.0) / 2.0;
+        float nearest = 1e9;
+        int index = 0;
+        for (float row = floor(position.y / row_height); row <= floor(position.y / row_height) + 1.0; row++) {
+            float column = floor((position.x - row * spacing / 2.0) / spacing + 0.5);
+            float distance = length(position - vec2((column + row / 2.0) * spacing, row * row_height));
+            if (distance < nearest) {
+                nearest = distance;
+                index = int(mod(column - row, 3.0));
+            }
+        }
+        color[index] = nearest < u_fill * spacing / 2.0 ? 1.0 : 0.0;
+    } else if (u_mask == 2) {
+        // The stripes of a triad are red, green and blue from the left. The slots of a triad are offset by half a slot
+        // from those of the next one.
+        float stripe = u_pitch / 3.0;
+        float column = floor(position.x / stripe);
+        float height = mod(position.y + mod(floor(column / 3.0), 2.0) * u_pitch / 2.0, u_pitch);
+        bool is_lit = abs(position.x - (column + 0.5) * stripe) < u_fill * stripe / 2.0
+            && height < u_slot_height * u_pitch;
+        color[int(mod(column, 3.0))] = is_lit ? 1.0 : 0.0;
+    }
+    return color;
+}
+
+// Returns how much more or less light each color has than on average through the mask, over the area of a pixel on the
+// glass. A mask that is too fine for the pixels of the host cannot be seen without aliasing, so it fades away.
+vec3 mask(vec2 position, vec2 pixel) {
+    if (u_mask == 0) {
+        return vec3(1.0);
+    }
+    const int SAMPLES = 4;
+    vec3 coverage = vec3(0.0);
+    for (int x = 0; x < SAMPLES; x++) {
+        for (int y = 0; y < SAMPLES; y++) {
+            vec2 offset = (vec2(float(x), float(y)) + 0.5) / float(SAMPLES) - 0.5;
+            coverage += phosphor(position + offset * pixel);
+        }
+    }
+    coverage /= float(SAMPLES * SAMPLES) * u_coverage;
+    // Three pixels per triad are needed to show its colors.
+    float visibility = smoothstep(0.5, 0.33, max(pixel.x, pixel.y) / u_pitch);
+    return mix(vec3(1.0), coverage, visibility);
 }
 
 // Returns the light of each gun, averaged over a range of samples of a line.
@@ -102,7 +169,20 @@ void main() {
     vec2 center = picture_position(on_glass);
     vec2 footprint = max(fwidth(center), vec2(1e-3, 0.05));
 
-    vec3 light = picture_light(center, footprint);
+    vec3 light;
+    if (u_converged) {
+        light = picture_light(center, footprint);
+    } else {
+        // The offsets go from their values at the center to those at the corners with the square of the distance.
+        vec2 relative = on_glass / (u_glass / 2.0);
+        float corner = dot(relative, relative) / 2.0;
+        for (int gun = 0; gun < 3; gun++) {
+            vec2 offset = mix(u_center_offsets[gun], u_corner_offsets[gun], corner);
+            light[gun] = picture_light(picture_position(on_glass - offset), footprint)[gun];
+        }
+    }
+
+    light *= mask(on_glass, fwidth(on_glass));
     vec3 color = clamp(u_phosphors * light, 0.0, 1.0);
     // The interface draws in the sRGB space without converting colors (IEC 61966-2-1).
     vec3 encoded = mix(12.92 * color, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, color));

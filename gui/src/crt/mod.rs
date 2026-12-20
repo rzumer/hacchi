@@ -1,7 +1,8 @@
 //! The effects of a cathode-ray tube on the picture of the monitor, which are drawn by shaders.
 //!
 //! The picture of [`Monitor`] gives the voltage of each gun for each dot. The tube turns it into light: each line is
-//! drawn by a beam whose spot has a size, the light falls on phosphors, and it is seen through curved glass.
+//! drawn by a beam whose spot has a size, the light falls on phosphors through a mask, and it is seen through curved
+//! glass.
 //!
 //! The deflection also distorts the raster, as pincushion for instance. Data displays of the time allowed the edges of
 //! the raster to bow by 1 to 1.25% of its size (Teleray 10 Series, August 1980, a 12" tube of 90°), or any part of the
@@ -41,6 +42,10 @@ struct Effects {
     phosphor_colors: bool,
     /// Whether the picture is seen on the curved glass of the tube.
     curvature: bool,
+    /// Whether the light goes through the mask of the tube, and falls on the phosphors of the right color.
+    mask: bool,
+    /// Whether the beams of the guns miss each other as much as the monitor allows.
+    convergence: bool,
 }
 
 impl Effects {
@@ -50,6 +55,8 @@ impl Effects {
         persistence: true,
         phosphor_colors: true,
         curvature: true,
+        mask: true,
+        convergence: true,
     };
 }
 
@@ -205,6 +212,59 @@ impl Spot {
     }
 }
 
+/// The kind of the mask of a color tube, which lets the beam of each gun only reach the phosphors of its color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MaskKind {
+    /// Round holes in front of dots of phosphor, which are arranged in triangles of red, green and blue on rows.
+    Dots = 1,
+    /// Slots in front of vertical stripes of phosphor, which are offset by half a slot from one triad to the next.
+    Slots = 2,
+}
+
+/// The mask of a color tube.
+#[derive(Clone, Copy)]
+pub struct Mask {
+    kind: MaskKind,
+    /// The pitch in millimeters, which is the distance between two dots of the same color that are next to each other,
+    /// or the width of a triad of stripes.
+    pitch: f32,
+}
+
+impl Mask {
+    /// The radius of the dots of phosphor, and the width of the stripes, as a fraction of the space between them and
+    /// the next ones. The tubes of the monitors have a black matrix, which fills the rest. No document gives its
+    /// proportions, which are chosen.
+    const FILL: f32 = 0.8;
+    /// The height of a slot, as a fraction of the pitch. The bridge that separates it from the next one takes the
+    /// rest. No document gives it either.
+    const SLOT_HEIGHT: f32 = 0.9;
+
+    /// Returns the fraction of the screen that the phosphors of each color cover.
+    fn coverage(&self) -> f32 {
+        match self.kind {
+            MaskKind::Dots => {
+                // The dots of all colors are on a triangular lattice, whose cells have an area of √3 / 2 a², where a
+                // is the distance between neighbors, which is the pitch divided by √3.
+                let spacing = self.pitch / 3f32.sqrt();
+                let radius = Self::FILL * spacing / 2.0;
+                std::f32::consts::PI * radius * radius
+                    / (3f32.sqrt() / 2.0 * spacing * spacing)
+                    / 3.0
+            }
+            MaskKind::Slots => Self::FILL / 3.0 * Self::SLOT_HEIGHT,
+        }
+    }
+}
+
+/// How far the beams of the guns may miss each other, in millimeters, at the center of the screen and at its
+/// periphery. The guns are side by side, red on the left and blue on the right, so the beams are taken to miss each
+/// other horizontally.
+#[derive(Clone, Copy)]
+pub struct Convergence {
+    center: f32,
+    periphery: f32,
+}
+
 /// A monitor: its tube, and the circuits that drive it.
 #[derive(Clone, Copy)]
 pub struct Tube {
@@ -219,6 +279,8 @@ pub struct Tube {
     gamma: f32,
     spot: Spot,
     phosphors: [Phosphor; 3],
+    mask: Option<Mask>,
+    convergence: Option<Convergence>,
 }
 
 impl Tube {
@@ -233,16 +295,29 @@ impl Tube {
             gamma: 2.4,
             spot: Spot::from_resolution(210.0, 640.0),
             phosphors: [Phosphor::p31(); 3],
+            mask: None,
+            convergence: None,
         }
     }
 
-    /// The PC-8042, which displays 340 dots across a screen of the same size as that of the PC-8043 (NEC's product
-    /// database).
+    /// The PC-8042, which displays 340 dots across a screen of the same size as that of the PC-8043, with a mask of
+    /// 0.63 mm (NEC's product database). The type of its mask is that of its successor, the PC-8048K, which has slots
+    /// (NEC, 月刊ASCII, September 1982, p. 22). Nothing is known of its guns, which are taken to be those of the
+    /// PC-8043.
     fn pc8042() -> Self {
-        Self { spot: Spot::from_resolution(243.0, 340.0), ..Self::pc8043() }
+        Self {
+            spot: Spot::from_resolution(243.0, 340.0),
+            mask: Some(Mask { kind: MaskKind::Slots, pitch: 0.63 }),
+            ..Self::pc8043()
+        }
     }
 
-    /// The PC-8043, which displays 680 dots across its screen of 243x183 mm (NEC's product database).
+    /// The PC-8043, which displays 680 dots across its screen of 243x183 mm, with a mask of 0.31 mm (NEC's product
+    /// database). Its guns are side by side, as the picture of an advertisement shows "PRECISION IN-LINE ELECTRON GUN"
+    /// on its screen (月刊ASCII, October 1980, p. 23). The type of its mask is that of its successor, the PC-8049K,
+    /// which has dots (NEC, 月刊ASCII, September 1982, p. 23). Its beams miss each other by 0.5 mm at most at the
+    /// center of the screen, and by 1 mm at its periphery, which is what NEC gives for the PC-8049 (NEC's product
+    /// database).
     fn pc8043() -> Self {
         Self {
             size: [243.0, 183.0],
@@ -250,6 +325,8 @@ impl Tube {
             gamma: 2.4,
             spot: Spot::from_resolution(243.0, 680.0),
             phosphors: Phosphor::p22(),
+            mask: Some(Mask { kind: MaskKind::Dots, pitch: 0.31 }),
+            convergence: Some(Convergence { center: 0.5, periphery: 1.0 }),
         }
     }
 
@@ -361,6 +438,10 @@ pub struct Uniforms {
     edges: [f32; 2],
     /// The radius of the faceplate, or 0 for a flat one.
     radius: f32,
+    /// The kind of mask, or 0 for none, its pitch, and the fraction of the screen that each color covers.
+    mask: (i32, f32, f32),
+    /// The offset of the beam of each gun, in millimeters, at the center of the screen and at its corners.
+    offsets: [[[f32; 2]; 3]; 2],
 }
 
 impl Uniforms {
@@ -387,6 +468,16 @@ impl Uniforms {
             [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         };
         let radius = if effects.curvature { tube.radius } else { 0.0 };
+        let mask = match tube.mask.filter(|_| effects.mask) {
+            Some(mask) => (mask.kind as i32, mask.pitch, mask.coverage()),
+            None => (0, 1.0, 1.0),
+        };
+        // The red beam is on the left of the green one, and the blue one on its right.
+        let offsets = match tube.convergence.filter(|_| effects.convergence) {
+            Some(convergence) => [convergence.center, convergence.periphery]
+                .map(|distance| [[-distance / 2.0, 0.0], [0.0; 2], [distance / 2.0, 0.0]]),
+            None => [[[0.0; 2]; 3]; 2],
+        };
         Self {
             gamma: tube.gamma,
             spot,
@@ -400,6 +491,8 @@ impl Uniforms {
                 edges(tube.size, radius)
             },
             radius,
+            mask,
+            offsets,
         }
     }
 
@@ -444,6 +537,14 @@ impl Uniforms {
             program.float(gl, "distance", VIEWING_DISTANCE);
             program.float(gl, "sigma", self.spot[1]);
             program.float(gl, "blooming", self.blooming);
+            program.int(gl, "mask", self.mask.0);
+            program.float(gl, "pitch", self.mask.1);
+            program.float(gl, "coverage", self.mask.2);
+            program.float(gl, "fill", Mask::FILL);
+            program.float(gl, "slot_height", Mask::SLOT_HEIGHT);
+            program.int(gl, "converged", i32::from(self.offsets == [[[0.0; 2]; 3]; 2]));
+            program.vec2_array(gl, "center_offsets", &self.offsets[0]);
+            program.vec2_array(gl, "corner_offsets", &self.offsets[1]);
             program.mat3(gl, "phosphors", self.phosphors);
         }
     }
@@ -531,6 +632,21 @@ mod tests {
         assert_close(0.418, spot.blooming, 1e-3);
     }
 
+    /// Each color covers less than a third of the screen.
+    #[test]
+    fn mask_coverage() {
+        let dots = Mask { kind: MaskKind::Dots, pitch: 0.31 };
+        // Dots of a diameter of 0.8 times the space between them, on a triangular lattice.
+        assert_close(
+            std::f32::consts::PI * 0.16 / (3f32.sqrt() / 2.0) / 3.0,
+            dots.coverage(),
+            1e-6,
+        );
+        assert!(dots.coverage() < 1.0 / 3.0);
+        let slots = Mask { kind: MaskKind::Slots, pitch: 0.63 };
+        assert_close(0.8 / 3.0 * 0.9, slots.coverage(), 1e-6);
+    }
+
     /// The glass is behind the plane that touches it at its center, and further from the center along its surface
     /// than the point of the plane that it is seen through.
     #[test]
@@ -583,6 +699,8 @@ mod tests {
         let uniforms = Uniforms::new(&Tube::pc8043(), &Effects::default());
         assert_eq!([0.0; 2], uniforms.spot);
         assert_eq!(0.0, uniforms.radius);
+        assert_eq!(0, uniforms.mask.0);
+        assert_eq!([[[0.0; 2]; 3]; 2], uniforms.offsets);
     }
 
     /// The spot is measured in dots and lines.
@@ -593,5 +711,18 @@ mod tests {
         let sigma = Tube::pc8043().spot.sigma;
         assert_close(sigma / (243.0 / 720.0), uniforms.spot[0], 1e-6);
         assert_close(sigma / (183.0 / 224.0), uniforms.spot[1], 1e-6);
+    }
+
+    /// The beams of the outer guns miss the green one by half of the allowed distance each.
+    #[test]
+    fn convergence() {
+        let effects = Effects { convergence: true, ..Effects::default() };
+        let uniforms = Uniforms::new(&Tube::pc8043(), &effects);
+        assert_eq!([[-0.25, 0.0], [0.0, 0.0], [0.25, 0.0]], uniforms.offsets[0]);
+        assert_eq!([[-0.5, 0.0], [0.0, 0.0], [0.5, 0.0]], uniforms.offsets[1]);
+
+        // The green monitor has a single gun.
+        let uniforms = Uniforms::new(&Tube::new(Model::Pc8041), &effects);
+        assert_eq!([[[0.0; 2]; 3]; 2], uniforms.offsets);
     }
 }
