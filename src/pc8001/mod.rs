@@ -29,6 +29,7 @@ use crate::printer::Pc8023;
 use crate::speaker::Speaker;
 use board::Board;
 pub use clock::CPU_FREQUENCY;
+pub use expansion::Expansion;
 pub use keyboard::Keyboard;
 pub use serial::{SerialInputs, SerialOutputs, SerialRate};
 pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
@@ -88,6 +89,8 @@ pub enum Ram {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Configuration {
     pub ram: Ram,
+    /// The unit on the expansion bus, if any.
+    pub expansion: Option<Expansion>,
 }
 
 /// A NEC PC-8001.
@@ -168,7 +171,7 @@ impl Pc8001 {
         if rom_checksum != self.board.rom_checksum() {
             return Err(StateError::Roms);
         }
-        if ram.len() != self.board.ram().len() {
+        if ram.len() != self.board.ram().len() || board.expansion() != self.board.expansion() {
             return Err(StateError::Configuration);
         }
 

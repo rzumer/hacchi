@@ -7,7 +7,9 @@ mod ports;
 mod state;
 mod timing;
 
-use hacchi::pc8001::{Configuration, Pc8001, Ram, CHARACTER_ROM_SIZE, ROM_SIZE, ROM_SOCKETS};
+use hacchi::pc8001::{
+    Configuration, Expansion, Pc8001, Ram, CHARACTER_ROM_SIZE, ROM_SIZE, ROM_SOCKETS,
+};
 
 const CRTC_PARAMETER: u8 = 0x50;
 const CRTC_COMMAND: u8 = 0x51;

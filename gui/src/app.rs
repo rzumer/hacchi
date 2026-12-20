@@ -183,6 +183,7 @@ impl App {
             has_cassette: settings.has_cassette,
             configuration: Configuration {
                 ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
+                ..Configuration::default()
             },
             cassette: Cassette::default(),
             is_cassette_window_open: false,

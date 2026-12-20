@@ -301,7 +301,7 @@ fn ram(ram: Ram, expected: u8) {
         HALT,
     ];
     rom[..program.len()].copy_from_slice(&program);
-    let configuration = Configuration { ram };
+    let configuration = Configuration { ram, ..Configuration::default() };
     let mut machine = Pc8001::with_configuration(
         [Some(&rom), None, None, None],
         &[0; CHARACTER_ROM_SIZE],
@@ -359,4 +359,51 @@ fn reset_button() {
     assert!(!machine.cpu().pins.halt.get());
     run_until_halt(&mut machine);
     assert_eq!(2, machine.peek(0xC000));
+}
+
+/// Runs a program on a machine with a PC-8033, and returns the value of the A register.
+fn run_with_pc8033(program: &[u8]) -> u8 {
+    let mut rom = [0; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(program);
+    let configuration =
+        Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };
+    let mut machine = Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0; CHARACTER_ROM_SIZE],
+        configuration,
+    );
+    machine.step();
+    machine.step();
+    run(&mut machine)
+}
+
+/// The PC-8033 activates EXTON, which clears bit 3 of port 40.
+#[test]
+fn pc8033_exton() {
+    assert_eq!(0b1100_0111, run_with_pc8033(&[0xDB, 0x40, HALT]));
+}
+
+/// The 8255 of the PC-8033 is at ports FC to FF, in the mode that N-BASIC sets: port B is an output, which reads back
+/// its latch, and port A an input, which reads high without a disk unit. Only the lower byte of the address is decoded.
+#[test_case(0xFD, 0x5A; "port B")]
+#[test_case(0xFC, 0xFF; "port A")]
+fn pc8033_ports(port: u8, expected: u8) {
+    #[rustfmt::skip]
+    let program = [
+        0x3E, 0x91,             // LD A, 0x91
+        0xD3, 0xFF,             // OUT (0xFF), A
+        0x3E, 0x5A,             // LD A, 0x5A
+        0xD3, 0xFD,             // OUT (0xFD), A
+        0x01, port, 0x12,       // LD BC, 0x1200 + port
+        0xED, 0x78,             // IN A, (C)
+        HALT,
+    ];
+    assert_eq!(expected, run_with_pc8033(&program));
+}
+
+/// Without an expansion unit, nothing answers at ports FC to FF.
+#[test]
+fn no_expansion_ports() {
+    let program = [0x3E, 0x91, 0xD3, 0xFF, 0x3E, 0x5A, 0xD3, 0xFD, 0xDB, 0xFD, HALT];
+    assert_eq!(0xFF, run(&mut machine(&program)));
 }

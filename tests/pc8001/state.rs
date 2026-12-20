@@ -88,7 +88,7 @@ fn refused_states() {
     let mut large = Pc8001::with_configuration(
         [Some(&rom), None, None, None],
         &[0xAA; CHARACTER_ROM_SIZE],
-        Configuration { ram: Ram::Kb32 },
+        Configuration { ram: Ram::Kb32, ..Configuration::default() },
     );
     assert_eq!(Err(StateError::Configuration), large.load_state(&state));
     run(&mut large, 1000);
@@ -99,6 +99,20 @@ fn refused_states() {
     run(&mut large, 1000);
     assert_eq!(Ok(()), large.load_state(&large_state));
     assert!(large_state == large.save_state());
+
+    // So does a machine with another expansion unit.
+    let mut expanded = Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0xAA; CHARACTER_ROM_SIZE],
+        Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() },
+    );
+    assert_eq!(Err(StateError::Configuration), expanded.load_state(&state));
+    run(&mut expanded, 1000);
+    let expanded_state = expanded.save_state();
+    assert_eq!(Err(StateError::Configuration), machine.load_state(&expanded_state));
+    run(&mut expanded, 1000);
+    assert_eq!(Ok(()), expanded.load_state(&expanded_state));
+    assert!(expanded_state == expanded.save_state());
 
     // The contents of the ROMs are not in the state.
     let rom = program();
