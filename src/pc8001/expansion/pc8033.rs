@@ -15,21 +15,76 @@
 //! unit.
 
 use super::{BusInputs, BusOutputs, Device};
-use crate::ppi::I8255;
+use crate::disk_unit::Pc8031;
+use crate::ppi::{Access, Port, I8255};
 
-/// A PC-8033 without a disk unit.
-#[derive(Clone, Debug, Default)]
+/// The edges of the clock of the disk unit for each edge of the clock of the PC-8001, as the ratio of two integers:
+/// 4 MHz against 3.9936 MHz.
+const UNIT_EDGES: (u32, u32) = (625, 624);
+
+/// A PC-8033, with the disk unit on its cable, if any.
+#[derive(Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8033 {
     ppi: I8255,
     /// The state of the bus after the previous edge, whose data the 8255 takes at the end of a write.
     previous: BusOutputs,
+    disk_unit: Option<Pc8031>,
+    /// The fraction of an edge of the clock of the disk unit that is due, in units of the denominator of
+    /// [`UNIT_EDGES`].
+    unit_phase: u32,
 }
 
-/// Returns whether the bus selects the 8255 for a read or a write.
-fn access(bus: &BusOutputs) -> (bool, bool) {
+impl Pc8033 {
+    pub fn connect(&mut self, unit: Pc8031) {
+        self.disk_unit = Some(unit);
+        self.update_cable();
+    }
+
+    pub fn disconnect(&mut self) -> Option<Pc8031> {
+        let unit = self.disk_unit.take();
+        self.update_cable();
+        unit
+    }
+
+    pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
+        self.disk_unit.as_mut()
+    }
+
+    #[cfg(feature = "state")]
+    pub fn disk_unit_ref(&self) -> Option<&Pc8031> {
+        self.disk_unit.as_ref()
+    }
+
+    /// Connects the 8255 of the disk unit to this one: port B of each one goes to port A of the other, and the upper
+    /// half of port C of each one to the lower half of the port C of the other (PC-Techknow 8801mkII, pp. 172-175).
+    /// Without a disk unit, the inputs are pulled up.
+    fn update_cable(&mut self) {
+        let (b, c) = (self.ppi.outputs(Port::B).pulled_up(), self.ppi.outputs(Port::C).pulled_up());
+        match &mut self.disk_unit {
+            Some(unit) => {
+                unit.set_cable_inputs(Port::A, b);
+                unit.set_cable_inputs(Port::C, c >> 4 | 0xF0);
+                self.ppi.set_inputs(Port::A, unit.cable_outputs(Port::B));
+                self.ppi.set_inputs(Port::C, unit.cable_outputs(Port::C) >> 4 | 0xF0);
+            }
+            None => {
+                self.ppi.set_inputs(Port::A, 0xFF);
+                self.ppi.set_inputs(Port::C, 0xFF);
+            }
+        }
+    }
+}
+
+/// Returns the bus as the 8255 sees it, which it selects at ports FC to FF.
+fn access(bus: &BusOutputs) -> Access {
     let is_selected = bus.iorq && bus.address as u8 & 0xFC == 0xFC;
-    (is_selected && bus.rd, is_selected && bus.wr)
+    Access {
+        address: bus.address as u8,
+        data: bus.data,
+        is_read: is_selected && bus.rd,
+        is_write: is_selected && bus.wr,
+    }
 }
 
 impl Device for Pc8033 {
@@ -38,26 +93,21 @@ impl Device for Pc8033 {
             self.ppi.reset();
         }
 
-        let (is_reading, is_writing) = access(bus);
-        let (was_reading, was_writing) = access(&self.previous);
-        let address = bus.address as u8;
-        let previous_address = self.previous.address as u8;
-        if was_reading && !is_reading {
-            self.ppi.end_read(previous_address);
-        }
-        if was_writing && !is_writing {
-            self.ppi.write(previous_address, self.previous.data);
-        }
-        if is_reading && !was_reading {
-            self.ppi.start_read(address);
-        }
-        if is_writing && !was_writing {
-            self.ppi.start_write(address);
-        }
+        let now = access(bus);
+        self.ppi.follow_bus(now, access(&self.previous));
         self.previous = *bus;
 
+        if let Some(unit) = &mut self.disk_unit {
+            self.unit_phase += UNIT_EDGES.0;
+            while self.unit_phase >= UNIT_EDGES.1 {
+                self.unit_phase -= UNIT_EDGES.1;
+                unit.clock_edge();
+            }
+        }
+        self.update_cable();
+
         BusInputs {
-            data: if is_reading { self.ppi.read(address) } else { None },
+            data: if now.is_read { self.ppi.read(now.address) } else { None },
             exton: true,
             ..BusInputs::default()
         }

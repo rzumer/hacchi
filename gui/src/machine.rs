@@ -90,7 +90,7 @@ impl Machine {
     }
 
     /// Returns the state of the machine, which does not include the contents of its ROMs.
-    pub fn save_state(&self) -> Vec<u8> {
+    pub fn save_state(&mut self) -> Vec<u8> {
         self.pc8001.save_state()
     }
 

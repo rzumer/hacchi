@@ -1,0 +1,79 @@
+use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
+use hacchi::disk_unit::{Pc8031, ROM_SIZE};
+
+/// Returns a unit that runs the given program from address 0, until it reaches the end of it.
+fn run(program: &[u8]) -> Pc8031 {
+    let mut rom = [0xFF; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(program);
+    let mut unit = Pc8031::new(&rom);
+    for _ in 0..10_000 {
+        unit.clock_edge();
+        let cpu = unit.cpu();
+        if cpu.is_some_and(|cpu| usize::from(cpu.registers[RegisterPairType::PC]) == program.len())
+        {
+            return unit;
+        }
+    }
+    panic!("the program did not end");
+}
+
+/// The firmware is at 0000-07FF, the RAM at 4000-7FFF, and nothing answers elsewhere.
+#[test]
+fn memory_map() {
+    #[rustfmt::skip]
+    let program = [
+        0x3E, 0x5A,       // LD A, 0x5A
+        0x32, 0x00, 0x40, // LD (0x4000), A
+        0x32, 0xFF, 0x7F, // LD (0x7FFF), A
+        0x32, 0x00, 0x80, // LD (0x8000), A
+        0x3A, 0xFF, 0x7F, // LD A, (0x7FFF)
+        0x47,             // LD B, A
+        0x3A, 0x00, 0x80, // LD A, (0x8000)
+        0x4F,             // LD C, A
+        0x3A, 0x00, 0x00, // LD A, (0x0000)
+    ];
+    let unit = run(&program);
+    let registers = &unit.cpu().unwrap().registers;
+    assert_eq!(0x5A, registers[SingleRegisterType::B]);
+    assert_eq!(0xFF, registers[SingleRegisterType::C]);
+    assert_eq!(0x3E, registers[SingleRegisterType::A]);
+}
+
+/// Port FA is the main status register of the disk controller, which is ready for a command once it is reset.
+#[test]
+fn disk_controller() {
+    let program = [0xDB, 0xFA]; // IN A, (0xFA)
+    let unit = run(&program);
+    assert_eq!(0x80, unit.cpu().unwrap().registers[SingleRegisterType::A]);
+}
+
+/// The 8255 starts with every port as an input, which the host pulls up without a cable, and port B follows the mode
+/// that the firmware sets.
+#[test]
+fn ppi() {
+    #[rustfmt::skip]
+    let program = [
+        0x3E, 0x91, // LD A, 0x91
+        0xD3, 0xFF, // OUT (0xFF), A
+        0x3E, 0xA5, // LD A, 0xA5
+        0xD3, 0xFD, // OUT (0xFD), A
+        0xDB, 0xFC, // IN A, (0xFC)
+    ];
+    let unit = run(&program);
+    assert_eq!(0xA5, unit.cable_outputs(hacchi::ppi::Port::B));
+    assert_eq!(0xFF, unit.cpu().unwrap().registers[SingleRegisterType::A]);
+}
+
+/// The second bit of port F8 turns on the motor of the second drive, and the fourth bit enables precompensation.
+#[test]
+fn drive_control() {
+    #[rustfmt::skip]
+    let program = [
+        0x3E, 0x0A, // LD A, 0x0A
+        0xD3, 0xF8, // OUT (0xF8), A
+    ];
+    let unit = &mut run(&program);
+    unit.clock_edge();
+    assert!(!unit.drive(0).is_motor_on() && unit.drive(1).is_motor_on());
+    assert!(unit.is_precompensation_enabled());
+}

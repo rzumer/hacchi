@@ -3,7 +3,10 @@
 //! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
 
 use super::*;
+use hacchi::disk::d88;
+use hacchi::disk_unit::Pc8031;
 use hacchi::monitor::Monitor;
+use hacchi::pc8001::CPU_FREQUENCY;
 use std::{env, fs};
 use test_case::test_case;
 
@@ -29,16 +32,21 @@ fn boot_with_configuration(
     characters: &[u8; CHARACTER_ROM_SIZE],
     configuration: Configuration,
 ) -> Pc8001 {
+    let mut machine = power_on(characters, configuration);
+    run_frames(&mut machine, 120);
+
+    machine
+}
+
+/// Returns a machine with N-BASIC and the given configuration, which was just powered on.
+fn power_on(characters: &[u8; CHARACTER_ROM_SIZE], configuration: Configuration) -> Pc8001 {
     let path = env::var("N_BASIC_ROM").expect("N_BASIC_ROM must be set to the path of a ROM image");
     let image = fs::read(path).unwrap();
     let mut roms = [None; ROM_SOCKETS];
     for (socket, rom) in roms.iter_mut().zip(image.chunks(ROM_SIZE)) {
         *socket = Some(rom.try_into().unwrap());
     }
-    let mut machine = Pc8001::with_configuration(roms, characters, configuration);
-    run_frames(&mut machine, 120);
-
-    machine
+    Pc8001::with_configuration(roms, characters, configuration)
 }
 
 fn run_frames(machine: &mut Pc8001, frames: usize) {
@@ -517,4 +525,32 @@ fn n_basic_pc8033_without_disk_unit() {
     run_frames(&mut machine, 150);
     let screen = read_screen(&machine);
     assert!(screen.contains("NEC PC-8001 BASIC"), "unexpected screen:\n{screen}");
+}
+
+/// With a PC-8033 and a PC-8031-2W, N-BASIC starts DISK BASIC from a system disk. NEC describes the start as about 9
+/// seconds until the LED of drive 1 lights, and about 9 more until DISK BASIC asks for the number of files
+/// (PC-8031B/32B Mini Disk Unit Reference Manual, software section, chapter 2). The firmware of the disk unit and the
+/// image of the disk must be given in the `DISK_UNIT_ROM` and `DISK_IMAGE` environment variables.
+#[test]
+#[ignore]
+fn n_basic_disk_basic() {
+    let rom = fs::read(env::var("DISK_UNIT_ROM").expect("DISK_UNIT_ROM must be set")).unwrap();
+    let image = fs::read(env::var("DISK_IMAGE").expect("DISK_IMAGE must be set")).unwrap();
+    let mut unit = Pc8031::new(&rom.try_into().unwrap());
+    unit.drive(0).insert(d88::read(&image).unwrap());
+
+    let configuration =
+        Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };
+    let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
+    assert!(machine.connect_disk_unit(unit).is_ok());
+    while !read_screen(&machine).contains("How many files") {
+        assert!(
+            machine.elapsed_cycles() < 60 * CPU_FREQUENCY,
+            "unexpected screen:\n{}",
+            read_screen(&machine)
+        );
+        machine.run_frame();
+    }
+    let seconds = machine.elapsed_cycles() as f64 / CPU_FREQUENCY as f64;
+    println!("DISK BASIC asks for the number of files after {seconds:.1} s");
 }

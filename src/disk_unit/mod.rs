@@ -1,0 +1,340 @@
+//! NEC's mini disk units with a processor of their own, which connect to the PC-8001 through a PC-8033 or a PC-8011,
+//! and to the PC-8801.
+//!
+//! The PC-8031-2W has two drives of 5¼ inch, with 40 cylinders on two sides (PC-Techknow 8801 Vol. 1, p. 154), and
+//! the same board as the single-sided PC-8031 (I/O, September 1985, p. 194). The board has a µPD780C-1, a µPD765AC,
+//! a µPD8255AC-5, its firmware in a 2716 of 2 KB at IC25, and a crystal of 16 MHz (photograph of a PC-8031-2W on
+//! the Internet Archive, item `pc-8031-2w-bios`). No schematic of it was found. The built-in disk subsystem of the
+//! PC-8801mkII is "the same system" (平松, 八木, PC-Techknow 8801mkII, 1985, p. 163), and that book describes it:
+//! - The firmware is at 0000-07FF, and 16 KB of RAM at 4000-7FFF (p. 164).
+//! - Ports F7 and F8 control the drives, FA and FB are the status and data registers of the µPD765A, and FC to FF
+//!   are the 8255 that talks to the host (p. 342).
+//!
+//! The rest follows from the firmware, which takes the clocks and the way it waits for the disk controller for granted:
+//! - The processor runs at 4 MHz, a quarter of the crystal. Its idle loop at 00CC, of 2^24 iterations of 42 clock
+//!   cycles, then lasts 176 seconds, which is the 3 minutes after which the book says that the motors stop (p. 396).
+//!   This also means that the processor has no WAIT states, or very few.
+//! - The disk controller runs at 4 MHz as well, which is what NEC's data sheet requires for drives of 5¼ inch (1982
+//!   Microcomputer Catalog, p. 462). The firmware sends Specify with the same values as the disk subsystem of the
+//!   PC-8801FH, where okuyam2y measured the timing of a controller at 4 MHz (MiSTer-devel/PC88_MiSTer, pull request
+//!   209). MAME clocks it at 8 MHz, but marks this as a guess.
+//! - The firmware never selects an interrupt mode, so the processor stays in mode 0, where it executes the byte that
+//!   the interrupt acknowledge cycle reads. The firmware waits for each byte of the disk controller with EI and HALT,
+//!   so that byte must be an instruction without effect: a floating bus would give RST 38, into the middle of the
+//!   jumps at 0036. It is taken to be 00 (NOP), as MAME has it, without a schematic to confirm the value.
+//! - At power-on, it recalibrates each unit in turn and seeks it to cylinder 10 and back, until a unit fails to
+//!   recalibrate. The board makes every unit look ready, so that a unit without a drive only fails with Equipment
+//!   Check after 77 step pulses, which take 2 seconds at the step rate that the firmware specifies.
+//! - Reading port F8 pulses the TC input of the disk controller. The firmware reads that port twice, after the last
+//!   byte that it transfers, and never uses the value. Enri and MAME describe it so, without a schematic either.
+//!
+//! Port F8 is a latch of 4 bits, a 74LS175 that reset clears, in the schematic of the PC-8801mkII that PC-Techknow
+//! 8801mkII traced (p. 324). Its first three bits turn on the motors of drives 0, 1 and 2, and the second also that of
+//! drive 3. The fourth enables write precompensation, which writes the bits of the inner cylinders slightly early or
+//! late so that they read back in place. The book's own table of ports gives the fourth bit to the motor of drive 3
+//! instead (p. 342), but the firmware rewrites that bit on every seek, of any drive: 0F from cylinder 30 on, and 07
+//! below. With one motor per bit, it would stop the motor of drive 3 whenever the firmware seeks to a lower cylinder,
+//! and so the PC-8031 family is taken to be wired as the PC-8801mkII is. At power-on, the firmware writes 05 before
+//! FF, so that the first drive of each unit starts before the second.
+//!
+//! The following parts are left out:
+//! - The printer port of the PC-8031-2W on ports F6 and F7, which the PC-80S31 does not have.
+//! - The window of the data separator (F7), which only matters for marginal disks.
+//! - The PC-8032, which adds two more drives.
+
+use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
+use crate::cpu::{Z80Variant, Z80};
+use crate::disk::{Density, Drive, TrackByte};
+use crate::fdc::{DriveSet, Upd765a};
+use crate::ppi::{Access, Port, I8255};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Waker};
+
+/// The size of the firmware.
+pub const ROM_SIZE: usize = 0x800;
+/// The size and the address of the RAM.
+const RAM_SIZE: usize = 0x4000;
+const RAM_ADDRESS: u16 = 0x4000;
+/// The value read when nothing drives the data bus. No schematic shows what the board does then.
+const FLOATING_BUS: u8 = 0xFF;
+/// The frequency of the clock of the processor and of the disk controller.
+pub const CLOCK_FREQUENCY: u64 = 4_000_000;
+/// The number of drives.
+pub const DRIVES: usize = 2;
+
+/// The bits of the latch of port F8, which is cleared on reset.
+mod drive_control {
+    /// The bit that turns on the motor of each drive that the firmware can select. The second and the fourth drive
+    /// share one.
+    pub const MOTORS: [u8; 4] = [0x01, 0x02, 0x04, 0x02];
+    /// Write precompensation, for the inner cylinders, which has no effect on disk images.
+    pub const PRECOMPENSATION: u8 = 0x08;
+}
+
+/// The I/O ports (PC-Techknow 8801mkII, p. 342).
+mod port {
+    pub const DRIVE_CONTROL: u8 = 0xF8;
+    pub const FDC_STATUS: u8 = 0xFA;
+    pub const FDC_DATA: u8 = 0xFB;
+    pub const PPI: u8 = 0xFC;
+}
+
+/// The drives as the disk controller sees them. Each one is selected by its unit number, and turns while the
+/// firmware has its motor on.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+struct UnitDrives([Drive; DRIVES]);
+
+impl UnitDrives {
+    fn get(&self, unit: u8) -> Option<&Drive> {
+        self.0.get(usize::from(unit))
+    }
+}
+
+impl DriveSet for UnitDrives {
+    /// The READY input of the disk controller is tied high, with its DACK input, so that every drive looks ready, and
+    /// the READY outputs of the drives are not connected to it (PC-Techknow 8801mkII, p. 324). A drive without a disk
+    /// gives no index pulses, so that a command that reads from it waits until one is inserted.
+    fn is_ready(&self, _unit: u8) -> bool {
+        true
+    }
+    fn index(&self, unit: u8) -> bool {
+        self.get(unit).is_some_and(Drive::index)
+    }
+    fn is_track_0(&self, unit: u8) -> bool {
+        self.get(unit).is_some_and(Drive::is_track_0)
+    }
+    fn is_write_protected(&self, unit: u8) -> bool {
+        self.get(unit).is_some_and(Drive::is_write_protected)
+    }
+    /// The drives have two heads, which they say on pin 34 of their connector. The board passes it to the two-sided
+    /// input of the disk controller (PC-Techknow 8801mkII, p. 324), and Sense Drive Status reports it (p. 197).
+    fn is_two_sided(&self, unit: u8) -> bool {
+        self.get(unit).is_some()
+    }
+    fn step(&mut self, unit: u8, is_inward: bool) {
+        if let Some(drive) = self.0.get_mut(usize::from(unit)) {
+            drive.step(is_inward);
+        }
+    }
+    fn position(&self, unit: u8, density: Density) -> Option<usize> {
+        self.get(unit).and_then(|drive| drive.position(density))
+    }
+    fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
+        self.get(unit).and_then(|drive| drive.read(head, density)).map(|(_, byte)| byte)
+    }
+    fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte) {
+        if let Some(drive) = self.0.get_mut(usize::from(unit)) {
+            drive.write(head, density, byte);
+        }
+    }
+}
+
+/// An instruction that the processor is running.
+///
+/// The PC-8001 advances the unit by one edge of its clock at a time, from within its own instructions, so that an
+/// instruction of the unit's processor has to stop between two edges and resume at the next one. It runs as a future,
+/// which takes the processor and gives it back when the instruction completes.
+type Instruction = Pin<Box<dyn Future<Output = Z80>>>;
+
+/// A PC-8031-2W, which runs the given firmware.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Pc8031 {
+    /// The processor, or none while the future of an instruction holds it. A future cannot be saved, so that a state
+    /// can only be saved between two instructions.
+    cpu: Option<Z80>,
+    #[cfg_attr(feature = "state", serde(skip))]
+    instruction: Option<Instruction>,
+    #[cfg_attr(feature = "state", serde(skip))]
+    pins: Rc<PinSet>,
+    /// The firmware.
+    #[cfg_attr(feature = "state", serde(skip))]
+    rom: Vec<u8>,
+    ram: Vec<u8>,
+    ppi: I8255,
+    fdc: Upd765a,
+    drives: UnitDrives,
+    /// The latch of port F8, which turns the motors on and enables write precompensation.
+    drive_control: u8,
+    previous: CpuOutputs,
+}
+
+impl Pc8031 {
+    /// Returns a unit that was just powered on, with the given firmware and no disks.
+    pub fn new(rom: &[u8; ROM_SIZE]) -> Self {
+        let mut cpu = Z80::default();
+        cpu.variant = Z80Variant::NEC;
+        cpu.power_on();
+        let pins = cpu.pins.clone();
+        Self {
+            cpu: Some(cpu),
+            instruction: None,
+            pins,
+            rom: rom.to_vec(),
+            ram: vec![0; RAM_SIZE],
+            ppi: I8255::default(),
+            fdc: Upd765a::default(),
+            drives: UnitDrives([Drive::new(CLOCK_FREQUENCY), Drive::new(CLOCK_FREQUENCY)]),
+            drive_control: 0,
+            previous: CpuOutputs::default(),
+        }
+    }
+
+    /// Returns the drive with the given index, the first one being 0.
+    pub fn drive(&mut self, index: usize) -> &mut Drive {
+        &mut self.drives.0[index]
+    }
+
+    /// Returns whether write precompensation is enabled, which only matters for the magnetic flux on a real disk.
+    pub fn is_precompensation_enabled(&self) -> bool {
+        self.drive_control & drive_control::PRECOMPENSATION != 0
+    }
+
+    /// Returns whether the processor is between two instructions, which is when the state of the unit can be saved: an
+    /// instruction runs as a future, which cannot be saved.
+    pub fn is_between_instructions(&self) -> bool {
+        self.instruction.is_none()
+    }
+
+    /// Returns the processor if it is between two instructions, or none while it runs one.
+    pub fn cpu(&self) -> Option<&Z80> {
+        self.cpu.as_ref()
+    }
+
+    /// Returns the firmware.
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
+    /// Takes the firmware of another unit, after a state was restored.
+    pub fn restore(&mut self, unit: &Pc8031) {
+        self.rom.clone_from(&unit.rom);
+        let cpu = self.cpu.as_ref().expect("a saved unit is between instructions");
+        self.pins = cpu.pins.clone();
+    }
+
+    /// Returns the levels of the pins of the 8255 on the cable to the host, with the pins that it does not drive pulled
+    /// up.
+    pub fn cable_outputs(&self, port: Port) -> u8 {
+        self.ppi.outputs(port).pulled_up()
+    }
+
+    /// Sets the levels that the host drives on the pins of the 8255.
+    pub fn set_cable_inputs(&mut self, port: Port, levels: u8) {
+        self.ppi.set_inputs(port, levels);
+    }
+
+    /// Advances the unit past an edge of its clock.
+    pub fn clock_edge(&mut self) {
+        let pins = self.pins.clone();
+        let mut context = Context::from_waker(Waker::noop());
+        if self.instruction.is_none() {
+            let mut cpu = self.cpu.take().expect("the processor is between instructions");
+            let mut instruction: Instruction = Box::pin(async move {
+                cpu.execute().await;
+                cpu
+            });
+            // The first poll precedes the first clock edge of the instruction.
+            let _ = instruction.as_mut().poll(&mut context);
+            self.instruction = Some(instruction);
+        }
+
+        pins.clk.set(!pins.clk.get());
+        if let Some(instruction) = &mut self.instruction {
+            if let std::task::Poll::Ready(cpu) = instruction.as_mut().poll(&mut context) {
+                self.cpu = Some(cpu);
+                self.instruction = None;
+            }
+        }
+        self.board_edge(&pins);
+    }
+
+    /// Advances the board after an edge of the clock, which the processor has gone through.
+    fn board_edge(&mut self, pins: &PinSet) {
+        // The disk controller and the drives run on the same clock as the processor.
+        if pins.clk.get() {
+            self.fdc.tick(&mut self.drives);
+            for drive in &mut self.drives.0 {
+                drive.tick();
+            }
+        }
+
+        let outputs = CpuOutputs::from(pins);
+        let previous = std::mem::replace(&mut self.previous, outputs);
+        let port = outputs.address as u8;
+        let (io_read, was_io_read) = (outputs.is_io_read(), previous.is_io_read());
+        // The 8255 is selected at ports FC to FF.
+        let ppi_access = |outputs: &CpuOutputs| Access {
+            address: outputs.address as u8,
+            data: outputs.data,
+            is_read: outputs.is_io_read() && outputs.address as u8 >= port::PPI,
+            is_write: outputs.is_io_write() && outputs.address as u8 >= port::PPI,
+        };
+        self.ppi.follow_bus(ppi_access(&outputs), ppi_access(&previous));
+
+        if outputs.mreq && outputs.rd && !previous.rd {
+            pins.data.set(self.read_memory(outputs.address));
+        } else if outputs.mreq && outputs.wr {
+            self.write_memory(outputs.address, outputs.data);
+        } else if io_read {
+            if let Some(value) = self.read_port(port, !was_io_read) {
+                pins.data.set(value);
+            }
+        } else if outputs.iorq && outputs.m1 {
+            pins.data.set(0x00);
+        }
+        if previous.is_io_write() && !outputs.is_io_write() {
+            self.write_port(previous.address as u8, previous.data);
+        }
+
+        pins.int.set(self.fdc.int());
+    }
+
+    fn read_memory(&self, address: u16) -> u8 {
+        match address {
+            0x0000..0x0800 => self.rom[usize::from(address)],
+            RAM_ADDRESS..0x8000 => self.ram[usize::from(address - RAM_ADDRESS)],
+            _ => FLOATING_BUS,
+        }
+    }
+
+    fn write_memory(&mut self, address: u16, value: u8) {
+        if (RAM_ADDRESS..0x8000).contains(&address) {
+            self.ram[usize::from(address - RAM_ADDRESS)] = value;
+        }
+    }
+
+    /// Returns the value that a port drives on the data bus during a read cycle, if any, and applies the effects of its
+    /// beginning.
+    fn read_port(&mut self, port: u8, is_starting: bool) -> Option<u8> {
+        match port {
+            port::DRIVE_CONTROL => {
+                if is_starting {
+                    self.fdc.terminal_count();
+                }
+                Some(FLOATING_BUS)
+            }
+            port::FDC_STATUS => Some(self.fdc.status()),
+            port::FDC_DATA if is_starting => Some(self.fdc.read_data()),
+            port::FDC_DATA => None,
+            port::PPI..=0xFF => Some(self.ppi.read(port).unwrap_or(FLOATING_BUS)),
+            _ => Some(FLOATING_BUS),
+        }
+    }
+
+    fn write_port(&mut self, port: u8, value: u8) {
+        match port {
+            port::DRIVE_CONTROL => {
+                self.drive_control = value & 0x0F;
+                for (index, drive) in self.drives.0.iter_mut().enumerate() {
+                    drive.set_motor(value & drive_control::MOTORS[index] != 0);
+                }
+            }
+            port::FDC_DATA => self.fdc.write_data(value),
+            // The 8255 takes its data as it follows the bus.
+            _ => {}
+        }
+    }
+}

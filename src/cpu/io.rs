@@ -65,6 +65,48 @@ pub struct PinSet {
     pub clk: ControlPin,
 }
 
+/// The levels of the outputs of the CPU at an edge of its clock, which circuits that react to the changes of these
+/// outputs compare with those of the previous edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Outputs {
+    pub address: u16,
+    pub data: u8,
+    pub m1: bool,
+    pub mreq: bool,
+    pub iorq: bool,
+    pub rd: bool,
+    pub wr: bool,
+    pub busack: bool,
+}
+
+impl Outputs {
+    /// Returns whether the CPU reads an I/O port: IORQ and RD.
+    pub fn is_io_read(&self) -> bool {
+        self.iorq && self.rd
+    }
+
+    /// Returns whether the CPU writes an I/O port: IORQ and WR.
+    pub fn is_io_write(&self) -> bool {
+        self.iorq && self.wr
+    }
+}
+
+impl From<&PinSet> for Outputs {
+    fn from(pins: &PinSet) -> Self {
+        Self {
+            address: pins.address.get(),
+            data: pins.data.get(),
+            m1: pins.m1.get(),
+            mreq: pins.mreq.get(),
+            iorq: pins.iorq.get(),
+            rd: pins.rd.get(),
+            wr: pins.wr.get(),
+            busack: pins.busack.get(),
+        }
+    }
+}
+
 impl fmt::Display for PinSet {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         writeln!(f, "Address: {:016b}", self.address.get())?;

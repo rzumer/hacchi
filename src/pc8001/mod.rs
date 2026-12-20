@@ -23,6 +23,7 @@ mod serial;
 mod video;
 
 use crate::cpu::{Z80Variant, Z80};
+use crate::disk_unit::Pc8031;
 use crate::memory::MemoryChip;
 use crate::monitor::Monitor;
 use crate::printer::Pc8023;
@@ -145,8 +146,15 @@ impl Pc8001 {
 
     /// Returns the state of the machine, which [`Self::load_state`] restores. It holds the RAM and everything that
     /// the components keep track of, but not the contents of the ROMs.
+    ///
+    /// The processor of a disk unit runs an instruction as a future that cannot be saved, since the PC-8001 advances it
+    /// one edge of its clock at a time, so the machine runs until that processor is between two instructions, which
+    /// takes at most a few instructions.
     #[cfg(feature = "state")]
-    pub fn save_state(&self) -> Vec<u8> {
+    pub fn save_state(&mut self) -> Vec<u8> {
+        while !self.board.disk_unit_ref().is_none_or(Pc8031::is_between_instructions) {
+            self.step();
+        }
         let state =
             (STATE_HEADER, self.board.rom_checksum(), self.board.ram(), &self.cpu, &self.board);
         postcard::to_stdvec(&state).expect("the state of the machine can always be written")
@@ -222,6 +230,26 @@ impl Pc8001 {
     /// faster.
     pub fn speaker(&mut self) -> &mut Speaker {
         self.board.speaker()
+    }
+
+    /// Connects a disk unit to the PC-8033 on the expansion bus. Without a PC-8033, the unit is given back.
+    pub fn connect_disk_unit(&mut self, unit: Pc8031) -> Result<(), Box<Pc8031>> {
+        match self.board.pc8033() {
+            Some(pc8033) => {
+                pc8033.connect(unit);
+                Ok(())
+            }
+            None => Err(Box::new(unit)),
+        }
+    }
+
+    pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {
+        self.board.pc8033().and_then(|pc8033| pc8033.disconnect())
+    }
+
+    /// Returns the disk unit on the PC-8033, if any, for example to insert disks in its drives.
+    pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
+        self.board.disk_unit()
     }
 
     /// Connects a printer to the machine. Without one, the BUSY signal reads as active, and N-BASIC waits forever when
