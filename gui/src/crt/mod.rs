@@ -1,7 +1,7 @@
 //! The effects of a cathode-ray tube on the picture of the monitor, which are drawn by shaders.
 //!
 //! The picture of [`Monitor`] gives the voltage of each gun for each dot. The tube turns it into light: each line is
-//! drawn by a beam whose spot has a size, and the light falls on phosphors.
+//! drawn by a beam whose spot has a size, the light falls on phosphors, and it is seen through curved glass.
 //!
 //! The deflection also distorts the raster, as pincushion for instance. Data displays of the time allowed the edges of
 //! the raster to bow by 1 to 1.25% of its size (Teleray 10 Series, August 1980, a 12" tube of 90°), or any part of the
@@ -39,11 +39,18 @@ struct Effects {
     persistence: bool,
     /// Whether colors are those of the phosphors, rather than those of the host.
     phosphor_colors: bool,
+    /// Whether the picture is seen on the curved glass of the tube.
+    curvature: bool,
 }
 
 impl Effects {
-    const ALL: Self =
-        Self { scan_lines: true, blooming: true, persistence: true, phosphor_colors: true };
+    const ALL: Self = Self {
+        scan_lines: true,
+        blooming: true,
+        persistence: true,
+        phosphor_colors: true,
+        curvature: true,
+    };
 }
 
 /// The monitors that NEC sold with the PC-8001, all of which have a 12" tube (NEC, 月刊マイコン, October 1979, p. 2).
@@ -204,6 +211,9 @@ pub struct Tube {
     /// The size of the area of the screen that the picture covers, in millimeters. The picture of [`Monitor`] is taken
     /// to cover the area that NEC gives.
     size: [f32; 2],
+    /// The radius of the faceplate, which is a sphere, in millimeters. No document gives that of NEC's monitors. The
+    /// standard one at the time was about 1.63 times the diagonal of the tube (US 4,887,001), which is 12".
+    radius: f32,
     /// The exponent of the power law that turns the voltage of a gun into the light of the phosphors. BT.1886 gives
     /// 2.4 as a satisfactory match to the tubes that it replaces.
     gamma: f32,
@@ -212,11 +222,14 @@ pub struct Tube {
 }
 
 impl Tube {
+    const RADIUS: f32 = 1.63 * 12.0 * 25.4;
+
     /// The PC-8041, NEC's green monitor, which takes the monochrome output, and displays 640 dots across its screen of
     /// 210x150 mm (NEC's product database). A single gun lights all of its phosphor.
     fn pc8041() -> Self {
         Self {
             size: [210.0, 150.0],
+            radius: Self::RADIUS,
             gamma: 2.4,
             spot: Spot::from_resolution(210.0, 640.0),
             phosphors: [Phosphor::p31(); 3],
@@ -233,6 +246,7 @@ impl Tube {
     fn pc8043() -> Self {
         Self {
             size: [243.0, 183.0],
+            radius: Self::RADIUS,
             gamma: 2.4,
             spot: Spot::from_resolution(243.0, 680.0),
             phosphors: Phosphor::p22(),
@@ -252,6 +266,45 @@ impl Tube {
     fn dot_size(&self) -> [f32; 2] {
         [self.size[0] / Monitor::WIDTH as f32, self.size[1] / Monitor::HEIGHT as f32]
     }
+}
+
+/// The distance from the eye of the viewer to the screen, in millimeters. DIN 66234 asks for a distance that can be set
+/// between 450 and 600 mm, and sizes characters for 500 mm, as their smallest height of 18 minutes of arc is 2.6 mm (H.
+/// Koch, "German standards for display work stations", Displays, July 1984, pp. 132-133). ISO 9241-3 (1992) asks for
+/// 400 mm at least.
+const VIEWING_DISTANCE: f32 = 500.0;
+
+/// Returns the position on the glass that is seen through a point of the plane that touches the faceplate at its
+/// center, in millimeters, for a viewer who looks at that center. This is the function of the shader that draws the
+/// screen.
+fn glass_position(point: [f32; 2], radius: f32) -> [f32; 2] {
+    let distance = VIEWING_DISTANCE;
+    let a = point[0] * point[0] + point[1] * point[1] + distance * distance;
+    let b = -2.0 * distance * (distance + radius);
+    let c = distance * (distance + 2.0 * radius);
+    let t = (-b - (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
+    let z = distance * (1.0 - t);
+    point.map(|coordinate| radius * (t * coordinate).atan2(z + radius))
+}
+
+/// Returns the distances from the center of the plane that touches the faceplate at which the edges of the picture
+/// are seen.
+fn edges(size: [f32; 2], radius: f32) -> [f32; 2] {
+    std::array::from_fn(|axis| {
+        // The position on the glass grows with that on the plane, so it is found by bisection.
+        let (mut low, mut high) = (0.0, size[axis] / 2.0);
+        for _ in 0..40 {
+            let middle = (low + high) / 2.0;
+            let mut point = [0.0; 2];
+            point[axis] = middle;
+            if glass_position(point, radius)[axis] < size[axis] / 2.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        (low + high) / 2.0
+    })
 }
 
 /// Returns the XYZ coordinates of a chromaticity, for a luminance of 1.
@@ -305,6 +358,9 @@ pub struct Uniforms {
     /// The colors of the phosphors, as the columns of a matrix.
     phosphors: [[f32; 3]; 3],
     glass: [f32; 2],
+    edges: [f32; 2],
+    /// The radius of the faceplate, or 0 for a flat one.
+    radius: f32,
 }
 
 impl Uniforms {
@@ -330,7 +386,21 @@ impl Uniforms {
         } else {
             [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         };
-        Self { gamma: tube.gamma, spot, blooming, afterglow, phosphors, glass: tube.size }
+        let radius = if effects.curvature { tube.radius } else { 0.0 };
+        Self {
+            gamma: tube.gamma,
+            spot,
+            blooming,
+            afterglow,
+            phosphors,
+            glass: tube.size,
+            edges: if radius == 0.0 {
+                tube.size.map(|size| size / 2.0)
+            } else {
+                edges(tube.size, radius)
+            },
+            radius,
+        }
     }
 
     /// Sets the afterglow of the phosphors, which several programs need.
@@ -369,6 +439,9 @@ impl Uniforms {
         // SAFETY: the program is bound.
         unsafe {
             program.vec2(gl, "glass", self.glass);
+            program.vec2(gl, "edges", self.edges);
+            program.float(gl, "radius", self.radius);
+            program.float(gl, "distance", VIEWING_DISTANCE);
             program.float(gl, "sigma", self.spot[1]);
             program.float(gl, "blooming", self.blooming);
             program.mat3(gl, "phosphors", self.phosphors);
@@ -458,6 +531,28 @@ mod tests {
         assert_close(0.418, spot.blooming, 1e-3);
     }
 
+    /// The glass is behind the plane that touches it at its center, and further from the center along its surface
+    /// than the point of the plane that it is seen through.
+    #[test]
+    fn glass() {
+        assert_eq!([0.0, 0.0], glass_position([0.0, 0.0], Tube::RADIUS));
+        for point in [[50.0, 0.0], [0.0, 50.0], [100.0, 80.0]] {
+            let position = glass_position(point, Tube::RADIUS);
+            assert!(position[0] >= point[0] && position[1] >= point[1], "{position:?}");
+        }
+        // A faceplate that is almost flat is almost the plane.
+        let position = glass_position([100.0, 80.0], 1e6);
+        assert_close(100.0, position[0], 0.01);
+        assert_close(80.0, position[1], 0.01);
+
+        // The edges of the picture are seen where they are on the glass.
+        let size = Tube::pc8043().size;
+        let [width, height] = edges(size, Tube::RADIUS);
+        assert!(width < size[0] / 2.0 && height < size[1] / 2.0);
+        assert_close(size[0] / 2.0, glass_position([width, 0.0], Tube::RADIUS)[0], 1e-3);
+        assert_close(size[1] / 2.0, glass_position([0.0, height], Tube::RADIUS)[1], 1e-3);
+    }
+
     /// The phosphors of a color tube make white together, and those of SMPTE RP 145 are close to the primaries of
     /// sRGB. The phosphor of a green tube is as bright as the host can display it.
     #[test]
@@ -487,6 +582,7 @@ mod tests {
     fn plain() {
         let uniforms = Uniforms::new(&Tube::pc8043(), &Effects::default());
         assert_eq!([0.0; 2], uniforms.spot);
+        assert_eq!(0.0, uniforms.radius);
     }
 
     /// The spot is measured in dots and lines.
