@@ -59,6 +59,8 @@ struct Settings {
     has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
     key_bindings: Vec<(winit::keyboard::KeyCode, Option<crate::keyboard::Binding>)>,
+    /// The size that each of the other windows had when it was last open, by its title.
+    window_sizes: Vec<(String, [f32; 2])>,
 }
 
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
@@ -100,7 +102,9 @@ pub struct App {
     picture_scale: f32,
     settings_draft: Option<SettingsDraft>,
     /// Where each of the other windows was opened, by its title, and for how many frames it has been open.
-    window_positions: std::collections::HashMap<&'static str, (egui::Pos2, u8)>,
+    window_positions: std::collections::HashMap<&'static str, (egui::Pos2, u8, Vec2)>,
+    /// The size that each of the other windows had when it was last open, by its title, which it opens with again.
+    window_sizes: std::collections::HashMap<String, Vec2>,
     has_keycaps: bool,
     keycaps: Keycaps,
     /// The keyboard of the window in which the user changes the keys of the host that stand for those of the
@@ -156,6 +160,11 @@ impl App {
             picture_scale: 1.0,
             settings_draft: None,
             window_positions: Default::default(),
+            window_sizes: settings
+                .window_sizes
+                .iter()
+                .map(|(title, [width, height])| (title.clone(), vec2(*width, *height)))
+                .collect(),
             has_keycaps: settings.has_keycaps,
             keycaps: Keycaps::new(),
             layout_keycaps: Keycaps::new(),
@@ -529,57 +538,64 @@ impl App {
         let Some(mut draft) = self.settings_draft.take() else { return };
         let mut is_open = true;
         let (mut is_accepted, mut is_cancelled) = (false, false);
-        let placement = self.window_placement(ctx, "Settings", vec2(560.0, 420.0));
-        show_window(ctx, "Settings", placement, vec2(560.0, 420.0), &mut is_open, |ui| {
-            ui.heading("ROM images");
-            for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
-                ui.add_space(12.0);
-                ui.label(kind.description());
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let width = ui.available_width() - 90.0;
-                    ui.add(egui::TextEdit::singleline(path).desired_width(width));
-                    if ui.button("Browse…").clicked() {
-                        let title = format!("Choose the {}", kind.description());
-                        // The dialog is not attached to the main window, which would come in front of this one.
-                        let mut dialog = rfd::FileDialog::new().set_title(title);
-                        // The dialog starts where the current image is.
-                        let directory = std::path::Path::new(path.trim()).parent();
-                        if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
-                            dialog = dialog.set_directory(directory);
-                        }
-                        if let Some(file) = dialog.pick_file() {
-                            *path = file.display().to_string();
-                        }
-                        focus_window(ui.ctx(), "Settings");
-                    }
+        let placement =
+            self.window_placement(ctx, "Settings", vec2(560.0, 420.0), vec2(400.0, 160.0));
+        let size = show_window(ctx, "Settings", &placement, &mut is_open, |ui| {
+            // The buttons stay in the bottom right corner, in the margins of the window, and the settings scroll
+            // above them when the window is too small for all of them.
+            let buttons =
+                egui::Panel::bottom("buttons").frame(egui::Frame::NONE).show_separator_line(false);
+            buttons.show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    is_cancelled = ui.button("Cancel").clicked();
+                    is_accepted = ui.button("OK").clicked();
                 });
-            }
-
-            ui.add_space(24.0);
-            ui.heading("Memory");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
-                ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
             });
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.heading("ROM images");
+                for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
+                    ui.add_space(12.0);
+                    ui.label(kind.description());
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let width = ui.available_width() - 90.0;
+                        ui.add(egui::TextEdit::singleline(path).desired_width(width));
+                        if ui.button("Browse…").clicked() {
+                            let title = format!("Choose the {}", kind.description());
+                            // The dialog is not attached to the main window, which would come in front of this one.
+                            let mut dialog = rfd::FileDialog::new().set_title(title);
+                            // The dialog starts where the current image is.
+                            let directory = std::path::Path::new(path.trim()).parent();
+                            if let Some(directory) =
+                                directory.filter(|directory| directory.is_dir())
+                            {
+                                dialog = dialog.set_directory(directory);
+                            }
+                            if let Some(file) = dialog.pick_file() {
+                                *path = file.display().to_string();
+                            }
+                            focus_window(ui.ctx(), "Settings");
+                        }
+                    });
+                }
 
-            ui.add_space(24.0);
-            ui.heading("Peripherals");
-            ui.add_space(8.0);
-            ui.checkbox(&mut draft.has_printer, "Printer");
-            ui.checkbox(&mut draft.has_cassette, "Cassette recorder");
-
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                ui.add_space(24.0);
+                ui.heading("Memory");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        is_cancelled = ui.button("Cancel").clicked();
-                        is_accepted = ui.button("OK").clicked();
-                    });
+                    ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
+                    ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
                 });
+
+                ui.add_space(24.0);
+                ui.heading("Peripherals");
+                ui.add_space(8.0);
+                ui.checkbox(&mut draft.has_printer, "Printer");
+                ui.checkbox(&mut draft.has_cassette, "Cassette recorder");
             });
         });
+        self.keep_window_size("Settings", size);
 
         // The window stays open if a ROM image could not be used, so that the user can correct it.
         if is_cancelled || is_accepted && self.apply_settings(&draft) {
@@ -592,21 +608,33 @@ impl App {
         }
     }
 
-    /// Returns where a window of the given size opens, which is over the middle of the main window, and whether it
-    /// can be shown yet. The host takes a frame to put a new window in its place, during which it stays hidden.
+    /// Returns where one of the other windows is placed, and its size. It opens in the middle of the main window, at
+    /// the size that it had when it was last open or at the given one, and only becomes visible a few frames later,
+    /// once the host has placed it. The size stays the same while it is open, so that the host does not have to
+    /// resize it again as the user does. It cannot be smaller than the given minimum, which its contents need.
     fn window_placement(
         &mut self,
         ctx: &Context,
         title: &'static str,
         size: Vec2,
-    ) -> (Option<egui::Pos2>, bool) {
+        min_size: Vec2,
+    ) -> Placement {
+        let size = self.window_sizes.get(title).copied().unwrap_or(size).max(min_size);
         let Some(main_window) = ctx.input(|input| input.viewport().outer_rect) else {
-            return (None, true);
+            return Placement { position: None, is_visible: true, size, min_size };
         };
         let center = main_window.center() - size / 2.0;
-        let (position, frames) = self.window_positions.entry(title).or_insert((center, 0));
+        let (position, frames, size) =
+            self.window_positions.entry(title).or_insert((center, 0, size));
         *frames = frames.saturating_add(1);
-        (Some(*position), *frames > 2)
+        Placement { position: Some(*position), is_visible: *frames > 2, size: *size, min_size }
+    }
+
+    /// Keeps the size that one of the other windows has, for the next time that it opens.
+    fn keep_window_size(&mut self, title: &str, size: Option<Vec2>) {
+        if let Some(size) = size {
+            self.window_sizes.insert(title.to_string(), size);
+        }
     }
 
     /// Shows the window in which the user changes the keys of the host that stand for those of the machine: a
@@ -615,8 +643,8 @@ impl App {
         const SIZE: Vec2 = vec2(900.0, 420.0);
 
         let mut is_open = self.is_layout_window_open;
-        let placement = self.window_placement(ctx, "Keyboard layout", SIZE);
-        show_window(ctx, "Keyboard layout", placement, SIZE, &mut is_open, |ui| {
+        let placement = self.window_placement(ctx, "Keyboard layout", SIZE, vec2(600.0, 300.0));
+        let size = show_window(ctx, "Keyboard layout", &placement, &mut is_open, |ui| {
             let mut keyboard = self.keyboard.borrow_mut();
             egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
                 ui.add_space(8.0);
@@ -630,6 +658,7 @@ impl App {
             });
             self.layout_keycaps.show(ui, &mut keyboard, true);
         });
+        self.keep_window_size("Keyboard layout", size);
         if !is_open {
             self.keyboard.borrow_mut().set_capturing(false);
             self.window_positions.remove("Keyboard layout");
@@ -642,8 +671,8 @@ impl App {
         let mut is_open = self.is_printer_window_open && self.has_printer;
         // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
         const SIZE: Vec2 = vec2(440.0, 600.0);
-        let placement = self.window_placement(ctx, "Printer", SIZE);
-        show_window(ctx, "Printer", placement, SIZE, &mut is_open, |ui| {
+        let placement = self.window_placement(ctx, "Printer", SIZE, vec2(300.0, 300.0));
+        let size = show_window(ctx, "Printer", &placement, &mut is_open, |ui| {
             ui.horizontal(|ui| {
                 // The control panel: the SEL lamp, which is green while the printer is selected, and the switches.
                 if let Some(machine) = &mut self.machine {
@@ -685,6 +714,7 @@ impl App {
                 self.paper.show(ui, height);
             });
         });
+        self.keep_window_size("Printer", size);
         if !is_open {
             self.window_positions.remove("Printer");
         }
@@ -694,8 +724,9 @@ impl App {
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let mut is_open = self.is_cassette_window_open && self.has_cassette;
-        let placement = self.window_placement(ctx, "Cassette recorder", vec2(360.0, 110.0));
-        show_window(ctx, "Cassette recorder", placement, vec2(360.0, 110.0), &mut is_open, |ui| {
+        const SIZE: Vec2 = vec2(360.0, 110.0);
+        let placement = self.window_placement(ctx, "Cassette recorder", SIZE, SIZE);
+        let size = show_window(ctx, "Cassette recorder", &placement, &mut is_open, |ui| {
             ui.horizontal(|ui| {
                 ui.strong(self.cassette.name());
                 if ui.button("Open…").clicked() {
@@ -746,6 +777,7 @@ impl App {
                 ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
             });
         });
+        self.keep_window_size("Cassette recorder", size);
         if !is_open {
             self.window_positions.remove("Cassette recorder");
         }
@@ -881,29 +913,45 @@ impl eframe::App for App {
             has_32_kb: self.configuration.ram == Ram::Kb32,
             has_keycaps: self.has_keycaps,
             key_bindings: self.keyboard.borrow().bindings(),
+            window_sizes: self
+                .window_sizes
+                .iter()
+                .map(|(title, size)| (title.clone(), [size.x, size.y]))
+                .collect(),
         };
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
 }
 
+/// Where one of the other windows is placed, and its size.
+struct Placement {
+    position: Option<egui::Pos2>,
+    /// Whether it is shown yet.
+    is_visible: bool,
+    size: Vec2,
+    min_size: Vec2,
+}
+
 /// Shows a window of its own beside the main one, until the user closes it. Where the host cannot open one, it is
-/// shown inside the main window instead.
+/// shown inside the main window instead. Returns the size that the window has, if it is open.
 fn show_window(
     ctx: &Context,
     title: &str,
-    (position, is_visible): (Option<egui::Pos2>, bool),
-    size: Vec2,
+    placement: &Placement,
     is_open: &mut bool,
     add_contents: impl FnOnce(&mut Ui),
-) {
+) -> Option<Vec2> {
     if !*is_open {
-        return;
+        return None;
     }
 
     let id = egui::ViewportId::from_hash_of(title);
-    let builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size);
-    let mut builder = builder.with_visible(is_visible);
-    if let Some(position) = position {
+    let builder = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(placement.size)
+        .with_min_inner_size(placement.min_size);
+    let mut builder = builder.with_visible(placement.is_visible);
+    if let Some(position) = placement.position {
         builder = builder.with_position(position);
     }
     let mut add_contents = Some(add_contents);
@@ -914,7 +962,8 @@ fn show_window(
                 add_contents(ui);
             }
         });
-    });
+        ui.input(|input| input.viewport().inner_rect).map(|rect| rect.size())
+    })
 }
 
 /// Brings one of the other windows to the front, if it is open.
@@ -994,6 +1043,30 @@ mod tests {
         let stretched = fit_picture(vec2(1080.0, 2000.0), true);
         assert_eq!(1080.0, stretched.x);
         assert!((stretched.y - 1080.0 * 224.0 / 720.0 * 2.4).abs() < 0.01);
+    }
+
+    /// A window opens with the size that it had when it was last open, or with its own otherwise, but never smaller
+    /// than its minimum.
+    #[test]
+    fn window_sizes() {
+        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let ctx = egui::Context::default();
+        let placement =
+            window.state_mut().window_placement(&ctx, "Printer", vec2(440.0, 600.0), Vec2::ZERO);
+        assert_eq!(vec2(440.0, 600.0), placement.size);
+        window.state_mut().keep_window_size("Printer", Some(vec2(300.0, 400.0)));
+        let placement =
+            window.state_mut().window_placement(&ctx, "Printer", vec2(440.0, 600.0), Vec2::ZERO);
+        assert_eq!(vec2(300.0, 400.0), placement.size);
+        // A size smaller than what its contents need, such as one kept before they grew, is not used.
+        window.state_mut().window_positions.clear();
+        let placement = window.state_mut().window_placement(
+            &ctx,
+            "Printer",
+            vec2(440.0, 600.0),
+            vec2(350.0, 350.0),
+        );
+        assert_eq!(vec2(350.0, 400.0), placement.size);
     }
 
     /// The picture is displayed at twice its size unless the menu is too high.
