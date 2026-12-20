@@ -1,5 +1,6 @@
 //! The ROM images of the machine, which have to be provided by the user.
 
+use hacchi::disk_unit;
 use hacchi::pc8001::{CHARACTER_ROM_SIZE, ROM_SIZE, ROM_SOCKETS};
 use std::path::{Path, PathBuf};
 
@@ -31,21 +32,24 @@ impl Image {
     }
 }
 
-/// The kinds of images that the machine needs.
+/// The kinds of images that the machine needs, and the firmware of the disk unit, which has the same size as the
+/// character generator. It is only recognized when it is chosen as such.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Program,
     Characters,
+    DiskUnit,
 }
 
 impl Kind {
-    pub const ALL: [Self; 2] = [Self::Program, Self::Characters];
+    pub const ALL: [Self; 3] = [Self::Program, Self::Characters, Self::DiskUnit];
 
     /// Returns the name of the image.
     pub fn description(self) -> &'static str {
         match self {
             Self::Program => "N-BASIC ROM",
             Self::Characters => "Character generator ROM",
+            Self::DiskUnit => "Disk unit ROM",
         }
     }
 }
@@ -55,6 +59,7 @@ impl Kind {
 pub struct Roms {
     program: Option<(PathBuf, Vec<[u8; ROM_SIZE]>)>,
     characters: Option<(PathBuf, Box<[u8; CHARACTER_ROM_SIZE]>)>,
+    disk_unit: Option<(PathBuf, Box<[u8; disk_unit::ROM_SIZE]>)>,
 }
 
 impl Roms {
@@ -65,8 +70,8 @@ impl Roms {
             .map_err(|error| error.to_string())
             .and_then(|contents| Image::new(&contents))
             .and_then(|image| match (&image, expected) {
-                (Image::Program(_), Some(Kind::Characters)) => {
-                    Err("it is too large for a character generator, which has 2 KB".to_string())
+                (Image::Program(_), Some(Kind::Characters | Kind::DiskUnit)) => {
+                    Err("it is too large for a ROM of 2 KB".to_string())
                 }
                 (Image::Characters(_), Some(Kind::Program)) => {
                     Err("it is too small for a program, which has 8 KB or more".to_string())
@@ -76,6 +81,9 @@ impl Roms {
             .map_err(|error| format!("{} cannot be used: {error}.", path.display()))?;
         match image {
             Image::Program(roms) => self.program = Some((path.into(), roms)),
+            Image::Characters(contents) if expected == Some(Kind::DiskUnit) => {
+                self.disk_unit = Some((path.into(), contents));
+            }
             Image::Characters(characters) => self.characters = Some((path.into(), characters)),
         }
 
@@ -87,7 +95,13 @@ impl Roms {
         match kind {
             Kind::Program => self.program.as_ref().map(|(path, _)| path.as_path()),
             Kind::Characters => self.characters.as_ref().map(|(path, _)| path.as_path()),
+            Kind::DiskUnit => self.disk_unit.as_ref().map(|(path, _)| path.as_path()),
         }
+    }
+
+    /// Returns the firmware of the disk unit, if it is open.
+    pub fn disk_unit(&self) -> Option<&[u8; disk_unit::ROM_SIZE]> {
+        self.disk_unit.as_ref().map(|(_, contents)| &**contents)
     }
 
     /// Returns the contents of the ROM sockets and of the character generator, if both are available.
@@ -97,9 +111,9 @@ impl Roms {
         Some((program, characters))
     }
 
-    /// Returns the location of the images.
+    /// Returns the location of the images of the PC-8001, which are recognized by their size.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        Kind::ALL.into_iter().filter_map(|kind| self.path(kind))
+        [Kind::Program, Kind::Characters].into_iter().filter_map(|kind| self.path(kind))
     }
 }
 
@@ -133,5 +147,11 @@ mod tests {
         assert_eq!(Ok(()), roms.open(file.path(), Some(Kind::Characters)));
         assert_eq!(Some(file.path()), roms.path(Kind::Characters));
         assert_eq!(None, roms.path(Kind::Program));
+
+        // The firmware of the disk unit has the same size, and is only taken as such when it is chosen.
+        assert_eq!(Ok(()), roms.open(file.path(), Some(Kind::DiskUnit)));
+        assert_eq!(Some(file.path()), roms.path(Kind::DiskUnit));
+        assert_eq!(Some(&[0; 0x800]), roms.disk_unit());
+        assert_eq!(1, roms.paths().filter(|path| *path == file.path()).count());
     }
 }

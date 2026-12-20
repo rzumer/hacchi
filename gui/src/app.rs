@@ -2,6 +2,7 @@
 
 use crate::audio::Audio;
 use crate::cassette::{self, Cassette};
+use crate::disks;
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterSwitch};
@@ -11,8 +12,9 @@ use eframe::egui::{
     self, vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
     ViewportCommand,
 };
+use hacchi::disk_unit::DRIVES;
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{monochrome_level, Configuration, Ram};
+use hacchi::pc8001::{monochrome_level, Configuration, Expansion, Ram};
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -70,6 +72,11 @@ struct Settings {
     has_cassette: bool,
     /// Whether the machine has 32 KB of RAM, rather than 16 KB.
     has_32_kb: bool,
+    /// Whether a PC-8033 is connected to the expansion bus.
+    has_pc8033: bool,
+    /// Whether a disk unit is connected to the PC-8033, and the location of its firmware.
+    has_disk_unit: bool,
+    disk_unit_rom: Option<PathBuf>,
     /// Whether the keyboard of the machine is shown under the picture.
     has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
@@ -88,6 +95,9 @@ impl Default for Settings {
             has_printer: false,
             has_cassette: false,
             has_32_kb: false,
+            has_pc8033: false,
+            has_disk_unit: false,
+            disk_unit_rom: None,
             has_keycaps: false,
             key_bindings: Vec::new(),
             window_sizes: Vec::new(),
@@ -98,10 +108,12 @@ impl Default for Settings {
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
 struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
-    rom_paths: [String; 2],
+    rom_paths: [String; 3],
     ram: Ram,
+    has_pc8033: bool,
     has_printer: bool,
     has_cassette: bool,
+    has_disk_unit: bool,
 }
 
 /// The state of the window.
@@ -126,6 +138,10 @@ pub struct App {
     /// The hardware of the machine that stays the same while it runs.
     configuration: Configuration,
     is_cassette_window_open: bool,
+    has_disk_unit: bool,
+    /// The image that the disk in each drive was read from or last saved to, if any.
+    disk_paths: [Option<PathBuf>; DRIVES],
+    is_disk_window_open: bool,
 
     texture: TextureHandle,
     is_aspect_corrected: bool,
@@ -183,10 +199,13 @@ impl App {
             has_cassette: settings.has_cassette,
             configuration: Configuration {
                 ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
-                ..Configuration::default()
+                expansion: settings.has_pc8033.then_some(Expansion::Pc8033),
             },
             cassette: Cassette::default(),
             is_cassette_window_open: false,
+            has_disk_unit: settings.has_disk_unit,
+            disk_paths: Default::default(),
+            is_disk_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_aspect_corrected: settings.is_aspect_corrected,
             crt: crate::crt::Crt::new(context.gl.as_ref(), settings.monitor),
@@ -207,8 +226,29 @@ impl App {
             error: None,
         };
         app.keyboard.borrow_mut().set_bindings(settings.key_bindings);
+        // The firmware of the disk unit cannot be told from the character generator by its size.
+        if let Some(path) = settings.disk_unit_rom {
+            app.error = app.roms.open(&path, Some(Kind::DiskUnit)).err();
+        }
         app.open_roms(settings.roms.into_iter().chain(roms));
         app
+    }
+
+    /// Inserts the disk of an image in a drive of the disk unit.
+    fn open_disk(&mut self, drive: usize, path: &std::path::Path) {
+        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else {
+            self.error =
+                Some("A disk can only be inserted once the disk unit is connected.".to_string());
+            return;
+        };
+        match disks::read(path) {
+            Ok(disk) => {
+                unit.drive(drive).insert(disk);
+                self.disk_paths[drive] = Some(path.into());
+                self.is_disk_window_open = true;
+            }
+            Err(error) => self.error = Some(error),
+        }
     }
 
     /// Puts the tape of an image in the cassette recorder, which is connected if it was not.
@@ -246,6 +286,9 @@ impl App {
         match result {
             Ok(()) => {
                 self.has_printer = machine.has_printer();
+                // The disks of the state come without the names of their images.
+                self.has_disk_unit = machine.disk_unit().is_some();
+                self.disk_paths = Default::default();
                 // The state has the sample rate of the host that saved it.
                 if let Some(audio) = &self.audio {
                     machine.set_sample_rate(audio.sample_rate());
@@ -259,15 +302,20 @@ impl App {
     }
 
     /// Opens ROM images, then starts the machine again with them. It is not affected if none of them are valid.
-    /// Tape images among them go to the cassette recorder instead, and a state is restored once the machine has
-    /// started.
+    /// Tape images among them go to the cassette recorder instead, disk images to the drives of the disk unit, from
+    /// the first one, and a state is restored once the machine has started.
     fn open_roms(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         let mut errors = Vec::new();
         let mut is_changed = false;
         let mut state = None;
+        let mut disks = Vec::new();
         for path in paths {
             if Cassette::is_image(&path) {
                 self.open_tape(&path);
+                continue;
+            }
+            if disks::is_image(&path) {
+                disks.push(path);
                 continue;
             }
             if path
@@ -289,6 +337,9 @@ impl App {
         if is_changed {
             self.power_on();
         }
+        for (drive, path) in disks.iter().take(DRIVES).enumerate() {
+            self.open_disk(drive, path);
+        }
         if let Some(state) = state {
             self.load_state(&state);
         }
@@ -304,8 +355,10 @@ impl App {
         self.settings_draft = Some(SettingsDraft {
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
             ram: self.configuration.ram,
+            has_pc8033: self.configuration.expansion == Some(Expansion::Pc8033),
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
+            has_disk_unit: self.has_disk_unit,
         });
     }
 
@@ -324,13 +377,17 @@ impl App {
                 Err(error) => errors.push(error),
             }
         }
-        is_changed |= draft.ram != self.configuration.ram;
+        let expansion = draft.has_pc8033.then_some(Expansion::Pc8033);
+        is_changed |=
+            draft.ram != self.configuration.ram || expansion != self.configuration.expansion;
         self.configuration.ram = draft.ram;
+        self.configuration.expansion = expansion;
         if is_changed {
             self.power_on();
         }
 
         (self.has_printer, self.has_cassette) = (draft.has_printer, draft.has_cassette);
+        self.has_disk_unit = draft.has_disk_unit;
         self.connect_peripherals();
 
         if !errors.is_empty() {
@@ -345,6 +402,17 @@ impl App {
             self.connect_peripherals();
         }
         ui.checkbox(&mut self.has_cassette, "Cassette recorder");
+        // The disk unit needs a PC-8033 and its firmware.
+        let can_connect = self.has_pc8033() && self.roms.disk_unit().is_some();
+        ui.add_enabled_ui(can_connect, |ui| {
+            if ui.checkbox(&mut self.has_disk_unit, "Disk unit").changed() {
+                self.connect_peripherals();
+            }
+        });
+    }
+
+    fn has_pc8033(&self) -> bool {
+        self.configuration.expansion == Some(Expansion::Pc8033)
     }
 
     /// Powers the machine off for a short while, as when its switch is flipped off and on. The picture goes away and
@@ -359,9 +427,14 @@ impl App {
         self.texture.set(black, TextureOptions::NEAREST);
     }
 
-    /// Starts the machine from its initial state.
+    /// Starts the machine from its initial state. The disk unit has a power supply of its own, so that it stays as it
+    /// is, with its disks.
     fn power_on(&mut self) {
+        let disk_unit = self.machine.as_mut().and_then(Machine::take_disk_unit);
         self.machine = Machine::new(&self.roms, self.configuration, Instant::now());
+        if let (Some(machine), Some(unit)) = (&mut self.machine, disk_unit) {
+            machine.connect_disk_unit(unit);
+        }
         if let Some((_, characters)) = self.roms.contents() {
             self.keycaps.set_characters(characters);
             self.layout_keycaps.set_characters(characters);
@@ -374,8 +447,13 @@ impl App {
 
     /// Connects the peripherals that the user has chosen to the machine, and disconnects the others.
     fn connect_peripherals(&mut self) {
+        let firmware = self.roms.disk_unit().filter(|_| self.has_disk_unit && self.has_pc8033());
         let Some(machine) = &mut self.machine else { return };
         machine.set_printer(self.has_printer);
+        machine.set_disk_unit(firmware);
+        if machine.disk_unit().is_none() {
+            self.disk_paths = Default::default();
+        }
         self.is_paused = false;
     }
 
@@ -489,6 +567,13 @@ impl App {
                         self.is_cassette_window_open = true;
                     }
                 });
+                let has_disk_unit = self.machine.as_mut().and_then(Machine::disk_unit).is_some();
+                ui.add_enabled_ui(has_disk_unit, |ui| {
+                    if ui.button("Show the disk unit…").clicked() {
+                        focus_window(ui.ctx(), "Disk unit");
+                        self.is_disk_window_open = true;
+                    }
+                });
             });
 
             ui.menu_button("Keyboard", |ui| {
@@ -584,7 +669,7 @@ impl App {
         let mut is_open = true;
         let (mut is_accepted, mut is_cancelled) = (false, false);
         let placement =
-            self.window_placement(ctx, "Settings", vec2(560.0, 420.0), vec2(400.0, 160.0));
+            self.window_placement(ctx, "Settings", vec2(560.0, 560.0), vec2(400.0, 160.0));
         let size = show_window(ctx, "Settings", &placement, &mut is_open, |ui| {
             // The buttons stay in the bottom right corner, in the margins of the window, and the settings scroll
             // above them when the window is too small for all of them.
@@ -634,10 +719,36 @@ impl App {
                 });
 
                 ui.add_space(24.0);
+                ui.heading("Expansion unit");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut draft.has_pc8033, false, "None");
+                    ui.radio_value(&mut draft.has_pc8033, true, "PC-8033");
+                });
+
+                ui.add_space(24.0);
                 ui.heading("Peripherals");
                 ui.add_space(8.0);
                 ui.checkbox(&mut draft.has_printer, "Printer");
                 ui.checkbox(&mut draft.has_cassette, "Cassette recorder");
+                // The disk unit needs a PC-8033 and its firmware. It is shown unchecked without them, but keeps its
+                // setting for when they are there.
+                let missing = if !draft.has_pc8033 {
+                    Some("Needs a PC-8033")
+                } else if draft.rom_paths[Kind::DiskUnit as usize].trim().is_empty() {
+                    Some("Needs the disk unit ROM")
+                } else {
+                    None
+                };
+                ui.horizontal(|ui| match missing {
+                    None => {
+                        ui.checkbox(&mut draft.has_disk_unit, "Disk unit");
+                    }
+                    Some(reason) => {
+                        ui.add_enabled(false, egui::Checkbox::new(&mut false, "Disk unit"));
+                        ui.weak(reason);
+                    }
+                });
             });
         });
         self.keep_window_size("Settings", size);
@@ -829,6 +940,111 @@ impl App {
         self.is_cassette_window_open = is_open;
     }
 
+    /// Shows the drives of the disk unit: the disk in each one, with the buttons to open, save and eject it.
+    fn show_disk_window(&mut self, ctx: &Context) {
+        const SIZE: Vec2 = vec2(420.0, 150.0);
+
+        let mut is_open = self.is_disk_window_open;
+        let placement = self.window_placement(ctx, "Disk unit", SIZE, SIZE);
+        let size = show_window(ctx, "Disk unit", &placement, &mut is_open, |ui| {
+            for drive in 0..DRIVES {
+                if drive > 0 {
+                    ui.separator();
+                }
+                let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
+                let drive_state = unit.drive(drive);
+                let name = match (&self.disk_paths[drive], drive_state.disk()) {
+                    (_, None) => "No disk".to_string(),
+                    (Some(path), Some(_)) => {
+                        path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                    }
+                    (None, Some(_)) => "Disk".to_string(),
+                };
+                let modified = if drive_state.is_modified() { " *" } else { "" };
+                let has_disk = drive_state.disk().is_some();
+                let mut is_protected = drive_state.is_write_protected();
+                let is_motor_on = drive_state.is_motor_on();
+
+                let mut action = None;
+                ui.horizontal(|ui| {
+                    ui.label(format!("Drive {}", drive + 1));
+                    ui.strong(format!("{name}{modified}"));
+                    ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Open…").clicked() {
+                        action = Some(DiskAction::Open);
+                    }
+                    ui.add_enabled_ui(has_disk, |ui| {
+                        if ui.button("Save as…").clicked() {
+                            action = Some(DiskAction::Save);
+                        }
+                        if ui.button("Eject").clicked() {
+                            action = Some(DiskAction::Eject);
+                        }
+                        if ui.checkbox(&mut is_protected, "Write-protected").changed() {
+                            action = Some(DiskAction::Protect(is_protected));
+                        }
+                    });
+                });
+                if let Some(action) = action {
+                    self.apply_disk_action(ui.ctx(), drive, action);
+                }
+            }
+        });
+        self.keep_window_size("Disk unit", size);
+        if !is_open {
+            self.window_positions.remove("Disk unit");
+        }
+        self.is_disk_window_open = is_open;
+    }
+
+    /// Carries out what the user asked of a drive. The dialogs are not attached to the main window, which would come
+    /// in front of the window of the disk unit, and that window is brought back to the front after them.
+    fn apply_disk_action(&mut self, ctx: &Context, drive: usize, action: DiskAction) {
+        match action {
+            DiskAction::Open => {
+                let dialog = rfd::FileDialog::new().set_title("Open a disk image");
+                let path = dialog.add_filter("D88 image", &disks::EXTENSIONS).pick_file();
+                focus_window(ctx, "Disk unit");
+                if let Some(path) = path {
+                    self.open_disk(drive, &path);
+                }
+            }
+            DiskAction::Save => {
+                let name = self.disk_paths[drive].as_ref().and_then(|path| path.file_name());
+                let name =
+                    name.map_or("disk.d88".into(), |name| name.to_string_lossy().into_owned());
+                let dialog = rfd::FileDialog::new().set_title("Save the disk as an image");
+                let dialog = dialog.add_filter("D88 image", &disks::EXTENSIONS);
+                let path = dialog.set_file_name(name).save_file();
+                focus_window(ctx, "Disk unit");
+                let Some(path) = path else { return };
+                let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
+                let drive_state = unit.drive(drive);
+                let Some(disk) = drive_state.disk() else { return };
+                match disks::write(&path, disk) {
+                    Ok(()) => {
+                        drive_state.clear_modified();
+                        self.disk_paths[drive] = Some(path);
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            DiskAction::Eject => {
+                if let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) {
+                    unit.drive(drive).eject();
+                }
+                self.disk_paths[drive] = None;
+            }
+            DiskAction::Protect(is_protected) => {
+                if let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) {
+                    unit.drive(drive).set_write_protected(is_protected);
+                }
+            }
+        }
+    }
+
     /// Saves what the printer has printed as a PDF document that the user selects.
     fn save_paper(&mut self, frame: &eframe::Frame) {
         let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
@@ -944,6 +1160,7 @@ impl eframe::App for App {
         self.show_layout_window(ui.ctx());
         self.show_printer_window(ui.ctx(), frame);
         self.show_cassette_window(ui.ctx(), frame);
+        self.show_disk_window(ui.ctx());
         self.show_error(ui.ctx());
     }
 
@@ -956,6 +1173,9 @@ impl eframe::App for App {
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
             has_32_kb: self.configuration.ram == Ram::Kb32,
+            has_pc8033: self.has_pc8033(),
+            has_disk_unit: self.has_disk_unit,
+            disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
             has_keycaps: self.has_keycaps,
             key_bindings: self.keyboard.borrow().bindings(),
             window_sizes: self
@@ -981,6 +1201,15 @@ struct Placement {
     is_visible: bool,
     size: Vec2,
     min_size: Vec2,
+}
+
+/// What the user asks of a drive of the disk unit.
+#[derive(Clone, Copy)]
+enum DiskAction {
+    Open,
+    Save,
+    Eject,
+    Protect(bool),
 }
 
 /// Shows a window of its own beside the main one, until the user closes it. Where the host cannot open one, it is
@@ -1185,7 +1414,7 @@ mod tests {
 
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths = [path(&program), path(&font)];
+        draft.rom_paths = [path(&program), path(&font), String::new()];
         draft.has_printer = true;
         window.run_steps(5);
         click(&mut window, "Cancel");
@@ -1193,7 +1422,7 @@ mod tests {
 
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths = [path(&font), path(&font)];
+        draft.rom_paths = [path(&font), path(&font), String::new()];
         draft.has_printer = true;
         window.run_steps(5);
         click(&mut window, "OK");
@@ -1241,7 +1470,7 @@ mod tests {
             click(&mut window, "Machine");
         }
         click(&mut window, "Settings…");
-        assert_eq!(2, window.query_all_by_label("Browse…").count());
+        assert_eq!(3, window.query_all_by_label("Browse…").count());
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
 
@@ -1324,5 +1553,53 @@ mod tests {
         assert!(window.state().is_layout_window_open);
         window.get_by_label_contains("Click a key to view and edit");
         click(&mut window, "Reset to defaults");
+    }
+
+    /// A disk unit is connected to the PC-8033 once its firmware is chosen, takes disk images in its drives, and
+    /// stays as it is when the machine is powered on again.
+    #[test]
+    fn disk_unit() {
+        use hacchi::disk::{d88, Disk};
+
+        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
+        window.state_mut().open_settings(&egui::Context::default());
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.rom_paths[2] = firmware.path().display().to_string();
+        draft.has_pc8033 = true;
+        draft.has_disk_unit = true;
+        window.run_steps(5);
+        click(&mut window, "OK");
+        assert!(window.state().error.is_none());
+        assert_eq!(Some(Expansion::Pc8033), window.state().configuration.expansion);
+        assert!(window.state_mut().machine.as_mut().unwrap().disk_unit().is_some());
+
+        // A disk image goes to the first drive.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("system.d88");
+        std::fs::write(&path, d88::write(&Disk::unformatted(84))).unwrap();
+        window.state_mut().open_roms([path.clone()]);
+        window.run_steps(5);
+        assert!(window.state().is_disk_window_open);
+        window.get_by_label("system.d88");
+        window.get_by_label("No disk");
+
+        window.state_mut().power_on();
+        let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
+        assert!(unit.drive(0).disk().is_some());
+
+        // Each drive has its buttons.
+        window.query_all_by_label("Eject").next().unwrap().click();
+        window.run_steps(5);
+        let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
+        assert!(unit.drive(0).disk().is_none());
+        assert_eq!(2, window.query_all_by_label("No disk").count());
+
+        // Without a PC-8033, there is no disk unit.
+        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().settings_draft.as_mut().unwrap().has_pc8033 = false;
+        window.run_steps(5);
+        click(&mut window, "OK");
+        assert!(window.state_mut().machine.as_mut().unwrap().disk_unit().is_none());
     }
 }

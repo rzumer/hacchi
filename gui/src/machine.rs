@@ -1,6 +1,7 @@
 //! The synchronization of the machine with real time.
 
 use crate::roms::Roms;
+use hacchi::disk_unit::{Pc8031, DRIVES, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{Configuration, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
@@ -127,6 +128,42 @@ impl Machine {
                 PrinterSwitch::TopOfForm => printer.press_top_of_form(),
             }
         }
+    }
+
+    /// Returns the disk unit, if one is connected to the PC-8033 of the machine.
+    pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
+        self.pc8001.disk_unit()
+    }
+
+    /// Disconnects the disk unit, if any, and returns it.
+    pub fn take_disk_unit(&mut self) -> Option<Pc8031> {
+        self.pc8001.disconnect_disk_unit()
+    }
+
+    /// Connects a disk unit, which only works if the machine has a PC-8033. Returns whether it did.
+    pub fn connect_disk_unit(&mut self, unit: Pc8031) -> bool {
+        self.pc8001.connect_disk_unit(unit).is_ok()
+    }
+
+    /// Connects a disk unit with the given firmware, or disconnects it if there is none. A unit with other firmware
+    /// is replaced by a new one, which takes its disks.
+    pub fn set_disk_unit(&mut self, firmware: Option<&[u8; DISK_UNIT_ROM_SIZE]>) {
+        let Some(firmware) = firmware else {
+            self.take_disk_unit();
+            return;
+        };
+        if self.disk_unit().is_some_and(|unit| unit.rom() == firmware.as_slice()) {
+            return;
+        }
+        let mut unit = Pc8031::new(firmware);
+        if let Some(mut old) = self.take_disk_unit() {
+            for drive in 0..DRIVES {
+                if let Some(disk) = old.drive(drive).eject() {
+                    unit.drive(drive).insert(disk);
+                }
+            }
+        }
+        self.connect_disk_unit(unit);
     }
 
     /// Removes and returns what the printer has printed since the last call.
