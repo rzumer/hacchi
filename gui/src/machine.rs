@@ -1,8 +1,10 @@
 //! The synchronization of the machine with real time.
 
+use crate::app::PrinterPort;
 use crate::roms::Roms;
 use hacchi::disk_unit::{Pc8031, DRIVES, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{Configuration, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
+use hacchi::printer::{Mark, Pc8023};
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
 
@@ -114,14 +116,22 @@ impl Machine {
         }
     }
 
-    /// Returns whether the printer is selected, if one is connected.
-    pub fn is_printer_selected(&mut self) -> Option<bool> {
-        self.pc8001.printer().map(|printer| printer.is_selected())
+    /// Returns the printer on a port, if one is connected.
+    fn printer(&mut self, port: PrinterPort) -> Option<&mut Pc8023> {
+        match port {
+            PrinterPort::Machine => self.pc8001.printer(),
+            PrinterPort::DiskUnit => self.pc8001.disk_unit().and_then(Pc8031::printer),
+        }
     }
 
-    /// Presses a switch of the printer, if one is connected.
-    pub fn press_printer_switch(&mut self, switch: PrinterSwitch) {
-        if let Some(printer) = self.pc8001.printer() {
+    /// Returns whether the printer on a port is selected, if one is connected.
+    pub fn is_printer_selected(&mut self, port: PrinterPort) -> Option<bool> {
+        self.printer(port).map(|printer| printer.is_selected())
+    }
+
+    /// Presses a switch of the printer on a port, if one is connected.
+    pub fn press_printer_switch(&mut self, port: PrinterPort, switch: PrinterSwitch) {
+        if let Some(printer) = self.printer(port) {
             match switch {
                 PrinterSwitch::Select => printer.press_select(),
                 PrinterSwitch::LineFeed => printer.press_line_feed(),
@@ -166,9 +176,24 @@ impl Machine {
         self.connect_disk_unit(unit);
     }
 
-    /// Removes and returns what the printer has printed since the last call.
-    pub fn take_printed(&mut self) -> Vec<hacchi::printer::Mark> {
-        self.pc8001.printer().map(|printer| printer.take_output()).unwrap_or_default()
+    /// Returns whether a printer is connected to the disk unit.
+    pub fn has_disk_unit_printer(&mut self) -> bool {
+        self.printer(PrinterPort::DiskUnit).is_some()
+    }
+
+    /// Connects a printer to the disk unit, or disconnects it. Without a disk unit, this does nothing.
+    pub fn set_disk_unit_printer(&mut self, is_connected: bool) {
+        let Some(unit) = self.disk_unit() else { return };
+        match (is_connected, unit.printer().is_some()) {
+            (true, false) => unit.connect_printer(),
+            (false, true) => unit.disconnect_printer(),
+            _ => {}
+        }
+    }
+
+    /// Removes and returns what the printer on a port has printed since the last call.
+    pub fn take_printed(&mut self, port: PrinterPort) -> Vec<Mark> {
+        self.printer(port).map(|printer| printer.take_output()).unwrap_or_default()
     }
 
     /// Returns the color of each dot of the picture.

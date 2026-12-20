@@ -77,6 +77,8 @@ struct Settings {
     /// Whether a disk unit is connected to the PC-8033, and the location of its firmware.
     has_disk_unit: bool,
     disk_unit_rom: Option<PathBuf>,
+    /// Whether a printer is connected to the printer port of the disk unit.
+    has_disk_unit_printer: bool,
     /// Whether the keyboard of the machine is shown under the picture.
     has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
@@ -98,6 +100,7 @@ impl Default for Settings {
             has_pc8033: false,
             has_disk_unit: false,
             disk_unit_rom: None,
+            has_disk_unit_printer: false,
             has_keycaps: false,
             key_bindings: Vec::new(),
             window_sizes: Vec::new(),
@@ -114,6 +117,48 @@ struct SettingsDraft {
     has_printer: bool,
     has_cassette: bool,
     has_disk_unit: bool,
+    has_disk_unit_printer: bool,
+}
+
+/// The printer ports that a printer can be connected to.
+#[derive(Clone, Copy)]
+pub enum PrinterPort {
+    Machine,
+    DiskUnit,
+}
+
+impl PrinterPort {
+    const ALL: [Self; 2] = [Self::Machine, Self::DiskUnit];
+
+    /// Returns the title of the window of the printer.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Machine => "Printer",
+            Self::DiskUnit => "Disk unit printer",
+        }
+    }
+
+    /// Returns the label of the menu item that shows that window.
+    fn show_label(self) -> &'static str {
+        match self {
+            Self::Machine => "Show the printer…",
+            Self::DiskUnit => "Show the disk unit printer…",
+        }
+    }
+}
+
+/// What a printer has printed since its paper was last torn off, and its window.
+struct Printout {
+    paper: Paper,
+    is_window_open: bool,
+    /// When the printer last printed something, which opens its window when it begins again after a pause.
+    last_print: Option<Instant>,
+}
+
+impl Default for Printout {
+    fn default() -> Self {
+        Self { paper: Paper::new(), is_window_open: false, last_print: None }
+    }
 }
 
 /// The state of the window.
@@ -128,17 +173,15 @@ pub struct App {
     audio: Option<Audio>,
     is_muted: bool,
     has_printer: bool,
-    /// What the printer has printed since its paper was last torn off.
-    paper: Paper,
-    is_printer_window_open: bool,
-    /// When the printer last printed something, which opens its window when it begins again after a pause.
-    last_print: Option<Instant>,
     has_cassette: bool,
     cassette: Cassette,
     /// The hardware of the machine that stays the same while it runs.
     configuration: Configuration,
     is_cassette_window_open: bool,
     has_disk_unit: bool,
+    has_disk_unit_printer: bool,
+    /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
+    printouts: [Printout; 2],
     /// The image that the disk in each drive was read from or last saved to, if any.
     disk_paths: [Option<PathBuf>; DRIVES],
     is_disk_window_open: bool,
@@ -193,9 +236,6 @@ impl App {
             audio,
             is_muted: settings.is_muted,
             has_printer: settings.has_printer,
-            paper: Paper::new(),
-            is_printer_window_open: false,
-            last_print: None,
             has_cassette: settings.has_cassette,
             configuration: Configuration {
                 ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
@@ -204,6 +244,8 @@ impl App {
             cassette: Cassette::default(),
             is_cassette_window_open: false,
             has_disk_unit: settings.has_disk_unit,
+            has_disk_unit_printer: settings.has_disk_unit_printer,
+            printouts: Default::default(),
             disk_paths: Default::default(),
             is_disk_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
@@ -288,6 +330,7 @@ impl App {
                 self.has_printer = machine.has_printer();
                 // The disks of the state come without the names of their images.
                 self.has_disk_unit = machine.disk_unit().is_some();
+                self.has_disk_unit_printer = machine.has_disk_unit_printer();
                 self.disk_paths = Default::default();
                 // The state has the sample rate of the host that saved it.
                 if let Some(audio) = &self.audio {
@@ -359,6 +402,7 @@ impl App {
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
             has_disk_unit: self.has_disk_unit,
+            has_disk_unit_printer: self.has_disk_unit_printer,
         });
     }
 
@@ -387,7 +431,8 @@ impl App {
         }
 
         (self.has_printer, self.has_cassette) = (draft.has_printer, draft.has_cassette);
-        self.has_disk_unit = draft.has_disk_unit;
+        (self.has_disk_unit, self.has_disk_unit_printer) =
+            (draft.has_disk_unit, draft.has_disk_unit_printer);
         self.connect_peripherals();
 
         if !errors.is_empty() {
@@ -407,6 +452,21 @@ impl App {
         ui.add_enabled_ui(can_connect, |ui| {
             if ui.checkbox(&mut self.has_disk_unit, "Disk unit").changed() {
                 self.connect_peripherals();
+            }
+        });
+        ui.add_enabled_ui(can_connect && self.has_disk_unit, |ui| {
+            if ui.checkbox(&mut self.has_disk_unit_printer, "Disk unit printer").changed() {
+                self.connect_peripherals();
+            }
+        });
+    }
+
+    /// Shows the button that opens the window of a printer, if it is connected.
+    fn show_printer_button(&mut self, ui: &mut Ui, port: PrinterPort) {
+        ui.add_enabled_ui(self.is_printer_connected(port), |ui| {
+            if ui.button(port.show_label()).clicked() {
+                focus_window(ui.ctx(), port.title());
+                self.printouts[port as usize].is_window_open = true;
             }
         });
     }
@@ -451,6 +511,7 @@ impl App {
         let Some(machine) = &mut self.machine else { return };
         machine.set_printer(self.has_printer);
         machine.set_disk_unit(firmware);
+        machine.set_disk_unit_printer(self.has_disk_unit_printer);
         if machine.disk_unit().is_none() {
             self.disk_paths = Default::default();
         }
@@ -555,12 +616,8 @@ impl App {
             ui.menu_button("Peripherals", |ui| {
                 self.show_peripherals(ui);
                 ui.separator();
-                ui.add_enabled_ui(self.has_printer, |ui| {
-                    if ui.button("Show the printer…").clicked() {
-                        focus_window(ui.ctx(), "Printer");
-                        self.is_printer_window_open = true;
-                    }
-                });
+                // The windows are listed in the order of the peripherals above.
+                self.show_printer_button(ui, PrinterPort::Machine);
                 ui.add_enabled_ui(self.has_cassette, |ui| {
                     if ui.button("Show the cassette recorder…").clicked() {
                         focus_window(ui.ctx(), "Cassette recorder");
@@ -574,6 +631,7 @@ impl App {
                         self.is_disk_window_open = true;
                     }
                 });
+                self.show_printer_button(ui, PrinterPort::DiskUnit);
             });
 
             ui.menu_button("Keyboard", |ui| {
@@ -749,6 +807,14 @@ impl App {
                         ui.weak(reason);
                     }
                 });
+                ui.add_enabled_ui(missing.is_none() && draft.has_disk_unit, |ui| {
+                    ui.indent("disk unit", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut draft.has_disk_unit_printer, "Printer");
+                            ui.weak("PC-8023 on the disk unit's port");
+                        });
+                    });
+                });
             });
         });
         self.keep_window_size("Settings", size);
@@ -822,17 +888,29 @@ impl App {
         self.is_layout_window_open = is_open;
     }
 
-    /// Shows what the printer has printed, which can be saved or torn off.
-    fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let mut is_open = self.is_printer_window_open && self.has_printer;
+    /// Returns whether a printer is connected to a port.
+    fn is_printer_connected(&mut self, port: PrinterPort) -> bool {
+        match port {
+            PrinterPort::Machine => self.has_printer,
+            PrinterPort::DiskUnit => {
+                self.machine.as_mut().is_some_and(Machine::has_disk_unit_printer)
+            }
+        }
+    }
+
+    /// Shows what a printer has printed, which can be saved or torn off.
+    fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame, port: PrinterPort) {
+        let title = port.title();
+        let mut is_open =
+            self.printouts[port as usize].is_window_open && self.is_printer_connected(port);
         // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
         const SIZE: Vec2 = vec2(440.0, 600.0);
-        let placement = self.window_placement(ctx, "Printer", SIZE, vec2(300.0, 300.0));
-        let size = show_window(ctx, "Printer", &placement, &mut is_open, |ui| {
+        let placement = self.window_placement(ctx, title, SIZE, vec2(300.0, 300.0));
+        let size = show_window(ctx, title, &placement, &mut is_open, |ui| {
             ui.horizontal(|ui| {
                 // The control panel: the SEL lamp, which is green while the printer is selected, and the switches.
                 if let Some(machine) = &mut self.machine {
-                    if let Some(is_selected) = machine.is_printer_selected() {
+                    if let Some(is_selected) = machine.is_printer_selected(port) {
                         let (lamp, _) =
                             ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
                         let color = if is_selected {
@@ -848,18 +926,18 @@ impl App {
                         ];
                         for (label, switch) in switches {
                             if ui.button(label).clicked() {
-                                machine.press_printer_switch(switch);
+                                machine.press_printer_switch(port, switch);
                             }
                         }
                         ui.separator();
                     }
                 }
-                ui.add_enabled_ui(!self.paper.is_empty(), |ui| {
+                ui.add_enabled_ui(!self.printouts[port as usize].paper.is_empty(), |ui| {
                     if ui.button("Save…").clicked() {
-                        self.save_paper(frame);
+                        self.save_paper(frame, port);
                     }
                     if ui.button("Tear off").clicked() {
-                        self.paper.clear();
+                        self.printouts[port as usize].paper.clear();
                     }
                 });
             });
@@ -867,14 +945,14 @@ impl App {
             // A whole sheet fits in the window, and the last one stays in view.
             let height = ui.available_height();
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                self.paper.show(ui, height);
+                self.printouts[port as usize].paper.show(ui, height);
             });
         });
-        self.keep_window_size("Printer", size);
+        self.keep_window_size(title, size);
         if !is_open {
-            self.window_positions.remove("Printer");
+            self.window_positions.remove(title);
         }
-        self.is_printer_window_open = is_open;
+        self.printouts[port as usize].is_window_open = is_open;
     }
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
@@ -1045,12 +1123,12 @@ impl App {
         }
     }
 
-    /// Saves what the printer has printed as a PDF document that the user selects.
-    fn save_paper(&mut self, frame: &eframe::Frame) {
+    /// Saves what a printer has printed as a PDF document that the user selects.
+    fn save_paper(&mut self, frame: &eframe::Frame, port: PrinterPort) {
         let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
         let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
         let Some(path) = dialog.save_file() else { return };
-        if let Err(error) = std::fs::write(&path, self.paper.pdf()) {
+        if let Err(error) = std::fs::write(&path, self.printouts[port as usize].paper.pdf()) {
             self.error = Some(format!("{} cannot be written: {error}.", path.display()));
         }
     }
@@ -1100,15 +1178,18 @@ impl eframe::App for App {
         let recorder = self.has_cassette.then_some(&mut self.cassette.recorder);
         let is_updated = machine.run_until(now, recorder);
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
-        let marks = machine.take_printed();
-        if !marks.is_empty() {
-            // The window of the printer opens when it begins to print, but stays closed if the user closes it while
-            // it prints.
-            let is_beginning = self.last_print.is_none_or(|time| now - time > PRINT_PAUSE);
-            self.is_printer_window_open |= is_beginning;
-            self.last_print = Some(now);
+        for port in PrinterPort::ALL {
+            let printout = &mut self.printouts[port as usize];
+            let marks = machine.take_printed(port);
+            if !marks.is_empty() {
+                // The window of a printer opens when it begins to print, but stays closed if the user closes it while
+                // it prints.
+                let is_beginning = printout.last_print.is_none_or(|time| now - time > PRINT_PAUSE);
+                printout.is_window_open |= is_beginning;
+                printout.last_print = Some(now);
+            }
+            printout.paper.extend(marks);
         }
-        self.paper.extend(marks);
         let samples = machine.take_samples();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             audio.play(&samples);
@@ -1158,7 +1239,9 @@ impl eframe::App for App {
         );
         self.show_settings_window(ui.ctx());
         self.show_layout_window(ui.ctx());
-        self.show_printer_window(ui.ctx(), frame);
+        for port in PrinterPort::ALL {
+            self.show_printer_window(ui.ctx(), frame, port);
+        }
         self.show_cassette_window(ui.ctx(), frame);
         self.show_disk_window(ui.ctx());
         self.show_error(ui.ctx());
@@ -1175,6 +1258,7 @@ impl eframe::App for App {
             has_32_kb: self.configuration.ram == Ram::Kb32,
             has_pc8033: self.has_pc8033(),
             has_disk_unit: self.has_disk_unit,
+            has_disk_unit_printer: self.has_disk_unit_printer,
             disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
             has_keycaps: self.has_keycaps,
             key_bindings: self.keyboard.borrow().bindings(),
@@ -1500,7 +1584,10 @@ mod tests {
         window.get_by_label("Tear off");
         // The SEL switch deselects the printer, which is selected once connected, and LF then feeds the paper.
         click(&mut window, "SEL");
-        assert_eq!(Some(false), window.state_mut().machine.as_mut().unwrap().is_printer_selected());
+        assert_eq!(
+            Some(false),
+            window.state_mut().machine.as_mut().unwrap().is_printer_selected(PrinterPort::Machine)
+        );
         click(&mut window, "LF");
         click(&mut window, "TOF");
         // What it has printed is drawn on the paper, until the paper is torn off.
@@ -1515,11 +1602,11 @@ mod tests {
             is_hiragana: false,
             is_proportional: false,
         };
-        window.state_mut().paper.extend([mark]);
+        window.state_mut().printouts[PrinterPort::Machine as usize].paper.extend([mark]);
         window.run_steps(5);
         click(&mut window, "Tear off");
-        assert!(window.state().paper.is_empty());
-        window.state_mut().is_printer_window_open = false;
+        assert!(window.state().printouts[PrinterPort::Machine as usize].paper.is_empty());
+        window.state_mut().printouts[PrinterPort::Machine as usize].is_window_open = false;
         window.run_steps(5);
 
         // The cassette recorder has its buttons once it is connected.
@@ -1568,9 +1655,11 @@ mod tests {
         draft.rom_paths[2] = firmware.path().display().to_string();
         draft.has_pc8033 = true;
         draft.has_disk_unit = true;
+        draft.has_disk_unit_printer = true;
         window.run_steps(5);
         click(&mut window, "OK");
         assert!(window.state().error.is_none());
+        assert!(window.state_mut().machine.as_mut().unwrap().has_disk_unit_printer());
         assert_eq!(Some(Expansion::Pc8033), window.state().configuration.expansion);
         assert!(window.state_mut().machine.as_mut().unwrap().disk_unit().is_some());
 
