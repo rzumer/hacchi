@@ -1,0 +1,739 @@
+//! The commands that read and write tracks, in their execution phase.
+
+use super::{delay, msr, st0, st1, st2, Command, DriveSet, Phase, Upd765a};
+use crate::disk::{crc, mark, Density, TrackByte};
+
+/// The longest a data address mark can come after an ID field, in bytes: Gap 2 and the sync bytes, with a margin for
+/// the jitter of a write splice. No document gives it.
+const DATA_MARK_WINDOW: usize = 43;
+
+/// What a command that reads or writes a track is doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub(super) enum Stage {
+    /// Waiting for the head to load, for the given number of cycles of the polling and then clock periods.
+    HeadLoad { periods: u32, clocks: u32 },
+    /// Waiting for the index hole, before a format or a track read.
+    Index,
+    /// Looking for an ID address mark, after the given number of A1 bytes with a missing clock.
+    IdMark(u8),
+    /// Reading an ID field and its CRC.
+    IdField(Vec<u8>),
+    /// Looking for a data address mark, for the given number of bytes so far, after the given number of A1 bytes.
+    DataMark { bytes: usize, syncs: u8 },
+    /// Transferring a data field and its CRC, of which the given number of bytes is left, and of which the given
+    /// number goes to the processor.
+    Data { left: usize, transferred: usize },
+    /// Writing bytes, from the given list, of which the given number is done.
+    Writing { bytes: Vec<Output>, done: usize },
+    /// Waiting for the end of the execution phase, for the given number of clock periods.
+    Ending(u32),
+}
+
+/// A byte that a write records, or takes from the processor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub(super) enum Output {
+    Byte(TrackByte),
+    /// A byte from the processor, which the field that is being written goes on with.
+    Processor,
+    /// A byte cell that is left as it is.
+    Skip,
+    /// The beginning of the bytes that the CRC covers.
+    CrcStart,
+    /// The first and the second byte of the CRC.
+    Crc(u8),
+}
+
+/// A command that reads or writes a track, in its execution phase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub(super) struct Execution {
+    pub(super) command: Command,
+    pub(super) unit: u8,
+    pub(super) head: u8,
+    pub(super) density: Density,
+    pub(super) is_multitrack: bool,
+    pub(super) is_skipping: bool,
+    /// The ID register, which holds the sector to look for: C, H, R and N.
+    pub(super) id: [u8; 4],
+    /// The last parameters: EOT, GPL and DTL, or SC, GPL and D for Format, or EOT, GPL and STP for Scan.
+    pub(super) parameters: [u8; 3],
+    st0: u8,
+    st1: u8,
+    st2: u8,
+    pub(super) stage: Stage,
+    /// The index pulses seen since the search for the current sector began, and the last level of the pulse.
+    pub(super) index_pulses: u8,
+    pub(super) was_index: bool,
+    /// The position of the last byte cell that was processed.
+    pub(super) position: Option<usize>,
+    /// The bytes of the field that is being read or written, for its CRC.
+    pub(super) field: Vec<u8>,
+    /// Whether the last byte that the controller gave or asked for is still waiting for the processor.
+    pub(super) is_waiting: bool,
+    /// Whether the processor ended the transfer with TC.
+    pub(super) has_ended: bool,
+    /// Whether an ID address mark was found since the search for the current sector began.
+    pub(super) has_found_id: bool,
+    /// Whether the data address mark of the current sector is not the one that the command reads, which ends it after
+    /// the sector (control mark).
+    pub(super) is_control_mark: bool,
+    /// The number of sectors that a track read has gone through.
+    pub(super) sectors: u16,
+    /// Whether the data of the current sector meets the condition of a scan so far, and whether it is equal.
+    pub(super) scan: (bool, bool),
+}
+
+/// Returns the size of the data field of a sector from its size code, which goes up to 32768 bytes (roudoudou,
+/// episode 5).
+fn sector_size(n: u8) -> usize {
+    128 << n.min(8)
+}
+
+/// Returns the number of cycles of the polling that a value of Specify gives for one of its units, in which 0 counts as
+/// the largest value, as it does for the step rate. No source says what 0 does for the head load and unload times.
+fn periods(value: u8, unit: u32, largest: u32) -> u32 {
+    if value == 0 {
+        largest * unit
+    } else {
+        u32::from(value) * unit
+    }
+}
+
+impl Upd765a {
+    /// Starts a command that reads or writes a track.
+    pub(super) fn start_execution(
+        &mut self,
+        command: Command,
+        bytes: &[u8],
+        drives: &mut impl DriveSet,
+    ) {
+        let unit = bytes[1] & 0b11;
+        let head = bytes[1] >> 2 & 1;
+        let mut execution = Execution {
+            command,
+            unit,
+            head,
+            density: if bytes[0] & 0x40 != 0 { Density::Mfm } else { Density::Fm },
+            is_multitrack: bytes[0] & 0x80 != 0 && command != Command::ReadTrack,
+            is_skipping: bytes[0] & 0x20 != 0,
+            id: self.last_id,
+            parameters: [0; 3],
+            st0: head << 2 | unit,
+            st1: 0,
+            st2: 0,
+            stage: Stage::IdMark(0),
+            index_pulses: 0,
+            was_index: drives.index(unit),
+            position: None,
+            field: Vec::new(),
+            is_waiting: false,
+            has_ended: false,
+            has_found_id: false,
+            is_control_mark: false,
+            sectors: 0,
+            scan: (true, true),
+        };
+        match command {
+            Command::ReadId => {}
+            Command::Format => {
+                execution.id[3] = bytes[2];
+                execution.parameters.copy_from_slice(&bytes[3..6]);
+            }
+            _ => {
+                execution.id.copy_from_slice(&bytes[2..6]);
+                execution.parameters.copy_from_slice(&bytes[6..9]);
+            }
+        }
+
+        // A drive that is not ready ends the command at once with NR (Kevin Thacker, `fdc_gen`, rc_command), except
+        // Read ID, which NEC's controller ends with a missing address mark and the last ID register (read_id_nr).
+        if !drives.is_ready(unit) {
+            if command == Command::ReadId {
+                execution.st0 |= st0::ABNORMAL;
+                execution.st1 |= st1::MA;
+            } else {
+                execution.st0 |= st0::ABNORMAL | st0::NR;
+            }
+            self.finish(execution, 0);
+            return;
+        }
+        if (command.is_write() || command == Command::Format) && drives.is_write_protected(unit) {
+            execution.st0 |= st0::ABNORMAL;
+            execution.st1 |= st1::NW;
+            self.finish(execution, 0);
+            return;
+        }
+
+        // The head loads, unless it still is from the last command (roudoudou, episode 3). The head load time counts
+        // periods of 2 ms at 8 MHz.
+        let is_loaded = self.head_unload_countdown.take().is_some();
+        let periods = if is_loaded { 0 } else { periods(self.head_load, 2, 128) };
+        execution.stage = Stage::HeadLoad { periods, clocks: delay::LOADED_HEAD };
+        self.status = msr::CB | if self.is_non_dma { msr::EXM } else { 0 };
+        if !command.is_write() && command != Command::Format && !command.is_scan() {
+            self.status |= msr::DIO;
+        }
+        self.phase = Phase::Execution(Box::new(execution));
+    }
+
+    /// Advances the execution phase by a clock period.
+    pub(super) fn execute(&mut self, drives: &mut impl DriveSet, is_cycle_start: bool) {
+        let Phase::Execution(execution) =
+            std::mem::replace(&mut self.phase, Phase::Command(Vec::new()))
+        else {
+            return;
+        };
+        let mut execution = *execution;
+
+        match &mut execution.stage {
+            Stage::HeadLoad { periods, clocks } => {
+                if *periods > 0 {
+                    *periods -= u32::from(is_cycle_start);
+                } else if *clocks > 0 {
+                    *clocks -= 1;
+                } else {
+                    execution.stage = match execution.command {
+                        Command::Format | Command::ReadTrack => Stage::Index,
+                        _ => Stage::IdMark(0),
+                    };
+                    execution.was_index = drives.index(execution.unit);
+                    execution.position = drives.position(execution.unit, execution.density);
+                }
+                self.phase = Phase::Execution(Box::new(execution));
+                return;
+            }
+            Stage::Ending(clocks) => {
+                *clocks = clocks.saturating_sub(1);
+                if *clocks == 0 {
+                    self.end(execution);
+                } else {
+                    self.phase = Phase::Execution(Box::new(execution));
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        let index = drives.index(execution.unit);
+        if index && !execution.was_index && !self.on_index(&mut execution) {
+            return;
+        }
+        execution.was_index = index;
+
+        let position = drives.position(execution.unit, execution.density);
+        if position != execution.position {
+            execution.position = position;
+            if position.is_some() && !self.on_byte(&mut execution, drives) {
+                return;
+            }
+        }
+        self.phase = Phase::Execution(Box::new(execution));
+    }
+
+    /// Handles the beginning of an index pulse. Returns whether the command goes on.
+    fn on_index(&mut self, execution: &mut Execution) -> bool {
+        match execution.stage {
+            Stage::Index if execution.command == Command::Format => {
+                execution.stage = Stage::Writing { bytes: self.format_outputs(execution), done: 0 };
+                true
+            }
+            Stage::Index => {
+                execution.stage = Stage::IdMark(0);
+                true
+            }
+            // A format ends at the next index pulse.
+            Stage::Writing { .. } if execution.command == Command::Format => {
+                self.finish(execution.clone(), delay::RESULT);
+                false
+            }
+            // Index pulses only count while a sector is looked for (okuyam2y, pull request 243). The search fails at
+            // the second one (1984, p. 6-9).
+            Stage::IdMark(_) | Stage::IdField(_) | Stage::DataMark { .. } => {
+                execution.index_pulses += 1;
+                if execution.index_pulses < 2 {
+                    return true;
+                }
+                execution.st0 |= st0::ABNORMAL;
+                execution.st1 |= if execution.has_found_id { st1::ND } else { st1::MA };
+                if execution.command == Command::ReadId && execution.has_found_id {
+                    execution.st1 |= st1::MA;
+                }
+                self.finish(execution.clone(), 0);
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// Handles a byte cell that passes under the head. Returns whether the command goes on.
+    fn on_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) -> bool {
+        let (unit, head, density) = (execution.unit, execution.head, execution.density);
+        if let Stage::Writing { bytes, done } = &mut execution.stage {
+            let output = bytes[*done];
+            *done += 1;
+            let next = bytes.get(*done).copied();
+            match output {
+                Output::Byte(byte) => {
+                    execution.field.push(byte.value);
+                    drives.write(unit, head, density, byte);
+                }
+                Output::Processor => {
+                    // A processor that did not provide its byte in time overruns the write. After TC, zeros fill the
+                    // rest of the field (1982, p. 471).
+                    if execution.is_waiting {
+                        execution.st0 |= st0::ABNORMAL;
+                        execution.st1 |= st1::OR;
+                        self.status &= !msr::RQM;
+                        self.finish(execution.clone(), delay::RESULT);
+                        return false;
+                    }
+                    let value = if execution.has_ended { 0 } else { self.data };
+                    if execution.command == Command::Format {
+                        // The bytes of the processor are C, H, R and N, after the address mark.
+                        let mark_length = if density == Density::Mfm { 4 } else { 1 };
+                        execution.id[(execution.field.len() - mark_length).min(3)] = value;
+                    }
+                    execution.field.push(value);
+                    drives.write(unit, head, density, TrackByte { value, is_mark: false });
+                }
+                Output::Skip => {}
+                Output::CrcStart => {
+                    execution.field.clear();
+                    return self.on_byte(execution, drives);
+                }
+                Output::Crc(index) => {
+                    let value =
+                        crc(execution.field.iter().copied()).to_be_bytes()[usize::from(index)];
+                    drives.write(unit, head, density, TrackByte { value, is_mark: false });
+                }
+            }
+            if next == Some(Output::Processor) && !execution.has_ended {
+                self.request(execution, false);
+            }
+            if next.is_none() {
+                return self.end_of_write(execution);
+            }
+            return true;
+        }
+
+        let byte = drives.read(unit, head, density);
+        let value = byte.map_or(0, |byte| byte.value);
+        let is_sync = byte.is_some_and(|byte| byte.is_mark && byte.value == mark::MFM_SYNC);
+        let is_fm_mark = density == Density::Fm && byte.is_some_and(|byte| byte.is_mark);
+        match &mut execution.stage {
+            Stage::IdMark(syncs) => {
+                let is_id_mark = if density == Density::Mfm {
+                    *syncs >= 3 && !is_sync && value == mark::ID
+                } else {
+                    is_fm_mark && value == mark::ID
+                };
+                *syncs = if is_sync { *syncs + 1 } else { 0 };
+                if is_id_mark {
+                    execution.stage = Stage::IdField(Vec::with_capacity(6));
+                }
+                true
+            }
+            Stage::IdField(field) => {
+                field.push(value);
+                if field.len() < 6 {
+                    return true;
+                }
+                let field = field.clone();
+                self.on_id(execution, &field)
+            }
+            Stage::DataMark { bytes, syncs } => {
+                *bytes += 1;
+                let mark = if density == Density::Mfm {
+                    (*syncs >= 3 && !is_sync).then_some(value)
+                } else {
+                    is_fm_mark.then_some(value)
+                };
+                *syncs = if is_sync { *syncs + 1 } else { 0 };
+                match mark {
+                    Some(mark::DATA | mark::DELETED_DATA) => {
+                        self.on_data_mark(execution, value == mark::DELETED_DATA)
+                    }
+                    // Another ID field, or none in time, means that the sector has no data field (1984, p. 6-5).
+                    _ if mark.is_some() || *bytes > DATA_MARK_WINDOW => {
+                        execution.st0 |= st0::ABNORMAL;
+                        execution.st1 |= st1::MA;
+                        execution.st2 |= st2::MD;
+                        self.finish(execution.clone(), 0);
+                        false
+                    }
+                    _ => true,
+                }
+            }
+            Stage::Data { left, transferred } => {
+                execution.field.push(value);
+                *left -= 1;
+                let is_data = *left >= 2;
+                if is_data && *transferred > 0 && !execution.has_ended {
+                    *transferred -= 1;
+                    let has_more = *transferred > 0;
+                    if !self.transfer(execution, value, has_more) {
+                        return false;
+                    }
+                }
+                if let Stage::Data { left: 0, .. } = execution.stage {
+                    return self.end_of_sector(execution);
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+
+    /// Gives a byte to the processor, or compares it with one from the processor for a scan. Returns whether the
+    /// command goes on, which it does not after an overrun.
+    fn transfer(&mut self, execution: &mut Execution, value: u8, has_more: bool) -> bool {
+        if execution.is_waiting {
+            // The processor did not take the last byte, or give the last byte to compare, in time. The command ends
+            // within a few bytes, with the ID register as it was (Kevin Thacker, `fdc_read`, d_ov_d, and `fdc_time`).
+            execution.st0 |= st0::ABNORMAL;
+            execution.st1 |= st1::OR;
+            self.status &= !msr::RQM;
+            self.finish(execution.clone(), delay::RESULT);
+            return false;
+        }
+        if execution.command.is_scan() {
+            // The byte from the processor was asked for with the last one. FF on either side matches (1982, p. 472).
+            let other = self.data;
+            if value != 0xFF && other != 0xFF {
+                let (meets, is_equal) = &mut execution.scan;
+                *is_equal &= value == other;
+                *meets &= match execution.command {
+                    Command::ScanEqual => value == other,
+                    Command::ScanLowOrEqual => value <= other,
+                    _ => value >= other,
+                };
+            }
+            if has_more {
+                self.request(execution, false);
+            }
+        } else {
+            self.data = value;
+            self.request(execution, true);
+        }
+        true
+    }
+
+    /// Asks the processor for a byte, or tells it that one is ready to be read. Without DMA, this raises RQM and INT
+    /// together (NEC, Application Note 8, figure 3). With DMA, the request goes unanswered.
+    fn request(&mut self, execution: &mut Execution, is_read: bool) {
+        execution.is_waiting = true;
+        if self.is_non_dma {
+            self.status = msr::RQM | msr::EXM | msr::CB | if is_read { msr::DIO } else { 0 };
+            self.int = true;
+        }
+    }
+
+    /// Handles an ID field that was just read, with its CRC.
+    fn on_id(&mut self, execution: &mut Execution, field: &[u8]) -> bool {
+        execution.has_found_id = true;
+        let prefix: &[u8] = if execution.density == Density::Mfm {
+            &[0xA1, 0xA1, 0xA1, mark::ID]
+        } else {
+            &[mark::ID]
+        };
+        let is_valid = crc(prefix.iter().chain(field).copied()) == 0;
+        let id = [field[0], field[1], field[2], field[3]];
+        let is_match = id == execution.id;
+
+        match execution.command {
+            // Read ID reports the first ID field without error (1982, p. 472).
+            Command::ReadId if is_valid => {
+                execution.id = id;
+                self.finish(execution.clone(), delay::RESULT);
+                return false;
+            }
+            Command::ReadId => {}
+            // A track read takes every sector as it comes, and notes those that are not the one of its ID register.
+            Command::ReadTrack => {
+                if !is_match {
+                    execution.st1 |= st1::ND;
+                }
+                if !is_valid {
+                    execution.st1 |= st1::DE;
+                }
+                execution.stage = Stage::DataMark { bytes: 0, syncs: 0 };
+                return true;
+            }
+            _ if !is_match => {
+                // A sector with the right number on another cylinder is noted (1982, p. 476).
+                if id[2] == execution.id[2] && id[0] != execution.id[0] {
+                    execution.st2 |= if id[0] == 0xFF { st2::BC } else { st2::WC };
+                }
+            }
+            _ if !is_valid => {
+                execution.st0 |= st0::ABNORMAL;
+                execution.st1 |= st1::DE;
+                self.finish(execution.clone(), 0);
+                return false;
+            }
+            command if command.is_write() => {
+                execution.st2 &= !(st2::WC | st2::BC);
+                execution.stage =
+                    Stage::Writing { bytes: self.data_field_outputs(execution), done: 0 };
+                return true;
+            }
+            _ => {
+                execution.st2 &= !(st2::WC | st2::BC);
+                execution.stage = Stage::DataMark { bytes: 0, syncs: 0 };
+                return true;
+            }
+        }
+        execution.stage = Stage::IdMark(0);
+        true
+    }
+
+    /// Handles a data address mark that follows the ID field of the sector that is looked for.
+    fn on_data_mark(&mut self, execution: &mut Execution, is_deleted: bool) -> bool {
+        let reads_deleted = execution.command == Command::ReadDeletedData;
+        let is_other = is_deleted != reads_deleted && execution.command != Command::ReadTrack
+            || execution.command == Command::ReadTrack && is_deleted;
+        // A sector with the other mark is skipped with SK. Without it, it is read whole, then the command ends after it
+        // with CM (okuyam2y, pull request 201). A scan takes it as its last sector (1982, p. 473).
+        if is_other && execution.is_skipping {
+            if execution.command.is_scan() {
+                execution.st2 |= st2::CM;
+            }
+            return self.next_sector(execution);
+        }
+        execution.is_control_mark = is_other && execution.command != Command::ReadTrack;
+        let mark = if is_deleted { mark::DELETED_DATA } else { mark::DATA };
+        execution.field = if execution.density == Density::Mfm {
+            vec![0xA1, 0xA1, 0xA1, mark]
+        } else {
+            vec![mark]
+        };
+
+        let n = execution.id[3];
+        let size = sector_size(n);
+        // With N = 0, DTL bytes go to the processor, and the rest of the sector is read for its CRC (1984, p. 6-7).
+        let transferred =
+            if n == 0 { usize::from(execution.parameters[2]).min(size) } else { size };
+        execution.stage = Stage::Data { left: size + 2, transferred };
+        execution.scan = (true, true);
+        if execution.command.is_scan() {
+            self.request(execution, false);
+        }
+        true
+    }
+
+    /// Goes on after the last byte of a sector, with its CRC.
+    fn end_of_sector(&mut self, execution: &mut Execution) -> bool {
+        if crc(execution.field.iter().copied()) != 0 {
+            execution.st1 |= st1::DE;
+            execution.st2 |= st2::DD;
+            if execution.command != Command::ReadTrack {
+                execution.st0 |= st0::ABNORMAL;
+                self.finish(execution.clone(), delay::RESULT);
+                return false;
+            }
+        }
+        if execution.command == Command::ReadTrack {
+            execution.sectors += 1;
+            execution.id[2] = execution.id[2].wrapping_add(1);
+            let eot =
+                if execution.parameters[0] == 0 { 256 } else { u16::from(execution.parameters[0]) };
+            if execution.sectors == eot {
+                execution.st0 |= st0::ABNORMAL;
+                execution.st1 |= st1::EN;
+                self.finish(execution.clone(), delay::RESULT);
+                return false;
+            }
+            execution.stage = Stage::IdMark(0);
+            return true;
+        }
+        if execution.command.is_scan() {
+            let (meets, is_equal) = execution.scan;
+            if meets {
+                execution.st2 |= if is_equal { st2::SH } else { 0 };
+                self.finish(execution.clone(), delay::RESULT);
+                return false;
+            }
+        }
+        if execution.is_control_mark {
+            execution.st2 |= st2::CM;
+            self.finish(execution.clone(), delay::RESULT);
+            return false;
+        }
+        self.next_sector(execution)
+    }
+
+    /// Goes on to the next sector, or ends the command after the last one.
+    fn next_sector(&mut self, execution: &mut Execution) -> bool {
+        let eot = execution.parameters[0];
+        let step = if execution.command.is_scan() { execution.parameters[2].max(1) } else { 1 };
+        let is_last = if execution.command.is_scan() {
+            execution.id[2].saturating_add(step) > eot
+        } else {
+            execution.id[2] == eot
+        };
+
+        if execution.has_ended {
+            // After TC, the ID register points at the next sector (1984, p. 6-9).
+            if is_last {
+                execution.id[2] = 1;
+                if execution.is_multitrack {
+                    execution.id[1] ^= 1;
+                }
+                if !execution.is_multitrack || execution.head == 1 {
+                    execution.id[0] = execution.id[0].wrapping_add(1);
+                }
+            } else {
+                execution.id[2] += step;
+            }
+            self.finish(execution.clone(), delay::RESULT);
+            return false;
+        }
+        if is_last {
+            if execution.is_multitrack && execution.head == 0 {
+                execution.head = 1;
+                execution.st0 |= st0::HD;
+                execution.id[1] ^= 1;
+                execution.id[2] = 1;
+            } else {
+                // Without TC, the last sector ends the command with EN, and the ID register stays on it (okuyam2y,
+                // pull request 201; Kevin Thacker, `fdc_read`, d_norm). A scan that found nothing reports SN.
+                execution.st0 |= st0::ABNORMAL;
+                if execution.command.is_scan() {
+                    execution.st0 &= !st0::ABNORMAL;
+                    execution.st2 |= st2::SN;
+                } else {
+                    execution.st1 |= st1::EN;
+                }
+                self.finish(execution.clone(), delay::RESULT);
+                return false;
+            }
+        } else {
+            execution.id[2] += step;
+        }
+        execution.index_pulses = 0;
+        execution.has_found_id = false;
+        execution.stage = Stage::IdMark(0);
+        true
+    }
+
+    /// Goes on after the last byte that a write records.
+    fn end_of_write(&mut self, execution: &mut Execution) -> bool {
+        if execution.command == Command::Format {
+            // The rest of the track is filled until the index pulse.
+            execution.stage = Stage::Writing {
+                bytes: vec![Output::Byte(gap_byte(execution.density)); 8192],
+                done: 0,
+            };
+            return true;
+        }
+        self.next_sector(execution)
+    }
+
+    /// Returns the bytes that Write Data records after an ID field: the rest of Gap 2 is left as it is, then the data
+    /// field follows from its sync bytes (roudoudou, episode 4).
+    fn data_field_outputs(&self, execution: &Execution) -> Vec<Output> {
+        let density = execution.density;
+        let mark = if execution.command == Command::WriteDeletedData {
+            mark::DELETED_DATA
+        } else {
+            mark::DATA
+        };
+        let size = sector_size(execution.id[3]);
+        let gap = if density == Density::Mfm { 22 } else { 11 };
+        let mut outputs = Vec::new();
+        outputs.extend(std::iter::repeat_n(Output::Skip, gap));
+        outputs.extend(sync_and_mark(density, mark));
+        outputs.extend(std::iter::repeat_n(Output::Processor, size));
+        outputs.extend([Output::Crc(0), Output::Crc(1)]);
+        outputs
+    }
+
+    /// Returns the bytes of a track that Format records from the index (1984, p. 6-13).
+    fn format_outputs(&self, execution: &Execution) -> Vec<Output> {
+        let density = execution.density;
+        let [sectors, gap3, filler] = execution.parameters;
+        let sectors = if sectors == 0 { 256 } else { usize::from(sectors) };
+        let gap3 = if gap3 == 0 { 256 } else { usize::from(gap3) };
+        let size = sector_size(execution.id[3]);
+        let gap = |count: usize| std::iter::repeat_n(Output::Byte(gap_byte(density)), count);
+        let (gap4a, gap1, gap2) = if density == Density::Mfm { (80, 50, 22) } else { (40, 26, 11) };
+
+        let mut outputs: Vec<Output> = gap(gap4a).collect();
+        let sync = if density == Density::Mfm { 12 } else { 6 };
+        outputs.extend(std::iter::repeat_n(
+            Output::Byte(TrackByte { value: 0, is_mark: false }),
+            sync,
+        ));
+        if density == Density::Mfm {
+            outputs.extend(
+                [Output::Byte(TrackByte { value: mark::MFM_INDEX_SYNC, is_mark: true }); 3],
+            );
+            outputs.push(Output::Byte(TrackByte { value: mark::INDEX, is_mark: false }));
+        } else {
+            outputs.push(Output::Byte(TrackByte { value: mark::INDEX, is_mark: true }));
+        }
+        outputs.extend(gap(gap1));
+        for _ in 0..sectors {
+            outputs.extend(sync_and_mark(density, mark::ID));
+            outputs.extend([Output::Processor; 4]);
+            outputs.extend([Output::Crc(0), Output::Crc(1)]);
+            outputs.extend(gap(gap2));
+            outputs.extend(sync_and_mark(density, mark::DATA));
+            outputs.extend(std::iter::repeat_n(
+                Output::Byte(TrackByte { value: filler, is_mark: false }),
+                size,
+            ));
+            outputs.extend([Output::Crc(0), Output::Crc(1)]);
+            outputs.extend(gap(gap3));
+        }
+        outputs
+    }
+
+    /// Ends the execution phase with the given status after the given number of clock periods.
+    fn finish(&mut self, mut execution: Execution, delay: u32) {
+        execution.stage = Stage::Ending(delay);
+        if delay == 0 {
+            self.end(execution);
+        } else {
+            self.status = msr::CB | (self.status & (msr::EXM | msr::DIO));
+            self.phase = Phase::Execution(Box::new(execution));
+        }
+    }
+
+    /// Begins the result phase of a command that read or wrote a track, with an interrupt.
+    fn end(&mut self, execution: Execution) {
+        let [c, h, r, n] = execution.id;
+        self.last_id = execution.id;
+        // The head unloads after the head unload time, in periods of 16 ms at 8 MHz.
+        self.head_unload_countdown = Some(periods(self.head_unload, 16, 16));
+        self.result(vec![execution.st0, execution.st1, execution.st2, c, h, r, n]);
+        self.int = true;
+    }
+}
+
+/// Returns the byte that fills the gaps: 4E in MFM, FF in FM (1984, p. 6-13).
+fn gap_byte(density: Density) -> TrackByte {
+    TrackByte { value: if density == Density::Mfm { 0x4E } else { 0xFF }, is_mark: false }
+}
+
+/// Returns the sync bytes and an address mark, with the beginning of the bytes that its CRC covers.
+fn sync_and_mark(density: Density, address_mark: u8) -> Vec<Output> {
+    let zero = Output::Byte(TrackByte { value: 0, is_mark: false });
+    match density {
+        Density::Mfm => {
+            let mut outputs = vec![zero; 12];
+            outputs.push(Output::CrcStart);
+            outputs.extend([Output::Byte(TrackByte { value: mark::MFM_SYNC, is_mark: true }); 3]);
+            outputs.push(Output::Byte(TrackByte { value: address_mark, is_mark: false }));
+            outputs
+        }
+        Density::Fm => {
+            let mut outputs = vec![zero; 6];
+            outputs.push(Output::CrcStart);
+            outputs.push(Output::Byte(TrackByte { value: address_mark, is_mark: true }));
+            outputs
+        }
+    }
+}

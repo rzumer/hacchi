@@ -1,0 +1,419 @@
+use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track, TrackByte};
+use hacchi::fdc::{DriveSet, Upd765a};
+
+/// The frequency of the clock of the controller and of the drives.
+const CLOCK: u64 = 4_000_000;
+
+/// Two drives, as on the PC-8031-2W. Units 2 and 3 are empty.
+struct TestDrives([Drive; 2]);
+
+impl TestDrives {
+    fn drive(&self, unit: u8) -> Option<&Drive> {
+        self.0.get(usize::from(unit))
+    }
+}
+
+impl DriveSet for TestDrives {
+    fn is_ready(&self, unit: u8) -> bool {
+        self.drive(unit).is_some_and(Drive::is_ready)
+    }
+    fn index(&self, unit: u8) -> bool {
+        self.drive(unit).is_some_and(Drive::index)
+    }
+    fn is_track_0(&self, unit: u8) -> bool {
+        self.drive(unit).is_some_and(Drive::is_track_0)
+    }
+    fn is_write_protected(&self, unit: u8) -> bool {
+        self.drive(unit).is_some_and(Drive::is_write_protected)
+    }
+    fn is_two_sided(&self, unit: u8) -> bool {
+        self.drive(unit).is_some()
+    }
+    fn step(&mut self, unit: u8, is_inward: bool) {
+        if let Some(drive) = self.0.get_mut(usize::from(unit)) {
+            drive.step(is_inward);
+        }
+    }
+    fn position(&self, unit: u8, density: Density) -> Option<usize> {
+        self.drive(unit).and_then(|drive| drive.position(density))
+    }
+    fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
+        self.drive(unit).and_then(|drive| drive.read(head, density)).map(|(_, byte)| byte)
+    }
+    fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte) {
+        if let Some(drive) = self.0.get_mut(usize::from(unit)) {
+            drive.write(head, density, byte);
+        }
+    }
+}
+
+/// Returns the data of a sector.
+fn data(cylinder: u8, head: u8, r: u8) -> Vec<u8> {
+    (0..256).map(|index| (index as u8).wrapping_mul(r) ^ cylinder ^ head << 7).collect()
+}
+
+/// Returns a disk of the PC-8031-2W: 40 cylinders, 2 sides, 16 sectors of 256 bytes.
+fn disk() -> Disk {
+    let mut disk = Disk::unformatted(84);
+    for cylinder in 0..40u8 {
+        for head in 0..2u8 {
+            let sectors: Vec<Sector> = (1..=16)
+                .map(|r| Sector {
+                    id: Id { c: cylinder, h: head, r, n: 1 },
+                    density: Density::Mfm,
+                    is_deleted: r == 9,
+                    has_id_error: false,
+                    data: Some((data(cylinder, head, r), r == 13)),
+                })
+                .collect();
+            disk.tracks[usize::from(cylinder) * 2 + usize::from(head)] =
+                Some(Track::new(Density::Mfm, &sectors));
+        }
+    }
+    disk
+}
+
+struct System {
+    fdc: Upd765a,
+    drives: TestDrives,
+    /// The number of clock periods since the beginning of the test.
+    clocks: u64,
+}
+
+impl System {
+    /// Returns a controller with a disk in the first drive, whose motor is on, and the values of Specify of the
+    /// PC-8031-2W: a step rate of 3, a head unload time of 10, a head load time of 12, without DMA.
+    fn new() -> Self {
+        let mut drives = TestDrives([Drive::new(CLOCK), Drive::new(CLOCK)]);
+        drives.0[0].insert(disk());
+        drives.0[0].set_motor(true);
+        let mut system = System { fdc: Upd765a::default(), drives, clocks: 0 };
+        system.command(&[0x03, 0x3A, 0x19]);
+        system
+    }
+
+    fn tick(&mut self) {
+        self.fdc.tick(&mut self.drives);
+        for drive in &mut self.drives.0 {
+            drive.tick();
+        }
+        self.clocks += 1;
+    }
+
+    /// Runs until the given condition holds, for at most the given number of seconds.
+    fn run_until(&mut self, seconds: f64, mut condition: impl FnMut(&Self) -> bool) {
+        let limit = self.clocks + (seconds * CLOCK as f64) as u64;
+        while !condition(self) {
+            assert!(self.clocks < limit, "timeout");
+            self.tick();
+        }
+    }
+
+    /// Writes the bytes of a command, each once the controller asks for it.
+    fn command(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.run_until(0.01, |system| system.fdc.status() & 0xC0 == 0x80);
+            self.fdc.write_data(byte);
+            self.tick();
+        }
+    }
+
+    /// Reads the bytes of a result, each once the controller has it.
+    fn result(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.run_until(1.0, |system| {
+            system.fdc.status() & 0xC0 == 0xC0 && system.fdc.status() & 0x20 == 0
+        });
+        while self.fdc.status() & 0x10 != 0 {
+            self.run_until(0.01, |system| {
+                system.fdc.status() & 0xC0 == 0xC0 || system.fdc.status() & 0x10 == 0
+            });
+            if self.fdc.status() & 0x10 == 0 {
+                break;
+            }
+            bytes.push(self.fdc.read_data());
+            self.tick();
+        }
+        bytes
+    }
+
+    /// Reads the bytes of an execution phase until it ends, and stops with TC after the given number of bytes.
+    fn read_execution(&mut self, tc_after: Option<usize>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        // The execution phase begins once the controller is done with the last byte of the command.
+        self.run_until(0.01, |system| {
+            system.fdc.status() & 0x20 != 0 || system.fdc.status() & 0x40 != 0
+        });
+        loop {
+            self.run_until(1.0, |system| {
+                system.fdc.status() & 0xE0 == 0xE0 || system.fdc.status() & 0x20 == 0
+            });
+            if self.fdc.status() & 0x20 == 0 {
+                return bytes;
+            }
+            bytes.push(self.fdc.read_data());
+            if Some(bytes.len()) == tc_after {
+                self.fdc.terminal_count();
+            }
+            self.tick();
+        }
+    }
+
+    /// Writes bytes in an execution phase, each once the controller asks for it, then stops with TC.
+    fn write_execution(&mut self, bytes: &[u8], with_tc: bool) {
+        for &byte in bytes {
+            self.run_until(1.0, |system| system.fdc.status() & 0xE0 == 0xA0);
+            self.fdc.write_data(byte);
+            self.tick();
+        }
+        if with_tc {
+            self.fdc.terminal_count();
+        }
+    }
+
+    /// Waits for an interrupt and returns the result of Sense Interrupt Status.
+    fn sense_interrupt(&mut self) -> Vec<u8> {
+        self.run_until(2.0, |system| system.fdc.int() && system.fdc.status() & 0x10 == 0);
+        self.command(&[0x08]);
+        self.result()
+    }
+
+    /// Waits for the drive to be ready and reads the interrupt of the change.
+    fn ready(&mut self) {
+        assert_eq!(vec![0xC0, 0], self.sense_interrupt());
+    }
+}
+
+/// After a reset, Specify and Sense Drive Status report the signals of the drive, and the change of READY interrupts.
+#[test]
+fn drive_status() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x04, 0x00]);
+    // Ready, track 0 and two sides, as a PC-8801mkII reports them (PC-Techknow 8801mkII, p. 197).
+    assert_eq!(vec![0x38], system.result());
+    // Nothing else to report.
+    system.command(&[0x08]);
+    assert_eq!(vec![0x80], system.result());
+}
+
+/// Between commands, the unit select outputs poll the units in turn: 120 clock periods for each of the units 0 to 2,
+/// and the rest of a cycle of 8192 for unit 3 (NEC, Application Note 10, fig. 12).
+#[test]
+fn polling() {
+    let mut system = System::new();
+    system.ready();
+    // A cycle begins when unit 3 gives way to unit 0.
+    system.run_until(0.01, |system| system.fdc.unit_select() == 3);
+    system.run_until(0.01, |system| system.fdc.unit_select() == 0);
+    let mut windows: Vec<(u8, u32)> = Vec::new();
+    for _ in 0..8192 {
+        let unit = system.fdc.unit_select();
+        match windows.last_mut() {
+            Some((last, clocks)) if *last == unit => *clocks += 1,
+            _ => windows.push((unit, 1)),
+        }
+        system.tick();
+    }
+    assert_eq!(vec![(0, 120), (1, 120), (2, 120), (3, 7832)], windows);
+}
+
+#[test]
+fn invalid_command() {
+    let mut system = System::new();
+    system.command(&[0x1F]);
+    assert_eq!(vec![0x80], system.result());
+}
+
+/// A seek of 10 cylinders with a step rate of 3 takes 13 cycles of the polling per step, of 2.048 ms at 4 MHz, and
+/// ends a step period after the last one. The first step comes up to a cycle early.
+#[test]
+fn seek() {
+    let mut system = System::new();
+    system.ready();
+    let start = system.clocks;
+    system.command(&[0x0F, 0x00, 10]);
+    system.run_until(0.01, |system| system.fdc.status() & 0x10 == 0);
+    // The drive is busy until its interrupt is read.
+    assert_eq!(0x01, system.fdc.status() & 0x0F);
+    assert_eq!(vec![0x20, 10], system.sense_interrupt());
+    assert_eq!(10, system.drives.0[0].cylinder());
+    let milliseconds = (system.clocks - start) as f64 / 4000.0;
+    let step = 13.0 * 2.048;
+    assert!((11.0 * step - 2.048..=11.0 * step + 0.1).contains(&milliseconds), "{milliseconds} ms");
+
+    system.command(&[0x07, 0x00]);
+    assert_eq!(vec![0x20, 0], system.sense_interrupt());
+    assert_eq!(0, system.drives.0[0].cylinder());
+}
+
+#[test]
+fn seek_not_ready() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x0F, 0x01, 10]);
+    assert_eq!(vec![0x69, 0], system.sense_interrupt());
+}
+
+/// Read Data without TC ends after the last sector with EN, and the ID register stays on it.
+#[test]
+fn read_data() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x46, 0x00, 0, 0, 2, 1, 3, 0x20, 0xFF]);
+    let bytes = system.read_execution(None);
+    assert_eq!([data(0, 0, 2), data(0, 0, 3)].concat(), bytes);
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 3, 1], system.result());
+}
+
+/// With TC, the ID register points to the next sector.
+#[test]
+fn read_data_with_tc() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x46, 0x00, 0, 0, 2, 1, 16, 0x20, 0xFF]);
+    let bytes = system.read_execution(Some(512));
+    assert_eq!([data(0, 0, 2), data(0, 0, 3)].concat(), bytes);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 4, 1], system.result());
+
+    // At the end of the track, the next cylinder.
+    system.command(&[0x46, 0x00, 0, 0, 16, 1, 16, 0x20, 0xFF]);
+    system.read_execution(Some(256));
+    assert_eq!(vec![0x00, 0x00, 0x00, 1, 0, 1, 1], system.result());
+}
+
+/// With MT, the read goes on with the other side.
+#[test]
+fn read_multitrack() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0xC6, 0x00, 0, 0, 16, 1, 16, 0x20, 0xFF]);
+    let bytes = system.read_execution(Some(512));
+    assert_eq!([data(0, 0, 16), data(0, 1, 1)].concat(), bytes);
+    assert_eq!(vec![0x04, 0x00, 0x00, 0, 1, 2, 1], system.result());
+}
+
+/// A sector that is not on the track ends the command after the second index pulse.
+#[test]
+fn sector_not_found() {
+    let mut system = System::new();
+    system.ready();
+    let start = system.clocks;
+    system.command(&[0x46, 0x00, 0, 0, 17, 1, 17, 0x20, 0xFF]);
+    assert_eq!(vec![0x40, 0x04, 0x00, 0, 0, 17, 1], system.result());
+    let milliseconds = (system.clocks - start) as f64 / 4000.0;
+    assert!(milliseconds > 200.0 && milliseconds < 450.0, "{milliseconds} ms");
+}
+
+/// A deleted sector ends Read Data with CM after it, or is skipped with SK.
+#[test]
+fn deleted_data() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x46, 0x00, 0, 0, 9, 1, 10, 0x20, 0xFF]);
+    assert_eq!(data(0, 0, 9), system.read_execution(None));
+    assert_eq!(vec![0x00, 0x00, 0x40, 0, 0, 9, 1], system.result());
+
+    system.command(&[0x66, 0x00, 0, 0, 8, 1, 10, 0x20, 0xFF]);
+    assert_eq!([data(0, 0, 8), data(0, 0, 10)].concat(), system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 10, 1], system.result());
+}
+
+#[test]
+fn data_crc_error() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x46, 0x00, 0, 0, 13, 1, 13, 0x20, 0xFF]);
+    assert_eq!(data(0, 0, 13), system.read_execution(None));
+    assert_eq!(vec![0x40, 0x20, 0x20, 0, 0, 13, 1], system.result());
+}
+
+/// A processor that does not take its bytes in time overruns the transfer.
+#[test]
+fn overrun() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    system.run_until(1.0, |system| {
+        system.fdc.status() & 0x10 != 0 && system.fdc.status() & 0x20 == 0
+    });
+    assert_eq!(vec![0x40, 0x10, 0x00, 0, 0, 1, 1], system.result());
+}
+
+/// A sector written with Write Data reads back.
+#[test]
+fn write_data() {
+    let mut system = System::new();
+    system.ready();
+    let bytes: Vec<u8> = (0..=255).rev().collect();
+    system.command(&[0x45, 0x00, 0, 0, 5, 1, 16, 0x20, 0xFF]);
+    system.write_execution(&bytes, true);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 6, 1], system.result());
+    assert!(system.drives.0[0].is_modified());
+
+    system.command(&[0x46, 0x00, 0, 0, 4, 1, 6, 0x20, 0xFF]);
+    let read = system.read_execution(None);
+    assert_eq!([data(0, 0, 4), bytes, data(0, 0, 6)].concat(), read);
+}
+
+/// The head load output is active from a command that writes until the head unload time runs out, 320 ms at 4 MHz
+/// with the values of Specify of the PC-8031-2W, and the write enable output while the controller writes to the disk.
+#[test]
+fn head_load_and_write_enable() {
+    let mut system = System::new();
+    system.ready();
+    assert!(!system.fdc.head_load());
+    system.command(&[0x45, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    // The command starts once the controller is done with its last byte.
+    system.run_until(0.001, |system| system.fdc.head_load());
+    assert!(!system.fdc.write_enable());
+    let mut was_writing = false;
+    for _ in 0..256 {
+        system.run_until(1.0, |system| system.fdc.status() & 0xE0 == 0xA0);
+        was_writing |= system.fdc.write_enable();
+        system.fdc.write_data(0);
+        system.tick();
+    }
+    system.fdc.terminal_count();
+    // The sector is the last of the track, so that the next one is on the next cylinder.
+    assert_eq!(vec![0x00, 0x00, 0x00, 1, 0, 1, 1], system.result());
+    assert!(was_writing && !system.fdc.write_enable());
+
+    let start = system.clocks;
+    assert!(system.fdc.head_load());
+    system.run_until(1.0, |system| !system.fdc.head_load());
+    let seconds = (system.clocks - start) as f64 / CLOCK as f64;
+    assert!((0.30..0.33).contains(&seconds), "{seconds} s");
+}
+
+/// Format records a track that the controller reads back, like the firmware of the PC-8031-2W does.
+#[test]
+fn format() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x4D, 0x00, 0x01, 0x10, 0x33, 0xE5]);
+    let ids: Vec<u8> = (1..=16).flat_map(|r| [0, 0, r, 1]).collect();
+    system.write_execution(&ids, false);
+    let result = system.result();
+    assert_eq!(&[0x00, 0x00, 0x00], &result[..3]);
+
+    let track = system.drives.0[0].track(0).unwrap();
+    let sectors = track.sectors();
+    assert_eq!(16, sectors.len());
+    assert!(sectors.iter().all(|sector| sector.data == Some((vec![0xE5; 256], false))));
+    assert_eq!(
+        (1..=16).collect::<Vec<u8>>(),
+        sectors.iter().map(|sector| sector.id.r).collect::<Vec<_>>()
+    );
+}
+
+/// Read ID gives the first ID field that passes under the head.
+#[test]
+fn read_id() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x4A, 0x00]);
+    let result = system.result();
+    assert_eq!(&[0x00, 0x00, 0x00, 0, 0], &result[..5]);
+    assert!((1..=16).contains(&result[5]));
+}

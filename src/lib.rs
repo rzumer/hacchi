@@ -3,6 +3,7 @@ pub mod cpu;
 pub mod crtc;
 pub mod disk;
 pub mod dma;
+pub mod fdc;
 pub mod memory;
 pub mod monitor;
 pub mod pc8001;

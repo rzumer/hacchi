@@ -1,0 +1,681 @@
+//! An emulator of the NEC µPD765A floppy disk controller, and of its Intel equivalent the 8272A.
+//!
+//! Comments refer to the following documents:
+//! - NEC, "µPD765A/7265", 1984 Microcomputer Catalog, p. 6-1 to 6-14, and "µPD765A", 1982 Microcomputer Catalog,
+//!   p. 459 to 477. They describe the commands, the status registers and the format of tracks.
+//! - Intel, "8272A", 1983 Microprocessors and Peripherals Handbook, p. 6-224 to 6-242, and its application note AP-116
+//!   in the 1981 Peripheral Design Handbook, p. 2-132 and following.
+//! - Measurements on real machines, which the data sheets do not replace: Kevin Thacker's test suite for the Amstrad CPC
+//!   (Arnold "acid" tests, whose expected results come from CPCs with NEC, Zilog and UMC controllers), roudoudou's
+//!   logs of the main status register on a CPC ("A la découverte du FDC", 64nops, 2021), and okuyam2y's measurements of
+//!   the disk subsystem of the PC-8801FH and MA, a descendant of the PC-8031, in pull requests 116 to 243 of
+//!   MiSTer-devel/PC88_MiSTer. All three run the controller at 4 MHz with drives of 250 kbit/s, like the PC-8031-2W.
+//!
+//! The controller is driven by a microprogram (roudoudou, episode 1), whose timing is only documented as a few
+//! maximums. The delays here are in periods of its clock, from the measurements at 4 MHz, and listed with the constants
+//! that hold them. The internal timers of the controller count the free-running cycles in which it polls the drives,
+//! of 1.024 ms at 8 MHz and 2.048 ms at 4 MHz, which select each unit in turn. This explains why its first step pulse
+//! can come up to a cycle early (AP-116, p. 2-161), and the spread of 2 to 4 ms that roudoudou measured for a head
+//! load time of 4 ms.
+//!
+//! The drives are seen through [`DriveSet`], which delivers the bytes that pass under the head as the data separator
+//! decodes them ([`crate::disk`]).
+//!
+//! Transfers go through the processor. NEC's disk subsystems leave the DRQ output of the controller unconnected and
+//! hold its DACK input inactive (PC-Techknow 8801mkII, p. 324), so that in DMA mode, which the controller starts in,
+//! its requests go unanswered and every transfer overruns, as Kevin Thacker measured on a CPC without a Specify
+//! command (`fdc_poweron`, dma_po).
+//!
+//! The head load and write enable outputs are given, though they only time the drives. The following parts are left
+//! out:
+//! - The other outputs that only time the drives: precompensation, the VCO of the data separator, and the select lines
+//!   that the controller cycles through while it polls the drives.
+//! - Bytes that the data separator reads out of phase, such as the following address marks in a read that runs past a
+//!   sector. They are read as recorded.
+
+use crate::disk::{Density, TrackByte};
+use execution::{Execution, Stage};
+
+mod execution;
+
+/// The signals of up to four drives, as the controller sees them through its unit select and head select outputs.
+pub trait DriveSet {
+    fn is_ready(&self, unit: u8) -> bool;
+    fn index(&self, unit: u8) -> bool;
+    fn is_track_0(&self, unit: u8) -> bool;
+    fn is_write_protected(&self, unit: u8) -> bool;
+    fn is_two_sided(&self, unit: u8) -> bool;
+    /// Sends a step pulse to a drive, towards the center of the disk if `is_inward`.
+    fn step(&mut self, unit: u8, is_inward: bool);
+    /// Returns the position of the byte cell under the heads of a drive, at the given density, while its disk turns.
+    fn position(&self, unit: u8, density: Density) -> Option<usize>;
+    /// Returns the byte under a head, if its track is formatted with the given density.
+    fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte>;
+    fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte);
+}
+
+/// The bits of the main status register (1984, p. 6-4). Its lower 4 bits are those of the drives that seek.
+mod msr {
+    /// Request for Master: the data register is ready for the processor.
+    pub const RQM: u8 = 1 << 7;
+    /// Data Input/Output: the processor reads the data register when set, and writes it otherwise.
+    pub const DIO: u8 = 1 << 6;
+    /// Execution Mode: the execution phase of a command without DMA.
+    pub const EXM: u8 = 1 << 5;
+    /// FDC Busy: a command is in progress.
+    pub const CB: u8 = 1 << 4;
+}
+
+/// The bits of status register 0 (1984, p. 6-5), after the unit number in bits 0 and 1.
+mod st0 {
+    /// The interrupt code in bits 6 and 7, which is 0 for a command that ended normally: a command that ended
+    /// abnormally, an invalid command, and a change of the READY signal of a drive.
+    pub const ABNORMAL: u8 = 0b01 << 6;
+    pub const INVALID: u8 = 0b10 << 6;
+    pub const READY_CHANGE: u8 = 0b11 << 6;
+    /// Seek End.
+    pub const SE: u8 = 1 << 5;
+    /// Equipment Check: a fault, or a recalibration that did not reach track 0.
+    pub const EC: u8 = 1 << 4;
+    /// Not Ready.
+    pub const NR: u8 = 1 << 3;
+    /// Head Address: the head at the time of the interrupt.
+    pub const HD: u8 = 1 << 2;
+}
+
+/// The bits of status register 1 (1984, p. 6-5).
+mod st1 {
+    /// End of Cylinder: the command went past the last sector of the track.
+    pub const EN: u8 = 1 << 7;
+    /// Data Error: a CRC error in an ID field or a data field.
+    pub const DE: u8 = 1 << 5;
+    /// Overrun: the processor did not serve the controller in time.
+    pub const OR: u8 = 1 << 4;
+    /// No Data: the sector was not found.
+    pub const ND: u8 = 1 << 2;
+    /// Not Writable: the disk is protected from writes.
+    pub const NW: u8 = 1 << 1;
+    /// Missing Address Mark: no ID address mark was found.
+    pub const MA: u8 = 1 << 0;
+}
+
+/// The bits of status register 2 (1984, p. 6-5).
+mod st2 {
+    /// Control Mark: a data address mark of the other kind than the command reads, deleted for Read Data and normal for
+    /// Read Deleted Data.
+    pub const CM: u8 = 1 << 6;
+    /// Data Error in Data Field: a CRC error in the data field.
+    pub const DD: u8 = 1 << 5;
+    /// Wrong Cylinder: the cylinder of the ID field differs from the one asked for.
+    pub const WC: u8 = 1 << 4;
+    /// Scan Equal Hit.
+    pub const SH: u8 = 1 << 3;
+    /// Scan Not Satisfied.
+    pub const SN: u8 = 1 << 2;
+    /// Bad Cylinder: the cylinder of the ID field differs from the one asked for, and is FF.
+    pub const BC: u8 = 1 << 1;
+    /// Missing Address Mark in Data Field.
+    pub const MD: u8 = 1 << 0;
+}
+
+/// The bits of status register 3 (1984, p. 6-5), which Sense Drive Status gives: the signals of a drive.
+mod st3 {
+    /// Write Protected.
+    pub const WP: u8 = 1 << 6;
+    /// Ready.
+    pub const RY: u8 = 1 << 5;
+    /// Track 0.
+    pub const T0: u8 = 1 << 4;
+    /// Two Side.
+    pub const TS: u8 = 1 << 3;
+}
+
+/// The number of clock periods in a cycle of the polling of the drives: 1.024 ms at 8 MHz (1984, p. 6-8). The
+/// internal timers count these cycles, which the data sheets round to 1 ms for the step rate and the head load and
+/// unload times: NEC's Application Note 10 places the step pulse of each drive in its window of the polling
+/// ("µPD765 Interface to CDC 9404/9406 FDDs", 1980, fig. 12).
+const CYCLE: u32 = 8192;
+/// The number of clock periods for which the polling selects each of the units 0 to 2, from the beginning of a cycle:
+/// 15 µs at 8 MHz (Application Note 10, fig. 12; Zilog, Z765A product specification, 1988, fig. 5). Unit 3 is selected
+/// for the rest of the cycle.
+///
+/// Intel's data sheet of the 8272A gives about 220 µs for each of the units 0 to 2 and 440 µs for unit 3 instead (1983,
+/// table 6), without a clock, and they add up to 1.1 ms rather than the period of 1.024 ms. The windows of NEC, who
+/// designed the controller, and of Zilog, who drew them independently with the same figures, are taken. A window of
+/// 15 µs also holds what the controller does in it, a step pulse of 6 to 8 µs and the 5 µs for which the unit stays
+/// selected after it (Zilog, #36 and #37).
+///
+/// No source says when in its window the READY signal of a drive is sampled. The windows of the units 0 to 2 are only
+/// as long as that work, and the one of unit 3 lasts until the next cycle, so that the work is taken to happen at the
+/// beginning of each window, and the rest of the window of unit 3 to be the wait for the next cycle.
+const POLL_WINDOW: u32 = 120;
+
+/// The delays after which the controller can take the next byte of a command or give the next byte of a result, in
+/// clock periods at 4 MHz, from roudoudou's logs of the main status register at intervals of 11 µs (episodes 1 to 3).
+/// Within an interval, the middle is taken.
+mod delay {
+    /// After the first byte of Specify: 11 to 22 µs.
+    pub const SPECIFY: u32 = 66;
+    /// After the first byte of Recalibrate, Seek and Sense Drive Status: 33 to 44 µs.
+    pub const SHORT_COMMAND: u32 = 154;
+    /// After the first byte of Sense Interrupt Status, until its result: 55 to 66 µs.
+    pub const SENSE_INTERRUPT: u32 = 242;
+    /// After the first byte of the commands that read or write sectors: 55 to 66 µs for Read Data. The others were not
+    /// measured, and are taken to be the same.
+    pub const DATA_COMMAND: u32 = 242;
+    /// After the first byte of Read ID: 99 to 110 µs.
+    pub const READ_ID: u32 = 418;
+    /// After the byte that selects the drive and the head: 22 to 33 µs, or 44 to 55 µs until the result of Sense Drive
+    /// Status.
+    pub const UNIT: u32 = 110;
+    pub const DRIVE_STATUS: u32 = 198;
+    /// After the other bytes of a command, and the bytes of a result: less than 11 µs.
+    pub const BYTE: u32 = 22;
+    /// From the end of the field that a command last read or wrote to the interrupt that begins its result phase:
+    /// 88 to 93 µs on the PC-8801FH (pull request 228), and about 70 to 90 µs on a CPC.
+    pub const RESULT: u32 = 360;
+    /// From the end of a command to the beginning of its execution when the head is still loaded: 90 to 100 µs on a CPC
+    /// (roudoudou, episode 3).
+    pub const LOADED_HEAD: u32 = 380;
+}
+
+/// The number of step pulses after which Recalibrate gives up (1984, p. 6-12).
+const RECALIBRATE_STEPS: u8 = 77;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum Command {
+    ReadData,
+    ReadDeletedData,
+    WriteData,
+    WriteDeletedData,
+    ReadTrack,
+    ReadId,
+    Format,
+    ScanEqual,
+    ScanLowOrEqual,
+    ScanHighOrEqual,
+    Recalibrate,
+    SenseInterruptStatus,
+    Specify,
+    SenseDriveStatus,
+    Seek,
+    Invalid,
+}
+
+impl Command {
+    /// Decodes the first byte of a command, from its lower 5 bits (1984, p. 6-6 and 6-7). The upper ones are options:
+    /// multitrack (MT), MFM (MF) and skip (SK).
+    fn decode(byte: u8) -> Self {
+        match byte & 0x1F {
+            0x06 => Command::ReadData,
+            0x0C => Command::ReadDeletedData,
+            0x05 => Command::WriteData,
+            0x09 => Command::WriteDeletedData,
+            0x02 => Command::ReadTrack,
+            0x0A => Command::ReadId,
+            0x0D => Command::Format,
+            0x11 => Command::ScanEqual,
+            0x19 => Command::ScanLowOrEqual,
+            0x1D => Command::ScanHighOrEqual,
+            0x07 => Command::Recalibrate,
+            0x08 => Command::SenseInterruptStatus,
+            0x03 => Command::Specify,
+            0x04 => Command::SenseDriveStatus,
+            0x0F => Command::Seek,
+            _ => Command::Invalid,
+        }
+    }
+
+    /// Returns the number of bytes of the command, including the first one.
+    fn length(self) -> usize {
+        match self {
+            Command::ReadData
+            | Command::ReadDeletedData
+            | Command::WriteData
+            | Command::WriteDeletedData
+            | Command::ReadTrack
+            | Command::ScanEqual
+            | Command::ScanLowOrEqual
+            | Command::ScanHighOrEqual => 9,
+            Command::Format => 6,
+            Command::Specify | Command::Seek => 3,
+            Command::ReadId | Command::Recalibrate | Command::SenseDriveStatus => 2,
+            Command::SenseInterruptStatus | Command::Invalid => 1,
+        }
+    }
+
+    fn is_scan(self) -> bool {
+        matches!(self, Command::ScanEqual | Command::ScanLowOrEqual | Command::ScanHighOrEqual)
+    }
+
+    fn is_write(self) -> bool {
+        matches!(self, Command::WriteData | Command::WriteDeletedData)
+    }
+
+    /// Returns the delay after the first byte of the command.
+    fn first_delay(self) -> u32 {
+        match self {
+            Command::Specify => delay::SPECIFY,
+            Command::Recalibrate | Command::Seek | Command::SenseDriveStatus => {
+                delay::SHORT_COMMAND
+            }
+            Command::SenseInterruptStatus => delay::SENSE_INTERRUPT,
+            Command::ReadId => delay::READ_ID,
+            Command::Invalid => delay::BYTE,
+            _ => delay::DATA_COMMAND,
+        }
+    }
+}
+
+/// The phase of the controller, as the processor sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum Phase {
+    /// Waiting for the bytes of a command, of which some were received.
+    Command(Vec<u8>),
+    Execution(Box<Execution>),
+    /// Giving the bytes of a result, from the given one.
+    Result(Vec<u8>, usize),
+}
+
+/// The state of the head of a drive that seeks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+struct Seek {
+    /// The cylinder to reach, or none for a recalibration.
+    target: Option<u8>,
+    /// The number of step pulses sent so far.
+    steps: u8,
+    /// The number of cycles until the next step pulse, or until the end of the seek after the last one.
+    countdown: u32,
+    /// Whether the last step pulse was sent.
+    is_done: bool,
+}
+
+/// A µPD765A, which advances on the edges of its clock (CLK).
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Upd765a {
+    phase: Phase,
+    /// RQM, DIO, EXM and CB, without the bits of the drives that seek.
+    status: u8,
+    /// The number of clock periods until the controller is ready for the next byte of a command or a result.
+    busy: u32,
+    data: u8,
+    /// The INT output, which every interrupt sets and every access to the data register clears.
+    int: bool,
+    /// The values of Specify: the step rate (SRT), head unload time (HUT), head load time (HLT), and whether the
+    /// controller works without DMA (ND).
+    step_rate: u8,
+    head_unload: u8,
+    head_load: u8,
+    is_non_dma: bool,
+    /// The present cylinder number of each drive.
+    cylinders: [u8; 4],
+    seeks: [Option<Seek>; 4],
+    /// The status register 0 that Sense Interrupt Status reports for each drive, if any.
+    interrupts: [Option<u8>; 4],
+    /// The state of the READY signal of each drive at the last poll, which is not ready after a reset (AP-116,
+    /// p. 2-148).
+    ready: [bool; 4],
+    /// The clock period within the cycle of the polling.
+    cycle: u32,
+    /// The cycles until the head unloads, while it is loaded.
+    head_unload_countdown: Option<u32>,
+    /// The last ID register of a command that reads or writes, which Read ID reports when it cannot read one.
+    last_id: [u8; 4],
+}
+
+impl Default for Upd765a {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Command(Vec::new()),
+            status: msr::RQM,
+            busy: 0,
+            data: 0,
+            int: false,
+            step_rate: 0,
+            head_unload: 0,
+            head_load: 0,
+            is_non_dma: false,
+            cylinders: [0; 4],
+            seeks: [None; 4],
+            interrupts: [None; 4],
+            ready: [false; 4],
+            // Polling begins at once after a reset (AP-116, p. 2-212), so that a drive that is ready interrupts within
+            // a cycle (NEC, µPD765A/B data sheet, RESET pin). The first clock period begins a cycle.
+            cycle: CYCLE - 1,
+            head_unload_countdown: None,
+            last_id: [0; 4],
+        }
+    }
+}
+
+impl Upd765a {
+    /// Resets the controller. Specify keeps its values (1982, p. 461), and the drives are taken to be not ready, so that
+    /// those that are ready interrupt at the next poll.
+    pub fn reset(&mut self) {
+        *self = Self {
+            step_rate: self.step_rate,
+            head_unload: self.head_unload,
+            head_load: self.head_load,
+            is_non_dma: self.is_non_dma,
+            cylinders: self.cylinders,
+            ..Self::default()
+        };
+    }
+
+    /// Returns the main status register (A0 low).
+    pub fn status(&self) -> u8 {
+        let seeking = self.seeks.iter().enumerate().filter(|(unit, seek)| {
+            seek.is_some() || self.interrupts[*unit].is_some_and(|st0| st0 & st0::SE != 0)
+        });
+        // The bits of the drives that seek stay set until Sense Interrupt Status reads the end of their seek.
+        let drives = seeking.fold(0, |bits, (unit, _)| bits | 1 << unit);
+        self.status | drives
+    }
+
+    /// Returns the INT output.
+    ///
+    /// It is a single flip-flop: every cause of interrupt sets it, and every read or write of the data register clears
+    /// it, as NEC says of the interrupts of transfers (1982, p. 469). The firmware of the PC-8031-2W relies on this for
+    /// the other ones too: it writes Recalibrate while a change of READY of the drive is pending, then waits for the
+    /// end of the seek with HALT (01CC), which only works if writing the command clears the interrupt.
+    ///
+    /// The results of seeks and changes of READY stay pending until Sense Interrupt Status reads them, one at a time.
+    /// The interrupt does not come back for those that are left: a single interrupt can stand for several of them,
+    /// and the processor has to repeat Sense Interrupt Status until it is refused as an invalid command to find them
+    /// all (Intel, AP-116, 1981 Peripheral Design Handbook, p. 2-150).
+    pub fn int(&self) -> bool {
+        self.int
+    }
+
+    /// Returns whether the head load output (HL) is active: while a command that reads or writes loads the head and
+    /// uses it, and afterwards until the head unload time runs out.
+    pub fn head_load(&self) -> bool {
+        matches!(self.phase, Phase::Execution(_)) || self.head_unload_countdown.is_some()
+    }
+
+    /// Returns the unit that the unit select outputs (US0 and US1) select: that of a command that reads or writes while
+    /// it executes, and otherwise the one that the polling selects (Application Note 10, fig. 12).
+    pub fn unit_select(&self) -> u8 {
+        match &self.phase {
+            Phase::Execution(execution) => execution.unit,
+            _ => (self.cycle / POLL_WINDOW).min(3) as u8,
+        }
+    }
+
+    /// Returns whether the write enable output (WE) is active, while the controller writes to the disk.
+    pub fn write_enable(&self) -> bool {
+        matches!(&self.phase, Phase::Execution(execution) if matches!(execution.stage, Stage::Writing { .. }))
+    }
+
+    /// Activates the TC input, which ends a transfer. It has no effect outside of the execution phase (okuyam2y,
+    /// pull request 201).
+    pub fn terminal_count(&mut self) {
+        if let Phase::Execution(execution) = &mut self.phase {
+            execution.has_ended = true;
+        }
+    }
+
+    /// Reads the data register (A0 high).
+    pub fn read_data(&mut self) -> u8 {
+        self.int = false;
+        if self.status & (msr::RQM | msr::DIO) != (msr::RQM | msr::DIO) {
+            return self.data;
+        }
+        match &mut self.phase {
+            Phase::Result(bytes, index) => {
+                let value = bytes[*index];
+                *index += 1;
+                if *index == bytes.len() {
+                    self.phase = Phase::Command(Vec::new());
+                    self.status = 0;
+                } else {
+                    self.status = msr::CB | msr::DIO;
+                }
+                self.busy = delay::BYTE;
+                value
+            }
+            Phase::Execution(execution) => {
+                execution.is_waiting = false;
+                self.status &= !msr::RQM;
+                self.data
+            }
+            Phase::Command(_) => self.data,
+        }
+    }
+
+    /// Writes the data register (A0 high).
+    pub fn write_data(&mut self, value: u8) {
+        self.int = false;
+        if self.status & (msr::RQM | msr::DIO) != msr::RQM {
+            return;
+        }
+        match &mut self.phase {
+            Phase::Command(bytes) => {
+                bytes.push(value);
+                let command = Command::decode(bytes[0]);
+                self.busy = match bytes.len() {
+                    1 => command.first_delay(),
+                    2 if command == Command::SenseDriveStatus => delay::DRIVE_STATUS,
+                    2 => delay::UNIT,
+                    _ => delay::BYTE,
+                };
+                self.status = msr::CB;
+            }
+            Phase::Execution(execution) => {
+                execution.is_waiting = false;
+                self.data = value;
+                self.status &= !msr::RQM;
+            }
+            Phase::Result(..) => {}
+        }
+    }
+
+    /// Advances the controller by a period of its clock.
+    pub fn tick(&mut self, drives: &mut impl DriveSet) {
+        self.cycle = (self.cycle + 1) % CYCLE;
+        let is_cycle_start = self.cycle == 0;
+        if is_cycle_start {
+            self.tick_head_unload();
+        }
+        // Each unit takes its step pulse and has its READY signal sampled in its window of the polling.
+        if self.cycle % POLL_WINDOW == 0 && self.cycle <= 3 * POLL_WINDOW {
+            let unit = (self.cycle / POLL_WINDOW) as u8;
+            self.tick_seek(unit, drives);
+            self.poll_drive(unit, drives);
+        }
+
+        if self.busy > 0 {
+            self.busy -= 1;
+            if self.busy == 0 {
+                self.continue_phase(drives);
+            }
+            return;
+        }
+        if let Phase::Execution(_) = self.phase {
+            self.execute(drives, is_cycle_start);
+        }
+    }
+
+    /// Goes on with the command or result phase once the controller is done with the last byte.
+    fn continue_phase(&mut self, drives: &mut impl DriveSet) {
+        match &self.phase {
+            Phase::Command(bytes) if bytes.is_empty() => self.status = msr::RQM,
+            Phase::Command(bytes) => {
+                let command = Command::decode(bytes[0]);
+                if bytes.len() < command.length() {
+                    self.status = msr::RQM | msr::CB;
+                } else {
+                    let bytes = bytes.clone();
+                    self.start(command, &bytes, drives);
+                }
+            }
+            Phase::Result(..) => self.status = msr::RQM | msr::DIO | msr::CB,
+            Phase::Execution(_) => {}
+        }
+    }
+
+    /// Starts the result phase with the given bytes.
+    fn result(&mut self, bytes: Vec<u8>) {
+        self.phase = Phase::Result(bytes, 0);
+        self.status = msr::RQM | msr::DIO | msr::CB;
+    }
+
+    /// Starts a command once all of its bytes are received.
+    fn start(&mut self, command: Command, bytes: &[u8], drives: &mut impl DriveSet) {
+        let unit = bytes.get(1).map_or(0, |byte| byte & 0b11);
+        match command {
+            Command::Invalid => self.result(vec![st0::INVALID]),
+            Command::Specify => {
+                self.step_rate = bytes[1] >> 4;
+                self.head_unload = bytes[1] & 0x0F;
+                self.head_load = bytes[2] >> 1;
+                self.is_non_dma = bytes[2] & 1 != 0;
+                self.phase = Phase::Command(Vec::new());
+                self.status = msr::RQM;
+            }
+            Command::SenseDriveStatus => {
+                let head = bytes[1] >> 2 & 1;
+                let signals = [
+                    (st3::WP, drives.is_write_protected(unit)),
+                    (st3::RY, drives.is_ready(unit)),
+                    (st3::T0, drives.is_track_0(unit)),
+                    (st3::TS, drives.is_two_sided(unit)),
+                ];
+                let st3 =
+                    signals.iter().filter(|(_, is_set)| *is_set).fold(0, |st3, (bit, _)| st3 | bit);
+                self.result(vec![st3 | head << 2 | unit]);
+            }
+            Command::SenseInterruptStatus => {
+                // The drives are reported one at a time, from the first one (roudoudou, episode 1). Without any, the
+                // command is invalid (1982, p. 474).
+                match (0..4).find(|&unit| self.interrupts[unit].is_some()) {
+                    Some(unit) => {
+                        let st0 = self.interrupts[unit].take().unwrap_or_default();
+                        self.result(vec![st0, self.cylinders[unit]]);
+                    }
+                    None => self.result(vec![st0::INVALID]),
+                }
+            }
+            Command::Seek | Command::Recalibrate => {
+                self.phase = Phase::Command(Vec::new());
+                self.status = msr::RQM;
+                let unit_index = usize::from(unit);
+                // The command takes the place of an interrupt that the drive had pending, and of the change of READY
+                // that the polling would report next. Kevin Thacker found that a seek right after the motor started
+                // only reported its end (`fdc_gen`, ready_change), and the firmware of the PC-8031-2W only works if the
+                // change is not reported while the seek runs: it waits for an interrupt with HALT after Recalibrate,
+                // then expects the end of the seek from Sense Interrupt Status (01CC).
+                self.interrupts[unit_index] = None;
+                self.ready[unit_index] = drives.is_ready(unit);
+                // A drive that is not ready ends the command at once (Kevin Thacker, `fdc_seek`, seek_nr).
+                if !drives.is_ready(unit) {
+                    self.interrupt(unit, st0::ABNORMAL | st0::SE | st0::NR | unit);
+                    return;
+                }
+                let target = (command == Command::Seek).then(|| bytes[2]);
+                if command == Command::Recalibrate {
+                    self.cylinders[unit_index] = 0;
+                }
+                self.seeks[unit_index] =
+                    Some(Seek { target, steps: 0, countdown: self.step_periods(), is_done: false });
+                // Without steps to make, the seek ends at once (AP-116, p. 2-150). How soon is not documented.
+                if target == Some(self.cylinders[unit_index]) {
+                    self.seeks[unit_index] = None;
+                    self.interrupt(unit, st0::SE | unit);
+                }
+            }
+            _ => self.start_execution(command, bytes, drives),
+        }
+    }
+
+    /// Returns the number of cycles between step pulses: 16 minus the step rate of Specify, from 1 for F to 16 for 0
+    /// (Kevin Thacker, `fdc_seek`, specify_srt).
+    fn step_periods(&self) -> u32 {
+        16 - u32::from(self.step_rate)
+    }
+
+    /// Records an interrupt to report with Sense Interrupt Status. A later one replaces the one of the same drive that
+    /// was not reported yet (Kevin Thacker, `fdc_poweron`, pcn_po and `fdc_gen`, ready_change).
+    fn interrupt(&mut self, unit: u8, st0: u8) {
+        self.interrupts[usize::from(unit)] = Some(st0);
+        self.int = true;
+    }
+
+    /// Advances the seek of a unit by a cycle, in its window of the polling: step pulses and the end of the seek.
+    fn tick_seek(&mut self, unit: u8, drives: &mut impl DriveSet) {
+        let index = usize::from(unit);
+        let Some(mut seek) = self.seeks[index] else { return };
+        seek.countdown = seek.countdown.saturating_sub(1);
+        if seek.countdown > 0 {
+            self.seeks[index] = Some(seek);
+            return;
+        }
+        // The seek ends one step period after the last pulse (okuyam2y, pull requests 154 and 157).
+        if seek.is_done {
+            self.seeks[index] = None;
+            let st0 = match seek.target {
+                None if !drives.is_track_0(unit) => st0::ABNORMAL | st0::SE | st0::EC,
+                _ => st0::SE,
+            };
+            // Recalibrate reports cylinder 0 even when it fails (roudoudou, episode 2).
+            if seek.target.is_none() {
+                self.cylinders[index] = 0;
+            }
+            self.interrupt(unit, st0 | unit);
+            return;
+        }
+        if !drives.is_ready(unit) {
+            self.seeks[index] = None;
+            let st0 =
+                st0::ABNORMAL | st0::SE | st0::NR | if seek.target.is_none() { st0::EC } else { 0 };
+            self.interrupt(unit, st0 | unit);
+            return;
+        }
+        match seek.target {
+            Some(target) => {
+                let cylinder = &mut self.cylinders[index];
+                let is_inward = target > *cylinder;
+                drives.step(unit, is_inward);
+                *cylinder = if is_inward { *cylinder + 1 } else { *cylinder - 1 };
+                seek.is_done = *cylinder == target;
+            }
+            None if drives.is_track_0(unit) => seek.is_done = true,
+            None => {
+                drives.step(unit, false);
+                seek.steps += 1;
+                seek.is_done = drives.is_track_0(unit) || seek.steps == RECALIBRATE_STEPS;
+            }
+        }
+        seek.countdown = self.step_periods();
+        self.seeks[index] = Some(seek);
+    }
+
+    /// Advances the time until the head unloads by a cycle.
+    fn tick_head_unload(&mut self) {
+        if let Some(countdown) = &mut self.head_unload_countdown {
+            *countdown = countdown.saturating_sub(1);
+            if *countdown == 0 {
+                self.head_unload_countdown = None;
+            }
+        }
+    }
+
+    /// Polls the READY signal of a drive, outside of the commands that read or write, and reports a change. Each
+    /// drive has a single pending result, with its latest state (Kevin Thacker, `fdc_poweron`, pcn_po).
+    fn poll_drive(&mut self, unit: u8, drives: &impl DriveSet) {
+        if matches!(self.phase, Phase::Execution(_)) {
+            return;
+        }
+        let index = usize::from(unit);
+        let is_ready = drives.is_ready(unit);
+        if is_ready != self.ready[index] && self.seeks[index].is_none() {
+            self.ready[index] = is_ready;
+            let not_ready = if is_ready { 0 } else { st0::NR };
+            self.interrupt(unit, st0::READY_CHANGE | not_ready | unit);
+        }
+    }
+}
