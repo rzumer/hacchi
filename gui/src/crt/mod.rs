@@ -26,12 +26,14 @@
 //!   and the transmission of the glass of monochrome tubes.
 
 mod renderer;
+mod signal;
 
 use eframe::egui::{self, Rect, TextureId};
 use eframe::{egui_glow, glow};
 use hacchi::monitor::Monitor;
 use renderer::{Program, Renderer};
 use serde::{Deserialize, Serialize};
+use signal::{Amplifier, Reflection};
 use std::sync::{Arc, Mutex};
 
 /// The monitors that NEC sold with the PC-8001, all of which have a 12" tube (NEC, 月刊マイコン, October 1979, p. 2).
@@ -359,6 +361,7 @@ pub struct Tube {
     mask: Option<Mask>,
     convergence: Option<Convergence>,
     faceplate: Faceplate,
+    amplifier: Amplifier,
 }
 
 impl Tube {
@@ -383,6 +386,7 @@ impl Tube {
             mask: None,
             convergence: None,
             faceplate: Faceplate::new(0.5, None),
+            amplifier: Amplifier::PC8041,
         }
     }
 
@@ -396,6 +400,7 @@ impl Tube {
             spot: Spot::from_resolution(243.0, 340.0),
             mask: Some(mask),
             faceplate: Faceplate::new(Self::COLOR_TRANSMISSION, Some(mask)),
+            amplifier: Amplifier::PC8042,
             ..Self::pc8043()
         }
     }
@@ -417,6 +422,7 @@ impl Tube {
             mask: Some(mask),
             convergence: Some(Convergence { center: 0.5, periphery: 1.0 }),
             faceplate: Faceplate::new(Self::COLOR_TRANSMISSION, Some(mask)),
+            amplifier: Amplifier::PC8043,
         }
     }
 
@@ -534,6 +540,13 @@ pub struct Uniforms {
     offsets: [[[f32; 2]; 3]; 2],
     /// The faceplate whose halation is drawn.
     halation: Faceplate,
+    /// The standard deviation of the impulse response of the video amplifiers in dots.
+    bandwidth: f32,
+    /// The standard deviation of the noise of the signal.
+    noise: f32,
+    /// Whether the tube has a single gun.
+    is_monochrome: bool,
+    reflection: Reflection,
 }
 
 impl Uniforms {
@@ -564,6 +577,10 @@ impl Uniforms {
             },
             offsets,
             halation: tube.faceplate,
+            bandwidth: tube.amplifier.sigma(),
+            noise: signal::NOISE,
+            is_monochrome: tube.mask.is_none(),
+            reflection: Reflection::default(),
         }
     }
 
@@ -584,6 +601,11 @@ impl Uniforms {
         // SAFETY: the program is bound.
         unsafe {
             program.float(gl, "gamma", self.gamma);
+            program.float(gl, "bandwidth", self.bandwidth);
+            program.float(gl, "noise", self.noise);
+            program.int(gl, "monochrome", i32::from(self.is_monochrome));
+            program.float(gl, "reflection_delay", self.reflection.delay);
+            program.float(gl, "reflection_level", self.reflection.level);
             self.set_afterglow(gl, program);
         }
     }
