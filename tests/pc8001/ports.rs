@@ -2,7 +2,7 @@
 
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
-use hacchi::pc8001::{RamCard, SerialInputs, SerialRate, PC8012_SLOTS};
+use hacchi::pc8001::{MemoryMode, RamCard, SerialInputs, SerialRate, PC8012_SLOTS};
 use test_case::test_case;
 
 /// Runs a program, then returns the value of the A register.
@@ -451,4 +451,37 @@ fn pc8012_ram_card() {
     };
     run_until_halt(&mut machine);
     assert_eq!([0x00, 0x5A, 0xFE], registers(&machine));
+}
+
+/// The RAM of a PC-8011 takes the writes to 0000-7FFF in every mode, and replaces the ROM in mode 2, which an OUT to
+/// port E2 selects. A program that copies itself into it keeps running when it replaces the ROM.
+#[test]
+fn pc8011_memory_modes() {
+    #[rustfmt::skip]
+    let program = [
+        0x21, 0x00, 0x00, // LD HL, 0x0000
+        0x11, 0x00, 0x00, // LD DE, 0x0000
+        0x01, 0x40, 0x00, // LD BC, 0x0040
+        0xED, 0xB0,       // LDIR
+        0x3E, 0x5A,       // LD A, 0x5A
+        0x32, 0x00, 0x10, // LD (0x1000), A
+        0xD3, 0xE2,       // OUT (0xE2), A
+        0x3A, 0x00, 0x10, // LD A, (0x1000)
+        0x47,             // LD B, A
+        0xD3, 0xE0,       // OUT (0xE0), A
+        0x3A, 0x00, 0x10, // LD A, (0x1000)
+        HALT,
+    ];
+    let mut rom = [0; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    let expansion = Expansion::Pc8011 { start_mode: MemoryMode::Mode0, has_ram: true };
+    let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
+    let mut machine = Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0; CHARACTER_ROM_SIZE],
+        configuration,
+    );
+    run_until_halt(&mut machine);
+    let registers = &machine.cpu().registers;
+    assert_eq!((0x00, 0x5A), (registers[SingleRegisterType::A], registers[SingleRegisterType::B]));
 }
