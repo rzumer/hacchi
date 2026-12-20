@@ -8,6 +8,7 @@ pub mod fdc;
 pub mod memory;
 pub mod monitor;
 pub mod pc8001;
+pub mod pic;
 pub mod ppi;
 pub mod printer;
 pub mod speaker;
