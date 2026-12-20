@@ -1,5 +1,4 @@
-//! Tests that run N-BASIC, whose ROM is not included for copyright reasons. The path to an image of it must be set in
-//! the `N_BASIC_ROM` environment variable.
+//! Tests that run N-BASIC. The path to an image of its ROM must be set in the `N_BASIC_ROM` environment variable.
 //!
 //! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
 
