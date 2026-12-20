@@ -540,8 +540,8 @@ pub struct Uniforms {
     offsets: [[[f32; 2]; 3]; 2],
     /// The faceplate whose halation is drawn.
     halation: Faceplate,
-    /// The standard deviation of the impulse response of the video amplifiers in dots.
-    bandwidth: f32,
+    /// The natural frequency of the video amplifiers in radians per dot, and their damping ratio.
+    amplifier: [f32; 2],
     /// The standard deviation of the noise of the signal.
     noise: f32,
     /// Whether the tube has a single gun.
@@ -577,7 +577,7 @@ impl Uniforms {
             },
             offsets,
             halation: tube.faceplate,
-            bandwidth: tube.amplifier.sigma(),
+            amplifier: [tube.amplifier.natural_frequency(), tube.amplifier.damping()],
             noise: signal::NOISE,
             is_monochrome: tube.mask.is_none(),
             reflection: Reflection::default(),
@@ -601,7 +601,8 @@ impl Uniforms {
         // SAFETY: the program is bound.
         unsafe {
             program.float(gl, "gamma", self.gamma);
-            program.float(gl, "bandwidth", self.bandwidth);
+            program.float(gl, "natural_frequency", self.amplifier[0]);
+            program.float(gl, "damping", self.amplifier[1]);
             program.float(gl, "noise", self.noise);
             program.int(gl, "monochrome", i32::from(self.is_monochrome));
             program.float(gl, "reflection_delay", self.reflection.delay);
