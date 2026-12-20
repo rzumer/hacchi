@@ -6,7 +6,7 @@ use super::*;
 use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::CPU_FREQUENCY;
+use hacchi::pc8001::{RamCard, CPU_FREQUENCY, PC8012_SLOTS};
 use std::{env, fs};
 use test_case::test_case;
 
@@ -579,4 +579,52 @@ fn start_disk_basic(unit: Pc8031) {
     }
     let seconds = machine.elapsed_cycles() as f64 / CPU_FREQUENCY as f64;
     println!("DISK BASIC asks for the number of files after {seconds:.1} s");
+}
+
+/// Returns the characters of the screen in 80 columns, a line for each row.
+fn read_screen_80(machine: &Pc8001) -> String {
+    let row = |row: u16| -> String {
+        (0..80)
+            .map(|column| match machine.peek(TEXT_ADDRESS + row * 120 + column) {
+                code @ 0x20..=0x7E => char::from(code),
+                _ => ' ',
+            })
+            .collect()
+    };
+    (0..ROWS).map(|index| row(index).trim_end().to_string()).collect::<Vec<_>>().join("\n")
+}
+
+/// N-BASIC starts NEC's CP/M 2.2 for the PC-8001A from a single-sided disk, with a PC-8012 that has a PC-8012-02 card
+/// and 32 KB of RAM in the PC-8001, which make the 64 KB that CP/M fills.
+/// Its loader keeps N-BASIC's ROM readable and the card writable while it copies CP/M into it (port E2 = 10), then
+/// replaces the ROM with the card (11). CP/M asks for the date and the time, then lists the files of the disk. The
+/// image of the disk must be given in the `CP_M_IMAGE` environment variable, and the firmware of the disk unit in
+/// `DISK_UNIT_ROM`.
+#[test]
+#[ignore]
+fn cp_m() {
+    let mut ram_cards = [None; PC8012_SLOTS];
+    ram_cards[0] = Some(RamCard::bank(0));
+    let configuration =
+        Configuration { ram: Ram::Kb32, expansion: Some(Expansion::Pc8012 { ram_cards }) };
+    let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
+    assert!(machine.connect_disk_unit(disk_unit(Model::Pc8031, "CP_M_IMAGE")).is_ok());
+    while !read_screen_80(&machine).contains("Enter DATE") {
+        assert!(
+            machine.elapsed_cycles() < 60 * CPU_FREQUENCY,
+            "unexpected screen:\n{}",
+            read_screen_80(&machine)
+        );
+        machine.run_frame();
+    }
+    assert!(read_screen_80(&machine).contains("56K CP/M  Version 2.2  (for NEC PC-8001A)"));
+
+    // CP/M reads the keyboard once it has drawn the rest of the screen.
+    run_frames(&mut machine, 60);
+    for text in ["\n", "\n", "dir\n"] {
+        type_text(&mut machine, text);
+        run_frames(&mut machine, 300);
+    }
+    let screen = read_screen_80(&machine);
+    assert!(screen.contains("STAT     COM"), "unexpected screen:\n{screen}");
 }
