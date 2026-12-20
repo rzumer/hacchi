@@ -1,7 +1,7 @@
 //! The effects of a cathode-ray tube on the picture of the monitor, which are drawn by shaders.
 //!
-//! The picture of [`Monitor`] gives the voltage of each gun for each dot. The tube turns it into light, and draws each
-//! line with a beam whose spot has a size.
+//! The picture of [`Monitor`] gives the voltage of each gun for each dot. The tube turns it into light: each line is
+//! drawn by a beam whose spot has a size, and the light falls on phosphors.
 //!
 //! The deflection also distorts the raster, as pincushion for instance. Data displays of the time allowed the edges of
 //! the raster to bow by 1 to 1.25% of its size (Teleray 10 Series, August 1980, a 12" tube of 90°), or any part of the
@@ -10,7 +10,12 @@
 //! areas, which no document measures for tubes of the time.
 //!
 //! Sources:
+//! - RCA: "RCA Phosphors", TPM-1508A (1961), which gives the decay and the color of standard phosphors.
+//! - BT.601: ITU-R Recommendation BT.601-7 (2011), table 2.6.1, which gives the colors of the phosphors of the tubes
+//!   of the time for 525-line systems, from SMPTE RP 145.
 //! - BT.1886: ITU-R Recommendation BT.1886 (2011), which gives the response of a tube to the voltage of the signal.
+//! - US 5,825,124: Matsushita, "Cathode-ray tube having activated green and blue phosphors" (1998), table 1, which
+//!   gives the light that the phosphors of a color tube still emit 8 and 16 ms after they were last struck.
 //! - US 6,605,898: Matsushita, "CRT device with improved resolution" (2003), which relates the size of the spot to the
 //!   current of the beam.
 
@@ -30,10 +35,15 @@ struct Effects {
     scan_lines: bool,
     /// Whether the spot grows with the current of the beam.
     blooming: bool,
+    /// Whether the phosphors keep emitting light after the beam has left them.
+    persistence: bool,
+    /// Whether colors are those of the phosphors, rather than those of the host.
+    phosphor_colors: bool,
 }
 
 impl Effects {
-    const ALL: Self = Self { scan_lines: true, blooming: true };
+    const ALL: Self =
+        Self { scan_lines: true, blooming: true, persistence: true, phosphor_colors: true };
 }
 
 /// The monitors that NEC sold with the PC-8001, all of which have a 12" tube (NEC, 月刊マイコン, October 1979, p. 2).
@@ -67,6 +77,96 @@ impl std::fmt::Display for Model {
             Self::Pc8042 => "PC-8042 (color)",
             Self::Pc8043 => "PC-8043 (color)",
         })
+    }
+}
+
+/// The decay of the light of a phosphor after the beam has struck it. The fraction that is left after a time `t` is
+/// `level * (t / time)^-exponent * exp(-(t - time) / time_constant)`, as some phosphors decay by a power law and
+/// others exponentially (RCA, pp. 13-19).
+///
+/// The fraction is relative to the light of a phosphor that the beam keeps striking, which is what the eye sees of it.
+/// US 5,825,124 does not say what its afterglow is relative to, and it is taken to be that light, which a measurement
+/// on a tube that displays a picture would compare it with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Afterglow {
+    level: f32,
+    /// In seconds.
+    time: f32,
+    exponent: f32,
+    /// In seconds, or infinite for a phosphor that only decays by a power law.
+    time_constant: f32,
+}
+
+impl Afterglow {
+    /// A phosphor whose light ends with the beam.
+    const NONE: Self = Self { level: 0.0, time: 1.0, exponent: 0.0, time_constant: f32::INFINITY };
+
+    /// Returns the afterglow of a phosphor that decays by a power law, from the fraction of its light that is left at
+    /// two times.
+    fn power_law((time, level): (f32, f32), (later_time, later_level): (f32, f32)) -> Self {
+        let exponent = (level / later_level).ln() / (later_time / time).ln();
+        Self { level, time, exponent, time_constant: f32::INFINITY }
+    }
+
+    /// Returns the afterglow of a phosphor that decays exponentially, from the fraction of its light that is left at a
+    /// given time.
+    fn exponential(time: f32, level: f32) -> Self {
+        Self { level, time, exponent: 0.0, time_constant: time / -level.ln() }
+    }
+
+    /// Returns the fraction of its light that a phosphor emits a time after it was struck, in seconds. This is the
+    /// function of the shaders.
+    #[cfg(test)]
+    fn remaining(&self, age: f32) -> f32 {
+        if age == 0.0 {
+            return 1.0;
+        }
+        let decay = (age / self.time).powf(-self.exponent)
+            * (-(age - self.time) / self.time_constant).exp();
+        (self.level * decay).min(1.0)
+    }
+}
+
+/// A phosphor.
+#[derive(Clone, Copy)]
+pub struct Phosphor {
+    /// The chromaticity of its light, in the CIE 1931 space.
+    chromaticity: [f32; 2],
+    afterglow: Afterglow,
+}
+
+impl Phosphor {
+    /// Returns the phosphors of a color tube, which make up P22 in red, green and blue. No document gives those of
+    /// NEC's monitors. Their colors are those of SMPTE RP 145 (BT.601), which are close to those of the tubes of the
+    /// time. Their afterglow is that of the phosphors of US 5,825,124, which are Y2O2S:Eu in red, ZnS:Cu,Al in green
+    /// and ZnS:Ag in blue. The red one is gone by 16 ms, which an exponential decay that leaves 0.25% after 8 ms
+    /// (1.3 ms to 1/e) accounts for. The others are compounds of zinc sulfide, which decay by a power law (RCA,
+    /// p. 13).
+    fn p22() -> [Self; 3] {
+        [
+            Self { chromaticity: [0.630, 0.340], afterglow: Afterglow::exponential(8e-3, 0.0025) },
+            Self {
+                chromaticity: [0.310, 0.595],
+                afterglow: Afterglow::power_law((8e-3, 0.0095), (16e-3, 0.006)),
+            },
+            Self {
+                chromaticity: [0.155, 0.070],
+                afterglow: Afterglow::power_law((8e-3, 0.009), (16e-3, 0.005)),
+            },
+        ]
+    }
+
+    /// Returns the green phosphor P31, which is ZnS:Cu, with its color from RCA (p. 7). NEC only says that the tube of
+    /// the PC-8041 is green. Green monitors that others sold at the time had P31, such as the KG-12C of Kaga Denshi
+    /// (月刊マイコン, October 1979, p. 8), or a tube that Toei calls B31 in the TMC-120H (月刊ASCII, October 1980,
+    /// p. 35), which is taken to be the same. RCA only gives the time it takes to fall to 10%, 38 µs, which says
+    /// nothing of what is left after a frame. It is taken to decay like ZnS:Cu,Al, the green phosphor of P22
+    /// (US 5,825,124).
+    fn p31() -> Self {
+        Self {
+            chromaticity: [0.245, 0.523],
+            afterglow: Afterglow::power_law((8e-3, 0.0095), (16e-3, 0.006)),
+        }
     }
 }
 
@@ -108,13 +208,19 @@ pub struct Tube {
     /// 2.4 as a satisfactory match to the tubes that it replaces.
     gamma: f32,
     spot: Spot,
+    phosphors: [Phosphor; 3],
 }
 
 impl Tube {
     /// The PC-8041, NEC's green monitor, which takes the monochrome output, and displays 640 dots across its screen of
-    /// 210x150 mm (NEC's product database).
+    /// 210x150 mm (NEC's product database). A single gun lights all of its phosphor.
     fn pc8041() -> Self {
-        Self { size: [210.0, 150.0], gamma: 2.4, spot: Spot::from_resolution(210.0, 640.0) }
+        Self {
+            size: [210.0, 150.0],
+            gamma: 2.4,
+            spot: Spot::from_resolution(210.0, 640.0),
+            phosphors: [Phosphor::p31(); 3],
+        }
     }
 
     /// The PC-8042, which displays 340 dots across a screen of the same size as that of the PC-8043 (NEC's product
@@ -125,7 +231,12 @@ impl Tube {
 
     /// The PC-8043, which displays 680 dots across its screen of 243x183 mm (NEC's product database).
     fn pc8043() -> Self {
-        Self { size: [243.0, 183.0], gamma: 2.4, spot: Spot::from_resolution(243.0, 680.0) }
+        Self {
+            size: [243.0, 183.0],
+            gamma: 2.4,
+            spot: Spot::from_resolution(243.0, 680.0),
+            phosphors: Phosphor::p22(),
+        }
     }
 
     /// Returns the tube of the given monitor.
@@ -143,6 +254,46 @@ impl Tube {
     }
 }
 
+/// Returns the XYZ coordinates of a chromaticity, for a luminance of 1.
+fn xyz([x, y]: [f32; 2]) -> [f32; 3] {
+    [x / y, 1.0, (1.0 - x - y) / y]
+}
+
+/// The matrix that converts XYZ coordinates to linear sRGB values, by rows (IEC 61966-2-1).
+const SRGB_FROM_XYZ: [[f32; 3]; 3] =
+    [[3.2406, -1.5372, -0.4986], [-0.9689, 1.8758, 0.0415], [0.0557, -0.2040, 1.0570]];
+
+fn multiply(matrix: &[[f32; 3]; 3], vector: [f32; 3]) -> [f32; 3] {
+    matrix.map(|row| row.iter().zip(vector).map(|(a, b)| a * b).sum())
+}
+
+/// Returns the color that the light of each phosphor has on the host, in linear sRGB values, as the columns of a
+/// matrix. The guns of a color tube are balanced so that they make white together, which is that of sRGB, D65. That
+/// of NEC's monitors is not known, and Japanese studio monitors had one of 9300 K (ITU-R BT.470-6, annex 2). A single
+/// phosphor has its color, as bright as the host can display it.
+fn phosphor_colors(phosphors: &[Phosphor; 3]) -> [[f32; 3]; 3] {
+    let columns = phosphors.map(|phosphor| multiply(&SRGB_FROM_XYZ, xyz(phosphor.chromaticity)));
+    if phosphors.iter().all(|phosphor| phosphor.chromaticity == phosphors[0].chromaticity) {
+        // The three channels of a monochrome picture carry the same light, which each one brings a third of.
+        let color = columns[0].map(|value| value.max(0.0));
+        let peak = color.iter().copied().fold(0.0, f32::max);
+        return [color.map(|value| value / peak / 3.0); 3];
+    }
+
+    // The intensity of each phosphor in white solves columns × intensities = (1, 1, 1), by Cramer's rule.
+    let determinant = |[a, b, c]: [[f32; 3]; 3]| {
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - b[0] * (a[1] * c[2] - a[2] * c[1])
+            + c[0] * (a[1] * b[2] - a[2] * b[1])
+    };
+    let whole = determinant(columns);
+    std::array::from_fn(|index| {
+        let mut replaced = columns;
+        replaced[index] = [1.0; 3];
+        let intensity = determinant(replaced) / whole;
+        columns[index].map(|value| value * intensity)
+    })
+}
+
 /// The values that the shaders are given to draw a frame.
 #[derive(Clone, Copy)]
 pub struct Uniforms {
@@ -150,10 +301,16 @@ pub struct Uniforms {
     /// The standard deviation of the spot in dots and in lines, or 0 for rows of rectangles.
     spot: [f32; 2],
     blooming: f32,
+    afterglow: [Afterglow; 3],
+    /// The colors of the phosphors, as the columns of a matrix.
+    phosphors: [[f32; 3]; 3],
     glass: [f32; 2],
 }
 
 impl Uniforms {
+    /// An age beyond which nothing is left of the light of a phosphor, in seconds.
+    const LONG_AGO: f32 = 1000.0;
+
     /// Returns the values that draw the picture of a tube with the given effects.
     fn new(tube: &Tube, effects: &Effects) -> Self {
         let [dot_width, line_height] = tube.dot_size();
@@ -163,13 +320,38 @@ impl Uniforms {
             [0.0; 2]
         };
         let blooming = if effects.blooming { tube.spot.blooming } else { 0.0 };
-        Self { gamma: tube.gamma, spot, blooming, glass: tube.size }
+        let afterglow = if effects.persistence {
+            tube.phosphors.map(|phosphor| phosphor.afterglow)
+        } else {
+            [Afterglow::NONE; 3]
+        };
+        let phosphors = if effects.phosphor_colors {
+            phosphor_colors(&tube.phosphors)
+        } else {
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        };
+        Self { gamma: tube.gamma, spot, blooming, afterglow, phosphors, glass: tube.size }
+    }
+
+    /// Sets the afterglow of the phosphors, which several programs need.
+    unsafe fn set_afterglow(&self, gl: &glow::Context, program: &Program) {
+        let values = |value: fn(&Afterglow) -> f32| self.afterglow.each_ref().map(value);
+        // SAFETY: the program is bound.
+        unsafe {
+            program.vec3(gl, "afterglow_level", values(|afterglow| afterglow.level));
+            program.vec3(gl, "afterglow_time", values(|afterglow| afterglow.time));
+            program.vec3(gl, "afterglow_exponent", values(|afterglow| afterglow.exponent));
+            program.vec3(gl, "afterglow_rate", values(|afterglow| afterglow.time_constant.recip()));
+        }
     }
 
     /// Sets the uniforms of the program that turns the signal into light.
     unsafe fn set_signal(&self, gl: &glow::Context, program: &Program) {
         // SAFETY: the program is bound.
-        unsafe { program.float(gl, "gamma", self.gamma) };
+        unsafe {
+            program.float(gl, "gamma", self.gamma);
+            self.set_afterglow(gl, program);
+        }
     }
 
     /// Sets the uniforms of the program that spreads the light horizontally.
@@ -178,6 +360,7 @@ impl Uniforms {
         unsafe {
             program.float(gl, "sigma", self.spot[0] * renderer::SAMPLES as f32);
             program.float(gl, "blooming", self.blooming);
+            self.set_afterglow(gl, program);
         }
     }
 
@@ -188,6 +371,7 @@ impl Uniforms {
             program.vec2(gl, "glass", self.glass);
             program.float(gl, "sigma", self.spot[1]);
             program.float(gl, "blooming", self.blooming);
+            program.mat3(gl, "phosphors", self.phosphors);
         }
     }
 }
@@ -246,6 +430,24 @@ mod tests {
         assert!((expected - actual).abs() <= tolerance, "expected {expected}, got {actual}");
     }
 
+    /// The phosphors of US 5,825,124 have the afterglow that it gives at 8 and 16 ms, and the red one has almost none
+    /// left after a frame.
+    #[test]
+    fn afterglow() {
+        let [red, green, blue] = Phosphor::p22().map(|phosphor| phosphor.afterglow);
+        assert_close(0.0025, red.remaining(8e-3), 1e-6);
+        assert!(red.remaining(1.0 / 60.0) < 1e-5);
+        for (afterglow, at_8, at_16) in [(green, 0.0095, 0.006), (blue, 0.009, 0.005)] {
+            assert_close(at_8, afterglow.remaining(8e-3), 1e-6);
+            assert_close(at_16, afterglow.remaining(16e-3), 1e-6);
+            assert!(afterglow.remaining(1.0) < afterglow.remaining(0.1));
+        }
+        // A phosphor that has just been struck emits all of its light, and nothing is left of it without persistence.
+        assert_eq!(1.0, green.remaining(0.0));
+        assert_eq!(1.0, green.remaining(1e-9));
+        assert_eq!(0.0, Afterglow::NONE.remaining(1e-3));
+    }
+
     /// The spot is as wide as a dot at half of its peak.
     #[test]
     fn spot() {
@@ -254,6 +456,30 @@ mod tests {
         assert_close(0.5, (-half_width * half_width / (2.0 * spot.sigma * spot.sigma)).exp(), 1e-6);
         assert_close(243.0 / 680.0, 2.0 * half_width, 1e-6);
         assert_close(0.418, spot.blooming, 1e-3);
+    }
+
+    /// The phosphors of a color tube make white together, and those of SMPTE RP 145 are close to the primaries of
+    /// sRGB. The phosphor of a green tube is as bright as the host can display it.
+    #[test]
+    fn colors() {
+        let columns = phosphor_colors(&Phosphor::p22());
+        for row in 0..3 {
+            assert_close(1.0, columns.iter().map(|column| column[row]).sum(), 1e-4);
+        }
+        // The matrix that converts SMPTE C to sRGB, from its standard construction.
+        let expected =
+            [[0.9395, 0.0178, -0.0016], [0.0502, 0.9658, -0.0044], [0.0103, 0.0164, 1.0060]];
+        for (column, expected) in columns.iter().zip(expected) {
+            for (value, expected) in column.iter().zip(expected) {
+                assert_close(expected, *value, 2e-3);
+            }
+        }
+
+        let green = phosphor_colors(&[Phosphor::p31(); 3]);
+        let total: [f32; 3] =
+            std::array::from_fn(|row| green.iter().map(|column| column[row]).sum());
+        assert_close(1.0, total[1], 1e-6);
+        assert!(total[0] < 0.5 && total[2] < 0.6, "{total:?}");
     }
 
     /// Without effects, the picture is displayed as it is.

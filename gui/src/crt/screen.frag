@@ -18,6 +18,9 @@ uniform vec2 u_glass;
 uniform float u_sigma;
 uniform float u_blooming;
 
+// The color that each phosphor emits, in the linear sRGB space.
+uniform mat3 u_phosphors;
+
 out vec4 f_color;
 
 // Returns the light of each gun, averaged over a range of samples of a line.
@@ -74,7 +77,7 @@ void main() {
     vec2 footprint = max(fwidth(center), vec2(1e-3, 0.05));
 
     vec3 light = picture_light(center, footprint);
-    vec3 color = clamp(light, 0.0, 1.0);
+    vec3 color = clamp(u_phosphors * light, 0.0, 1.0);
     // The interface draws in the sRGB space without converting colors (IEC 61966-2-1).
     vec3 encoded = mix(12.92 * color, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, color));
     f_color = vec4(encoded, 1.0);
