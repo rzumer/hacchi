@@ -5,7 +5,7 @@
 //!    of the last time that each phosphor was struck, and the time since, from which the light that is left is known.
 //!    Its targets have [`SAMPLES`] columns per dot, so that the signal can be filtered.
 //! 2. `spot` spreads the light of each line horizontally, by the size of the beam spot.
-//! 3. `screen` spreads it vertically, between lines, and draws it on the screen.
+//! 3. `screen` spreads it vertically, between lines, and draws it on the screen through the glass.
 //!
 //! Light is kept in floating-point textures, since the phosphors can emit more than the host can display, and the
 //! light that persists from one frame to the next fades to levels that 8 bits cannot tell apart.
