@@ -22,10 +22,12 @@
 //! place of the free ROM socket of the PC-8001, where N-BASIC 1.1 calls 6002 when it starts if 6000 and 6001 hold 41
 //! and 42 (17A1). Versions 1.01 and 1.02 meant to do so, but compare the first byte twice, and never call it.
 //!
-//! Only the memory and the disk port are emulated. The unit grounds EXTON, so that N-BASIC looks for a disk unit
+//! Of the rest, the interrupt controller is emulated, with the real-time interrupt (see
+//! [`super::interrupts`]). The unit grounds EXTON, so that N-BASIC looks for a disk unit
 //! (PC-8001マシン語活用ハンドブック, p. 198). No schematic of it was found, so the 8255 of the disk port is taken to
 //! be selected as in the PC-8033.
 
+use super::interrupts::InterruptController;
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 
 /// The size of the RAM of a PC-8006, and how many of them the unit takes.
@@ -109,6 +111,7 @@ impl MemoryMode {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8011 {
     pub(super) disk_port: DiskPort,
+    interrupts: InterruptController,
     /// The RAM of the memory packs, from address 0000.
     ram: Vec<u8>,
     /// The contents of the PROMs, from the first socket. The sockets after them are empty.
@@ -127,6 +130,7 @@ impl Pc8011 {
         assert!(memory_packs <= MAX_MEMORY_PACKS, "a PC-8011 takes two memory packs");
         Self {
             disk_port: DiskPort::default(),
+            interrupts: InterruptController::pc8011(),
             ram: vec![0; memory_packs * MEMORY_PACK_SIZE],
             proms: Vec::new(),
             mode_switch,
@@ -174,8 +178,10 @@ impl Device for Pc8011 {
                 data = Some(*byte);
             }
         }
+        let (vector, int) = self.interrupts.clock_edge(bus);
         BusInputs {
-            data,
+            data: vector.or(data),
+            int,
             exton: true,
             rom_disable: self.mode.rom_disable(),
             ..BusInputs::default()

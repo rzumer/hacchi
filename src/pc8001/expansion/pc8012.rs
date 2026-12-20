@@ -14,12 +14,13 @@
 //!   signal that disables it (ROMDS0) acts on the whole of 0000-1FFF. The unit is taken to drive it for the addresses
 //!   of the PROM only.
 //!
-//! Of the cards, only the PC-8012-02 is emulated. The interrupt controller is left out.
+//! Of the cards, only the PC-8012-02 is emulated. The interrupt controller is as well (see [`super::interrupts`]).
 //!
 //! Both units ground EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198, which names
 //! the PC-8012). No schematic of either was found, so the 8255 of the disk port is taken to be selected as in the
 //! PC-8033.
 
+use super::interrupts::InterruptController;
 use super::ram_card::{RamCard, RamCardSlot};
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 
@@ -35,6 +36,7 @@ pub struct Pc8012 {
     #[cfg_attr(feature = "state", serde(skip))]
     pub(super) prom: Vec<u8>,
     is_prom_enabled: bool,
+    interrupts: InterruptController,
     /// The state of the bus after the previous edge.
     previous: BusOutputs,
 }
@@ -47,6 +49,7 @@ impl Pc8012 {
             ram_cards: ram_cards.into_iter().map(RamCardSlot::new).collect(),
             prom: Vec::new(),
             is_prom_enabled: false,
+            interrupts: InterruptController::pc8012(),
             previous: BusOutputs::default(),
         }
     }
@@ -83,6 +86,7 @@ impl Device for Pc8012 {
                 data = self.prom.get(address).copied();
             }
         }
-        BusInputs { data, exton: true, rom_disable, ..BusInputs::default() }
+        let (vector, int) = self.interrupts.clock_edge(bus);
+        BusInputs { data: vector.or(data), int, exton: true, rom_disable, ..BusInputs::default() }
     }
 }
