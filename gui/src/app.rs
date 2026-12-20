@@ -22,18 +22,29 @@ use std::time::Instant;
 
 /// The initial size of the window, which holds the picture at twice its size, and leaves enough space for the menu.
 /// The interface measures everything in fractional points, which are pixels unless the screen of the host is scaled.
-pub const DEFAULT_SIZE: Vec2 = vec2(2.0 * PICTURE_SIZE.x, 2.0 * PICTURE_SIZE.y + MENU_SPACE);
+pub const DEFAULT_SIZE: Vec2 =
+    vec2(2.0 * PICTURE_SIZE.x, 2.0 * PICTURE_SIZE.y * STRETCH + MENU_SPACE);
 /// The smallest size that the window opens with, which holds the picture at its size, and the menu.
-pub const MIN_SIZE: Vec2 = vec2(PICTURE_SIZE.x, PICTURE_SIZE.y + MENU_SPACE);
+pub const MIN_SIZE: Vec2 = vec2(PICTURE_SIZE.x, PICTURE_SIZE.y * STRETCH + MENU_SPACE);
 /// The space left for the menu above the picture.
 const MENU_SPACE: f32 = 32.0;
 
 /// The size of the picture when each dot is made of 1x2 pixels.
 const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as f32);
-/// The ratio by which the picture is stretched vertically, so that 640x200 dots have the 4:3 proportions of the screen
-/// of a monitor. Dots are 2.4 times as high as they are wide on such a screen, and twice as high otherwise, which keeps
-/// them sharp but makes the picture flatter than it was.
-const STRETCH: f32 = 1.2;
+/// The pixel aspect ratio of the picture on a monitor, the width of a dot for a height of 1.
+///
+/// The PC-8001 outputs dots at 4 times the frequency of the color subcarrier of NTSC, 14.318 MHz. A monitor that shows
+/// an NTSC picture with its standard size has square dots at 12 3/11 MHz: BT.601 samples it at 13.5 MHz, with a ratio
+/// of 10/11 between the width and the height of a sample (SMPTE RP 187, annex A.4). Dots of the PC-8001 are therefore
+/// 6/7 as wide as the lines of an interlaced picture are high, and its lines are twice as high, as it does not
+/// interlace them. They are 7/3 as high as they are wide, which makes 640x200 dots slightly wider than 4:3. The size of
+/// a picture also depends on the adjustments of each monitor, which this leaves at the standard.
+const PIXEL_ASPECT_RATIO: f32 = 3.0 / 7.0;
+/// The ratio by which the picture is stretched vertically to correct its pixel aspect ratio, from that of
+/// [`PICTURE_SIZE`], which keeps the dots sharp but makes the picture flatter.
+const STRETCH: f32 = (PICTURE_SIZE.x / Monitor::WIDTH as f32)
+    / (PICTURE_SIZE.y / Monitor::HEIGHT as f32)
+    / PIXEL_ASPECT_RATIO;
 
 const FULL_SCREEN_KEY: Key = Key::F11;
 /// How long the printer has to stop printing for what it prints next to open its window again.
@@ -42,13 +53,13 @@ const PRINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 const STATE_EXTENSION: &str = "state";
 
 /// The state that is saved when the program exits.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default)]
 struct Settings {
     /// The location of the ROM images.
     roms: Vec<PathBuf>,
-    /// Whether the picture has the proportions of a screen, rather than dots of the same size.
-    is_stretched: bool,
+    /// Whether the pixel aspect ratio of the picture is corrected to that of a monitor, rather than 1:2.
+    is_aspect_corrected: bool,
     /// The monitor that is emulated, if any, rather than the output of the machine displayed as it is.
     monitor: Option<crate::crt::Model>,
     /// Whether the sound of the machine is left out.
@@ -65,6 +76,23 @@ struct Settings {
     key_bindings: Vec<(winit::keyboard::KeyCode, Option<crate::keyboard::Binding>)>,
     /// The size that each of the other windows had when it was last open, by its title.
     window_sizes: Vec<(String, [f32; 2])>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            roms: Vec::new(),
+            is_aspect_corrected: true,
+            monitor: None,
+            is_muted: false,
+            has_printer: false,
+            has_cassette: false,
+            has_32_kb: false,
+            has_keycaps: false,
+            key_bindings: Vec::new(),
+            window_sizes: Vec::new(),
+        }
+    }
 }
 
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
@@ -100,7 +128,7 @@ pub struct App {
     is_cassette_window_open: bool,
 
     texture: TextureHandle,
-    is_stretched: bool,
+    is_aspect_corrected: bool,
     crt: crate::crt::Crt,
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
@@ -159,7 +187,7 @@ impl App {
             cassette: Cassette::default(),
             is_cassette_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
-            is_stretched: settings.is_stretched,
+            is_aspect_corrected: settings.is_aspect_corrected,
             crt: crate::crt::Crt::new(context.gl.as_ref(), settings.monitor),
             picture_scale: 1.0,
             settings_draft: None,
@@ -369,7 +397,7 @@ impl App {
         let image = ColorImage::new([Monitor::WIDTH, Monitor::HEIGHT], pixels.collect());
         // Dots cannot all have the same size unless they take up a whole number of pixels, so they are blended with
         // each other otherwise.
-        let is_sharp = !self.is_stretched && self.picture_scale.fract() == 0.0;
+        let is_sharp = !self.is_aspect_corrected && self.picture_scale.fract() == 0.0;
         let options = if is_sharp { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
         self.texture.set(image, options);
     }
@@ -422,9 +450,9 @@ impl App {
                     }
                 }
                 ui.separator();
-                let (mut is_stretched, has_keycaps) = self.next_layout();
-                if ui.checkbox(&mut is_stretched, "4:3 proportions").changed() {
-                    self.set_layout(ui.ctx(), is_stretched, has_keycaps);
+                let (mut is_aspect_corrected, has_keycaps) = self.next_layout();
+                if ui.checkbox(&mut is_aspect_corrected, "Aspect ratio correction").changed() {
+                    self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
                 }
                 ui.menu_button("Monitor", |ui| {
                     let monitor = self.crt.monitor;
@@ -464,9 +492,9 @@ impl App {
 
             ui.menu_button("Keyboard", |ui| {
                 ui.checkbox(&mut self.keyboard.borrow_mut().is_kana_locked, "KANA");
-                let (is_stretched, mut has_keycaps) = self.next_layout();
+                let (is_aspect_corrected, mut has_keycaps) = self.next_layout();
                 if ui.checkbox(&mut has_keycaps, "Show the keyboard").changed() {
-                    self.set_layout(ui.ctx(), is_stretched, has_keycaps);
+                    self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
                 }
                 ui.add_enabled_ui(self.machine.is_some(), |ui| {
                     if ui.button("Layout…").clicked() {
@@ -480,24 +508,26 @@ impl App {
 
     /// Resizes the window to fit the picture, whose size is multiplied by the given factor.
     fn resize_window(&self, ctx: &Context, scale: f32) {
-        let (is_stretched, has_keycaps) = self.next_layout();
+        let (is_aspect_corrected, has_keycaps) = self.next_layout();
         let width = PICTURE_SIZE.x * scale / ctx.pixels_per_point();
-        let height = width * content_proportions(is_stretched, has_keycaps) + self.menu_height;
+        let height =
+            width * content_proportions(is_aspect_corrected, has_keycaps) + self.menu_height;
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(width, height)));
     }
 
     /// Returns whether the picture is stretched and whether the keyboard is shown, once the change that is under way
     /// is done.
     fn next_layout(&self) -> (bool, bool) {
-        let current = (self.is_stretched, self.has_keycaps);
-        self.pending_layout
-            .map_or(current, |(is_stretched, has_keycaps, ..)| (is_stretched, has_keycaps))
+        let current = (self.is_aspect_corrected, self.has_keycaps);
+        self.pending_layout.map_or(current, |(is_aspect_corrected, has_keycaps, ..)| {
+            (is_aspect_corrected, has_keycaps)
+        })
     }
 
     /// Changes the proportions of the picture and the presence of the keyboard, and resizes the window so that the
     /// picture keeps its width. The change waits for the window to have its new size.
-    fn set_layout(&mut self, ctx: &Context, is_stretched: bool, has_keycaps: bool) {
-        self.pending_layout = Some((is_stretched, has_keycaps, window_size(ctx), 0));
+    fn set_layout(&mut self, ctx: &Context, is_aspect_corrected: bool, has_keycaps: bool) {
+        self.pending_layout = Some((is_aspect_corrected, has_keycaps, window_size(ctx), 0));
         self.resize_window(ctx, self.picture_scale);
     }
 
@@ -506,12 +536,13 @@ impl App {
     fn update_layout(&mut self, ctx: &Context) {
         const MAX_FRAMES: u8 = 5;
 
-        let Some((is_stretched, has_keycaps, size, frames)) = &mut self.pending_layout else {
+        let Some((is_aspect_corrected, has_keycaps, size, frames)) = &mut self.pending_layout
+        else {
             return;
         };
         *frames += 1;
         if size.is_none() || window_size(ctx) != *size || *frames > MAX_FRAMES {
-            (self.is_stretched, self.has_keycaps) = (*is_stretched, *has_keycaps);
+            (self.is_aspect_corrected, self.has_keycaps) = (*is_aspect_corrected, *has_keycaps);
             self.pending_layout = None;
             self.update_texture();
         }
@@ -521,7 +552,7 @@ impl App {
     fn show_picture(&mut self, ui: &mut Ui) {
         let pixels_per_point = ui.ctx().pixels_per_point();
         let area = ui.available_rect_before_wrap();
-        let size = fit_picture(area.size() * pixels_per_point, self.is_stretched);
+        let size = fit_picture(area.size() * pixels_per_point, self.is_aspect_corrected);
         self.picture_scale = size.x / PICTURE_SIZE.x;
         // Pixels are blurry if the picture is not aligned with those of the host.
         let corner = ((area.center() * pixels_per_point).to_vec2() - size / 2.0).round();
@@ -888,7 +919,7 @@ impl eframe::App for App {
         if self.has_keycaps && self.machine.is_some() && !is_full_screen(ui.ctx()) {
             // The keyboard is as wide as the picture, and both are as large as the window lets them be.
             let available = ui.available_size();
-            let proportions = content_proportions(self.is_stretched, true);
+            let proportions = content_proportions(self.is_aspect_corrected, true);
             let width = available.x.min(available.y / proportions);
             let height = width * Keycaps::PROPORTIONS;
             let frame = egui::Frame::new();
@@ -918,7 +949,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let settings = Settings {
             roms: self.roms.paths().map(Into::into).collect(),
-            is_stretched: self.is_stretched,
+            is_aspect_corrected: self.is_aspect_corrected,
             monitor: self.crt.monitor,
             is_muted: self.is_muted,
             has_printer: self.has_printer,
@@ -1004,15 +1035,15 @@ fn window_size(ctx: &Context) -> Option<Vec2> {
 }
 
 /// Returns the height of the picture, and of the keyboard if it is shown, for a width of 1.
-fn content_proportions(is_stretched: bool, has_keycaps: bool) -> f32 {
-    let stretch = if is_stretched { STRETCH } else { 1.0 };
+fn content_proportions(is_aspect_corrected: bool, has_keycaps: bool) -> f32 {
+    let stretch = if is_aspect_corrected { STRETCH } else { 1.0 };
     let keycaps = if has_keycaps { Keycaps::PROPORTIONS } else { 0.0 };
     PICTURE_SIZE.y / PICTURE_SIZE.x * stretch + keycaps
 }
 
 /// Returns the largest size of the picture that fits in the given one with its proportions, in pixels.
-fn fit_picture(available: Vec2, is_stretched: bool) -> Vec2 {
-    let size = PICTURE_SIZE * vec2(1.0, if is_stretched { STRETCH } else { 1.0 });
+fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
+    let size = PICTURE_SIZE * vec2(1.0, if is_aspect_corrected { STRETCH } else { 1.0 });
     size * (available / size).min_elem()
 }
 
@@ -1058,10 +1089,10 @@ mod tests {
         assert_eq!(vec2(1440.0, 896.0), fit_picture(vec2(1440.0, 1300.0), false));
         assert_eq!(vec2(1080.0, 672.0), fit_picture(vec2(3000.0, 672.0), false));
         assert_eq!(vec2(360.0, 224.0), fit_picture(vec2(360.0, 1000.0), false));
-        // 640x200 dots are displayed with proportions of 4:3.
+        // Dots are 7/3 as high as they are wide.
         let stretched = fit_picture(vec2(1080.0, 2000.0), true);
         assert_eq!(1080.0, stretched.x);
-        assert!((stretched.y - 1080.0 * 224.0 / 720.0 * 2.4).abs() < 0.01);
+        assert!((stretched.y - 1080.0 * 224.0 / 720.0 * 7.0 / 3.0).abs() < 0.01);
     }
 
     /// A window opens with the size that it had when it was last open, or with its own otherwise, but never smaller
@@ -1093,7 +1124,7 @@ mod tests {
     fn default_size() {
         let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
         window.run_steps(5);
-        assert!(window.state().menu_height <= DEFAULT_SIZE.y - 2.0 * PICTURE_SIZE.y);
+        assert!(window.state().menu_height <= DEFAULT_SIZE.y - 2.0 * PICTURE_SIZE.y * STRETCH);
         assert_eq!(2.0, window.state().picture_scale);
     }
 
@@ -1214,8 +1245,9 @@ mod tests {
         assert!(window.state().settings_draft.is_none());
 
         click(&mut window, "View");
-        click(&mut window, "4:3 proportions");
-        assert!(window.state().is_stretched);
+        assert!(window.state().is_aspect_corrected);
+        click(&mut window, "Aspect ratio correction");
+        assert!(!window.state().is_aspect_corrected);
 
         // The monitor decides which output of the machine is displayed, even without the tube, which needs OpenGL,
         // which the window of the tests does not have.
