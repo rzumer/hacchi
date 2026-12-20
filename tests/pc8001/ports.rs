@@ -2,7 +2,7 @@
 
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
-use hacchi::pc8001::{SerialInputs, SerialRate};
+use hacchi::pc8001::{RamCard, SerialInputs, SerialRate, PC8012_SLOTS};
 use test_case::test_case;
 
 /// Runs a program, then returns the value of the A register.
@@ -406,4 +406,49 @@ fn pc8033_ports(port: u8, expected: u8) {
 fn no_expansion_ports() {
     let program = [0x3E, 0x91, 0xD3, 0xFF, 0x3E, 0x5A, 0xD3, 0xFD, 0xDB, 0xFD, HALT];
     assert_eq!(0xFF, run(&mut machine(&program)));
+}
+
+/// A PC-8012-02 takes the writes to 0000-7FFF after a reset, and answers the reads once port E2 selects its bank,
+/// where it reads 0 on its bit. A program that copies itself into it keeps running when it replaces the ROM.
+#[test]
+fn pc8012_ram_card() {
+    #[rustfmt::skip]
+    let program = [
+        0x21, 0x00, 0x00, // LD HL, 0x0000
+        0x11, 0x00, 0x00, // LD DE, 0x0000
+        0x01, 0x40, 0x00, // LD BC, 0x0040
+        0xED, 0xB0,       // LDIR
+        0x3E, 0x5A,       // LD A, 0x5A
+        0x32, 0x00, 0x10, // LD (0x1000), A
+        0x3E, 0x11,       // LD A, 0x11
+        0xD3, 0xE2,       // OUT (0xE2), A
+        0x3A, 0x00, 0x10, // LD A, (0x1000)
+        0x47,             // LD B, A
+        0xDB, 0xE2,       // IN A, (0xE2)
+        0x4F,             // LD C, A
+        0x3E, 0x10,       // LD A, 0x10
+        0xD3, 0xE2,       // OUT (0xE2), A
+        0x3A, 0x00, 0x10, // LD A, (0x1000)
+        HALT,
+    ];
+    let mut rom = [0; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    let mut ram_cards = [None; PC8012_SLOTS];
+    ram_cards[0] = Some(RamCard::bank(0));
+    let configuration = Configuration {
+        expansion: Some(Expansion::Pc8012 { ram_cards }),
+        ..Configuration::default()
+    };
+    let mut machine = Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0; CHARACTER_ROM_SIZE],
+        configuration,
+    );
+    let registers = |machine: &Pc8001| {
+        let registers = &machine.cpu().registers;
+        [SingleRegisterType::A, SingleRegisterType::B, SingleRegisterType::C]
+            .map(|register| registers[register])
+    };
+    run_until_halt(&mut machine);
+    assert_eq!([0x00, 0x5A, 0xFE], registers(&machine));
 }
