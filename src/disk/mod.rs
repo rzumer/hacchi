@@ -11,6 +11,7 @@
 
 pub mod d88;
 mod drive;
+pub mod imd;
 
 pub use drive::Drive;
 
