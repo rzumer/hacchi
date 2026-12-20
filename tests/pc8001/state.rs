@@ -136,7 +136,13 @@ fn disk_unit() {
             &[0; CHARACTER_ROM_SIZE],
             configuration,
         );
-        assert!(machine.connect_disk_unit(hacchi::disk_unit::Pc8031::new(&firmware(byte))).is_ok());
+        assert!(machine
+            .connect_disk_unit(hacchi::disk_unit::Pc8031::new(
+                &firmware(byte),
+                Default::default(),
+                false
+            ))
+            .is_ok());
         machine
     };
     let mut machine = new_machine(0x00);

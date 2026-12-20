@@ -12,7 +12,7 @@ use eframe::egui::{
     self, vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
     ViewportCommand,
 };
-use hacchi::disk_unit::DRIVES;
+use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{monochrome_level, Configuration, Expansion, Ram};
 use hacchi::tape::Mode;
@@ -77,6 +77,9 @@ struct Settings {
     /// Whether a disk unit is connected to the PC-8033, and the location of its firmware.
     has_disk_unit: bool,
     disk_unit_rom: Option<PathBuf>,
+    /// The model of the disk unit, and whether it has the drives of its expansion.
+    disk_unit_model: Model,
+    has_disk_unit_expansion: bool,
     /// Whether a printer is connected to the printer port of the disk unit.
     has_disk_unit_printer: bool,
     /// Whether the keyboard of the machine is shown under the picture.
@@ -100,6 +103,8 @@ impl Default for Settings {
             has_pc8033: false,
             has_disk_unit: false,
             disk_unit_rom: None,
+            disk_unit_model: Default::default(),
+            has_disk_unit_expansion: false,
             has_disk_unit_printer: false,
             has_keycaps: false,
             key_bindings: Vec::new(),
@@ -117,6 +122,8 @@ struct SettingsDraft {
     has_printer: bool,
     has_cassette: bool,
     has_disk_unit: bool,
+    disk_unit_model: Model,
+    has_disk_unit_expansion: bool,
     has_disk_unit_printer: bool,
 }
 
@@ -183,7 +190,9 @@ pub struct App {
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
     /// The image that the disk in each drive was read from or last saved to, if any.
-    disk_paths: [Option<PathBuf>; DRIVES],
+    disk_paths: [Option<PathBuf>; MAX_DRIVES],
+    disk_unit_model: Model,
+    has_disk_unit_expansion: bool,
     is_disk_window_open: bool,
 
     texture: TextureHandle,
@@ -246,6 +255,8 @@ impl App {
             has_disk_unit: settings.has_disk_unit,
             has_disk_unit_printer: settings.has_disk_unit_printer,
             printouts: Default::default(),
+            disk_unit_model: settings.disk_unit_model,
+            has_disk_unit_expansion: settings.has_disk_unit_expansion,
             disk_paths: Default::default(),
             is_disk_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
@@ -283,9 +294,13 @@ impl App {
                 Some("A disk can only be inserted once the disk unit is connected.".to_string());
             return;
         };
+        let Some(drive_state) = unit.drive(drive) else {
+            self.error = Some(format!("The disk unit has no drive {}.", drive + 1));
+            return;
+        };
         match disks::read(path) {
             Ok(disk) => {
-                unit.drive(drive).insert(disk);
+                drive_state.insert(disk);
                 self.disk_paths[drive] = Some(path.into());
                 self.is_disk_window_open = true;
             }
@@ -330,6 +345,10 @@ impl App {
                 self.has_printer = machine.has_printer();
                 // The disks of the state come without the names of their images.
                 self.has_disk_unit = machine.disk_unit().is_some();
+                if let Some(unit) = machine.disk_unit() {
+                    (self.disk_unit_model, self.has_disk_unit_expansion) =
+                        (unit.model(), unit.has_expansion());
+                }
                 self.has_disk_unit_printer = machine.has_disk_unit_printer();
                 self.disk_paths = Default::default();
                 // The state has the sample rate of the host that saved it.
@@ -380,7 +399,9 @@ impl App {
         if is_changed {
             self.power_on();
         }
-        for (drive, path) in disks.iter().take(DRIVES).enumerate() {
+        let drives =
+            self.machine.as_mut().and_then(Machine::disk_unit).map_or(0, |unit| unit.drive_count());
+        for (drive, path) in disks.iter().take(drives).enumerate() {
             self.open_disk(drive, path);
         }
         if let Some(state) = state {
@@ -402,6 +423,8 @@ impl App {
             has_printer: self.has_printer,
             has_cassette: self.has_cassette,
             has_disk_unit: self.has_disk_unit,
+            disk_unit_model: self.disk_unit_model,
+            has_disk_unit_expansion: self.has_disk_unit_expansion,
             has_disk_unit_printer: self.has_disk_unit_printer,
         });
     }
@@ -433,6 +456,8 @@ impl App {
         (self.has_printer, self.has_cassette) = (draft.has_printer, draft.has_cassette);
         (self.has_disk_unit, self.has_disk_unit_printer) =
             (draft.has_disk_unit, draft.has_disk_unit_printer);
+        (self.disk_unit_model, self.has_disk_unit_expansion) =
+            (draft.disk_unit_model, draft.has_disk_unit_expansion);
         self.connect_peripherals();
 
         if !errors.is_empty() {
@@ -510,7 +535,7 @@ impl App {
         let firmware = self.roms.disk_unit().filter(|_| self.has_disk_unit && self.has_pc8033());
         let Some(machine) = &mut self.machine else { return };
         machine.set_printer(self.has_printer);
-        machine.set_disk_unit(firmware);
+        machine.set_disk_unit(firmware, self.disk_unit_model, self.has_disk_unit_expansion);
         machine.set_disk_unit_printer(self.has_disk_unit_printer);
         if machine.disk_unit().is_none() {
             self.disk_paths = Default::default();
@@ -809,6 +834,31 @@ impl App {
                 });
                 ui.add_enabled_ui(missing.is_none() && draft.has_disk_unit, |ui| {
                     ui.indent("disk unit", |ui| {
+                        let model = draft.disk_unit_model;
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("disk unit model")
+                                .selected_text(model.name())
+                                .show_ui(ui, |ui| {
+                                    for model in Model::ALL {
+                                        ui.selectable_value(
+                                            &mut draft.disk_unit_model,
+                                            model,
+                                            model.name(),
+                                        );
+                                    }
+                                });
+                            ui.weak(disk_unit_drives(model));
+                        });
+                        ui.horizontal(|ui| {
+                            let expansion = model.expansion_name();
+                            ui.checkbox(&mut draft.has_disk_unit_expansion, expansion);
+                            let added = model.drives(true) - model.drives(false);
+                            ui.weak(if added == 1 {
+                                "Adds a drive".into()
+                            } else {
+                                format!("Adds {added} drives")
+                            });
+                        });
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut draft.has_disk_unit_printer, "Printer");
                             ui.weak("PC-8023 on the disk unit's port");
@@ -1020,17 +1070,20 @@ impl App {
 
     /// Shows the drives of the disk unit: the disk in each one, with the buttons to open, save and eject it.
     fn show_disk_window(&mut self, ctx: &Context) {
-        const SIZE: Vec2 = vec2(420.0, 150.0);
+        let drives =
+            self.machine.as_mut().and_then(Machine::disk_unit).map_or(0, |unit| unit.drive_count());
+        // The window is at least as high as its drives need.
+        let min_size = vec2(420.0, 75.0 * drives.max(1) as f32);
 
         let mut is_open = self.is_disk_window_open;
-        let placement = self.window_placement(ctx, "Disk unit", SIZE, SIZE);
+        let placement = self.window_placement(ctx, "Disk unit", min_size, min_size);
         let size = show_window(ctx, "Disk unit", &placement, &mut is_open, |ui| {
-            for drive in 0..DRIVES {
+            for drive in 0..drives {
                 if drive > 0 {
                     ui.separator();
                 }
                 let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
-                let drive_state = unit.drive(drive);
+                let Some(drive_state) = unit.drive(drive) else { return };
                 let name = match (&self.disk_paths[drive], drive_state.disk()) {
                     (_, None) => "No disk".to_string(),
                     (Some(path), Some(_)) => {
@@ -1099,7 +1152,7 @@ impl App {
                 focus_window(ctx, "Disk unit");
                 let Some(path) = path else { return };
                 let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
-                let drive_state = unit.drive(drive);
+                let Some(drive_state) = unit.drive(drive) else { return };
                 let Some(disk) = drive_state.disk() else { return };
                 match disks::write(&path, disk) {
                     Ok(()) => {
@@ -1110,14 +1163,24 @@ impl App {
                 }
             }
             DiskAction::Eject => {
-                if let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) {
-                    unit.drive(drive).eject();
+                if let Some(drive) = self
+                    .machine
+                    .as_mut()
+                    .and_then(Machine::disk_unit)
+                    .and_then(|unit| unit.drive(drive))
+                {
+                    drive.eject();
                 }
                 self.disk_paths[drive] = None;
             }
             DiskAction::Protect(is_protected) => {
-                if let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) {
-                    unit.drive(drive).set_write_protected(is_protected);
+                if let Some(drive) = self
+                    .machine
+                    .as_mut()
+                    .and_then(Machine::disk_unit)
+                    .and_then(|unit| unit.drive(drive))
+                {
+                    drive.set_write_protected(is_protected);
                 }
             }
         }
@@ -1260,6 +1323,8 @@ impl eframe::App for App {
             has_disk_unit: self.has_disk_unit,
             has_disk_unit_printer: self.has_disk_unit_printer,
             disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
+            disk_unit_model: self.disk_unit_model,
+            has_disk_unit_expansion: self.has_disk_unit_expansion,
             has_keycaps: self.has_keycaps,
             key_bindings: self.keyboard.borrow().bindings(),
             window_sizes: self
@@ -1294,6 +1359,15 @@ enum DiskAction {
     Save,
     Eject,
     Protect(bool),
+}
+
+/// Returns the drives of a model of disk unit (see [`Model`]).
+fn disk_unit_drives(model: Model) -> &'static str {
+    match model {
+        Model::Pc8031 | Model::Pc8031_1W => "2 drives, 1 side, 35 tracks",
+        Model::Pc8031_1V => "1 drive, 1 side, 35 tracks",
+        Model::Pc8031_2W => "2 drives, 2 sides, 40 tracks",
+    }
 }
 
 /// Shows a window of its own beside the main one, until the user closes it. Where the host cannot open one, it is
@@ -1655,11 +1729,9 @@ mod tests {
         draft.rom_paths[2] = firmware.path().display().to_string();
         draft.has_pc8033 = true;
         draft.has_disk_unit = true;
-        draft.has_disk_unit_printer = true;
         window.run_steps(5);
         click(&mut window, "OK");
         assert!(window.state().error.is_none());
-        assert!(window.state_mut().machine.as_mut().unwrap().has_disk_unit_printer());
         assert_eq!(Some(Expansion::Pc8033), window.state().configuration.expansion);
         assert!(window.state_mut().machine.as_mut().unwrap().disk_unit().is_some());
 
@@ -1675,14 +1747,25 @@ mod tests {
 
         window.state_mut().power_on();
         let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
-        assert!(unit.drive(0).disk().is_some());
+        assert!(unit.drive(0).unwrap().disk().is_some());
 
         // Each drive has its buttons.
         window.query_all_by_label("Eject").next().unwrap().click();
         window.run_steps(5);
         let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
-        assert!(unit.drive(0).disk().is_none());
+        assert!(unit.drive(0).unwrap().disk().is_none());
         assert_eq!(2, window.query_all_by_label("No disk").count());
+
+        // A PC-8032-2W adds two drives, which the window shows, and a printer can be connected to the unit.
+        window.state_mut().open_settings(&egui::Context::default());
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.has_disk_unit_expansion = true;
+        draft.has_disk_unit_printer = true;
+        window.run_steps(5);
+        click(&mut window, "OK");
+        window.run_steps(5);
+        assert_eq!(4, window.query_all_by_label("No disk").count());
+        assert!(window.state_mut().machine.as_mut().unwrap().has_disk_unit_printer());
 
         // Without a PC-8033, there is no disk unit.
         window.state_mut().open_settings(&egui::Context::default());

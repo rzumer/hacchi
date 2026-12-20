@@ -1,12 +1,12 @@
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
-use hacchi::disk_unit::{Pc8031, ROM_SIZE};
+use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
 use hacchi::printer::Shape;
 
 /// Returns a unit that runs the given program from address 0, until it reaches the end of it.
 fn run(program: &[u8]) -> Pc8031 {
     let mut rom = [0xFF; ROM_SIZE];
     rom[..program.len()].copy_from_slice(program);
-    let mut unit = Pc8031::new(&rom);
+    let mut unit = Pc8031::new(&rom, Model::default(), false);
     for _ in 0..10_000 {
         unit.clock_edge();
         let cpu = unit.cpu();
@@ -65,20 +65,6 @@ fn ppi() {
     assert_eq!(0xFF, unit.cpu().unwrap().registers[SingleRegisterType::A]);
 }
 
-/// The second bit of port F8 turns on the motor of the second drive, and the fourth bit enables precompensation.
-#[test]
-fn drive_control() {
-    #[rustfmt::skip]
-    let program = [
-        0x3E, 0x0A, // LD A, 0x0A
-        0xD3, 0xF8, // OUT (0xF8), A
-    ];
-    let unit = &mut run(&program);
-    unit.clock_edge();
-    assert!(!unit.drive(0).is_motor_on() && unit.drive(1).is_motor_on());
-    assert!(unit.is_precompensation_enabled());
-}
-
 /// The unit prints through ports F6 and F7. Each write of port F6 gives /PSTB the level of BUSY, so a program that
 /// waits for the printer to be ready, then for it to be busy, sends a byte with two writes.
 #[test]
@@ -102,7 +88,7 @@ fn printer() {
     program.extend_from_slice(&[0x18, 0xFE]); // JR -2
     let mut rom = [0xFF; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
-    let mut unit = Pc8031::new(&rom);
+    let mut unit = Pc8031::new(&rom, Model::default(), false);
     unit.connect_printer();
     let mut shapes = Vec::new();
     // Printing the line takes well under a second.
@@ -111,4 +97,43 @@ fn printer() {
         shapes.extend(unit.printer().unwrap().take_output().iter().map(|mark| mark.shape));
     }
     assert_eq!(vec![Shape::Character(b'A')], shapes);
+}
+
+/// The models have one or two drives of their own, with one head except the PC-8031-2W, and their expansions add a
+/// drive to the PC-8031-1V and two to the others.
+#[test]
+fn models() {
+    let rom = [0xFF; ROM_SIZE];
+    for (model, drives, heads) in [
+        (Model::Pc8031, [2, 4], 1),
+        (Model::Pc8031_1V, [1, 2], 1),
+        (Model::Pc8031_1W, [2, 4], 1),
+        (Model::Pc8031_2W, [2, 4], 2),
+    ] {
+        for (has_expansion, drives) in [false, true].into_iter().zip(drives) {
+            let mut unit = Pc8031::new(&rom, model, has_expansion);
+            assert_eq!(drives, unit.drive_count());
+            assert_eq!(heads, unit.drive(0).unwrap().heads());
+        }
+    }
+}
+
+/// The second bit of port F8 turns on the motors of the second and the fourth drive, and the fourth bit enables
+/// precompensation.
+#[test]
+fn drive_control() {
+    #[rustfmt::skip]
+    let program = [
+        0x3E, 0x0A, // LD A, 0x0A
+        0xD3, 0xF8, // OUT (0xF8), A
+    ];
+    let mut rom = [0xFF; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    let mut unit = Pc8031::new(&rom, Model::Pc8031_2W, true);
+    for _ in 0..100 {
+        unit.clock_edge();
+    }
+    let motors: Vec<_> = (0..4).map(|drive| unit.drive(drive).unwrap().is_motor_on()).collect();
+    assert_eq!([false, true, false, true], motors[..]);
+    assert!(unit.is_precompensation_enabled());
 }

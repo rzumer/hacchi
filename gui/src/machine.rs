@@ -2,7 +2,7 @@
 
 use crate::app::PrinterPort;
 use crate::roms::Roms;
-use hacchi::disk_unit::{Pc8031, DRIVES, ROM_SIZE as DISK_UNIT_ROM_SIZE};
+use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{Configuration, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
 use hacchi::printer::{Mark, Pc8023};
 use hacchi::tape::Recorder;
@@ -155,21 +155,34 @@ impl Machine {
         self.pc8001.connect_disk_unit(unit).is_ok()
     }
 
-    /// Connects a disk unit with the given firmware, or disconnects it if there is none. A unit with other firmware
-    /// is replaced by a new one, which takes its disks.
-    pub fn set_disk_unit(&mut self, firmware: Option<&[u8; DISK_UNIT_ROM_SIZE]>) {
+    /// Connects a disk unit of the given model with the given firmware, or disconnects it if there is none. A unit
+    /// with other firmware, of another model or with other drives is replaced by a new one, which takes its disks
+    /// where it has the same drives.
+    pub fn set_disk_unit(
+        &mut self,
+        firmware: Option<&[u8; DISK_UNIT_ROM_SIZE]>,
+        model: Model,
+        has_expansion: bool,
+    ) {
         let Some(firmware) = firmware else {
             self.take_disk_unit();
             return;
         };
-        if self.disk_unit().is_some_and(|unit| unit.rom() == firmware.as_slice()) {
+        let is_same = |unit: &mut Pc8031| {
+            unit.rom() == firmware.as_slice()
+                && unit.model() == model
+                && unit.has_expansion() == has_expansion
+        };
+        if self.disk_unit().is_some_and(is_same) {
             return;
         }
-        let mut unit = Pc8031::new(firmware);
+        let mut unit = Pc8031::new(firmware, model, has_expansion);
         if let Some(mut old) = self.take_disk_unit() {
-            for drive in 0..DRIVES {
-                if let Some(disk) = old.drive(drive).eject() {
-                    unit.drive(drive).insert(disk);
+            for drive in 0..unit.drive_count() {
+                if let (Some(disk), Some(new)) =
+                    (old.drive(drive).and_then(|old| old.eject()), unit.drive(drive))
+                {
+                    new.insert(disk);
                 }
             }
         }

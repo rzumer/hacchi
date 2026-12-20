@@ -84,7 +84,7 @@ impl System {
     /// Returns a controller with a disk in the first drive, whose motor is on, and the values of Specify of the
     /// PC-8031-2W: a step rate of 3, a head unload time of 10, a head load time of 12, without DMA.
     fn new() -> Self {
-        let mut drives = TestDrives([Drive::new(CLOCK), Drive::new(CLOCK)]);
+        let mut drives = TestDrives([Drive::new(CLOCK, 2), Drive::new(CLOCK, 2)]);
         drives.0[0].insert(disk());
         drives.0[0].set_motor(true);
         let mut system = System { fdc: Upd765a::default(), drives, clocks: 0 };
