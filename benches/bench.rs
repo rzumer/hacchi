@@ -11,6 +11,7 @@ use hacchi::disk_unit::{self, Model, Pc8031};
 use hacchi::pc8001::{
     Configuration, Expansion, Pc8001, CHARACTER_ROM_SIZE, PC8012_SLOTS, ROM_SIZE,
 };
+use hacchi::tape::{Mode, Recorder, Tape};
 use std::time::Duration;
 
 /// Benchmarks the CPU by itself, connected to memory and ports that do nothing else, for a pass of short programs that
@@ -118,18 +119,35 @@ fn rom<const SIZE: usize>(contents: impl IntoIterator<Item = u8>) -> [u8; SIZE] 
     rom
 }
 
-/// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and runs a loop, alone and with
-/// each expansion unit. The CPU has to run at 4 MHz for the machine to keep up with real time.
-///
-/// The loop reads and writes memory, except in the last benchmark, where it reads the port of the disk unit all the time,
-/// as it does during a transfer.
-fn bench_pc8001(c: &mut Criterion) {
+/// Returns a PC-8001 that displays 80x25 characters and runs the given loop.
+fn create_pc8001(expansion: Option<Expansion>, main_loop: &[u8]) -> Pc8001 {
     #[rustfmt::skip]
     const DISPLAY: [(u8, u8); 15] = [
         (0x51, 0x00), (0x50, 0xCE), (0x50, 0x98), (0x50, 0x67), (0x50, 0xDE), (0x50, 0x13), (0x51, 0x43),
         (0x68, 0x80), (0x64, 0x00), (0x64, 0xF3), (0x65, 0xB7), (0x65, 0x8B), (0x68, 0xC4), (0x51, 0x20),
         (0x30, 0x03),
     ];
+
+    // LD A, value; OUT (port), A
+    let display = DISPLAY.iter().flat_map(|&(port, value)| [0x3E, value, 0xD3, port]);
+    let rom: [u8; ROM_SIZE] = rom(display.chain(main_loop.iter().copied()));
+    let mut machine = Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0; CHARACTER_ROM_SIZE],
+        Configuration { expansion, ..Configuration::default() },
+    );
+    for _ in 0..3 {
+        machine.run_frame();
+    }
+    machine
+}
+
+/// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and runs a loop, alone and with
+/// each expansion unit. The CPU has to run at 4 MHz for the machine to keep up with real time.
+///
+/// The loop reads and writes memory, except in the last benchmark, where it reads the port of the disk unit all the time,
+/// as it does during a transfer.
+fn bench_pc8001(c: &mut Criterion) {
     // LD HL, 0xC000; LD A, (HL); LD (HL), A; INC L; JR -5
     const MEMORY_LOOP: &[u8] = &[0x21, 0x00, 0xC0, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
     // IN A, (0xFE); JR -4
@@ -154,21 +172,11 @@ fn bench_pc8001(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("PC-8001");
     for (name, expansion, has_disk_unit, main_loop) in machines {
-        // LD A, value; OUT (port), A
-        let display = DISPLAY.iter().flat_map(|&(port, value)| [0x3E, value, 0xD3, port]);
-        let rom: [u8; ROM_SIZE] = rom(display.chain(main_loop.iter().copied()));
-        let mut machine = Pc8001::with_configuration(
-            [Some(&rom), None, None, None],
-            &[0; CHARACTER_ROM_SIZE],
-            Configuration { expansion, ..Configuration::default() },
-        );
+        let mut machine = create_pc8001(expansion, main_loop);
         if has_disk_unit {
-            let firmware: [u8; disk_unit::ROM_SIZE] = self::rom(DISK_UNIT_LOOP);
+            let firmware: [u8; disk_unit::ROM_SIZE] = rom(DISK_UNIT_LOOP);
             let unit = Pc8031::new(&firmware, Model::Pc8031_2W, false);
             assert!(machine.connect_disk_unit(unit).is_ok(), "the unit has a port for a disk unit");
-        }
-        for _ in 0..3 {
-            machine.run_frame();
         }
         let start = machine.elapsed_cycles();
         machine.run_frame();
@@ -178,12 +186,43 @@ fn bench_pc8001(c: &mut Criterion) {
     }
 }
 
+/// Benchmarks the PC-8001 for the duration of a frame, while a cassette recorder plays a tape to it.
+fn bench_tape(c: &mut Criterion) {
+    // LD A, 0x0B; OUT (0x30), A, which lets the motor of the recorder run; JR -2
+    const LOOP: &[u8] = &[0x3E, 0x0B, 0xD3, 0x30, 0x18, 0xFE];
+    /// Runs the machine for a frame, along with the recorder.
+    fn run_frame(machine: &mut Pc8001, recorder: &mut Recorder) {
+        let mut last = machine.elapsed_cycles();
+        machine.run_frame_with(|machine| {
+            let cycles = machine.elapsed_cycles();
+            let (motor, output) = (machine.is_tape_motor_on(), machine.tape_output());
+            machine.set_tape_input(recorder.advance((cycles - last) as u32, motor, output));
+            last = cycles;
+        });
+    }
+
+    let mut machine = create_pc8001(None, LOOP);
+    // Two minutes of a tone of 2400 Hz, which is more than the benchmark plays.
+    let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::RATE / 4800; 2 * 60 * 4800]));
+    recorder.set_mode(Mode::Play);
+    let start = machine.elapsed_cycles();
+    run_frame(&mut machine, &mut recorder);
+    assert!(recorder.position() > 0, "the tape is playing");
+
+    let mut group = c.benchmark_group("PC-8001");
+    group.throughput(Throughput::Elements(machine.elapsed_cycles() - start));
+    group.bench_function("Frame with a tape", |b| {
+        b.iter(|| run_frame(&mut machine, &mut recorder));
+    });
+    assert_eq!(Mode::Play, recorder.mode(), "the tape has not reached its end");
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
         .warm_up_time(Duration::from_millis(500))
         .measurement_time(Duration::from_millis(2000))
         .noise_threshold(0.05);
-    targets = bench_cpu, bench_pc8001
+    targets = bench_cpu, bench_pc8001, bench_tape
 }
 criterion_main!(benches);
