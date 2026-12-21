@@ -71,6 +71,14 @@ impl fmt::Display for WavError {
 
 impl std::error::Error for WavError {}
 
+/// The identifier that a file begins with, which is that of the RIFF format that contains it.
+const HEADER: &[u8] = b"RIFF";
+
+/// Returns whether a file is a WAV file, according to the identifier that it begins with.
+pub(super) fn is_wav(file: &[u8]) -> bool {
+    file.starts_with(HEADER)
+}
+
 /// How the samples of a file are encoded.
 struct Encoding {
     is_float: bool,
@@ -134,7 +142,7 @@ type Chunk<'a> = (&'a [u8], &'a [u8]);
 /// Returns the chunks of a file.
 fn chunks(file: &[u8]) -> Result<Vec<Chunk<'_>>, WavError> {
     let mut rest = match (file.get(..4), file.get(8..12), file.get(12..)) {
-        (Some(b"RIFF"), Some(b"WAVE"), Some(rest)) => rest,
+        (Some(HEADER), Some(b"WAVE"), Some(rest)) => rest,
         _ => return Err(WavError::Format),
     };
     let mut chunks = vec![];
