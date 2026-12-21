@@ -9,27 +9,21 @@ use std::path::{Path, PathBuf};
 pub const EXTENSIONS: [&str; 2] = ["d88", "imd"];
 pub const SAVED_EXTENSION: &str = "d88";
 
-/// Returns the extension of a file in lower case.
-fn extension(path: &Path) -> Option<String> {
-    path.extension().and_then(|extension| extension.to_str()).map(str::to_lowercase)
-}
-
 /// Returns whether a file is a disk image, according to its name.
 pub fn is_image(path: &Path) -> bool {
-    extension(path).is_some_and(|extension| EXTENSIONS.contains(&extension.as_str()))
+    EXTENSIONS.iter().any(|extension| files::has_extension(path, extension))
 }
 
 /// Returns whether the changes to a disk can be saved to its image.
 pub fn can_save(path: &Path) -> bool {
-    extension(path).as_deref() == Some(SAVED_EXTENSION)
+    files::has_extension(path, SAVED_EXTENSION)
 }
 
 /// Reads the disk of an image, in the format that its extension gives. The disk is protected from writes if its image
 /// cannot be written. The error does not name the image.
 pub fn read(path: &Path) -> Result<Disk, String> {
-    let is_imd = extension(path).as_deref() == Some("imd");
     let image = std::fs::read(path).map_err(|error| error.to_string())?;
-    let mut disk = if is_imd {
+    let mut disk = if files::has_extension(path, "imd") {
         imd::read(&image).map_err(|error| error.to_string())?
     } else {
         d88::read(&image).map_err(|error| error.to_string())?

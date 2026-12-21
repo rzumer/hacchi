@@ -22,8 +22,7 @@ pub struct Cassette {
 impl Cassette {
     /// Returns whether a file is a tape image, according to its name.
     pub fn is_image(path: &Path) -> bool {
-        let extension = path.extension().and_then(|extension| extension.to_str());
-        extension.is_some_and(|extension| EXTENSIONS.contains(&extension.to_lowercase().as_str()))
+        EXTENSIONS.iter().any(|extension| files::has_extension(path, extension))
     }
 
     /// Puts the tape of an image in the recorder, at its beginning.
@@ -37,17 +36,12 @@ impl Cassette {
         Ok(())
     }
 
-    /// Returns whether a file has the given extension.
-    fn has_extension(path: &Path, extension: &str) -> bool {
-        path.extension().is_some_and(|other| other.eq_ignore_ascii_case(extension))
-    }
-
     /// Saves the tape as a CMT image or a WAV recording if the file has that extension, and as a T88 image otherwise.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         let tape = self.recorder.tape();
-        let image = if Self::has_extension(path, "cmt") {
+        let image = if files::has_extension(path, "cmt") {
             tape.to_cmt()
-        } else if Self::has_extension(path, "wav") {
+        } else if files::has_extension(path, "wav") {
             tape.to_wav(SAMPLE_RATE)
         } else {
             tape.to_t88()
@@ -63,7 +57,7 @@ impl Cassette {
     /// Saves what was recorded on the tape to its image once recording has paused, or at once if `is_urgent`. A WAV
     /// recording is left alone, as saving it would replace the whole of its signal.
     pub fn save_changes(&mut self, is_urgent: bool) -> Result<(), String> {
-        let Some(path) = self.path.clone().filter(|path| !Self::has_extension(path, "wav")) else {
+        let Some(path) = self.path.clone().filter(|path| !files::has_extension(path, "wav")) else {
             return Ok(());
         };
         let is_due = self.autosave.is_due(self.recorder.is_modified(), is_urgent);
