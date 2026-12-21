@@ -229,18 +229,14 @@ pub struct Pc8011 {
     mode_switch: ModeSwitch,
     mode: MemoryMode,
     serial: [SerialChannel; SERIAL_CHANNELS],
-    /// The count of the periods of SCLOCK that makes the clocks of the serial channels, and the level of SCLOCK after
-    /// the previous edge.
+    /// The count of the periods of SCLOCK that makes the clocks of the serial channels.
     sclock_periods: u8,
-    sclock: bool,
     parallel_inputs: ParallelInputs,
     /// The latches of ports B1 and B3.
     parallel_data: u8,
     parallel_outputs: u8,
     /// The value of the port that the read cycle under way reads, if it reads one of the serial or parallel ports.
     read_value: Option<u8>,
-    /// The state of the bus after the previous edge.
-    previous: BusOutputs,
 }
 
 impl Pc8011 {
@@ -261,12 +257,10 @@ impl Pc8011 {
             mode: mode_switch.mode(),
             serial: serial_rates.map(SerialChannel::new),
             sclock_periods: 0,
-            sclock: false,
             parallel_inputs: ParallelInputs::default(),
             parallel_data: 0,
             parallel_outputs: 0,
             read_value: None,
-            previous: BusOutputs::default(),
         }
     }
 
@@ -313,7 +307,7 @@ impl Pc8011 {
 }
 
 impl Device for Pc8011 {
-    fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
+    fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
         if bus.reset {
             self.mode = self.mode_switch.mode();
             self.parallel_outputs = 0;
@@ -321,26 +315,24 @@ impl Device for Pc8011 {
                 channel.usart.reset();
             }
         }
-        if let Some((port, data)) = bus.ended_io_write(&self.previous) {
+        if let Some((port, data)) = bus.ended_io_write(previous) {
             self.write_port(port, data);
         }
         // Ports are read at the beginning of a read cycle.
-        if bus.is_io_read() && !self.previous.is_io_read() {
+        if bus.is_io_read() && !previous.is_io_read() {
             self.read_value = self.read_port(bus.port());
         } else if !bus.is_io_read() {
             self.read_value = None;
         }
-        self.previous = *bus;
 
-        if bus.sclock && !self.sclock {
+        if bus.sclock && !previous.sclock {
             self.sclock_periods = self.sclock_periods.wrapping_add(1);
         }
-        self.sclock = bus.sclock;
         for channel in &mut self.serial {
             channel.tick(bus.sclock, self.sclock_periods);
         }
 
-        let mut data = self.disk_port.clock_edge(bus).or(self.read_value);
+        let mut data = self.disk_port.clock_edge(bus, previous).or(self.read_value);
         let address = usize::from(bus.address);
         if bus.mreq {
             if let Some(byte) = self.ram.get_mut(address) {
@@ -362,7 +354,7 @@ impl Device for Pc8011 {
             | u8::from(self.serial[1].usart.rxrdy()) << 5
             | u8::from(self.parallel_inputs.int9) << 6
             | u8::from(self.parallel_inputs.int8) << 7;
-        let (vector, int) = self.interrupts.clock_edge(bus, &[levels]);
+        let (vector, int) = self.interrupts.clock_edge(bus, previous, &[levels]);
         BusInputs {
             data: vector.or(data),
             int,

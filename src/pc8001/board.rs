@@ -146,8 +146,9 @@ pub(super) struct Board {
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
     printer: Option<Pc8023>,
-    /// The device on the expansion bus, and the signals that it drives.
+    /// The device on the expansion bus, the signals that the board sends it, and those that it drives.
     expansion: Option<Unit>,
+    bus_outputs: BusOutputs,
     bus: BusInputs,
 }
 
@@ -213,6 +214,7 @@ impl Board {
             is_printer_waiting: false,
             printer: None,
             expansion: configuration.expansion.map(Unit::new),
+            bus_outputs: BusOutputs::default(),
             bus: BusInputs::default(),
         };
         board.update_printer();
@@ -308,7 +310,8 @@ impl Board {
         let Some(expansion) = &mut self.expansion else {
             return;
         };
-        let bus = BusOutputs {
+        let previous = self.bus_outputs;
+        self.bus_outputs = BusOutputs {
             address: pins.address.get(),
             data: pins.data.get(),
             m1: pins.m1.get(),
@@ -322,7 +325,7 @@ impl Board {
             // SCLOCK is the first output of IC87 (p. 7).
             sclock: Divider::value(self.elapsed_edges / 2) & 1 != 0,
         };
-        self.bus = expansion.clock_edge(&bus);
+        self.bus = expansion.clock_edge(&self.bus_outputs, &previous);
     }
 
     /// Returns the value that the expansion bus puts on the data bus.
