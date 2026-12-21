@@ -297,6 +297,12 @@ impl I8255 {
         self.outputs[port as usize]
     }
 
+    /// Returns whether a group is in mode 1 or 2, where the state of the chip depends on its inputs. In mode 0, they only
+    /// matter while they are read.
+    pub fn has_handshake(&self) -> bool {
+        self.groups().next().is_some()
+    }
+
     /// Works out what the chip drives on the pins of a port from its state.
     fn drive(&self, port: Port) -> PortOutputs {
         let (levels, driven) = match port {
