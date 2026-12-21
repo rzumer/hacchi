@@ -40,6 +40,7 @@ pub const PC8013_SLOTS: usize = 6;
 
 /// An expansion unit that can be connected to the expansion bus.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Expansion {
     /// An I/O port for a floppy disk unit, without the disk unit.
     Pc8033,
@@ -167,28 +168,6 @@ impl Unit {
             Expansion::Pc8013 { ram_card, ram_cards } => Unit::Pc8013(Pc8012::new(
                 std::iter::once(ram_card).chain(ram_cards.into_iter().flatten()),
             )),
-        }
-    }
-
-    /// Returns the configuration that gives this unit, or nothing for a device that only tests the bus.
-    #[cfg(feature = "state")]
-    pub(super) fn configuration(&self) -> Option<Expansion> {
-        match self {
-            Unit::Pc8033(_) => Some(Expansion::Pc8033),
-            Unit::Pc8011(unit) => Some(Expansion::Pc8011 {
-                mode_switch: unit.mode_switch,
-                memory_packs: unit.memory_packs(),
-                serial_rates: unit.serial_rates(),
-            }),
-            Unit::Pc8012(unit) => {
-                Some(Expansion::Pc8012 { ram_cards: ram_card::jumpers(&unit.ram_cards) })
-            }
-            Unit::Pc8013(unit) => Some(Expansion::Pc8013 {
-                ram_card: unit.ram_cards[0].jumpers,
-                ram_cards: ram_card::jumpers(&unit.ram_cards[1..]),
-            }),
-            #[cfg(test)]
-            Unit::Test(_) => None,
         }
     }
 
