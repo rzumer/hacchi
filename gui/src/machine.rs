@@ -28,6 +28,9 @@ impl Machine {
     /// The longest delay that the machine catches up with, in seconds.
     /// It slows down instead if the host is not fast enough, or was suspended.
     const MAX_DELAY: f64 = 0.1;
+    /// How long the machine runs between two updates of the interface in turbo mode. This is about the duration of a
+    /// frame on a 60 Hz display.
+    const TURBO_SLICE: Duration = Duration::from_millis(15);
 
     /// Returns a machine with the given configuration that was just powered on, unless some of its ROM images are
     /// missing.
@@ -53,25 +56,46 @@ impl Machine {
 
         let is_late = self.delay > 0.0;
         while self.delay > 0.0 {
-            let start = self.pc8001.elapsed_cycles();
-            match &mut recorder {
-                Some(recorder) => {
-                    // The recorder follows every step of the machine, as their signals depend on each other.
-                    let mut last = start;
-                    self.pc8001.run_frame_with(|pc8001| {
-                        let cycles = pc8001.elapsed_cycles();
-                        let (motor, output) = (pc8001.is_tape_motor_on(), pc8001.tape_output());
-                        let input = recorder.advance((cycles - last) as u32, motor, output);
-                        pc8001.set_tape_input(input);
-                        last = cycles;
-                    });
-                }
-                None => self.pc8001.run_frame(),
-            }
-            self.delay -= (self.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64;
+            self.delay -= self.run_frame(&mut recorder);
         }
 
         is_late
+    }
+
+    /// Runs the machine without limiting its speed, until [`Self::TURBO_SLICE`] has passed on the host. It runs for at
+    /// least one frame.
+    pub fn run_turbo(&mut self, mut recorder: Option<&mut Recorder>) {
+        let start = Instant::now();
+        loop {
+            self.run_frame(&mut recorder);
+            if start.elapsed() >= Self::TURBO_SLICE {
+                break;
+            }
+        }
+        // There is no delay to make up for when the machine goes back to its normal speed.
+        self.pause_until(Instant::now());
+        self.delay = 0.0;
+    }
+
+    /// Runs the machine and its cassette recorder, if any, for one frame. Returns the emulated duration of the frame, in
+    /// seconds.
+    fn run_frame(&mut self, recorder: &mut Option<&mut Recorder>) -> f64 {
+        let start = self.pc8001.elapsed_cycles();
+        match recorder {
+            Some(recorder) => {
+                // The recorder follows every step of the machine, as their signals depend on each other.
+                let mut last = start;
+                self.pc8001.run_frame_with(|pc8001| {
+                    let cycles = pc8001.elapsed_cycles();
+                    let (motor, output) = (pc8001.is_tape_motor_on(), pc8001.tape_output());
+                    let input = recorder.advance((cycles - last) as u32, motor, output);
+                    pc8001.set_tape_input(input);
+                    last = cycles;
+                });
+            }
+            None => self.pc8001.run_frame(),
+        }
+        (self.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64
     }
 
     /// Lets time pass without running the machine.
@@ -297,6 +321,21 @@ mod tests {
             assert!((advance + machine.delay).abs() < 1e-9, "{refresh_rate} Hz: {advance} s");
             assert_eq!(frames, (refresh_rate as usize / 2).min(32), "{refresh_rate} Hz");
         }
+    }
+
+    /// The machine runs in turbo mode for as long as it should, then goes back to its normal speed without a jump.
+    #[test]
+    fn turbo() {
+        let mut machine = machine(Instant::now());
+        machine.delay = Machine::MAX_DELAY;
+        let start = Instant::now();
+        machine.run_turbo(None);
+        assert!(start.elapsed() >= Machine::TURBO_SLICE);
+        let time = elapsed_time(&machine);
+        assert!(time > 0.0);
+
+        machine.run_until(machine.last_update, None);
+        assert_eq!(time, elapsed_time(&machine));
     }
 
     /// The machine does not catch up with long interruptions.

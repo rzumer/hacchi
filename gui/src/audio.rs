@@ -14,6 +14,8 @@ struct Queue {
     samples: VecDeque<f32>,
     /// Whether the host is being given samples, which only begins once the reserve is full.
     is_playing: bool,
+    /// The tail of the last sound added in turbo mode, which fades out as the next one starts to avoid clicking.
+    tail: Vec<f32>,
 }
 
 impl Queue {
@@ -22,13 +24,48 @@ impl Queue {
     /// The longest duration that can wait, in seconds. Older samples are dropped beyond that, which happens if the host
     /// takes them more slowly than the machine makes them.
     const MAX_DURATION: f64 = 0.2;
+    /// The duration of sound to keep in the queue in turbo mode, in seconds.
+    const COMPRESSED_DURATION: f64 = 0.1;
+    /// The duration of the fade between two parts of the sound in turbo mode, in seconds.
+    const FADE: f64 = 0.003;
 
     fn push(&mut self, samples: &[f32], sample_rate: u32) {
+        self.tail.clear();
         self.samples.extend(samples);
         let max_length = (Self::MAX_DURATION * f64::from(sample_rate)) as usize;
         let excess = self.samples.len().saturating_sub(max_length);
         self.samples.drain(..excess);
         self.is_playing |= self.samples.len() >= (Self::RESERVE * f64::from(sample_rate)) as usize;
+    }
+
+    /// Adds samples in turbo mode, when the machine makes more of them than the host can play. Only a part of the samples
+    /// is kept, as long as there is room for in the queue. It is the loudest part, so that short sounds are still heard.
+    fn push_compressed(&mut self, samples: &[f32], sample_rate: u32) {
+        let length = |duration: f64| (duration * f64::from(sample_rate)) as usize;
+        let room = length(Self::COMPRESSED_DURATION).saturating_sub(self.samples.len());
+        let count = room.min(samples.len());
+
+        // Find the loudest part, by moving a window of `count` samples over all of them.
+        let mut loudness: f32 = samples[..count].iter().map(|sample| sample.abs()).sum();
+        let (mut start, mut highest) = (0, loudness);
+        for end in count..samples.len() {
+            loudness += samples[end].abs() - samples[end - count].abs();
+            // The margin ignores differences that only come from rounding.
+            if loudness > highest * 1.01 {
+                (start, highest) = (end - count + 1, loudness);
+            }
+        }
+
+        let mut tail = std::mem::take(&mut self.tail).into_iter();
+        let fade = tail.len();
+        self.samples.extend(samples[start..start + count].iter().enumerate().map(
+            |(index, sample)| match tail.next() {
+                Some(last) => last + (sample - last) * index as f32 / fade as f32,
+                None => *sample,
+            },
+        ));
+        self.tail = samples[start + count..].iter().take(length(Self::FADE)).copied().collect();
+        self.is_playing |= self.samples.len() >= length(Self::RESERVE);
     }
 
     /// Returns the next sample to play, which is silence if there is none.
@@ -88,7 +125,9 @@ impl Audio {
     ///
     /// A speaker only reproduces the changes of its input, whereas these samples stay at 1 for as long as it is on.
     /// Their constant part is removed by a filter that lets them return to 0 over a few milliseconds.
-    pub fn play(&mut self, samples: &[f32]) {
+    ///
+    /// In turbo mode, the sound is shortened to keep up with the machine, without changing its pitch.
+    pub fn play(&mut self, samples: &[f32], is_turbo: bool) {
         let filtered: Vec<_> = samples
             .iter()
             .map(|sample| {
@@ -97,7 +136,12 @@ impl Audio {
                 self.last_output * Self::VOLUME
             })
             .collect();
-        self.queue.lock().unwrap().push(&filtered, self.sample_rate);
+        let mut queue = self.queue.lock().unwrap();
+        if is_turbo {
+            queue.push_compressed(&filtered, self.sample_rate);
+        } else {
+            queue.push(&filtered, self.sample_rate);
+        }
     }
 }
 
@@ -144,5 +188,39 @@ mod tests {
         queue.push(&[2.0; 100], 1000);
         let played: Vec<_> = (0..200).map(|_| queue.pop()).collect();
         assert_eq!([vec![1.0; 100], vec![2.0; 100]].concat(), played);
+    }
+
+    /// At five times the normal speed, sounds are five times shorter and stay in order, and short ones are still heard.
+    #[test]
+    fn compression() {
+        let mut queue = Queue::default();
+        let mut played = Vec::new();
+        let slices = [(1.0, 10), (0.0, 10), (2.0, 5), (0.0, 10), (3.0, 1), (0.0, 20)];
+        for (value, count) in slices {
+            for _ in 0..count {
+                // The sound that has a single slice only lasts for a tenth of that slice.
+                let mut samples = [0.0; 100];
+                samples[if count == 1 { 60..70 } else { 0..100 }].fill(value);
+                queue.push_compressed(&samples, 1000);
+                played.extend((0..20).map(|_| queue.pop()));
+            }
+        }
+
+        let duration = |value: f32| played.iter().filter(|sample| **sample == value).count();
+        assert!((180..=300).contains(&duration(1.0)), "{}", duration(1.0));
+        assert!((90..=110).contains(&duration(2.0)), "{}", duration(2.0));
+        assert!((8..=10).contains(&duration(3.0)), "{}", duration(3.0));
+        let position = |value: f32| played.iter().position(|sample| *sample == value).unwrap();
+        assert!(position(1.0) < position(2.0) && position(2.0) < position(3.0));
+    }
+
+    /// In turbo mode, samples are all kept if the queue has room for them.
+    #[test]
+    fn no_compression() {
+        let mut queue = Queue::default();
+        let samples: Vec<_> = (0..90).map(|index| index as f32).collect();
+        queue.push_compressed(&samples[..60], 1000);
+        queue.push_compressed(&samples[60..], 1000);
+        assert_eq!(samples, (0..90).map(|_| queue.pop()).collect::<Vec<_>>());
     }
 }

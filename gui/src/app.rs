@@ -367,6 +367,8 @@ pub struct App {
     roms: Roms,
     machine: Option<Machine>,
     is_paused: bool,
+    /// Whether the machine is in turbo mode, which runs it as fast as the host allows.
+    is_turbo: bool,
     /// When the machine is powered on again, while a hard reset has it powered off.
     power_on_time: Option<Instant>,
     keyboard: Rc<RefCell<HostKeyboard>>,
@@ -437,6 +439,7 @@ impl App {
             roms: Roms::default(),
             machine: None,
             is_paused: false,
+            is_turbo: false,
             power_on_time: None,
             keyboard,
             audio,
@@ -838,6 +841,7 @@ impl App {
                 ui.separator();
                 ui.add_enabled_ui(self.machine.is_some(), |ui| {
                     ui.checkbox(&mut self.is_paused, "Pause");
+                    ui.checkbox(&mut self.is_turbo, "Turbo");
                     if ui.button("Reset").clicked() {
                         self.machine.iter_mut().for_each(Machine::reset);
                     }
@@ -1514,7 +1518,12 @@ impl eframe::App for App {
             return;
         }
         let recorder = self.has_cassette.then_some(&mut self.cassette.recorder);
-        let is_updated = machine.run_until(now, recorder);
+        let is_updated = if self.is_turbo {
+            machine.run_turbo(recorder);
+            true
+        } else {
+            machine.run_until(now, recorder)
+        };
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
         for port in PrinterPort::ALL {
             let printout = &mut self.printouts[port as usize];
@@ -1530,7 +1539,7 @@ impl eframe::App for App {
         }
         let samples = machine.take_samples();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
-            audio.play(&samples);
+            audio.play(&samples, self.is_turbo);
         }
         if is_updated {
             self.update_texture();
@@ -1902,6 +1911,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(350));
         window.run_steps(2);
         assert!(window.state().power_on_time.is_none() && window.state().machine.is_some());
+
+        if window.query_by_label("Turbo").is_none() {
+            click(&mut window, "Machine");
+        }
+        click(&mut window, "Turbo");
+        assert!(window.state().is_turbo && window.state().error.is_none());
+        window.state_mut().is_turbo = false;
 
         // The window of the ROM images tells where each one is, and lets the user choose another.
         assert!(window.query_by_label("Browse…").is_none());
