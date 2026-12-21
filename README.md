@@ -89,13 +89,7 @@ They can be run via `cargo test --release -- --ignored`. To avoid running all in
 
 ## Benchmarking
 
-The performance of the whole machine is measured by `cargo bench -- PC-8001`, for the duration of a frame with a full screen of text, alone, with each expansion unit, and with a disk unit. It is reported in CPU clock cycles/second.
+Benchmarks are run with optimizations enabled via `cargo bench`, and report throughput in CPU clock cycles/second:
 
-Single-instruction benchmarks for full fetch-decode-execute cycles can be run with optimizations enabled via `cargo bench`.
-
-Due to the large number of instruction variants and overhead required to stabilize measurements, it's best to filter benchmarks by instruction mnemonic.
-The full list of benchmarked instructions is in [benches/benchstream.asm](benches/benchstream.asm).
-
-Benchmarks report throughput in CPU clock cycles/second, but the figures may not be representative of actual performance, as the per-iteration setup in most benchmarks
-seems to affects measurements significantly: the `Step/NOP` benchmark does not include this setup step and runs approximately 3-4x faster than the equivalent benchmark
-`Fetch-Decode-Execute/NOP`, which does.
+- `cargo bench -- PC-8001` measures the whole machine for the duration of a frame with a full screen of text: alone, with each expansion unit, and with a disk unit.
+- `cargo bench -- CPU` measures the CPU by itself, with short programs that each cover a kind of instruction.
