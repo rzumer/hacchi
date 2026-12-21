@@ -27,6 +27,7 @@ use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::monitor::Monitor;
 use crate::printer::Pc8023;
+use crate::serial::Link;
 use crate::speaker::Speaker;
 use board::Board;
 pub use clock::CPU_FREQUENCY;
@@ -294,9 +295,25 @@ impl Pc8001 {
     }
 
     /// Sets the lines of the serial connector that the machine reads. They are all high until then, as when nothing is
-    /// connected.
+    /// connected. A link drives them instead while it is connected.
     pub fn set_serial_inputs(&mut self, inputs: SerialInputs) {
         self.board.set_serial_inputs(inputs);
+    }
+
+    /// Connects a link to the serial connector, which exchanges bytes with the host at the rate of the connector.
+    pub fn connect_serial_link(&mut self) {
+        self.board.set_serial_link(Some(Link::default()));
+    }
+
+    /// Disconnects the link, along with the bytes that it has yet to send or that the host has yet to take. The lines of
+    /// the connector go back to those set with [`Self::set_serial_inputs`].
+    pub fn disconnect_serial_link(&mut self) {
+        self.board.set_serial_link(None);
+    }
+
+    /// Returns the link on the serial connector, if one is connected, in order to exchange bytes with the machine.
+    pub fn serial_link(&mut self) -> Option<&mut Link> {
+        self.board.serial_link()
     }
 
     /// Returns the lines of the serial connector that the machine drives.

@@ -16,6 +16,7 @@ use crate::disk_unit::Pc8031;
 use crate::dma;
 use crate::monitor::Monitor;
 use crate::printer::Pc8023;
+use crate::serial::Link;
 use crate::speaker::Speaker;
 
 /// The value read when nothing drives the data bus.
@@ -614,6 +615,14 @@ impl Board {
 
     pub fn serial_outputs(&self) -> SerialOutputs {
         self.serial.connector_outputs()
+    }
+
+    pub fn set_serial_link(&mut self, link: Option<Link>) {
+        self.serial.set_link(link);
+    }
+
+    pub fn serial_link(&mut self) -> Option<&mut Link> {
+        self.serial.link()
     }
 
     pub fn set_serial_rate(&mut self, rate: SerialRate) {
