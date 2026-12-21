@@ -20,11 +20,13 @@ mod pc8033;
 mod ram_card;
 
 pub use disk_port::DiskPort;
-pub use pc8011::{MemoryMode, Pc8011};
+pub use pc8011::{MemoryMode, Pc8011, PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE};
 pub use pc8012::Pc8012;
 pub use pc8033::Pc8033;
 pub use ram_card::{RamCard, BANKS as RAM_CARD_BANKS};
 
+/// The size of a 2716, the PROM that the sockets of the expansion units take.
+pub const PROM_SIZE: usize = 0x800;
 /// The number of free slots of the PC-8012 and of the PC-8013.
 pub const PC8012_SLOTS: usize = 7;
 pub const PC8013_SLOTS: usize = 6;
@@ -157,6 +159,23 @@ impl Unit {
             }
             #[cfg(test)]
             Unit::Test(_) => None,
+        }
+    }
+
+    /// Puts PROMs with the given contents in the sockets of the unit, from the first one, if it has them.
+    pub fn set_proms(&mut self, contents: &[u8]) {
+        assert!(contents.len() <= PC8011_PROM_AREA_SIZE, "the contents of PROMs are too large");
+        if let Unit::Pc8011(unit) = self {
+            unit.proms = contents.to_vec();
+        }
+    }
+
+    /// Returns the contents of the PROMs of the unit, which are empty if it has none.
+    #[cfg(feature = "state")]
+    pub fn proms(&self) -> &[u8] {
+        match self {
+            Unit::Pc8011(unit) => &unit.proms,
+            _ => &[],
         }
     }
 

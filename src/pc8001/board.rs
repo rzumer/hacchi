@@ -570,7 +570,10 @@ impl Board {
                 None => add(0),
             }
         }
-        // So does the firmware of the disk unit, if any.
+        // So do the PROMs of the expansion unit and the firmware of the disk unit, if any.
+        if let Some(expansion) = &self.expansion {
+            expansion.proms().iter().for_each(|byte| add(*byte));
+        }
         if let Some(unit) = self.disk_unit_ref() {
             unit.rom().iter().for_each(|byte| add(*byte));
         }
@@ -588,10 +591,20 @@ impl Board {
                 bank[0..RAM_SIZE].copy_from_slice(contents.next().unwrap_or(&[0; RAM_SIZE]));
             }
         }
+        if let (Some(expansion), Some(own)) = (&mut state.expansion, &self.expansion) {
+            expansion.set_proms(own.proms());
+        }
         if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
             unit.restore(own);
         }
         *self = state;
+    }
+
+    /// Puts PROMs with the given contents in the sockets of the unit on the expansion bus, if it has them.
+    pub fn set_expansion_proms(&mut self, contents: &[u8]) {
+        if let Some(expansion) = &mut self.expansion {
+            expansion.set_proms(contents);
+        }
     }
 
     /// Returns the port for a mini disk unit of the unit on the expansion bus, if it has one.
