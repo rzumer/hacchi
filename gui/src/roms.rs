@@ -44,24 +44,28 @@ fn size(bytes: usize) -> String {
     }
 }
 
-/// The kinds of images that the machine needs, the firmware of the disk unit, and the contents of the PROMs of a
-/// PC-8011. The last two have the sizes of other kinds, and are only recognized when they are chosen as such.
+/// The kinds of images that the machine needs, the ROM in its free socket, the firmware of the disk unit, and the
+/// contents of the PROMs of a PC-8011. The last three can have the same size as another kind, and are only recognized
+/// when they are chosen as such.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Program,
     Characters,
+    ExpansionRom,
     DiskUnit,
     Pc8011Proms,
 }
 
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::Program, Self::Characters, Self::DiskUnit, Self::Pc8011Proms];
+    pub const ALL: [Self; 5] =
+        [Self::Program, Self::Characters, Self::ExpansionRom, Self::DiskUnit, Self::Pc8011Proms];
 
     /// Returns the name of the image.
     pub fn description(self) -> &'static str {
         match self {
             Self::Program => "N-BASIC ROM",
             Self::Characters => "Character generator ROM",
+            Self::ExpansionRom => "Expansion ROM",
             Self::DiskUnit => "Disk unit ROM",
             Self::Pc8011Proms => "PC-8011 PROMs",
         }
@@ -72,6 +76,7 @@ impl Kind {
         match self {
             Self::Program => "N-BASIC ROM",
             Self::Characters => "character generator ROM",
+            Self::ExpansionRom => "expansion ROM",
             Self::DiskUnit => "disk unit ROM",
             Self::Pc8011Proms => "image of the PC-8011 PROMs",
         }
@@ -82,6 +87,7 @@ impl Kind {
         match self {
             Self::Program => "24 KB",
             Self::Characters | Self::DiskUnit => "2 KB",
+            Self::ExpansionRom => "8 KB",
             Self::Pc8011Proms => "2, 4, 6 or 8 KB",
         }
     }
@@ -92,6 +98,7 @@ impl Kind {
 pub struct Roms {
     program: Option<(PathBuf, Box<[u8; N_BASIC_SIZE]>)>,
     characters: Option<(PathBuf, Box<[u8; CHARACTER_ROM_SIZE]>)>,
+    expansion_rom: Option<(PathBuf, Box<[u8; ROM_SIZE]>)>,
     disk_unit: Option<(PathBuf, Box<[u8; disk_unit::ROM_SIZE]>)>,
     pc8011_proms: Option<(PathBuf, Vec<u8>)>,
 }
@@ -108,6 +115,12 @@ impl Roms {
         {
             self.pc8011_proms = Some((path.into(), contents));
             return Ok(());
+        }
+        if expected == Some(Kind::ExpansionRom) {
+            if let Ok(rom) = contents.as_slice().try_into() {
+                self.expansion_rom = Some((path.into(), Box::new(rom)));
+                return Ok(());
+            }
         }
         let image = Image::new(&contents)
             .filter(|image| expected.is_none_or(|kind| image.is_kind(kind)))
@@ -138,6 +151,7 @@ impl Roms {
         match kind {
             Kind::Program => self.program = None,
             Kind::Characters => self.characters = None,
+            Kind::ExpansionRom => self.expansion_rom = None,
             Kind::DiskUnit => self.disk_unit = None,
             Kind::Pc8011Proms => self.pc8011_proms = None,
         }
@@ -148,9 +162,15 @@ impl Roms {
         match kind {
             Kind::Program => self.program.as_ref().map(|(path, _)| path.as_path()),
             Kind::Characters => self.characters.as_ref().map(|(path, _)| path.as_path()),
+            Kind::ExpansionRom => self.expansion_rom.as_ref().map(|(path, _)| path.as_path()),
             Kind::DiskUnit => self.disk_unit.as_ref().map(|(path, _)| path.as_path()),
             Kind::Pc8011Proms => self.pc8011_proms.as_ref().map(|(path, _)| path.as_path()),
         }
+    }
+
+    /// Returns the ROM in the free socket of the PC-8001, if it is open.
+    pub fn expansion_rom(&self) -> Option<&[u8; ROM_SIZE]> {
+        self.expansion_rom.as_ref().map(|(_, contents)| &**contents)
     }
 
     /// Returns the firmware of the disk unit, if it is open.
@@ -219,6 +239,20 @@ mod tests {
             let mut roms = Roms::default();
             assert_eq!(is_valid, roms.open(file.path(), Some(Kind::Pc8011Proms)).is_ok());
             assert_eq!(if is_valid { size } else { 0 }, roms.pc8011_proms().len());
+        }
+    }
+
+    /// The expansion ROM of the PC-8001 has the size of one socket, and does not replace N-BASIC.
+    #[test]
+    fn expansion_rom() {
+        use std::io::Write;
+        for (size, is_valid) in [(0x800, false), (0x2000, true), (0x4000, false)] {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(&vec![0x5A; size]).unwrap();
+            let mut roms = Roms::default();
+            assert_eq!(is_valid, roms.open(file.path(), Some(Kind::ExpansionRom)).is_ok());
+            assert_eq!(is_valid, roms.expansion_rom().is_some());
+            assert_eq!(None, roms.path(Kind::Program));
         }
     }
 
