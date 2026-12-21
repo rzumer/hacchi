@@ -209,6 +209,8 @@ pub struct Recorder {
     /// one, and the level of the next one. The recording replaces them as it goes.
     ahead: Vec<u32>,
     is_ahead_high: bool,
+    /// Whether something was recorded since the tape was put in the recorder.
+    is_modified: bool,
 }
 
 impl Recorder {
@@ -250,6 +252,17 @@ impl Recorder {
         self.set_mode(Mode::Stop);
         self.interval = 0;
         self.time = 0;
+    }
+
+    /// Returns whether something was recorded since the tape was put in the recorder, or since
+    /// [`Self::clear_modified`].
+    pub fn is_modified(&self) -> bool {
+        self.is_modified
+    }
+
+    /// Forgets that something was recorded, once the tape is saved.
+    pub fn clear_modified(&mut self) {
+        self.is_modified = false;
     }
 
     /// Returns what the recorder is doing.
@@ -307,6 +320,7 @@ impl Recorder {
                 }
             }
             Mode::Record => {
+                self.is_modified = true;
                 // Intervals are alternately low and high.
                 if input != (self.interval % 2 == 1) {
                     self.interval += 1;
@@ -429,8 +443,10 @@ mod tests {
         // The recording begins in the middle of a high interval, and ends in the middle of the next high one.
         recorder.set_mode(Mode::Record);
         assert_eq!(vec![100; 6], recorder.tape().intervals());
+        assert!(!recorder.is_modified());
         recorder.advance(30, true, false);
         recorder.advance(170, true, true);
+        assert!(recorder.is_modified());
         assert_eq!(vec![100, 50, 30, 220, 100, 100], recorder.tape().intervals());
         recorder.set_mode(Mode::Stop);
         assert_eq!(vec![100, 50, 30, 220, 100, 100], recorder.tape().intervals());
