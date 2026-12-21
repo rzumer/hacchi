@@ -117,13 +117,15 @@ fn refused_states() {
     assert!(!state.windows(rom.len()).any(|bytes| bytes == rom));
 }
 
-/// A state saved with a disk unit holds it, without its firmware, and is refused without the same firmware.
+/// A state saved with a disk unit holds it, without its firmware, and is refused without the same firmware. It can be
+/// saved in the middle of an instruction of the unit.
 #[test]
 fn disk_unit() {
     let firmware = |byte| {
         let mut rom = [byte; hacchi::disk_unit::ROM_SIZE];
-        // A loop that keeps incrementing B: INC B; JR -3.
-        rom[..3].copy_from_slice(&[0x04, 0x18, 0xFD]);
+        // LD HL, 0x4000; loop: INC (HL); LD B, (HL); SET 0, (IX+5); JR loop
+        rom[..11]
+            .copy_from_slice(&[0x21, 0x00, 0x40, 0x34, 0x46, 0xDD, 0xCB, 0x05, 0xC6, 0x18, 0xF8]);
         rom
     };
     let new_machine = |byte| {
@@ -143,16 +145,23 @@ fn disk_unit() {
             .is_ok());
         machine
     };
-    let mut machine = new_machine(0x00);
-    run(&mut machine, 1000);
-    let state = machine.save_state();
+    // One machine is replaced again and again by another one that restores its state, and the other one is not.
+    let (mut machine, mut expected) = (new_machine(0x00), new_machine(0x00));
+    let mut unfinished_instructions = 0;
+    for steps in 1..200 {
+        run(&mut machine, steps);
+        run(&mut expected, steps);
+        let state = machine.save_state();
+        assert_eq!(expected.elapsed_cycles(), machine.elapsed_cycles());
+        assert!(expected.save_state() == state, "after {steps} rounds");
+        unfinished_instructions += u32::from(machine.disk_unit().unwrap().cpu().is_none());
 
-    let mut other = new_machine(0x00);
-    assert_eq!(Ok(()), other.load_state(&state));
-    assert!(state == other.save_state());
-    run(&mut machine, 1000);
-    run(&mut other, 1000);
-    assert!(machine.save_state() == other.save_state());
+        machine = new_machine(0x00);
+        assert_eq!(Ok(()), machine.load_state(&state));
+        assert!(state == machine.save_state());
+    }
+    assert!(unfinished_instructions > 100, "{unfinished_instructions}");
+    let state = machine.save_state();
 
     // Another firmware is refused.
     let mut different = new_machine(0xFF);

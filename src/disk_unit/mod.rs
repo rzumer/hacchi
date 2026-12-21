@@ -54,17 +54,13 @@
 
 use crate::clock::{self, Clocked, Duration};
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
-use crate::cpu::{Z80Variant, Z80};
+use crate::cpu::{EdgeSteppedZ80, Z80Variant, Z80};
 use crate::disk::{Density, Drive, TrackByte};
 use crate::fdc::{DriveSet, Upd765a};
 use crate::ppi::{Access, Port, I8255};
 use crate::printer::Pc8023;
-use std::cell::{Ref, RefCell};
-use std::future::{poll_fn, Future};
+use std::cell::Ref;
 use std::mem;
-use std::pin::Pin;
-use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
 
 /// The size of the firmware.
 pub const ROM_SIZE: usize = 0x800;
@@ -206,43 +202,13 @@ impl DriveSet for UnitDrives {
     }
 }
 
-/// The processor as it runs, one instruction after another.
-///
-/// The unit advances by one edge of its clock at a time, so an instruction has to stop between two edges and resume at
-/// the next one. The processor runs as a future, which is polled on every edge.
-type Execution = Pin<Box<dyn Future<Output = ()>>>;
-
-/// Runs a processor. It is borrowed during each instruction, and is free after the edge that completes one. The first
-/// poll of an instruction precedes its first edge.
-#[allow(
-    clippy::await_holding_refcell_ref,
-    reason = "the borrow tells that an instruction is running"
-)]
-async fn run_processor(cpu: Rc<RefCell<Z80>>) {
-    loop {
-        cpu.borrow_mut().execute().await;
-        let mut is_resumed = false;
-        poll_fn(
-            |_| if mem::replace(&mut is_resumed, true) { Poll::Ready(()) } else { Poll::Pending },
-        )
-        .await;
-    }
-}
-
 /// A unit of the PC-8031 family, which runs the given firmware.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8031 {
     model: Model,
     /// Whether the unit has the drives of its expansion.
     has_expansion: bool,
-    /// The processor, which is borrowed while it runs an instruction. A future cannot be saved, so a state can only be
-    /// saved between two instructions.
-    cpu: Rc<RefCell<Z80>>,
-    /// The future that runs the processor, once it has started.
-    #[cfg_attr(feature = "state", serde(skip))]
-    execution: Option<Execution>,
-    #[cfg_attr(feature = "state", serde(skip))]
-    pins: Rc<PinSet>,
+    processor: EdgeSteppedZ80,
     /// The firmware.
     #[cfg_attr(feature = "state", serde(skip))]
     rom: Vec<u8>,
@@ -266,15 +232,12 @@ impl Pc8031 {
         let mut cpu = Z80::default();
         cpu.variant = Z80Variant::NEC;
         cpu.power_on();
-        let pins = cpu.pins.clone();
         let drives =
             (0..model.drives(has_expansion)).map(|_| Drive::new(CLOCK_FREQUENCY, model.heads()));
         Self {
             model,
             has_expansion,
-            cpu: Rc::new(RefCell::new(cpu)),
-            execution: None,
-            pins,
+            processor: EdgeSteppedZ80::new(cpu),
             rom: rom.to_vec(),
             ram: vec![0; RAM_SIZE],
             ppi: I8255::default(),
@@ -331,15 +294,9 @@ impl Pc8031 {
         self.printer.as_ref().is_none_or(Pc8023::is_busy)
     }
 
-    /// Returns whether the processor is between two instructions, which is when the state of the unit can be saved: an
-    /// instruction runs as a future, which cannot be saved.
-    pub fn is_between_instructions(&self) -> bool {
-        self.cpu.try_borrow().is_ok()
-    }
-
     /// Returns the processor if it is between two instructions, or none while it runs one.
     pub fn cpu(&self) -> Option<Ref<'_, Z80>> {
-        self.cpu.try_borrow().ok()
+        self.processor.cpu()
     }
 
     /// Returns the firmware.
@@ -350,7 +307,6 @@ impl Pc8031 {
     /// Takes the firmware of another unit, after a state was restored.
     pub fn restore(&mut self, unit: &Pc8031) {
         self.rom.clone_from(&unit.rom);
-        self.pins = self.cpu.borrow().pins.clone();
     }
 
     /// Returns the levels of the pins of the 8255 on the cable to the host, with the pins that it does not drive pulled
@@ -470,18 +426,10 @@ impl Clocked for Pc8031 {
 
     /// Goes through a number of edges of the clock.
     fn run(&mut self, edges: u64) {
-        let mut context = Context::from_waker(Waker::noop());
-        let pins = self.pins.clone();
-        let mut execution =
-            self.execution.take().unwrap_or_else(|| Box::pin(run_processor(self.cpu.clone())));
+        let pins = self.processor.pins().clone();
         for _ in 0..edges {
-            if self.is_between_instructions() {
-                let _ = execution.as_mut().poll(&mut context);
-            }
-            pins.clk.set(!pins.clk.get());
-            let _ = execution.as_mut().poll(&mut context);
+            self.processor.clock_edge();
             self.board_edge(&pins);
         }
-        self.execution = Some(execution);
     }
 }

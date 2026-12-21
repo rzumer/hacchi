@@ -1,10 +1,11 @@
 //! A clock-edge-precise Z80 CPU emulator.
 //!
 //! The CPU only interacts with the rest of the system through its pins. It is implemented with asynchronous functions
-//! that are suspended until the next clock edge, such that [`Z80::execute`] can be driven one edge at a time along
-//! with other devices. [`Z80::step`] is a simpler alternative to run an instruction to completion.
+//! that are suspended until the next clock edge. [`Z80::step`] runs an instruction to completion, along with the devices
+//! that surround the CPU, whereas an [`EdgeSteppedZ80`] is driven one edge at a time.
 
 mod bus;
+mod edge_stepped;
 mod implementation;
 pub mod io;
 pub mod storage;
@@ -12,10 +13,10 @@ pub mod storage;
 use bus::BusInterface;
 pub use dez80::*;
 use dez80::{instruction::*, register::*};
+pub use edge_stepped::EdgeSteppedZ80;
 use io::*;
 use std::{
-    future::{poll_fn, Future},
-    mem,
+    future::Future,
     pin::{pin, Pin},
     rc::Rc,
     task::{Context, Poll, Waker},
@@ -375,39 +376,20 @@ impl Z80 {
         };
     }
 
-    /// Runs a single instruction or interrupt response, or a reset if the RESET line is activated.
-    ///
-    /// The function is suspended until the next clock edge whenever the CPU is done with the current one. The first time
-    /// it is polled, it waits for the rising edge that marks the beginning of the instruction, and it completes upon
-    /// being polled for the falling edge of its last clock cycle.
+    /// Runs a single instruction or interrupt response, or a clock cycle of a reset. This function has to be resumed by the
+    /// [`BusInterface`].
     ///
     /// The RESET line is sampled on every rising edge. Zilog requires it to be active for at least 3 clock cycles.
     /// Shorter pulses can have other effects, such as the [special reset], which are not emulated.
     /// If an instruction is aborted, the registers that it modifies may not be in the same state as on real hardware.
     ///
     /// [special reset]: https://github.com/redcode/Z80/wiki/Z80-Special-Reset
-    pub async fn execute(&mut self) {
-        let (bus, pins) = (self.bus.clone(), self.pins.clone());
-        let mut operation = pin!(self.run_operation());
-        let mut has_started = false;
-
-        poll_fn(|context| {
-            if !mem::replace(&mut has_started, true) || bus.clock_edge(&pins) {
-                operation.as_mut().poll(context)
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-    }
-
-    /// Runs a single instruction or interrupt response, or a reset if the RESET line is activated.
-    /// This function has to be resumed by the [`BusInterface`].
     async fn run_operation(&mut self) {
         let bus = self.bus.clone();
-        if !Self::run_until_reset(&bus, pin!(self.run_instruction())).await {
+        if bus.is_resetting() {
+            self.run_reset_cycle().await;
+        } else if !Self::run_until_reset(&bus, pin!(self.run_instruction())).await {
             self.reset();
-            self.leave_reset().await;
         }
     }
 
@@ -440,13 +422,46 @@ impl Z80 {
         }
     }
 
-    /// Runs a single instruction or interrupt response to completion.
+    /// Runs a single instruction or interrupt response to completion, or a reset from start to end if the RESET line is
+    /// activated.
     ///
     /// The given function is called after every clock edge, so that other devices can react to the outputs of the CPU and
     /// drive its inputs, which are sampled on the following edges. At a minimum, it should respond to memory accesses.
-    pub fn step(&mut self, on_clock_edge: impl FnMut(&PinSet)) {
+    pub fn step(&mut self, mut on_clock_edge: impl FnMut(&PinSet)) {
         let (bus, pins) = (self.bus.clone(), self.pins.clone());
-        drive(&bus, &pins, pin!(self.run_operation()), on_clock_edge);
+        loop {
+            drive(&bus, &pins, pin!(self.run_operation()), &mut on_clock_edge);
+            if !bus.is_resetting() {
+                break;
+            }
+        }
+    }
+
+    /// Takes the state of another CPU, but for its pins and its bus interface.
+    #[cfg(feature = "state")]
+    fn copy_state(&mut self, other: &Self) {
+        let Self {
+            flag_state,
+            bus: _,
+            int,
+            nmi,
+            registers,
+            pins: _,
+            instruction: _,
+            nmi_ack,
+            int_ack,
+            iff1,
+            iff2,
+            interrupt_mode,
+            variant,
+        } = other;
+        self.flag_state = *flag_state;
+        (self.int, self.nmi) = (*int, *nmi);
+        self.registers = *registers;
+        (self.nmi_ack, self.int_ack) = (*nmi_ack, *int_ack);
+        (self.iff1, self.iff2) = (*iff1, *iff2);
+        self.interrupt_mode = *interrupt_mode;
+        self.variant = *variant;
     }
 }
 
@@ -500,29 +515,6 @@ mod tests {
         cpu.bus.memory.write_byte(cpu.registers[RegisterPairType::PC], 0x00); // NOP
         cpu.step();
         assert_eq!(4, cpu.bus.elapsed_cycles());
-    }
-
-    /// A scheduler can poll `execute` on every clock edge instead of using `step`.
-    #[test]
-    fn execute_edge_by_edge() {
-        let mut cpu = Z80::default();
-        let pins = cpu.pins.clone();
-        pins.data.set(0x04); // INC B
-
-        {
-            let mut context = Context::from_waker(Waker::noop());
-            let mut instruction = pin!(cpu.execute());
-            let mut is_complete = || instruction.as_mut().poll(&mut context).is_ready();
-
-            // The first call precedes the first clock edge.
-            assert!(!is_complete());
-            for edge in 1..8 {
-                assert!(!is_complete());
-                assert_eq!(edge <= 4, pins.m1.get());
-            }
-            assert!(is_complete());
-        }
-        assert_eq!(1, cpu.registers[SingleRegisterType::B]);
     }
 
     #[test]
