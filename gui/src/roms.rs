@@ -1,7 +1,7 @@
 //! The ROM images of the machine, which have to be provided by the user.
 
 use hacchi::disk_unit;
-use hacchi::pc8001::{CHARACTER_ROM_SIZE, ROM_SIZE, ROM_SOCKETS};
+use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE, ROM_SIZE, ROM_SOCKETS};
 use std::path::{Path, PathBuf};
 
 /// The contents of a ROM image.
@@ -44,17 +44,18 @@ fn size(bytes: usize) -> String {
     }
 }
 
-/// The kinds of images that the machine needs, and the firmware of the disk unit, which has the same size as the
-/// character generator. It is only recognized when it is chosen as such.
+/// The kinds of images that the machine needs, the firmware of the disk unit, and the contents of the PROMs of a
+/// PC-8011. The last two have the sizes of other kinds, and are only recognized when they are chosen as such.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Program,
     Characters,
     DiskUnit,
+    Pc8011Proms,
 }
 
 impl Kind {
-    pub const ALL: [Self; 3] = [Self::Program, Self::Characters, Self::DiskUnit];
+    pub const ALL: [Self; 4] = [Self::Program, Self::Characters, Self::DiskUnit, Self::Pc8011Proms];
 
     /// Returns the name of the image.
     pub fn description(self) -> &'static str {
@@ -62,6 +63,7 @@ impl Kind {
             Self::Program => "N-BASIC ROM",
             Self::Characters => "Character generator ROM",
             Self::DiskUnit => "Disk unit ROM",
+            Self::Pc8011Proms => "PC-8011 PROMs",
         }
     }
 
@@ -71,6 +73,7 @@ impl Kind {
             Self::Program => "N-BASIC ROM",
             Self::Characters => "character generator ROM",
             Self::DiskUnit => "disk unit ROM",
+            Self::Pc8011Proms => "image of the PC-8011 PROMs",
         }
     }
 
@@ -79,6 +82,7 @@ impl Kind {
         match self {
             Self::Program => "8, 16, 24 or 32 KB",
             Self::Characters | Self::DiskUnit => "2 KB",
+            Self::Pc8011Proms => "2, 4, 6 or 8 KB",
         }
     }
 }
@@ -89,6 +93,7 @@ pub struct Roms {
     program: Option<(PathBuf, Vec<[u8; ROM_SIZE]>)>,
     characters: Option<(PathBuf, Box<[u8; CHARACTER_ROM_SIZE]>)>,
     disk_unit: Option<(PathBuf, Box<[u8; disk_unit::ROM_SIZE]>)>,
+    pc8011_proms: Option<(PathBuf, Vec<u8>)>,
 }
 
 impl Roms {
@@ -97,6 +102,13 @@ impl Roms {
     pub fn open(&mut self, path: &Path, expected: Option<Kind>) -> Result<(), String> {
         let contents = std::fs::read(path)
             .map_err(|error| format!("{} cannot be read: {error}.", path.display()))?;
+        if expected == Some(Kind::Pc8011Proms)
+            && (PROM_SIZE..=PC8011_PROM_AREA_SIZE).contains(&contents.len())
+            && contents.len() % PROM_SIZE == 0
+        {
+            self.pc8011_proms = Some((path.into(), contents));
+            return Ok(());
+        }
         let image = Image::new(&contents)
             .filter(|image| expected.is_none_or(|kind| image.is_kind(kind)))
             .ok_or_else(|| {
@@ -130,6 +142,7 @@ impl Roms {
             Kind::Program => self.program = None,
             Kind::Characters => self.characters = None,
             Kind::DiskUnit => self.disk_unit = None,
+            Kind::Pc8011Proms => self.pc8011_proms = None,
         }
     }
 
@@ -139,12 +152,18 @@ impl Roms {
             Kind::Program => self.program.as_ref().map(|(path, _)| path.as_path()),
             Kind::Characters => self.characters.as_ref().map(|(path, _)| path.as_path()),
             Kind::DiskUnit => self.disk_unit.as_ref().map(|(path, _)| path.as_path()),
+            Kind::Pc8011Proms => self.pc8011_proms.as_ref().map(|(path, _)| path.as_path()),
         }
     }
 
     /// Returns the firmware of the disk unit, if it is open.
     pub fn disk_unit(&self) -> Option<&[u8; disk_unit::ROM_SIZE]> {
         self.disk_unit.as_ref().map(|(_, contents)| &**contents)
+    }
+
+    /// Returns the contents of the PROMs of a PC-8011, which are empty if no image is open.
+    pub fn pc8011_proms(&self) -> &[u8] {
+        self.pc8011_proms.as_ref().map_or(&[], |(_, contents)| contents)
     }
 
     /// Returns the contents of the ROM sockets and of the character generator, if both are available.
@@ -193,6 +212,19 @@ mod tests {
              generator."
         );
         assert_eq!(Err(error), roms.open(file.path(), None));
+    }
+
+    /// The PROMs of a PC-8011 fill from one to four sockets of 2 KB.
+    #[test]
+    fn expansion_proms() {
+        use std::io::Write;
+        for (size, is_valid) in [(0x800, true), (0x1800, true), (0x2000, true), (0x2800, false)] {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(&vec![0x5A; size]).unwrap();
+            let mut roms = Roms::default();
+            assert_eq!(is_valid, roms.open(file.path(), Some(Kind::Pc8011Proms)).is_ok());
+            assert_eq!(if is_valid { size } else { 0 }, roms.pc8011_proms().len());
+        }
     }
 
     /// An image that is chosen for one kind is refused if it is of the other one.
