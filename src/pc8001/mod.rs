@@ -32,7 +32,7 @@ use board::Board;
 pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
 pub use expansion::{
-    Expansion, MemoryMode, RamCard, PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
+    Expansion, ModeSwitch, RamCard, PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
     RAM_CARD_BANKS,
 };
 pub use keyboard::Keyboard;

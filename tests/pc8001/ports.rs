@@ -2,7 +2,7 @@
 
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
-use hacchi::pc8001::{MemoryMode, RamCard, SerialInputs, SerialRate, PC8012_SLOTS};
+use hacchi::pc8001::{ModeSwitch, RamCard, SerialInputs, SerialRate, PC8012_SLOTS};
 use test_case::test_case;
 
 /// Runs a program, then returns the value of the A register.
@@ -474,7 +474,7 @@ fn pc8011_memory_modes() {
     ];
     let mut rom = [0; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
-    let expansion = Expansion::Pc8011 { start_mode: MemoryMode::Mode0, has_ram: true };
+    let expansion = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), has_ram: true };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = Pc8001::with_configuration(
         [Some(&rom), None, None, None],
@@ -509,7 +509,10 @@ fn pc8011_proms() {
     ];
     let mut prom = [0; 0x800];
     prom[..program.len()].copy_from_slice(&program);
-    let expansion = Expansion::Pc8011 { start_mode: MemoryMode::Mode1, has_ram: false };
+    let expansion = Expansion::Pc8011 {
+        mode_switch: ModeSwitch { is_1_on: false, is_2_on: true },
+        has_ram: false,
+    };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let rom = [0x5A; ROM_SIZE];
     let mut machine = Pc8001::with_configuration(
@@ -523,4 +526,39 @@ fn pc8011_proms() {
     let registers = [SingleRegisterType::A, SingleRegisterType::B, SingleRegisterType::C]
         .map(|register| registers[register]);
     assert_eq!([0x5A, 0xC3, 0xFF], registers);
+}
+
+/// Switch SW1 of a PC-8011 chooses the memory mode after a power-up and after a reset.
+#[test]
+fn pc8011_mode_switch() {
+    // The PROM and the first ROM load different values.
+    let program = |value| [0x3E, value, HALT];
+    let mut prom = [0; 0x800];
+    prom[..3].copy_from_slice(&program(0xA5));
+    let mut rom = [0; ROM_SIZE];
+    rom[..3].copy_from_slice(&program(0x5A));
+
+    let settings = [
+        ((true, true), 0x5A),
+        ((false, true), 0xA5),
+        ((true, false), 0xA5),
+        ((false, false), 0x5A),
+    ];
+    for ((is_1_on, is_2_on), expected) in settings {
+        let mode_switch = ModeSwitch { is_1_on, is_2_on };
+        let expansion = Some(Expansion::Pc8011 { mode_switch, has_ram: false });
+        let configuration = Configuration { expansion, ..Configuration::default() };
+        let roms = [Some(&rom), None, None, None];
+        let mut machine = Pc8001::with_configuration(roms, &[0; CHARACTER_ROM_SIZE], configuration);
+        machine.set_expansion_proms(&prom);
+        run_until_halt(&mut machine);
+        assert_eq!(expected, machine.cpu().registers[SingleRegisterType::A]);
+
+        for is_pressed in [true, false] {
+            machine.set_reset_button(is_pressed);
+            machine.step();
+        }
+        run_until_halt(&mut machine);
+        assert_eq!(expected, machine.cpu().registers[SingleRegisterType::A]);
+    }
 }

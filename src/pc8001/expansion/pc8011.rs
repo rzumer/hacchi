@@ -10,8 +10,8 @@
 //! - Mode 3 puts the PROM area at 6000-7FFF, in the place of the fourth ROM, the expansion ROM.
 //!
 //! The RAM takes the writes to 0000-7FFF in every mode (note on p. 2-2; 月刊マイコン, June 1981, p. 127). An OUT to
-//! port E0, E1, E2 or E3 selects mode 0, 1, 2 or 3, whatever its data. Switch SW1 chooses the mode that a power-up or a
-//! reset gives, among modes 0, 1 and 3. Its fourth setting gives no defined mode at power-up, and is left out.
+//! port E0, E1, E2 or E3 selects mode 0, 1, 2 or 3, whatever its data. The two switches of SW1, on the front of the
+//! unit, choose the mode that a power-up or a reset gives ([`ModeSwitch`]).
 //!
 //! The PROM area has four sockets (p. 1-1). An empty one leaves the bus floating. In mode 3 the area takes the place
 //! of the free ROM socket of the PC-8001, where N-BASIC 1.1 calls 6002 when it starts if 6000 and 6001 hold 41 and 42
@@ -31,12 +31,42 @@ pub const PROM_AREA_SIZE: usize = PROM_SOCKETS * PROM_SIZE;
 /// The first of the ports that select the modes.
 const MODE_PORT: u8 = 0xE0;
 
-/// The memory modes of the PC-8011.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The DIP switch SW1, which holds two small switches, numbered 1 and 2. They choose the memory mode after a power-up or
+/// a reset (table 2-1), and have no effect until then. SW2, beside it on the front of the unit, is another DIP switch,
+/// for the rates of the serial channels (p. 3-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub enum MemoryMode {
+pub struct ModeSwitch {
+    pub is_1_on: bool,
+    pub is_2_on: bool,
+}
+
+impl Default for ModeSwitch {
+    /// Returns the setting for mode 0, which leaves the memory of the PC-8001 as it is.
+    fn default() -> Self {
+        Self { is_1_on: true, is_2_on: true }
+    }
+}
+
+impl ModeSwitch {
+    /// Returns the mode that the switches choose.
+    ///
+    /// With 1 on and 2 off, a reset gives mode 1, but the mode after a power-up is undefined. It is taken to be mode 1
+    /// as well.
+    fn mode(self) -> MemoryMode {
+        match (self.is_1_on, self.is_2_on) {
+            (true, true) => MemoryMode::Mode0,
+            (false, true) | (true, false) => MemoryMode::Mode1,
+            (false, false) => MemoryMode::Mode3,
+        }
+    }
+}
+
+/// The memory modes of the PC-8011.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum MemoryMode {
     /// The memory of the PC-8001.
-    #[default]
     Mode0,
     /// The PROM area at 0000-1FFF.
     Mode1,
@@ -78,23 +108,22 @@ pub struct Pc8011 {
     /// The contents of the PROMs, from the first socket. The sockets after them are empty.
     #[cfg_attr(feature = "state", serde(skip))]
     pub(super) proms: Vec<u8>,
-    /// The mode that SW1 chooses, and the current one.
-    pub(super) start_mode: MemoryMode,
+    /// SW1, and the current mode.
+    pub(super) mode_switch: ModeSwitch,
     mode: MemoryMode,
     /// The state of the bus after the previous edge.
     previous: BusOutputs,
 }
 
 impl Pc8011 {
-    /// Returns a unit that starts in the given mode, with a PC-8006 if `has_ram`. Mode 2 cannot be chosen with SW1.
-    pub fn new(start_mode: MemoryMode, has_ram: bool) -> Self {
-        assert_ne!(MemoryMode::Mode2, start_mode, "SW1 cannot choose mode 2");
+    /// Returns a unit with the given setting of SW1, and with a PC-8006 if `has_ram`.
+    pub fn new(mode_switch: ModeSwitch, has_ram: bool) -> Self {
         Self {
             disk_port: DiskPort::default(),
             ram: has_ram.then(|| vec![0; RAM_SIZE]),
             proms: Vec::new(),
-            start_mode,
-            mode: start_mode,
+            mode_switch,
+            mode: mode_switch.mode(),
             previous: BusOutputs::default(),
         }
     }
@@ -108,7 +137,7 @@ impl Pc8011 {
 impl Device for Pc8011 {
     fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
         if bus.reset {
-            self.mode = self.start_mode;
+            self.mode = self.mode_switch.mode();
         }
         // The mode changes at the end of the write cycle, as the register of an output port takes its data.
         let is_writing = |bus: &BusOutputs| bus.iorq && bus.wr;
