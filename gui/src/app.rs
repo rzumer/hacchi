@@ -183,12 +183,18 @@ impl ExpansionUnit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 struct Pc8011Choice {
-    has_pc8006: bool,
+    /// The number of PC-8006 memory packs of 16 KB.
+    memory_packs: usize,
 }
 
 impl Pc8011Choice {
     fn show(&mut self, ui: &mut Ui) {
-        ui.checkbox(&mut self.has_pc8006, "PC-8006");
+        ui.horizontal(|ui| {
+            ui.label("RAM");
+            for (packs, size) in ["None", "16 KB", "32 KB"].into_iter().enumerate() {
+                ui.radio_value(&mut self.memory_packs, packs, size);
+            }
+        });
     }
 }
 
@@ -250,7 +256,7 @@ impl ExpansionChoice {
             ExpansionUnit::Pc8033 => Some(Expansion::Pc8033),
             ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
                 mode_switch: ModeSwitch::default(),
-                has_ram: self.pc8011.has_pc8006,
+                memory_packs: self.pc8011.memory_packs,
             }),
             ExpansionUnit::Pc8012 => {
                 Some(Expansion::Pc8012 { ram_cards: self.pc8012.ram_cards(0) })
@@ -269,8 +275,8 @@ impl ExpansionChoice {
         match expansion {
             None => Self::default(),
             Some(Expansion::Pc8033) => unit(ExpansionUnit::Pc8033),
-            Some(Expansion::Pc8011 { has_ram, .. }) => {
-                Self { pc8011: Pc8011Choice { has_pc8006: has_ram }, ..unit(ExpansionUnit::Pc8011) }
+            Some(Expansion::Pc8011 { memory_packs, .. }) => {
+                Self { pc8011: Pc8011Choice { memory_packs }, ..unit(ExpansionUnit::Pc8011) }
             }
             Some(Expansion::Pc8012 { ram_cards }) => Self {
                 pc8012: IoUnitChoice { ram_cards: count(&ram_cards) },
@@ -1994,13 +2000,13 @@ mod tests {
         let choice = ExpansionChoice::of(Some(expected));
         assert_eq!((ExpansionUnit::Pc8013, 2), (choice.unit, choice.pc8013.ram_cards));
 
-        // A PC-8011 has a PC-8006 or not, and starts in mode 0.
+        // A PC-8011 has up to two PC-8006, and starts in mode 0.
         window.state_mut().open_settings(&egui::Context::default());
         window.run_steps(5);
         choose(&mut window, "PC-8011");
-        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.has_pc8006 = true;
+        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.memory_packs = 2;
         click(&mut window, "OK");
-        let expected = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), has_ram: true };
+        let expected = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), memory_packs: 2 };
         assert_eq!(Some(expected), window.state().configuration.expansion);
     }
 

@@ -474,7 +474,7 @@ fn pc8011_memory_modes() {
     ];
     let mut rom = [0; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
-    let expansion = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), has_ram: true };
+    let expansion = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), memory_packs: 2 };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = Pc8001::with_configuration(
         [Some(&rom), None, None, None],
@@ -511,7 +511,7 @@ fn pc8011_proms() {
     prom[..program.len()].copy_from_slice(&program);
     let expansion = Expansion::Pc8011 {
         mode_switch: ModeSwitch { is_1_on: false, is_2_on: true },
-        has_ram: false,
+        memory_packs: 0,
     };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let rom = [0x5A; ROM_SIZE];
@@ -546,7 +546,7 @@ fn pc8011_mode_switch() {
     ];
     for ((is_1_on, is_2_on), expected) in settings {
         let mode_switch = ModeSwitch { is_1_on, is_2_on };
-        let expansion = Some(Expansion::Pc8011 { mode_switch, has_ram: false });
+        let expansion = Some(Expansion::Pc8011 { mode_switch, memory_packs: 0 });
         let configuration = Configuration { expansion, ..Configuration::default() };
         let roms = [Some(&rom), None, None, None];
         let mut machine = Pc8001::with_configuration(roms, &[0; CHARACTER_ROM_SIZE], configuration);
@@ -561,4 +561,36 @@ fn pc8011_mode_switch() {
         run_until_halt(&mut machine);
         assert_eq!(expected, machine.cpu().registers[SingleRegisterType::A]);
     }
+}
+
+/// A PC-8011 with a single memory pack has RAM at 0000-3FFF, and nothing at 4000-7FFF.
+#[test]
+fn pc8011_memory_packs() {
+    #[rustfmt::skip]
+    let program = [
+        0x21, 0x00, 0x00, // LD HL, 0x0000
+        0x11, 0x00, 0x00, // LD DE, 0x0000
+        0x01, 0x40, 0x00, // LD BC, 0x0040
+        0xED, 0xB0,       // LDIR
+        0x3E, 0x5A,       // LD A, 0x5A
+        0x32, 0xFF, 0x3F, // LD (0x3FFF), A
+        0x32, 0x00, 0x40, // LD (0x4000), A
+        0xD3, 0xE2,       // OUT (0xE2), A
+        0x3A, 0xFF, 0x3F, // LD A, (0x3FFF)
+        0x47,             // LD B, A
+        0x3A, 0x00, 0x40, // LD A, (0x4000)
+        HALT,
+    ];
+    let mut rom = [0; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    let expansion = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), memory_packs: 1 };
+    let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
+    let mut machine = Pc8001::with_configuration(
+        [Some(&rom), None, None, None],
+        &[0; CHARACTER_ROM_SIZE],
+        configuration,
+    );
+    run_until_halt(&mut machine);
+    let registers = &machine.cpu().registers;
+    assert_eq!((0xFF, 0x5A), (registers[SingleRegisterType::A], registers[SingleRegisterType::B]));
 }

@@ -537,7 +537,7 @@ fn n_basic_expansion_proms() {
     let proms = fs::read(env::var("EXPANSION_ROM").expect("EXPANSION_ROM must be set")).unwrap();
     let expansion = Expansion::Pc8011 {
         mode_switch: ModeSwitch { is_1_on: false, is_2_on: false },
-        has_ram: false,
+        memory_packs: 0,
     };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
