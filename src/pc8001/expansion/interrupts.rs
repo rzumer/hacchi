@@ -59,7 +59,6 @@ pub(super) struct InterruptController {
     is_timer_enabled: bool,
     timer_count: u8,
     is_timer_requesting: bool,
-    sclock: bool,
 }
 
 impl InterruptController {
@@ -84,14 +83,18 @@ impl InterruptController {
             is_timer_enabled: false,
             timer_count: 0,
             is_timer_requesting: false,
-            sclock: false,
         }
     }
 
     /// Updates the controller after an edge of the clock, given the requests of the other parts of the unit to each
     /// chip, bit n for level n, and returns the vector that it drives on the data bus during an interrupt acknowledge
     /// cycle, if any, and whether it asks the CPU for an interrupt.
-    pub fn clock_edge(&mut self, bus: &BusOutputs, levels: &[u8]) -> (Option<u8>, bool) {
+    pub fn clock_edge(
+        &mut self,
+        bus: &BusOutputs,
+        previous: &BusOutputs,
+        levels: &[u8],
+    ) -> (Option<u8>, bool) {
         if bus.reset {
             self.is_requesting = false;
             self.is_timer_enabled = false;
@@ -103,11 +106,10 @@ impl InterruptController {
             self.is_timer_enabled = bus.data & 1 != 0;
             self.is_timer_requesting &= self.is_timer_enabled;
         }
-        if bus.sclock && !self.sclock {
+        if bus.sclock && !previous.sclock {
             self.timer_count = (self.timer_count + 1) % TIMER_DIVISOR;
             self.is_timer_requesting |= self.is_timer_enabled && self.timer_count == 0;
         }
-        self.sclock = bus.sclock;
 
         // The acknowledge cycle reads the vector, which clears the request of the µPB8212, and that of the
         // real-time interrupt if it is the one that is taken.

@@ -39,8 +39,6 @@ pub struct Pc8012 {
     pub(super) prom: Vec<u8>,
     is_prom_enabled: bool,
     interrupts: InterruptController,
-    /// The state of the bus after the previous edge.
-    previous: BusOutputs,
 }
 
 impl Pc8012 {
@@ -52,31 +50,29 @@ impl Pc8012 {
             prom: Vec::new(),
             is_prom_enabled: false,
             interrupts: InterruptController::pc8012(),
-            previous: BusOutputs::default(),
         }
     }
 }
 
 impl Device for Pc8012 {
-    fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
+    fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
         // The cards and the 8255 share the data bus, where a low output wins.
-        let port_data = self.disk_port.clock_edge(bus);
+        let port_data = self.disk_port.clock_edge(bus, previous);
         let mut data = port_data;
         let mut is_rom_killed = false;
         for card in &mut self.ram_cards {
-            if let Some(value) = card.clock_edge(bus, &self.previous) {
+            if let Some(value) = card.clock_edge(bus, previous) {
                 data = Some(data.unwrap_or(0xFF) & value);
             }
             is_rom_killed |= card.is_rom_killed();
         }
 
-        if let Some((PROM_PORT, data)) = bus.ended_io_write(&self.previous) {
+        if let Some((PROM_PORT, data)) = bus.ended_io_write(previous) {
             self.is_prom_enabled = data & 1 == 0;
         }
         if bus.reset {
             self.is_prom_enabled = false;
         }
-        self.previous = *bus;
 
         let mut rom_disable = [is_rom_killed; 4];
         let address = usize::from(bus.address);
@@ -86,7 +82,7 @@ impl Device for Pc8012 {
                 data = self.prom.get(address).copied();
             }
         }
-        let (vector, int) = self.interrupts.clock_edge(bus, &[]);
+        let (vector, int) = self.interrupts.clock_edge(bus, previous, &[]);
         BusInputs { data: vector.or(data), int, exton: true, rom_disable, ..BusInputs::default() }
     }
 }

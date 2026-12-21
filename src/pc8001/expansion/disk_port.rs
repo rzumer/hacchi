@@ -21,8 +21,6 @@ const UNIT_EDGES: (u32, u32) = (625, 624);
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiskPort {
     ppi: I8255,
-    /// The state of the bus after the previous edge, whose data the 8255 takes at the end of a write.
-    previous: BusOutputs,
     disk_unit: Option<Pc8031>,
     /// The fraction of an edge of the clock of the disk unit that is due, in units of the denominator of
     /// [`UNIT_EDGES`].
@@ -50,9 +48,9 @@ impl DiskPort {
         self.disk_unit.as_ref()
     }
 
-    /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001. Returns the value that the 8255
-    /// drives on the data bus, if any.
-    pub fn clock_edge(&mut self, bus: &BusOutputs) -> Option<u8> {
+    /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after it
+    /// and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
+    pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
         if bus.reset {
             self.ppi.reset();
         }
@@ -67,8 +65,7 @@ impl DiskPort {
             }
         };
         let now = access(bus);
-        self.ppi.follow_bus(now, access(&self.previous));
-        self.previous = *bus;
+        self.ppi.follow_bus(now, access(previous));
 
         if let Some(unit) = &mut self.disk_unit {
             self.unit_phase += UNIT_EDGES.0;

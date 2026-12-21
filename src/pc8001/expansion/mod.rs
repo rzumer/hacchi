@@ -134,10 +134,10 @@ pub struct BusInputs {
 
 /// A device on the expansion bus.
 pub(super) trait Device {
-    /// Updates the device after an edge of the CPU clock, given the new state of the bus, and returns the signals that
-    /// it drives until the next one. The board takes those that select memory or provide data as soon as they change,
+    /// Updates the device after an edge of the CPU clock, given the state of the bus after it and after the previous one,
+    /// and returns the signals that it drives until the next one. The board takes those that select memory or provide data as soon as they change,
     /// as their delays are shorter than a clock cycle.
-    fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs;
+    fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs;
 }
 
 /// A device on the expansion bus, with its state. [`Expansion`] only names the units that a machine can be configured
@@ -226,8 +226,8 @@ impl Unit {
 }
 
 impl Device for Unit {
-    fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
-        self.device().clock_edge(bus)
+    fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
+        self.device().clock_edge(bus, previous)
     }
 }
 
@@ -244,7 +244,7 @@ pub(super) mod tests {
     }
 
     impl Device for Driver {
-        fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
+        fn clock_edge(&mut self, bus: &BusOutputs, _previous: &BusOutputs) -> BusInputs {
             self.outputs.push(*bus);
             self.inputs
         }
