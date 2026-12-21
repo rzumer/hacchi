@@ -1,5 +1,6 @@
 //! Validates the interaction of the chip with a CPU, based on the way that they are connected in the PC-8001.
 
+use super::{program, MODE_SET, READ};
 use crate::common::System;
 use hacchi::{
     cpu::{io::PinSet, register::RegisterPairType},
@@ -7,10 +8,6 @@ use hacchi::{
 };
 use std::cell::RefCell;
 use test_case::test_case;
-
-const CHANNEL_2_ADDRESS: u8 = 4;
-const CHANNEL_2_TERMINAL_COUNT: u8 = 5;
-const MODE_SET: u8 = 8;
 
 /// The DMA circuit of the PC-8001, according to pages 2 and 5 of its schematic, which the part numbers refer to.
 ///
@@ -34,11 +31,7 @@ impl DmaCircuit {
     fn new(length: usize) -> Self {
         let mut dmac = I8257::default();
         if length > 0 {
-            let [lower, upper] = (0x8000 | (length - 1) as u16).to_le_bytes();
-            dmac.write(CHANNEL_2_ADDRESS, 0xC8);
-            dmac.write(CHANNEL_2_ADDRESS, 0xF3);
-            dmac.write(CHANNEL_2_TERMINAL_COUNT, lower);
-            dmac.write(CHANNEL_2_TERMINAL_COUNT, upper);
+            program(&mut dmac, 2, 0xF3C8, READ | (length - 1) as u16);
             dmac.write(MODE_SET, 0b0100_0100);
         }
         Self { dmac, busack: false, drq2: false, upper_address: 0, transferred: vec![], length }

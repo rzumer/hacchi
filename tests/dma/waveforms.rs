@@ -2,26 +2,11 @@
 //! p. 5-84 and 5-85). NEC shows the same sequences in a single diagram (1981 Microcomputer Catalog, p. 621).
 //! The edge that each signal refers to is taken from the A.C. characteristics tables, p. 5-82 and 5-83.
 
+use super::{program, MODE_SET, READ, VERIFY, WRITE};
 use hacchi::dma::{Outputs, I8257};
-
-const MODE_SET: u8 = 8;
 
 // Mode set register bits, in addition to the enable bits for each channel.
 const EXTENDED_WRITE: u8 = 1 << 5;
-
-// Cycle types, in the upper bits of the terminal count register.
-const VERIFY: u16 = 0x0000;
-const WRITE: u16 = 0x4000;
-const READ: u16 = 0x8000;
-
-/// Programs the address and terminal count registers of a channel.
-fn program(chip: &mut I8257, channel: u8, address: u16, terminal_count: u16) {
-    for (register, value) in [(2 * channel, address), (2 * channel + 1, terminal_count)] {
-        let [lower, upper] = value.to_le_bytes();
-        chip.write(register, lower);
-        chip.write(register, upper);
-    }
-}
 
 /// Runs the chip through a sequence drawn as in the data sheet, and validates every output after each clock edge.
 ///

@@ -1,11 +1,9 @@
 //! Validates the registers as seen by the CPU, according to Intel's MCS-85 User's Manual, September 1978,
 //! p. 5-74 to 5-76.
 
+use super::{MODE_SET, STATUS};
 use hacchi::dma::I8257;
 use test_case::test_case;
-
-const MODE_SET: u8 = 8;
-const STATUS: u8 = 8;
 
 /// Runs an idle chip with all channels requesting DMA cycles, until it is in control of the system bus.
 fn acquire_bus(chip: &mut I8257) {
