@@ -10,6 +10,19 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
+    /// The row and the column of the RETURN keys.
+    pub const RETURN: (usize, usize) = (1, 7);
+    /// The row and the column of the GRAPH key.
+    pub const GRAPH: (usize, usize) = (8, 4);
+    /// The row and the column of the カナ key.
+    pub const KANA: (usize, usize) = (8, 5);
+    /// The row and the column of the SHIFT keys.
+    pub const SHIFT: (usize, usize) = (8, 6);
+    /// The row and the column of the CTRL key.
+    pub const CTRL: (usize, usize) = (8, 7);
+    /// The row and the column of the STOP key.
+    pub const STOP: (usize, usize) = (9, 0);
+
     const ROWS: usize = 10;
 
     /// The keys that are in series with a diode, which only lets them pull their column down when their row is low:
@@ -102,7 +115,7 @@ mod tests {
     /// reach the row of SHIFT, and HOME would make @ appear next to F.
     #[test]
     fn diode_blocks_column_to_row() {
-        let keyboard = keyboard(&[(8, 6), (8, 0), (2, 6)]);
+        let keyboard = keyboard(&[Keyboard::SHIFT, (8, 0), (2, 6)]);
         assert_eq!(!0b0100_0000, keyboard.read(2));
         assert_eq!(!0b0100_0001, keyboard.read(8));
     }
@@ -111,7 +124,7 @@ mod tests {
     /// so SHIFT makes N appear next to H.
     #[test]
     fn diode_conducts_row_to_column() {
-        let keyboard = keyboard(&[(3, 0), (8, 0), (8, 6)]);
+        let keyboard = keyboard(&[(3, 0), (8, 0), Keyboard::SHIFT]);
         assert_eq!(!0b0100_0001, keyboard.read(3));
         assert_eq!(!0b0100_0001, keyboard.read(8));
     }

@@ -9,11 +9,12 @@
 //! of the photograph, these characters are on stickers on the front of the keys. Here, they take the place of the
 //! legends while GRPH is down.
 
-use crate::keyboard::{HostKeyboard, Position, KANA, SHIFT};
+use crate::keyboard::{HostKeyboard, Position};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
+use hacchi::pc8001::Keyboard;
 use winit::keyboard::KeyCode;
 
 /// The width of the keyboard and its height, in keys, with a margin around the keys.
@@ -37,9 +38,8 @@ const SELECTED_KEY: Color32 = Color32::from_rgb(110, 170, 230);
 const LIGHT_LEGEND: Color32 = Color32::from_rgb(240, 240, 232);
 const DARK_LEGEND: Color32 = Color32::from_rgb(40, 38, 36);
 
-const GRAPH: Position = (8, 4);
 /// The keys that are held along with another one, which a click keeps down until the next key is released.
-const MODIFIERS: [Position; 3] = [SHIFT, GRAPH, (8, 7)];
+const MODIFIERS: [Position; 3] = [Keyboard::SHIFT, Keyboard::GRAPH, Keyboard::CTRL];
 
 /// The character that each key gives with GRPH, by its position in the matrix, or 0 if it gives none.
 #[rustfmt::skip]
@@ -90,7 +90,7 @@ impl Key {
         let text =
             |codes: &[u8]| codes.iter().filter_map(|code| character(*code)).collect::<String>();
         match &self.legend {
-            _ if self.position == KANA => "KANA".to_string(),
+            _ if self.position == Keyboard::KANA => "KANA".to_string(),
             Legend::Characters(codes) => text(&codes[..2]),
             Legend::Words([]) => "Space".to_string(),
             Legend::Words(words) => {
@@ -201,14 +201,14 @@ fn keys() -> Vec<Key> {
         }
     }
 
-    add(13.5, 1, 1.0, Words(&[b"STOP"]), (9, 0));
+    add(13.5, 1, 1.0, Words(&[b"STOP"]), Keyboard::STOP);
     add(0.0, 2, 1.0, Words(&[b"ESC"]), (9, 7));
-    add(13.0, 2, 1.5, Words(&[b"RETURN"]), (1, 7));
-    add(0.25, 3, 1.0, Words(&[b"CTRL"]), (8, 7));
-    add(13.25, 3, 1.0, Words(&[b"\xB6", b"\xC5"]), KANA);
-    add(0.0, 4, 1.75, Words(&[b"SHIFT"]), SHIFT);
-    add(12.75, 4, 1.75, Words(&[b"SHIFT"]), SHIFT);
-    add(2.5, 5, 1.0, Words(&[b"GRPH"]), (8, 4));
+    add(13.0, 2, 1.5, Words(&[b"RETURN"]), Keyboard::RETURN);
+    add(0.25, 3, 1.0, Words(&[b"CTRL"]), Keyboard::CTRL);
+    add(13.25, 3, 1.0, Words(&[b"\xB6", b"\xC5"]), Keyboard::KANA);
+    add(0.0, 4, 1.75, Words(&[b"SHIFT"]), Keyboard::SHIFT);
+    add(12.75, 4, 1.75, Words(&[b"SHIFT"]), Keyboard::SHIFT);
+    add(2.5, 5, 1.0, Words(&[b"GRPH"]), Keyboard::GRAPH);
     add(3.5, 5, 8.0, Words(&[]), (9, 6));
 
     // The numeric keypad.
@@ -221,7 +221,7 @@ fn keys() -> Vec<Key> {
         [(b"7", (0, 7)), (b"8", (1, 0)), (b"9", (1, 1)), (b"*", (1, 2))],
         [(b"4", (0, 4)), (b"5", (0, 5)), (b"6", (0, 6)), (b"+", (1, 3))],
         [(b"1", (0, 1)), (b"2", (0, 2)), (b"3", (0, 3)), (b"=", (1, 4))],
-        [(b"0", (0, 0)), (b",", (1, 5)), (b".", (1, 6)), (b"RET", (1, 7))],
+        [(b"0", (0, 0)), (b",", (1, 5)), (b".", (1, 6)), (b"RET", Keyboard::RETURN)],
     ];
     for (row, keys) in pad_rows.into_iter().enumerate() {
         for (column, (label, position)) in keys.into_iter().enumerate() {
@@ -304,7 +304,8 @@ impl Keycaps {
         let unit = (area.size() / SIZE).min_elem();
         let origin = pos2(area.center().x - unit * SIZE.x / 2.0, area.top());
         let host_keys = keyboard.positions();
-        let is_graph = self.latched.contains(&GRAPH) || host_keys.contains(&GRAPH);
+        let is_graph =
+            self.latched.contains(&Keyboard::GRAPH) || host_keys.contains(&Keyboard::GRAPH);
         draw_badge(ui, origin, unit, self.is_powered);
 
         let mut held = None;
@@ -319,7 +320,7 @@ impl Keycaps {
                     self.selected = (self.selected != Some(key.position)).then_some(key.position);
                     self.pending = None;
                 }
-            } else if key.position == KANA {
+            } else if key.position == Keyboard::KANA {
                 keyboard.is_kana_locked ^= response.clicked();
             } else if MODIFIERS.contains(&key.position) {
                 if response.clicked() {
@@ -696,11 +697,11 @@ mod tests {
     fn names() {
         let keys = keys();
         let name = |position| keys.iter().find(|key| key.position == position).unwrap().name();
-        assert_eq!("STOP", name((9, 0)));
+        assert_eq!("STOP", name(Keyboard::STOP));
         assert_eq!("1!", name((6, 1)));
         assert_eq!("¥", name((5, 4)));
         assert_eq!("HOME CLR", name((8, 0)));
-        assert_eq!("KANA", name(KANA));
+        assert_eq!("KANA", name(Keyboard::KANA));
         assert_eq!("Up / Down", name((8, 1)));
         assert_eq!("Space", name((9, 6)));
     }

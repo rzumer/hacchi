@@ -42,13 +42,14 @@ fn memory_map() {
 #[test_case(0x0A, 0xFF; "unused row")]
 fn keyboard(port: u8, expected: u8) {
     let program = [0xDB, port, HALT]; // IN A, (port)
+    let (row, column) = Keyboard::RETURN;
     let mut pressed = machine(&program);
-    pressed.keyboard().set_key(1, 7, true);
+    pressed.keyboard().set_key(row, column, true);
     assert_eq!(expected, run(&mut pressed));
 
     let mut released = machine(&program);
-    released.keyboard().set_key(1, 7, true);
-    released.keyboard().set_key(1, 7, false);
+    released.keyboard().set_key(row, column, true);
+    released.keyboard().set_key(row, column, false);
     assert_eq!(0xFF, run(&mut released));
 }
 

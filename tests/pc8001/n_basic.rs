@@ -14,9 +14,6 @@ use test_case::test_case;
 const TEXT_ADDRESS: u16 = 0xF300;
 const ROWS: u16 = 25;
 
-/// The position of the SHIFT key in the keyboard matrix.
-const SHIFT: (usize, usize) = (8, 6);
-
 /// Returns a machine that displays the prompt of N-BASIC.
 fn boot() -> Pc8001 {
     boot_with_characters(&[0; CHARACTER_ROM_SIZE])
@@ -96,7 +93,7 @@ fn key(character: char) -> ((usize, usize), bool) {
         '?' => ((7, 6), true),
         '=' => ((5, 7), true),
         ' ' => ((9, 6), false),
-        '\n' => ((1, 7), false),
+        '\n' => (Keyboard::RETURN, false),
         _ => panic!("unsupported character {character:?}"),
     }
 }
@@ -106,10 +103,11 @@ fn key(character: char) -> ((usize, usize), bool) {
 /// N-BASIC scans the keyboard once per frame, but it first displays the labels of the function keys again when the SHIFT
 /// key is pressed or released, which takes about 25 ms with 40 columns. Keys have to be pressed for longer than that.
 fn type_text(machine: &mut Pc8001, text: &str) {
+    let (shift_row, shift_column) = Keyboard::SHIFT;
     for character in text.chars() {
         let (position, is_shifted) = key(character);
         for (is_pressed, frames) in [(true, 6), (false, 4)] {
-            machine.keyboard().set_key(SHIFT.0, SHIFT.1, is_pressed && is_shifted);
+            machine.keyboard().set_key(shift_row, shift_column, is_pressed && is_shifted);
             machine.keyboard().set_key(position.0, position.1, is_pressed);
             run_frames(machine, frames);
         }
@@ -243,9 +241,6 @@ fn left_edges(machine: &Pc8001) -> Vec<usize> {
 #[ignore]
 #[test]
 fn n_basic_sway() {
-    /// The position of the STOP key in the keyboard matrix.
-    const STOP: (usize, usize) = (9, 0);
-
     let mut machine = boot_with_characters(&[0xFF; CHARACTER_ROM_SIZE]);
     type_text(&mut machine, "100 defint a-z:width 80,20:console 1,25,0,1:print chr$(12)\n");
     type_text(&mut machine, "300 out 65,8:            out 65,0:              goto 300\n");
@@ -259,8 +254,9 @@ fn n_basic_sway() {
     assert_ne!(first, second);
 
     // The picture is steady again once the program is interrupted.
+    let (row, column) = Keyboard::STOP;
     for is_pressed in [true, false] {
-        machine.keyboard().set_key(STOP.0, STOP.1, is_pressed);
+        machine.keyboard().set_key(row, column, is_pressed);
         run_frames(&mut machine, 20);
     }
     // The cursor hides the first character of a row, which moves the edge by a whole character there.
@@ -277,9 +273,6 @@ fn n_basic_sway() {
     }
 }
 
-/// The position of the RETURN key in the keyboard matrix.
-const RETURN: (usize, usize) = (1, 7);
-
 /// Presses RETURN to start a cassette command, then runs the machine until it switches the motor of the recorder off,
 /// which is how the command ends. N-BASIC leaves the motor on until then when it starts.
 ///
@@ -287,10 +280,11 @@ const RETURN: (usize, usize) = (1, 7);
 fn run_tape(machine: &mut Pc8001, mut on_step: impl FnMut(&mut Pc8001, u64)) {
     let start = machine.elapsed_cycles();
     let mut was_motor_on = false;
+    let (row, column) = Keyboard::RETURN;
     while machine.is_tape_motor_on() || !was_motor_on {
         let time = machine.elapsed_cycles() - start;
         was_motor_on |= machine.is_tape_motor_on();
-        machine.keyboard().set_key(RETURN.0, RETURN.1, time < CPU_FREQUENCY / 10);
+        machine.keyboard().set_key(row, column, time < CPU_FREQUENCY / 10);
         on_step(machine, time);
         machine.step();
         assert!(time < 60 * CPU_FREQUENCY, "unexpected screen:\n{}", read_screen(machine));
