@@ -118,6 +118,18 @@ impl I8214 {
         self.interrupt
     }
 
+    /// Returns whether the clock has no effect on the chip for as long as it gets no request and its current status is not
+    /// written, so that [`Self::set_clock`] can take the place of [`Self::update`].
+    pub fn is_idle(&self) -> bool {
+        self.requests == 0 && !self.interrupt && !self.ecs
+    }
+
+    /// Changes the level of CLK while the chip is idle.
+    pub fn set_clock(&mut self, clock: bool) {
+        debug_assert!(self.is_idle());
+        self.clock = clock;
+    }
+
     /// Sets the INT DIS flip-flop, while the INT line that the chip shares with others is active.
     pub fn set_int_line(&mut self, is_active: bool) {
         self.is_disabled |= is_active;
