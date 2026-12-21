@@ -578,7 +578,8 @@ fn pc8011_memory_packs() {
     assert_eq!((0xFF, 0x5A), (registers[SingleRegisterType::A], registers[SingleRegisterType::B]));
 }
 
-/// The PROM of a PC-8012 is at 0000-07FF, in the place of the ROM, once port E7 enables it. The ROM stays above it.
+/// The PROM of a PC-8012 is at 0000-07FF, in the place of the ROM, while bit 0 of port E7 is 0. The ROM
+/// stays above it.
 #[test]
 fn pc8012_prom() {
     #[rustfmt::skip]
@@ -588,13 +589,13 @@ fn pc8012_prom() {
         0x01, 0x40, 0x00, // LD BC, 0x0040
         0xED, 0xB0,       // LDIR
         0xC3, 0x0E, 0xC0, // JP 0xC00E
-        0x3E, 0x01,       // LD A, 0x01
+        0xAF,             // XOR A
         0xD3, 0xE7,       // OUT (0xE7), A
         0x3A, 0xFF, 0x07, // LD A, (0x07FF)
         0x47,             // LD B, A
         0x3A, 0x00, 0x08, // LD A, (0x0800)
         0x4F,             // LD C, A
-        0xAF,             // XOR A
+        0x3E, 0x01,       // LD A, 0x01
         0xD3, 0xE7,       // OUT (0xE7), A
         0x3A, 0xFF, 0x07, // LD A, (0x07FF)
         HALT,
