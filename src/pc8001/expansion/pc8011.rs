@@ -1,6 +1,6 @@
 //! The PC-8011, NEC's first expansion unit. Its catalogue (Cat. No. J74005) and its reference manual (PC-8011B
 //! Expansion Unit Reference Manual) list its contents: the port for a mini disk unit, an area of 8 KB for 2716
-//! PROMs, sockets for 32 KB of RAM that the PC-8006 memory pack fills, two serial ports, parallel ports, an IEEE-488
+//! PROMs, sockets for 32 KB of RAM, two serial ports, parallel ports, an IEEE-488
 //! interface and an interrupt controller with a real-time interrupt.
 //!
 //! Its memory replaces that of the PC-8001 in one of four modes (pp. 2-1 to 2-3):
@@ -13,9 +13,14 @@
 //! port E0, E1, E2 or E3 selects mode 0, 1, 2 or 3, whatever its data. The two switches of SW1, on the front of the
 //! unit, choose the mode that a power-up or a reset gives ([`ModeSwitch`]).
 //!
-//! The PROM area has four sockets (p. 1-1). An empty one leaves the bus floating. In mode 3 the area takes the place
-//! of the free ROM socket of the PC-8001, where N-BASIC 1.1 calls 6002 when it starts if 6000 and 6001 hold 41 and 42
-//! (17A1). Versions 1.01 and 1.02 meant to do so, but compare the first byte twice, and never call it.
+//! The Japanese unit comes without RAM, and takes up to 32 KB of it from the PC-8006 (catalogue), a memory pack of
+//! eight µPD416 for 16 KB that the PC-8001 takes as well. The exported PC-8011B of the manual has the 32 KB (p. 1-1).
+//! A single pack is taken to be at 0000-3FFF, as nothing says where it is.
+//!
+//! The PROM area has four sockets (p. 1-1). An empty one leaves the bus floating. NEC sold two PROMs for them in the
+//! PC-8097, which adds statements for the IEEE-488 interface to N-BASIC (Cat. No. J74013). In mode 3 the area takes the
+//! place of the free ROM socket of the PC-8001, where N-BASIC 1.1 calls 6002 when it starts if 6000 and 6001 hold 41
+//! and 42 (17A1). Versions 1.01 and 1.02 meant to do so, but compare the first byte twice, and never call it.
 //!
 //! Only the memory and the disk port are emulated. The unit grounds EXTON, so that N-BASIC looks for a disk unit
 //! (PC-8001マシン語活用ハンドブック, p. 198). No schematic of it was found, so the 8255 of the disk port is taken to
@@ -23,8 +28,9 @@
 
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 
-/// The size of the RAM.
-const RAM_SIZE: usize = 0x8000;
+/// The size of the RAM of a PC-8006, and how many of them the unit takes.
+const MEMORY_PACK_SIZE: usize = 0x4000;
+pub const MAX_MEMORY_PACKS: usize = 2;
 /// The number of sockets for PROMs, and the size of the area that they fill.
 const PROM_SOCKETS: usize = 4;
 pub const PROM_AREA_SIZE: usize = PROM_SOCKETS * PROM_SIZE;
@@ -103,8 +109,8 @@ impl MemoryMode {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8011 {
     pub(super) disk_port: DiskPort,
-    /// The RAM of the PC-8006, if the unit has one.
-    ram: Option<Vec<u8>>,
+    /// The RAM of the memory packs, from address 0000.
+    ram: Vec<u8>,
     /// The contents of the PROMs, from the first socket. The sockets after them are empty.
     #[cfg_attr(feature = "state", serde(skip))]
     pub(super) proms: Vec<u8>,
@@ -116,11 +122,12 @@ pub struct Pc8011 {
 }
 
 impl Pc8011 {
-    /// Returns a unit with the given setting of SW1, and with a PC-8006 if `has_ram`.
-    pub fn new(mode_switch: ModeSwitch, has_ram: bool) -> Self {
+    /// Returns a unit with the given setting of SW1 and number of PC-8006 memory packs, up to [`MAX_MEMORY_PACKS`].
+    pub fn new(mode_switch: ModeSwitch, memory_packs: usize) -> Self {
+        assert!(memory_packs <= MAX_MEMORY_PACKS, "a PC-8011 takes two memory packs");
         Self {
             disk_port: DiskPort::default(),
-            ram: has_ram.then(|| vec![0; RAM_SIZE]),
+            ram: vec![0; memory_packs * MEMORY_PACK_SIZE],
             proms: Vec::new(),
             mode_switch,
             mode: mode_switch.mode(),
@@ -129,8 +136,8 @@ impl Pc8011 {
     }
 
     #[cfg(feature = "state")]
-    pub fn has_ram(&self) -> bool {
-        self.ram.is_some()
+    pub fn memory_packs(&self) -> usize {
+        self.ram.len() / MEMORY_PACK_SIZE
     }
 }
 
@@ -151,13 +158,13 @@ impl Device for Pc8011 {
 
         let mut data = self.disk_port.clock_edge(bus, |bus| bus.address as u8 & 0xFC == 0xFC);
         let address = usize::from(bus.address);
-        if bus.mreq && address < RAM_SIZE {
-            if let Some(ram) = &mut self.ram {
+        if bus.mreq {
+            if let Some(byte) = self.ram.get_mut(address) {
                 if bus.wr {
-                    ram[address] = bus.data;
+                    *byte = bus.data;
                 }
                 if bus.rd && self.mode == MemoryMode::Mode2 {
-                    data = Some(ram[address]);
+                    data = Some(*byte);
                 }
             }
         }

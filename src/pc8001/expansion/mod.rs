@@ -20,7 +20,10 @@ mod pc8033;
 mod ram_card;
 
 pub use disk_port::DiskPort;
-pub use pc8011::{ModeSwitch, Pc8011, PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE};
+pub use pc8011::{
+    ModeSwitch, Pc8011, MAX_MEMORY_PACKS as PC8011_MAX_MEMORY_PACKS,
+    PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE,
+};
 pub use pc8012::Pc8012;
 pub use pc8033::Pc8033;
 pub use ram_card::{RamCard, BANKS as RAM_CARD_BANKS};
@@ -36,9 +39,9 @@ pub const PC8013_SLOTS: usize = 6;
 pub enum Expansion {
     /// An I/O port for a floppy disk unit, without the disk unit.
     Pc8033,
-    /// An expansion unit with serial and parallel ports, with its mode-setting switch configuration and an optional
-    /// PC-8006 memory pack.
-    Pc8011 { mode_switch: ModeSwitch, has_ram: bool },
+    /// An expansion unit with serial and parallel ports, with its mode-setting switch configuration and a number of
+    /// optional PC-8006 memory packs of 16 KB, up to [`PC8011_MAX_MEMORY_PACKS`].
+    Pc8011 { mode_switch: ModeSwitch, memory_packs: usize },
     /// An I/O unit with expansion card slots, which only support PC-8012-02 RAM cards of 32 KB for now.
     Pc8012 { ram_cards: [Option<RamCard>; PC8012_SLOTS] },
     /// A PC-8012 that comes with a PC-8012-02 card, `ram_card`. More of them can be added in its other slots.
@@ -123,8 +126,8 @@ impl Unit {
     pub fn new(expansion: Expansion) -> Self {
         match expansion {
             Expansion::Pc8033 => Unit::Pc8033(Pc8033::default()),
-            Expansion::Pc8011 { mode_switch, has_ram } => {
-                Unit::Pc8011(Pc8011::new(mode_switch, has_ram))
+            Expansion::Pc8011 { mode_switch, memory_packs } => {
+                Unit::Pc8011(Pc8011::new(mode_switch, memory_packs))
             }
             Expansion::Pc8012 { ram_cards } => {
                 Unit::Pc8012(Pc8012::new(ram_cards.into_iter().flatten()))
@@ -140,9 +143,10 @@ impl Unit {
     pub fn expansion(&self) -> Option<Expansion> {
         match self {
             Unit::Pc8033(_) => Some(Expansion::Pc8033),
-            Unit::Pc8011(unit) => {
-                Some(Expansion::Pc8011 { mode_switch: unit.mode_switch, has_ram: unit.has_ram() })
-            }
+            Unit::Pc8011(unit) => Some(Expansion::Pc8011 {
+                mode_switch: unit.mode_switch,
+                memory_packs: unit.memory_packs(),
+            }),
             Unit::Pc8012(unit) => {
                 let mut ram_cards = [None; PC8012_SLOTS];
                 for (slot, card) in ram_cards.iter_mut().zip(&unit.ram_cards) {
