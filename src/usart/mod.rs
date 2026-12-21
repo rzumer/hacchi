@@ -67,6 +67,27 @@ pub enum Variant {
     I8251A,
 }
 
+/// The parity bit of a character, which makes its number of ones odd or even.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Parity {
+    Odd,
+    Even,
+}
+
+/// The format of characters in asynchronous mode, which the mode instruction sets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct CharacterFormat {
+    /// The number of clock periods in a bit: 1, 16 or 64.
+    pub clock_factor: u8,
+    /// The number of data bits, from 5 to 8.
+    pub data_bits: u8,
+    pub parity: Option<Parity>,
+    /// The number of clock periods that the stop bits last, from the beginning of the first one.
+    pub stop_clocks: u8,
+}
+
 /// What the next write to the control register stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -225,6 +246,20 @@ impl I8251 {
     /// It is inactive when the pin is programmed as an input.
     pub fn syndet(&self) -> bool {
         !self.format.mode.is_externally_synchronized() && self.receiver.has_detected(&self.format)
+    }
+
+    /// Returns the format of characters, if the chip is programmed for the asynchronous mode.
+    pub fn character_format(&self) -> Option<CharacterFormat> {
+        let mode = self.format.mode;
+        if !self.is_programmed() || mode.is_synchronous() {
+            return None;
+        }
+        Some(CharacterFormat {
+            clock_factor: mode.clock_factor(),
+            data_bits: mode.character_length(),
+            parity: mode.parity(),
+            stop_clocks: mode.clock_factor() + mode.extra_stop_clocks(),
+        })
     }
 
     /// Returns the contents of the status register.

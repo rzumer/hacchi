@@ -143,3 +143,29 @@ fn idle_until_programmed() {
         }
     }
 }
+
+/// The mode instruction sets the format of characters in asynchronous mode (Intel 1986, figure 8). It is unknown until
+/// then, and the synchronous mode has none.
+#[test]
+fn character_format() {
+    use hacchi::usart::{CharacterFormat, Parity};
+
+    for variant in VARIANTS {
+        assert_eq!(None, I8251::new(variant).character_format());
+        assert_eq!(None, program(variant, &[0x0C, 0x16, 0x16]).character_format());
+        let formats = [
+            // 7 data bits, even parity, 1 stop bit, as in INIT%1,&H7A of N-BASIC.
+            (0x7A, 16, 7, Some(Parity::Even), 16),
+            (0x4E, 16, 8, None, 16),
+            // 5 data bits, odd parity, 1.5 stop bits, clock factor of 64.
+            (0x93, 64, 5, Some(Parity::Odd), 96),
+            // 6 data bits, 2 stop bits, clock factor of 1, where 1.5 stop bits last as long as 2.
+            (0xC5, 1, 6, None, 2),
+            (0x85, 1, 6, None, 2),
+        ];
+        for (mode, clock_factor, data_bits, parity, stop_clocks) in formats {
+            let format = CharacterFormat { clock_factor, data_bits, parity, stop_clocks };
+            assert_eq!(Some(format), program(variant, &[mode]).character_format(), "{mode:02X}");
+        }
+    }
+}
