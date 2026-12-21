@@ -33,11 +33,12 @@ impl Machine {
     /// missing.
     pub fn new(roms: &Roms, configuration: Configuration, now: Instant) -> Option<Self> {
         let (program, characters) = roms.contents()?;
-        // N-BASIC fills the first sockets, and leaves the last one empty.
+        // N-BASIC fills the first sockets, and the expansion ROM goes to the last one.
         let mut sockets = [None; ROM_SOCKETS];
         for (socket, rom) in sockets.iter_mut().zip(program.as_chunks().0) {
             *socket = Some(rom);
         }
+        sockets[ROM_SOCKETS - 1] = roms.expansion_rom();
 
         let mut pc8001 = Pc8001::with_configuration(sockets, characters, configuration);
         pc8001.set_expansion_proms(roms.pc8011_proms());
@@ -250,6 +251,32 @@ mod tests {
     fn elapsed_time(machine: &Machine) -> f64 {
         let start = self::machine(Instant::now()).pc8001.elapsed_cycles();
         (machine.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64
+    }
+
+    /// The expansion ROM is in the last socket, after N-BASIC.
+    #[test]
+    fn expansion_rom() {
+        use crate::roms::{Kind, N_BASIC_SIZE};
+        use hacchi::pc8001::{CHARACTER_ROM_SIZE, ROM_SIZE};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut roms = Roms::default();
+        let mut open = |name: &str, contents: Vec<u8>, kind| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, contents).unwrap();
+            roms.open(&path, Some(kind)).unwrap();
+        };
+        open("program", vec![1; N_BASIC_SIZE], Kind::Program);
+        open("font", vec![0; CHARACTER_ROM_SIZE], Kind::Characters);
+        open("expansion", vec![2; ROM_SIZE], Kind::ExpansionRom);
+
+        let bytes = |roms: &Roms| {
+            let machine = Machine::new(roms, Configuration::default(), Instant::now()).unwrap();
+            [0x5FFF, 0x6000, 0x7FFF].map(|address| machine.pc8001.peek(address))
+        };
+        assert_eq!([1, 2, 2], bytes(&roms));
+        roms.close(Kind::ExpansionRom);
+        assert_eq!([1, 0xFF, 0xFF], bytes(&roms));
     }
 
     /// The speed of the machine does not depend on the refresh rate of the host.

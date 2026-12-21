@@ -79,6 +79,8 @@ struct Settings {
     /// Whether a disk unit is connected to the expansion unit, and the location of its firmware.
     has_disk_unit: bool,
     disk_unit_rom: Option<PathBuf>,
+    /// The location of the ROM in the free socket of the PC-8001.
+    expansion_rom: Option<PathBuf>,
     /// The location of the contents of the PROMs of a PC-8011.
     pc8011_proms: Option<PathBuf>,
     /// The model of the disk unit, and whether it has the drives of its expansion.
@@ -118,6 +120,7 @@ impl Default for Settings {
             expansion: Default::default(),
             has_disk_unit: false,
             disk_unit_rom: None,
+            expansion_rom: None,
             pc8011_proms: None,
             disk_unit_model: Default::default(),
             has_disk_unit_expansion: false,
@@ -133,7 +136,7 @@ impl Default for Settings {
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
 struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
-    rom_paths: [String; 4],
+    rom_paths: [String; 5],
     ram: Ram,
     expansion: ExpansionChoice,
     has_printer: bool,
@@ -460,9 +463,12 @@ impl App {
             error: None,
         };
         app.keyboard.borrow_mut().set_bindings(settings.key_bindings);
-        // These images cannot be told from those of the PC-8001 by their size.
-        let images =
-            [(Kind::DiskUnit, settings.disk_unit_rom), (Kind::Pc8011Proms, settings.pc8011_proms)];
+        // The size of these images does not tell which kind they are of.
+        let images = [
+            (Kind::DiskUnit, settings.disk_unit_rom),
+            (Kind::ExpansionRom, settings.expansion_rom),
+            (Kind::Pc8011Proms, settings.pc8011_proms),
+        ];
         let errors: Vec<_> = images
             .into_iter()
             .filter_map(|(kind, path)| app.roms.open(&path?, Some(kind)).err())
@@ -1529,6 +1535,7 @@ impl eframe::App for App {
             has_disk_unit: self.has_disk_unit,
             has_disk_unit_printer: self.has_disk_unit_printer,
             disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
+            expansion_rom: self.roms.path(Kind::ExpansionRom).map(Into::into),
             pc8011_proms: self.roms.path(Kind::Pc8011Proms).map(Into::into),
             disk_unit_model: self.disk_unit_model,
             has_disk_unit_expansion: self.has_disk_unit_expansion,
@@ -1784,7 +1791,7 @@ mod tests {
 
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths = [path(&program), path(&font), String::new(), String::new()];
+        (draft.rom_paths[0], draft.rom_paths[1]) = (path(&program), path(&font));
         draft.has_printer = true;
         window.run_steps(5);
         click(&mut window, "Cancel");
@@ -1792,7 +1799,7 @@ mod tests {
 
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths = [path(&font), path(&font), String::new(), String::new()];
+        (draft.rom_paths[0], draft.rom_paths[1]) = (path(&font), path(&font));
         draft.has_printer = true;
         window.run_steps(5);
         click(&mut window, "OK");
@@ -1840,7 +1847,7 @@ mod tests {
             click(&mut window, "Machine");
         }
         click(&mut window, "Settings…");
-        assert_eq!(4, window.query_all_by_label("Browse…").count());
+        assert_eq!(Kind::ALL.len(), window.query_all_by_label("Browse…").count());
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
 
@@ -1937,7 +1944,7 @@ mod tests {
             let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
             window.state_mut().open_settings(&egui::Context::default());
             let draft = window.state_mut().settings_draft.as_mut().unwrap();
-            draft.rom_paths[2] = firmware.path().display().to_string();
+            draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
             (draft.expansion.unit, draft.has_disk_unit) = (ExpansionUnit::Pc8033, true);
             window.run_steps(5);
             click(&mut window, "OK");
@@ -2024,7 +2031,7 @@ mod tests {
         let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths[2] = firmware.path().display().to_string();
+        draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
         draft.expansion.unit = ExpansionUnit::Pc8033;
         draft.has_disk_unit = true;
         window.run_steps(5);
@@ -2067,7 +2074,8 @@ mod tests {
 
         // Without its firmware, there is no disk unit.
         window.state_mut().open_settings(&egui::Context::default());
-        window.state_mut().settings_draft.as_mut().unwrap().rom_paths[2].clear();
+        window.state_mut().settings_draft.as_mut().unwrap().rom_paths[Kind::DiskUnit as usize]
+            .clear();
         window.run_steps(5);
         click(&mut window, "OK");
         assert!(window.state().error.is_none());
@@ -2077,7 +2085,7 @@ mod tests {
         // Nor without an expansion unit.
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths[2] = firmware.path().display().to_string();
+        draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
         draft.expansion.unit = ExpansionUnit::None;
         window.run_steps(5);
         click(&mut window, "OK");
