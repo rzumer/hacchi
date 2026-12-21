@@ -1,6 +1,7 @@
 //! The window, which displays the picture of the machine under a menu.
 
 use crate::audio::Audio;
+use crate::autosave::Autosave;
 use crate::cassette::{self, Cassette};
 use crate::disks;
 use crate::keyboard::HostKeyboard;
@@ -378,6 +379,9 @@ pub struct App {
     printouts: [Printout; 2],
     /// The image that the disk in each drive was read from or last saved to, if any.
     disk_paths: [Option<PathBuf>; MAX_DRIVES],
+    disk_autosaves: [Autosave; MAX_DRIVES],
+    /// When the disks and the tape were last checked for changes to save.
+    last_autosave_check: Instant,
     disk_unit_model: Model,
     has_disk_unit_expansion: bool,
     is_disk_window_open: bool,
@@ -445,6 +449,8 @@ impl App {
             disk_unit_model: settings.disk_unit_model,
             has_disk_unit_expansion: settings.has_disk_unit_expansion,
             disk_paths: Default::default(),
+            disk_autosaves: Default::default(),
+            last_autosave_check: Instant::now(),
             is_disk_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_aspect_corrected: settings.is_aspect_corrected,
@@ -520,8 +526,34 @@ impl App {
             .collect()
     }
 
+    /// Saves the changes to the disks and the tape to their images once writing has paused, or at once if `is_urgent`.
+    fn save_changes(&mut self, is_urgent: bool) {
+        self.last_autosave_check = Instant::now();
+        let mut errors: Vec<_> = self.cassette.save_changes(is_urgent).err().into_iter().collect();
+        if let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) {
+            for (index, path) in self.disk_paths.iter().enumerate() {
+                let Some(path) = path.as_ref().filter(|path| disks::can_save(path)) else {
+                    continue;
+                };
+                let Some(drive) = unit.drive(index) else { continue };
+                let autosave = &mut self.disk_autosaves[index];
+                let is_due = autosave.is_due(drive.is_modified(), is_urgent);
+                drive.clear_modified();
+                if let Some(disk) = drive.disk().filter(|_| is_due) {
+                    let result = disks::write(path, disk);
+                    autosave.set_saved(result.is_ok());
+                    errors.extend(result.err());
+                }
+            }
+        }
+        if !errors.is_empty() {
+            self.error = Some(errors.join("\n"));
+        }
+    }
+
     /// Inserts the disk of an image in a drive of the disk unit.
     fn open_disk(&mut self, drive: usize, path: &std::path::Path) {
+        self.save_changes(true);
         let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else {
             self.error =
                 Some("A disk can only be inserted once the disk unit is connected.".to_string());
@@ -531,10 +563,17 @@ impl App {
             self.error = Some(format!("The disk unit has no drive {}.", drive + 1));
             return;
         };
+        // Each drive would save its own changes over those of the other one.
+        let other = self.disk_paths.iter().position(|other| other.as_deref() == Some(path));
+        if let Some(other) = other.filter(|other| *other != drive) {
+            self.error = Some(format!("{} is in drive {}.", path.display(), other + 1));
+            return;
+        }
         match disks::read(path) {
             Ok(disk) => {
                 drive_state.insert(disk);
                 self.disk_paths[drive] = Some(path.into());
+                self.disk_autosaves[drive] = Autosave::default();
                 self.is_disk_window_open = true;
             }
             Err(error) => self.error = Some(format!("{} cannot be used: {error}.", path.display())),
@@ -543,6 +582,7 @@ impl App {
 
     /// Puts the tape of an image in the cassette recorder, which is connected if it was not.
     fn open_tape(&mut self, path: &std::path::Path) {
+        self.save_changes(true);
         match self.cassette.open(path) {
             Ok(()) => {
                 self.has_cassette = true;
@@ -565,6 +605,7 @@ impl App {
 
     /// Restores the state of the machine from a file. The peripherals that the state has are connected.
     fn load_state(&mut self, path: &std::path::Path) {
+        self.save_changes(true);
         let Some(machine) = &mut self.machine else {
             self.error =
                 Some("A state can only be loaded once the ROM images are open.".to_string());
@@ -584,6 +625,7 @@ impl App {
                 }
                 self.has_disk_unit_printer = machine.has_disk_unit_printer();
                 self.disk_paths = Default::default();
+                self.disk_autosaves = Default::default();
                 // The state has the sample rate of the host that saved it.
                 if let Some(audio) = &self.audio {
                     machine.set_sample_rate(audio.sample_rate());
@@ -752,6 +794,7 @@ impl App {
 
     /// Connects the peripherals that the user has chosen to the machine, and disconnects the others.
     fn connect_peripherals(&mut self) {
+        self.save_changes(true);
         let firmware = self.roms.disk_unit().filter(|_| self.has_disk_unit && self.has_disk_port());
         let Some(machine) = &mut self.machine else { return };
         machine.set_printer(self.has_printer);
@@ -759,6 +802,7 @@ impl App {
         machine.set_disk_unit_printer(self.has_disk_unit_printer);
         if machine.disk_unit().is_none() {
             self.disk_paths = Default::default();
+            self.disk_autosaves = Default::default();
         }
         self.is_paused = false;
     }
@@ -1230,7 +1274,8 @@ impl App {
         let placement = self.window_placement(ctx, "Cassette recorder", SIZE, SIZE);
         let size = show_window(ctx, "Cassette recorder", &placement, &mut is_open, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(self.cassette.name());
+                let modified = if self.cassette.has_changes() { " *" } else { "" };
+                ui.strong(format!("{}{modified}", self.cassette.name()));
                 if ui.button("Open…").clicked() {
                     let dialog = rfd::FileDialog::new().set_title("Open a tape");
                     let dialog =
@@ -1251,6 +1296,7 @@ impl App {
                     }
                 }
                 if ui.button("New tape").clicked() {
+                    self.save_changes(true);
                     self.cassette.eject();
                 }
             });
@@ -1309,7 +1355,9 @@ impl App {
                     }
                     (None, Some(_)) => "Disk".to_string(),
                 };
-                let modified = if drive_state.is_modified() { " *" } else { "" };
+                let has_changes =
+                    drive_state.is_modified() || self.disk_autosaves[drive].has_changes();
+                let modified = if has_changes { " *" } else { "" };
                 let has_disk = drive_state.disk().is_some();
                 let mut is_protected = drive_state.is_write_protected();
                 let is_motor_on = drive_state.is_motor_on();
@@ -1374,11 +1422,13 @@ impl App {
                     Ok(()) => {
                         drive_state.clear_modified();
                         self.disk_paths[drive] = Some(path);
+                        self.disk_autosaves[drive] = Autosave::default();
                     }
                     Err(error) => self.error = Some(error),
                 }
             }
             DiskAction::Eject => {
+                self.save_changes(true);
                 if let Some(drive) = self
                     .machine
                     .as_mut()
@@ -1388,6 +1438,7 @@ impl App {
                     drive.eject();
                 }
                 self.disk_paths[drive] = None;
+                self.disk_autosaves[drive] = Autosave::default();
             }
             DiskAction::Protect(is_protected) => {
                 if let Some(drive) = self
@@ -1428,6 +1479,12 @@ impl App {
 impl eframe::App for App {
     /// Runs the machine. This is also called while the window is hidden.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        /// How long writing to a disk or a tape has to pause for its changes to be saved.
+        const AUTOSAVE_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+        if self.last_autosave_check.elapsed() >= AUTOSAVE_PAUSE {
+            self.save_changes(self.is_paused);
+        }
+
         if let Some(time) = self.power_on_time {
             if Instant::now() < time {
                 // The machine is off: time goes by without it.
@@ -1557,6 +1614,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.save_changes(true);
         if let Some(gl) = gl {
             self.crt.destroy(gl);
         }
@@ -1661,6 +1719,7 @@ mod tests {
     use crate::roms::N_BASIC_SIZE;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
+    use hacchi::disk::Drive;
     use hacchi::pc8001::CHARACTER_ROM_SIZE;
     use std::io::Write;
     use tempfile::NamedTempFile;
@@ -2024,6 +2083,85 @@ mod tests {
         click(&mut window, "OK");
         let expected = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), memory_packs: 2 };
         assert_eq!(Some(expected), window.state().configuration.expansion);
+    }
+
+    /// Changes made to a disk are saved to its image, and not to one that cannot be written.
+    #[test]
+    fn saved_changes() {
+        use hacchi::disk::{d88, Density, Disk, Id, Sector, Track};
+
+        // A disk with a sector full of the same byte.
+        let track = |value| {
+            let sector = Sector {
+                id: Id { c: 0, h: 0, r: 1, n: 1 },
+                density: Density::Mfm,
+                is_deleted: false,
+                has_id_error: false,
+                data: Some((vec![value; 256], false)),
+            };
+            Track::new(Density::Mfm, &[sector])
+        };
+        let mut disk = Disk::unformatted(84);
+        disk.tracks[0] = Some(track(0x5A));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("system.d88");
+        std::fs::write(&path, d88::write(&disk)).unwrap();
+
+        let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().open_settings(&egui::Context::default());
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
+        (draft.expansion.unit, draft.has_disk_unit) = (ExpansionUnit::Pc8033, true);
+        window.run_steps(5);
+        click(&mut window, "OK");
+        window.state_mut().is_paused = true;
+
+        fn drive<'a>(window: &'a mut Harness<App>) -> &'a mut Drive {
+            window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap().drive(0).unwrap()
+        }
+        window.state_mut().open_disk(0, &path);
+        window.run_steps(5);
+        window.get_by_label("system.d88");
+        assert_eq!(Some(track(0x5A)), drive(&mut window).disk().unwrap().tracks[0]);
+
+        // The machine writes the whole track again. The changes are not saved until the disk is ejected.
+        window.state_mut().last_autosave_check =
+            Instant::now() + std::time::Duration::from_secs(3600);
+        let written = track(0xA5);
+        let drive_state = drive(&mut window);
+        drive_state.set_motor(true);
+        for _ in 0..drive_state.revolution() {
+            let position = drive_state.position(Density::Mfm).unwrap();
+            drive_state.write(0, Density::Mfm, written.bytes[position]);
+            drive_state.tick();
+        }
+        drive_state.set_motor(false);
+        window.run_steps(5);
+        window.get_by_label("system.d88 *");
+
+        window.query_all_by_label("Eject").next().unwrap().click();
+        window.run_steps(5);
+        assert!(drive(&mut window).disk().is_none());
+        window.state_mut().open_disk(0, &path);
+        window.run_steps(5);
+        window.get_by_label("system.d88");
+        // A disk is in one drive at a time.
+        window.state_mut().open_disk(1, &path);
+        assert!(window.state_mut().error.take().unwrap().ends_with("is in drive 1."));
+        let sectors = drive(&mut window).disk().unwrap().tracks[0].as_ref().unwrap().sectors();
+        assert_eq!(Some((vec![0xA5; 256], false)), sectors[0].data);
+        assert!(!drive(&mut window).is_write_protected());
+        assert!(window.state().error.is_none());
+
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        window.state_mut().open_disk(0, &path);
+        assert!(drive(&mut window).is_write_protected());
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
     }
 
     /// A disk unit is connected to the expansion unit once its firmware is chosen, takes disk images in its drives, and

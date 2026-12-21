@@ -1,6 +1,7 @@
 //! The disk images that the drives of the disk unit open and save: D88 images, which are also saved, and IMD images,
 //! which are only read.
 
+use crate::autosave;
 use hacchi::disk::{d88, imd, Disk};
 use std::path::{Path, PathBuf};
 
@@ -18,15 +19,24 @@ pub fn is_image(path: &Path) -> bool {
     extension(path).is_some_and(|extension| EXTENSIONS.contains(&extension.as_str()))
 }
 
-/// Reads the disk of an image, in the format that its extension gives. The error does not name the image.
+/// Returns whether the changes to a disk can be saved to its image.
+pub fn can_save(path: &Path) -> bool {
+    extension(path).as_deref() == Some(SAVED_EXTENSION)
+}
+
+/// Reads the disk of an image, in the format that its extension gives. The disk is protected from writes if its image
+/// cannot be written. The error does not name the image.
 pub fn read(path: &Path) -> Result<Disk, String> {
     let is_imd = extension(path).as_deref() == Some("imd");
     let image = std::fs::read(path).map_err(|error| error.to_string())?;
-    if is_imd {
-        imd::read(&image).map_err(|error| error.to_string())
+    let mut disk = if is_imd {
+        imd::read(&image).map_err(|error| error.to_string())?
     } else {
-        d88::read(&image).map_err(|error| error.to_string())
-    }
+        d88::read(&image).map_err(|error| error.to_string())?
+    };
+    let is_read_only = std::fs::metadata(path).is_ok_and(|file| file.permissions().readonly());
+    disk.is_write_protected |= is_read_only || !can_save(path);
+    Ok(disk)
 }
 
 /// Returns the name under which a disk read from an image is offered to be saved, which has the extension of the
@@ -36,10 +46,10 @@ pub fn saved_name(path: Option<&Path>) -> PathBuf {
     name.with_extension(SAVED_EXTENSION)
 }
 
-/// Saves a disk as an image.
+/// Saves a disk as an image. If the file already is one, only the tracks that differ are written again.
 pub fn write(path: &Path, disk: &Disk) -> Result<(), String> {
-    std::fs::write(path, d88::write(disk))
-        .map_err(|error| format!("{} cannot be written: {error}.", path.display()))
+    let image = std::fs::read(path).ok().and_then(|image| d88::update(&image, disk).ok());
+    autosave::write(path, &image.unwrap_or_else(|| d88::write(disk)))
 }
 
 #[cfg(test)]

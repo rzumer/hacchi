@@ -1,5 +1,6 @@
 //! The cassette recorder, and the tape images and recordings that it opens and saves.
 
+use crate::autosave::{self, Autosave};
 use hacchi::tape::{Recorder, Tape};
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,7 @@ pub struct Cassette {
     pub recorder: Recorder,
     /// The image that the tape was read from or last saved to, if any.
     path: Option<PathBuf>,
+    autosave: Autosave,
 }
 
 impl Cassette {
@@ -40,28 +42,53 @@ impl Cassette {
         let tape = tape.map_err(|error| format!("{} cannot be used: {error}.", path.display()))?;
         self.recorder = Recorder::new(tape);
         self.path = Some(path.into());
+        self.autosave = Autosave::default();
 
         Ok(())
     }
 
-    /// Saves the tape as a CMT image or as a recording if its name says so, and as a T88 image otherwise.
+    /// Returns whether a file has the given extension.
+    fn has_extension(path: &Path, extension: &str) -> bool {
+        path.extension().is_some_and(|other| other.eq_ignore_ascii_case(extension))
+    }
+
+    /// Saves the tape as a CMT image or a WAV recording if the file has that extension, and as a T88 image otherwise.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
-        let has_extension = |extension: &str| {
-            path.extension().is_some_and(|other| other.eq_ignore_ascii_case(extension))
-        };
         let tape = self.recorder.tape();
-        let image = if has_extension("cmt") {
+        let image = if Self::has_extension(path, "cmt") {
             tape.to_cmt()
-        } else if has_extension("wav") {
+        } else if Self::has_extension(path, "wav") {
             tape.to_wav(SAMPLE_RATE)
         } else {
             tape.to_t88()
         };
-        std::fs::write(path, image)
-            .map_err(|error| format!("{} cannot be written: {error}.", path.display()))?;
+        autosave::write(path, &image)?;
         self.path = Some(path.into());
+        self.recorder.clear_modified();
+        self.autosave.set_saved(true);
 
         Ok(())
+    }
+
+    /// Saves what was recorded on the tape to its image once recording has paused, or at once if `is_urgent`. A WAV
+    /// recording is left alone, as saving it would replace the whole of its signal.
+    pub fn save_changes(&mut self, is_urgent: bool) -> Result<(), String> {
+        let Some(path) = self.path.clone().filter(|path| !Self::has_extension(path, "wav")) else {
+            return Ok(());
+        };
+        let is_due = self.autosave.is_due(self.recorder.is_modified(), is_urgent);
+        self.recorder.clear_modified();
+        if !is_due {
+            return Ok(());
+        }
+        let result = self.save(&path);
+        self.autosave.set_saved(result.is_ok());
+        result
+    }
+
+    /// Returns whether the tape has changes that are not saved.
+    pub fn has_changes(&self) -> bool {
+        self.recorder.is_modified() || self.autosave.has_changes()
     }
 
     /// Replaces the tape with a blank one, which has no length until something is recorded on it.
@@ -115,5 +142,33 @@ mod tests {
 
         cassette.eject();
         assert_eq!(0.0, cassette.times().1);
+    }
+
+    /// Changes made to a tape are saved to its image, except to that of a WAV recording.
+    #[test]
+    fn changes() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, is_saved) in [("tape.t88", true), ("tape.cmt", true), ("tape.wav", false)] {
+            let path = directory.path().join(name);
+            let recorder = Recorder::new(Tape::from_cmt(&[0xD3; 10]));
+            let mut cassette = Cassette { recorder, ..Cassette::default() };
+            cassette.save(&path).unwrap();
+            assert!(!cassette.has_changes());
+
+            // Another tape is recorded over it.
+            let other = Tape::from_cmt(&[0x5A; 20]);
+            cassette.recorder.set_mode(Mode::Record);
+            for (index, interval) in other.intervals().iter().enumerate() {
+                cassette.recorder.advance(*interval, true, index % 2 == 1);
+            }
+            assert!(cassette.has_changes());
+            cassette.save_changes(true).unwrap();
+            assert_eq!(!is_saved, cassette.has_changes());
+
+            let mut cassette = Cassette::default();
+            cassette.open(&path).unwrap();
+            let expected = if is_saved { 0x5A } else { 0xD3 };
+            assert_eq!([expected; 10], cassette.recorder.tape().to_cmt()[..10]);
+        }
     }
 }
