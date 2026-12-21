@@ -60,7 +60,7 @@ impl Pc8012 {
 impl Device for Pc8012 {
     fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
         // The cards and the 8255 share the data bus, where a low output wins.
-        let port_data = self.disk_port.clock_edge(bus, |bus| bus.address as u8 & 0xFC == 0xFC);
+        let port_data = self.disk_port.clock_edge(bus);
         let mut data = port_data;
         let mut is_rom_killed = false;
         for card in &mut self.ram_cards {
