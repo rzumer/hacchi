@@ -83,6 +83,7 @@ pub enum Port {
 
 /// The levels that the chip drives on the pins of a port. The other pins are in the high-impedance state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct PortOutputs {
     /// The levels of the pins, with `1` for high, and `0` for those that the chip does not drive.
     pub levels: u8,
@@ -177,6 +178,8 @@ pub struct I8255 {
     /// The ports that are being read or written, while RD or WR is active.
     reading: Option<u8>,
     writing: Option<u8>,
+    /// What the chip drives on the pins of the ports.
+    outputs: [PortOutputs; 3],
 }
 
 impl Default for I8255 {
@@ -191,6 +194,7 @@ impl Default for I8255 {
             obf: [false; 2],
             reading: None,
             writing: None,
+            outputs: [PortOutputs::default(); 3],
         };
         chip.reset();
         chip
@@ -200,9 +204,9 @@ impl Default for I8255 {
 impl I8255 {
     /// Resets the chip, which puts both groups in mode 0 with every port as an input (Intel, p. 1-54).
     pub fn reset(&mut self) {
-        self.set_mode(mode::RESET);
         self.reading = None;
         self.writing = None;
+        self.set_mode(mode::RESET);
     }
 
     /// Follows the read and write cycles of the bus from an edge of the clock of the processor to the next: a read
@@ -225,6 +229,7 @@ impl I8255 {
     /// Begins a read cycle, on the falling edge of RD.
     pub fn start_read(&mut self, address: u8) {
         self.reading = Some(address & 0b11);
+        self.update();
     }
 
     /// Returns the value that the chip drives on the data bus during a read cycle. Inputs are not latched in mode 0,
@@ -245,12 +250,13 @@ impl I8255 {
         if port < 2 && self.group(port).is_some_and(|group| group.input.is_some()) {
             self.ibf[port] = false;
         }
-        self.update_handshake();
+        self.update();
     }
 
     /// Begins a write cycle, on the falling edge of WR.
     pub fn start_write(&mut self, address: u8) {
         self.writing = Some(address & 0b11);
+        self.update();
     }
 
     /// Ends a write cycle, on the rising edge of WR, with the value on the data bus.
@@ -274,18 +280,25 @@ impl I8255 {
                     if value & 1 != 0 { self.latches[2] | bit } else { self.latches[2] & !bit };
             }
         }
-        self.update_handshake();
+        self.update();
     }
 
     /// Sets the levels that the peripherals drive on the pins of a port, with `1` for high. Those of the pins that the
     /// chip drives itself are ignored.
     pub fn set_inputs(&mut self, port: Port, levels: u8) {
-        self.pins[port as usize] = levels;
-        self.update_handshake();
+        if self.pins[port as usize] != levels {
+            self.pins[port as usize] = levels;
+            self.update();
+        }
     }
 
     /// Returns what the chip drives on the pins of a port.
     pub fn outputs(&self, port: Port) -> PortOutputs {
+        self.outputs[port as usize]
+    }
+
+    /// Works out what the chip drives on the pins of a port from its state.
+    fn drive(&self, port: Port) -> PortOutputs {
         let (levels, driven) = match port {
             Port::A | Port::B => {
                 let index = port as usize;
@@ -312,7 +325,7 @@ impl I8255 {
         self.latches = [0; 3];
         self.ibf = [false; 2];
         self.obf = [false; 2];
-        self.update_handshake();
+        self.update();
     }
 
     /// Returns the handshake of the group of port A (0) or B (1), or nothing in mode 0.
@@ -414,9 +427,9 @@ impl I8255 {
         levels | self.latches[2] & (inte | outputs) | self.pins[2] & inputs
     }
 
-    /// Updates the handshakes after a change of their inputs. While STB is low, IBF is set and the input latch follows
+    /// Updates the handshakes and the outputs after a change of the state or of the inputs of the chip. While STB is low, IBF is set and the input latch follows
     /// the pins of its port. While ACK is low, OBF is reset.
-    fn update_handshake(&mut self) {
+    fn update(&mut self) {
         for group in [self.group(0), self.group(1)].into_iter().flatten() {
             if group.input.is_some_and(|handshake| !self.is_high(handshake.strobe)) {
                 self.ibf[group.port] = true;
@@ -426,5 +439,6 @@ impl I8255 {
                 self.obf[group.port] = false;
             }
         }
+        self.outputs = [Port::A, Port::B, Port::C].map(|port| self.drive(port));
     }
 }
