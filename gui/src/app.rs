@@ -472,26 +472,6 @@ impl App {
         errors.is_empty()
     }
 
-    /// Lists the peripherals, each with a box to connect it to the machine.
-    fn show_peripherals(&mut self, ui: &mut Ui) {
-        if ui.checkbox(&mut self.has_printer, "Printer").changed() {
-            self.connect_peripherals();
-        }
-        ui.checkbox(&mut self.has_cassette, "Cassette recorder");
-        // The disk unit needs a PC-8033 and its firmware.
-        let can_connect = self.has_pc8033() && self.roms.disk_unit().is_some();
-        ui.add_enabled_ui(can_connect, |ui| {
-            if ui.checkbox(&mut self.has_disk_unit, "Disk unit").changed() {
-                self.connect_peripherals();
-            }
-        });
-        ui.add_enabled_ui(can_connect && self.has_disk_unit, |ui| {
-            if ui.checkbox(&mut self.has_disk_unit_printer, "Disk unit printer").changed() {
-                self.connect_peripherals();
-            }
-        });
-    }
-
     /// Shows the button that opens the window of a printer, if it is connected.
     fn show_printer_button(&mut self, ui: &mut Ui, port: PrinterPort) {
         ui.add_enabled_ui(self.is_printer_connected(port), |ui| {
@@ -645,9 +625,7 @@ impl App {
             });
 
             ui.menu_button("Peripherals", |ui| {
-                self.show_peripherals(ui);
-                ui.separator();
-                // The windows are listed in the order of the peripherals above.
+                // The windows are listed in the order of the peripherals in the settings.
                 self.show_printer_button(ui, PrinterPort::Machine);
                 ui.add_enabled_ui(self.has_cassette, |ui| {
                     if ui.button("Show the cassette recorder…").clicked() {
@@ -818,7 +796,10 @@ impl App {
                 ui.add_space(24.0);
                 ui.heading("Peripherals");
                 ui.add_space(8.0);
-                ui.checkbox(&mut draft.has_printer, "Printer");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut draft.has_printer, "Printer");
+                    ui.weak("PC-8023");
+                });
                 ui.checkbox(&mut draft.has_cassette, "Cassette recorder");
                 // The disk unit needs a PC-8033 and its firmware. It is shown unchecked without them, but keeps its
                 // setting for when they are there.
@@ -1650,14 +1631,17 @@ mod tests {
         click(&mut window, "PC-8041 (monochrome)");
         assert_eq!(Some(crate::crt::Model::Pc8041), window.state().crt.monitor);
 
-        // The printer can show its paper once it is connected.
-        click(&mut window, "Peripherals");
-        click(&mut window, "Printer");
-        assert!(window.state().has_printer);
+        // The peripherals are connected in the settings, and their windows are shown from the menu.
+        window.state_mut().open_settings(&egui::Context::default());
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        (draft.has_printer, draft.has_cassette) = (true, true);
+        window.run_steps(5);
+        click(&mut window, "OK");
+        assert!(window.state().has_printer && window.state().has_cassette);
+
+        // The printer shows its paper.
         assert!(window.query_by_label("Tear off").is_none());
-        if window.query_by_label("Show the printer…").is_none() {
-            click(&mut window, "Peripherals");
-        }
+        click(&mut window, "Peripherals");
         click(&mut window, "Show the printer…");
         window.get_by_label("Tear off");
         // The SEL switch deselects the printer, which is selected once connected, and LF then feeds the paper.
@@ -1687,12 +1671,7 @@ mod tests {
         window.state_mut().printouts[PrinterPort::Machine as usize].is_window_open = false;
         window.run_steps(5);
 
-        // The cassette recorder has its buttons once it is connected.
-        if window.query_by_label("Cassette recorder").is_none() {
-            click(&mut window, "Peripherals");
-        }
-        click(&mut window, "Cassette recorder");
-        assert!(window.state().has_cassette);
+        // The cassette recorder has its buttons.
         if window.query_by_label("Show the cassette recorder…").is_none() {
             click(&mut window, "Peripherals");
         }
