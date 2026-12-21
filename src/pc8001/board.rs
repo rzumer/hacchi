@@ -540,12 +540,6 @@ impl Board {
         &self.monitor
     }
 
-    /// Returns the configuration of the unit on the expansion bus, if any, which a saved state must share.
-    #[cfg(feature = "state")]
-    pub fn expansion_configuration(&self) -> Option<super::Expansion> {
-        self.expansion.as_ref().and_then(Unit::configuration)
-    }
-
     pub fn connect_printer(&mut self) {
         self.printer = Some(Pc8023::selected(Clock::CPU_EDGES_PER_SECOND));
     }
@@ -608,7 +602,7 @@ impl Board {
     }
 
     /// Returns the unit on the expansion bus, if any.
-    pub fn expansion_unit(&mut self) -> Option<&mut Unit> {
+    pub fn expansion(&mut self) -> Option<&mut Unit> {
         self.expansion.as_mut()
     }
 

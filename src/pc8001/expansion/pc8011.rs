@@ -226,7 +226,7 @@ pub struct Pc8011 {
     #[cfg_attr(feature = "state", serde(skip))]
     pub(super) proms: Vec<u8>,
     /// SW1, and the current mode.
-    pub(super) mode_switch: ModeSwitch,
+    mode_switch: ModeSwitch,
     mode: MemoryMode,
     serial: [SerialChannel; SERIAL_CHANNELS],
     /// The count of the periods of SCLOCK that makes the clocks of the serial channels, and the level of SCLOCK after
@@ -270,12 +270,6 @@ impl Pc8011 {
         }
     }
 
-    /// Returns the rates of the serial channels, which switch SW2 sets.
-    #[cfg(feature = "state")]
-    pub fn serial_rates(&self) -> [SerialRate; SERIAL_CHANNELS] {
-        [self.serial[0].rate, self.serial[1].rate]
-    }
-
     /// Sets the lines of the connector of a serial channel, from 0, that the unit reads.
     pub fn set_serial_inputs(&mut self, channel: usize, inputs: SerialInputs) {
         self.serial[channel].set_inputs(inputs);
@@ -315,11 +309,6 @@ impl Pc8011 {
                 }
             }
         }
-    }
-
-    #[cfg(feature = "state")]
-    pub fn memory_packs(&self) -> usize {
-        self.ram.len() / MEMORY_PACK_SIZE
     }
 }
 

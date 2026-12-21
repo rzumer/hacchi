@@ -80,6 +80,7 @@ impl std::error::Error for StateError {}
 
 /// The amount of RAM of a PC-8001.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Ram {
     /// 16 KB from address C000, which is what the base model has.
     #[default]
@@ -93,6 +94,7 @@ pub enum Ram {
 /// Peripherals on its external connectors, such as a printer or a cassette recorder, are not part of it, as they can
 /// be connected and disconnected while the machine runs, with [`Pc8001::connect_printer`] for example.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Configuration {
     pub ram: Ram,
     /// The unit on the expansion bus, if any.
@@ -103,6 +105,7 @@ pub struct Configuration {
 pub struct Pc8001 {
     cpu: Z80,
     board: Board,
+    configuration: Configuration,
 }
 
 impl Pc8001 {
@@ -132,7 +135,12 @@ impl Pc8001 {
         cpu.power_on();
 
         let roms = roms.map(|rom| rom.map(|rom| MemoryChip::rom(rom)));
-        Self { cpu, board: Board::new(roms, characters, configuration) }
+        Self { cpu, board: Board::new(roms, characters, configuration), configuration }
+    }
+
+    /// Returns the configuration that the machine was made with.
+    pub fn configuration(&self) -> Configuration {
+        self.configuration
     }
 
     /// Runs the machine for the duration of a CPU instruction or interrupt response, or of a reset from start to end.
@@ -160,8 +168,14 @@ impl Pc8001 {
         while !self.board.disk_unit_ref().is_none_or(Pc8031::is_between_instructions) {
             self.step();
         }
-        let state =
-            (STATE_HEADER, self.board.rom_checksum(), self.board.ram(), &self.cpu, &self.board);
+        let state = (
+            STATE_HEADER,
+            self.board.rom_checksum(),
+            self.configuration,
+            self.board.ram(),
+            &self.cpu,
+            &self.board,
+        );
         postcard::to_stdvec(&state).expect("the state of the machine can always be written")
     }
 
@@ -173,20 +187,18 @@ impl Pc8001 {
     /// it may be refused.
     #[cfg(feature = "state")]
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
-        type State = ([u8; 8], u64, Vec<u8>, Z80, Board);
+        type State = ([u8; 8], u64, Configuration, Vec<u8>, Z80, Board);
 
         let header = state.get(..STATE_HEADER.len());
         if header != Some(&STATE_HEADER[..]) {
             return Err(StateError::Format);
         }
-        let (_, rom_checksum, ram, cpu, board): State =
+        let (_, rom_checksum, configuration, ram, cpu, board): State =
             postcard::from_bytes(state).map_err(|_| StateError::Format)?;
         if rom_checksum != self.board.rom_checksum() {
             return Err(StateError::Roms);
         }
-        if ram.len() != self.board.ram().len()
-            || board.expansion_configuration() != self.board.expansion_configuration()
-        {
+        if configuration != self.configuration {
             return Err(StateError::Configuration);
         }
 
@@ -263,8 +275,8 @@ impl Pc8001 {
     }
 
     /// Returns the unit on the expansion bus, if any, for example to reach the serial and parallel ports of a PC-8011.
-    pub fn expansion_unit(&mut self) -> Option<&mut ExpansionUnit> {
-        self.board.expansion_unit()
+    pub fn expansion(&mut self) -> Option<&mut ExpansionUnit> {
+        self.board.expansion()
     }
 
     /// Returns the disk unit on the expansion unit, if any, for example to insert disks in its drives.
