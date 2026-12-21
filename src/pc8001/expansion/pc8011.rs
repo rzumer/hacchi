@@ -120,7 +120,7 @@ impl SerialChannel {
     }
 
     fn outputs(&self) -> SerialOutputs {
-        SerialOutputs { txd: !self.usart.txd(), rts: self.usart.rts(), dtr: self.usart.dtr() }
+        (&self.usart).into()
     }
 
     /// Advances the clock of the channel to its level for the given level of SCLOCK and count of its periods.

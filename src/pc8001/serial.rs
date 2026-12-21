@@ -78,6 +78,14 @@ pub struct SerialOutputs {
     pub dtr: bool,
 }
 
+impl From<&I8251> for SerialOutputs {
+    /// Returns the lines of a connector that a USART drives through inverters. Its RTS and DTR outputs are active low,
+    /// so their lines are high while they are active.
+    fn from(usart: &I8251) -> Self {
+        Self { txd: !usart.txd(), rts: usart.rts(), dtr: usart.dtr() }
+    }
+}
+
 /// The USART, and the circuits that connect it to a cassette recorder and to the serial connector.
 ///
 /// Data is recorded on tape as a tone of 2400 Hz for a 1, and of 1200 Hz for a 0. The lines of the connector go through
@@ -153,7 +161,7 @@ impl SerialInterface {
 
     /// Returns the lines of the serial connector that the machine drives.
     pub fn connector_outputs(&self) -> SerialOutputs {
-        SerialOutputs { txd: !self.usart.txd(), rts: self.usart.rts(), dtr: self.usart.dtr() }
+        (&self.usart).into()
     }
 
     /// Sets the jumper that selects the rate of the serial connector.
