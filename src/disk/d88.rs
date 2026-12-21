@@ -31,6 +31,7 @@
 //! Files that hold several disks one after the other are read up to the first one.
 
 use super::{track_index, Density, Disk, Id, Sector, Track};
+use crate::bytes;
 
 const TRACKS: usize = 164;
 const HEADER_SIZE: usize = 688;
@@ -59,14 +60,12 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn u16_at(bytes: &[u8], offset: usize) -> Result<u16, Error> {
-    let bytes = bytes.get(offset..offset + 2).ok_or(Error::Truncated)?;
-    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+fn u16_at(data: &[u8], offset: usize) -> Result<usize, Error> {
+    bytes::u16_at(data, offset).map(usize::from).ok_or(Error::Truncated)
 }
 
-fn u32_at(bytes: &[u8], offset: usize) -> Result<usize, Error> {
-    let bytes = bytes.get(offset..offset + 4).ok_or(Error::Truncated)?;
-    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
+fn u32_at(data: &[u8], offset: usize) -> Result<usize, Error> {
+    bytes::u32_at(data, offset).map(|number| number as usize).ok_or(Error::Truncated)
 }
 
 /// Splits a file after its first disk image. A file usually has only one, but the images of several disks can be joined
@@ -97,13 +96,13 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
         if offset == 0 {
             continue;
         }
-        let count = usize::from(u16_at(image, offset + 4)?);
+        let count = u16_at(image, offset + 4)?;
         let mut sectors = Vec::with_capacity(count);
         let mut position = offset;
         for _ in 0..count {
             let header =
                 image.get(position..position + SECTOR_HEADER_SIZE).ok_or(Error::Truncated)?;
-            let length = usize::from(u16_at(header, 0x0E)?);
+            let length = u16_at(header, 0x0E)?;
             let data =
                 image.get(position + SECTOR_HEADER_SIZE..position + SECTOR_HEADER_SIZE + length);
             let data = data.ok_or(Error::Truncated)?.to_vec();
@@ -158,7 +157,7 @@ pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
             Some(&offset) if is_same && offset != 0 => {
                 let mut end = offset;
                 for _ in 0..u16_at(image, offset + 4)? {
-                    end += SECTOR_HEADER_SIZE + usize::from(u16_at(image, end + 0x0E)?);
+                    end += SECTOR_HEADER_SIZE + u16_at(image, end + 0x0E)?;
                 }
                 image[offset..end].to_vec()
             }

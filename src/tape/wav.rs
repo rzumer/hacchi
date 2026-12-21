@@ -9,6 +9,7 @@
 //! D5). A recording that is too quiet is thus not read, as with a recorder whose volume is too low.
 
 use super::Tape;
+use crate::bytes;
 use std::fmt;
 
 /// The supply voltage of the circuits.
@@ -85,11 +86,7 @@ impl Encoding {
         const FLOAT: u16 = 3;
         const EXTENSIBLE: u16 = 0xFFFE;
 
-        let u16_at = |index: usize| {
-            let bytes = chunk.get(index..index + 2).ok_or(WavError::Format)?;
-            Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
-        };
-        let rate = chunk.get(4..8).ok_or(WavError::Format)?;
+        let u16_at = |offset| bytes::u16_at(chunk, offset).ok_or(WavError::Format);
         // The extensible format has the actual one in the first bytes of an identifier.
         let format = match u16_at(0)? {
             EXTENSIBLE => u16_at(24)?,
@@ -99,7 +96,7 @@ impl Encoding {
             is_float: format == FLOAT,
             bytes: usize::from(u16_at(14)?.div_ceil(8)),
             channels: u16_at(2)?.into(),
-            rate: u32::from_le_bytes(rate.try_into().unwrap()),
+            rate: bytes::u32_at(chunk, 4).ok_or(WavError::Format)?,
         };
 
         let is_supported = match format {
@@ -141,8 +138,8 @@ fn chunks(file: &[u8]) -> Result<Vec<Chunk<'_>>, WavError> {
         _ => return Err(WavError::Format),
     };
     let mut chunks = vec![];
-    while rest.len() >= 8 {
-        let length = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize;
+    while let Some(length) = bytes::u32_at(rest, 4) {
+        let length = length as usize;
         // The last chunk of a file that was cut short is kept as far as it goes.
         let end = (8 + length).min(rest.len());
         chunks.push((&rest[..4], &rest[8..end]));
