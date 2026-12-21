@@ -4,6 +4,7 @@
 //! time is 1/4800 s, which is half a period of the higher tone.
 
 use super::{Area, Tape};
+use crate::bytes;
 use std::fmt;
 
 /// An error in a T88 image.
@@ -54,13 +55,8 @@ impl Tape {
 
         loop {
             let (id, data) = take_tag(&mut rest)?;
-            let field = |index: usize, size: usize| {
-                data.get(index..index + size).ok_or(T88Error::Truncated)
-            };
-            let u32_at =
-                |index| field(index, 4).map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
-            let u16_at =
-                |index| field(index, 2).map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()));
+            let u32_at = |offset| bytes::u32_at(data, offset).ok_or(T88Error::Truncated);
+            let u16_at = |offset| bytes::u16_at(data, offset).ok_or(T88Error::Truncated);
 
             let area = match id {
                 END => break,
@@ -71,7 +67,9 @@ impl Tape {
                     if u16_at(10)? & DATA_TYPE_MASK != DATA_TYPE & DATA_TYPE_MASK {
                         return Err(T88Error::Unsupported);
                     }
-                    Area::Data(field(12, u16_at(8)?.into())?.to_vec())
+                    let length = usize::from(u16_at(8)?);
+                    let bytes = data.get(12..12 + length).ok_or(T88Error::Truncated)?;
+                    Area::Data(bytes.to_vec())
                 }
                 // Other tags are to be skipped, as the format may be extended.
                 _ => continue,
@@ -133,9 +131,8 @@ impl Tape {
 /// Reads the tag at the beginning of what is left of a T88 image, and moves past it. Returns its identifier and its
 /// data.
 fn take_tag<'a>(rest: &mut &'a [u8]) -> Result<(u16, &'a [u8]), T88Error> {
-    let header = rest.get(..4).ok_or(T88Error::Truncated)?;
-    let id = u16::from_le_bytes([header[0], header[1]]);
-    let length = usize::from(u16::from_le_bytes([header[2], header[3]]));
+    let id = bytes::u16_at(rest, 0).ok_or(T88Error::Truncated)?;
+    let length = usize::from(bytes::u16_at(rest, 2).ok_or(T88Error::Truncated)?);
     let data = rest.get(4..4 + length).ok_or(T88Error::Truncated)?;
     *rest = &rest[4 + length..];
 
