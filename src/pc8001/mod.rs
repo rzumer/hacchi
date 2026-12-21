@@ -31,7 +31,10 @@ use crate::speaker::Speaker;
 use board::Board;
 pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
-pub use expansion::{Expansion, MemoryMode, RamCard, PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS};
+pub use expansion::{
+    Expansion, MemoryMode, RamCard, PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
+    RAM_CARD_BANKS,
+};
 pub use keyboard::Keyboard;
 pub use serial::{SerialInputs, SerialOutputs, SerialRate};
 pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
@@ -243,6 +246,13 @@ impl Pc8001 {
             }
             None => Err(Box::new(unit)),
         }
+    }
+
+    /// Puts PROMs in the sockets of a PC-8011, with the given contents from the first socket, of up to
+    /// [`PC8011_PROM_AREA_SIZE`] bytes. The sockets that they do not fill are left empty. The other expansion units
+    /// have no such sockets, and nothing changes.
+    pub fn set_expansion_proms(&mut self, contents: &[u8]) {
+        self.board.set_expansion_proms(contents);
     }
 
     pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {

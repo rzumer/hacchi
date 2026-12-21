@@ -485,3 +485,42 @@ fn pc8011_memory_modes() {
     let registers = &machine.cpu().registers;
     assert_eq!((0x00, 0x5A), (registers[SingleRegisterType::A], registers[SingleRegisterType::B]));
 }
+
+/// The PROMs of a PC-8011 are at 0000-1FFF in mode 1, in the place of the first ROM, and at 6000-7FFF in mode 3, which
+/// an OUT to port E3 selects. The sockets that are empty leave the bus floating.
+#[test]
+fn pc8011_proms() {
+    #[rustfmt::skip]
+    let program = [
+        0xC3, 0x03, 0x00, // JP 0x0003
+        0x21, 0x00, 0x00, // LD HL, 0x0000
+        0x11, 0x00, 0xC0, // LD DE, 0xC000
+        0x01, 0x40, 0x00, // LD BC, 0x0040
+        0xED, 0xB0,       // LDIR
+        0xC3, 0x11, 0xC0, // JP 0xC011
+        0xD3, 0xE3,       // OUT (0xE3), A
+        0x3A, 0x00, 0x60, // LD A, (0x6000)
+        0x47,             // LD B, A
+        0x3A, 0x00, 0x68, // LD A, (0x6800)
+        0x4F,             // LD C, A
+        0xD3, 0xE0,       // OUT (0xE0), A
+        0x3A, 0x00, 0x60, // LD A, (0x6000)
+        HALT,
+    ];
+    let mut prom = [0; 0x800];
+    prom[..program.len()].copy_from_slice(&program);
+    let expansion = Expansion::Pc8011 { start_mode: MemoryMode::Mode1, has_ram: false };
+    let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
+    let rom = [0x5A; ROM_SIZE];
+    let mut machine = Pc8001::with_configuration(
+        [None, None, None, Some(&rom)],
+        &[0; CHARACTER_ROM_SIZE],
+        configuration,
+    );
+    machine.set_expansion_proms(&prom);
+    run_until_halt(&mut machine);
+    let registers = &machine.cpu().registers;
+    let registers = [SingleRegisterType::A, SingleRegisterType::B, SingleRegisterType::C]
+        .map(|register| registers[register]);
+    assert_eq!([0x5A, 0xC3, 0xFF], registers);
+}

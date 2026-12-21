@@ -13,15 +13,21 @@
 //! port E0, E1, E2 or E3 selects mode 0, 1, 2 or 3, whatever its data. Switch SW1 chooses the mode that a power-up or a
 //! reset gives, among modes 0, 1 and 3. Its fourth setting gives no defined mode at power-up, and is left out.
 //!
-//! Only the memory and the disk port are emulated. The PROMs are left out, as no program for them is known beside
-//! NEC's optional one for the IEEE-488 interface, so the PROM area reads as empty sockets. The unit grounds EXTON, so
-//! that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198). No schematic of it was found, so the
-//! 8255 of the disk port is taken to be selected as in the PC-8033.
+//! The PROM area has four sockets (p. 1-1). An empty one leaves the bus floating. In mode 3 the area takes the place
+//! of the free ROM socket of the PC-8001, where N-BASIC 1.1 calls 6002 when it starts if 6000 and 6001 hold 41 and 42
+//! (17A1). Versions 1.01 and 1.02 meant to do so, but compare the first byte twice, and never call it.
+//!
+//! Only the memory and the disk port are emulated. The unit grounds EXTON, so that N-BASIC looks for a disk unit
+//! (PC-8001マシン語活用ハンドブック, p. 198). No schematic of it was found, so the 8255 of the disk port is taken to
+//! be selected as in the PC-8033.
 
-use super::{BusInputs, BusOutputs, Device, DiskPort};
+use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 
-/// The size of the RAM, and of the area for PROMs.
+/// The size of the RAM.
 const RAM_SIZE: usize = 0x8000;
+/// The number of sockets for PROMs, and the size of the area that they fill.
+const PROM_SOCKETS: usize = 4;
+pub const PROM_AREA_SIZE: usize = PROM_SOCKETS * PROM_SIZE;
 /// The first of the ports that select the modes.
 const MODE_PORT: u8 = 0xE0;
 
@@ -52,6 +58,15 @@ impl MemoryMode {
             Self::Mode3 => [false, false, false, true],
         }
     }
+
+    /// Returns the address of the PROM area, if the mode turns it on.
+    fn prom_address(self) -> Option<usize> {
+        match self {
+            Self::Mode1 => Some(0x0000),
+            Self::Mode3 => Some(0x6000),
+            Self::Mode0 | Self::Mode2 => None,
+        }
+    }
 }
 
 /// A PC-8011.
@@ -60,6 +75,9 @@ pub struct Pc8011 {
     pub(super) disk_port: DiskPort,
     /// The RAM of the PC-8006, if the unit has one.
     ram: Option<Vec<u8>>,
+    /// The contents of the PROMs, from the first socket. The sockets after them are empty.
+    #[cfg_attr(feature = "state", serde(skip))]
+    pub(super) proms: Vec<u8>,
     /// The mode that SW1 chooses, and the current one.
     pub(super) start_mode: MemoryMode,
     mode: MemoryMode,
@@ -74,6 +92,7 @@ impl Pc8011 {
         Self {
             disk_port: DiskPort::default(),
             ram: has_ram.then(|| vec![0; RAM_SIZE]),
+            proms: Vec::new(),
             start_mode,
             mode: start_mode,
             previous: BusOutputs::default(),
@@ -113,7 +132,12 @@ impl Device for Pc8011 {
                 }
             }
         }
-        // The empty sockets of the PROM area leave the bus floating.
+        if bus.mreq && bus.rd {
+            let offset = self.mode.prom_address().and_then(|start| address.checked_sub(start));
+            if let Some(byte) = offset.and_then(|offset| self.proms.get(offset)) {
+                data = Some(*byte);
+            }
+        }
         BusInputs {
             data,
             exton: true,

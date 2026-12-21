@@ -6,7 +6,7 @@ use super::*;
 use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{RamCard, CPU_FREQUENCY, PC8012_SLOTS};
+use hacchi::pc8001::{MemoryMode, RamCard, CPU_FREQUENCY, PC8012_SLOTS};
 use std::{env, fs};
 use test_case::test_case;
 
@@ -525,6 +525,29 @@ fn n_basic_pc8033_without_disk_unit() {
     run_frames(&mut machine, 150);
     let screen = read_screen(&machine);
     assert!(screen.contains("NEC PC-8001 BASIC"), "unexpected screen:\n{screen}");
+}
+
+/// N-BASIC 1.1 calls the program in the PROMs of a PC-8011 that starts in mode 3, as it does with a ROM in the free
+/// socket of the PC-8001. The program is the "8bitdev expansion ROM #1" (<https://github.com/0cjs/8bitdev>), which
+/// prints its name and adds commands to N-BASIC through its hooks for DISK BASIC. Its image must be given in the
+/// `EXPANSION_ROM` environment variable.
+#[test]
+#[ignore]
+fn n_basic_expansion_proms() {
+    let proms = fs::read(env::var("EXPANSION_ROM").expect("EXPANSION_ROM must be set")).unwrap();
+    let expansion = Expansion::Pc8011 { start_mode: MemoryMode::Mode3, has_ram: false };
+    let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
+    let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
+    machine.set_expansion_proms(&proms);
+    // Without a disk unit, N-BASIC starts after a timeout.
+    run_frames(&mut machine, 400);
+    let screen = read_screen(&machine);
+    assert!(screen.contains("8bitdev expansion ROM #1."), "unexpected screen:\n{screen}");
+
+    type_text(&mut machine, "cmd help\n");
+    run_frames(&mut machine, 60);
+    let screen = read_screen(&machine);
+    assert!(screen.contains("CMD HELP|HELLO|TMON"), "unexpected screen:\n{screen}");
 }
 
 /// Returns a disk unit of the given model, with the firmware in the `DISK_UNIT_ROM` environment variable and the disk
