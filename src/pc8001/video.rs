@@ -49,6 +49,25 @@ fn blank_characters() -> [u8; CHARACTER_ROM_SIZE] {
     [0; CHARACTER_ROM_SIZE]
 }
 
+/// The first bit of each byte.
+const FIRST_BITS: u64 = 0x0101_0101_0101_0101;
+
+/// Returns 8 bytes, the first of which is the lowest, that are each 1 if the corresponding bit from the left is set.
+fn spread_bits(bits: u8) -> u64 {
+    // Each byte keeps a different bit, which is then carried to bit 7 unless it is 0.
+    let bits = u64::from(bits) * FIRST_BITS & 0x0102_0408_1020_4080;
+    (bits + 0x7F * FIRST_BITS) >> 7 & FIRST_BITS
+}
+
+/// Returns every bit twice in a row.
+fn double_bits(bits: u8) -> u16 {
+    let bits = u16::from(bits);
+    let bits = (bits | bits << 4) & 0x0F0F;
+    let bits = (bits | bits << 2) & 0x3333;
+    let bits = (bits | bits << 1) & 0x5555;
+    bits * 3
+}
+
 /// The state of the output ports that control the circuits.
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -196,19 +215,29 @@ impl Video {
 
     /// Displays dots from the shift register up to the given position.
     fn shift_dots(&mut self, end: u8, monitor: &mut Monitor) {
-        let mut colors = [0; 8];
-        let colors = &mut colors[usize::from(self.displayed_dots)..usize::from(end)];
-        let palette = [self.color(false), self.color(true)];
-        // Wide dots only shift the register on odd positions.
-        let always_shifts = u8::from(self.settings.has_80_columns);
+        let (dots, shifts) = self.next_dots(end);
+        self.shifter <<= shifts;
 
-        for (position, color) in (self.displayed_dots..end).zip(colors.iter_mut()) {
-            self.shifter <<= position & 1 | always_shifts;
-            *color = palette[usize::from(self.shifter >> 8 & 1)];
-        }
-
-        monitor.display(colors, self.hsync, self.vsync());
+        // Every dot is a byte, so this gives it the color for a 1 or for a 0.
+        let (off, on) = (u64::from(self.color(false)), u64::from(self.color(true)));
+        let colors = off * FIRST_BITS ^ dots * (off ^ on);
+        let count = usize::from(end - self.displayed_dots);
+        monitor.display(&colors.to_le_bytes()[..count], self.hsync, self.vsync());
         self.displayed_dots = end;
+    }
+
+    /// Returns the dots that the shift register outputs up to the given position, with one in each byte from the lowest,
+    /// and the number of times that it shifts. The bytes that follow those of the dots are meaningless.
+    fn next_dots(&self, end: u8) -> (u64, u8) {
+        let start = self.displayed_dots;
+        let (bits, shifts) = if self.settings.has_80_columns {
+            (self.shifter, end - start)
+        } else {
+            // Wide dots only shift the register on odd positions, so they last for two of them.
+            let bits = double_bits((self.shifter >> 1) as u8) << (1 + (start & 1));
+            (bits >> 8, end / 2 - start / 2)
+        };
+        (spread_bits(bits as u8), shifts)
     }
 
     /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
@@ -333,6 +362,37 @@ impl Video {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shift register outputs the same dots in one go as one at a time, from any position to any other. It shifts
+    /// before each narrow dot, and before those in odd positions with wide ones.
+    #[test_case::test_case(true; "80 columns")]
+    #[test_case::test_case(false; "40 columns")]
+    fn next_dots(has_80_columns: bool) {
+        for shifter in 0..0x200u16 {
+            for (start, end) in (0..8).flat_map(|start| (start..=8).map(move |end| (start, end))) {
+                let mut video = Video::new(&[0; CHARACTER_ROM_SIZE]);
+                video.settings.has_80_columns = has_80_columns;
+                (video.shifter, video.displayed_dots) = (shifter, start);
+
+                let mut expected_shifter = shifter;
+                let expected: Vec<u8> = (start..end)
+                    .map(|position| {
+                        expected_shifter <<= u8::from(has_80_columns) | position & 1;
+                        if expected_shifter >> 8 & 1 != 0 {
+                            0b111
+                        } else {
+                            0
+                        }
+                    })
+                    .collect();
+
+                let (dots, shifts) = video.next_dots(end);
+                let dots = dots.to_le_bytes().map(|dot| dot * 0b111);
+                assert_eq!(expected, dots[..expected.len()], "{shifter:03X}, {start} to {end}");
+                assert_eq!(expected_shifter, shifter << shifts, "{shifter:03X}, {start} to {end}");
+            }
+        }
+    }
 
     /// The colors are ordered by their brightness: black, blue, red, magenta, green, cyan, yellow and white. Green
     /// accounts for about half of the range, red for a quarter and blue for a sixth, and black is set apart.
