@@ -36,7 +36,6 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `disk_unit` | PC-8031 disk units |
 | `dma` | 8257 DMA controller |
 | `fdc` | µPD765A floppy disk controller |
-| `memory` | ROM and RAM chips, and their mapping |
 | `monitor` | Color monitor |
 | `pc8001` | PC-8001 main board and expansion units |
 | `pic` | µPB8214 interrupt controller |
