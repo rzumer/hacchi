@@ -15,7 +15,7 @@ use eframe::egui::{
 use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    monochrome_level, Configuration, Expansion, MemoryMode, Ram, RamCard, RAM_CARD_BANKS,
+    monochrome_level, Configuration, Expansion, ModeSwitch, Ram, RamCard, RAM_CARD_BANKS,
 };
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
@@ -183,26 +183,11 @@ impl ExpansionUnit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 struct Pc8011Choice {
-    /// The memory mode that switch SW1 chooses.
-    start_mode: MemoryMode,
     has_pc8006: bool,
 }
 
 impl Pc8011Choice {
-    /// The memory modes that switch SW1 can choose.
-    const START_MODES: [(MemoryMode, &str); 3] = [
-        (MemoryMode::Mode0, "Mode 0"),
-        (MemoryMode::Mode1, "Mode 1"),
-        (MemoryMode::Mode3, "Mode 3"),
-    ];
-
     fn show(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Memory mode on reset");
-            for (mode, name) in Self::START_MODES {
-                ui.radio_value(&mut self.start_mode, mode, name);
-            }
-        });
         ui.checkbox(&mut self.has_pc8006, "PC-8006");
     }
 }
@@ -264,7 +249,7 @@ impl ExpansionChoice {
             ExpansionUnit::None => None,
             ExpansionUnit::Pc8033 => Some(Expansion::Pc8033),
             ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
-                start_mode: self.pc8011.start_mode,
+                mode_switch: ModeSwitch::default(),
                 has_ram: self.pc8011.has_pc8006,
             }),
             ExpansionUnit::Pc8012 => {
@@ -284,10 +269,9 @@ impl ExpansionChoice {
         match expansion {
             None => Self::default(),
             Some(Expansion::Pc8033) => unit(ExpansionUnit::Pc8033),
-            Some(Expansion::Pc8011 { start_mode, has_ram }) => Self {
-                pc8011: Pc8011Choice { start_mode, has_pc8006: has_ram },
-                ..unit(ExpansionUnit::Pc8011)
-            },
+            Some(Expansion::Pc8011 { has_ram, .. }) => {
+                Self { pc8011: Pc8011Choice { has_pc8006: has_ram }, ..unit(ExpansionUnit::Pc8011) }
+            }
             Some(Expansion::Pc8012 { ram_cards }) => Self {
                 pc8012: IoUnitChoice { ram_cards: count(&ram_cards) },
                 ..unit(ExpansionUnit::Pc8012)
@@ -2010,15 +1994,13 @@ mod tests {
         let choice = ExpansionChoice::of(Some(expected));
         assert_eq!((ExpansionUnit::Pc8013, 2), (choice.unit, choice.pc8013.ram_cards));
 
-        // A PC-8011 starts in the mode of its switch, with or without a PC-8006.
+        // A PC-8011 has a PC-8006 or not, and starts in mode 0.
         window.state_mut().open_settings(&egui::Context::default());
         window.run_steps(5);
         choose(&mut window, "PC-8011");
-        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.start_mode =
-            MemoryMode::Mode3;
         window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.has_pc8006 = true;
         click(&mut window, "OK");
-        let expected = Expansion::Pc8011 { start_mode: MemoryMode::Mode3, has_ram: true };
+        let expected = Expansion::Pc8011 { mode_switch: ModeSwitch::default(), has_ram: true };
         assert_eq!(Some(expected), window.state().configuration.expansion);
     }
 
