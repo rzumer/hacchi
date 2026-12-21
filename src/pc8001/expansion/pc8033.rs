@@ -23,7 +23,7 @@ pub struct Pc8033 {
 
 impl Device for Pc8033 {
     fn clock_edge(&mut self, bus: &BusOutputs) -> BusInputs {
-        let data = self.disk_port.clock_edge(bus, |bus| bus.address as u8 & 0xFC == 0xFC);
+        let data = self.disk_port.clock_edge(bus);
         BusInputs { data, exton: true, ..BusInputs::default() }
     }
 }

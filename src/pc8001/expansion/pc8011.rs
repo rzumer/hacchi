@@ -353,10 +353,7 @@ impl Device for Pc8011 {
             channel.tick(bus.sclock, self.sclock_periods);
         }
 
-        let mut data = self
-            .disk_port
-            .clock_edge(bus, |bus| bus.address as u8 & 0xFC == 0xFC)
-            .or(self.read_value);
+        let mut data = self.disk_port.clock_edge(bus).or(self.read_value);
         let address = usize::from(bus.address);
         if bus.mreq {
             if let Some(byte) = self.ram.get_mut(address) {

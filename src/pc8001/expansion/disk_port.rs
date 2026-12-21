@@ -10,6 +10,8 @@ use super::BusOutputs;
 use crate::disk_unit::Pc8031;
 use crate::ppi::{Access, Port, I8255};
 
+/// The first of the four ports of the 8255. It is selected when A2-A7 are high (see [`super::pc8033`]).
+const PORTS: u8 = 0xFC;
 /// The edges of the clock of the disk unit for each edge of the clock of the PC-8001, as the ratio of two integers:
 /// 4 MHz against 3.9936 MHz.
 const UNIT_EDGES: (u32, u32) = (625, 624);
@@ -48,19 +50,15 @@ impl DiskPort {
         self.disk_unit.as_ref()
     }
 
-    /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given whether the unit selects
-    /// the 8255 with the state of the bus. Returns the value that the 8255 drives on the data bus, if any.
-    pub fn clock_edge(
-        &mut self,
-        bus: &BusOutputs,
-        is_selected: impl Fn(&BusOutputs) -> bool,
-    ) -> Option<u8> {
+    /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001. Returns the value that the 8255
+    /// drives on the data bus, if any.
+    pub fn clock_edge(&mut self, bus: &BusOutputs) -> Option<u8> {
         if bus.reset {
             self.ppi.reset();
         }
 
         let access = |bus: &BusOutputs| {
-            let is_selected = bus.iorq && is_selected(bus);
+            let is_selected = bus.iorq && bus.address as u8 & 0xFC == PORTS;
             Access {
                 address: bus.address as u8,
                 data: bus.data,
