@@ -3,6 +3,11 @@
 use std::fmt::Display;
 use std::path::Path;
 
+/// Returns whether the name of a file has the given extension, in lower or upper case.
+pub fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension().is_some_and(|other| other.eq_ignore_ascii_case(extension))
+}
+
 /// Returns a message for the user that tells why a file cannot be used.
 pub fn unusable(path: &Path, error: impl Display) -> String {
     format!("{} cannot be used: {error}.", path.display())
@@ -37,6 +42,14 @@ pub fn write(path: &Path, contents: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extensions() {
+        assert!(has_extension(Path::new("tape.t88"), "t88"));
+        assert!(has_extension(Path::new("tape.t88.CMT"), "cmt"));
+        assert!(!has_extension(Path::new("tape.t88.CMT"), "t88"));
+        assert!(!has_extension(Path::new("t88"), "t88"));
+    }
 
     /// Errors name the file, whether they come from the host or from the contents.
     #[test]

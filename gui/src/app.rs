@@ -656,10 +656,7 @@ impl App {
                 disks.push(path);
                 continue;
             }
-            if path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case(STATE_EXTENSION))
-            {
+            if files::has_extension(&path, STATE_EXTENSION) {
                 state = Some(path);
                 continue;
             }
