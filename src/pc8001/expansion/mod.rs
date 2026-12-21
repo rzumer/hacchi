@@ -213,21 +213,19 @@ impl Unit {
             Unit::Test(_) => None,
         }
     }
-
-    fn device(&mut self) -> &mut dyn Device {
-        match *self {
-            Unit::Pc8033(ref mut device) => device,
-            Unit::Pc8011(ref mut device) => device,
-            Unit::Pc8012(ref mut device) | Unit::Pc8013(ref mut device) => device,
-            #[cfg(test)]
-            Unit::Test(ref mut device) => device,
-        }
-    }
 }
 
 impl Device for Unit {
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
-        self.device().clock_edge(bus, previous)
+        // Each unit has its own type. Calling them directly rather than through a `dyn Device` is much faster, as the compiler
+        // can then return the signals in registers.
+        match self {
+            Unit::Pc8033(unit) => unit.clock_edge(bus, previous),
+            Unit::Pc8011(unit) => unit.clock_edge(bus, previous),
+            Unit::Pc8012(unit) | Unit::Pc8013(unit) => unit.clock_edge(bus, previous),
+            #[cfg(test)]
+            Unit::Test(device) => device.clock_edge(bus, previous),
+        }
     }
 }
 

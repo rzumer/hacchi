@@ -250,7 +250,7 @@ impl Board {
         self.update_dma();
         // The flip-flop that requests WAIT states is held in reset outside of read cycles.
         self.wait &= self.cpu.rd;
-        self.update_expansion(pins);
+        let expansion = self.update_expansion(pins);
 
         if pins.mreq.get() && pins.rd.get() {
             // Neither the address nor the contents of memory change during a read cycle.
@@ -299,16 +299,17 @@ impl Board {
         pins.busrq.set(self.dmac.outputs().hrq);
         // The WAIT signals of the board and of the expansion bus are combined by an AND gate, as they are active low
         // (IC9).
-        pins.wait.set(self.wait || self.bus.wait);
-        pins.int.set(self.bus.int);
-        pins.nmi.set(self.bus.nmi);
+        pins.wait.set(self.wait || expansion.wait);
+        pins.int.set(expansion.int);
+        pins.nmi.set(expansion.nmi);
         pins.reset.set(self.reset.is_active());
     }
 
-    /// Updates the device on the expansion bus, if any, with the outputs of the CPU after the last clock edge.
-    fn update_expansion(&mut self, pins: &PinSet) {
+    /// Updates the device on the expansion bus, if any, with the outputs of the CPU after the last clock edge, and returns
+    /// the signals that it drives.
+    fn update_expansion(&mut self, pins: &PinSet) -> BusInputs {
         let Some(expansion) = &mut self.expansion else {
-            return;
+            return BusInputs::default();
         };
         let previous = self.bus_outputs;
         self.bus_outputs = BusOutputs {
@@ -325,7 +326,9 @@ impl Board {
             // SCLOCK is the first output of IC87 (p. 7).
             sclock: Divider::value(self.elapsed_edges / 2) & 1 != 0,
         };
-        self.bus = expansion.clock_edge(&self.bus_outputs, &previous);
+        let inputs = expansion.clock_edge(&self.bus_outputs, &previous);
+        self.bus = inputs;
+        inputs
     }
 
     /// Returns the value that the expansion bus puts on the data bus.
