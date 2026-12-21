@@ -160,12 +160,12 @@ impl Pc8001 {
     /// Returns the state of the machine, which [`Self::load_state`] restores. It holds the RAM and everything that
     /// the components keep track of, but not the contents of the ROMs.
     ///
-    /// The processor of a disk unit runs an instruction as a future that cannot be saved, since the PC-8001 advances it
-    /// one edge of its clock at a time, so the machine runs until that processor is between two instructions, which
-    /// takes at most a few instructions.
+    /// The processor of a disk unit runs an instruction as a future that cannot be saved, since it may have to stop between
+    /// any two edges of its clock, so the machine runs until that processor is between two instructions, which takes
+    /// at most a few instructions.
     #[cfg(feature = "state")]
     pub fn save_state(&mut self) -> Vec<u8> {
-        while !self.board.disk_unit_ref().is_none_or(Pc8031::is_between_instructions) {
+        while !self.board.disk_unit().is_none_or(|unit| unit.is_between_instructions()) {
             self.step();
         }
         let state = (
