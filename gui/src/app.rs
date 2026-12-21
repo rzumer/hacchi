@@ -82,12 +82,23 @@ struct Settings {
     has_disk_unit_expansion: bool,
     /// Whether a printer is connected to the printer port of the disk unit.
     has_disk_unit_printer: bool,
+    /// The disk in each drive of the disk unit, if it came from an image.
+    disks: Vec<Option<SavedDisk>>,
     /// Whether the keyboard of the machine is shown under the picture.
     has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
     key_bindings: Vec<(winit::keyboard::KeyCode, Option<crate::keyboard::Binding>)>,
     /// The size that each of the other windows had when it was last open, by its title.
     window_sizes: Vec<(String, [f32; 2])>,
+}
+
+/// A disk that was in a drive when the program exited.
+#[derive(Deserialize, Serialize)]
+struct SavedDisk {
+    /// The image that the disk was read from or last saved to.
+    path: PathBuf,
+    /// Whether the disk was protected from writes, which the user may have changed since it was read.
+    is_write_protected: bool,
 }
 
 impl Default for Settings {
@@ -106,6 +117,7 @@ impl Default for Settings {
             disk_unit_model: Default::default(),
             has_disk_unit_expansion: false,
             has_disk_unit_printer: false,
+            disks: Vec::new(),
             has_keycaps: false,
             key_bindings: Vec::new(),
             window_sizes: Vec::new(),
@@ -284,7 +296,45 @@ impl App {
             app.error = app.roms.open(&path, Some(Kind::DiskUnit)).err();
         }
         app.open_roms(settings.roms.into_iter().chain(roms));
+        app.restore_disks(settings.disks);
         app
+    }
+
+    /// Restores the disks that were in the drives of the disk unit when the program exited. A disk whose image cannot
+    /// be read anymore is ejected, and the user is told.
+    fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
+        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
+        let mut errors: Vec<_> = self.error.take().into_iter().collect();
+        for (drive, saved) in saved.into_iter().enumerate() {
+            let (Some(saved), Some(drive_state)) = (saved, unit.drive(drive)) else { continue };
+            match disks::read(&saved.path) {
+                Ok(disk) => {
+                    drive_state.insert(disk);
+                    drive_state.set_write_protected(saved.is_write_protected);
+                    self.disk_paths[drive] = Some(saved.path);
+                }
+                Err(error) => errors.push(format!(
+                    "Disk {} could not be loaded from {}: {error}.",
+                    drive + 1,
+                    saved.path.display()
+                )),
+            }
+        }
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    }
+
+    /// Returns the disk in each drive of the disk unit, if it came from an image, to be restored at launch.
+    fn saved_disks(&mut self) -> Vec<Option<SavedDisk>> {
+        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else {
+            return Vec::new();
+        };
+        (0..unit.drive_count())
+            .map(|drive| {
+                let path = self.disk_paths[drive].clone()?;
+                let is_write_protected = unit.drive(drive)?.is_write_protected();
+                Some(SavedDisk { path, is_write_protected })
+            })
+            .collect()
     }
 
     /// Inserts the disk of an image in a drive of the disk unit.
@@ -304,7 +354,7 @@ impl App {
                 self.disk_paths[drive] = Some(path.into());
                 self.is_disk_window_open = true;
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.error = Some(format!("{} cannot be used: {error}.", path.display())),
         }
     }
 
@@ -1310,6 +1360,7 @@ impl eframe::App for App {
             disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
             disk_unit_model: self.disk_unit_model,
             has_disk_unit_expansion: self.has_disk_unit_expansion,
+            disks: self.saved_disks(),
             has_keycaps: self.has_keycaps,
             key_bindings: self.keyboard.borrow().bindings(),
             window_sizes: self
@@ -1697,6 +1748,59 @@ mod tests {
         assert!(window.state().is_layout_window_open);
         window.get_by_label_contains("Click a key to view and edit");
         click(&mut window, "Reset to defaults");
+    }
+
+    /// The disks in the drives are restored at launch, with their protection from writes, unless their images
+    /// are gone.
+    #[test]
+    fn saved_disks() {
+        use hacchi::disk::{d88, Disk};
+
+        let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
+        let disk_unit_window = || {
+            let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+            window.state_mut().open_settings(&egui::Context::default());
+            let draft = window.state_mut().settings_draft.as_mut().unwrap();
+            draft.rom_paths[2] = firmware.path().display().to_string();
+            (draft.has_pc8033, draft.has_disk_unit) = (true, true);
+            window.run_steps(5);
+            click(&mut window, "OK");
+            window
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("system.d88");
+        std::fs::write(&path, d88::write(&Disk::unformatted(84))).unwrap();
+        let mut window = disk_unit_window();
+        window.state_mut().open_disk(1, &path);
+        let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
+        unit.drive(1).unwrap().set_write_protected(true);
+        let saved = window.state_mut().saved_disks();
+        assert!(saved[0].is_none());
+        let disk = saved[1].as_ref().unwrap();
+        assert_eq!((path.as_path(), true), (disk.path.as_path(), disk.is_write_protected));
+
+        let mut window = disk_unit_window();
+        window.state_mut().restore_disks(saved);
+        assert!(window.state().error.is_none());
+        assert_eq!(Some(&path), window.state().disk_paths[1].as_ref());
+        let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
+        assert!(unit.drive(1).unwrap().is_write_protected());
+
+        // An image that is gone leaves its drive empty.
+        let saved = window.state_mut().saved_disks();
+        std::fs::remove_file(&path).unwrap();
+        let mut window = disk_unit_window();
+        window.state_mut().restore_disks(saved);
+        assert!(window
+            .state()
+            .error
+            .as_ref()
+            .unwrap()
+            .starts_with("Disk 2 could not be loaded from "));
+        assert_eq!(None, window.state().disk_paths[1]);
+        let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
+        assert!(unit.drive(1).unwrap().disk().is_none());
     }
 
     /// A disk unit is connected to the PC-8033 once its firmware is chosen, takes disk images in its drives, and
