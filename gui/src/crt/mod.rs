@@ -268,6 +268,13 @@ impl Mask {
     /// The height of a slot, as a fraction of the pitch. The bridge that separates it from the next one takes the
     /// rest. No document gives it either.
     const SLOT_HEIGHT: f32 = 0.9;
+    /// The diameter of the beams in the deflection plane, as a fraction of the distance between them. A stripe is as
+    /// wide as that distance magnified by q/p, the ratio of the distances from the mask to the screen and to the
+    /// deflection plane, and the beam spreads the shadow of an edge of the mask over its diameter times q/p
+    /// (Morrell et al., eq. 4.35), so its penumbra is this fraction of the width of a stripe. Guns side by side fill a
+    /// neck three times as wide as the distance between them (p. 38), so they are as wide as it, and their beams are
+    /// typically 0.3 times as wide as the guns (p. 36). No document gives it for the tubes of the monitors.
+    const BEAM: f32 = 0.3;
 
     /// Returns the fraction of the screen that the phosphors of each color cover.
     fn coverage(&self) -> f32 {
@@ -283,6 +290,11 @@ impl Mask {
             }
             MaskKind::Slots => Self::FILL / 3.0 * Self::SLOT_HEIGHT,
         }
+    }
+
+    /// Returns the width of the penumbra of the shadow of an edge of the mask on the screen, in millimeters.
+    fn penumbra(&self) -> f32 {
+        Self::BEAM * self.pitch / 3.0
     }
 }
 
@@ -591,8 +603,9 @@ pub struct Uniforms {
     edges: [f32; 2],
     /// The radius of the faceplate.
     radius: f32,
-    /// The kind of mask, or 0 for none, its pitch, and the fraction of the screen that each color covers.
-    mask: (i32, f32, f32),
+    /// The kind of mask, or 0 for none, its pitch, the fraction of the screen that each color covers, and the width of
+    /// the penumbra of its shadows.
+    mask: (i32, f32, f32, f32),
     /// The offset of the beam of each gun, in millimeters, at the center of the screen and at its corners.
     offsets: [[[f32; 2]; 3]; 2],
     /// The faceplate whose halation is drawn.
@@ -629,8 +642,8 @@ impl Uniforms {
             edges: edges(tube.size, tube.radius),
             radius: tube.radius,
             mask: match tube.mask {
-                Some(mask) => (mask.kind as i32, mask.pitch, mask.coverage()),
-                None => (0, 1.0, 1.0),
+                Some(mask) => (mask.kind as i32, mask.pitch, mask.coverage(), mask.penumbra()),
+                None => (0, 1.0, 1.0, 0.0),
             },
             offsets,
             halation: tube.faceplate,
@@ -697,6 +710,7 @@ impl Uniforms {
             program.float(gl, "coverage", self.mask.2);
             program.float(gl, "fill", Mask::FILL);
             program.float(gl, "slot_height", Mask::SLOT_HEIGHT);
+            program.float(gl, "penumbra", self.mask.3);
             program.int(gl, "converged", i32::from(self.offsets == [[[0.0; 2]; 3]; 2]));
             program.vec2_array(gl, "center_offsets", &self.offsets[0]);
             program.vec2_array(gl, "corner_offsets", &self.offsets[1]);
