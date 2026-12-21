@@ -1,12 +1,29 @@
 # Hacchi
 
-NEC PC-8001 emulator written in Rust.
+NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-8000 line of expansion units and peripherals.
+
+## Supported hardware
+
+| Type | Models |
+|---|---|
+| Computer | PC-8001 with 16 or 32 KB of RAM, and an optional expansion ROM |
+| Expansion units | PC-8033, PC-8011, PC-8012 and PC-8013, including their PROMs, interrupt controller and real-time interrupt |
+| Memory | PC-8006 memory packs, and PC-8012-02 RAM cards (up to 128 KB) |
+| Disk units | PC-8031, PC-8031-1V, PC-8031-1W and PC-8031-2W, with up to 4 drives |
+| Printer | PC-8023, connected to the computer or to the disk unit |
+| Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
+
+Disks are read from D88 and IMD images and written to D88 images. Tapes are read and written as T88 images, CMT images and WAV recordings.
+
+The PC-8011's serial and parallel ports and the PC-8001's own serial connector are emulated, but cannot be connected to anything yet. The PC-8011's IEEE-488 interface, the PCG-8100 and the PC-8001mkII are not yet supported.
 
 ## Design
 
 The Z80 CPU core aims for perfect accuracy and precise timing. It was written almost entirely between 2022 and 2024. It is edge-stepped and passes all known Z80 CPU test suites. Behavioral quirks are thoroughly researched and noted in code comments. It uses [DeZ80](https://github.com/rzumer/dez80) for instruction decoding and supports multiple model variants.
 
-Other components are built with AI and follow the same standards: thorough research, perfect accuracy, high resolution, heavy documentation, and performance.
+WAIT states and the bus cycles that the display takes through DMA result from the signals of the chips, rather than from estimated delays. The resulting speed is tested against published measurements of the real machine, such as the "nearly 30%" gained by turning the display off (*PC-Techknow 8000*, 1982). The disk unit runs its original firmware on a second emulated CPU, and the monitor has its own oscillators, so that programs that disturb the synchronization distort the picture as they do on a CRT.
+
+The implementation follows schematics, data sheets, NEC's manuals and publications of the time, which are cited in code comments. Wherever there is doubt, they are cross-checked against other reliable sources, and any assumption that remains necessary is noted in the comments.
 
 Every chip is emulated separately in a module of its own. They only interact through their pins, as on the real machine:
 
@@ -15,16 +32,19 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `calendar` | µPD1990 calendar clock |
 | `cpu` | Z80 CPU and its variants |
 | `crtc` | µPD3301 CRT controller |
+| `disk` | Floppy disks and drives, and D88 and IMD images |
+| `disk_unit` | PC-8031 disk units |
 | `dma` | 8257 DMA controller |
-| `usart` | 8251 serial interface |
+| `fdc` | µPD765A floppy disk controller |
 | `memory` | ROM and RAM chips, and their mapping |
 | `monitor` | Color monitor |
-| `pc8001` | The machine that connects them |
+| `pc8001` | PC-8001 main board and expansion units |
+| `pic` | µPB8214 interrupt controller |
+| `ppi` | 8255 parallel interface |
 | `printer` | PC-8023 printer |
 | `speaker` | Speaker |
 | `tape` | Cassette recorder, and tapes in the T88, CMT and WAV formats |
-
-The machine can run and display N-BASIC, drive the speaker, print, and save and load programs on tapes.
+| `usart` | 8251 serial interface |
 
 ## Usage
 
@@ -33,6 +53,8 @@ The `gui` directory has a graphical interface for the emulator. To run it from t
 ```
 cargo run --release -p hacchi-gui
 ```
+
+It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character generator (2 KB), which can be dropped on the window or chosen in the settings. Disks also need the firmware of the disk unit (2 KB), which is chosen in the settings.
 
 Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the PC-8001 under the picture: its keys can be clicked, and those that are elsewhere on your keyboard, such as STOP, tell where when the pointer is over them.
 
