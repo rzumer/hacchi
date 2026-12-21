@@ -357,7 +357,7 @@ fn n_basic_printer() {
     use hacchi::printer::{Pc8023, Shape};
 
     let mut machine = boot();
-    machine.connect_printer();
+    machine.connect_printer(hacchi::printer::Model::Pc8023);
     type_text(&mut machine, "lprint \"hacchi\";6*7\n");
     type_text(&mut machine, "lprint \"a\"\n");
     run_frames(&mut machine, 30);

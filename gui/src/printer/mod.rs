@@ -3,15 +3,15 @@
 mod pdf;
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Ui};
-use hacchi::printer::{Mark, Pc8023, Strike};
+use hacchi::printer::{CharacterSet, Mark, Model, Pc8023, Script, Strike};
 use std::collections::BTreeMap;
 
-/// Returns the character of Unicode that is nearest to the given one of the PC-8001, or to the hiragana that the
-/// printer has in place of a katakana.
+/// Returns the character of Unicode that is nearest to that of a code in the given character set.
 ///
-/// The character set is that of JIS X 0201, which is ASCII with a yen sign in place of the backslash and katakana
-/// from A1h to DFh, with graphic characters around the katakana.
-fn character(code: u8, is_hiragana: bool) -> Option<char> {
+/// The character set of the PC-8023 is that of the PC-8001: JIS X 0201, which is ASCII with a yen sign in place of
+/// the backslash and katakana from A1h to DFh, with graphic characters around the katakana. The PC-8023A-C has ASCII,
+/// and Greek letters and signs in place of the katakana.
+fn character(character_set: CharacterSet, code: u8) -> Option<char> {
     const BLOCKS: [char; 32] = [
         '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '┼', '┴', '┬',
         '┤', '├', '▔', '─', '│', '▕', '┌', '┐', '└', '┘', '╭', '╮', '╰', '╯',
@@ -20,23 +20,27 @@ fn character(code: u8, is_hiragana: bool) -> Option<char> {
         '═', '╞', '╪', '╡', '◢', '◣', '◥', '◤', '♠', '♥', '♦', '♣', '●', '○', '╱', '╲', '╳', '円',
         '年', '月', '日', '時', '分', '秒',
     ];
+    // The Greek letters and signs of codes A1h to DFh, of which some are raised and have no character of their own.
+    // That of DBh is a ring with a tail, where NEC's table has a small circle (PC-8023A-C User's Manual, p. 65).
+    const GREEK: &str = "≥·*≤/˙↑½↓←→⁺⁽⁾¼∞³γ⁴⁵⁶ερσψΩΓοδκΣανΔβξηθ¹±υπΛ²⊕⁻τ¢ω≈√⁷⁸⁹ιφ≠χ°⁰ζλμ";
+    // The dashed lines of codes F1h to F7h, by the solid ones of the same shapes.
+    const DASHES: [char; 7] = ['┄', '┆', '┴', '┬', '┤', '├', '┼'];
     // The hiragana of codes A6h to DDh, in the order of the katakana, with a place for the long vowel mark.
     const CHARACTERS: &str =
         "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ\
                               まみむめもやゆよらりるれろわん";
-    if is_hiragana && Pc8023::HIRAGANA.contains(&code) {
-        let index = code - Pc8023::HIRAGANA.start();
-        if let Some(character) = CHARACTERS.chars().nth(usize::from(index)) {
-            return Some(character);
+    match (character_set.model, character_set.script, code) {
+        (Model::Pc8023, _, b'\\') => Some('¥'),
+        (_, _, 0x20..=0x7E) => Some(char::from(code)),
+        (_, _, 0x80..=0x9F) => Some(BLOCKS[usize::from(code - 0x80)]),
+        (_, Script::Hiragana, _) if Pc8023::HIRAGANA.contains(&code) => {
+            CHARACTERS.chars().nth(usize::from(code - Pc8023::HIRAGANA.start()))
         }
-    }
-    match code {
-        b'\\' => Some('¥'),
-        0x20..=0x7E => Some(char::from(code)),
-        0x80..=0x9F => Some(BLOCKS[usize::from(code - 0x80)]),
+        (_, Script::Greek, 0xA1..=0xDF) => GREEK.chars().nth(usize::from(code - 0xA1)),
         // Unicode has the katakana of JIS X 0201 in the same order, as its halfwidth forms.
-        0xA1..=0xDF => char::from_u32(0xFF61 + u32::from(code - 0xA1)),
-        0xE0..=0xF7 => Some(SIGNS[usize::from(code - 0xE0)]),
+        (_, _, 0xA1..=0xDF) => char::from_u32(0xFF61 + u32::from(code - 0xA1)),
+        (Model::Pc8023A_C, _, 0xF1..=0xF7) => Some(DASHES[usize::from(code - 0xF1)]),
+        (_, _, 0xE0..=0xF7) => Some(SIGNS[usize::from(code - 0xE0)]),
         _ => None,
     }
 }
@@ -204,28 +208,30 @@ mod tests {
     pub(super) fn mark(shape: Shape, column: u32, y: i32) -> Mark {
         Mark {
             shape,
+            character_set: Model::Pc8023.into(),
             x: column * 816,
             y,
             dot_width: 102,
             is_enlarged: false,
             is_enhanced: false,
             is_underlined: false,
-            is_hiragana: false,
             is_proportional: false,
         }
     }
 
     #[test]
     fn characters() {
+        let text = |character_set, codes: &[u8]| -> String {
+            codes.iter().filter_map(|code| character(character_set, *code)).collect()
+        };
         let codes = [b'A', b'\\', 0x87, 0xB1, 0xE8, 0xF1, 0xFF];
-        let characters = codes.map(|code| character(code, false));
-        let hiragana = [b'A', 0xA5, 0xA6, 0xB0, 0xB1, 0xDD, 0xDE].map(|code| character(code, true));
-        let expected = ['A', '･', 'を', 'ー', 'あ', 'ん', 'ﾞ'].map(Some);
-        assert_eq!(expected, hiragana);
-        assert_eq!(
-            [Some('A'), Some('¥'), Some('█'), Some('ｱ'), Some('♠'), Some('円'), None],
-            characters
-        );
+        assert_eq!("A¥█ｱ♠円", text(Model::Pc8023.into(), &codes));
+        assert_eq!("A\\█³♠┄", text(Model::Pc8023A_C.into(), &codes));
+
+        let hiragana = CharacterSet { model: Model::Pc8023, script: Script::Hiragana };
+        assert_eq!("A･をーあんﾞ", text(hiragana, &[b'A', 0xA5, 0xA6, 0xB0, 0xB1, 0xDD, 0xDE]));
+        let greek = [0xA1, 0xC0, 0xDA, 0xDB, 0xDC, 0xDF];
+        assert_eq!("≥αχ°⁰μ", text(Model::Pc8023A_C.into(), &greek));
     }
 
     /// A dot darkens the paper where the head struck it, a quarter of an inch from the edges of the sheet.

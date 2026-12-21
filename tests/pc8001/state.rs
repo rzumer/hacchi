@@ -58,15 +58,19 @@ fn restored_machine() {
     }
 }
 
-/// A printer that is connected to the machine is part of its state.
+/// A printer that is connected to the machine is part of its state, with its model.
 #[test]
 fn printer() {
-    let mut machine = busy_machine();
-    machine.connect_printer();
-    run(&mut machine, 1000);
-    let mut other = busy_machine();
-    assert_eq!(Ok(()), other.load_state(&machine.save_state()));
-    assert!(other.printer().is_some());
+    use hacchi::printer::Model;
+
+    for model in Model::ALL {
+        let mut machine = busy_machine();
+        machine.connect_printer(model);
+        run(&mut machine, 1000);
+        let mut other = busy_machine();
+        assert_eq!(Ok(()), other.load_state(&machine.save_state()));
+        assert_eq!(Some(model), other.printer().map(|printer| printer.model()));
+    }
 }
 
 /// A state is refused by a machine with other ROMs, and anything else than a state is refused as well. The machine

@@ -1,7 +1,7 @@
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
 use hacchi::ppi::Port;
-use hacchi::printer::Shape;
+use hacchi::printer::{self, Shape};
 
 /// Returns a unit that runs the given program from address 0, until it reaches the end of it.
 fn run(program: &[u8]) -> Pc8031 {
@@ -92,7 +92,7 @@ fn printer() {
     let mut rom = [0xFF; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
     let mut unit = Pc8031::new(&rom, Model::default(), false);
-    unit.connect_printer();
+    unit.connect_printer(printer::Model::Pc8023);
     let mut shapes = Vec::new();
     // Printing the line takes well under a second.
     for _ in 0..8_000_000 {
@@ -212,7 +212,7 @@ fn printer_from_the_host() {
     let path = std::env::var("DISK_UNIT_ROM").expect("DISK_UNIT_ROM must be set");
     let rom = std::fs::read(path).unwrap();
     let mut unit = Pc8031::new(&rom.try_into().unwrap(), Model::Pc8031_2W, false);
-    unit.connect_printer();
+    unit.connect_printer(printer::Model::Pc8023);
     let mut host = Host { unit, data: 0xFF, signals: 0 };
     host.set(0, false);
     // The firmware takes commands once it has checked its drives, in its idle loop at 00CC.

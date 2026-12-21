@@ -2080,13 +2080,13 @@ mod tests {
         // What it has printed is drawn on the paper, until the paper is torn off.
         let mark = hacchi::printer::Mark {
             shape: hacchi::printer::Shape::Dots(0xFF),
+            character_set: hacchi::printer::Model::Pc8023.into(),
             x: 0,
             y: 0,
             dot_width: 102,
             is_enlarged: false,
             is_enhanced: false,
             is_underlined: false,
-            is_hiragana: false,
             is_proportional: false,
         };
         window.state_mut().printouts[PrinterPort::Machine as usize].paper.extend([mark]);

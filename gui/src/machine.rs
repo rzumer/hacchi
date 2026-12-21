@@ -5,7 +5,7 @@ use crate::roms::Roms;
 use crate::serial::SerialPort;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{Configuration, ExpansionUnit, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
-use hacchi::printer::{Mark, Pc8023};
+use hacchi::printer::{self, Mark, Pc8023};
 use hacchi::serial::Link;
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
@@ -138,7 +138,7 @@ impl Machine {
     /// Connects a printer to the machine, or disconnects it.
     pub fn set_printer(&mut self, is_connected: bool) {
         match (is_connected, self.pc8001.printer().is_some()) {
-            (true, false) => self.pc8001.connect_printer(),
+            (true, false) => self.pc8001.connect_printer(printer::Model::Pc8023),
             (false, true) => self.pc8001.disconnect_printer(),
             _ => {}
         }
@@ -226,7 +226,7 @@ impl Machine {
     pub fn set_disk_unit_printer(&mut self, is_connected: bool) {
         let Some(unit) = self.disk_unit() else { return };
         match (is_connected, unit.printer().is_some()) {
-            (true, false) => unit.connect_printer(),
+            (true, false) => unit.connect_printer(printer::Model::Pc8023),
             (false, true) => unit.disconnect_printer(),
             _ => {}
         }

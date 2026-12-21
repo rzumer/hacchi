@@ -4,7 +4,7 @@ use super::{
     character, dots, Paper, DOT_SIZE, LEFT_MARGIN, PIN_SPACING, SHEET_HEIGHT, SHEET_WIDTH,
     TOP_MARGIN,
 };
-use hacchi::printer::{Pc8023, Shape};
+use hacchi::printer::{CharacterSet, Pc8023, Shape};
 use std::collections::BTreeMap;
 use std::io::Write;
 
@@ -32,6 +32,7 @@ impl Paper {
 
         // The text of each page, from top to bottom and from left to right. A character is 9 dots high, and as wide
         // as its mark.
+        let mut character_sets: Vec<CharacterSet> = vec![];
         let mut marks: Vec<_> = self.marks.iter().collect();
         marks.sort_by_key(|mark| (mark.y, mark.x));
         for mark in marks {
@@ -44,10 +45,14 @@ impl Paper {
             let (_, text) = pages.entry(sheet(y)).or_default();
             let (x, y) = point(x, y);
             let stretch = 100.0 * width / height;
-            // The hiragana have a font of their own, as they share the codes of the katakana.
-            let font = if mark.is_hiragana { "F2" } else { "F1" };
+            // Each character set has a font of its own, as they share the same codes.
+            let index = character_sets.iter().position(|set| *set == mark.character_set);
+            let font = index.unwrap_or_else(|| {
+                character_sets.push(mark.character_set);
+                character_sets.len() - 1
+            });
             text.push_str(&format!(
-                "/{font} {size:.2} Tf {stretch:.2} Tz 1 0 0 1 {x:.2} {y:.2} Tm <{code:02X}> Tj\n"
+                "/F{font} {size:.2} Tf {stretch:.2} Tz 1 0 0 1 {x:.2} {y:.2} Tm <{code:02X}> Tj\n"
             ));
         }
         // Every sheet from the first one to the last one that has marks is a page, as in the window, even a blank one
@@ -62,8 +67,10 @@ impl Paper {
         // Type 3 fonts with empty glyphs, indexed by the codes of the printer. They are only there for their
         // ToUnicode maps.
         let glyph = document.add_stream("", b"1000 0 d0");
-        let fonts = [false, true].map(|is_hiragana| {
-            let codes = (0..=u8::MAX).filter_map(|code| Some((code, character(code, is_hiragana)?)));
+        let mut fonts = String::new();
+        for (index, character_set) in character_sets.into_iter().enumerate() {
+            let codes =
+                (0..=u8::MAX).filter_map(|code| Some((code, character(character_set, code)?)));
             let codes: Vec<_> = codes.collect();
             let mut map = String::from(
                 "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
@@ -79,16 +86,16 @@ impl Paper {
             }
             map.push_str("endcmap CMapName currentdict /CMap defineresource pop end end\n");
             let map = document.add_stream("", map.as_bytes());
-            document.add(&format!(
+            let font = document.add(&format!(
                 "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
                  /CharProcs << /c {glyph} 0 R >> /Encoding << /Type /Encoding /Differences [0{}] >> \
                  /FirstChar 0 /LastChar 255 /Widths [{}] /Resources << >> /ToUnicode {map} 0 R >>",
                 " /c".repeat(256),
                 "1000 ".repeat(256),
-            ))
-        });
+            ));
+            fonts.push_str(&format!("/F{index} {font} 0 R "));
+        }
 
-        let [katakana, hiragana] = fonts;
         let parent = document.reserve();
         let mut kids = String::new();
         for (dots, text) in pages.values() {
@@ -97,7 +104,7 @@ impl Paper {
             let content = document.add_stream("", content.as_bytes());
             let page = document.add(&format!(
                 "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {} {}] \
-                 /Resources << /Font << /F1 {katakana} 0 R /F2 {hiragana} 0 R >> >> \
+                 /Resources << /Font << {fonts}>> >> \
                  /Contents {content} 0 R >>",
                 SHEET_WIDTH * POINTS_PER_INCH,
                 SHEET_HEIGHT * POINTS_PER_INCH,
@@ -177,7 +184,7 @@ impl Document {
 mod tests {
     use super::super::tests::mark;
     use super::*;
-    use hacchi::printer::Mark;
+    use hacchi::printer::{Mark, Model, Script};
     use std::io::Read;
 
     /// Returns the contents of the streams of a PDF document.
@@ -198,12 +205,17 @@ mod tests {
     /// The document has a page per sheet, with a line for each dot and the codes of the characters as text.
     #[test]
     fn document() {
+        let hiragana = Mark {
+            character_set: CharacterSet { model: Model::Pc8023, script: Script::Hiragana },
+            ..mark(Shape::Character(0xB1), 3, 0)
+        };
         let mut paper = Paper::new();
         paper.extend([
             mark(Shape::Character(b':'), 1, 0),
             mark(Shape::Character(b'!'), 0, 0),
             mark(Shape::Dots(1), 0, 11 * 144),
-            Mark { is_hiragana: true, ..mark(Shape::Character(0xB1), 3, 0) },
+            hiragana,
+            Mark { character_set: Model::Pc8023A_C.into(), ..mark(Shape::Character(b'\\'), 4, 0) },
         ]);
 
         let pdf = paper.pdf();
@@ -212,7 +224,7 @@ mod tests {
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/Count 2"));
         // The fonts of a page are the Type 3 fonts with the ToUnicode maps.
-        let fonts = &text[text.find("/Font << /F1 ").unwrap() + 13..];
+        let fonts = &text[text.find("/Font << /F0 ").unwrap() + 13..];
         let number: usize = fonts[..fonts.find(' ').unwrap()].parse().unwrap();
         let object = &text[text.find(&format!("\n{number} 0 obj\n")).unwrap()..];
         assert!(object[..60].contains("/Subtype /Type3"));
@@ -223,21 +235,24 @@ mod tests {
 
         let streams = streams(&pdf);
         assert!(streams[1].contains("<21> <0021>") && streams[1].contains("<B1> <FF71>"));
+        assert!(streams[1].contains("<5C> <00A5>") && streams[3].contains("<5C> <005C>"));
         // The first page has the 5 dots of the exclamation mark and the 8 dots of the colon, and their text in the
         // order in which it is read. The colon is 0.25 inch from the top and 0.35 inch from the left, and its first
         // dots are in its fourth column, at the third pin.
-        let first = &streams[3];
-        let kana = Mark { is_hiragana: true, ..mark(Shape::Character(0xB1), 3, 0) }.strikes();
+        let first = &streams[4];
+        let kana = hiragana.strikes();
         let kana: u32 = kana.iter().map(|strike| strike.pins.count_ones()).sum();
-        assert_eq!(13 + kana as usize, first.matches(" l\n").count());
+        // The backslash of the PC-8023A-C has 7 dots, in a font of its own.
+        assert_eq!(13 + kana as usize + 7, first.matches(" l\n").count());
+        assert!(first.contains("/F2 9.00 Tf 80.00 Tz"));
         // The hiragana has the code of its katakana in a font of its own.
-        assert!(streams[2].contains("<B1> <3042>") && first.contains("/F2 9.00 Tf 80.00 Tz"));
+        assert!(streams[2].contains("<B1> <3042>") && first.contains("/F1 9.00 Tf 80.00 Tz"));
         assert!(first.contains("28.40 771.50 m 28.40 771.50 l\n"), "{first}");
         let (mark, colon) = (first.find("<21> Tj").unwrap(), first.find("<3A> Tj").unwrap());
         assert!(mark < colon);
-        assert!(first.contains("/F1 9.00 Tf 80.00 Tz 1 0 0 1 25.20 765.00 Tm <3A> Tj"), "{first}");
-        assert_eq!(1, streams[4].matches(" l\n").count());
-        assert!(!streams[4].contains("Tj"));
+        assert!(first.contains("/F0 9.00 Tf 80.00 Tz 1 0 0 1 25.20 765.00 Tm <3A> Tj"), "{first}");
+        assert_eq!(1, streams[5].matches(" l\n").count());
+        assert!(!streams[5].contains("Tj"));
     }
 
     /// A sheet that the paper was fed past without a mark is a blank page between the others.
@@ -248,8 +263,7 @@ mod tests {
         let pdf = paper.pdf();
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
         let streams = streams(&pdf);
-        assert_eq!(1, streams[3].matches(" l\n").count());
-        assert_eq!(0, streams[4].matches(" l\n").count());
-        assert_eq!(1, streams[5].matches(" l\n").count());
+        let dots = streams[1..].iter().map(|page| page.matches(" l\n").count());
+        assert_eq!(vec![1, 0, 1], dots.collect::<Vec<_>>());
     }
 }

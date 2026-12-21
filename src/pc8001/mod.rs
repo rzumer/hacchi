@@ -26,7 +26,7 @@ mod video;
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::monitor::Monitor;
-use crate::printer::Pc8023;
+use crate::printer::{self, Pc8023};
 use crate::serial::Link;
 use crate::speaker::Speaker;
 use board::Board;
@@ -278,10 +278,10 @@ impl Pc8001 {
         self.board.disk_unit()
     }
 
-    /// Connects a printer to the machine. Without one, the BUSY signal reads as active, and N-BASIC waits forever when
-    /// it has something to print.
-    pub fn connect_printer(&mut self) {
-        self.board.connect_printer();
+    /// Connects a printer of the given model to the machine. Without one, the BUSY signal reads as active, and N-BASIC
+    /// waits forever when it has something to print.
+    pub fn connect_printer(&mut self, model: printer::Model) {
+        self.board.connect_printer(model);
     }
 
     /// Disconnects the printer, along with what it has yet to print.
