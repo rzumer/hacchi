@@ -21,6 +21,7 @@ use hacchi::pc8001::{
     monochrome_level, Configuration, Expansion, ModeSwitch, Ram, RamCard, SerialRate,
     RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
+use hacchi::printer::{self, Country};
 use hacchi::serial::Link;
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
@@ -76,8 +77,9 @@ struct Settings {
     monitor: Option<crate::crt::Model>,
     /// Whether the sound of the machine is left out.
     is_muted: bool,
-    /// Whether a printer is connected to the machine.
+    /// Whether a printer is connected to the machine, and its configuration.
     has_printer: bool,
+    printer: printer::Configuration,
     /// Whether a cassette recorder is connected to the machine.
     has_cassette: bool,
     /// Whether the machine has 32 KB of RAM, rather than 16 KB.
@@ -96,8 +98,9 @@ struct Settings {
     /// The model of the disk unit, and whether it has the drives of its expansion.
     disk_unit_model: Model,
     has_disk_unit_expansion: bool,
-    /// Whether a printer is connected to the printer port of the disk unit.
+    /// Whether a printer is connected to the printer port of the disk unit, and its configuration.
     has_disk_unit_printer: bool,
+    disk_unit_printer: printer::Configuration,
     /// The disk in each drive of the disk unit, if it came from an image.
     disks: Vec<Option<SavedDisk>>,
     /// The connection of each serial port, in the order of [`SerialPort::ALL`].
@@ -127,6 +130,7 @@ impl Default for Settings {
             monitor: None,
             is_muted: false,
             has_printer: false,
+            printer: Default::default(),
             has_cassette: false,
             has_32_kb: false,
             expansion: Default::default(),
@@ -138,6 +142,7 @@ impl Default for Settings {
             disk_unit_model: Default::default(),
             has_disk_unit_expansion: false,
             has_disk_unit_printer: false,
+            disk_unit_printer: Default::default(),
             disks: Vec::new(),
             serial_connections: Default::default(),
             has_keycaps: false,
@@ -154,11 +159,13 @@ struct SettingsDraft {
     ram: Ram,
     expansion: ExpansionChoice,
     has_printer: bool,
+    printer: printer::Configuration,
     has_cassette: bool,
     has_disk_unit: bool,
     disk_unit_model: Model,
     has_disk_unit_expansion: bool,
     has_disk_unit_printer: bool,
+    disk_unit_printer: printer::Configuration,
 }
 
 /// The units that can be connected to the expansion bus.
@@ -384,6 +391,7 @@ pub struct App {
     audio: Option<Audio>,
     is_muted: bool,
     has_printer: bool,
+    printer: printer::Configuration,
     has_cassette: bool,
     cassette: Cassette,
     /// The hardware of the machine that stays the same while it runs.
@@ -391,6 +399,7 @@ pub struct App {
     is_cassette_window_open: bool,
     has_disk_unit: bool,
     has_disk_unit_printer: bool,
+    disk_unit_printer: printer::Configuration,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
     /// The image that the disk in each drive was read from or last saved to, if any.
@@ -456,6 +465,7 @@ impl App {
             audio,
             is_muted: settings.is_muted,
             has_printer: settings.has_printer,
+            printer: settings.printer,
             has_cassette: settings.has_cassette,
             configuration: Configuration {
                 ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
@@ -465,6 +475,7 @@ impl App {
             is_cassette_window_open: false,
             has_disk_unit: settings.has_disk_unit,
             has_disk_unit_printer: settings.has_disk_unit_printer,
+            disk_unit_printer: settings.disk_unit_printer,
             printouts: Default::default(),
             disk_unit_model: settings.disk_unit_model,
             has_disk_unit_expansion: settings.has_disk_unit_expansion,
@@ -635,14 +646,18 @@ impl App {
         };
         match files::read(path, |state| machine.load_state(state)) {
             Ok(()) => {
-                self.has_printer = machine.has_printer();
+                let configuration = machine.printer_configuration(PrinterPort::Machine);
+                self.has_printer = configuration.is_some();
+                self.printer = configuration.unwrap_or(self.printer);
                 // The disks of the state come without the names of their images.
                 self.has_disk_unit = machine.disk_unit().is_some();
                 if let Some(unit) = machine.disk_unit() {
                     (self.disk_unit_model, self.has_disk_unit_expansion) =
                         (unit.model(), unit.has_expansion());
                 }
-                self.has_disk_unit_printer = machine.has_disk_unit_printer();
+                let configuration = machine.printer_configuration(PrinterPort::DiskUnit);
+                self.has_disk_unit_printer = configuration.is_some();
+                self.disk_unit_printer = configuration.unwrap_or(self.disk_unit_printer);
                 self.disk_paths = Default::default();
                 self.disk_autosaves = Default::default();
                 // The state has the sample rate of the host that saved it.
@@ -710,11 +725,13 @@ impl App {
             ram: self.configuration.ram,
             expansion: ExpansionChoice::of(self.configuration.expansion),
             has_printer: self.has_printer,
+            printer: self.printer,
             has_cassette: self.has_cassette,
             has_disk_unit: self.has_disk_unit,
             disk_unit_model: self.disk_unit_model,
             has_disk_unit_expansion: self.has_disk_unit_expansion,
             has_disk_unit_printer: self.has_disk_unit_printer,
+            disk_unit_printer: self.disk_unit_printer,
         });
     }
 
@@ -753,6 +770,7 @@ impl App {
             (draft.has_disk_unit, draft.has_disk_unit_printer);
         (self.disk_unit_model, self.has_disk_unit_expansion) =
             (draft.disk_unit_model, draft.has_disk_unit_expansion);
+        (self.printer, self.disk_unit_printer) = (draft.printer, draft.disk_unit_printer);
         self.connect_peripherals();
 
         if !errors.is_empty() {
@@ -811,9 +829,9 @@ impl App {
         self.save_changes(true);
         let firmware = self.roms.disk_unit().filter(|_| self.has_disk_unit && self.has_disk_port());
         let Some(machine) = &mut self.machine else { return };
-        machine.set_printer(self.has_printer);
+        machine.set_printer(self.has_printer.then_some(self.printer));
         machine.set_disk_unit(firmware, self.disk_unit_model, self.has_disk_unit_expansion);
-        machine.set_disk_unit_printer(self.has_disk_unit_printer);
+        machine.set_disk_unit_printer(self.has_disk_unit_printer.then_some(self.disk_unit_printer));
         if machine.disk_unit().is_none() {
             self.disk_paths = Default::default();
             self.disk_autosaves = Default::default();
@@ -1092,7 +1110,9 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut draft.has_printer, "Printer");
-                    ui.weak("PC-8023");
+                    ui.add_enabled_ui(draft.has_printer, |ui| {
+                        configure_printer(ui, "printer", &mut draft.printer);
+                    });
                 });
                 ui.checkbox(&mut draft.has_cassette, "Cassette recorder");
                 // The disk unit needs an expansion unit and its firmware. It is shown unchecked without them, but keeps
@@ -1142,7 +1162,11 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut draft.has_disk_unit_printer, "Printer");
-                            ui.weak("PC-8023 on the disk unit's port");
+                            ui.add_enabled_ui(draft.has_disk_unit_printer, |ui| {
+                                let printer = &mut draft.disk_unit_printer;
+                                configure_printer(ui, "disk unit printer", printer);
+                            });
+                            ui.weak("On the disk unit's port");
                         });
                     });
                 });
@@ -1710,11 +1734,13 @@ impl eframe::App for App {
             monitor: self.crt.monitor,
             is_muted: self.is_muted,
             has_printer: self.has_printer,
+            printer: self.printer,
             has_cassette: self.has_cassette,
             has_32_kb: self.configuration.ram == Ram::Kb32,
             expansion: ExpansionChoice::of(self.configuration.expansion),
             has_disk_unit: self.has_disk_unit,
             has_disk_unit_printer: self.has_disk_unit_printer,
+            disk_unit_printer: self.disk_unit_printer,
             disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
             expansion_rom: self.roms.path(Kind::ExpansionRom).map(Into::into),
             pc8011_proms: self.roms.path(Kind::Pc8011Proms).map(Into::into),
@@ -1761,6 +1787,33 @@ enum DiskAction {
     Save,
     Eject,
     Protect(bool),
+}
+
+/// Shows a choice of the model of a printer and of its country. Another model comes with the country that NEC sets it
+/// for.
+fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configuration) {
+    let model = configuration.model;
+    egui::ComboBox::from_id_salt((id, "model")).selected_text(model.to_string()).show_ui(
+        ui,
+        |ui| {
+            for choice in printer::Model::ALL {
+                if ui.selectable_label(choice == model, choice.to_string()).clicked()
+                    && choice != model
+                {
+                    *configuration = choice.into();
+                }
+            }
+        },
+    );
+    ui.label("Country");
+    egui::ComboBox::from_id_salt((id, "country"))
+        .selected_text(configuration.country.to_string())
+        .width(0.0)
+        .show_ui(ui, |ui| {
+            for choice in Country::ALL {
+                ui.selectable_value(&mut configuration.country, choice, choice.to_string());
+            }
+        });
 }
 
 /// Returns the drives of a model of disk unit (see [`Model`]).
@@ -1935,11 +1988,13 @@ mod tests {
         assert!(window.query_by_label_contains("has 100 bytes, expected").is_none());
     }
 
-    /// A state that is saved by a window restores the machine in another one, with its printer.
+    /// A state that is saved by a window restores the machine in another one, with its printer and the configuration of
+    /// the printer.
     #[test]
     fn states() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         window.state_mut().has_printer = true;
+        window.state_mut().printer = printer::Model::Pc8023A_C.into();
         window.state_mut().connect_peripherals();
         window.run_steps(5);
         let state = window.state_mut().machine.as_mut().unwrap().save_state();
@@ -1952,6 +2007,7 @@ mod tests {
         other.state_mut().is_paused = true;
         other.state_mut().open_roms([path.clone()]);
         assert!(other.state().has_printer);
+        assert_eq!(window.state().printer, other.state().printer);
         assert!(other.state().error.is_none());
         assert!(state == other.state_mut().machine.as_mut().unwrap().save_state());
 
@@ -1963,6 +2019,42 @@ mod tests {
         assert!(other.state().error.is_none());
         other.state_mut().open_roms([path]);
         assert!(other.state().error.is_some());
+    }
+
+    /// The model and the country of the printer are chosen in the settings, and a printer of another configuration
+    /// takes the place of the one that was connected.
+    #[test]
+    fn printer_configurations() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let configuration = |window: &mut Harness<App>| {
+            window.state_mut().machine.as_mut().unwrap().printer_configuration(PrinterPort::Machine)
+        };
+        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().settings_draft.as_mut().unwrap().has_printer = true;
+        window.run_steps(5);
+        click(&mut window, "OK");
+        assert_eq!(Some(printer::Configuration::default()), configuration(&mut window));
+
+        // Another model comes with its own country. The printer of the disk unit has choices of its own.
+        window.state_mut().open_settings(&egui::Context::default());
+        window.run_steps(5);
+        let choose = |window: &mut Harness<App>, from: &str, to: &str| {
+            window.query_all_by_value(from).next().unwrap().scroll_to_me();
+            window.run_steps(20);
+            window.query_all_by_value(from).next().unwrap().click();
+            window.run_steps(5);
+            click(window, to);
+        };
+        choose(&mut window, "PC-8023", "PC-8023A-C");
+        assert_eq!(1, window.query_all_by_value("US").count());
+        assert_eq!(1, window.query_all_by_value("PC-8023").count());
+        choose(&mut window, "US", "SW");
+        click(&mut window, "OK");
+        let expected =
+            printer::Configuration { model: printer::Model::Pc8023A_C, country: Country::Sweden };
+        assert_eq!(Some(expected), configuration(&mut window));
+        assert_eq!(expected, window.state().printer);
+        assert_eq!(printer::Configuration::default(), window.state().disk_unit_printer);
     }
 
     /// The Settings window only changes the machine once its settings are accepted, and stays open if a ROM image
