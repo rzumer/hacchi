@@ -1,14 +1,17 @@
 //! The ROM images of the machine, which have to be provided by the user.
 
 use hacchi::disk_unit;
-use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE, ROM_SIZE, ROM_SOCKETS};
+use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE, ROM_SIZE};
 use std::path::{Path, PathBuf};
+
+/// The size of N-BASIC, which fills the first three ROM sockets of the PC-8001.
+pub const N_BASIC_SIZE: usize = 3 * ROM_SIZE;
 
 /// The contents of a ROM image.
 #[derive(Debug, PartialEq)]
 enum Image {
-    /// The contents of the ROM sockets, starting from address 0, where N-BASIC is.
-    Program(Vec<[u8; ROM_SIZE]>),
+    /// N-BASIC, from address 0.
+    Program(Box<[u8; N_BASIC_SIZE]>),
     /// The contents of the character generator.
     Characters(Box<[u8; CHARACTER_ROM_SIZE]>),
 }
@@ -19,10 +22,7 @@ impl Image {
         if let Ok(characters) = contents.try_into() {
             return Some(Self::Characters(Box::new(characters)));
         }
-
-        let (roms, rest) = contents.as_chunks();
-        (rest.is_empty() && (1..=ROM_SOCKETS).contains(&roms.len()))
-            .then(|| Self::Program(roms.to_vec()))
+        contents.try_into().ok().map(|program| Self::Program(Box::new(program)))
     }
 
     /// Returns whether the image can be of the given kind.
@@ -80,7 +80,7 @@ impl Kind {
     /// Returns the sizes that an image of this kind can have.
     fn sizes(self) -> &'static str {
         match self {
-            Self::Program => "8, 16, 24 or 32 KB",
+            Self::Program => "24 KB",
             Self::Characters | Self::DiskUnit => "2 KB",
             Self::Pc8011Proms => "2, 4, 6 or 8 KB",
         }
@@ -90,7 +90,7 @@ impl Kind {
 /// The images that the machine runs, along with their location.
 #[derive(Default)]
 pub struct Roms {
-    program: Option<(PathBuf, Vec<[u8; ROM_SIZE]>)>,
+    program: Option<(PathBuf, Box<[u8; N_BASIC_SIZE]>)>,
     characters: Option<(PathBuf, Box<[u8; CHARACTER_ROM_SIZE]>)>,
     disk_unit: Option<(PathBuf, Box<[u8; disk_unit::ROM_SIZE]>)>,
     pc8011_proms: Option<(PathBuf, Vec<u8>)>,
@@ -114,10 +114,7 @@ impl Roms {
             .ok_or_else(|| {
                 let (name, sizes) = match expected {
                     Some(kind) => (kind.name(), kind.sizes()),
-                    None => (
-                        "ROM",
-                        "8, 16, 24 or 32 KB for N-BASIC, or 2 KB for the character generator",
-                    ),
+                    None => ("ROM", "24 KB for N-BASIC, or 2 KB for the character generator"),
                 };
                 format!(
                     "Invalid {name}: {} has {}, expected {sizes}.",
@@ -126,7 +123,7 @@ impl Roms {
                 )
             })?;
         match image {
-            Image::Program(roms) => self.program = Some((path.into(), roms)),
+            Image::Program(program) => self.program = Some((path.into(), program)),
             Image::Characters(contents) if expected == Some(Kind::DiskUnit) => {
                 self.disk_unit = Some((path.into(), contents));
             }
@@ -166,8 +163,8 @@ impl Roms {
         self.pc8011_proms.as_ref().map_or(&[], |(_, contents)| contents)
     }
 
-    /// Returns the contents of the ROM sockets and of the character generator, if both are available.
-    pub fn contents(&self) -> Option<(&[[u8; ROM_SIZE]], &[u8; CHARACTER_ROM_SIZE])> {
+    /// Returns N-BASIC and the contents of the character generator, if both are available.
+    pub fn contents(&self) -> Option<(&[u8; N_BASIC_SIZE], &[u8; CHARACTER_ROM_SIZE])> {
         let (_, program) = self.program.as_ref()?;
         let (_, characters) = self.characters.as_ref()?;
         Some((program, characters))
@@ -187,11 +184,10 @@ mod tests {
     fn identification() {
         assert_eq!(Some(Image::Characters(Box::new([1; 0x800]))), Image::new(&[1; 0x800]));
 
-        let mut program = vec![1; 0x2000];
-        program.extend([2; 0x2000]);
-        assert_eq!(Some(Image::Program(vec![[1; 0x2000], [2; 0x2000]])), Image::new(&program));
+        assert_eq!(Some(Image::Program(Box::new([1; 0x6000]))), Image::new(&[1; 0x6000]));
 
-        for size in [0, 0x801, 0x1000, 0x2001, 0xA000] {
+        // The BASIC of the PC-8001mkII has 32 KB.
+        for size in [0, 0x801, 0x1000, 0x2000, 0x6001, 0x8000] {
             assert!(Image::new(&vec![0; size]).is_none(), "{size} bytes");
         }
     }
@@ -208,8 +204,7 @@ mod tests {
         let error = format!("Invalid disk unit ROM: {path} has 2049 bytes, expected 2 KB.");
         assert_eq!(Err(error), roms.open(file.path(), Some(Kind::DiskUnit)));
         let error = format!(
-            "Invalid ROM: {path} has 2049 bytes, expected 8, 16, 24 or 32 KB for N-BASIC, or 2 KB for the character \
-             generator."
+            "Invalid ROM: {path} has 2049 bytes, expected 24 KB for N-BASIC, or 2 KB for the character generator."
         );
         assert_eq!(Err(error), roms.open(file.path(), None));
     }
@@ -235,10 +230,8 @@ mod tests {
         file.write_all(&[0; CHARACTER_ROM_SIZE]).unwrap();
 
         let mut roms = Roms::default();
-        let error = format!(
-            "Invalid N-BASIC ROM: {} has 2 KB, expected 8, 16, 24 or 32 KB.",
-            file.path().display()
-        );
+        let error =
+            format!("Invalid N-BASIC ROM: {} has 2 KB, expected 24 KB.", file.path().display());
         assert_eq!(Err(error), roms.open(file.path(), Some(Kind::Program)));
         assert_eq!(None, roms.path(Kind::Characters));
         assert_eq!(Ok(()), roms.open(file.path(), Some(Kind::Characters)));
