@@ -285,8 +285,6 @@ const RETURN: (usize, usize) = (1, 7);
 ///
 /// Calls the given function after every instruction, with the number of clock cycles since the key was pressed.
 fn run_tape(machine: &mut Pc8001, mut on_step: impl FnMut(&mut Pc8001, u64)) {
-    const CPU_FREQUENCY: u64 = 3_993_600;
-
     let start = machine.elapsed_cycles();
     let mut was_motor_on = false;
     while machine.is_tape_motor_on() || !was_motor_on {
@@ -332,7 +330,7 @@ fn n_basic_cassette() {
     let leader = intervals.iter().position(is_long).unwrap();
     let mark = leader + intervals[leader..].iter().position(|interval| !is_long(interval)).unwrap();
     let data = mark + intervals[mark..].iter().position(is_long).unwrap();
-    let seconds = |from: usize, to: usize| (edges[to] - edges[from]) as f64 / 3_993_600.0;
+    let seconds = |from: usize, to: usize| (edges[to] - edges[from]) as f64 / CPU_FREQUENCY as f64;
     assert!((seconds(leader, mark) - 2.5).abs() < 0.15, "{} s", seconds(leader, mark));
     let ratio = seconds(leader, mark) / seconds(mark, data);
     assert!((ratio - 6.0).abs() < 0.1, "{ratio}");
