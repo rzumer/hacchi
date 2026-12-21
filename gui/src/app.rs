@@ -4,6 +4,7 @@ use crate::audio::Audio;
 use crate::autosave::Autosave;
 use crate::cassette::{self, Cassette};
 use crate::disks;
+use crate::files;
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterSwitch};
@@ -581,7 +582,7 @@ impl App {
                 self.disk_autosaves[drive] = Autosave::default();
                 self.is_disk_window_open = true;
             }
-            Err(error) => self.error = Some(format!("{} cannot be used: {error}.", path.display())),
+            Err(error) => self.error = Some(files::unusable(path, error)),
         }
     }
 
@@ -603,8 +604,8 @@ impl App {
         let dialog = dialog.add_filter("State", &[STATE_EXTENSION]).set_parent(frame);
         let Some(path) = dialog.set_file_name("machine.state").save_file() else { return };
         let Some(machine) = &mut self.machine else { return };
-        if let Err(error) = std::fs::write(&path, machine.save_state()) {
-            self.error = Some(format!("{} cannot be written: {error}.", path.display()));
+        if let Err(error) = files::write(&path, &machine.save_state()) {
+            self.error = Some(error);
         }
     }
 
@@ -616,10 +617,7 @@ impl App {
                 Some("A state can only be loaded once the ROM images are open.".to_string());
             return;
         };
-        let result = std::fs::read(path)
-            .map_err(|error| error.to_string())
-            .and_then(|state| machine.load_state(&state));
-        match result {
+        match files::read(path, |state| machine.load_state(state)) {
             Ok(()) => {
                 self.has_printer = machine.has_printer();
                 // The disks of the state come without the names of their images.
@@ -637,9 +635,7 @@ impl App {
                 }
                 self.is_paused = false;
             }
-            Err(error) => {
-                self.error = Some(format!("{} cannot be used: {error}.", path.display()));
-            }
+            Err(error) => self.error = Some(error),
         }
     }
 
@@ -1463,8 +1459,8 @@ impl App {
         let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
         let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
         let Some(path) = dialog.save_file() else { return };
-        if let Err(error) = std::fs::write(&path, self.printouts[port as usize].paper.pdf()) {
-            self.error = Some(format!("{} cannot be written: {error}.", path.display()));
+        if let Err(error) = files::write(&path, &self.printouts[port as usize].paper.pdf()) {
+            self.error = Some(error);
         }
     }
 

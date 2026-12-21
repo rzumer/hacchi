@@ -1,6 +1,7 @@
 //! The cassette recorder, and the tape images and recordings that it opens and saves.
 
-use crate::autosave::{self, Autosave};
+use crate::autosave::Autosave;
+use crate::files;
 use hacchi::tape::{Recorder, Tape};
 use std::path::{Path, PathBuf};
 
@@ -27,10 +28,8 @@ impl Cassette {
 
     /// Puts the tape of an image in the recorder, at its beginning.
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
-        let tape = std::fs::read(path)
-            .map_err(|error| error.to_string())
-            .and_then(|image| Tape::from_file(&image).map_err(|error| error.to_string()));
-        let tape = tape.map_err(|error| format!("{} cannot be used: {error}.", path.display()))?;
+        let tape =
+            files::read(path, |image| Tape::from_file(image).map_err(|error| error.to_string()))?;
         self.recorder = Recorder::new(tape);
         self.path = Some(path.into());
         self.autosave = Autosave::default();
@@ -53,7 +52,7 @@ impl Cassette {
         } else {
             tape.to_t88()
         };
-        autosave::write(path, &image)?;
+        files::write(path, &image)?;
         self.path = Some(path.into());
         self.recorder.clear_modified();
         self.autosave.set_saved(true);
