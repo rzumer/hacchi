@@ -1,4 +1,4 @@
-use super::clock::Clock;
+use super::clock::CPU_FREQUENCY;
 
 /// The circuit that generates the RESET signal (schematic, p. 2). The values of its resistors and capacitors come from
 /// the parts list.
@@ -43,7 +43,7 @@ impl ResetCircuit {
     const PULSE_EDGES: u32 = Self::edges(20);
 
     const fn edges(microseconds: u64) -> u32 {
-        (Clock::CPU_EDGES_PER_SECOND * microseconds / 1_000_000) as u32
+        (CPU_FREQUENCY * 2 * microseconds / 1_000_000) as u32
     }
 
     pub fn set_button(&mut self, is_pressed: bool) {

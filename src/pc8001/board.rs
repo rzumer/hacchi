@@ -1,6 +1,6 @@
 //! The circuits that connect the CPU to memory and peripherals.
 
-use super::clock::{Clock, Divider};
+use super::clock::{CalendarClock, Divider, VideoClock, CPU_EDGE, CPU_FREQUENCY};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
 use super::memory::Memory;
@@ -111,8 +111,8 @@ pub(super) struct Board {
     keyboard: Keyboard,
     reset: ResetCircuit,
 
-    video_clock: Clock,
-    calendar_clock: Clock,
+    video_clock: VideoClock,
+    calendar_clock: CalendarClock,
     speaker: Speaker,
     /// The number of clock edges after which the serial interface is updated next, which is when the value of the
     /// divider changes.
@@ -166,9 +166,9 @@ impl Board {
             calendar: calendar::Upd1990::default(),
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
-            video_clock: Clock::video(),
-            calendar_clock: Clock::calendar(),
-            speaker: Speaker::new(Clock::CPU_EDGES_PER_SECOND, super::SAMPLE_RATE),
+            video_clock: VideoClock::default(),
+            calendar_clock: CalendarClock::default(),
+            speaker: Speaker::new(CPU_FREQUENCY * 2, super::SAMPLE_RATE),
             serial_edges: 2 * (Divider::PERIOD - 1),
             is_speaker_on: false,
             speaker_edges: 0,
@@ -209,8 +209,9 @@ impl Board {
         if is_transfer_active && !self.dmac.outputs().iow {
             self.transfer_byte();
         }
-        self.video.advance(self.video_clock.tick(), &mut self.crtc, &mut self.monitor);
-        for _ in 0..self.calendar_clock.tick() {
+        let dots = self.video_clock.advance(CPU_EDGE) as u8;
+        self.video.advance(dots, &mut self.crtc, &mut self.monitor);
+        for _ in 0..self.calendar_clock.advance(CPU_EDGE) {
             self.calendar.tick();
         }
 
@@ -516,7 +517,7 @@ impl Board {
     }
 
     pub fn connect_printer(&mut self) {
-        self.printer = Some(Pc8023::selected(Clock::CPU_EDGES_PER_SECOND));
+        self.printer = Some(Pc8023::selected(CPU_FREQUENCY * 2));
     }
 
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
@@ -649,7 +650,6 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pc8001::clock::CPU_FREQUENCY;
     use crate::pc8001::expansion::tests::Driver;
 
     /// Returns a board with a device that drives the given signals on the expansion bus, and whose first ROM socket
