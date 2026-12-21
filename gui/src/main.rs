@@ -15,6 +15,7 @@ mod keycaps;
 mod machine;
 mod printer;
 mod roms;
+mod serial;
 
 use app::App;
 use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
