@@ -10,9 +10,6 @@ pub type Position = (usize, usize);
 /// A key of the PC-8001 that a key of the host stands for, and whether it presses SHIFT along with it.
 pub type Binding = (Position, bool);
 
-pub const SHIFT: Position = (8, 6);
-pub const KANA: Position = (8, 5);
-
 /// The key of the PC-8001 that each key of the host stands for unless the user decides otherwise, and whether it has to
 /// be combined with SHIFT.
 ///
@@ -37,8 +34,8 @@ const DEFAULT_BINDINGS: &[(KeyCode, Position, bool)] = {
         (NumpadEqual, (1, 4), false),
         (NumpadComma, (1, 5), false),
         (NumpadDecimal, (1, 6), false),
-        (Enter, (1, 7), false),
-        (NumpadEnter, (1, 7), false),
+        (Enter, Keyboard::RETURN, false),
+        (NumpadEnter, Keyboard::RETURN, false),
 
         (BracketLeft, (2, 0), false), // @
         (KeyA, (2, 1), false),
@@ -99,15 +96,15 @@ const DEFAULT_BINDINGS: &[(KeyCode, Position, bool)] = {
         (ArrowRight, (8, 2), false),
         (Backspace, (8, 3), false), // INS DEL
         (Delete, (8, 3), false), // INS DEL
-        (AltLeft, (8, 4), false), // GRAPH
-        (AltRight, (8, 4), false), // GRAPH
-        (ShiftLeft, SHIFT, false),
-        (ShiftRight, SHIFT, false),
-        (ControlLeft, (8, 7), false),
-        (ControlRight, (8, 7), false),
+        (AltLeft, Keyboard::GRAPH, false),
+        (AltRight, Keyboard::GRAPH, false),
+        (ShiftLeft, Keyboard::SHIFT, false),
+        (ShiftRight, Keyboard::SHIFT, false),
+        (ControlLeft, Keyboard::CTRL, false),
+        (ControlRight, Keyboard::CTRL, false),
 
-        (End, (9, 0), false), // STOP
-        (Pause, (9, 0), false), // STOP
+        (End, Keyboard::STOP, false),
+        (Pause, Keyboard::STOP, false),
         (F1, (9, 1), false),
         (F2, (9, 2), false),
         (F3, (9, 3), false),
@@ -117,8 +114,8 @@ const DEFAULT_BINDINGS: &[(KeyCode, Position, bool)] = {
         (Escape, (9, 7), false),
 
         // The KANA key stays down until it is pressed again, like Caps Lock.
-        (KanaMode, KANA, false),
-        (CapsLock, KANA, false),
+        (KanaMode, Keyboard::KANA, false),
+        (CapsLock, Keyboard::KANA, false),
 
         // Some keys have two functions on the PC-8001, one of which requires SHIFT.
         (ArrowDown, (8, 1), true),
@@ -254,7 +251,7 @@ impl HostKeyboard {
 
     /// Presses or releases a key, and returns whether the machine has a corresponding one.
     fn set_key(&mut self, key: KeyCode, is_pressed: bool) -> bool {
-        if self.position(key).is_some_and(|(position, _)| position == KANA) {
+        if self.position(key).is_some_and(|(position, _)| position == Keyboard::KANA) {
             self.is_kana_locked ^= is_pressed;
             return true;
         }
@@ -273,16 +270,16 @@ impl HostKeyboard {
     /// held: it then presses that key alone. Home thus gives HOME, and CLR with SHIFT.
     pub fn positions(&self) -> Vec<Position> {
         let bindings: Vec<_> = self.pressed.iter().filter_map(|key| self.position(*key)).collect();
-        let is_shift_held = bindings.contains(&(SHIFT, false));
+        let is_shift_held = bindings.contains(&(Keyboard::SHIFT, false));
         let is_inverted = is_shift_held && bindings.iter().any(|(_, is_shifted)| *is_shifted);
 
         let mut positions: Vec<_> = bindings.iter().map(|(position, _)| *position).collect();
         if is_inverted {
-            positions.retain(|position| *position != SHIFT);
+            positions.retain(|position| *position != Keyboard::SHIFT);
         } else if bindings.iter().any(|(_, is_shifted)| *is_shifted) {
-            positions.push(SHIFT);
+            positions.push(Keyboard::SHIFT);
         }
-        positions.extend(self.is_kana_locked.then_some(KANA));
+        positions.extend(self.is_kana_locked.then_some(Keyboard::KANA));
         positions
     }
 
@@ -320,7 +317,7 @@ mod tests {
             (KeyCode::KeyG, (2, 7)),
             (KeyCode::KeyH, (3, 0)),
             (KeyCode::Backquote, (5, 4)),
-            (KeyCode::End, (9, 0)),
+            (KeyCode::End, Keyboard::STOP),
             (KeyCode::Escape, (9, 7)),
         ] {
             assert_eq!(Some((expected, false)), default_position(key), "{key:?}");
@@ -334,10 +331,10 @@ mod tests {
         let mut host = HostKeyboard::default();
         for (key, is_pressed, expected) in [
             (KeyCode::KeyA, true, &[(2, 1)][..]),
-            (KeyCode::ArrowDown, true, &[(2, 1), (8, 1), SHIFT]),
+            (KeyCode::ArrowDown, true, &[(2, 1), (8, 1), Keyboard::SHIFT]),
             // SHIFT turns the key back into the one that it shares, without SHIFT.
             (KeyCode::ShiftLeft, true, &[(2, 1), (8, 1)]),
-            (KeyCode::ArrowDown, false, &[(2, 1), SHIFT]),
+            (KeyCode::ArrowDown, false, &[(2, 1), Keyboard::SHIFT]),
             (KeyCode::ShiftLeft, false, &[(2, 1)]),
         ] {
             assert!(host.set_key(key, is_pressed));
@@ -353,7 +350,7 @@ mod tests {
     fn kana_lock() {
         let mut host = HostKeyboard::default();
         for (is_pressed, expected) in
-            [(true, &[KANA][..]), (false, &[KANA]), (true, &[]), (false, &[])]
+            [(true, &[Keyboard::KANA][..]), (false, &[Keyboard::KANA]), (true, &[]), (false, &[])]
         {
             assert!(host.set_key(KeyCode::CapsLock, is_pressed));
             assert_eq!(keyboard(expected), host.state([]));
@@ -373,16 +370,22 @@ mod tests {
     #[test]
     fn bindings() {
         let mut host = HostKeyboard::default();
-        assert_eq!(vec![(KeyCode::End, false), (KeyCode::Pause, false)], host.host_keys((9, 0)));
+        assert_eq!(
+            vec![(KeyCode::End, false), (KeyCode::Pause, false)],
+            host.host_keys(Keyboard::STOP)
+        );
 
-        host.bind(KeyCode::F12, Some(((9, 0), false)));
+        host.bind(KeyCode::F12, Some((Keyboard::STOP, false)));
         host.bind(KeyCode::Pause, None);
         host.bind(KeyCode::KeyA, Some(((2, 2), false)));
-        assert_eq!(vec![(KeyCode::End, false), (KeyCode::F12, false)], host.host_keys((9, 0)));
+        assert_eq!(
+            vec![(KeyCode::End, false), (KeyCode::F12, false)],
+            host.host_keys(Keyboard::STOP)
+        );
         assert!(host.host_keys((2, 1)).is_empty());
         assert!(host.set_key(KeyCode::KeyA, true) && host.set_key(KeyCode::F12, true));
         assert!(!host.set_key(KeyCode::Pause, true));
-        assert_eq!(keyboard(&[(2, 2), (9, 0)]), host.state([]));
+        assert_eq!(keyboard(&[(2, 2), Keyboard::STOP]), host.state([]));
 
         host.bind(KeyCode::KeyA, Some(((2, 1), false)));
         assert_eq!(2, host.bindings().len());
@@ -399,7 +402,7 @@ mod tests {
         );
         let mut other = HostKeyboard::default();
         other.set_bindings(host.bindings());
-        assert_eq!(host.host_keys((9, 0)), other.host_keys((9, 0)));
+        assert_eq!(host.host_keys(Keyboard::STOP), other.host_keys(Keyboard::STOP));
     }
 
     /// While a key is awaited for a binding, it is kept instead of being sent to the machine.
