@@ -1,6 +1,6 @@
 //! The instructions written to the chip and the status read from it.
 
-use super::Variant;
+use super::{Parity, Variant};
 
 /// The mode instruction, which follows a reset and defines the format of characters.
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +34,12 @@ impl Mode {
     /// Returns the number of parity bits in a character.
     pub fn parity_length(self) -> u8 {
         self.0 >> 4 & 0x01
+    }
+
+    /// Returns the parity of characters, if they have a parity bit.
+    pub fn parity(self) -> Option<Parity> {
+        let parity = if self.0 & 0x20 != 0 { Parity::Even } else { Parity::Odd };
+        (self.parity_length() != 0).then_some(parity)
     }
 
     /// Returns the parity bit that goes with a character.
