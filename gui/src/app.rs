@@ -99,7 +99,7 @@ struct Settings {
     has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
     key_bindings: Vec<(winit::keyboard::KeyCode, Option<crate::keyboard::Binding>)>,
-    /// The size that each of the other windows had when it was last open, by its title.
+    /// The size that each secondary window had when it was last open, by its title.
     window_sizes: Vec<(String, [f32; 2])>,
 }
 
@@ -398,9 +398,9 @@ pub struct App {
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
     settings_draft: Option<SettingsDraft>,
-    /// Where each of the other windows was opened, by its title, and for how many frames it has been open.
+    /// Where each secondary window was opened, by its title, and for how many frames it has been open.
     window_positions: std::collections::HashMap<&'static str, (egui::Pos2, u8, Vec2)>,
-    /// The size that each of the other windows had when it was last open, by its title, which it opens with again.
+    /// The size that each secondary window had when it was last open, by its title, which it opens with again.
     window_sizes: std::collections::HashMap<String, Vec2>,
     has_keycaps: bool,
     keycaps: Keycaps,
@@ -1009,11 +1009,9 @@ impl App {
     /// accepts them.
     fn show_settings_window(&mut self, ctx: &Context) {
         let Some(mut draft) = self.settings_draft.take() else { return };
-        let mut is_open = true;
         let (mut is_accepted, mut is_cancelled) = (false, false);
-        let placement =
-            self.window_placement(ctx, "Settings", vec2(560.0, 560.0), vec2(400.0, 160.0));
-        let size = show_window(ctx, "Settings", &placement, &mut is_open, |ui| {
+        let (size, min_size) = (vec2(560.0, 560.0), vec2(400.0, 160.0));
+        let mut is_open = self.show_window(ctx, "Settings", size, min_size, true, |_, ui| {
             // The buttons stay in the bottom right corner, in the margins of the window, and the settings scroll
             // above them when the window is too small for all of them.
             let buttons =
@@ -1127,7 +1125,6 @@ impl App {
                 });
             });
         });
-        self.keep_window_size("Settings", size);
 
         // The window stays open if a ROM image could not be used, so that the user can correct it.
         if is_cancelled || is_accepted && self.apply_settings(&draft) {
@@ -1140,7 +1137,7 @@ impl App {
         }
     }
 
-    /// Returns where one of the other windows is placed, and its size. It opens in the middle of the main window, at
+    /// Returns the position and the size of a secondary window. It opens in the middle of the main window, at
     /// the size that it had when it was last open or at the given one, and only becomes visible a few frames later,
     /// once the host has placed it. The size stays the same while it is open, so that the host does not have to
     /// resize it again as the user does. It cannot be smaller than the given minimum, which its contents need.
@@ -1162,11 +1159,33 @@ impl App {
         Placement { position: Some(*position), is_visible: *frames > 2, size: *size, min_size }
     }
 
-    /// Keeps the size that one of the other windows has, for the next time that it opens.
-    fn keep_window_size(&mut self, title: &str, size: Option<Vec2>) {
-        if let Some(size) = size {
-            self.window_sizes.insert(title.to_string(), size);
+    /// Shows a secondary window, such as that of the settings, if `is_open`. Returns whether it is still open, as the
+    /// user can close it.
+    ///
+    /// It has the given size when it first opens, and the size that the user last gave it afterwards. It cannot be
+    /// smaller than `min_size`.
+    fn show_window(
+        &mut self,
+        ctx: &Context,
+        title: &'static str,
+        size: Vec2,
+        min_size: Vec2,
+        mut is_open: bool,
+        add_contents: impl FnOnce(&mut Self, &mut Ui),
+    ) -> bool {
+        if is_open {
+            let placement = self.window_placement(ctx, title, size, min_size);
+            let size = show_viewport(ctx, title, &placement, &mut is_open, |ui| {
+                add_contents(self, ui);
+            });
+            if let Some(size) = size {
+                self.window_sizes.insert(title.to_string(), size);
+            }
         }
+        if !is_open {
+            self.window_positions.remove(title);
+        }
+        is_open
     }
 
     /// Shows the window in which the user changes the keys of the host that stand for those of the machine: a
@@ -1174,26 +1193,25 @@ impl App {
     fn show_layout_window(&mut self, ctx: &Context) {
         const SIZE: Vec2 = vec2(900.0, 420.0);
 
-        let mut is_open = self.is_layout_window_open;
-        let placement = self.window_placement(ctx, "Keyboard layout", SIZE, vec2(600.0, 300.0));
-        let size = show_window(ctx, "Keyboard layout", &placement, &mut is_open, |ui| {
-            let mut keyboard = self.keyboard.borrow_mut();
-            egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
-                ui.add_space(8.0);
-                self.layout_keycaps.show_bindings(ui, &mut keyboard);
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+        let is_open = self.is_layout_window_open;
+        let min_size = vec2(600.0, 300.0);
+        let is_open =
+            self.show_window(ctx, "Keyboard layout", SIZE, min_size, is_open, |app, ui| {
+                let mut keyboard = app.keyboard.borrow_mut();
+                egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
                     ui.add_space(8.0);
-                    if ui.button("Reset to defaults").clicked() {
-                        keyboard.set_bindings([]);
-                    }
+                    app.layout_keycaps.show_bindings(ui, &mut keyboard);
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                        ui.add_space(8.0);
+                        if ui.button("Reset to defaults").clicked() {
+                            keyboard.set_bindings([]);
+                        }
+                    });
                 });
+                app.layout_keycaps.show(ui, &mut keyboard, true);
             });
-            self.layout_keycaps.show(ui, &mut keyboard, true);
-        });
-        self.keep_window_size("Keyboard layout", size);
         if !is_open {
             self.keyboard.borrow_mut().set_capturing(false);
-            self.window_positions.remove("Keyboard layout");
         }
         self.is_layout_window_open = is_open;
     }
@@ -1211,15 +1229,15 @@ impl App {
     /// Shows what a printer has printed, which can be saved or torn off.
     fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame, port: PrinterPort) {
         let title = port.title();
-        let mut is_open =
+        let is_open =
             self.printouts[port as usize].is_window_open && self.is_printer_connected(port);
         // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
         const SIZE: Vec2 = vec2(440.0, 600.0);
-        let placement = self.window_placement(ctx, title, SIZE, vec2(300.0, 300.0));
-        let size = show_window(ctx, title, &placement, &mut is_open, |ui| {
+        let min_size = vec2(300.0, 300.0);
+        let is_open = self.show_window(ctx, title, SIZE, min_size, is_open, |app, ui| {
             ui.horizontal(|ui| {
                 // The control panel: the SEL lamp, which is green while the printer is selected, and the switches.
-                if let Some(machine) = &mut self.machine {
+                if let Some(machine) = &mut app.machine {
                     if let Some(is_selected) = machine.is_printer_selected(port) {
                         let (lamp, _) =
                             ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
@@ -1242,12 +1260,12 @@ impl App {
                         ui.separator();
                     }
                 }
-                ui.add_enabled_ui(!self.printouts[port as usize].paper.is_empty(), |ui| {
+                ui.add_enabled_ui(!app.printouts[port as usize].paper.is_empty(), |ui| {
                     if ui.button("Save…").clicked() {
-                        self.save_paper(frame, port);
+                        app.save_paper(frame, port);
                     }
                     if ui.button("Tear off").clicked() {
-                        self.printouts[port as usize].paper.clear();
+                        app.printouts[port as usize].paper.clear();
                     }
                 });
             });
@@ -1255,31 +1273,26 @@ impl App {
             // A whole sheet fits in the window, and the last one stays in view.
             let height = ui.available_height();
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                self.printouts[port as usize].paper.show(ui, height);
+                app.printouts[port as usize].paper.show(ui, height);
             });
         });
-        self.keep_window_size(title, size);
-        if !is_open {
-            self.window_positions.remove(title);
-        }
         self.printouts[port as usize].is_window_open = is_open;
     }
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let mut is_open = self.is_cassette_window_open && self.has_cassette;
+        let is_open = self.is_cassette_window_open && self.has_cassette;
         const SIZE: Vec2 = vec2(360.0, 110.0);
-        let placement = self.window_placement(ctx, "Cassette recorder", SIZE, SIZE);
-        let size = show_window(ctx, "Cassette recorder", &placement, &mut is_open, |ui| {
+        let is_open = self.show_window(ctx, "Cassette recorder", SIZE, SIZE, is_open, |app, ui| {
             ui.horizontal(|ui| {
-                let modified = if self.cassette.has_changes() { " *" } else { "" };
-                ui.strong(format!("{}{modified}", self.cassette.name()));
+                let modified = if app.cassette.has_changes() { " *" } else { "" };
+                ui.strong(format!("{}{modified}", app.cassette.name()));
                 if ui.button("Open…").clicked() {
                     let dialog = rfd::FileDialog::new().set_title("Open a tape");
                     let dialog =
                         dialog.add_filter("Tape images and recordings", &cassette::EXTENSIONS);
                     if let Some(path) = dialog.set_parent(frame).pick_file() {
-                        self.open_tape(&path);
+                        app.open_tape(&path);
                     }
                 }
                 if ui.button("Save as…").clicked() {
@@ -1290,18 +1303,18 @@ impl App {
                     if let Some(path) =
                         dialog.set_file_name("tape.t88").set_parent(frame).save_file()
                     {
-                        self.error = self.cassette.save(&path).err();
+                        app.error = app.cassette.save(&path).err();
                     }
                 }
                 if ui.button("New tape").clicked() {
-                    self.save_changes(true);
-                    self.cassette.eject();
+                    app.save_changes(true);
+                    app.cassette.eject();
                 }
             });
             ui.separator();
 
             ui.horizontal(|ui| {
-                let recorder = &mut self.cassette.recorder;
+                let recorder = &mut app.cassette.recorder;
                 if ui.button("Rewind").clicked() {
                     recorder.rewind();
                 }
@@ -1313,20 +1326,16 @@ impl App {
                     }
                 }
             });
-            let (position, duration) = self.cassette.times();
+            let (position, duration) = app.cassette.times();
             let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
             // The tape only moves while the machine lets the motor run, which N-BASIC does from the start until its
             // first cassette command ends, and then during each command.
-            let is_motor_on = self.machine.as_ref().is_some_and(Machine::is_tape_motor_on);
+            let is_motor_on = app.machine.as_ref().is_some_and(Machine::is_tape_motor_on);
             ui.horizontal(|ui| {
                 ui.monospace(format!("{} / {}", time(position), time(duration)));
                 ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
             });
         });
-        self.keep_window_size("Cassette recorder", size);
-        if !is_open {
-            self.window_positions.remove("Cassette recorder");
-        }
         self.is_cassette_window_open = is_open;
     }
 
@@ -1337,16 +1346,15 @@ impl App {
         // The window is at least as high as its drives need.
         let min_size = vec2(420.0, 75.0 * drives.max(1) as f32);
 
-        let mut is_open = self.is_disk_window_open;
-        let placement = self.window_placement(ctx, "Disk unit", min_size, min_size);
-        let size = show_window(ctx, "Disk unit", &placement, &mut is_open, |ui| {
+        let is_open = self.is_disk_window_open;
+        let is_open = self.show_window(ctx, "Disk unit", min_size, min_size, is_open, |app, ui| {
             for drive in 0..drives {
                 if drive > 0 {
                     ui.separator();
                 }
-                let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
+                let Some(unit) = app.machine.as_mut().and_then(Machine::disk_unit) else { return };
                 let Some(drive_state) = unit.drive(drive) else { return };
-                let name = match (&self.disk_paths[drive], drive_state.disk()) {
+                let name = match (&app.disk_paths[drive], drive_state.disk()) {
                     (_, None) => "No disk".to_string(),
                     (Some(path), Some(_)) => {
                         path.file_name().unwrap_or_default().to_string_lossy().into_owned()
@@ -1354,7 +1362,7 @@ impl App {
                     (None, Some(_)) => "Disk".to_string(),
                 };
                 let has_changes =
-                    drive_state.is_modified() || self.disk_autosaves[drive].has_changes();
+                    drive_state.is_modified() || app.disk_autosaves[drive].has_changes();
                 let modified = if has_changes { " *" } else { "" };
                 let has_disk = drive_state.disk().is_some();
                 let mut is_protected = drive_state.is_write_protected();
@@ -1383,14 +1391,10 @@ impl App {
                     });
                 });
                 if let Some(action) = action {
-                    self.apply_disk_action(ui.ctx(), drive, action);
+                    app.apply_disk_action(ui.ctx(), drive, action);
                 }
             }
         });
-        self.keep_window_size("Disk unit", size);
-        if !is_open {
-            self.window_positions.remove("Disk unit");
-        }
         self.is_disk_window_open = is_open;
     }
 
@@ -1619,7 +1623,7 @@ impl eframe::App for App {
     }
 }
 
-/// Where one of the other windows is placed, and its size.
+/// The position and the size of a secondary window.
 struct Placement {
     position: Option<egui::Pos2>,
     /// Whether it is shown yet.
@@ -1647,18 +1651,14 @@ fn disk_unit_drives(model: Model) -> &'static str {
 }
 
 /// Shows a window of its own beside the main one, until the user closes it. Where the host cannot open one, it is
-/// shown inside the main window instead. Returns the size that the window has, if it is open.
-fn show_window(
+/// shown inside the main window instead. Returns the size that the window has, if the host tells it.
+fn show_viewport(
     ctx: &Context,
     title: &str,
     placement: &Placement,
     is_open: &mut bool,
     add_contents: impl FnOnce(&mut Ui),
 ) -> Option<Vec2> {
-    if !*is_open {
-        return None;
-    }
-
     let id = egui::ViewportId::from_hash_of(title);
     let builder = egui::ViewportBuilder::default()
         .with_title(title)
@@ -1680,7 +1680,7 @@ fn show_window(
     })
 }
 
-/// Brings one of the other windows to the front, if it is open.
+/// Brings a secondary window to the front, if it is open.
 fn focus_window(ctx: &Context, title: &str) {
     ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(title), ViewportCommand::Focus);
 }
@@ -1770,7 +1770,7 @@ mod tests {
         let placement =
             window.state_mut().window_placement(&ctx, "Printer", vec2(440.0, 600.0), Vec2::ZERO);
         assert_eq!(vec2(440.0, 600.0), placement.size);
-        window.state_mut().keep_window_size("Printer", Some(vec2(300.0, 400.0)));
+        window.state_mut().window_sizes.insert("Printer".to_string(), vec2(300.0, 400.0));
         let placement =
             window.state_mut().window_placement(&ctx, "Printer", vec2(440.0, 600.0), Vec2::ZERO);
         assert_eq!(vec2(300.0, 400.0), placement.size);
