@@ -97,9 +97,9 @@ impl InterruptController {
             self.is_timer_enabled = false;
             self.is_timer_requesting = false;
         }
-        let address = bus.address as u8;
-        let is_writing = bus.iorq && bus.wr;
-        if is_writing && address == TIMER_PORT {
+        let port = bus.port();
+        let is_writing = bus.is_io_write();
+        if is_writing && port == TIMER_PORT {
             self.is_timer_enabled = bus.data & 1 != 0;
             self.is_timer_requesting &= self.is_timer_enabled;
         }
@@ -135,7 +135,7 @@ impl InterruptController {
                 // R7 is the highest request of a chip, which is level 0.
                 requests: levels.reverse_bits(),
                 status: bus.data & 0x0F,
-                ecs: is_writing && address == STATUS_PORT + index as u8,
+                ecs: is_writing && port == STATUS_PORT + index as u8,
                 clock: bus.clock,
                 inte: true,
                 elr: true,

@@ -58,12 +58,12 @@ impl DiskPort {
         }
 
         let access = |bus: &BusOutputs| {
-            let is_selected = bus.iorq && bus.address as u8 & 0xFC == PORTS;
+            let is_selected = bus.port() & 0xFC == PORTS;
             Access {
-                address: bus.address as u8,
+                address: bus.port(),
                 data: bus.data,
-                is_read: is_selected && bus.rd,
-                is_write: is_selected && bus.wr,
+                is_read: is_selected && bus.is_io_read(),
+                is_write: is_selected && bus.is_io_write(),
             }
         };
         let now = access(bus);

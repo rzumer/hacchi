@@ -70,18 +70,15 @@ impl RamCardSlot {
     /// Updates the card after an edge of the clock, given the state of the bus and the one after the previous edge.
     /// Returns the value that it drives on the data bus, if any.
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
-        if bus.iorq && bus.rd && bus.address as u8 == BANK_PORT {
+        if bus.is_io_read() && bus.port() == BANK_PORT {
             return Some(!(u8::from(self.is_readable) << self.jumpers.read_bank));
         }
         if bus.reset {
             (self.is_readable, self.is_writable) = (false, true);
         }
-        // The register takes the data at the end of the write cycle.
-        let is_writing_port =
-            |bus: &BusOutputs| bus.iorq && bus.wr && bus.address as u8 == BANK_PORT;
-        if is_writing_port(previous) && !is_writing_port(bus) {
-            self.is_readable = previous.data & 1 << self.jumpers.read_bank != 0;
-            self.is_writable = previous.data & 1 << (self.jumpers.write_bank + 4) != 0;
+        if let Some((BANK_PORT, data)) = bus.ended_io_write(previous) {
+            self.is_readable = data & 1 << self.jumpers.read_bank != 0;
+            self.is_writable = data & 1 << (self.jumpers.write_bank + 4) != 0;
         }
 
         let address = usize::from(bus.address);

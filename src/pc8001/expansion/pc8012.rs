@@ -70,10 +70,8 @@ impl Device for Pc8012 {
             is_rom_killed |= card.is_rom_killed();
         }
 
-        // The register takes its data at the end of the write cycle.
-        let is_writing = |bus: &BusOutputs| bus.iorq && bus.wr && bus.address as u8 == PROM_PORT;
-        if is_writing(&self.previous) && !is_writing(bus) {
-            self.is_prom_enabled = self.previous.data & 1 == 0;
+        if let Some((PROM_PORT, data)) = bus.ended_io_write(&self.previous) {
+            self.is_prom_enabled = data & 1 == 0;
         }
         if bus.reset {
             self.is_prom_enabled = false;

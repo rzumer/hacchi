@@ -86,6 +86,29 @@ pub struct BusOutputs {
     pub sclock: bool,
 }
 
+impl BusOutputs {
+    /// Returns whether the CPU reads an I/O port: IORQ and RD.
+    fn is_io_read(&self) -> bool {
+        self.iorq && self.rd
+    }
+
+    /// Returns whether the CPU writes an I/O port: IORQ and WR.
+    fn is_io_write(&self) -> bool {
+        self.iorq && self.wr
+    }
+
+    /// Returns the address of an I/O port, of which the expansion units only decode the lower byte.
+    fn port(&self) -> u8 {
+        self.address as u8
+    }
+
+    /// Returns the I/O port that was written and its data, if the write cycle has just ended, given the state of the
+    /// bus after the previous edge. This is when registers take their data.
+    fn ended_io_write(&self, previous: &Self) -> Option<(u8, u8)> {
+        (previous.is_io_write() && !self.is_io_write()).then_some((previous.port(), previous.data))
+    }
+}
+
 /// The signals that devices on the expansion bus drive, with active signals as `true` whatever their level.
 ///
 /// The default value is what the board sees when nothing is connected.
