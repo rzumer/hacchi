@@ -12,6 +12,7 @@ pub mod pc8001;
 pub mod pic;
 pub mod ppi;
 pub mod printer;
+pub mod serial;
 pub mod speaker;
 #[cfg(feature = "state")]
 mod state;
