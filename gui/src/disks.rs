@@ -1,7 +1,7 @@
 //! The disk images that the drives of the disk unit open and save: D88 images, which are also saved, and IMD images,
 //! which are only read.
 
-use crate::autosave;
+use crate::files;
 use hacchi::disk::{d88, imd, Disk};
 use std::path::{Path, PathBuf};
 
@@ -49,7 +49,7 @@ pub fn saved_name(path: Option<&Path>) -> PathBuf {
 /// Saves a disk as an image. If the file already is one, only the tracks that differ are written again.
 pub fn write(path: &Path, disk: &Disk) -> Result<(), String> {
     let image = std::fs::read(path).ok().and_then(|image| d88::update(&image, disk).ok());
-    autosave::write(path, &image.unwrap_or_else(|| d88::write(disk)))
+    files::write(path, &image.unwrap_or_else(|| d88::write(disk)))
 }
 
 #[cfg(test)]

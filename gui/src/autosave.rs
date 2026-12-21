@@ -1,7 +1,5 @@
 //! Saving the changes to disks and tapes to their images, without the user having to ask for it.
 
-use std::path::Path;
-
 /// Decides when to save a disk or a tape that the machine writes to: once writing has paused, so that a series of
 /// writes only makes one.
 #[derive(Clone, Copy, Default)]
@@ -29,20 +27,6 @@ impl Autosave {
     pub fn has_changes(&self) -> bool {
         self.has_changes
     }
-}
-
-/// Writes a file. The previous one stays whole if the program stops in the meantime.
-pub fn write(path: &Path, contents: &[u8]) -> Result<(), String> {
-    // A link stays one, and its target is written.
-    let target = path.canonicalize().unwrap_or(path.into());
-    let mut temporary = target.clone().into_os_string();
-    temporary.push(".tmp");
-    std::fs::write(&temporary, contents)
-        .and_then(|()| std::fs::rename(&temporary, &target))
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&temporary);
-            format!("{} cannot be written: {error}.", path.display())
-        })
 }
 
 #[cfg(test)]
