@@ -5,7 +5,7 @@ use crate::roms::Roms;
 use crate::serial::SerialPort;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{Configuration, ExpansionUnit, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
-use hacchi::printer::{Mark, Pc8023};
+use hacchi::printer::{self, Mark, Pc8023};
 use hacchi::serial::Link;
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
@@ -130,18 +130,21 @@ impl Machine {
         self.pc8001.load_state(state).map_err(|error| error.to_string())
     }
 
-    /// Returns whether a printer is connected to the machine.
-    pub fn has_printer(&mut self) -> bool {
-        self.pc8001.printer().is_some()
+    /// Connects a printer of the given configuration to the machine, or disconnects it if there is none. A printer of
+    /// another configuration is replaced, along with what it has yet to print.
+    pub fn set_printer(&mut self, configuration: Option<printer::Configuration>) {
+        if self.printer_configuration(PrinterPort::Machine) == configuration {
+            return;
+        }
+        self.pc8001.disconnect_printer();
+        if let Some(configuration) = configuration {
+            self.pc8001.connect_printer(configuration);
+        }
     }
 
-    /// Connects a printer to the machine, or disconnects it.
-    pub fn set_printer(&mut self, is_connected: bool) {
-        match (is_connected, self.pc8001.printer().is_some()) {
-            (true, false) => self.pc8001.connect_printer(Default::default()),
-            (false, true) => self.pc8001.disconnect_printer(),
-            _ => {}
-        }
+    /// Returns the configuration of the printer on a port, if one is connected.
+    pub fn printer_configuration(&mut self, port: PrinterPort) -> Option<printer::Configuration> {
+        self.printer(port).map(|printer| printer.configuration())
     }
 
     /// Returns the printer on a port, if one is connected.
@@ -222,13 +225,16 @@ impl Machine {
         self.printer(PrinterPort::DiskUnit).is_some()
     }
 
-    /// Connects a printer to the disk unit, or disconnects it. Without a disk unit, this does nothing.
-    pub fn set_disk_unit_printer(&mut self, is_connected: bool) {
+    /// Connects a printer of the given configuration to the disk unit, or disconnects it if there is none, as
+    /// [`Self::set_printer`] does. Without a disk unit, this does nothing.
+    pub fn set_disk_unit_printer(&mut self, configuration: Option<printer::Configuration>) {
+        if self.printer_configuration(PrinterPort::DiskUnit) == configuration {
+            return;
+        }
         let Some(unit) = self.disk_unit() else { return };
-        match (is_connected, unit.printer().is_some()) {
-            (true, false) => unit.connect_printer(Default::default()),
-            (false, true) => unit.disconnect_printer(),
-            _ => {}
+        unit.disconnect_printer();
+        if let Some(configuration) = configuration {
+            unit.connect_printer(configuration);
         }
     }
 
