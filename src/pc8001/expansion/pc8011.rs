@@ -44,6 +44,7 @@
 use super::interrupts::InterruptController;
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 use crate::pc8001::serial::{SerialInputs, SerialOutputs, SerialRate};
+use crate::serial::Link;
 use crate::usart::{Variant, I8251};
 
 /// The size of the RAM of a PC-8006, and how many of them the unit takes.
@@ -98,6 +99,9 @@ struct SerialChannel {
     rate: SerialRate,
     /// The level of the clock of the channel after the previous edge.
     clock: bool,
+    /// The link that is connected to the connector, if any, which then drives its inputs. It is boxed so that a unit
+    /// with its two channels does not take much more space than the other ones when there is none.
+    link: Option<Box<Link>>,
 }
 
 impl SerialChannel {
@@ -107,14 +111,33 @@ impl SerialChannel {
             inputs: SerialInputs::default(),
             rate,
             clock: false,
+            link: None,
         };
         channel.set_inputs(SerialInputs::default());
         channel
     }
 
-    /// Sets the lines of the connector, whose drivers invert them, as on the serial connector of the PC-8001.
+    /// Sets the lines of the connector while no link is connected.
     fn set_inputs(&mut self, inputs: SerialInputs) {
         self.inputs = inputs;
+        self.update_modem_inputs();
+    }
+
+    /// Connects a link to the connector, or disconnects it.
+    fn set_link(&mut self, link: Option<Box<Link>>) {
+        self.link = link;
+        self.update_modem_inputs();
+    }
+
+    /// Returns the lines of the connector that the unit reads, which come from the link if there is one.
+    fn connector_inputs(&self) -> SerialInputs {
+        self.link.as_deref().map_or(self.inputs, Link::inputs)
+    }
+
+    /// Updates the CTS and DSR inputs of the USART from the lines of the connector, whose drivers invert them, as on
+    /// the serial connector of the PC-8001.
+    fn update_modem_inputs(&mut self) {
+        let inputs = self.connector_inputs();
         self.usart.set_cts(inputs.cts);
         self.usart.set_dsr(inputs.dsr);
     }
@@ -132,14 +155,21 @@ impl SerialChannel {
             SerialRate::Baud600 => periods & 4 != 0,
             SerialRate::Baud300 => periods & 8 != 0,
         };
+        // The link acts after the USART on the same edges, so that the data of each one is sampled before it changes.
         match (self.clock, clock) {
             (false, true) => {
                 self.usart.txc_rising_edge();
-                self.usart.rxc_rising_edge(!self.inputs.rxd);
+                self.usart.rxc_rising_edge(!self.connector_inputs().rxd);
+                if let Some(link) = &mut self.link {
+                    link.rising_edge((&self.usart).into(), self.usart.character_format());
+                }
             }
             (true, false) => {
                 self.usart.txc_falling_edge();
                 self.usart.rxc_falling_edge(false);
+                if let Some(link) = &mut self.link {
+                    link.falling_edge((&self.usart).into(), self.usart.character_format());
+                }
             }
             _ => {}
         }
@@ -272,6 +302,23 @@ impl Pc8011 {
     /// Returns the lines of the connector of a serial channel, from 0, that the unit drives.
     pub fn serial_outputs(&self, channel: usize) -> SerialOutputs {
         self.serial[channel].outputs()
+    }
+
+    /// Connects a link to the connector of a serial channel, from 0, which exchanges bytes with the host at the rate
+    /// of the channel. It drives the lines of the connector instead of [`Self::set_serial_inputs`].
+    pub fn connect_serial_link(&mut self, channel: usize) {
+        self.serial[channel].set_link(Some(Box::default()));
+    }
+
+    /// Disconnects the link of a serial channel, from 0, along with the bytes that it has yet to send or that the host
+    /// has yet to take.
+    pub fn disconnect_serial_link(&mut self, channel: usize) {
+        self.serial[channel].set_link(None);
+    }
+
+    /// Returns the link of a serial channel, from 0, if one is connected, in order to exchange bytes with the machine.
+    pub fn serial_link(&mut self, channel: usize) -> Option<&mut Link> {
+        self.serial[channel].link.as_deref_mut()
     }
 
     pub fn set_parallel_inputs(&mut self, inputs: ParallelInputs) {

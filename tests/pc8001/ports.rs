@@ -6,6 +6,7 @@ use hacchi::pc8001::{
     ExpansionUnit, ModeSwitch, ParallelInputs, ParallelOutputs, Pc8011, RamCard, SerialInputs,
     SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, SERIAL_CHANNELS,
 };
+use hacchi::serial::Link;
 use test_case::test_case;
 
 /// Runs a program, then returns the value of the A register.
@@ -249,6 +250,126 @@ fn serial_loopback(rate: SerialRate, baud_rate: u64) {
     // The byte has 4 bits at 0, as does its start bit.
     let bit_cycles = CPU_FREQUENCY / baud_rate;
     assert!(spacing_cycles.abs_diff(5 * bit_cycles) < bit_cycles / 8, "{spacing_cycles}");
+}
+
+/// Returns a program that sets a USART for 7 data bits with even parity, sends H and i with their eighth bit set and
+/// clear, then stores the two bytes that it receives, and its status, from address C000.
+fn link_program(data_port: u8, control_port: u8) -> Vec<u8> {
+    let wait = |mask| [0xDB, control_port, 0xE6, mask, 0x28, 0xFA]; // IN A, (control_port); AND mask; JR Z, -6
+    [
+        // Asynchronous, 7 data bits, even parity, 1 stop bit and a clock of 16 times the rate, as with INIT%1,&H7A,&H37
+        // in N-BASIC. Then, enable the transmitter and the receiver, and activate RTS and DTR.
+        &out(control_port, 0x7A)[..],
+        &out(control_port, 0x37),
+        &wait(0x01),
+        &out(data_port, 0x80 | b'H'),
+        &wait(0x01),
+        &out(data_port, b'i'),
+        &wait(0x02),
+        &[0xDB, data_port, 0x32, 0x00, 0xC0], // IN A, (data_port); LD (0xC000), A
+        &wait(0x02),
+        &[0xDB, data_port, 0x32, 0x01, 0xC0], // IN A, (data_port); LD (0xC001), A
+        &[0xDB, control_port, 0x32, 0x02, 0xC0, HALT], // IN A, (control_port); LD (0xC002), A
+    ]
+    .concat()
+}
+
+/// Runs a program from [`link_program`] while a link sends 00 and FF to the machine. Returns the time for which the link
+/// has kept the data line of the machine spacing, in CPU clock cycles.
+fn run_link(machine: &mut Pc8001, mut link: impl FnMut(&mut Pc8001) -> &mut Link) -> u64 {
+    link(machine).send(&[0x00, 0xFF]);
+    let mut spacing_cycles = 0;
+    while !machine.cpu().pins.halt.get() {
+        let start = machine.elapsed_cycles();
+        machine.step();
+        // The line is high for a 0.
+        if link(machine).inputs().rxd {
+            spacing_cycles += machine.elapsed_cycles() - start;
+        }
+        assert!(machine.elapsed_cycles() < CPU_FREQUENCY, "nothing was received");
+    }
+
+    // The machine has sent its bytes without their eighth bit, and received those of the link with the parity bit that
+    // it expects. Only 7 bits of FF were sent.
+    assert_eq!(vec![b'H', b'i'], link(machine).take_received());
+    assert_eq!([0x00, 0x7F], [machine.peek(0xC000), machine.peek(0xC001)]);
+    let errors = 0x38;
+    assert_eq!(0, machine.peek(0xC002) & errors, "{:02X}", machine.peek(0xC002));
+    spacing_cycles
+}
+
+/// A link on the serial connector exchanges bytes with the USART at the rate of the jumper, as if it were set for the
+/// same format of characters.
+#[test]
+fn serial_link() {
+    let program = [&out(0x30, 0x20)[..], &link_program(0x20, 0x21)].concat();
+    let mut machine = machine(&program);
+    machine.set_serial_rate(SerialRate::Baud1200);
+    machine.connect_serial_link();
+    let spacing_cycles = run_link(&mut machine, |machine| machine.serial_link().unwrap());
+
+    // 00 has 7 bits at 0, with its start bit and its parity bit, and FF only has its start bit.
+    let bit_cycles = CPU_FREQUENCY / 1200;
+    assert!(spacing_cycles.abs_diff(10 * bit_cycles) < bit_cycles / 8, "{spacing_cycles}");
+
+    // Once the link is gone, the lines are those that were set without it, which are all high here.
+    machine.disconnect_serial_link();
+    assert!(machine.serial_link().is_none());
+}
+
+/// Returns a program that receives a byte, gives the USART a command that turns off RTS or DTR for the time of several
+/// characters, then turns them on again and receives another byte. It stores the first byte, the status of the USART at
+/// the end of the pause and the second byte from address C000.
+fn pause_program(data_port: u8, control_port: u8, pause_command: u8) -> Vec<u8> {
+    #[rustfmt::skip]
+    let receive = |address: u8| [
+        0xDB, control_port, 0xE6, 0x02, 0x28, 0xFA, // IN A, (control_port); AND 2; JR Z, -6
+        0xDB, data_port, 0x32, address, 0xC0,       // IN A, (data_port); LD (0xC000 + address), A
+    ];
+    #[rustfmt::skip]
+    let pause = [
+        0x01, 0x00, 0x20,                     // LD BC, 0x2000
+        0x0B, 0x78, 0xB1, 0x20, 0xFB,         // DEC BC; LD A, B; OR C; JR NZ, -5
+        0xDB, control_port, 0x32, 0x01, 0xC0, // IN A, (control_port); LD (0xC001), A
+    ];
+    [
+        &out(control_port, 0x7A)[..],
+        &out(control_port, 0x37),
+        &receive(0),
+        &out(control_port, pause_command),
+        &pause,
+        &out(control_port, 0x37),
+        &receive(2),
+        &[HALT],
+    ]
+    .concat()
+}
+
+/// Runs a program from [`pause_program`] while a link sends two bytes to the machine, which only receives the second one
+/// after the pause.
+fn run_pause(machine: &mut Pc8001, mut link: impl FnMut(&mut Pc8001) -> &mut Link) {
+    link(machine).send(b"AB");
+    while !machine.cpu().pins.halt.get() {
+        machine.step();
+        assert!(machine.elapsed_cycles() < CPU_FREQUENCY, "nothing was received");
+    }
+    assert_eq!([b'A', b'B'], [0xC000, 0xC002].map(|address| machine.peek(address) & 0x7F));
+    assert_eq!(0, machine.peek(0xC001) & 0x02, "a byte was received during the pause");
+}
+
+/// A program pauses a link by turning off RTS or DTR.
+#[test_case(0x17; "rts")]
+#[test_case(0x35; "dtr")]
+fn serial_link_pause(pause_command: u8) {
+    let program = [&out(0x30, 0x20)[..], &pause_program(0x20, 0x21, pause_command)].concat();
+    let mut machine = machine(&program);
+    machine.set_serial_rate(SerialRate::Baud1200);
+    machine.connect_serial_link();
+    run_pause(&mut machine, |machine| machine.serial_link().unwrap());
+
+    let mut machine = machine_with_pc8011(&pause_program(0xC0, 0xC1, pause_command));
+    pc8011(&mut machine).connect_serial_link(0);
+    run_pause(&mut machine, |machine| pc8011(machine).serial_link(0).unwrap());
 }
 
 /// Sets the time of the calendar, then reads it back. Its inputs are spread over ports 10 and 40.
@@ -774,6 +895,17 @@ fn pc8011_serial_loopback() {
     assert_eq!(0xA5, machine.cpu().registers[SingleRegisterType::A]);
     let outputs = pc8011(&mut machine).serial_outputs(0);
     assert!(outputs.rts && outputs.dtr);
+}
+
+/// A link on the second serial channel exchanges bytes with its USART at the rate of the channel.
+#[test]
+fn pc8011_serial_link() {
+    let mut machine = machine_with_pc8011(&link_program(0xC2, 0xC3));
+    pc8011(&mut machine).connect_serial_link(1);
+    let spacing_cycles = run_link(&mut machine, |machine| pc8011(machine).serial_link(1).unwrap());
+    let bit_cycles = CPU_FREQUENCY / 4800;
+    assert!(spacing_cycles.abs_diff(10 * bit_cycles) < bit_cycles / 8, "{spacing_cycles}");
+    assert!(pc8011(&mut machine).serial_link(0).is_none());
 }
 
 /// Line 8 of the parallel connector asks for an interrupt on level 7 of the first interrupt controller, whose vector

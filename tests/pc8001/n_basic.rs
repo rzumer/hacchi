@@ -375,6 +375,33 @@ fn n_basic_printer() {
     assert_eq!(expected, marks);
 }
 
+/// `TERM` makes the machine a terminal, which displays the bytes of a link and sends what is typed. `CLOAD` turns off RTS
+/// and DTR, as the USART then receives the data of the tape, so that the bytes of the link wait instead of being lost.
+#[ignore]
+#[test]
+fn n_basic_terminal() {
+    let mut machine = boot();
+    machine.connect_serial_link();
+    type_text(&mut machine, "cload \"t\"\n");
+    machine.serial_link().unwrap().send(b"login:");
+    run_frames(&mut machine, 60);
+    assert_eq!(6, machine.serial_link().unwrap().pending_len());
+    let (row, column) = Keyboard::STOP;
+    machine.keyboard().set_key(row, column, true);
+    run_frames(&mut machine, 6);
+    machine.keyboard().set_key(row, column, false);
+    run_frames(&mut machine, 30);
+
+    // 8 data bits, no parity, and a clock of 16 times the rate, which is 300 baud.
+    type_text(&mut machine, "term a,0,1,0\n");
+    run_frames(&mut machine, 60);
+    let screen = read_screen(&machine);
+    assert!(screen.contains("login:"), "unexpected screen:\n{screen}");
+    type_text(&mut machine, "guest\n");
+    run_frames(&mut machine, 30);
+    assert_eq!(b"guest\r"[..], machine.serial_link().unwrap().take_received());
+}
+
 /// A cassette recorder records what `CSAVE` sends. The tape holds the bytes that Enri describes for a program: its
 /// name after ten D3h, then its lines, which end with zeros. It can be written to a T88 image, and `CLOAD` reads the
 /// tape that the image describes.
