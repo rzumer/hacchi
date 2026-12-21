@@ -168,10 +168,13 @@ impl Unit {
 
     /// Puts PROMs with the given contents in the sockets of the unit, from the first one, if it has them.
     pub fn set_proms(&mut self, contents: &[u8]) {
-        assert!(contents.len() <= PC8011_PROM_AREA_SIZE, "the contents of PROMs are too large");
-        if let Unit::Pc8011(unit) = self {
-            unit.proms = contents.to_vec();
-        }
+        let (proms, size) = match self {
+            Unit::Pc8011(unit) => (&mut unit.proms, PC8011_PROM_AREA_SIZE),
+            Unit::Pc8012(unit) | Unit::Pc8013(unit) => (&mut unit.prom, PROM_SIZE),
+            _ => return,
+        };
+        assert!(contents.len() <= size, "the contents of the PROMs are too large");
+        *proms = contents.to_vec();
     }
 
     /// Returns the contents of the PROMs of the unit, which are empty if it has none.
@@ -179,6 +182,7 @@ impl Unit {
     pub fn proms(&self) -> &[u8] {
         match self {
             Unit::Pc8011(unit) => &unit.proms,
+            Unit::Pc8012(unit) | Unit::Pc8013(unit) => &unit.prom,
             _ => &[],
         }
     }
