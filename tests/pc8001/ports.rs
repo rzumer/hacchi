@@ -293,7 +293,6 @@ fn calendar() {
 #[test_case(Ram::Kb16, 0xFF; "16 KB")]
 #[test_case(Ram::Kb32, 0x5A; "32 KB")]
 fn ram(ram: Ram, expected: u8) {
-    let mut rom = [0; ROM_SIZE];
     #[rustfmt::skip]
     let program = [
         0x3E, 0x5A,       // LD A, 0x5A
@@ -303,15 +302,8 @@ fn ram(ram: Ram, expected: u8) {
         0x32, 0x00, 0xC0, // LD (0xC000), A
         HALT,
     ];
-    rom[..program.len()].copy_from_slice(&program);
     let configuration = Configuration { ram, ..Configuration::default() };
-    let mut machine = Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0; CHARACTER_ROM_SIZE],
-        configuration,
-    );
-    machine.step();
-    machine.step();
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     run_until_halt(&mut machine);
     assert_eq!(expected, machine.peek(0xC000));
     assert_eq!(expected, machine.peek(0x8000));
@@ -367,18 +359,9 @@ fn reset_button() {
 
 /// Runs a program on a machine with a PC-8033, and returns the value of the A register.
 fn run_with_pc8033(program: &[u8]) -> u8 {
-    let mut rom = [0; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(program);
     let configuration =
         Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };
-    let mut machine = Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0; CHARACTER_ROM_SIZE],
-        configuration,
-    );
-    machine.step();
-    machine.step();
-    run(&mut machine)
+    run(&mut machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], configuration))
 }
 
 /// The PC-8033 activates EXTON, which clears bit 3 of port 40.
@@ -435,19 +418,13 @@ fn pc8012_ram_card() {
         0x3A, 0x00, 0x10, // LD A, (0x1000)
         HALT,
     ];
-    let mut rom = [0; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
     let mut ram_cards = [None; PC8012_SLOTS];
     ram_cards[0] = Some(RamCard::bank(0));
     let configuration = Configuration {
         expansion: Some(Expansion::Pc8012 { ram_cards }),
         ..Configuration::default()
     };
-    let mut machine = Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0; CHARACTER_ROM_SIZE],
-        configuration,
-    );
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     let registers = |machine: &Pc8001| {
         let registers = &machine.cpu().registers;
         [SingleRegisterType::A, SingleRegisterType::B, SingleRegisterType::C]
@@ -476,19 +453,13 @@ fn pc8011_memory_modes() {
         0x3A, 0x00, 0x10, // LD A, (0x1000)
         HALT,
     ];
-    let mut rom = [0; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
     let expansion = Expansion::Pc8011 {
         mode_switch: ModeSwitch::default(),
         memory_packs: 2,
         serial_rates: Default::default(),
     };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
-    let mut machine = Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0; CHARACTER_ROM_SIZE],
-        configuration,
-    );
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     run_until_halt(&mut machine);
     let registers = &machine.cpu().registers;
     assert_eq!((0x00, 0x5A), (registers[SingleRegisterType::A], registers[SingleRegisterType::B]));
@@ -594,19 +565,13 @@ fn pc8011_memory_packs() {
         0x3A, 0x00, 0x40, // LD A, (0x4000)
         HALT,
     ];
-    let mut rom = [0; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
     let expansion = Expansion::Pc8011 {
         mode_switch: ModeSwitch::default(),
         memory_packs: 1,
         serial_rates: Default::default(),
     };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
-    let mut machine = Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0; CHARACTER_ROM_SIZE],
-        configuration,
-    );
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     run_until_halt(&mut machine);
     let registers = &machine.cpu().registers;
     assert_eq!((0xFF, 0x5A), (registers[SingleRegisterType::A], registers[SingleRegisterType::B]));
@@ -716,14 +681,8 @@ fn real_time_interrupt(
     expected: std::ops::RangeInclusive<u8>,
 ) {
     let (program, idle) = interrupt_counter(vector, status);
-    let mut rom = [0; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
-    let mut machine = Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0; CHARACTER_ROM_SIZE],
-        configuration,
-    );
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     // A tenth of a second, from the end of the reset at power-on and of the setup.
     while machine.cpu().registers[RegisterPairType::PC] != idle {
         machine.step();
@@ -737,19 +696,13 @@ fn real_time_interrupt(
 
 /// Returns a machine with a PC-8011, about to run the given program.
 fn machine_with_pc8011(program: &[u8]) -> Pc8001 {
-    let mut rom = [0; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(program);
     let expansion = Expansion::Pc8011 {
         mode_switch: ModeSwitch::default(),
         memory_packs: 0,
         serial_rates: [SerialRate::Baud4800; SERIAL_CHANNELS],
     };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
-    Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0; CHARACTER_ROM_SIZE],
-        configuration,
-    )
+    machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], configuration)
 }
 
 /// Returns the PC-8011 on the expansion bus of a machine.

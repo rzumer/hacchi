@@ -30,9 +30,20 @@ fn machine(program: &[u8]) -> Pc8001 {
 /// Returns a machine that is about to run the given program from address 0, with the given contents in its character
 /// generator.
 fn machine_with_characters(program: &[u8], characters: &[u8; CHARACTER_ROM_SIZE]) -> Pc8001 {
+    machine_with_configuration(program, characters, Configuration::default())
+}
+
+/// Returns a machine with the given configuration that is about to run the given program from address 0, with the given
+/// contents in its character generator.
+fn machine_with_configuration(
+    program: &[u8],
+    characters: &[u8; CHARACTER_ROM_SIZE],
+    configuration: Configuration,
+) -> Pc8001 {
     let mut rom = [0; ROM_SIZE];
     rom[..program.len()].copy_from_slice(program);
-    let mut machine = Pc8001::new([Some(&rom), None, None, None], characters);
+    let roms = [Some(&rom), None, None, None];
+    let mut machine = Pc8001::with_configuration(roms, characters, configuration);
     // The power-on reset is followed by a short reset pulse, which the first opcode fetch triggers.
     machine.step();
     machine.step();
