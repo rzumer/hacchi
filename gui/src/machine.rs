@@ -39,7 +39,8 @@ impl Machine {
             *socket = Some(rom);
         }
 
-        let pc8001 = Pc8001::with_configuration(sockets, characters, configuration);
+        let mut pc8001 = Pc8001::with_configuration(sockets, characters, configuration);
+        pc8001.set_expansion_proms(roms.pc8011_proms());
         Some(Self { pc8001, last_update: now, delay: 0.0 })
     }
 

@@ -79,6 +79,8 @@ struct Settings {
     /// Whether a disk unit is connected to the expansion unit, and the location of its firmware.
     has_disk_unit: bool,
     disk_unit_rom: Option<PathBuf>,
+    /// The location of the contents of the PROMs of a PC-8011.
+    pc8011_proms: Option<PathBuf>,
     /// The model of the disk unit, and whether it has the drives of its expansion.
     disk_unit_model: Model,
     has_disk_unit_expansion: bool,
@@ -116,6 +118,7 @@ impl Default for Settings {
             expansion: Default::default(),
             has_disk_unit: false,
             disk_unit_rom: None,
+            pc8011_proms: None,
             disk_unit_model: Default::default(),
             has_disk_unit_expansion: false,
             has_disk_unit_printer: false,
@@ -130,7 +133,7 @@ impl Default for Settings {
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
 struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
-    rom_paths: [String; 3],
+    rom_paths: [String; 4],
     ram: Ram,
     expansion: ExpansionChoice,
     has_printer: bool,
@@ -467,10 +470,14 @@ impl App {
             error: None,
         };
         app.keyboard.borrow_mut().set_bindings(settings.key_bindings);
-        // The firmware of the disk unit cannot be told from the character generator by its size.
-        if let Some(path) = settings.disk_unit_rom {
-            app.error = app.roms.open(&path, Some(Kind::DiskUnit)).err();
-        }
+        // These images cannot be told from those of the PC-8001 by their size.
+        let images =
+            [(Kind::DiskUnit, settings.disk_unit_rom), (Kind::Pc8011Proms, settings.pc8011_proms)];
+        let errors: Vec<_> = images
+            .into_iter()
+            .filter_map(|(kind, path)| app.roms.open(&path?, Some(kind)).err())
+            .collect();
+        app.error = (!errors.is_empty()).then(|| errors.join("\n"));
         app.open_roms(settings.roms.into_iter().chain(roms));
         app.restore_disks(settings.disks);
         app
@@ -1532,6 +1539,7 @@ impl eframe::App for App {
             has_disk_unit: self.has_disk_unit,
             has_disk_unit_printer: self.has_disk_unit_printer,
             disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
+            pc8011_proms: self.roms.path(Kind::Pc8011Proms).map(Into::into),
             disk_unit_model: self.disk_unit_model,
             has_disk_unit_expansion: self.has_disk_unit_expansion,
             disks: self.saved_disks(),
@@ -1782,7 +1790,7 @@ mod tests {
 
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths = [path(&program), path(&font), String::new()];
+        draft.rom_paths = [path(&program), path(&font), String::new(), String::new()];
         draft.has_printer = true;
         window.run_steps(5);
         click(&mut window, "Cancel");
@@ -1790,7 +1798,7 @@ mod tests {
 
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths = [path(&font), path(&font), String::new()];
+        draft.rom_paths = [path(&font), path(&font), String::new(), String::new()];
         draft.has_printer = true;
         window.run_steps(5);
         click(&mut window, "OK");
@@ -1838,7 +1846,7 @@ mod tests {
             click(&mut window, "Machine");
         }
         click(&mut window, "Settings…");
-        assert_eq!(3, window.query_all_by_label("Browse…").count());
+        assert_eq!(4, window.query_all_by_label("Browse…").count());
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
 
