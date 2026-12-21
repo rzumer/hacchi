@@ -142,8 +142,15 @@ impl Monitor {
             return;
         }
 
-        // Both ends of the picture may be reached in the middle of these dots.
         let position = self.phase as usize;
+        // Most of the time, these are the 8 dots of a character in the middle of the picture.
+        let column = position.checked_sub(Self::LEFT).filter(|column| column + 8 <= Self::WIDTH);
+        if let (Some(column), Ok(colors)) = (column, <&[u8; 8]>::try_from(colors)) {
+            self.picture[row * Self::WIDTH + column..][..8].copy_from_slice(colors);
+            return;
+        }
+
+        // Both ends of the picture may be reached in the middle of these dots.
         let hidden_dots = Self::LEFT.saturating_sub(position).min(colors.len());
         let column = (position + hidden_dots).saturating_sub(Self::LEFT).min(Self::WIDTH);
         let line = &mut self.picture[row * Self::WIDTH + column..(row + 1) * Self::WIDTH];
