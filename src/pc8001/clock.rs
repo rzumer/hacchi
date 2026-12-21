@@ -7,9 +7,11 @@
 /// DMA requests), or are read at a time that has no relation with them anyway.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Clock {
-    /// The frequency of this clock, in the same unit as that of the CPU clock edges.
-    frequency: u64,
-    /// The position within the current period, as a fraction of the frequency of the CPU clock edges.
+    /// The number of whole periods in an edge of the CPU clock.
+    periods: u8,
+    /// The rest of the periods in an edge of the CPU clock, as a fraction of the frequency of these edges.
+    remainder: u64,
+    /// The position within the current period, as the same fraction.
     phase: u64,
 }
 
@@ -30,24 +32,32 @@ impl Clock {
     /// Returns the clock of the video circuits, which has its own crystal (X2) at 14.31818 MHz. This is 4 times the
     /// frequency of the color subcarrier in the NTSC standard (315 / 88 MHz).
     pub fn video() -> Self {
-        Self { frequency: 4 * 315_000_000 * Self::UNITS_PER_HERTZ / 88, phase: 0 }
+        Self::new(4 * 315_000_000 * Self::UNITS_PER_HERTZ / 88)
     }
 
     /// Returns the clock of the calendar, which has its own crystal (X3) at 32.768 kHz.
     pub fn calendar() -> Self {
-        Self { frequency: 32_768 * Self::UNITS_PER_HERTZ, phase: 0 }
+        Self::new(32_768 * Self::UNITS_PER_HERTZ)
+    }
+
+    /// Returns a clock with the given frequency, in the same unit as that of the CPU clock edges.
+    fn new(frequency: u64) -> Self {
+        Self {
+            periods: (frequency / Self::CPU_EDGES) as u8,
+            remainder: frequency % Self::CPU_EDGES,
+            phase: 0,
+        }
     }
 
     /// Advances to the next edge of the CPU clock, and returns the number of periods that have elapsed.
     pub fn tick(&mut self) -> u8 {
-        self.phase += self.frequency;
-        let mut periods = 0;
-        while self.phase >= Self::CPU_EDGES {
+        self.phase += self.remainder;
+        let is_over = self.phase >= Self::CPU_EDGES;
+        if is_over {
             self.phase -= Self::CPU_EDGES;
-            periods += 1;
         }
 
-        periods
+        self.periods + u8::from(is_over)
     }
 }
 
