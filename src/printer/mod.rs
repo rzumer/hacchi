@@ -5,6 +5,7 @@
 //! Computer History Museum 102803203), whose pages are the ones given here. The Japanese model has the same codes
 //! and switches (PC-Techknow 8000, System Soft, 1982, pp. 113-115).
 
+use crate::clock::{Duration, MICROSECOND, MILLISECOND, SECOND};
 use std::collections::VecDeque;
 
 mod font;
@@ -170,8 +171,8 @@ enum Command {
 #[derive(Clone)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Operation {
-    /// The number of periods of the input rate that the head or the paper moves for.
-    periods: u64,
+    /// The duration of the movement of the head or of the paper.
+    duration: Duration,
     /// The mark that the head then makes, if any.
     mark: Option<Mark>,
 }
@@ -187,14 +188,12 @@ struct Operation {
 /// Characters and images go to the paper as [`Mark`]s, at the times when the head makes them.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8023 {
-    input_rate: u64,
     /// The last state of DATA STROBE, which is unknown until the printer is first told about it.
     is_strobe_active: Option<bool>,
-    /// The number of periods of the input rate until the end of the ACK pulse, which only begins once the last
-    /// [`Self::ack_periods`] of them remain.
-    ack_periods_left: u64,
-    /// The number of periods until the printer shows that its buffer is full.
-    full_periods_left: u64,
+    /// The time until the end of the ACK pulse, which only begins once [`Self::ACK_DURATION`] remains.
+    ack_time_left: Duration,
+    /// The time until the printer shows that its buffer is full.
+    full_time_left: Duration,
     /// Whether the printer is selected, and whether it has stopped printing the bytes that it received while it was
     /// selected.
     is_selected: bool,
@@ -236,6 +235,41 @@ pub struct Pc8023 {
     printed: Vec<Mark>,
 }
 
+impl Default for Pc8023 {
+    /// Returns a printer that was just turned on. It is not selected until its SEL switch is pressed (p. 37).
+    fn default() -> Self {
+        Self {
+            is_strobe_active: None,
+            ack_time_left: 0,
+            full_time_left: 0,
+            is_selected: false,
+            is_paused: false,
+            is_line_feed_requested: false,
+            buffer: VecDeque::new(),
+            command: Command::None,
+            pitch: Pitch::Pica,
+            is_enlarged: false,
+            is_enhanced: false,
+            is_underlined: false,
+            is_graphic: false,
+            is_hiragana: false,
+            is_incremental: false,
+            line_spacing: Self::LINE_SPACING,
+            is_reverse: false,
+            margin: 0,
+            tabs: vec![],
+            format: Self::default_format(),
+            line: vec![],
+            x: 0,
+            y: 0,
+            form_line: 0,
+            head: 0,
+            operations: VecDeque::new(),
+            printed: vec![],
+        }
+    }
+}
+
 impl Pc8023 {
     /// The unit of horizontal positions, in which the dots of every pitch are a whole number apart: 80, 96, 136 and
     /// 160 per inch.
@@ -249,14 +283,14 @@ impl Pc8023 {
     pub const FORM_LENGTH: usize = 66;
     pub const LINE_SPACING: u32 = Self::FEED_UNITS_PER_INCH / 6;
 
-    /// The delay between the beginning of the strobe and the ACK pulse, in microseconds. The manual gives it as
-    /// 0.1 to 0.5 ms (p. 59), of which this is the middle.
-    const ACK_DELAY: u64 = 300;
-    /// The duration of the ACK pulse in microseconds (p. 56).
-    const ACK_DURATION: u64 = 7;
+    /// The delay between the beginning of the strobe and the ACK pulse. The manual gives it as 0.1 to 0.5 ms (p. 59),
+    /// of which this is the middle.
+    const ACK_DELAY: Duration = 300 * MICROSECOND;
+    /// The duration of the ACK pulse (p. 56).
+    const ACK_DURATION: Duration = 7 * MICROSECOND;
     /// The delay between the beginning of the strobe of the byte that fills the buffer and the time when the
-    /// printer shows it, in microseconds. The manual gives it as 0.2 to 1 ms (p. 59), of which this is the middle.
-    const FULL_DELAY: u64 = 600;
+    /// printer shows it. The manual gives it as 0.2 to 1 ms (p. 59), of which this is the middle.
+    const FULL_DELAY: Duration = 600 * MICROSECOND;
     /// The size of the buffer in bytes. NEC's manual does not give it, so it is that of the C.Itoh 8510A, a printer
     /// with the same commands and mechanism (User's Manual, November 1982, p. 21).
     const BUFFER_SIZE: usize = 1024;
@@ -265,8 +299,8 @@ impl Pc8023 {
     /// per second (p. 1), which are 10 inches at 10 characters per inch. The head is taken to move at this speed for
     /// every pitch, and when it passes over blank paper.
     const HEAD_SPEED: u64 = 10 * Self::UNITS_PER_INCH as u64;
-    /// The time that a line feed of 1/6 inch takes, in milliseconds, which the manual gives as a maximum (p. 2).
-    const LINE_FEED_DURATION: u64 = 100;
+    /// The duration of a line feed of 1/6 inch, which the manual gives as 100 ms at most (p. 2).
+    const LINE_FEED_DURATION: Duration = 100 * MILLISECOND;
 
     /// The number of tab stops that can be set (p. 49).
     const MAX_TABS: usize = 16;
@@ -303,46 +337,11 @@ impl Pc8023 {
     const FEED: u8 = 0x1F;
 
     /// Returns a printer that was just turned on and then selected with its SEL switch, ready to print what a computer
-    /// sends it, whose inputs are given at `input_rate`, in Hz.
-    pub fn selected(input_rate: u64) -> Self {
-        let mut printer = Self::new(input_rate);
+    /// sends it.
+    pub fn selected() -> Self {
+        let mut printer = Self::default();
         printer.press_select();
         printer
-    }
-
-    /// Returns a printer that was just turned on, whose inputs are given at `input_rate`, in Hz. It is not selected
-    /// until its SEL switch is pressed (p. 37).
-    pub fn new(input_rate: u64) -> Self {
-        Self {
-            input_rate,
-            is_strobe_active: None,
-            ack_periods_left: 0,
-            full_periods_left: 0,
-            is_selected: false,
-            is_paused: false,
-            is_line_feed_requested: false,
-            buffer: VecDeque::new(),
-            command: Command::None,
-            pitch: Pitch::Pica,
-            is_enlarged: false,
-            is_enhanced: false,
-            is_underlined: false,
-            is_graphic: false,
-            is_hiragana: false,
-            is_incremental: false,
-            line_spacing: Self::LINE_SPACING,
-            is_reverse: false,
-            margin: 0,
-            tabs: vec![],
-            format: Self::default_format(),
-            line: vec![],
-            x: 0,
-            y: 0,
-            form_line: 0,
-            head: 0,
-            operations: VecDeque::new(),
-            printed: vec![],
-        }
     }
 
     /// Returns the format that the printer has until one is loaded: channel 2 every 6 lines from the top of the
@@ -376,7 +375,7 @@ impl Pc8023 {
     pub fn press_select(&mut self) {
         self.is_selected = !self.is_selected;
         if self.is_selected {
-            self.ack_periods_left = self.ack_periods();
+            self.ack_time_left = Self::ACK_DURATION;
             self.is_paused = false;
         }
     }
@@ -407,10 +406,11 @@ impl Pc8023 {
         self.is_selected
     }
 
-    /// Receives the state of the data lines and of DATA STROBE for one period of the input rate.
-    pub fn tick(&mut self, data: u8, is_strobe_active: bool) {
-        self.ack_periods_left = self.ack_periods_left.saturating_sub(1);
-        self.full_periods_left = self.full_periods_left.saturating_sub(1);
+    /// Lets time pass, then samples the data lines and DATA STROBE.
+    pub fn advance(&mut self, duration: Duration, data: u8, is_strobe_active: bool) {
+        self.ack_time_left = self.ack_time_left.saturating_sub(duration);
+        self.full_time_left = self.full_time_left.saturating_sub(duration);
+        self.operate(duration);
 
         let was_strobe_active = self.is_strobe_active.replace(is_strobe_active);
         if was_strobe_active == Some(false) && is_strobe_active {
@@ -420,37 +420,16 @@ impl Pc8023 {
                 self.press_select();
             } else if !self.is_busy_after_strobe() {
                 self.buffer.push_back(data);
-                self.ack_periods_left = self.periods(Self::ACK_DELAY) + self.ack_periods();
+                self.ack_time_left = Self::ACK_DELAY + Self::ACK_DURATION;
                 // The printer may accept one more byte before it shows that the buffer is full.
                 if self.buffer.len() == Self::BUFFER_SIZE {
-                    self.full_periods_left = self.periods(Self::FULL_DELAY);
+                    self.full_time_left = Self::FULL_DELAY;
                 }
             }
         }
 
-        // A deselected printer pauses if the LF switch was pressed while it has bytes left, and forgets that request
-        // otherwise once it is done.
-        if !self.is_selected && !self.is_paused {
-            let is_requested = std::mem::take(&mut self.is_line_feed_requested);
-            self.is_paused = is_requested && !self.buffer.is_empty();
-        }
-
-        self.operate();
-        // The printer reads its buffer whenever its mechanism has nothing left to do.
-        while self.operations.is_empty() && !self.is_paused {
-            let Some(byte) = self.buffer.pop_front() else { break };
-            self.read(byte);
-        }
-    }
-
-    /// Returns the number of periods of the input rate in the given number of microseconds.
-    fn periods(&self, microseconds: u64) -> u64 {
-        (self.input_rate * microseconds).div_ceil(1_000_000)
-    }
-
-    /// Returns the duration of the ACK pulse in periods of the input rate.
-    fn ack_periods(&self) -> u64 {
-        self.periods(Self::ACK_DURATION)
+        // The printer can read a new byte right away.
+        self.operate(0);
     }
 
     /// Returns whether the printer is busy for a reason other than the strobe itself.
@@ -458,8 +437,8 @@ impl Pc8023 {
     /// The printer is busy from the strobe to the beginning of ACK. Once its buffer is full, it stops being busy
     /// then as for any byte, and becomes busy again a little later, until there is room (p. 59).
     fn is_busy_after_strobe(&self) -> bool {
-        let is_full = self.buffer.len() >= Self::BUFFER_SIZE && self.full_periods_left == 0;
-        !self.is_selected || self.ack_periods_left > self.ack_periods() || is_full
+        let is_full = self.buffer.len() >= Self::BUFFER_SIZE && self.full_time_left == 0;
+        !self.is_selected || self.ack_time_left > Self::ACK_DURATION || is_full
     }
 
     /// Returns whether INPUT BUSY is active, which means that the printer cannot receive a byte. The printer takes
@@ -470,7 +449,7 @@ impl Pc8023 {
 
     /// Returns whether ACK is active.
     pub fn is_acknowledging(&self) -> bool {
-        (1..=self.ack_periods()).contains(&self.ack_periods_left)
+        (1..=Self::ACK_DURATION).contains(&self.ack_time_left)
     }
 
     /// Removes and returns the marks made since the last call, in the order in which the head made them.
@@ -478,16 +457,30 @@ impl Pc8023 {
         std::mem::take(&mut self.printed)
     }
 
-    /// Moves the mechanism for one period of the input rate.
-    fn operate(&mut self) {
-        if let Some(operation) = self.operations.front_mut() {
-            operation.periods = operation.periods.saturating_sub(1);
+    /// Runs the mechanism for the given time. The printer reads its buffer whenever the mechanism has nothing left to do.
+    fn operate(&mut self, mut duration: Duration) {
+        // A deselected printer pauses if the LF switch was pressed while it has bytes left, and forgets that request
+        // otherwise once it is done.
+        if !self.is_selected && !self.is_paused {
+            let is_requested = std::mem::take(&mut self.is_line_feed_requested);
+            self.is_paused = is_requested && !self.buffer.is_empty();
         }
-        while let Some(operation) =
-            self.operations.front().filter(|operation| operation.periods == 0)
-        {
-            self.printed.extend(operation.mark);
-            self.operations.pop_front();
+
+        loop {
+            while let Some(operation) = self.operations.front_mut() {
+                if operation.duration > duration {
+                    operation.duration -= duration;
+                    return;
+                }
+                duration -= operation.duration;
+                self.printed.extend(operation.mark);
+                self.operations.pop_front();
+            }
+            if self.is_paused {
+                return;
+            }
+            let Some(byte) = self.buffer.pop_front() else { return };
+            self.read(byte);
         }
     }
 
@@ -804,8 +797,8 @@ impl Pc8023 {
     /// Moves the head to the given position.
     fn move_head(&mut self, x: u32) {
         let distance = u64::from(self.head.abs_diff(x));
-        let periods = (distance * self.input_rate).div_ceil(Self::HEAD_SPEED);
-        self.operations.push_back(Operation { periods, mark: None });
+        let duration = distance * SECOND / Self::HEAD_SPEED;
+        self.operations.push_back(Operation { duration, mark: None });
         self.head = x;
     }
 
@@ -859,9 +852,8 @@ impl Pc8023 {
     /// Moves the paper by the given number of lines of the current spacing, in the current direction.
     fn feed(&mut self, lines: usize) {
         let distance = lines as u64 * u64::from(self.line_spacing);
-        let periods = distance * self.input_rate * Self::LINE_FEED_DURATION
-            / (1000 * u64::from(Self::LINE_SPACING));
-        self.operations.push_back(Operation { periods, mark: None });
+        let duration = distance * Self::LINE_FEED_DURATION / u64::from(Self::LINE_SPACING);
+        self.operations.push_back(Operation { duration, mark: None });
         let distance = i32::try_from(distance).unwrap_or(i32::MAX);
         self.y += if self.is_reverse { -distance } else { distance };
     }
@@ -870,27 +862,30 @@ impl Pc8023 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock;
 
+    /// The sampling rate of the inputs in Hz.
     const RATE: u64 = 1_000_000;
+    const PERIOD: Duration = clock::period(RATE, 1);
     const PICA: u32 = Pc8023::UNITS_PER_INCH / 10;
 
     /// Returns a printer that is selected.
     fn printer() -> Pc8023 {
-        let mut printer = Pc8023::new(RATE);
+        let mut printer = Pc8023::default();
         printer.press_select();
-        (0..10).for_each(|_| printer.tick(0, false));
+        (0..10).for_each(|_| printer.advance(PERIOD, 0, false));
         printer
     }
 
     /// Sends a byte with a strobe of 2 periods, then waits for the printer to be ready. Returns the time that this
     /// took, in periods.
     fn send(printer: &mut Pc8023, byte: u8) -> u64 {
-        printer.tick(byte, false);
-        printer.tick(byte, true);
-        printer.tick(byte, true);
+        printer.advance(PERIOD, byte, false);
+        printer.advance(PERIOD, byte, true);
+        printer.advance(PERIOD, byte, true);
         let mut periods = 3;
         while printer.is_busy() {
-            printer.tick(0, false);
+            printer.advance(PERIOD, 0, false);
             periods += 1;
         }
         periods
@@ -902,7 +897,7 @@ mod tests {
             send(printer, *byte);
         }
         while !(printer.operations.is_empty() && printer.buffer.is_empty()) {
-            printer.tick(0, false);
+            printer.advance(PERIOD, 0, false);
         }
         printer.take_output()
     }
@@ -922,14 +917,14 @@ mod tests {
     #[test]
     fn byte() {
         let mut printer = printer();
-        printer.tick(0x41, false);
+        printer.advance(PERIOD, 0x41, false);
         assert!(!printer.is_busy());
-        printer.tick(0x42, true);
+        printer.advance(PERIOD, 0x42, true);
         assert!(printer.is_busy());
 
         let states: Vec<_> = (0..400)
             .map(|_| {
-                printer.tick(0, false);
+                printer.advance(PERIOD, 0, false);
                 (printer.is_busy(), printer.is_acknowledging())
             })
             .collect();
@@ -945,18 +940,18 @@ mod tests {
     /// prints what it has before the code that deselects it takes effect.
     #[test]
     fn selection() {
-        let mut printer = Pc8023::new(RATE);
-        printer.tick(b'A', false);
+        let mut printer = Pc8023::default();
+        printer.advance(PERIOD, b'A', false);
         assert!(printer.is_busy());
-        printer.tick(b'A', true);
-        printer.tick(Pc8023::SELECT, false);
-        printer.tick(Pc8023::SELECT, true);
-        printer.tick(0, false);
+        printer.advance(PERIOD, b'A', true);
+        printer.advance(PERIOD, Pc8023::SELECT, false);
+        printer.advance(PERIOD, Pc8023::SELECT, true);
+        printer.advance(PERIOD, 0, false);
         assert!(printer.is_acknowledging() && !printer.is_busy());
 
         send(&mut printer, b'B');
-        printer.tick(Pc8023::DESELECT, true);
-        (0..1000).for_each(|_| printer.tick(0, false));
+        printer.advance(PERIOD, Pc8023::DESELECT, true);
+        (0..1000).for_each(|_| printer.advance(PERIOD, 0, false));
         let marks = printer.take_output();
         assert_eq!(vec![(b'B', 0, 0)], characters(&marks));
         assert!(printer.is_busy());
@@ -972,13 +967,13 @@ mod tests {
         for byte in *b"AB CD" {
             send(&mut printer, byte);
         }
-        (0..1_000_000).for_each(|_| printer.tick(0, false));
+        (0..1_000_000).for_each(|_| printer.advance(PERIOD, 0, false));
         assert!(printer.take_output().is_empty());
 
         send(&mut printer, b'\r');
         let mut times = vec![];
         for time in 0..100_000u64 {
-            printer.tick(0, false);
+            printer.advance(PERIOD, 0, false);
             times.extend(std::iter::repeat_n(time, printer.take_output().len()));
         }
         // The space leaves no mark, but takes as long as a character.
@@ -990,7 +985,7 @@ mod tests {
         assert_eq!(vec![(b'D', 0, 0)], characters(&marks));
         send(&mut printer, b'\n');
         let periods = (0..RATE).find(|_| {
-            printer.tick(0, false);
+            printer.advance(PERIOD, 0, false);
             printer.operations.is_empty()
         });
         assert!(periods.unwrap().abs_diff(RATE / 10) <= 310, "{periods:?}");
@@ -1004,7 +999,7 @@ mod tests {
     #[test]
     fn panel_switches() {
         const LINE: i32 = Pc8023::LINE_SPACING as i32;
-        let mut printer = Pc8023::new(RATE);
+        let mut printer = Pc8023::default();
         let y = printer.y;
         printer.press_line_feed();
         assert_eq!(y + LINE, printer.y);
@@ -1034,13 +1029,13 @@ mod tests {
             assert!(printer.is_busy());
             let mut marks = vec![];
             while marks.is_empty() {
-                printer.tick(0, false);
+                printer.advance(PERIOD, 0, false);
                 marks.extend(printer.take_output());
             }
             if !is_pressed_first {
                 printer.press_line_feed();
             }
-            (0..2 * RATE).for_each(|_| printer.tick(0, false));
+            (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
             marks.extend(printer.take_output());
             let shapes: Vec<Shape> = marks.iter().map(|mark| mark.shape).collect();
             assert_eq!(shapes, [Shape::Character(b'A'), Shape::Character(b'B')]);
@@ -1051,7 +1046,7 @@ mod tests {
             assert_eq!(y + LINE, printer.y);
 
             printer.press_select();
-            (0..2 * RATE).for_each(|_| printer.tick(0, false));
+            (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
             marks.extend(printer.take_output());
             assert_eq!(4, marks.len());
             assert_eq!(marks[2].y, marks[0].y + 2 * LINE);
@@ -1067,7 +1062,7 @@ mod tests {
         idle.press_line_feed();
         idle.press_top_of_form();
         idle.press_select();
-        idle.tick(0, false);
+        idle.advance(PERIOD, 0, false);
         assert_eq!(y, idle.y);
         idle.press_line_feed();
         assert_eq!(y + Pc8023::LINE_SPACING as i32, idle.y);
@@ -1078,7 +1073,7 @@ mod tests {
         }
         printer.press_select();
         printer.press_top_of_form();
-        (0..2 * RATE).for_each(|_| printer.tick(0, false));
+        (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
         let marks = printer.take_output();
         assert_eq!(2, marks.len());
         assert_eq!(marks[0].y + Pc8023::LINE_SPACING as i32, printer.y);
