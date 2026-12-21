@@ -90,6 +90,15 @@ impl Roms {
         Ok(())
     }
 
+    /// Closes the image of the given kind, if it is open.
+    pub fn close(&mut self, kind: Kind) {
+        match kind {
+            Kind::Program => self.program = None,
+            Kind::Characters => self.characters = None,
+            Kind::DiskUnit => self.disk_unit = None,
+        }
+    }
+
     /// Returns the location of the image of the given kind, if it is open.
     pub fn path(&self, kind: Kind) -> Option<&Path> {
         match kind {
@@ -153,5 +162,9 @@ mod tests {
         assert_eq!(Some(file.path()), roms.path(Kind::DiskUnit));
         assert_eq!(Some(&[0; 0x800]), roms.disk_unit());
         assert_eq!(1, roms.paths().filter(|path| *path == file.path()).count());
+
+        roms.close(Kind::DiskUnit);
+        assert_eq!(None, roms.disk_unit());
+        assert_eq!(Some(file.path()), roms.path(Kind::Characters));
     }
 }

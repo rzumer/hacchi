@@ -436,7 +436,13 @@ impl App {
         let mut is_changed = false;
         for (kind, path) in Kind::ALL.into_iter().zip(&draft.rom_paths) {
             let path = std::path::Path::new(path.trim());
-            if path.as_os_str().is_empty() || self.roms.path(kind) == Some(path) {
+            if self.roms.path(kind) == Some(path) {
+                continue;
+            }
+            // An empty field removes the image.
+            if path.as_os_str().is_empty() {
+                is_changed |= self.roms.path(kind).is_some();
+                self.roms.close(kind);
                 continue;
             }
             match self.roms.open(path, Some(kind)) {
@@ -1765,11 +1771,23 @@ mod tests {
         assert_eq!(4, window.query_all_by_label("No disk").count());
         assert!(window.state_mut().machine.as_mut().unwrap().has_disk_unit_printer());
 
-        // Without a PC-8033, there is no disk unit.
+        // Without its firmware, there is no disk unit.
         window.state_mut().open_settings(&egui::Context::default());
-        window.state_mut().settings_draft.as_mut().unwrap().has_pc8033 = false;
+        window.state_mut().settings_draft.as_mut().unwrap().rom_paths[2].clear();
         window.run_steps(5);
         click(&mut window, "OK");
+        assert!(window.state().error.is_none());
+        assert_eq!(None, window.state().roms.path(Kind::DiskUnit));
+        assert!(window.state_mut().machine.as_mut().unwrap().disk_unit().is_none());
+
+        // Nor without a PC-8033.
+        window.state_mut().open_settings(&egui::Context::default());
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.rom_paths[2] = firmware.path().display().to_string();
+        draft.has_pc8033 = false;
+        window.run_steps(5);
+        click(&mut window, "OK");
+        assert!(window.state().roms.disk_unit().is_some());
         assert!(window.state_mut().machine.as_mut().unwrap().disk_unit().is_none());
     }
 }
