@@ -45,6 +45,12 @@ const DATA_TYPE: u16 = 0x00CC;
 const DATA_TYPE_MASK: u16 = 0x011C;
 const MAX_BYTES: usize = 32768;
 
+/// Returns whether a file is a T88 image, according to the text of its header. The zero that ends the header is left
+/// out, so that an image without it is refused rather than taken for one of another format.
+pub(super) fn is_t88(file: &[u8]) -> bool {
+    file.starts_with(&HEADER[..HEADER.len() - 1])
+}
+
 impl Tape {
     /// Reads a T88 image.
     pub fn from_t88(image: &[u8]) -> Result<Self, T88Error> {

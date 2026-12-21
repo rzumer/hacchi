@@ -4,9 +4,6 @@ use crate::autosave::{self, Autosave};
 use hacchi::tape::{Recorder, Tape};
 use std::path::{Path, PathBuf};
 
-/// The headers of a T88 image and of a WAV file, which tell them apart from a CMT image.
-const T88_HEADER: &[u8] = b"PC-8801 Tape Image(T88)";
-const WAV_HEADER: &[u8] = b"RIFF";
 /// The extensions of the tape images and recordings that can be opened.
 pub const EXTENSIONS: [&str; 3] = ["t88", "cmt", "wav"];
 /// The number of samples per second of the recordings that are saved.
@@ -30,15 +27,9 @@ impl Cassette {
 
     /// Puts the tape of an image in the recorder, at its beginning.
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
-        let tape = std::fs::read(path).map_err(|error| error.to_string()).and_then(|image| {
-            if image.starts_with(T88_HEADER) {
-                Tape::from_t88(&image).map_err(|error| error.to_string())
-            } else if image.starts_with(WAV_HEADER) {
-                Tape::from_wav(&image).map_err(|error| error.to_string())
-            } else {
-                Ok(Tape::from_cmt(&image))
-            }
-        });
+        let tape = std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|image| Tape::from_file(&image).map_err(|error| error.to_string()));
         let tape = tape.map_err(|error| format!("{} cannot be used: {error}.", path.display()))?;
         self.recorder = Recorder::new(tape);
         self.path = Some(path.into());

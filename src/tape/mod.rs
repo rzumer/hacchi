@@ -8,13 +8,34 @@
 //!   and writing one leaves them out. See [`Tape::from_cmt`] and [`Tape::to_cmt`].
 //! - WAV files are audio recordings of a tape. Reading and writing one goes through the circuits that connect the
 //!   PC-8001 to a cassette recorder. See [`Tape::from_wav`] and [`Tape::to_wav`].
+//!
+//! [`Tape::from_file`] tells them apart by their contents.
 
 mod cmt;
 mod t88;
 mod wav;
 
+use std::fmt;
 pub use t88::T88Error;
 pub use wav::WavError;
+
+/// An error in a file whose format was found from its contents. CMT images do not have any.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FileError {
+    T88(T88Error),
+    Wav(WavError),
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            FileError::T88(error) => error.fmt(f),
+            FileError::Wav(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FileError {}
 
 /// The signal of a tape, which is either low or high.
 ///
@@ -49,6 +70,18 @@ impl Tape {
     /// The number of ticks in a bit at 600 baud, and in a byte with its start bit and 2 stop bits.
     const BIT_TICKS: usize = 8;
     const BYTE_TICKS: usize = 11 * Self::BIT_TICKS;
+
+    /// Reads a file of any of the supported formats. T88 images and WAV files have a header, and any other file is
+    /// taken for a CMT image, which does not.
+    pub fn from_file(file: &[u8]) -> Result<Self, FileError> {
+        if t88::is_t88(file) {
+            Self::from_t88(file).map_err(FileError::T88)
+        } else if wav::is_wav(file) {
+            Self::from_wav(file).map_err(FileError::Wav)
+        } else {
+            Ok(Self::from_cmt(file))
+        }
+    }
 
     /// Returns a tape whose signal is alternately low and high for the given durations, starting with low, in units
     /// of [`Tape::RATE`].
@@ -405,6 +438,23 @@ mod tests {
     fn areas_from_signal() {
         let tape = Tape::from_areas(&areas());
         assert_same_areas(&areas(), &tape.areas());
+    }
+
+    /// The format of a file is found from its header. One that begins like a T88 image or a WAV file is not taken for a
+    /// CMT image, even if it cannot be read.
+    #[test]
+    fn file_formats() {
+        let tape = Tape::from_areas(&areas());
+        assert_eq!(Ok(Tape::from_cmt(b"\xD3\xD3")), Tape::from_file(b"\xD3\xD3"));
+        assert_eq!(
+            Tape::from_t88(&tape.to_t88()).unwrap(),
+            Tape::from_file(&tape.to_t88()).unwrap()
+        );
+        let recording = tape.to_wav(44_100);
+        assert_eq!(Tape::from_wav(&recording).unwrap(), Tape::from_file(&recording).unwrap());
+        let header = Tape::from_file(b"PC-8801 Tape Image(T88)");
+        assert_eq!(Err(FileError::T88(T88Error::Header)), header);
+        assert_eq!(Err(FileError::Wav(WavError::Format)), Tape::from_file(b"RIFF"));
     }
 
     /// A recorder plays back what it has recorded, and only while the motor is on.
