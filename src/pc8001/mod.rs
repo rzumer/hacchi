@@ -183,7 +183,9 @@ impl Pc8001 {
         if rom_checksum != self.board.rom_checksum() {
             return Err(StateError::Roms);
         }
-        if ram.len() != self.board.ram().len() || board.expansion() != self.board.expansion() {
+        if ram.len() != self.board.ram().len()
+            || board.expansion_configuration() != self.board.expansion_configuration()
+        {
             return Err(StateError::Configuration);
         }
 

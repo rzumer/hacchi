@@ -139,9 +139,9 @@ impl Unit {
         }
     }
 
-    /// Returns the expansion unit that this device is, or nothing for a device that only tests the bus.
+    /// Returns the configuration that gives this unit, or nothing for a device that only tests the bus.
     #[cfg(feature = "state")]
-    pub fn expansion(&self) -> Option<Expansion> {
+    pub fn configuration(&self) -> Option<Expansion> {
         match self {
             Unit::Pc8033(_) => Some(Expansion::Pc8033),
             Unit::Pc8011(unit) => Some(Expansion::Pc8011 {

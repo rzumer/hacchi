@@ -540,10 +540,10 @@ impl Board {
         &self.monitor
     }
 
-    /// Returns the unit on the expansion bus, if any.
+    /// Returns the configuration of the unit on the expansion bus, if any, which a saved state must share.
     #[cfg(feature = "state")]
-    pub fn expansion(&self) -> Option<super::Expansion> {
-        self.expansion.as_ref().and_then(Unit::expansion)
+    pub fn expansion_configuration(&self) -> Option<super::Expansion> {
+        self.expansion.as_ref().and_then(Unit::configuration)
     }
 
     pub fn connect_printer(&mut self) {
