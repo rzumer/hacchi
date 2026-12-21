@@ -33,9 +33,9 @@ impl Machine {
     /// missing.
     pub fn new(roms: &Roms, configuration: Configuration, now: Instant) -> Option<Self> {
         let (program, characters) = roms.contents()?;
-        // The program fills the first sockets, and leaves the other ones empty.
+        // N-BASIC fills the first sockets, and leaves the last one empty.
         let mut sockets = [None; ROM_SOCKETS];
-        for (socket, rom) in sockets.iter_mut().zip(program) {
+        for (socket, rom) in sockets.iter_mut().zip(program.as_chunks().0) {
             *socket = Some(rom);
         }
 

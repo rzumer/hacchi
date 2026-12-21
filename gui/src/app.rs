@@ -1646,9 +1646,10 @@ fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::roms::N_BASIC_SIZE;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
-    use hacchi::pc8001::{CHARACTER_ROM_SIZE, ROM_SIZE};
+    use hacchi::pc8001::CHARACTER_ROM_SIZE;
     use std::io::Write;
     use tempfile::NamedTempFile;
 
@@ -1695,7 +1696,7 @@ mod tests {
     /// than its minimum.
     #[test]
     fn window_sizes() {
-        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         let ctx = egui::Context::default();
         let placement =
             window.state_mut().window_placement(&ctx, "Printer", vec2(440.0, 600.0), Vec2::ZERO);
@@ -1718,7 +1719,7 @@ mod tests {
     /// The picture is displayed at twice its size unless the menu is too high.
     #[test]
     fn default_size() {
-        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         window.run_steps(5);
         assert!(window.state().menu_height <= DEFAULT_SIZE.y - 2.0 * PICTURE_SIZE.y * STRETCH);
         assert_eq!(2.0, window.state().picture_scale);
@@ -1727,7 +1728,7 @@ mod tests {
     /// The machine starts once both images are open. Opening an invalid one does not restart it.
     #[test]
     fn open_roms() {
-        let mut window = window(&[ROM_SIZE]);
+        let mut window = window(&[N_BASIC_SIZE]);
         assert!(window.state().machine.is_none());
         window.get_by_label("The ROM images of the PC-8001 are not set");
 
@@ -1746,7 +1747,7 @@ mod tests {
     /// A state that is saved by a window restores the machine in another one, with its printer.
     #[test]
     fn states() {
-        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         window.state_mut().has_printer = true;
         window.state_mut().connect_peripherals();
         window.run_steps(5);
@@ -1755,7 +1756,7 @@ mod tests {
         let path = directory.path().join("machine.state");
         std::fs::write(&path, &state).unwrap();
 
-        let mut other = self::window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let mut other = self::window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         assert!(!other.state().has_printer);
         other.state_mut().is_paused = true;
         other.state_mut().open_roms([path.clone()]);
@@ -1764,8 +1765,11 @@ mod tests {
         assert!(state == other.state_mut().machine.as_mut().unwrap().save_state());
 
         // A state that was saved with other ROMs is refused.
-        let mut other = self::window(&[2 * ROM_SIZE, CHARACTER_ROM_SIZE]);
-        std::fs::write(&path, &state[..state.len() - 1]).unwrap();
+        let mut other = self::window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let program = directory.path().join("n-basic.rom");
+        std::fs::write(&program, [1; N_BASIC_SIZE]).unwrap();
+        other.state_mut().open_roms([program]);
+        assert!(other.state().error.is_none());
         other.state_mut().open_roms([path]);
         assert!(other.state().error.is_some());
     }
@@ -1775,7 +1779,7 @@ mod tests {
     #[test]
     fn settings() {
         let mut window = window(&[]);
-        let (program, font) = (rom_image(ROM_SIZE), rom_image(CHARACTER_ROM_SIZE));
+        let (program, font) = (rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE));
         let path = |file: &NamedTempFile| file.path().display().to_string();
 
         window.state_mut().open_settings(&egui::Context::default());
@@ -1815,7 +1819,7 @@ mod tests {
 
     #[test]
     fn menus() {
-        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
 
         click(&mut window, "Machine");
         click(&mut window, "Pause");
@@ -1930,7 +1934,7 @@ mod tests {
 
         let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
         let disk_unit_window = || {
-            let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+            let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
             window.state_mut().open_settings(&egui::Context::default());
             let draft = window.state_mut().settings_draft.as_mut().unwrap();
             draft.rom_paths[2] = firmware.path().display().to_string();
@@ -1985,7 +1989,7 @@ mod tests {
             window.run_steps(30);
             click(window, unit);
         };
-        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         window.state_mut().open_settings(&egui::Context::default());
         window.run_steps(5);
         choose(&mut window, "PC-8013");
@@ -2016,7 +2020,7 @@ mod tests {
     fn disk_unit() {
         use hacchi::disk::{d88, Disk};
 
-        let mut window = window(&[ROM_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
         window.state_mut().open_settings(&egui::Context::default());
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
