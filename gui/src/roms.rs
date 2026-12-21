@@ -1,7 +1,7 @@
 //! The ROM images of the machine, which have to be provided by the user.
 
 use hacchi::disk_unit;
-use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE, ROM_SIZE};
+use hacchi::pc8001::{Expansion, CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE, ROM_SIZE};
 use std::path::{Path, PathBuf};
 
 /// The size of N-BASIC, which fills the first three ROM sockets of the PC-8001.
@@ -45,8 +45,8 @@ fn size(bytes: usize) -> String {
 }
 
 /// The kinds of images that the machine needs, the ROM in its free socket, the firmware of the disk unit, and the
-/// contents of the PROMs of a PC-8011. The last three can have the same size as another kind, and are only recognized
-/// when they are chosen as such.
+/// contents of the PROMs of a PC-8011 and of that of a PC-8012 or a PC-8013. The last four can have the same size as
+/// another kind, and are only recognized when they are chosen as such.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Program,
@@ -54,11 +54,18 @@ pub enum Kind {
     ExpansionRom,
     DiskUnit,
     Pc8011Proms,
+    Pc8012Prom,
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] =
-        [Self::Program, Self::Characters, Self::ExpansionRom, Self::DiskUnit, Self::Pc8011Proms];
+    pub const ALL: [Self; 6] = [
+        Self::Program,
+        Self::Characters,
+        Self::ExpansionRom,
+        Self::DiskUnit,
+        Self::Pc8011Proms,
+        Self::Pc8012Prom,
+    ];
 
     /// Returns the name of the image.
     pub fn description(self) -> &'static str {
@@ -68,6 +75,7 @@ impl Kind {
             Self::ExpansionRom => "Expansion ROM",
             Self::DiskUnit => "Disk unit ROM",
             Self::Pc8011Proms => "PC-8011 PROMs",
+            Self::Pc8012Prom => "PC-8012/PC-8013 PROM",
         }
     }
 
@@ -79,6 +87,7 @@ impl Kind {
             Self::ExpansionRom => "expansion ROM",
             Self::DiskUnit => "disk unit ROM",
             Self::Pc8011Proms => "image of the PC-8011 PROMs",
+            Self::Pc8012Prom => "image of the PC-8012 or PC-8013 PROM",
         }
     }
 
@@ -86,7 +95,7 @@ impl Kind {
     fn sizes(self) -> &'static str {
         match self {
             Self::Program => "24 KB",
-            Self::Characters | Self::DiskUnit => "2 KB",
+            Self::Characters | Self::DiskUnit | Self::Pc8012Prom => "2 KB",
             Self::ExpansionRom => "8 KB",
             Self::Pc8011Proms => "2, 4, 6 or 8 KB",
         }
@@ -101,6 +110,7 @@ pub struct Roms {
     expansion_rom: Option<(PathBuf, Box<[u8; ROM_SIZE]>)>,
     disk_unit: Option<(PathBuf, Box<[u8; disk_unit::ROM_SIZE]>)>,
     pc8011_proms: Option<(PathBuf, Vec<u8>)>,
+    pc8012_prom: Option<(PathBuf, Vec<u8>)>,
 }
 
 impl Roms {
@@ -114,6 +124,10 @@ impl Roms {
             && contents.len() % PROM_SIZE == 0
         {
             self.pc8011_proms = Some((path.into(), contents));
+            return Ok(());
+        }
+        if expected == Some(Kind::Pc8012Prom) && contents.len() == PROM_SIZE {
+            self.pc8012_prom = Some((path.into(), contents));
             return Ok(());
         }
         if expected == Some(Kind::ExpansionRom) {
@@ -154,6 +168,7 @@ impl Roms {
             Kind::ExpansionRom => self.expansion_rom = None,
             Kind::DiskUnit => self.disk_unit = None,
             Kind::Pc8011Proms => self.pc8011_proms = None,
+            Kind::Pc8012Prom => self.pc8012_prom = None,
         }
     }
 
@@ -165,6 +180,7 @@ impl Roms {
             Kind::ExpansionRom => self.expansion_rom.as_ref().map(|(path, _)| path.as_path()),
             Kind::DiskUnit => self.disk_unit.as_ref().map(|(path, _)| path.as_path()),
             Kind::Pc8011Proms => self.pc8011_proms.as_ref().map(|(path, _)| path.as_path()),
+            Kind::Pc8012Prom => self.pc8012_prom.as_ref().map(|(path, _)| path.as_path()),
         }
     }
 
@@ -178,9 +194,14 @@ impl Roms {
         self.disk_unit.as_ref().map(|(_, contents)| &**contents)
     }
 
-    /// Returns the contents of the PROMs of a PC-8011, which are empty if no image is open.
-    pub fn pc8011_proms(&self) -> &[u8] {
-        self.pc8011_proms.as_ref().map_or(&[], |(_, contents)| contents)
+    /// Returns the contents of the PROMs of an expansion unit, which are empty if it has none or if no image is open.
+    pub fn expansion_proms(&self, expansion: Option<Expansion>) -> &[u8] {
+        let proms = match expansion {
+            Some(Expansion::Pc8011 { .. }) => &self.pc8011_proms,
+            Some(Expansion::Pc8012 { .. } | Expansion::Pc8013 { .. }) => &self.pc8012_prom,
+            Some(Expansion::Pc8033) | None => return &[],
+        };
+        proms.as_ref().map_or(&[], |(_, contents)| contents)
     }
 
     /// Returns N-BASIC and the contents of the character generator, if both are available.
@@ -229,16 +250,32 @@ mod tests {
         assert_eq!(Err(error), roms.open(file.path(), None));
     }
 
-    /// The PROMs of a PC-8011 fill from one to four sockets of 2 KB.
+    /// The PROMs of a PC-8011 fill from one to four sockets of 2 KB, and that of a PC-8012 or a PC-8013 only one. Each
+    /// unit has its own.
     #[test]
     fn expansion_proms() {
+        use hacchi::pc8001::{ModeSwitch, RamCard, PC8012_SLOTS, PC8013_SLOTS};
         use std::io::Write;
+        let pc8011 =
+            Some(Expansion::Pc8011 { mode_switch: ModeSwitch::default(), memory_packs: 0 });
+        let pc8012 = Some(Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] });
+        let ram_cards = [None; PC8013_SLOTS];
+        let pc8013 = Some(Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards });
         for (size, is_valid) in [(0x800, true), (0x1800, true), (0x2000, true), (0x2800, false)] {
             let mut file = tempfile::NamedTempFile::new().unwrap();
             file.write_all(&vec![0x5A; size]).unwrap();
             let mut roms = Roms::default();
             assert_eq!(is_valid, roms.open(file.path(), Some(Kind::Pc8011Proms)).is_ok());
-            assert_eq!(if is_valid { size } else { 0 }, roms.pc8011_proms().len());
+            assert_eq!(if is_valid { size } else { 0 }, roms.expansion_proms(pc8011).len());
+            for expansion in [None, Some(Expansion::Pc8033), pc8012, pc8013] {
+                assert!(roms.expansion_proms(expansion).is_empty());
+            }
+
+            let is_valid = size == 0x800;
+            assert_eq!(is_valid, roms.open(file.path(), Some(Kind::Pc8012Prom)).is_ok());
+            for expansion in [pc8012, pc8013] {
+                assert_eq!(!is_valid, roms.expansion_proms(expansion).is_empty());
+            }
         }
     }
 
