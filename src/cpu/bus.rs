@@ -27,7 +27,7 @@ use std::{
 };
 
 /// Suspends a function until it is polled again.
-fn suspend() -> impl Future<Output = ()> {
+pub(super) fn suspend() -> impl Future<Output = ()> {
     let mut is_resumed = false;
     poll_fn(
         move |_| {
@@ -67,6 +67,17 @@ enum ResetState {
     Pending(u8),
     /// The CPU is being reset, until it notices that the RESET line was released.
     Active { is_released: bool },
+    /// The CPU has noticed that the RESET line was released, and goes through one last clock cycle.
+    Ending,
+}
+
+/// What an instruction receives at the end of a machine cycle.
+#[cfg(feature = "state")]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(super) struct Received {
+    data: u8,
+    int: bool,
+    nmi: bool,
 }
 
 /// The value of [`BusInterface::edge`] between the rising and falling edges of a clock cycle during which the bus is
@@ -77,7 +88,7 @@ const BUS_RELEASED: u8 = u8::MAX;
 ///
 /// It is shared between the current operation of the CPU, which requests machine cycles, and the function that drives the
 /// CPU, which advances them and resumes the operation when [`BusInterface::clock_edge`] tells it to.
-#[derive(Default)]
+#[derive(Clone, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct BusInterface {
     cycle: Cell<MachineCycle>,
@@ -111,6 +122,11 @@ impl BusInterface {
         self.int.set(false);
         self.nmi.set(false);
         self.nmi_serviced.set(false);
+    }
+
+    /// Returns whether the CPU is being reset.
+    pub fn is_resetting(&self) -> bool {
+        matches!(self.reset_state.get(), ResetState::Active { .. } | ResetState::Ending)
     }
 
     /// Requests a machine cycle of the given type and duration in clock cycles, excluding WAIT states.
@@ -311,6 +327,52 @@ impl BusInterface {
     }
 }
 
+#[cfg(feature = "state")]
+impl BusInterface {
+    /// Returns what the current instruction receives from the machine cycle that is over.
+    pub fn received(&self) -> Received {
+        Received { data: self.data.get(), int: self.int.get(), nmi: self.nmi.get() }
+    }
+
+    /// Completes the current machine cycle at once, with the given outcome.
+    pub fn receive(&self, received: Received) {
+        self.data.set(received.data);
+        self.int.set(received.int);
+        self.nmi.set(received.nmi);
+        self.is_busy.set(false);
+    }
+
+    /// Takes the state of another bus interface.
+    pub fn copy_from(&self, other: &Self) {
+        let Self {
+            cycle,
+            is_busy,
+            edge,
+            last_edge,
+            address,
+            refresh_address,
+            data,
+            busrq,
+            int,
+            nmi,
+            nmi_serviced,
+            reset_state,
+        } = other;
+        self.cycle.set(cycle.get());
+        self.is_busy.set(is_busy.get());
+        self.edge.set(edge.get());
+        self.last_edge.set(last_edge.get());
+        self.address.set(address.get());
+        self.refresh_address.set(refresh_address.get());
+        self.data.set(data.get());
+        self.busrq.set(busrq.get());
+        self.int.set(int.get());
+        self.nmi.set(nmi.get());
+        self.nmi_serviced.set(nmi_serviced.get());
+        self.reset_state.set(reset_state.get());
+    }
+}
+
 impl Z80 {
     /// Runs an instruction until it completes, or is aborted by a reset. Returns whether it was completed.
     pub(super) async fn run_until_reset(
@@ -335,19 +397,25 @@ impl Z80 {
         .await
     }
 
-    /// Waits for the RESET line to be released, starting on a falling edge.
+    /// Goes through a clock cycle of a reset.
     ///
-    /// The first instruction is fetched two clock cycles after the line is found to be inactive, as documented in
+    /// The first instruction is fetched two clock cycles after the RESET line is found to be inactive, as documented in
     /// the Z80 CPU Product Specification. Requests on other lines are ignored in the meantime.
-    pub(super) async fn leave_reset(&mut self) {
-        while self.bus.reset_state.get() != (ResetState::Active { is_released: true }) {
-            self.extend_machine_cycle(1).await;
-        }
+    pub(super) async fn run_reset_cycle(&mut self) {
         self.extend_machine_cycle(1).await;
 
-        self.bus.reset();
-        self.nmi = false;
-        self.pins.nmi.reset();
+        match self.bus.reset_state.get() {
+            ResetState::Active { is_released: true } => {
+                self.bus.reset_state.set(ResetState::Ending)
+            }
+            ResetState::Ending => {
+                self.bus.reset_state.set(ResetState::Inactive);
+                self.bus.reset();
+                self.nmi = false;
+                self.pins.nmi.reset();
+            }
+            _ => {}
+        }
     }
 
     /// Requests a machine cycle, and waits until it is complete. Returns the last value read from the data bus.

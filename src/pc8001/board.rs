@@ -551,6 +551,14 @@ impl Board {
         checksum
     }
 
+    /// Brings the scheduled parts up to date before the state is saved. The disk unit could not catch up when it is
+    /// restored, as it does not have its firmware yet.
+    #[cfg(feature = "state")]
+    pub fn sync(&mut self) {
+        self.calendar.sync();
+        self.disk_unit();
+    }
+
     /// Takes the state of another board and the given contents of the RAM, and keeps its own ROMs.
     #[cfg(feature = "state")]
     pub fn restore(&mut self, mut state: Self, ram: &[u8]) {
