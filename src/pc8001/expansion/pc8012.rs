@@ -5,9 +5,11 @@
 //!   real-time interrupt every 1.67 ms.
 //!
 //! The PROM takes the place of the ROM of the PC-8001 at 0000-07FF when bit 0 of port E7 enables it (月刊マイコン, June
-//! 1981, pp. 126 and 127). The bit is 1 to enable it, as Enri's page on the PC-8012 says, though the list of ports on
-//! the same site has it the other way round. The PROM gives way to the RAM of a card, whose ROMKILL signal turns it off
-//! (Enri). The following is assumed:
+//! 1981, pp. 126 and 127, which calls this mode 1, and mode 0 the one with the ROM). The bit is 0 to enable it, and 1
+//! to give the ROM back, according to the list of ports on Enri's page on the PC-8001. The page on the PC-8012 has it
+//! the other way round, but NEC's CP/M 2.2 for the PC-8001A agrees with the list: its loader writes 1 to port E7, then
+//! goes on with the ROM of N-BASIC in place, where it writes to port E0 to select mode 0 on a PC-8011. The PROM gives
+//! way to the RAM of a card, whose ROMKILL signal turns it off (Enri). The following is assumed:
 //! - A reset disables the PROM. The unit has a switch to choose the mode that a reset gives, but no source tells its
 //!   settings, and N-BASIC could not start with the socket empty otherwise.
 //! - The ROM of the PC-8001 stays at 0800-1FFF, as the memory map of the magazine has nothing else there, though the
@@ -71,7 +73,7 @@ impl Device for Pc8012 {
         // The register takes its data at the end of the write cycle.
         let is_writing = |bus: &BusOutputs| bus.iorq && bus.wr && bus.address as u8 == PROM_PORT;
         if is_writing(&self.previous) && !is_writing(bus) {
-            self.is_prom_enabled = self.previous.data & 1 != 0;
+            self.is_prom_enabled = self.previous.data & 1 == 0;
         }
         if bus.reset {
             self.is_prom_enabled = false;
