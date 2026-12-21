@@ -10,6 +10,7 @@ use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterSwitch};
 use crate::printer::Paper;
 use crate::roms::{Kind, Roms};
+use crate::serial::{self, Connection, SerialPort};
 use eframe::egui::{
     self, vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
     ViewportCommand,
@@ -20,6 +21,7 @@ use hacchi::pc8001::{
     monochrome_level, Configuration, Expansion, ModeSwitch, Ram, RamCard, SerialRate,
     RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
+use hacchi::serial::Link;
 use hacchi::tape::Mode;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -58,6 +60,9 @@ const FULL_SCREEN_KEY: Key = Key::F11;
 const PRINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 /// The extension of the files that hold a state of the machine.
 const STATE_EXTENSION: &str = "state";
+/// The number of bytes that a link holds for the machine at most. The others wait in its connection, which holds back
+/// the other program once it is full.
+const LINK_QUEUE: usize = 64;
 
 /// The state that is saved when the program exits.
 #[derive(Deserialize, Serialize)]
@@ -95,6 +100,8 @@ struct Settings {
     has_disk_unit_printer: bool,
     /// The disk in each drive of the disk unit, if it came from an image.
     disks: Vec<Option<SavedDisk>>,
+    /// The connection of each serial port, in the order of [`SerialPort::ALL`].
+    serial_connections: [serial::Settings; 3],
     /// Whether the keyboard of the machine is shown under the picture.
     has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
@@ -132,6 +139,7 @@ impl Default for Settings {
             has_disk_unit_expansion: false,
             has_disk_unit_printer: false,
             disks: Vec::new(),
+            serial_connections: Default::default(),
             has_keycaps: false,
             key_bindings: Vec::new(),
             window_sizes: Vec::new(),
@@ -393,6 +401,9 @@ pub struct App {
     disk_unit_model: Model,
     has_disk_unit_expansion: bool,
     is_disk_window_open: bool,
+    /// The connection of each serial port to another program, in the order of [`SerialPort::ALL`].
+    serial_connections: [Connection; 3],
+    is_serial_window_open: bool,
 
     texture: TextureHandle,
     is_aspect_corrected: bool,
@@ -461,6 +472,8 @@ impl App {
             disk_autosaves: Default::default(),
             last_autosave_check: Instant::now(),
             is_disk_window_open: false,
+            serial_connections: settings.serial_connections.map(Connection::new),
+            is_serial_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_aspect_corrected: settings.is_aspect_corrected,
             crt: crate::crt::Crt::new(context.gl.as_ref(), settings.monitor),
@@ -921,6 +934,12 @@ impl App {
                     }
                 });
                 self.show_printer_button(ui, PrinterPort::DiskUnit);
+                ui.add_enabled_ui(self.machine.is_some(), |ui| {
+                    if ui.button("Show the serial ports…").clicked() {
+                        focus_window(ui.ctx(), "Serial ports");
+                        self.is_serial_window_open = true;
+                    }
+                });
             });
 
             ui.menu_button("Keyboard", |ui| {
@@ -1343,6 +1362,94 @@ impl App {
         self.is_cassette_window_open = is_open;
     }
 
+    /// Shows the serial ports of the machine, each with its connection to another program and the buttons to make it
+    /// and to close it.
+    fn show_serial_window(&mut self, ctx: &Context) {
+        const SIZE: Vec2 = vec2(640.0, 130.0);
+        let is_open = self.is_serial_window_open;
+        let min_size = vec2(480.0, 100.0);
+        let is_open = self.show_window(ctx, "Serial ports", SIZE, min_size, is_open, |app, ui| {
+            egui::Grid::new("serial ports").num_columns(5).spacing([8.0, 8.0]).show(ui, |ui| {
+                for port in SerialPort::ALL {
+                    if !app.machine.as_mut().is_some_and(|machine| machine.has_serial_port(port)) {
+                        continue;
+                    }
+                    let connection = &mut app.serial_connections[port.index()];
+                    let is_open = connection.is_open();
+                    let settings = &mut connection.settings;
+                    ui.label(port.to_string());
+                    ui.add_enabled_ui(!is_open, |ui| {
+                        let modes = [
+                            (serial::Mode::Connect, "Connect to"),
+                            (serial::Mode::Listen, "Listen on"),
+                        ];
+                        let selected = modes.iter().find(|(mode, _)| *mode == settings.mode);
+                        egui::ComboBox::from_id_salt(("serial mode", port.index()))
+                            .selected_text(selected.map_or("", |(_, label)| label))
+                            .show_ui(ui, |ui| {
+                                for (mode, label) in modes {
+                                    ui.selectable_value(&mut settings.mode, mode, label);
+                                }
+                            });
+                        let hint = match settings.mode {
+                            serial::Mode::Connect => "host:port",
+                            serial::Mode::Listen => "port",
+                        };
+                        let address = egui::TextEdit::singleline(&mut settings.address);
+                        ui.add(address.hint_text(hint).desired_width(160.0));
+                    });
+                    let label = match (is_open, settings.mode) {
+                        (true, _) => "Disconnect",
+                        (false, serial::Mode::Connect) => "Connect",
+                        (false, serial::Mode::Listen) => "Listen",
+                    };
+                    if ui.button(label).clicked() {
+                        if is_open {
+                            connection.close();
+                            app.machine.iter_mut().for_each(|m| m.set_serial_link(port, false));
+                        } else if let Err(error) = connection.open() {
+                            app.error = Some(error);
+                        }
+                    }
+                    ui.weak(connection.status());
+                    ui.end_row();
+                }
+            });
+        });
+        self.is_serial_window_open = is_open;
+    }
+
+    /// Connects a link to each serial port while it has a connection, and passes the bytes of each one to the other. A
+    /// link stays for as long as the machine has yet to receive the last bytes of a connection that is over. The
+    /// connections of the ports that the machine does not have are closed.
+    fn update_serial_ports(&mut self) {
+        let Some(machine) = &mut self.machine else { return };
+        let mut errors = Vec::new();
+        for port in SerialPort::ALL {
+            let connection = &mut self.serial_connections[port.index()];
+            if !machine.has_serial_port(port) {
+                connection.close();
+                continue;
+            }
+            let link = machine.serial_link(port);
+            let room =
+                LINK_QUEUE.saturating_sub(link.as_ref().map_or(0, |link| link.pending_len()));
+            let sent = link.map(Link::take_received).unwrap_or_default();
+            let received = connection.update(&sent, room).unwrap_or_else(|error| {
+                errors.push(error);
+                Vec::new()
+            });
+            let has_pending = machine.serial_link(port).is_some_and(|link| link.pending_len() > 0);
+            machine.set_serial_link(port, connection.is_connected() || has_pending);
+            if let Some(link) = machine.serial_link(port) {
+                link.send(&received);
+            }
+        }
+        if !errors.is_empty() {
+            self.error = Some(errors.join("\n"));
+        }
+    }
+
     /// Shows the drives of the disk unit: the disk in each one, with the buttons to open, save and eject it.
     fn show_disk_window(&mut self, ctx: &Context) {
         let drives =
@@ -1544,6 +1651,7 @@ impl eframe::App for App {
         if is_updated {
             self.update_texture();
         }
+        self.update_serial_ports();
         ctx.request_repaint();
     }
 
@@ -1591,6 +1699,7 @@ impl eframe::App for App {
         }
         self.show_cassette_window(ui.ctx(), frame);
         self.show_disk_window(ui.ctx());
+        self.show_serial_window(ui.ctx());
         self.show_error(ui.ctx());
     }
 
@@ -1613,6 +1722,10 @@ impl eframe::App for App {
             disk_unit_model: self.disk_unit_model,
             has_disk_unit_expansion: self.has_disk_unit_expansion,
             disks: self.saved_disks(),
+            serial_connections: self
+                .serial_connections
+                .each_ref()
+                .map(|connection| connection.settings.clone()),
             has_keycaps: self.has_keycaps,
             key_bindings: self.keyboard.borrow().bindings(),
             window_sizes: self
@@ -2252,5 +2365,86 @@ mod tests {
         click(&mut window, "OK");
         assert!(window.state().roms.disk_unit().is_some());
         assert!(window.state_mut().machine.as_mut().unwrap().disk_unit().is_none());
+    }
+
+    /// A serial port that listens takes a connection from another program, which then exchanges bytes with the machine,
+    /// until the user closes it.
+    #[test]
+    fn serial_ports() {
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        // The program sends back what the serial connector receives, in 7 bits with even parity.
+        #[rustfmt::skip]
+        let program = [
+            0x3E, 0x20, 0xD3, 0x30,             // LD A, 0x20; OUT (0x30), A: select the serial connector
+            0x3E, 0x7A, 0xD3, 0x21,             // LD A, 0x7A; OUT (0x21), A
+            0x3E, 0x37, 0xD3, 0x21,             // LD A, 0x37; OUT (0x21), A
+            0xDB, 0x21, 0xE6, 0x02, 0x28, 0xFA, // IN A, (0x21); AND 2; JR Z, -6
+            0xDB, 0x20, 0xD3, 0x20,             // IN A, (0x20); OUT (0x20), A
+            0x18, 0xF4,                         // JR -12
+        ];
+        let mut rom = vec![0; N_BASIC_SIZE];
+        rom[..program.len()].copy_from_slice(&program);
+        let mut n_basic = NamedTempFile::new().unwrap();
+        n_basic.write_all(&rom).unwrap();
+        let font = rom_image(CHARACTER_ROM_SIZE);
+        let paths = vec![n_basic.path().into(), font.path().into()];
+        let mut window = Harness::builder()
+            .with_size(DEFAULT_SIZE)
+            .build_eframe(|context| App::new(context, Rc::default(), None, paths));
+
+        click(&mut window, "Peripherals");
+        click(&mut window, "Show the serial ports…");
+        window.get_by_label("PC-8001");
+        assert!(window.query_by_label("PC-8011 channel 1").is_none());
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let settings = serial::Settings { mode: serial::Mode::Listen, address: port.to_string() };
+        window.state_mut().serial_connections[0].settings = settings;
+        window.run_steps(2);
+        click(&mut window, "Listen");
+        window.get_by_label(&format!("Listening on 127.0.0.1:{port}"));
+
+        let mut other = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        other.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        other.write_all(&[b'O', b'K', 0x80 | b'A']).unwrap();
+        window.state_mut().is_turbo = true;
+        let start = Instant::now();
+        let mut received = Vec::new();
+        // The USART takes the line, which was spacing until the connection was made, for characters, which the
+        // program sends back before the bytes of the connection.
+        while !received.ends_with(b"OKA") {
+            assert!(start.elapsed() < Duration::from_secs(30), "{received:02X?}");
+            window.run_steps(1);
+            let mut buffer = [0; 8];
+            if let Ok(length) = other.read(&mut buffer) {
+                received.extend(&buffer[..length]);
+            }
+        }
+        window.get_by_label_contains("Connected to 127.0.0.1:");
+
+        // The machine still receives the last bytes once the other program has closed the connection.
+        let link = |window: &mut Harness<App>| {
+            let machine = window.state_mut().machine.as_mut().unwrap();
+            machine.serial_link(SerialPort::Machine).map(|link| link.pending_len())
+        };
+        window.state_mut().is_turbo = false;
+        other.write_all(b"The connection is over.").unwrap();
+        drop(other);
+        while window.state().serial_connections[0].is_connected() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            window.run_steps(1);
+        }
+        assert!(link(&mut window).is_some_and(|pending| pending > 1), "{:?}", link(&mut window));
+        window.state_mut().is_turbo = true;
+        while link(&mut window).is_some() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            window.run_steps(1);
+        }
+
+        click(&mut window, "Disconnect");
+        window.get_by_label("Not connected");
+        assert!(link(&mut window).is_none());
     }
 }

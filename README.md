@@ -15,7 +15,7 @@ NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-
 
 Disks are read from D88 and IMD images and written to D88 images. Tapes are read and written as T88 images, CMT images and WAV recordings.
 
-The PC-8011's serial and parallel ports and the PC-8001's own serial connector are emulated, but cannot be connected to anything yet. The PC-8011's IEEE-488 interface, the PCG-8100 and the PC-8001mkII are not yet supported.
+The serial ports of the PC-8011 and the PC-8001's own serial connector can be connected to other programs over TCP. The PC-8011's parallel port is emulated, but cannot be connected to anything yet. The PC-8011's IEEE-488 interface, the PCG-8100 and the PC-8001mkII are not yet supported.
 
 ## Design
 
@@ -42,6 +42,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `pic` | µPB8214 interrupt controller |
 | `ppi` | 8255 parallel interface |
 | `printer` | PC-8023 printer |
+| `serial` | Link that connects a serial port to the host |
 | `speaker` | Speaker |
 | `tape` | Cassette recorder, and tapes in the T88, CMT and WAV formats |
 | `usart` | 8251 serial interface |

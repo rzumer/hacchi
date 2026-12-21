@@ -2,9 +2,11 @@
 
 use crate::app::PrinterPort;
 use crate::roms::Roms;
+use crate::serial::SerialPort;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
-use hacchi::pc8001::{Configuration, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
+use hacchi::pc8001::{Configuration, ExpansionUnit, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
 use hacchi::printer::{Mark, Pc8023};
+use hacchi::serial::Link;
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
 
@@ -233,6 +235,47 @@ impl Machine {
     /// Removes and returns what the printer on a port has printed since the last call.
     pub fn take_printed(&mut self, port: PrinterPort) -> Vec<Mark> {
         self.printer(port).map(|printer| printer.take_output()).unwrap_or_default()
+    }
+
+    /// Returns whether the machine has a serial port.
+    pub fn has_serial_port(&mut self, port: SerialPort) -> bool {
+        match port {
+            SerialPort::Machine => true,
+            SerialPort::Pc8011(_) => {
+                matches!(self.pc8001.expansion(), Some(ExpansionUnit::Pc8011(_)))
+            }
+        }
+    }
+
+    /// Returns the link on a serial port, if one is connected.
+    pub fn serial_link(&mut self, port: SerialPort) -> Option<&mut Link> {
+        match port {
+            SerialPort::Machine => self.pc8001.serial_link(),
+            SerialPort::Pc8011(channel) => match self.pc8001.expansion() {
+                Some(ExpansionUnit::Pc8011(unit)) => unit.serial_link(channel),
+                _ => None,
+            },
+        }
+    }
+
+    /// Connects a link to a serial port, or disconnects it. A port that the machine does not have stays as it is.
+    pub fn set_serial_link(&mut self, port: SerialPort, is_connected: bool) {
+        if is_connected == self.serial_link(port).is_some() {
+            return;
+        }
+        match (port, is_connected) {
+            (SerialPort::Machine, true) => self.pc8001.connect_serial_link(),
+            (SerialPort::Machine, false) => self.pc8001.disconnect_serial_link(),
+            (SerialPort::Pc8011(channel), is_connected) => {
+                if let Some(ExpansionUnit::Pc8011(unit)) = self.pc8001.expansion() {
+                    if is_connected {
+                        unit.connect_serial_link(channel);
+                    } else {
+                        unit.disconnect_serial_link(channel);
+                    }
+                }
+            }
+        }
     }
 
     /// Returns the color of each dot of the picture.
