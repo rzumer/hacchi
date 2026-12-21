@@ -181,19 +181,12 @@ impl Unit {
                 serial_rates: unit.serial_rates(),
             }),
             Unit::Pc8012(unit) => {
-                let mut ram_cards = [None; PC8012_SLOTS];
-                for (slot, card) in ram_cards.iter_mut().zip(&unit.ram_cards) {
-                    *slot = Some(card.jumpers);
-                }
-                Some(Expansion::Pc8012 { ram_cards })
+                Some(Expansion::Pc8012 { ram_cards: ram_card::jumpers(&unit.ram_cards) })
             }
-            Unit::Pc8013(unit) => {
-                let mut ram_cards = [None; PC8013_SLOTS];
-                for (slot, card) in ram_cards.iter_mut().zip(&unit.ram_cards[1..]) {
-                    *slot = Some(card.jumpers);
-                }
-                Some(Expansion::Pc8013 { ram_card: unit.ram_cards[0].jumpers, ram_cards })
-            }
+            Unit::Pc8013(unit) => Some(Expansion::Pc8013 {
+                ram_card: unit.ram_cards[0].jumpers,
+                ram_cards: ram_card::jumpers(&unit.ram_cards[1..]),
+            }),
             #[cfg(test)]
             Unit::Test(_) => None,
         }

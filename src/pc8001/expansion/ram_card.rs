@@ -56,6 +56,12 @@ pub(super) struct RamCardSlot {
     is_writable: bool,
 }
 
+/// Returns the jumpers of the cards in a number of slots, of which the cards fill the first ones.
+#[cfg(feature = "state")]
+pub(super) fn jumpers<const SLOTS: usize>(cards: &[RamCardSlot]) -> [Option<RamCard>; SLOTS] {
+    std::array::from_fn(|slot| cards.get(slot).map(|card| card.jumpers))
+}
+
 impl RamCardSlot {
     pub fn new(jumpers: RamCard) -> Self {
         assert!(jumpers.read_bank < BANKS && jumpers.write_bank < BANKS, "a card has 4 banks");
