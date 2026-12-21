@@ -21,8 +21,6 @@ pub const CPU_EDGE: Duration = clock::period(CPU_FREQUENCY * 2, 1);
 /// The clock of the video circuits, which has its own crystal (X2) at 14.31818 MHz. This is 4 times the frequency of
 /// the color subcarrier in the NTSC standard (315 / 88 MHz).
 pub type VideoClock = Clock<{ clock::period(4 * 315_000_000, 88) }>;
-/// The clock of the calendar, which has its own crystal (X3) at 32.768 kHz.
-pub type CalendarClock = Clock<{ clock::period(32_768, 1) }>;
 
 /// The counters that divide the clock of the CPU for the serial interface, for the cassette interface and for
 /// the speaker (schematic, pp. 2 and 7).

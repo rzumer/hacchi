@@ -1,8 +1,12 @@
-//! The global clock of a machine.
+//! The global clock of a machine, and the scheduler of its clock domains.
 //!
 //! A machine and its devices have several independent oscillators, at frequencies whose ratios are not simple. The
 //! frequency of the global clock is a multiple of all of theirs, so every period is a whole number of its ticks, and
 //! edges stay in their exact order however long the machine runs.
+//!
+//! The circuits on one oscillator form a clock domain. They only affect those of another domain through a few signals,
+//! so the scheduler does not run a [`Domain`] on every edge, but only when one of these signals matters, up to the
+//! present time.
 
 /// A duration in ticks of the global clock.
 pub type Duration = u64;
@@ -48,9 +52,102 @@ impl<const PERIOD: Duration> Clock<PERIOD> {
     }
 }
 
+/// A part of a machine with a clock of its own.
+pub trait Clocked {
+    /// The period of the clock, or the time between two of its edges for a part that uses both.
+    const PERIOD: Duration;
+
+    /// Runs the part for the given number of periods, with constant inputs.
+    fn run(&mut self, periods: u64);
+}
+
+/// The scheduler of a part of a machine with a clock of its own.
+///
+/// The part is left behind as long as nothing changes its inputs or depends on its outputs, then catches up at once,
+/// which is much faster than taking turns with the rest of the machine on every edge. Its owner must access it through
+/// [`Self::sync`] whenever either could happen.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Domain<T> {
+    part: T,
+    /// How far behind the part is. Less than a period remains once it is up to date.
+    delay: Duration,
+}
+
+impl<T: Clocked> Domain<T> {
+    /// The maximum delay, so that there is never too much to catch up with at once.
+    const MAX_DELAY: Duration = MILLISECOND / 2;
+
+    pub fn new(part: T) -> Self {
+        Self { part, delay: 0 }
+    }
+
+    /// Lets time pass, without running the part right away.
+    #[inline]
+    pub fn elapse(&mut self, duration: Duration) {
+        self.delay += duration;
+        if self.delay >= Self::MAX_DELAY {
+            self.sync();
+        }
+    }
+
+    /// Brings the part up to date and returns it.
+    #[inline]
+    pub fn sync(&mut self) -> &mut T {
+        if self.delay >= T::PERIOD {
+            self.part.run(self.delay / T::PERIOD);
+            self.delay %= T::PERIOD;
+        }
+        &mut self.part
+    }
+
+    /// Brings the part up to date and returns it without its clock.
+    pub fn into_part(mut self) -> T {
+        self.sync();
+        self.part
+    }
+
+    /// Returns the part without bringing it up to date, for what does not depend on time.
+    pub fn part(&self) -> &T {
+        &self.part
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A part that counts the periods of its clock.
+    #[derive(Default)]
+    struct Counter(u64);
+
+    impl Clocked for Counter {
+        const PERIOD: Duration = 1000;
+
+        fn run(&mut self, periods: u64) {
+            self.0 += periods;
+        }
+    }
+
+    /// A part is up to date whenever it is accessed, and is never left behind for longer than the maximum delay.
+    #[test]
+    fn domains() {
+        const PERIOD: Duration = Counter::PERIOD;
+        let mut domain = Domain::new(Counter::default());
+        let mut time = 0;
+        for duration in (1..2500).step_by(7) {
+            domain.elapse(duration);
+            time += duration;
+            if duration % 3 == 0 {
+                assert_eq!(time / PERIOD, domain.sync().0);
+            }
+        }
+        domain.elapse(5 * PERIOD);
+        assert_eq!(time / PERIOD, domain.part().0);
+        domain.elapse(SECOND);
+        time += 5 * PERIOD + SECOND;
+        assert_eq!(time / PERIOD, domain.part().0);
+        assert_eq!(time / PERIOD, domain.into_part().0);
+    }
 
     const DOT: Duration = period(157_500_000, 11);
 

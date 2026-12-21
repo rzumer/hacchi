@@ -22,6 +22,7 @@
 
 mod time;
 
+use crate::clock::{self, Clocked, Duration};
 pub use time::Time;
 
 /// The number of stages in the frequency divider, from the oscillator down to 1 Hz.
@@ -269,6 +270,17 @@ impl Upd1990 {
             RegisterMode::TimeSet => self.time = Time::from_register(self.shift_register),
             RegisterMode::TimeRead => self.shift_register = self.time.to_register(),
             _ => {}
+        }
+    }
+}
+
+impl Clocked for Upd1990 {
+    /// The period of the oscillator, whose nominal frequency is 32.768 kHz.
+    const PERIOD: Duration = clock::period(32_768, 1);
+
+    fn run(&mut self, periods: u64) {
+        for _ in 0..periods {
+            self.tick();
         }
     }
 }

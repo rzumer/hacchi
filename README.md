@@ -30,6 +30,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | Module | Component |
 |---|---|
 | `calendar` | µPD1990 calendar clock |
+| `clock` | Global clock and scheduler |
 | `cpu` | Z80 CPU and its variants |
 | `crtc` | µPD3301 CRT controller |
 | `disk` | Floppy disks and drives, and D88 and IMD images |
