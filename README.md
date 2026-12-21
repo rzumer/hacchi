@@ -90,5 +90,5 @@ They can be run via `cargo test --release -- --ignored`. To avoid running all in
 
 Benchmarks are run with optimizations enabled via `cargo bench`, and report throughput in CPU clock cycles/second:
 
-- `cargo bench -- PC-8001` measures the whole machine for the duration of a frame with a full screen of text: alone, with each expansion unit, and with a disk unit.
+- `cargo bench -- PC-8001` measures the whole machine for the duration of a frame with a full screen of text: alone, with each expansion unit, with a disk unit, and with a tape.
 - `cargo bench -- CPU` measures the CPU by itself, with short programs that each cover a kind of instruction.
