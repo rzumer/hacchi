@@ -18,7 +18,12 @@ fn program() -> Vec<u8> {
 
 /// Returns a machine that runs the program, with characters made of stripes.
 fn busy_machine() -> Pc8001 {
-    machine_with_characters(&program(), &[0xAA; CHARACTER_ROM_SIZE])
+    busy_machine_with(Configuration::default())
+}
+
+/// Returns a machine with the given configuration that runs the program, like [`busy_machine`].
+fn busy_machine_with(configuration: Configuration) -> Pc8001 {
+    machine_with_configuration(&program(), &[0xAA; CHARACTER_ROM_SIZE], configuration)
 }
 
 /// Runs a machine for a number of instructions.
@@ -83,13 +88,7 @@ fn refused_states() {
     assert!(before == other.save_state());
 
     // A machine with more RAM refuses it too, and the other way around.
-    let rom: [u8; ROM_SIZE] =
-        std::array::from_fn(|index| program().get(index).copied().unwrap_or(0));
-    let mut large = Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0xAA; CHARACTER_ROM_SIZE],
-        Configuration { ram: Ram::Kb32, ..Configuration::default() },
-    );
+    let mut large = busy_machine_with(Configuration { ram: Ram::Kb32, ..Configuration::default() });
     assert_eq!(Err(StateError::Configuration), large.load_state(&state));
     run(&mut large, 1000);
     let large_state = large.save_state();
@@ -101,11 +100,10 @@ fn refused_states() {
     assert!(large_state == large.save_state());
 
     // So does a machine with another expansion unit.
-    let mut expanded = Pc8001::with_configuration(
-        [Some(&rom), None, None, None],
-        &[0xAA; CHARACTER_ROM_SIZE],
-        Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() },
-    );
+    let mut expanded = busy_machine_with(Configuration {
+        expansion: Some(Expansion::Pc8033),
+        ..Configuration::default()
+    });
     assert_eq!(Err(StateError::Configuration), expanded.load_state(&state));
     run(&mut expanded, 1000);
     let expanded_state = expanded.save_state();
