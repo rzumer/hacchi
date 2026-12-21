@@ -5,6 +5,7 @@
 
 mod app;
 mod audio;
+mod autosave;
 mod cassette;
 mod crt;
 mod disks;
