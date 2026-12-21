@@ -332,15 +332,13 @@ impl Device for Pc8011 {
                 channel.usart.reset();
             }
         }
-        // Ports take their data at the end of a write cycle, and are read at the beginning of a read cycle.
-        let is_writing = |bus: &BusOutputs| bus.iorq && bus.wr;
-        if is_writing(&self.previous) && !is_writing(bus) {
-            self.write_port(self.previous.address as u8, self.previous.data);
+        if let Some((port, data)) = bus.ended_io_write(&self.previous) {
+            self.write_port(port, data);
         }
-        let is_reading = |bus: &BusOutputs| bus.iorq && bus.rd;
-        if is_reading(bus) && !is_reading(&self.previous) {
-            self.read_value = self.read_port(bus.address as u8);
-        } else if !is_reading(bus) {
+        // Ports are read at the beginning of a read cycle.
+        if bus.is_io_read() && !self.previous.is_io_read() {
+            self.read_value = self.read_port(bus.port());
+        } else if !bus.is_io_read() {
             self.read_value = None;
         }
         self.previous = *bus;
