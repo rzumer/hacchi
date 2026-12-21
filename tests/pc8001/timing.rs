@@ -82,7 +82,7 @@ fn display() {
 
     let dot_frequency = 4.0 * 315_000_000.0 / 88.0;
     let frame_rate = dot_frequency / f64::from(112 * 8 * 256);
-    let expected_cycles = 3_993_600.0 / frame_rate * FRAMES as f64;
+    let expected_cycles = CPU_FREQUENCY as f64 / frame_rate * FRAMES as f64;
     assert!((expected_cycles - cycles as f64).abs() < 10.0);
 
     // The CPU repeatedly fetches an opcode from ROM while it is halted.
@@ -110,6 +110,6 @@ fn synchronized_character_clock() {
 
     let dot_frequency = 4.0 * 315_000_000.0 / 88.0;
     let dots = (112 * 8 + 1) * 256 * FRAMES;
-    let expected_cycles = dots as f64 / dot_frequency * 3_993_600.0;
+    let expected_cycles = dots as f64 / dot_frequency * CPU_FREQUENCY as f64;
     assert!((expected_cycles - cycles as f64).abs() < 10.0, "{expected_cycles} != {cycles}");
 }

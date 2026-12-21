@@ -8,7 +8,7 @@ mod state;
 mod timing;
 
 use hacchi::pc8001::{
-    Configuration, Expansion, Pc8001, Ram, CHARACTER_ROM_SIZE, ROM_SIZE, ROM_SOCKETS,
+    Configuration, Expansion, Pc8001, Ram, CHARACTER_ROM_SIZE, CPU_FREQUENCY, ROM_SIZE, ROM_SOCKETS,
 };
 
 const CRTC_PARAMETER: u8 = 0x50;

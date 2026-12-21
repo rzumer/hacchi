@@ -194,7 +194,7 @@ fn cassette_loopback(settings: u8) {
     while !machine.cpu().pins.halt.get() {
         machine.step();
         machine.set_tape_input(machine.tape_output());
-        assert!(machine.elapsed_cycles() < 3_993_600, "nothing was received");
+        assert!(machine.elapsed_cycles() < CPU_FREQUENCY, "nothing was received");
     }
     assert_eq!(BYTE, machine.cpu().registers[SingleRegisterType::A]);
 }
@@ -240,13 +240,13 @@ fn serial_loopback(rate: SerialRate, baud_rate: u64) {
         if outputs.txd {
             spacing_cycles += machine.elapsed_cycles() - start;
         }
-        assert!(machine.elapsed_cycles() < 3_993_600, "nothing was received");
+        assert!(machine.elapsed_cycles() < CPU_FREQUENCY, "nothing was received");
     }
     assert_eq!(BYTE, machine.cpu().registers[SingleRegisterType::A]);
     assert_eq!(0, machine.peek(0xC000) & 0b100);
 
     // The byte has 4 bits at 0, as does its start bit.
-    let bit_cycles = 3_993_600 / baud_rate;
+    let bit_cycles = CPU_FREQUENCY / baud_rate;
     assert!(spacing_cycles.abs_diff(5 * bit_cycles) < bit_cycles / 8, "{spacing_cycles}");
 }
 
@@ -324,7 +324,8 @@ fn power_on_reset() {
     let mut rom = [0; ROM_SIZE];
     rom[0] = HALT;
     let mut machine = Pc8001::new([Some(&rom), None, None, None], &[0; CHARACTER_ROM_SIZE]);
-    let milliseconds = |machine: &Pc8001| machine.elapsed_cycles() as f64 / 3_993.6;
+    let milliseconds =
+        |machine: &Pc8001| 1000.0 * machine.elapsed_cycles() as f64 / CPU_FREQUENCY as f64;
 
     machine.step();
     let power_on = milliseconds(&machine);
@@ -728,7 +729,7 @@ fn real_time_interrupt(
         machine.step();
     }
     let start = machine.elapsed_cycles();
-    while machine.elapsed_cycles() - start < hacchi::pc8001::CPU_FREQUENCY / 10 {
+    while machine.elapsed_cycles() - start < CPU_FREQUENCY / 10 {
         machine.step();
     }
     assert!(expected.contains(&machine.peek(0xC100)), "{} interrupts", machine.peek(0xC100));
