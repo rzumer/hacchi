@@ -313,7 +313,7 @@ impl Pc8031 {
 
     /// Connects a printer to the printer port.
     pub fn connect_printer(&mut self) {
-        self.printer = Some(Pc8023::selected(CLOCK_FREQUENCY * 2));
+        self.printer = Some(Pc8023::selected());
     }
 
     /// Disconnects the printer, along with what it has yet to print.
@@ -380,7 +380,7 @@ impl Pc8031 {
         }
 
         if let Some(printer) = &mut self.printer {
-            printer.tick(self.printer_data, self.is_printer_strobe_active);
+            printer.advance(Self::PERIOD, self.printer_data, self.is_printer_strobe_active);
         }
 
         let outputs = CpuOutputs::from(pins);

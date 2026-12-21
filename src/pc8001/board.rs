@@ -1,6 +1,6 @@
 //! The circuits that connect the CPU to memory and peripherals.
 
-use super::clock::{Divider, VideoClock, CPU_EDGE, CPU_FREQUENCY};
+use super::clock::{Divider, VideoClock, CPU_EDGE};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
 use super::memory::Memory;
@@ -168,7 +168,7 @@ impl Board {
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
-            speaker: Speaker::new(CPU_FREQUENCY * 2, super::SAMPLE_RATE),
+            speaker: Speaker::new(super::SAMPLE_RATE),
             serial_edges: 2 * (Divider::PERIOD - 1),
             is_speaker_on: false,
             speaker_edges: 0,
@@ -240,7 +240,11 @@ impl Board {
 
         if let Some(printer) = &mut self.printer {
             let was_acknowledging = printer.is_acknowledging();
-            printer.tick(self.printer_data, self.control & control::PRINTER_STROBE == 0);
+            printer.advance(
+                CPU_EDGE,
+                self.printer_data,
+                self.control & control::PRINTER_STROBE == 0,
+            );
             // The flip-flop is cleared when the ACK signal begins, unless the strobe signal is still active.
             if printer.is_acknowledging() && !was_acknowledging {
                 self.is_printer_waiting = false;
@@ -515,7 +519,7 @@ impl Board {
     }
 
     pub fn connect_printer(&mut self) {
-        self.printer = Some(Pc8023::selected(CPU_FREQUENCY * 2));
+        self.printer = Some(Pc8023::selected());
     }
 
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
@@ -628,7 +632,8 @@ impl Board {
     /// Tells the speaker about its input since the last time. This is only done when the input changes, or when
     /// the speaker is accessed, since it changes far less often than the clock.
     fn update_speaker(&mut self) {
-        self.speaker.drive(self.is_speaker_on, self.elapsed_edges - self.speaker_edges);
+        let edges = self.elapsed_edges - self.speaker_edges;
+        self.speaker.drive(self.is_speaker_on, edges * CPU_EDGE);
         self.speaker_edges = self.elapsed_edges;
     }
 
@@ -648,6 +653,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pc8001::clock::CPU_FREQUENCY;
     use crate::pc8001::expansion::tests::Driver;
 
     /// Returns a board with a device that drives the given signals on the expansion bus, and whose first ROM socket
