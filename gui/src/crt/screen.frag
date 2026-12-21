@@ -32,12 +32,14 @@ uniform vec2 u_center_offsets[3];
 uniform vec2 u_corner_offsets[3];
 
 // The kind of mask (see `MaskKind`), 0 for none, its pitch in millimeters, and the fraction of the screen that each
-// color covers. The other values give the proportions of the phosphors (see `Mask`).
+// color covers. The other values give the proportions of the phosphors, and the width of the penumbra of the shadows of
+// the bridges between slots in millimeters (see `Mask`).
 uniform int u_mask;
 uniform float u_pitch;
 uniform float u_coverage;
 uniform float u_fill;
 uniform float u_slot_height;
+uniform float u_penumbra;
 
 // The light that the glass returns to each cell of the screen, and the fraction of the light of a large area that it
 // adds to it, or 0 where the host cannot draw it (see `Faceplate`).
@@ -87,22 +89,43 @@ vec3 dot_coverage(vec2 position, float side) {
     return color;
 }
 
-// Returns the length of the range from `from` to `to` that intervals of the given length cover, which start at every
-// multiple of a period after an offset.
-float periodic_overlap(float from, float to, float offset, float period, float length) {
-    float start = from - offset;
-    float end = to - offset;
-    // The length that the intervals cover from the offset up to a position, which grows by the length of an interval in
-    // every period.
-    float covered_start = floor(start / period) * length + min(mod(start, period), length);
-    float covered_end = floor(end / period) * length + min(mod(end, period), length);
-    return covered_end - covered_start;
+// Returns the integral, up to a distance past the edge of the shadow of a bridge in radii of the penumbra, of the
+// fraction of a beam that reaches the screen there. The beam has a round cross section of uniform density in the
+// deflection plane (Morrell et al., p. 36), and that fraction is the part of a disc on one side of a chord.
+float penumbra_integral(float u) {
+    const float PI = 3.14159265;
+    if (u <= -1.0) {
+        return 0.0;
+    } else if (u >= 1.0) {
+        return u;
+    }
+    // The fraction is F(u) = 1/2 + (u √(1 - u²) + asin u) / π, which is integrated from -1.
+    float root = sqrt(max(1.0 - u * u, 0.0));
+    return (u + 1.0) / 2.0 + (u * asin(u) + root - root * root * root / 3.0 - PI / 2.0) / PI;
 }
 
-// Returns how much of the area of a pixel on the glass, around a position, the slots of each color cover. The stripes
+// Returns the integral from `from` to `to` of the fraction of a beam that the slots of a column let reach the screen,
+// whose shadows start at every multiple of the pitch after an offset. The pixel is less than a pitch high wherever
+// the mask can be seen (see `mask`), so it receives light from at most three of them.
+float slot_light(float from, float to, float offset) {
+    float length = u_slot_height * u_pitch;
+    float radius = u_penumbra / 2.0;
+    float first = floor((from - offset - length - radius) / u_pitch);
+    float light = 0.0;
+    for (float slot = first; slot <= min(floor((to - offset + radius) / u_pitch), first + 2.0); slot++) {
+        float start = offset + slot * u_pitch;
+        float end = start + length;
+        light += penumbra_integral((to - start) / radius) - penumbra_integral((from - start) / radius)
+            - penumbra_integral((to - end) / radius) + penumbra_integral((from - end) / radius);
+    }
+    return light * radius;
+}
+
+// Returns how much of the area of a pixel on the glass, around a position, the slots of each color light. The stripes
 // of a triad are red, green and blue from the left. The slots of a triad are offset by half a slot from those of the
-// next one. They are rectangles, so the area is that of their overlaps with the pixel across and down, which has no
-// steps where their edges cross it.
+// next one. The stripes are continuous, and only the shadows of the bridges between the slots cut them (Morrell et
+// al., fig. 4.10), so the area is that of their overlaps with the pixel across, times the light of the slots down,
+// which has no steps where their edges cross it.
 vec3 slot_coverage(vec2 position, vec2 pixel) {
     float stripe = u_pitch / 3.0;
     vec2 from = position - pixel / 2.0;
@@ -117,8 +140,7 @@ vec3 slot_coverage(vec2 position, vec2 pixel) {
         float across = max(min(to.x, center + half_width) - max(from.x, center - half_width), 0.0);
         if (across > 0.0) {
             float offset = -mod(floor(float(column) / 3.0), 2.0) * u_pitch / 2.0;
-            float down = periodic_overlap(from.y, to.y, offset, u_pitch, u_slot_height * u_pitch);
-            coverage[int(mod(float(column), 3.0))] += across * down;
+            coverage[int(mod(float(column), 3.0))] += across * slot_light(from.y, to.y, offset);
         }
     }
     return coverage / (pixel.x * pixel.y);
