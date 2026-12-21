@@ -10,9 +10,10 @@ fn run(program: &[u8]) -> Pc8031 {
     let mut unit = Pc8031::new(&rom, Model::default(), false);
     for _ in 0..10_000 {
         unit.clock_edge();
-        let cpu = unit.cpu();
-        if cpu.is_some_and(|cpu| usize::from(cpu.registers[RegisterPairType::PC]) == program.len())
-        {
+        let has_ended = unit
+            .cpu()
+            .is_some_and(|cpu| usize::from(cpu.registers[RegisterPairType::PC]) == program.len());
+        if has_ended {
             return unit;
         }
     }
@@ -35,7 +36,8 @@ fn memory_map() {
         0x3A, 0x00, 0x00, // LD A, (0x0000)
     ];
     let unit = run(&program);
-    let registers = &unit.cpu().unwrap().registers;
+    let cpu = unit.cpu().unwrap();
+    let registers = &cpu.registers;
     assert_eq!(0x5A, registers[SingleRegisterType::B]);
     assert_eq!(0xFF, registers[SingleRegisterType::C]);
     assert_eq!(0x3E, registers[SingleRegisterType::A]);

@@ -58,10 +58,12 @@ use crate::disk::{Density, Drive, TrackByte};
 use crate::fdc::{DriveSet, Upd765a};
 use crate::ppi::{Access, Port, I8255};
 use crate::printer::Pc8023;
-use std::future::Future;
+use std::cell::{Ref, RefCell};
+use std::future::{poll_fn, Future};
+use std::mem;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Waker};
+use std::task::{Context, Poll, Waker};
 
 /// The size of the firmware.
 pub const ROM_SIZE: usize = 0x800;
@@ -203,12 +205,28 @@ impl DriveSet for UnitDrives {
     }
 }
 
-/// An instruction that the processor is running.
+/// The processor as it runs, one instruction after another.
 ///
-/// The PC-8001 advances the unit by one edge of its clock at a time, from within its own instructions, so that an
-/// instruction of the unit's processor has to stop between two edges and resume at the next one. It runs as a future,
-/// which takes the processor and gives it back when the instruction completes.
-type Instruction = Pin<Box<dyn Future<Output = Z80>>>;
+/// The unit advances by one edge of its clock at a time, so an instruction has to stop between two edges and resume at
+/// the next one. The processor runs as a future, which is polled on every edge.
+type Execution = Pin<Box<dyn Future<Output = ()>>>;
+
+/// Runs a processor. It is borrowed during each instruction, and is free after the edge that completes one. The first
+/// poll of an instruction precedes its first edge.
+#[allow(
+    clippy::await_holding_refcell_ref,
+    reason = "the borrow tells that an instruction is running"
+)]
+async fn run_processor(cpu: Rc<RefCell<Z80>>) {
+    loop {
+        cpu.borrow_mut().execute().await;
+        let mut is_resumed = false;
+        poll_fn(
+            |_| if mem::replace(&mut is_resumed, true) { Poll::Ready(()) } else { Poll::Pending },
+        )
+        .await;
+    }
+}
 
 /// A unit of the PC-8031 family, which runs the given firmware.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -216,11 +234,12 @@ pub struct Pc8031 {
     model: Model,
     /// Whether the unit has the drives of its expansion.
     has_expansion: bool,
-    /// The processor, or none while the future of an instruction holds it. A future cannot be saved, so that a state
-    /// can only be saved between two instructions.
-    cpu: Option<Z80>,
+    /// The processor, which is borrowed while it runs an instruction. A future cannot be saved, so a state can only be
+    /// saved between two instructions.
+    cpu: Rc<RefCell<Z80>>,
+    /// The future that runs the processor, once it has started.
     #[cfg_attr(feature = "state", serde(skip))]
-    instruction: Option<Instruction>,
+    execution: Option<Execution>,
     #[cfg_attr(feature = "state", serde(skip))]
     pins: Rc<PinSet>,
     /// The firmware.
@@ -252,8 +271,8 @@ impl Pc8031 {
         Self {
             model,
             has_expansion,
-            cpu: Some(cpu),
-            instruction: None,
+            cpu: Rc::new(RefCell::new(cpu)),
+            execution: None,
             pins,
             rom: rom.to_vec(),
             ram: vec![0; RAM_SIZE],
@@ -314,12 +333,12 @@ impl Pc8031 {
     /// Returns whether the processor is between two instructions, which is when the state of the unit can be saved: an
     /// instruction runs as a future, which cannot be saved.
     pub fn is_between_instructions(&self) -> bool {
-        self.instruction.is_none()
+        self.cpu.try_borrow().is_ok()
     }
 
     /// Returns the processor if it is between two instructions, or none while it runs one.
-    pub fn cpu(&self) -> Option<&Z80> {
-        self.cpu.as_ref()
+    pub fn cpu(&self) -> Option<Ref<'_, Z80>> {
+        self.cpu.try_borrow().ok()
     }
 
     /// Returns the firmware.
@@ -330,8 +349,7 @@ impl Pc8031 {
     /// Takes the firmware of another unit, after a state was restored.
     pub fn restore(&mut self, unit: &Pc8031) {
         self.rom.clone_from(&unit.rom);
-        let cpu = self.cpu.as_ref().expect("a saved unit is between instructions");
-        self.pins = cpu.pins.clone();
+        self.pins = self.cpu.borrow().pins.clone();
     }
 
     /// Returns the levels of the pins of the 8255 on the cable to the host, with the pins that it does not drive pulled
@@ -347,27 +365,24 @@ impl Pc8031 {
 
     /// Advances the unit past an edge of its clock.
     pub fn clock_edge(&mut self) {
-        let pins = self.pins.clone();
-        let mut context = Context::from_waker(Waker::noop());
-        if self.instruction.is_none() {
-            let mut cpu = self.cpu.take().expect("the processor is between instructions");
-            let mut instruction: Instruction = Box::pin(async move {
-                cpu.execute().await;
-                cpu
-            });
-            // The first poll precedes the first clock edge of the instruction.
-            let _ = instruction.as_mut().poll(&mut context);
-            self.instruction = Some(instruction);
-        }
+        self.run(1);
+    }
 
-        pins.clk.set(!pins.clk.get());
-        if let Some(instruction) = &mut self.instruction {
-            if let std::task::Poll::Ready(cpu) = instruction.as_mut().poll(&mut context) {
-                self.cpu = Some(cpu);
-                self.instruction = None;
+    /// Advances the unit past the given number of edges of its clock, during which its inputs do not change.
+    pub fn run(&mut self, edges: u32) {
+        let mut context = Context::from_waker(Waker::noop());
+        let pins = self.pins.clone();
+        let mut execution =
+            self.execution.take().unwrap_or_else(|| Box::pin(run_processor(self.cpu.clone())));
+        for _ in 0..edges {
+            if self.is_between_instructions() {
+                let _ = execution.as_mut().poll(&mut context);
             }
+            pins.clk.set(!pins.clk.get());
+            let _ = execution.as_mut().poll(&mut context);
+            self.board_edge(&pins);
         }
-        self.board_edge(&pins);
+        self.execution = Some(execution);
     }
 
     /// Advances the board after an edge of the clock, which the processor has gone through.
@@ -385,7 +400,7 @@ impl Pc8031 {
         }
 
         let outputs = CpuOutputs::from(pins);
-        let previous = std::mem::replace(&mut self.previous, outputs);
+        let previous = mem::replace(&mut self.previous, outputs);
         let port = outputs.address as u8;
         let (io_read, was_io_read) = (outputs.is_io_read(), previous.is_io_read());
         // The 8255 is selected at ports FC to FF.
