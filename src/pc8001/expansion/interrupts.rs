@@ -125,6 +125,16 @@ impl InterruptController {
         let data = self.acknowledged;
 
         let timer = if self.is_timer_requesting { 1 << self.timer_level } else { 0 };
+        let is_idle = timer == 0
+            && levels.iter().all(|&levels| levels == 0)
+            && !is_writing
+            && !self.was_interrupting
+            && self.chips.iter().all(I8214::is_idle);
+        if is_idle {
+            self.chips.iter_mut().for_each(|chip| chip.set_clock(bus.clock));
+            return (data, self.is_requesting);
+        }
+
         let mut etlg = true;
         let mut is_interrupting = false;
         let mut level = 0b0111;
