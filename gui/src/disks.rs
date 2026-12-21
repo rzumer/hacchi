@@ -18,19 +18,15 @@ pub fn is_image(path: &Path) -> bool {
     extension(path).is_some_and(|extension| EXTENSIONS.contains(&extension.as_str()))
 }
 
-/// Reads the disk of an image, in the format that its extension gives.
+/// Reads the disk of an image, in the format that its extension gives. The error does not name the image.
 pub fn read(path: &Path) -> Result<Disk, String> {
     let is_imd = extension(path).as_deref() == Some("imd");
-    std::fs::read(path)
-        .map_err(|error| error.to_string())
-        .and_then(|image| {
-            if is_imd {
-                imd::read(&image).map_err(|error| error.to_string())
-            } else {
-                d88::read(&image).map_err(|error| error.to_string())
-            }
-        })
-        .map_err(|error| format!("{} cannot be used: {error}.", path.display()))
+    let image = std::fs::read(path).map_err(|error| error.to_string())?;
+    if is_imd {
+        imd::read(&image).map_err(|error| error.to_string())
+    } else {
+        d88::read(&image).map_err(|error| error.to_string())
+    }
 }
 
 /// Returns the name under which a disk read from an image is offered to be saved, which has the extension of the
