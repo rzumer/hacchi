@@ -1,26 +1,79 @@
 //! An emulator of the NEC PC-8023, the dot matrix printer of the PC-8001 that prints its graphic characters and
-//! images made of dots.
+//! images made of dots, and of the PC-8023A-C, its export model.
 //!
-//! It follows the manual of the model that NEC sold abroad (PC-8023A-C Dot Matrix Printer User's Manual, NEC,
-//! Computer History Museum 102803203), whose pages are the ones given here. The Japanese model has the same codes
-//! and switches (PC-Techknow 8000, System Soft, 1982, pp. 113-115).
+//! It follows the manual of the latter (PC-8023A-C Dot Matrix Printer User's Manual, NEC, Computer History Museum
+//! 102803203), whose pages are the ones given here. The Japanese model has the same codes and switches
+//! (PC-Techknow 8000, System Soft, 1982, pp. 113-115).
 
 use crate::clock::{Duration, MICROSECOND, MILLISECOND, SECOND};
 use std::collections::VecDeque;
+use std::fmt;
 
 mod font;
 
-/// The shapes of the 256 characters, each made of 8 columns from left to right. Bit 0 of a column is the top pin of
-/// the head, and bit 8 is the ninth one.
-type Font = [[u16; 8]; 256];
+/// The models of the printer, which have the same mechanism and commands, and differ by their characters. NEC sets the
+/// switches of each for its country, and those of both to print a slashed zero (pp. 33-35; PC-Techknow 8000, p. 115).
+#[allow(non_camel_case_types, reason = "these are NEC's part numbers")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Model {
+    /// The Japanese model, set for Japan. It prints the character set of the PC-8001, with a yen sign and katakana, and
+    /// hiragana after ESC &.
+    #[default]
+    Pc8023,
+    /// The model sold abroad, set for the United States. It prints ASCII, with Greek letters and signs in place of the
+    /// katakana, as in its table of 8-bit codes (p. 63).
+    Pc8023A_C,
+}
 
-static FONT: Font = font::font();
+impl Model {
+    pub const ALL: [Self; 2] = [Self::Pc8023, Self::Pc8023A_C];
+}
+
+impl fmt::Display for Model {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pc8023 => "PC-8023",
+            Self::Pc8023A_C => "PC-8023A-C",
+        })
+    }
+}
+
+/// The scripts of the characters that codes A1h to DFh print.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Script {
+    Katakana,
+    /// The hiragana of the PC-8023, which the codes of [`Pc8023::HIRAGANA`] print in place of the katakana.
+    Hiragana,
+    /// The Greek letters of the PC-8023A-C, with raised digits and other signs.
+    Greek,
+}
+
+/// The characters that the codes print, which depend on the model of the printer and on what ESC & selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct CharacterSet {
+    pub model: Model,
+    pub script: Script,
+}
+
+impl From<Model> for CharacterSet {
+    /// Returns the character set that a printer of the given model has when it is turned on.
+    fn from(model: Model) -> Self {
+        let script = match model {
+            Model::Pc8023 => Script::Katakana,
+            Model::Pc8023A_C => Script::Greek,
+        };
+        Self { model, script }
+    }
+}
 
 /// What a mark on the paper is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Shape {
-    /// A character, by its code in the 8-bit Japanese table (p. 63), which is the character set of the PC-8001.
+    /// A character, by its 8-bit code (p. 63).
     Character(u8),
     /// A column of an image. Bit 0 is the top pin of the head, and bit 7 is the eighth one (p. 20).
     Dots(u8),
@@ -31,6 +84,8 @@ pub enum Shape {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Mark {
     pub shape: Shape,
+    /// The character set of the printer when it made the mark.
+    pub character_set: CharacterSet,
     /// The distance from the left end of the line to the left of the mark, in [`Pc8023::UNITS_PER_INCH`].
     pub x: u32,
     /// The distance that the paper had advanced when the mark was made, in [`Pc8023::FEED_UNITS_PER_INCH`], which
@@ -42,8 +97,6 @@ pub struct Mark {
     pub is_enlarged: bool,
     pub is_enhanced: bool,
     pub is_underlined: bool,
-    /// Whether the character is the hiragana of the same sound as the katakana of its code.
-    pub is_hiragana: bool,
     /// Whether the character has the shape and the width of the proportional mode.
     pub is_proportional: bool,
 }
@@ -76,14 +129,9 @@ impl Mark {
     fn columns(&self) -> std::borrow::Cow<'static, [u16]> {
         match self.shape {
             Shape::Character(code) if self.is_proportional => {
-                font::PROPORTIONAL[usize::from(code - font::FIRST)].into()
+                font::proportional(self.character_set, code).into()
             }
-            Shape::Character(code) => {
-                let is_hiragana = self.is_hiragana && Pc8023::HIRAGANA.contains(&code);
-                let hiragana = is_hiragana.then(|| code - Pc8023::HIRAGANA.start());
-                let shape = hiragana.and_then(|index| font::HIRAGANA.get(usize::from(index)));
-                shape.unwrap_or(&FONT[usize::from(code)]).as_slice().into()
-            }
+            Shape::Character(code) => font::fixed(self.character_set, code).as_slice().into(),
             Shape::Dots(pins) => vec![u16::from(pins)].into(),
         }
     }
@@ -177,8 +225,8 @@ struct Operation {
     mark: Option<Mark>,
 }
 
-/// A PC-8023 with its switches as NEC sets them for Japan (PC-Techknow 8000, p. 115), in which it prints the
-/// character set of the PC-8001 from 8-bit codes.
+/// A PC-8023 or a PC-8023A-C with its switches as NEC sets them (pp. 33-37; PC-Techknow 8000, p. 115), in which it
+/// takes 8-bit codes. The PC-8023 prints the character set of the PC-8001 from them.
 ///
 /// It reads the data lines when DATA STROBE becomes active, then acknowledges the byte with a pulse on ACK. Its
 /// INPUT BUSY signal, which is the one on the pin that the PC-8001 reads (p. 54), is active in between, from the
@@ -208,8 +256,7 @@ pub struct Pc8023 {
     is_enlarged: bool,
     is_enhanced: bool,
     is_underlined: bool,
-    /// Whether the codes of the katakana print hiragana.
-    is_hiragana: bool,
+    character_set: CharacterSet,
     is_incremental: bool,
     /// The distance that a line feed moves the paper by, in [`Self::FEED_UNITS_PER_INCH`], and whether it does so
     /// backwards.
@@ -231,40 +278,6 @@ pub struct Pc8023 {
     head: u32,
     operations: VecDeque<Operation>,
     printed: Vec<Mark>,
-}
-
-impl Default for Pc8023 {
-    /// Returns a printer that was just turned on. It is not selected until its SEL switch is pressed (p. 37).
-    fn default() -> Self {
-        Self {
-            is_strobe_active: None,
-            ack_time_left: 0,
-            full_time_left: 0,
-            is_selected: false,
-            is_paused: false,
-            is_line_feed_requested: false,
-            buffer: VecDeque::new(),
-            command: Command::None,
-            pitch: Pitch::Pica,
-            is_enlarged: false,
-            is_enhanced: false,
-            is_underlined: false,
-            is_hiragana: false,
-            is_incremental: false,
-            line_spacing: Self::LINE_SPACING,
-            is_reverse: false,
-            margin: 0,
-            tabs: vec![],
-            format: Self::default_format(),
-            line: vec![],
-            x: 0,
-            y: 0,
-            form_line: 0,
-            head: 0,
-            operations: VecDeque::new(),
-            printed: vec![],
-        }
-    }
 }
 
 impl Pc8023 {
@@ -333,12 +346,45 @@ impl Pc8023 {
     const FORMAT_END: u8 = 0x1E;
     const FEED: u8 = 0x1F;
 
-    /// Returns a printer that was just turned on and then selected with its SEL switch, ready to print what a computer
-    /// sends it.
-    pub fn selected() -> Self {
-        let mut printer = Self::default();
+    /// Returns a printer of the given model that was just turned on and then selected with its SEL switch, ready to
+    /// print what a computer sends it.
+    pub fn selected(model: Model) -> Self {
+        let mut printer = Self::new(model);
         printer.press_select();
         printer
+    }
+
+    /// Returns a printer of the given model that was just turned on. It is not selected until its SEL switch is pressed
+    /// (p. 37).
+    pub fn new(model: Model) -> Self {
+        Self {
+            is_strobe_active: None,
+            ack_time_left: 0,
+            full_time_left: 0,
+            is_selected: false,
+            is_paused: false,
+            is_line_feed_requested: false,
+            buffer: VecDeque::new(),
+            command: Command::None,
+            pitch: Pitch::Pica,
+            is_enlarged: false,
+            is_enhanced: false,
+            is_underlined: false,
+            character_set: model.into(),
+            is_incremental: false,
+            line_spacing: Self::LINE_SPACING,
+            is_reverse: false,
+            margin: 0,
+            tabs: vec![],
+            format: Self::default_format(),
+            line: vec![],
+            x: 0,
+            y: 0,
+            form_line: 0,
+            head: 0,
+            operations: VecDeque::new(),
+            printed: vec![],
+        }
     }
 
     /// Returns the format that the printer has until one is loaded: channel 2 every 6 lines from the top of the
@@ -396,6 +442,10 @@ impl Pc8023 {
         if self.is_in_deselected_loop() {
             self.feed_to_top();
         }
+    }
+
+    pub fn model(&self) -> Model {
+        self.character_set.model
     }
 
     /// Returns whether the printer is selected, which its SELECT lamp shows.
@@ -567,13 +617,17 @@ impl Pc8023 {
                 let width = u32::from(byte) * self.pitch.dot_width();
                 self.x = (self.x + width).min(Self::LINE_WIDTH);
             }
-            // The character sets, each of which ends the others. The hiragana are those of the Japanese model
-            // (PC-Techknow 8000, p. 113), which has Greek letters abroad. ESC # ends the hiragana as well (p. 46). It
-            // only makes codes 20h to 5Fh print the graphic characters when SW2-6 is set for 7-bit codes (C.Itoh 8510A
-            // User's Manual, 1982, p. 54), as 8-bit codes have them all. The firmware of the 8510S, a later model, does
-            // the same.
-            b'$' | b'#' => self.is_hiragana = false,
-            b'&' => self.is_hiragana = true,
+            // The character sets, each of which ends the others (p. 46). ESC # and ESC & only change what codes 20h to
+            // 5Fh print when SW2-6 is set for 7-bit codes (C.Itoh 8510A User's Manual, 1982, p. 54), as the 8-bit codes
+            // have the graphic characters and the Greek ones already. The firmware of the 8510S, a later model, does
+            // the same. The hiragana are those of the Japanese model (PC-Techknow 8000, p. 113).
+            b'$' | b'#' => self.character_set = self.character_set.model.into(),
+            b'&' => {
+                self.character_set.script = match self.character_set.model {
+                    Model::Pc8023 => Script::Hiragana,
+                    Model::Pc8023A_C => Script::Greek,
+                }
+            }
             b'!' => self.is_enhanced = true,
             b'"' => self.is_enhanced = false,
             b'X' => self.is_underlined = true,
@@ -725,14 +779,13 @@ impl Pc8023 {
         };
         Mark {
             shape,
+            character_set: self.character_set,
             x: self.x,
             y: self.y,
             dot_width,
             is_enlarged: self.is_enlarged,
             is_enhanced: self.is_enhanced,
             is_underlined: self.is_underlined,
-            is_hiragana: self.is_hiragana
-                && matches!(shape, Shape::Character(code) if Self::HIRAGANA.contains(&code)),
             is_proportional,
         }
     }
@@ -864,12 +917,25 @@ mod tests {
     const PERIOD: Duration = clock::period(RATE, 1);
     const PICA: u32 = Pc8023::UNITS_PER_INCH / 10;
 
-    /// Returns a printer that is selected.
+    /// Returns a PC-8023 that is selected.
     fn printer() -> Pc8023 {
-        let mut printer = Pc8023::default();
+        printer_of(Model::Pc8023)
+    }
+
+    /// Returns a printer of the given model that is selected.
+    fn printer_of(model: Model) -> Pc8023 {
+        let mut printer = Pc8023::new(model);
         printer.press_select();
         (0..10).for_each(|_| printer.advance(PERIOD, 0, false));
         printer
+    }
+
+    /// Returns the rows of dots of the given columns, from the top pin.
+    fn rows(columns: &[u16]) -> Vec<String> {
+        let row = |pin: usize| {
+            columns.iter().map(move |column| if column >> pin & 1 != 0 { '#' } else { '.' })
+        };
+        (0..9).map(|pin| row(pin).collect()).collect()
     }
 
     /// Sends a byte with a strobe of 2 periods, then waits for the printer to be ready. Returns the time that this
@@ -935,7 +1001,7 @@ mod tests {
     /// prints what it has before the code that deselects it takes effect.
     #[test]
     fn selection() {
-        let mut printer = Pc8023::default();
+        let mut printer = Pc8023::new(Model::Pc8023);
         printer.advance(PERIOD, b'A', false);
         assert!(printer.is_busy());
         printer.advance(PERIOD, b'A', true);
@@ -994,7 +1060,7 @@ mod tests {
     #[test]
     fn panel_switches() {
         const LINE: i32 = Pc8023::LINE_SPACING as i32;
-        let mut printer = Pc8023::default();
+        let mut printer = Pc8023::new(Model::Pc8023);
         let y = printer.y;
         printer.press_line_feed();
         assert_eq!(y + LINE, printer.y);
@@ -1192,34 +1258,34 @@ mod tests {
     /// The letter A, as the printer draws it.
     #[test]
     fn shapes() {
-        let rows = (0..9).map(|pin| {
-            let dots = FONT[usize::from(b'A')]
-                .map(|column| if column >> pin & 1 != 0 { '#' } else { '.' });
-            String::from_iter(dots)
-        });
         let expected = [
             "...#....", "..#.#...", ".#...#..", "#.....#.", "#######.", "#.....#.", "#.....#.",
             "........", "........",
         ];
-        assert_eq!(expected.to_vec(), rows.collect::<Vec<_>>());
-        assert_eq!([0x0FF; 8], FONT[0x87]);
-        assert_eq!([[0; 8]; 2], [FONT[0x1F], FONT[0xF8]]);
+        let shape = |code| font::fixed(Model::Pc8023.into(), code);
+        assert_eq!(expected.to_vec(), rows(shape(b'A')));
+        assert_eq!([0x0FF; 8], *shape(0x87));
+        assert_eq!([&[0; 8]; 2], [shape(0x1F), shape(0xF8)]);
     }
 
-    /// The codes of the katakana can print hiragana.
+    /// ESC & selects the hiragana until ESC $ or ESC #. None of them changes the codes of the marks.
     #[test]
     fn character_sets() {
         let mut printer = printer();
-        let marks = print(&mut printer, b"\x1B&A\xA5\xA6\xDD\xDE\x1B#A\xB1\x1B&\x1B$\xB1\r");
+        let marks = print(&mut printer, b"A\x1B&\xB1A\x1B#\xB1A\x1B&\x1B$\xB1\r");
         let mut marks: Vec<_> =
-            marks.iter().map(|mark| (mark.x, mark.shape, mark.is_hiragana)).collect();
+            marks.iter().map(|mark| (mark.x, mark.shape, mark.character_set.script)).collect();
         marks.sort_by_key(|(x, ..)| *x);
-        let codes = [(b'A', false), (0xA5, false), (0xA6, true), (0xDD, true), (0xDE, false)];
-        let expected = codes.iter().chain(&[(b'A', false), (0xB1, false), (0xB1, false)]);
-        let marks = marks.iter().map(|(_, shape, is_hiragana)| (*shape, *is_hiragana));
-        assert!(
-            marks.eq(expected.map(|(code, is_hiragana)| (Shape::Character(*code), *is_hiragana)))
-        );
+        let expected = [
+            (b'A', Script::Katakana),
+            (0xB1, Script::Hiragana),
+            (b'A', Script::Hiragana),
+            (0xB1, Script::Katakana),
+            (b'A', Script::Katakana),
+            (0xB1, Script::Katakana),
+        ];
+        let marks = marks.iter().map(|(_, shape, script)| (*shape, *script));
+        assert!(marks.eq(expected.map(|(code, script)| (Shape::Character(code), script))));
 
         // The hiragana differ from the katakana of the same codes, but for the long vowel mark.
         let mut strikes = |bytes: &[u8]| {
@@ -1231,6 +1297,51 @@ mod tests {
                 (strikes(&[0x1B, b'&', code, b'\r']), strikes(&[0x1B, b'$', code, b'\r']));
             assert_eq!(code == 0xB0, hiragana == katakana, "{code:02X}");
         }
+        // The other codes print the same characters.
+        for code in (0x21..*Pc8023::HIRAGANA.start()).chain([0xDE, 0xDF, 0xE1, 0xF7]) {
+            assert_eq!(
+                strikes(&[0x1B, b'&', code, b'\r']),
+                strikes(&[0x1B, b'$', code, b'\r']),
+                "{code:02X}"
+            );
+        }
+    }
+
+    /// The PC-8023A-C prints a backslash in place of the yen sign, Greek letters and signs in place of the katakana,
+    /// and dashed lines in place of the kanji, as the 8510A does. ESC & changes nothing.
+    #[test]
+    fn western_characters() {
+        let mut western = printer_of(Model::Pc8023A_C);
+        let marks = print(&mut western, b"Az\\\xC0\xF1\x1B&@\xC0\r");
+        assert!(marks.iter().all(|mark| mark.character_set == Model::Pc8023A_C.into()));
+        let codes: Vec<_> = characters(&marks).iter().map(|(code, ..)| *code).collect();
+        assert_eq!(vec![b'A', b'z', b'\\', 0xC0, 0xF1, b'@', 0xC0], codes);
+
+        let shape = |mark: &Mark| rows(&mark.columns());
+        let backslash = [
+            "#.......", ".#......", "..#.....", "...#....", "....#...", ".....#..", "......#.",
+            "........", "........",
+        ];
+        let alpha = [
+            "........", "........", "..###..#", ".#...##.", ".#...#..", ".#...#..", "..###.##",
+            "........", "........",
+        ];
+        let dashes = ["........"; 4].iter().chain(&["#.#.#.#."]).chain(&["........"; 4]);
+        assert_eq!(backslash.to_vec(), shape(&marks[2]));
+        assert_eq!(alpha.to_vec(), shape(&marks[3]));
+        assert!(shape(&marks[4]).iter().eq(dashes));
+        // The letters and the graphic characters are those of the PC-8023.
+        let mut japanese = printer();
+        let other = print(&mut japanese, b"Az\\\xC0\xF1\x87\r");
+        assert!(other[..2].iter().zip(&marks[..2]).all(|(a, b)| shape(a) == shape(b)));
+        assert!(other[2..5].iter().zip(&marks[2..5]).all(|(a, b)| shape(a) != shape(b)));
+        assert_eq!([0x0FF; 8], *other[5].columns());
+
+        // The proportional backslash is a stroke of 7 dots too.
+        let marks = print(&mut western, b"\x1BP\\\r");
+        assert_eq!(12, marks[0].columns().len());
+        let pins: Vec<_> = marks[0].columns().iter().copied().filter(|pins| *pins != 0).collect();
+        assert_eq!(vec![0x001, 0x002, 0x004, 0x008, 0x010, 0x020, 0x040], pins);
     }
 
     /// The left margin and the tab stops are counted in characters, and a wrong list clears the stops.

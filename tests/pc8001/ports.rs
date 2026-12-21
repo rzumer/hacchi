@@ -152,7 +152,7 @@ fn printer() {
     .concat();
 
     let mut machine = machine(&program);
-    machine.connect_printer();
+    machine.connect_printer(hacchi::printer::Model::Pc8023);
     // Bit 5 tells the vertical retrace, which comes and goes in the meantime.
     let last = run(&mut machine);
     let statuses = [machine.peek(0xC000), machine.peek(0xC001), last].map(|status| status & !0x20);
