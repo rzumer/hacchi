@@ -248,9 +248,9 @@ impl Pc8001 {
         }
     }
 
-    /// Puts PROMs in the sockets of a PC-8011, with the given contents from the first socket, of up to
-    /// [`PC8011_PROM_AREA_SIZE`] bytes. The sockets that they do not fill are left empty. The other expansion units
-    /// have no such sockets, and nothing changes.
+    /// Puts PROMs in the sockets of the expansion unit, with the given contents from the first socket. The sockets that
+    /// they do not fill are left empty. A PC-8011 takes up to [`PC8011_PROM_AREA_SIZE`] bytes, and a PC-8012 or a
+    /// PC-8013 up to [`PROM_SIZE`]. Nothing changes with a unit that has no such sockets.
     pub fn set_expansion_proms(&mut self, contents: &[u8]) {
         self.board.set_expansion_proms(contents);
     }

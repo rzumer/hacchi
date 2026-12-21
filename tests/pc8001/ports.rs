@@ -2,7 +2,9 @@
 
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
-use hacchi::pc8001::{ModeSwitch, RamCard, SerialInputs, SerialRate, PC8012_SLOTS};
+use hacchi::pc8001::{
+    ModeSwitch, RamCard, SerialInputs, SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
+};
 use test_case::test_case;
 
 /// Runs a program, then returns the value of the A register.
@@ -593,4 +595,51 @@ fn pc8011_memory_packs() {
     run_until_halt(&mut machine);
     let registers = &machine.cpu().registers;
     assert_eq!((0xFF, 0x5A), (registers[SingleRegisterType::A], registers[SingleRegisterType::B]));
+}
+
+/// The PROM of a PC-8012 is at 0000-07FF, in the place of the ROM, once port E7 enables it. The ROM stays above it.
+#[test]
+fn pc8012_prom() {
+    #[rustfmt::skip]
+    let program = [
+        0x21, 0x00, 0x00, // LD HL, 0x0000
+        0x11, 0x00, 0xC0, // LD DE, 0xC000
+        0x01, 0x40, 0x00, // LD BC, 0x0040
+        0xED, 0xB0,       // LDIR
+        0xC3, 0x0E, 0xC0, // JP 0xC00E
+        0x3E, 0x01,       // LD A, 0x01
+        0xD3, 0xE7,       // OUT (0xE7), A
+        0x3A, 0xFF, 0x07, // LD A, (0x07FF)
+        0x47,             // LD B, A
+        0x3A, 0x00, 0x08, // LD A, (0x0800)
+        0x4F,             // LD C, A
+        0xAF,             // XOR A
+        0xD3, 0xE7,       // OUT (0xE7), A
+        0x3A, 0xFF, 0x07, // LD A, (0x07FF)
+        HALT,
+    ];
+    let mut rom = [0x5A; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    // The PROM of the PC-8013 is the same, beside its card.
+    let units = [
+        Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] },
+        Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards: [None; PC8013_SLOTS] },
+    ];
+    for expansion in units {
+        for (prom, expected) in [(&[0xA5; PROM_SIZE][..], 0xA5), (&[], 0xFF)] {
+            let configuration =
+                Configuration { expansion: Some(expansion), ..Configuration::default() };
+            let mut machine = Pc8001::with_configuration(
+                [Some(&rom), None, None, None],
+                &[0; CHARACTER_ROM_SIZE],
+                configuration,
+            );
+            machine.set_expansion_proms(prom);
+            run_until_halt(&mut machine);
+            let registers = &machine.cpu().registers;
+            let registers = [SingleRegisterType::B, SingleRegisterType::C, SingleRegisterType::A]
+                .map(|register| registers[register]);
+            assert_eq!([expected, 0x5A, 0x5A], registers);
+        }
+    }
 }
