@@ -52,6 +52,7 @@
 //! at 07F0. Disk images only hold the bytes that the data separator would give, so the window has no effect, and only
 //! its value is kept.
 
+use crate::clock::{self, Clocked, Duration};
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk::{Density, Drive, TrackByte};
@@ -368,23 +369,6 @@ impl Pc8031 {
         self.run(1);
     }
 
-    /// Advances the unit past the given number of edges of its clock, during which its inputs do not change.
-    pub fn run(&mut self, edges: u32) {
-        let mut context = Context::from_waker(Waker::noop());
-        let pins = self.pins.clone();
-        let mut execution =
-            self.execution.take().unwrap_or_else(|| Box::pin(run_processor(self.cpu.clone())));
-        for _ in 0..edges {
-            if self.is_between_instructions() {
-                let _ = execution.as_mut().poll(&mut context);
-            }
-            pins.clk.set(!pins.clk.get());
-            let _ = execution.as_mut().poll(&mut context);
-            self.board_edge(&pins);
-        }
-        self.execution = Some(execution);
-    }
-
     /// Advances the board after an edge of the clock, which the processor has gone through.
     fn board_edge(&mut self, pins: &PinSet) {
         // The disk controller and the drives run on the same clock as the processor.
@@ -478,5 +462,26 @@ impl Pc8031 {
             // The 8255 takes its data as it follows the bus.
             _ => {}
         }
+    }
+}
+
+impl Clocked for Pc8031 {
+    const PERIOD: Duration = clock::period(CLOCK_FREQUENCY * 2, 1);
+
+    /// Goes through a number of edges of the clock.
+    fn run(&mut self, edges: u64) {
+        let mut context = Context::from_waker(Waker::noop());
+        let pins = self.pins.clone();
+        let mut execution =
+            self.execution.take().unwrap_or_else(|| Box::pin(run_processor(self.cpu.clone())));
+        for _ in 0..edges {
+            if self.is_between_instructions() {
+                let _ = execution.as_mut().poll(&mut context);
+            }
+            pins.clk.set(!pins.clk.get());
+            let _ = execution.as_mut().poll(&mut context);
+            self.board_edge(&pins);
+        }
+        self.execution = Some(execution);
     }
 }

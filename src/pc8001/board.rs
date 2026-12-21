@@ -1,6 +1,6 @@
 //! The circuits that connect the CPU to memory and peripherals.
 
-use super::clock::{CalendarClock, Divider, VideoClock, CPU_EDGE, CPU_FREQUENCY};
+use super::clock::{Divider, VideoClock, CPU_EDGE, CPU_FREQUENCY};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
 use super::memory::Memory;
@@ -9,6 +9,7 @@ use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{Configuration, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
+use crate::clock::Domain;
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
 use crate::crtc;
 use crate::disk_unit::Pc8031;
@@ -107,12 +108,12 @@ pub(super) struct Board {
     video: Video,
     monitor: Monitor,
     serial: SerialInterface,
-    calendar: calendar::Upd1990,
+    /// The calendar, whose oscillator has its own crystal (X3).
+    calendar: Domain<calendar::Upd1990>,
     keyboard: Keyboard,
     reset: ResetCircuit,
 
     video_clock: VideoClock,
-    calendar_clock: CalendarClock,
     speaker: Speaker,
     /// The number of clock edges after which the serial interface is updated next, which is when the value of the
     /// divider changes.
@@ -163,11 +164,10 @@ impl Board {
             video: Video::new(characters),
             monitor: Monitor::new(),
             serial: SerialInterface::default(),
-            calendar: calendar::Upd1990::default(),
+            calendar: Domain::new(calendar::Upd1990::default()),
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
-            calendar_clock: CalendarClock::default(),
             speaker: Speaker::new(CPU_FREQUENCY * 2, super::SAMPLE_RATE),
             serial_edges: 2 * (Divider::PERIOD - 1),
             is_speaker_on: false,
@@ -211,9 +211,7 @@ impl Board {
         }
         let dots = self.video_clock.advance(CPU_EDGE) as u8;
         self.video.advance(dots, &mut self.crtc, &mut self.monitor);
-        for _ in 0..self.calendar_clock.advance(CPU_EDGE) {
-            self.calendar.tick();
-        }
+        self.calendar.elapse(CPU_EDGE);
 
         let previous = std::mem::replace(&mut self.cpu, pins.into());
         self.update_reset(!previous.m1 && self.cpu.m1);
@@ -454,7 +452,7 @@ impl Board {
     }
 
     /// Returns the status signals that are read from port 40.
-    fn status(&self) -> u8 {
+    fn status(&mut self) -> u8 {
         let signals = [
             // The input of the buffer is left floating when there is no printer, which makes it high.
             (status::PRINTER_BUSY, self.printer.as_ref().is_none_or(Pc8023::is_busy)),
@@ -462,7 +460,7 @@ impl Board {
             (status::CARRIER, self.serial.carrier()),
             // A resistor pulls the line up when there is no expansion unit (p. 2).
             (status::EXPANSION, !self.bus.exton),
-            (status::CALENDAR_DATA, self.calendar.data_out()),
+            (status::CALENDAR_DATA, self.calendar.sync().data_out()),
             (status::VERTICAL_RETRACE, self.is_vertical_retrace()),
             (status::UNUSED, FLOATING_BUS != 0),
         ];
@@ -473,7 +471,7 @@ impl Board {
     /// Updates the inputs of the calendar, which shares the data lines of the printer (IC33, p. 4).
     /// It is always selected, and its output is always enabled.
     fn update_calendar(&mut self) {
-        self.calendar.set_inputs(calendar::Inputs {
+        self.calendar.sync().set_inputs(calendar::Inputs {
             command: self.printer_data & 0b0111,
             data: self.printer_data & 0b1000 != 0,
             strobe: self.control & control::CALENDAR_STROBE != 0,
