@@ -15,20 +15,32 @@ enum Image {
 
 impl Image {
     /// Identifies the contents of an image, which only depends on its size.
-    fn new(contents: &[u8]) -> Result<Self, String> {
+    fn new(contents: &[u8]) -> Option<Self> {
         if let Ok(characters) = contents.try_into() {
-            return Ok(Self::Characters(Box::new(characters)));
+            return Some(Self::Characters(Box::new(characters)));
         }
 
         let (roms, rest) = contents.as_chunks();
-        if rest.is_empty() && (1..=ROM_SOCKETS).contains(&roms.len()) {
-            Ok(Self::Program(roms.to_vec()))
-        } else {
-            Err(format!(
-                "it has {} bytes, instead of 8, 16, 24 or 32 KB for a program, or 2 KB for characters",
-                contents.len()
-            ))
-        }
+        (rest.is_empty() && (1..=ROM_SOCKETS).contains(&roms.len()))
+            .then(|| Self::Program(roms.to_vec()))
+    }
+
+    /// Returns whether the image can be of the given kind.
+    fn is_kind(&self, kind: Kind) -> bool {
+        matches!(
+            (self, kind),
+            (Self::Program(_), Kind::Program)
+                | (Self::Characters(_), Kind::Characters | Kind::DiskUnit)
+        )
+    }
+}
+
+/// Returns a size in bytes, in kilobytes if it is a whole number of them.
+fn size(bytes: usize) -> String {
+    if bytes > 0 && bytes % 1024 == 0 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} bytes")
     }
 }
 
@@ -52,6 +64,23 @@ impl Kind {
             Self::DiskUnit => "Disk unit ROM",
         }
     }
+
+    /// Returns the name of the image within a sentence.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Program => "N-BASIC ROM",
+            Self::Characters => "character generator ROM",
+            Self::DiskUnit => "disk unit ROM",
+        }
+    }
+
+    /// Returns the sizes that an image of this kind can have.
+    fn sizes(self) -> &'static str {
+        match self {
+            Self::Program => "8, 16, 24 or 32 KB",
+            Self::Characters | Self::DiskUnit => "2 KB",
+        }
+    }
 }
 
 /// The images that the machine runs, along with their location.
@@ -66,19 +95,24 @@ impl Roms {
     /// Opens an image, which replaces the previous one of the same kind. If a kind is given, the image has to be of
     /// that one.
     pub fn open(&mut self, path: &Path, expected: Option<Kind>) -> Result<(), String> {
-        let image = std::fs::read(path)
-            .map_err(|error| error.to_string())
-            .and_then(|contents| Image::new(&contents))
-            .and_then(|image| match (&image, expected) {
-                (Image::Program(_), Some(Kind::Characters | Kind::DiskUnit)) => {
-                    Err("it is too large for a ROM of 2 KB".to_string())
-                }
-                (Image::Characters(_), Some(Kind::Program)) => {
-                    Err("it is too small for a program, which has 8 KB or more".to_string())
-                }
-                _ => Ok(image),
-            })
-            .map_err(|error| format!("{} cannot be used: {error}.", path.display()))?;
+        let contents = std::fs::read(path)
+            .map_err(|error| format!("{} cannot be read: {error}.", path.display()))?;
+        let image = Image::new(&contents)
+            .filter(|image| expected.is_none_or(|kind| image.is_kind(kind)))
+            .ok_or_else(|| {
+                let (name, sizes) = match expected {
+                    Some(kind) => (kind.name(), kind.sizes()),
+                    None => (
+                        "ROM",
+                        "8, 16, 24 or 32 KB for N-BASIC, or 2 KB for the character generator",
+                    ),
+                };
+                format!(
+                    "Invalid {name}: {} has {}, expected {sizes}.",
+                    path.display(),
+                    size(contents.len())
+                )
+            })?;
         match image {
             Image::Program(roms) => self.program = Some((path.into(), roms)),
             Image::Characters(contents) if expected == Some(Kind::DiskUnit) => {
@@ -132,15 +166,33 @@ mod tests {
 
     #[test]
     fn identification() {
-        assert_eq!(Ok(Image::Characters(Box::new([1; 0x800]))), Image::new(&[1; 0x800]));
+        assert_eq!(Some(Image::Characters(Box::new([1; 0x800]))), Image::new(&[1; 0x800]));
 
         let mut program = vec![1; 0x2000];
         program.extend([2; 0x2000]);
-        assert_eq!(Ok(Image::Program(vec![[1; 0x2000], [2; 0x2000]])), Image::new(&program));
+        assert_eq!(Some(Image::Program(vec![[1; 0x2000], [2; 0x2000]])), Image::new(&program));
 
         for size in [0, 0x801, 0x1000, 0x2001, 0xA000] {
-            assert!(Image::new(&vec![0; size]).is_err(), "{size} bytes");
+            assert!(Image::new(&vec![0; size]).is_none(), "{size} bytes");
         }
+    }
+
+    /// An image whose size fits no kind is refused, with its size and the ones that would fit.
+    #[test]
+    fn invalid_size() {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&[0; 0x801]).unwrap();
+        let path = file.path().display();
+
+        let mut roms = Roms::default();
+        let error = format!("Invalid disk unit ROM: {path} has 2049 bytes, expected 2 KB.");
+        assert_eq!(Err(error), roms.open(file.path(), Some(Kind::DiskUnit)));
+        let error = format!(
+            "Invalid ROM: {path} has 2049 bytes, expected 8, 16, 24 or 32 KB for N-BASIC, or 2 KB for the character \
+             generator."
+        );
+        assert_eq!(Err(error), roms.open(file.path(), None));
     }
 
     /// An image that is chosen for one kind is refused if it is of the other one.
@@ -151,7 +203,11 @@ mod tests {
         file.write_all(&[0; CHARACTER_ROM_SIZE]).unwrap();
 
         let mut roms = Roms::default();
-        assert!(roms.open(file.path(), Some(Kind::Program)).is_err());
+        let error = format!(
+            "Invalid N-BASIC ROM: {} has 2 KB, expected 8, 16, 24 or 32 KB.",
+            file.path().display()
+        );
+        assert_eq!(Err(error), roms.open(file.path(), Some(Kind::Program)));
         assert_eq!(None, roms.path(Kind::Characters));
         assert_eq!(Ok(()), roms.open(file.path(), Some(Kind::Characters)));
         assert_eq!(Some(file.path()), roms.path(Kind::Characters));

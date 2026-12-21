@@ -1515,9 +1515,9 @@ mod tests {
         window.state_mut().is_paused = true;
         open_rom(&mut window, 100);
         assert!(window.state().is_paused);
-        window.get_by_label_contains("it has 100 bytes");
+        window.get_by_label_contains("has 100 bytes, expected");
         click(&mut window, "Close");
-        assert!(window.query_by_label_contains("it has 100 bytes").is_none());
+        assert!(window.query_by_label_contains("has 100 bytes, expected").is_none());
     }
 
     /// A state that is saved by a window restores the machine in another one, with its printer.
