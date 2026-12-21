@@ -83,6 +83,8 @@ struct Settings {
     expansion_rom: Option<PathBuf>,
     /// The location of the contents of the PROMs of a PC-8011.
     pc8011_proms: Option<PathBuf>,
+    /// The location of the contents of the PROM of a PC-8012 or a PC-8013.
+    pc8012_prom: Option<PathBuf>,
     /// The model of the disk unit, and whether it has the drives of its expansion.
     disk_unit_model: Model,
     has_disk_unit_expansion: bool,
@@ -122,6 +124,7 @@ impl Default for Settings {
             disk_unit_rom: None,
             expansion_rom: None,
             pc8011_proms: None,
+            pc8012_prom: None,
             disk_unit_model: Default::default(),
             has_disk_unit_expansion: false,
             has_disk_unit_printer: false,
@@ -136,7 +139,7 @@ impl Default for Settings {
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
 struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
-    rom_paths: [String; 5],
+    rom_paths: [String; 6],
     ram: Ram,
     expansion: ExpansionChoice,
     has_printer: bool,
@@ -468,6 +471,7 @@ impl App {
             (Kind::DiskUnit, settings.disk_unit_rom),
             (Kind::ExpansionRom, settings.expansion_rom),
             (Kind::Pc8011Proms, settings.pc8011_proms),
+            (Kind::Pc8012Prom, settings.pc8012_prom),
         ];
         let errors: Vec<_> = images
             .into_iter()
@@ -1537,6 +1541,7 @@ impl eframe::App for App {
             disk_unit_rom: self.roms.path(Kind::DiskUnit).map(Into::into),
             expansion_rom: self.roms.path(Kind::ExpansionRom).map(Into::into),
             pc8011_proms: self.roms.path(Kind::Pc8011Proms).map(Into::into),
+            pc8012_prom: self.roms.path(Kind::Pc8012Prom).map(Into::into),
             disk_unit_model: self.disk_unit_model,
             has_disk_unit_expansion: self.has_disk_unit_expansion,
             disks: self.saved_disks(),
