@@ -208,8 +208,6 @@ pub struct Pc8023 {
     is_enlarged: bool,
     is_enhanced: bool,
     is_underlined: bool,
-    /// Whether codes 20h to 5Fh print the graphic characters (p. 46).
-    is_graphic: bool,
     /// Whether the codes of the katakana print hiragana.
     is_hiragana: bool,
     is_incremental: bool,
@@ -251,7 +249,6 @@ impl Default for Pc8023 {
             is_enlarged: false,
             is_enhanced: false,
             is_underlined: false,
-            is_graphic: false,
             is_hiragana: false,
             is_incremental: false,
             line_spacing: Self::LINE_SPACING,
@@ -552,10 +549,6 @@ impl Pc8023 {
             Self::ESCAPE => self.command = Command::Escape,
             Self::FORMAT_START => self.command = Command::Format(vec![]),
             Self::FEED => self.command = Command::Feed,
-            // The graphic characters take the place of codes 20h to 5Fh in the order of the table, which is that of
-            // codes 80h to 9Fh and E0h to FFh (p. 65).
-            0x20..=0x3F if self.is_graphic => self.print(Shape::Character(byte + 0x60)),
-            0x40..=0x5F if self.is_graphic => self.print(Shape::Character(byte + 0xA0)),
             0x20.. => self.print(Shape::Character(byte)),
             // The other codes do nothing. Among them are DC2 and DC4, which only have a function for 7-bit codes.
             _ => {}
@@ -575,10 +568,12 @@ impl Pc8023 {
                 self.x = (self.x + width).min(Self::LINE_WIDTH);
             }
             // The character sets, each of which ends the others. The hiragana are those of the Japanese model
-            // (PC-Techknow 8000, p. 113), which has Greek letters abroad.
-            b'$' => (self.is_graphic, self.is_hiragana) = (false, false),
-            b'#' => (self.is_graphic, self.is_hiragana) = (true, false),
-            b'&' => (self.is_graphic, self.is_hiragana) = (false, true),
+            // (PC-Techknow 8000, p. 113), which has Greek letters abroad. ESC # ends the hiragana as well (p. 46). It
+            // only makes codes 20h to 5Fh print the graphic characters when SW2-6 is set for 7-bit codes (C.Itoh 8510A
+            // User's Manual, 1982, p. 54), as 8-bit codes have them all. The firmware of the 8510S, a later model, does
+            // the same.
+            b'$' | b'#' => self.is_hiragana = false,
+            b'&' => self.is_hiragana = true,
             b'!' => self.is_enhanced = true,
             b'"' => self.is_enhanced = false,
             b'X' => self.is_underlined = true,
@@ -1211,20 +1206,16 @@ mod tests {
         assert_eq!([[0; 8]; 2], [FONT[0x1F], FONT[0xF8]]);
     }
 
-    /// The graphic characters can be printed with the codes of the letters, and hiragana with those of the katakana.
+    /// The codes of the katakana can print hiragana.
     #[test]
     fn character_sets() {
         let mut printer = printer();
-        let marks = print(&mut printer, b"\x1B# ?@_\x1B$A\x80\r");
-        let codes: Vec<_> = characters(&marks).iter().map(|(code, ..)| *code).collect();
-        assert_eq!(vec![0x80, 0x9F, 0xE0, 0xFF, b'A', 0x80], codes);
-
-        let marks = print(&mut printer, b"\x1B&A\xA5\xA6\xDD\xDE\x1B#A\x1B$\xB1\r");
+        let marks = print(&mut printer, b"\x1B&A\xA5\xA6\xDD\xDE\x1B#A\xB1\x1B&\x1B$\xB1\r");
         let mut marks: Vec<_> =
             marks.iter().map(|mark| (mark.x, mark.shape, mark.is_hiragana)).collect();
         marks.sort_by_key(|(x, ..)| *x);
         let codes = [(b'A', false), (0xA5, false), (0xA6, true), (0xDD, true), (0xDE, false)];
-        let expected = codes.iter().chain(&[(0xE1, false), (0xB1, false)]);
+        let expected = codes.iter().chain(&[(b'A', false), (0xB1, false), (0xB1, false)]);
         let marks = marks.iter().map(|(_, shape, is_hiragana)| (*shape, *is_hiragana));
         assert!(
             marks.eq(expected.map(|(code, is_hiragana)| (Shape::Character(*code), *is_hiragana)))
