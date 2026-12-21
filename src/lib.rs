@@ -1,5 +1,6 @@
 mod bytes;
 pub mod calendar;
+pub mod clock;
 pub mod cpu;
 pub mod crtc;
 pub mod disk;
