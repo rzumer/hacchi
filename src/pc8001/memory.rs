@@ -3,7 +3,7 @@
 use super::{Ram, ROM_SIZE, ROM_SOCKETS};
 
 /// The size of a bank of RAM in bytes, which has 8 chips of 16 kbit.
-pub const RAM_SIZE: usize = 0x4000;
+const RAM_SIZE: usize = 0x4000;
 const RAM_BANKS: usize = 2;
 
 /// The ROM sockets (IC10 to IC13), which take up the lower half of the memory map, and the banks of RAM (RAM1-8 and
@@ -11,7 +11,7 @@ const RAM_BANKS: usize = 2;
 #[derive(Default)]
 pub struct Memory {
     pub roms: [Option<Box<[u8; ROM_SIZE]>>; ROM_SOCKETS],
-    pub ram: [Option<Box<[u8; RAM_SIZE]>>; RAM_BANKS],
+    ram: [Option<Box<[u8; RAM_SIZE]>>; RAM_BANKS],
 }
 
 impl Memory {
@@ -46,6 +46,22 @@ impl Memory {
             if let Some(bank) = &mut self.ram[address / RAM_SIZE % RAM_BANKS] {
                 bank[address % RAM_SIZE] = value;
             }
+        }
+    }
+}
+
+#[cfg(feature = "state")]
+impl Memory {
+    /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
+    pub fn ram_contents(&self) -> Vec<u8> {
+        self.ram.iter().flatten().flat_map(|bank| bank.to_vec()).collect()
+    }
+
+    /// Sets the contents of the RAM, in the order of [`Self::ram_contents`]. What is missing is filled with zeros.
+    pub fn set_ram_contents(&mut self, contents: &[u8]) {
+        let mut contents = contents.chunks_exact(RAM_SIZE);
+        for bank in self.ram.iter_mut().flatten() {
+            bank.copy_from_slice(contents.next().unwrap_or(&[0; RAM_SIZE]));
         }
     }
 }

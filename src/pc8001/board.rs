@@ -3,7 +3,7 @@
 use super::clock::{Clock, Divider};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
-use super::memory::{Memory, RAM_SIZE};
+use super::memory::Memory;
 use super::reset::ResetCircuit;
 use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
@@ -522,7 +522,7 @@ impl Board {
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
     #[cfg(feature = "state")]
     pub fn ram(&self) -> Vec<u8> {
-        self.memory.ram.iter().flatten().flat_map(|bank| bank.to_vec()).collect()
+        self.memory.ram_contents()
     }
 
     /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
@@ -553,10 +553,7 @@ impl Board {
     pub fn restore(&mut self, mut state: Self, ram: &[u8]) {
         std::mem::swap(&mut state.memory, &mut self.memory);
         state.video.set_characters(self.video.characters());
-        let mut contents = ram.chunks_exact(RAM_SIZE);
-        for bank in state.memory.ram.iter_mut().flatten() {
-            bank.copy_from_slice(contents.next().unwrap_or(&[0; RAM_SIZE]));
-        }
+        state.memory.set_ram_contents(ram);
         if let (Some(expansion), Some(own)) = (&mut state.expansion, &self.expansion) {
             expansion.set_proms(own.proms());
         }
