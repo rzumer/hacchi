@@ -18,13 +18,13 @@ mod board;
 mod clock;
 mod expansion;
 mod keyboard;
+mod memory;
 mod reset;
 mod serial;
 mod video;
 
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
-use crate::memory::MemoryChip;
 use crate::monitor::Monitor;
 use crate::printer::Pc8023;
 use crate::speaker::Speaker;
@@ -134,7 +134,6 @@ impl Pc8001 {
         cpu.variant = Z80Variant::NEC;
         cpu.power_on();
 
-        let roms = roms.map(|rom| rom.map(|rom| MemoryChip::rom(rom)));
         Self { cpu, board: Board::new(roms, characters, configuration), configuration }
     }
 

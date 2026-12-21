@@ -3,16 +3,16 @@
 use super::clock::{Clock, Divider};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
+use super::memory::{Memory, RAM_SIZE};
 use super::reset::ResetCircuit;
 use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
-use super::{Configuration, Ram, ROM_SIZE, ROM_SOCKETS};
+use super::{Configuration, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
 use crate::crtc;
 use crate::disk_unit::Pc8031;
 use crate::dma;
-use crate::memory::{MemoryChip, MemoryController};
 use crate::monitor::Monitor;
 use crate::printer::Pc8023;
 use crate::speaker::Speaker;
@@ -28,13 +28,6 @@ use crate::speaker::Speaker;
 /// level than they source at a high one: 24 mA against 2.6 mA for the 74LS367 that buffers the status of port 40
 /// (IC25), and against 15 mA for a 74LS245 (Texas Instruments, SN74LS367A and SN74LS245 data sheets).
 const FLOATING_BUS: u8 = 0xFF;
-
-/// The names of the memory chips, after their position on the board. There are 8 RAM chips of 16 kbit in a bank.
-const ROM_NAMES: [&str; ROM_SOCKETS] = ["IC10", "IC11", "IC12", "IC13"];
-const RAM_NAMES: [&str; 2] = ["RAM1-8", "RAM9-16"];
-/// The size of a bank of RAM in bytes, and the address of the first one. The other one follows it.
-const RAM_SIZE: usize = 0x4000;
-const RAM_ADDRESS: u16 = 0x8000;
 
 /// The peripheral selected by an I/O address.
 ///
@@ -108,7 +101,7 @@ mod status {
 pub(super) struct Board {
     /// The memory is saved apart from the rest of the state, so as to leave out the contents of the ROMs.
     #[cfg_attr(feature = "state", serde(skip))]
-    memory: MemoryController<u16>,
+    memory: Memory,
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
     video: Video,
@@ -156,39 +149,15 @@ impl Board {
     /// Returns a board that was just powered on, with the given contents in its ROM sockets and in its character
     /// generator.
     ///
-    /// The ROM sockets take up the lower half of the memory map. The upper half is made for two banks of RAM, of which
-    /// the base model only has the one at the top (schematic, p. 3). The sockets of the other one (RAM1-8), from address
-    /// 8000, are empty unless the machine has 32 KB.
-    ///
     /// The contents of memory and the state of the output latches, which are not reset, are unknown on a real machine
     /// until they are first written to. They start out as zeros here.
     pub fn new(
-        roms: [Option<MemoryChip>; ROM_SOCKETS],
+        roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS],
         characters: &[u8; CHARACTER_ROM_SIZE],
         configuration: Configuration,
     ) -> Self {
-        let mut memory = MemoryController::new();
-        memory.on_read_out_of_bounds = Box::new(|_| FLOATING_BUS);
-
-        for ((address, name), rom) in (0..).step_by(ROM_SIZE).zip(ROM_NAMES).zip(roms) {
-            if let Some(rom) = rom {
-                memory.chips.insert(name, rom);
-                memory.map.insert(address..=address + (ROM_SIZE as u16 - 1), name);
-            }
-        }
-        let banks = match configuration.ram {
-            Ram::Kb16 => 1,
-            Ram::Kb32 => 2,
-        };
-        // The base model has the bank at the top, which is the last one.
-        for (index, name) in RAM_NAMES.into_iter().enumerate().skip(RAM_NAMES.len() - banks) {
-            let address = RAM_ADDRESS + (index * RAM_SIZE) as u16;
-            memory.chips.insert(name, MemoryChip::new(RAM_SIZE));
-            memory.map.insert(address..=address + (RAM_SIZE as u16 - 1), name);
-        }
-
         let mut board = Self {
-            memory,
+            memory: Memory::new(roms, configuration.ram),
             dmac: dma::I8257::default(),
             crtc: crtc::Upd3301::default(),
             video: Video::new(characters),
@@ -258,7 +227,7 @@ impl Board {
                 pins.data.set(self.read_memory(self.cpu.address) & self.bus_data());
             }
         } else if pins.mreq.get() && pins.wr.get() {
-            self.memory.write_byte(self.cpu.address, self.cpu.data);
+            self.memory.write(self.cpu.address, self.cpu.data);
         } else if self.cpu.is_io_read() {
             self.read_port(pins, !previous.is_io_read());
         } else if pins.iorq.get() && pins.m1.get() {
@@ -531,7 +500,7 @@ impl Board {
         if self.bus.rom_disable.get(socket).copied().unwrap_or(false) {
             return FLOATING_BUS;
         }
-        self.memory.read_byte(address)
+        self.memory.read(address).unwrap_or(FLOATING_BUS)
     }
 
     pub fn is_vertical_retrace(&self) -> bool {
@@ -553,8 +522,7 @@ impl Board {
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
     #[cfg(feature = "state")]
     pub fn ram(&self) -> Vec<u8> {
-        let banks = RAM_NAMES.iter().filter_map(|name| self.memory.chips.get(name));
-        banks.flat_map(|bank| bank[0..RAM_SIZE].to_vec()).collect()
+        self.memory.ram.iter().flatten().flat_map(|bank| bank.to_vec()).collect()
     }
 
     /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
@@ -564,9 +532,9 @@ impl Board {
         let mut checksum = 0xCBF2_9CE4_8422_2325u64;
         let mut add =
             |byte: u8| checksum = (checksum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
-        for name in ROM_NAMES {
-            match self.memory.chips.get(name) {
-                Some(rom) => rom[0..ROM_SIZE].iter().for_each(|byte| add(*byte)),
+        for rom in &self.memory.roms {
+            match rom {
+                Some(rom) => rom.iter().for_each(|byte| add(*byte)),
                 None => add(0),
             }
         }
@@ -586,10 +554,8 @@ impl Board {
         std::mem::swap(&mut state.memory, &mut self.memory);
         state.video.set_characters(self.video.characters());
         let mut contents = ram.chunks_exact(RAM_SIZE);
-        for name in RAM_NAMES {
-            if let Some(bank) = state.memory.chips.get_mut(name) {
-                bank[0..RAM_SIZE].copy_from_slice(contents.next().unwrap_or(&[0; RAM_SIZE]));
-            }
+        for bank in state.memory.ram.iter_mut().flatten() {
+            bank.copy_from_slice(contents.next().unwrap_or(&[0; RAM_SIZE]));
         }
         if let (Some(expansion), Some(own)) = (&mut state.expansion, &self.expansion) {
             expansion.set_proms(own.proms());
@@ -692,7 +658,7 @@ mod tests {
     /// Returns a board with a device that drives the given signals on the expansion bus, and whose first ROM socket
     /// holds the given value everywhere.
     fn board_with(inputs: BusInputs, rom: u8) -> Board {
-        let roms = [Some(MemoryChip::rom(&[rom; ROM_SIZE])), None, None, None];
+        let roms = [Some(&[rom; ROM_SIZE]), None, None, None];
         let mut board = Board::new(roms, &[0; CHARACTER_ROM_SIZE], Configuration::default());
         board.expansion = Some(Unit::Test(Driver { inputs, outputs: Vec::new() }));
         board
