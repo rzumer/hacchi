@@ -89,7 +89,7 @@ They can be run via `cargo test --release -- --ignored`. To avoid running all in
 
 ## Benchmarking
 
-The performance of the whole machine is measured by `cargo bench -- PC-8001`, for the duration of a frame with a full screen of text. It is reported in CPU clock cycles/second.
+The performance of the whole machine is measured by `cargo bench -- PC-8001`, for the duration of a frame with a full screen of text, alone, with each expansion unit, and with a disk unit. It is reported in CPU clock cycles/second.
 
 Single-instruction benchmarks for full fetch-decode-execute cycles can be run with optimizations enabled via `cargo bench`.
 

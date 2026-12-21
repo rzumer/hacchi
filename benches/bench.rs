@@ -7,7 +7,10 @@ mod common;
 use common::System;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use dez80::Instruction;
-use hacchi::pc8001::{Pc8001, CHARACTER_ROM_SIZE, ROM_SIZE};
+use hacchi::disk_unit::{self, Model, Pc8031};
+use hacchi::pc8001::{
+    Configuration, Expansion, Pc8001, CHARACTER_ROM_SIZE, PC8012_SLOTS, ROM_SIZE,
+};
 use std::time::Duration;
 
 const INSTRUCTION_STREAM: &[u8] = include_bytes!("benchstream.bin");
@@ -65,8 +68,18 @@ fn bench_step_nop(c: &mut Criterion) {
     });
 }
 
-/// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and reads memory in a loop.
-/// The CPU has to run at 4 MHz for the machine to keep up with real time.
+/// Returns a ROM that contains the given bytes, from its beginning.
+fn rom<const SIZE: usize>(contents: impl IntoIterator<Item = u8>) -> [u8; SIZE] {
+    let mut rom = [0; SIZE];
+    rom.iter_mut().zip(contents).for_each(|(byte, value)| *byte = value);
+    rom
+}
+
+/// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and runs a loop, alone and with
+/// each expansion unit. The CPU has to run at 4 MHz for the machine to keep up with real time.
+///
+/// The loop reads and writes memory, except in the last benchmark, where it reads the port of the disk unit all the time,
+/// as it does during a transfer.
 fn bench_pc8001(c: &mut Criterion) {
     #[rustfmt::skip]
     const DISPLAY: [(u8, u8); 15] = [
@@ -75,24 +88,52 @@ fn bench_pc8001(c: &mut Criterion) {
         (0x30, 0x03),
     ];
     // LD HL, 0xC000; LD A, (HL); LD (HL), A; INC L; JR -5
-    const LOOP: [u8; 8] = [0x21, 0x00, 0xC0, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
+    const MEMORY_LOOP: &[u8] = &[0x21, 0x00, 0xC0, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
+    // IN A, (0xFE); JR -4
+    const PORT_LOOP: &[u8] = &[0xDB, 0xFE, 0x18, 0xFC];
+    // LD HL, 0x4000; LD A, (HL); LD (HL), A; INC L; JR -5
+    const DISK_UNIT_LOOP: [u8; 8] = [0x21, 0x00, 0x40, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
 
-    let mut rom = [0; ROM_SIZE];
-    // LD A, value; OUT (port), A
-    let display = DISPLAY.iter().flat_map(|&(port, value)| [0x3E, value, 0xD3, port]);
-    rom.iter_mut().zip(display.chain(LOOP)).for_each(|(byte, value)| *byte = value);
-
-    let mut machine = Pc8001::new([Some(&rom), None, None, None], &[0; CHARACTER_ROM_SIZE]);
-    for _ in 0..3 {
-        machine.run_frame();
-    }
-    let start = machine.elapsed_cycles();
-    machine.run_frame();
+    let pc8011 = Expansion::Pc8011 {
+        mode_switch: Default::default(),
+        memory_packs: 2,
+        serial_rates: Default::default(),
+    };
+    let pc8012 = Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] };
+    let machines = [
+        ("Frame", None, false, MEMORY_LOOP),
+        ("Frame with a PC-8033", Some(Expansion::Pc8033), false, MEMORY_LOOP),
+        ("Frame with a PC-8011", Some(pc8011), false, MEMORY_LOOP),
+        ("Frame with a PC-8012", Some(pc8012), false, MEMORY_LOOP),
+        ("Frame with a disk unit", Some(Expansion::Pc8033), true, MEMORY_LOOP),
+        ("Frame that polls a disk unit", Some(Expansion::Pc8033), true, PORT_LOOP),
+    ];
 
     let mut group = c.benchmark_group("PC-8001");
     group.sample_size(100);
-    group.throughput(Throughput::Elements(machine.elapsed_cycles() - start));
-    group.bench_function("Frame", |b| b.iter(|| machine.run_frame()));
+    for (name, expansion, has_disk_unit, main_loop) in machines {
+        // LD A, value; OUT (port), A
+        let display = DISPLAY.iter().flat_map(|&(port, value)| [0x3E, value, 0xD3, port]);
+        let rom: [u8; ROM_SIZE] = rom(display.chain(main_loop.iter().copied()));
+        let mut machine = Pc8001::with_configuration(
+            [Some(&rom), None, None, None],
+            &[0; CHARACTER_ROM_SIZE],
+            Configuration { expansion, ..Configuration::default() },
+        );
+        if has_disk_unit {
+            let firmware: [u8; disk_unit::ROM_SIZE] = self::rom(DISK_UNIT_LOOP);
+            let unit = Pc8031::new(&firmware, Model::Pc8031_2W, false);
+            assert!(machine.connect_disk_unit(unit).is_ok(), "the unit has a port for a disk unit");
+        }
+        for _ in 0..3 {
+            machine.run_frame();
+        }
+        let start = machine.elapsed_cycles();
+        machine.run_frame();
+
+        group.throughput(Throughput::Elements(machine.elapsed_cycles() - start));
+        group.bench_function(name, |b| b.iter(|| machine.run_frame()));
+    }
 }
 
 criterion_group! {
