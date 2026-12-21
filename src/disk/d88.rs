@@ -69,20 +69,32 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<usize, Error> {
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
 }
 
-/// Reads the first disk of an image.
-pub fn read(image: &[u8]) -> Result<Disk, Error> {
-    let size = u32_at(image, 0x1C)?.min(image.len());
-    let image = &image[..size];
-    let offsets =
+/// Splits a file after its first disk image. A file usually has only one, but the images of several disks can be joined
+/// in the same file, such as those of a game. Only the first one is used.
+fn split_first(image: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    Ok(image.split_at(u32_at(image, 0x1C)?.min(image.len())))
+}
+
+/// Returns the offset of each track in the image of a disk, or 0 if it is not formatted.
+fn track_offsets(image: &[u8]) -> Result<Vec<usize>, Error> {
+    let mut offsets =
         (0..TRACKS).map(|track| u32_at(image, 0x20 + track * 4)).collect::<Result<Vec<_>, _>>()?;
     // Older tools made images of 160 tracks, with a header of 672 bytes.
-    let first = offsets.iter().copied().filter(|&offset| offset != 0).min();
-    let tracks = if first == Some(672) { 160 } else { TRACKS };
+    if offsets.iter().copied().filter(|&offset| offset != 0).min() == Some(672) {
+        offsets.truncate(160);
+    }
+    offsets.iter_mut().filter(|offset| **offset >= image.len()).for_each(|offset| *offset = 0);
+    Ok(offsets)
+}
 
-    let mut disk = Disk::unformatted(tracks);
+/// Reads the first disk of an image.
+pub fn read(image: &[u8]) -> Result<Disk, Error> {
+    let (image, _) = split_first(image)?;
+    let offsets = track_offsets(image)?;
+    let mut disk = Disk::unformatted(offsets.len());
     disk.is_write_protected = image[0x1A] != 0;
-    for (track, &offset) in offsets.iter().enumerate().take(tracks) {
-        if offset == 0 || offset >= image.len() {
+    for (track, &offset) in offsets.iter().enumerate() {
+        if offset == 0 {
             continue;
         }
         let count = usize::from(u16_at(image, offset + 4)?);
@@ -127,34 +139,74 @@ pub fn write(disk: &Disk) -> Vec<u8> {
     let has_80_cylinders = disk.tracks.iter().skip(track_index(42, 0)).any(Option::is_some);
     image[0x1B] = if has_80_cylinders { 0x10 } else { 0x00 };
 
-    for (index, track) in disk.tracks.iter().enumerate().take(TRACKS) {
-        let Some(sectors) =
-            track.as_ref().map(Track::sectors).filter(|sectors| !sectors.is_empty())
-        else {
-            continue;
+    let tracks: Vec<_> = disk.tracks.iter().map(|track| track_image(track.as_ref())).collect();
+    append_tracks(&mut image, &tracks);
+    image
+}
+
+/// Returns a file in which the tracks that changed since the disk was read are replaced. The name of the disk, the other
+/// tracks and any other disk images in the file are copied as they are.
+pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
+    let original = read(image)?;
+    let (image, others) = split_first(image)?;
+    let offsets = track_offsets(image)?;
+    let mut tracks = Vec::with_capacity(TRACKS);
+    for index in 0..TRACKS {
+        let track = disk.tracks.get(index).and_then(Option::as_ref);
+        let is_same = track == original.tracks.get(index).and_then(Option::as_ref);
+        tracks.push(match offsets.get(index) {
+            Some(&offset) if is_same && offset != 0 => {
+                let mut end = offset;
+                for _ in 0..u16_at(image, offset + 4)? {
+                    end += SECTOR_HEADER_SIZE + usize::from(u16_at(image, end + 0x0E)?);
+                }
+                image[offset..end].to_vec()
+            }
+            _ => track_image(track),
+        });
+    }
+
+    let mut updated = vec![0; HEADER_SIZE];
+    updated[..0x20].copy_from_slice(&image[..0x20]);
+    append_tracks(&mut updated, &tracks);
+    updated.extend(others);
+    Ok(updated)
+}
+
+/// Returns the sectors of a track as they are in an image, which are empty if it has none.
+fn track_image(track: Option<&Track>) -> Vec<u8> {
+    let mut image = Vec::new();
+    let sectors = track.map(Track::sectors).unwrap_or_default();
+    for sector in &sectors {
+        let Id { c, h, r, n } = sector.id;
+        let (data, status) = match &sector.data {
+            _ if sector.has_id_error => (&[][..], status::ID_CRC_ERROR),
+            None => (&[][..], status::NO_DATA),
+            Some((data, true)) => (&data[..], status::DATA_CRC_ERROR),
+            Some((data, false)) if sector.is_deleted => (&data[..], status::DELETED),
+            Some((data, false)) => (&data[..], 0),
         };
-        let offset = image.len() as u32;
-        image[0x20 + index * 4..0x24 + index * 4].copy_from_slice(&offset.to_le_bytes());
-        for sector in &sectors {
-            let Id { c, h, r, n } = sector.id;
-            let (data, status) = match &sector.data {
-                _ if sector.has_id_error => (&[][..], status::ID_CRC_ERROR),
-                None => (&[][..], status::NO_DATA),
-                Some((data, true)) => (&data[..], status::DATA_CRC_ERROR),
-                Some((data, false)) if sector.is_deleted => (&data[..], status::DELETED),
-                Some((data, false)) => (&data[..], 0),
-            };
-            image.extend([c, h, r, n]);
-            image.extend((sectors.len() as u16).to_le_bytes());
-            image.push(if sector.density == Density::Fm { 0x40 } else { 0x00 });
-            image.push(if sector.is_deleted { 0x10 } else { 0x00 });
-            image.push(status);
-            image.extend([0; 5]);
-            image.extend((data.len() as u16).to_le_bytes());
-            image.extend(data);
+        image.extend([c, h, r, n]);
+        image.extend((sectors.len() as u16).to_le_bytes());
+        image.push(if sector.density == Density::Fm { 0x40 } else { 0x00 });
+        image.push(if sector.is_deleted { 0x10 } else { 0x00 });
+        image.push(status);
+        image.extend([0; 5]);
+        image.extend((data.len() as u16).to_le_bytes());
+        image.extend(data);
+    }
+    image
+}
+
+/// Adds tracks after the header of an image, and sets their offsets and the size of the image in it.
+fn append_tracks(image: &mut Vec<u8>, tracks: &[Vec<u8>]) {
+    for (index, track) in tracks.iter().enumerate().take(TRACKS) {
+        if !track.is_empty() {
+            let offset = image.len() as u32;
+            image[0x20 + index * 4..0x24 + index * 4].copy_from_slice(&offset.to_le_bytes());
+            image.extend(track);
         }
     }
     let size = image.len() as u32;
     image[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
-    image
 }

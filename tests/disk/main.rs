@@ -106,6 +106,33 @@ fn d88_round_trip() {
     );
 }
 
+/// Only the tracks that changed are replaced. The name of the disk, the other tracks and a second disk image in the same
+/// file stay as they are.
+#[test]
+fn d88_update() {
+    let mut disk = Disk::unformatted(84);
+    for head in 0..2 {
+        disk.tracks[usize::from(head)] = Some(Track::new(Density::Mfm, &sectors(0, head)));
+    }
+    let mut image = d88::write(&disk);
+    image[..4].copy_from_slice(b"NAME");
+    let track_length = 16 * (16 + 256);
+    let second = 688 + track_length;
+    // A reserved byte in the header of a sector.
+    image[second + 9] = 0x77;
+    let other = d88::write(&Disk::unformatted(84));
+    image.extend(&other);
+    assert_eq!(Ok(image.clone()), d88::update(&image, &disk));
+
+    // The first track loses a sector.
+    disk.tracks[0] = Some(Track::new(Density::Mfm, &sectors(0, 0)[..15]));
+    let updated = d88::update(&image, &disk).unwrap();
+    let second_updated = second - (16 + 256);
+    assert_eq!(b"NAME", &updated[..4]);
+    assert_eq!(&image[second..], &updated[second_updated..]);
+    assert_eq!(disk.tracks, d88::read(&updated).unwrap().tracks[..84]);
+}
+
 #[test]
 fn d88_truncated() {
     let mut image = d88::write(&Disk::unformatted(84));
