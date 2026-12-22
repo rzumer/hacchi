@@ -853,9 +853,9 @@ impl App {
     /// Shows the serial ports of the machine, each with its connection to another program and the buttons to make it
     /// and to close it.
     fn show_serial_window(&mut self, ctx: &Context) {
-        const SIZE: Vec2 = vec2(640.0, 130.0);
+        const SIZE: Vec2 = vec2(760.0, 130.0);
         let is_open = self.is_serial_window_open;
-        let min_size = vec2(480.0, 100.0);
+        let min_size = vec2(600.0, 100.0);
         let is_open = self.show_window(ctx, "Serial ports", SIZE, min_size, is_open, |app, ui| {
             egui::Grid::new("serial ports").num_columns(5).spacing([8.0, 8.0]).show(ui, |ui| {
                 for port in SerialPort::ALL {
@@ -881,13 +881,13 @@ impl App {
                                     ui.selectable_value(&mut settings.mode, mode, label);
                                 }
                             });
-                        let hint = match settings.mode {
-                            serial::Mode::Connect => "host:port",
-                            serial::Mode::Listen => "port",
-                        };
-                        let address = egui::TextEdit::singleline(&mut settings.address);
-                        ui.add(address.hint_text(hint).desired_width(160.0));
                     });
+                    let hint = match settings.mode {
+                        serial::Mode::Connect => "host:port",
+                        serial::Mode::Listen => "port",
+                    };
+                    let address = egui::TextEdit::singleline(&mut settings.address).hint_text(hint);
+                    ui.add_enabled_ui(!is_open, |ui| ui.add_sized([200.0, 20.0], address));
                     let label = match (is_open, settings.mode) {
                         (true, _) => "Disconnect",
                         (false, serial::Mode::Connect) => "Connect",
@@ -1039,9 +1039,10 @@ impl eframe::App for App {
         self.emulator.autosave();
         self.update_file_dialog(ctx);
 
-        // The Settings window has text to type in, so the keyboard is its own while it is open.
-        let is_interface_active =
-            self.emulator.error.is_some() || ctx.any_popup_open() || self.settings_draft.is_some();
+        // The machine only has the keyboard while the main window has the focus, so that the others can be typed in.
+        let is_interface_active = self.emulator.error.is_some()
+            || ctx.any_popup_open()
+            || !ctx.input(|input| input.focused);
         let mut keyboard = self.keyboard.borrow_mut();
         keyboard.set_connected(self.emulator.machine.is_some() && !is_interface_active);
         drop(keyboard);
@@ -1789,9 +1790,17 @@ mod tests {
         click(&mut window, "Show the serial ports…");
         window.get_by_label("PC-8001");
         assert!(window.query_by_label("PC-8011 channel 1").is_none());
-        let settings = serial::Settings { mode: serial::Mode::Listen, address: "0".to_string() };
-        window.state_mut().emulator.serial_connections[0].settings = settings;
+
+        // The field of the address is wide enough for one, and can be typed in.
+        window.state_mut().emulator.serial_connections[0].settings.mode = serial::Mode::Listen;
         window.run_steps(2);
+        let address = window.get_by_role(egui::accesskit::Role::TextInput);
+        assert!(address.rect().width() >= 200.0);
+        address.click();
+        window.run_steps(2);
+        window.get_by_role(egui::accesskit::Role::TextInput).type_text("0");
+        window.run_steps(2);
+        assert_eq!("0", window.state().emulator.serial_connections[0].settings.address);
         click(&mut window, "Listen");
         window.get_by_label("Listening on 127.0.0.1:0");
         let port = window.state().emulator.serial_connections[0].listening_port().unwrap();
