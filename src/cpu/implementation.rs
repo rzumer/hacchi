@@ -271,13 +271,18 @@ impl Z80 {
         }
     }
 
-    /// Fetches an operand with a memory read cycle. In interrupt mode 0, PC is not incremented, and the
-    /// interrupting device is expected to use the data bus in place of memory.
-    pub(crate) async fn fetch_operand(&mut self) -> u8 {
-        let operand = self.memory_read_cycle(self.registers[PC]).await;
+    /// Fetches an operand with a memory read cycle, during which WZ is set to the effective address, if there is one.
+    /// In interrupt mode 0, PC is not incremented, and the interrupting device is expected to use the data bus in place
+    /// of memory.
+    pub(crate) async fn fetch_operand(&mut self, effective_address: Option<u16>) -> u8 {
+        let pc = self.registers[PC];
+        let operand = match effective_address {
+            Some(address) => self.load_effective_address(address, Some(pc)).await,
+            None => self.memory_read_cycle(pc).await,
+        };
 
         if !self.int_ack {
-            self.registers[PC] = self.registers[PC].wrapping_add(1);
+            self.registers[PC] = pc.wrapping_add(1);
         }
         operand
     }
@@ -2760,6 +2765,48 @@ mod tests {
         assert_eq!(0x107F, run(127));
         assert_eq!(0x0FFF, run(-1));
         assert_eq!(0x0F80, run(-128));
+    }
+
+    #[test]
+    fn indexed_effective_address_timing() {
+        // Runs an instruction up to a clock edge, with WAIT states in the machine cycle that follows the displacement,
+        // and returns WZ.
+        let run = |code: &[u8], wait_states: usize, edges: usize| {
+            let mut system = System::default();
+            system.bus.memory[..code.len()].copy_from_slice(code);
+            system.registers[IX] = 0x20FD;
+            system.registers[WZ] = 0x5555;
+
+            let System { cpu, bus } = &mut system;
+            let (interface, pins) = (cpu.bus.clone(), cpu.pins.clone());
+            let mut context = Context::from_waker(Waker::noop());
+            {
+                let mut instruction = pin!(cpu.run_instruction());
+                let _ = instruction.as_mut().poll(&mut context);
+                for edge in 1..=edges {
+                    if interface.clock_edge(&pins) {
+                        let _ = instruction.as_mut().poll(&mut context);
+                    }
+                    bus.update(&pins);
+                    // WAIT is sampled on the falling edge of T2.
+                    pins.wait.set((25..25 + 2 * wait_states).contains(&edge));
+                }
+            }
+            cpu.registers[WZ]
+        };
+
+        // The displacement is read by the end of the 11th clock cycle, which is the 22nd edge. The expected values come
+        // from a simulation of the Visual 6502 project's netlist.
+        let ld_a = [0xDD, 0x7E, 0x05]; // LD A,(IX+5)
+        let ld_n = [0xDD, 0x36, 0x05, 0x12]; // LD (IX+5),0x12
+        let bit = [0xDD, 0xCB, 0x05, 0x46]; // BIT 0,(IX+5)
+        for (code, wait_states) in [(&ld_a[..], 0), (&ld_n, 0), (&ld_n, 3), (&bit, 0), (&bit, 3)] {
+            let last_edge = 32 + 2 * wait_states;
+            assert_eq!(0x5555, run(code, wait_states, 25));
+            assert_eq!(0x5502, run(code, wait_states, 26));
+            assert_eq!(0x5502, run(code, wait_states, last_edge - 1));
+            assert_eq!(0x2102, run(code, wait_states, last_edge));
+        }
     }
 
     #[test]
