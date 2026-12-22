@@ -355,14 +355,6 @@ impl Emulator {
         }
     }
 
-    /// Saves the state of the machine in a file.
-    pub fn save_state(&mut self, path: &Path) {
-        let Some(machine) = &mut self.machine else { return };
-        if let Err(error) = files::write(path, &machine.save_state()) {
-            self.error = Some(error);
-        }
-    }
-
     /// Restores the state of the machine from a file. The peripherals that the state has are connected.
     pub fn load_state(&mut self, path: &Path) {
         self.save_changes(true);
@@ -645,14 +637,14 @@ mod tests {
         emulator.is_turbo = true;
         assert_eq!(Some(true), emulator.run(Keyboard::default()));
         let path = directory.path().join("machine.state");
-        emulator.save_state(&path);
+        let state = emulator.machine.as_mut().unwrap().save_state();
+        std::fs::write(&path, &state).unwrap();
 
         let mut other = self::emulator(&directory);
         other.is_paused = true;
         other.open_files([path.clone()]);
         assert!(other.error.is_none() && !other.is_paused);
         assert_eq!(draft, other.settings_draft());
-        let state = std::fs::read(&path).unwrap();
         assert!(state == other.machine.as_mut().unwrap().save_state());
 
         // A state that was saved with other ROMs is refused.
@@ -761,7 +753,7 @@ mod tests {
         emulator.open_disk(0, &first);
         emulator.open_disk(1, &second);
         let state = directory.path().join("machine.state");
-        emulator.save_state(&state);
+        std::fs::write(&state, emulator.machine.as_mut().unwrap().save_state()).unwrap();
         let mut launch = |given: &Path| {
             let settings = emulator.settings();
             let mut emulator = Emulator::new(&settings, None);
