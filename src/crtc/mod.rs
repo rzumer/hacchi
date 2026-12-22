@@ -42,7 +42,7 @@ use attributes::Attributes;
 use dma::{Fetch, Transfer};
 use format::ScreenFormat;
 pub use outputs::{Color, Outputs};
-use raster::{Boundary, Raster};
+use raster::Raster;
 use row_buffer::RowBuffer;
 
 /// Number of rising edges of the character clock before a CPU write takes effect.
@@ -322,7 +322,7 @@ impl Upd3301 {
             transfer.tick();
         }
 
-        if self.raster.advance(&self.format) == Boundary::Row {
+        if self.raster.advance(&self.format) {
             self.begin_row();
             // A command that stops the display only blanks it from the next row on (technical memo, pp. 80 and 83).
             self.row_enabled = self.display == Display::Running;

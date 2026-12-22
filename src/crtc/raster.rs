@@ -2,17 +2,6 @@
 
 use super::format::ScreenFormat;
 
-/// The boundary crossed by the raster counters on a character clock.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(crate) enum Boundary {
-    None,
-    /// A line ended, and the horizontal retrace leading to another line of the same row begins.
-    Line,
-    /// A row ended, and the horizontal retrace leading to the first line of another row begins.
-    Row,
-}
-
 /// The character, line and row counters.
 ///
 /// The line counter advances when the horizontal retrace begins, such that each line is made of a retrace interval
@@ -35,10 +24,11 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
-    /// Advances the counters by one character clock.
+    /// Advances the counters by one character clock. Returns whether a row ended, in which case the horizontal retrace
+    /// leading to the first line of another one begins.
     ///
     /// The format may change at any time, so the counters are not assumed to be within its bounds.
-    pub fn advance(&mut self, format: &ScreenFormat) -> Boundary {
+    pub fn advance(&mut self, format: &ScreenFormat) -> bool {
         self.character += 1;
 
         if self.horizontal_retrace {
@@ -46,18 +36,18 @@ impl Raster {
                 self.character = 0;
                 self.horizontal_retrace = false;
             }
-            return Boundary::None;
+            return false;
         }
 
         if self.character < format.characters {
-            return Boundary::None;
+            return false;
         }
         self.character = 0;
         self.horizontal_retrace = true;
 
         self.line += 1;
         if self.line < format.lines {
-            return Boundary::Line;
+            return false;
         }
         self.line = 0;
 
@@ -67,7 +57,7 @@ impl Raster {
             self.row = 0;
             self.vertical_retrace = !self.vertical_retrace;
         }
-        Boundary::Row
+        true
     }
 }
 
@@ -75,18 +65,18 @@ impl Raster {
 mod tests {
     use super::*;
 
-    /// The number of clocks, line boundaries and row boundaries in a frame of the default format.
+    /// The number of clocks, lines and rows in a frame of the default format.
     #[test]
-    fn frame_boundaries() {
+    fn frame_length() {
         let format = ScreenFormat::default();
         let mut raster = Raster::default();
         let (mut clocks, mut lines, mut rows) = (0, 0, 0);
 
         loop {
-            let boundary = raster.advance(&format);
+            rows += usize::from(raster.advance(&format));
             clocks += 1;
-            lines += usize::from(boundary != Boundary::None);
-            rows += usize::from(boundary == Boundary::Row);
+            // Each line begins with its horizontal retrace.
+            lines += usize::from(raster.horizontal_retrace && raster.character == 0);
             if (raster.character, raster.line, raster.row) == (0, 0, 0)
                 && !raster.horizontal_retrace
                 && !raster.vertical_retrace
@@ -113,7 +103,7 @@ mod tests {
         format.set_parameter(0, 0x80 | 38);
         format.set_parameter(1, 9);
         format.set_parameter(2, 3);
-        assert_eq!(raster.advance(&format), Boundary::Row);
+        assert!(raster.advance(&format));
         assert!(raster.horizontal_retrace && raster.vertical_retrace);
         assert_eq!((raster.character, raster.line, raster.row), (0, 0, 0));
     }
