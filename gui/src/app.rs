@@ -351,6 +351,15 @@ impl App {
                     }
                 });
             });
+
+            // The lamps of the drives are at the other end of the menu, in their order from the left.
+            let drives = self.emulator.disk_unit().map_or(0, |unit| unit.drive_count());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for drive in (0..drives).rev() {
+                    show_drive_lamp(ui, drive, self.emulator.lamp_levels[drive]);
+                    ui.weak((drive + 1).to_string());
+                }
+            });
         });
     }
 
@@ -828,6 +837,7 @@ impl App {
 
                 let mut action = None;
                 ui.horizontal(|ui| {
+                    show_drive_lamp(ui, drive, app.emulator.lamp_levels[drive]);
                     ui.label(format!("Drive {}", drive + 1));
                     ui.strong(format!("{name}{modified}"));
                     ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
@@ -1092,6 +1102,24 @@ fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configu
                 ui.selectable_value(&mut configuration.country, choice, choice.to_string());
             }
         });
+}
+
+/// Shows the access lamp of a drive of the disk unit with the given level of light, from 0 to 1. It is assumed to be
+/// red, as the indicator of TEAC's FD-55 drives is (Mini Flexible Disk Drive Specification, fig. 101, p. 103).
+fn show_drive_lamp(ui: &mut Ui, drive: usize, level: f32) {
+    const OFF: Color32 = Color32::from_rgb(24, 8, 8);
+    const ON: Color32 = Color32::from_rgb(255, 60, 44);
+
+    let radius = ui.text_style_height(&egui::TextStyle::Body) * 0.3;
+    let (area, response) = ui.allocate_exact_size(Vec2::splat(2.0 * radius), egui::Sense::hover());
+    // The level is that of the light, to which the values of an sRGB color are not proportional.
+    let color = egui::lerp(egui::Rgba::from(OFF)..=egui::Rgba::from(ON), level);
+    let border = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter().circle(area.center(), radius, color, border);
+    response.widget_info(|| {
+        let name = format!("Lamp of drive {}", drive + 1);
+        egui::WidgetInfo::labeled(egui::Role::Image, true, name)
+    });
 }
 
 /// Returns the drives of a model of disk unit (see [`Model`]).
@@ -1519,6 +1547,15 @@ mod tests {
         click(&mut window, "OK");
         assert!(window.state().emulator.error.is_none());
         assert!(window.state_mut().emulator.disk_unit().is_some());
+
+        // In standby, the lamps of the drives are dim, except that of drive 4, which this unit lacks.
+        window.state_mut().emulator.is_turbo = true;
+        window.run_steps(1);
+        let levels = window.state().emulator.lamp_levels;
+        assert!(levels[0] > 0.0 && levels[..3].iter().all(|level| *level < 0.1), "{levels:?}");
+        assert!(levels[3] > 0.9, "{levels:?}");
+        window.get_by_label("Lamp of drive 2");
+        assert!(window.query_by_label("Lamp of drive 3").is_none());
         window.state_mut().emulator.is_paused = true;
 
         // A disk image goes to the first drive.
@@ -1553,6 +1590,8 @@ mod tests {
         click(&mut window, "OK");
         window.run_steps(5);
         assert_eq!(4, window.query_all_by_label("No disk").count());
+        // The lamp of each drive is in the menu bar and beside its disk.
+        assert_eq!(2, window.query_all_by_label("Lamp of drive 4").count());
         assert!(window.state_mut().emulator.has_printer(PrinterPort::DiskUnit));
     }
 
