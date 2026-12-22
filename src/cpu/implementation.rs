@@ -22,6 +22,8 @@ impl ConditionExt for Condition {
 }
 
 impl Z80 {
+    // Flags
+
     fn set_sign_flag(&mut self, value: u8) {
         self.registers.set_flag(Flag::SIGN, value & 0b1000_0000 != 0);
         self.flag_state = FlagState::Assigned;
@@ -42,6 +44,40 @@ impl Z80 {
         self.registers.set_flag(Flag::BIT3, value & 0b0000_1000 != 0);
         self.flag_state = FlagState::Assigned;
     }
+
+    /// Sets the flags to those of an addition of two octets.
+    fn set_addition_flags(&mut self, a: u8, b: u8, sum: u8, carry: bool) {
+        self.set_sign_flag(sum);
+        self.set_zero_flag(sum);
+        self.set_bit_flags(sum);
+        self.registers.set_flag(Flag::HALF_CARRY, (a ^ b ^ sum) & 0x10 != 0);
+        self.registers.set_flag(Flag::OVERFLOW, !(a ^ b) & (b ^ sum) & 0x80 != 0);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.registers.set_flag(Flag::CARRY, carry);
+    }
+
+    /// Sets the flags to those of a subtraction of an octet, `b`, from another one.
+    fn set_subtraction_flags(&mut self, a: u8, b: u8, difference: u8, borrow: bool) {
+        self.set_sign_flag(difference);
+        self.set_zero_flag(difference);
+        self.set_bit_flags(difference);
+        self.registers.set_flag(Flag::HALF_CARRY, (a ^ b ^ difference) & 0x10 != 0);
+        self.registers.set_flag(Flag::OVERFLOW, (a ^ b) & (a ^ difference) & 0x80 != 0);
+        self.registers.set_flag(Flag::SUBTRACT, true);
+        self.registers.set_flag(Flag::CARRY, borrow);
+    }
+
+    /// Sets the flags to those of a logical operation or of a rotation, except for the carry flag.
+    fn set_logic_flags(&mut self, value: u8) {
+        self.set_sign_flag(value);
+        self.set_zero_flag(value);
+        self.set_parity_flag(value);
+        self.set_bit_flags(value);
+        self.registers.set_flag(Flag::HALF_CARRY, false);
+        self.registers.set_flag(Flag::SUBTRACT, false);
+    }
+
+    // Operands
 
     /// Returns the address of an operand in memory.
     fn memory_address(&self, operand: Operand) -> u16 {
@@ -92,6 +128,15 @@ impl Z80 {
             PortDirect(_) | PortIndirect(_) => self.io_read_cycle(self.port_address(operand)).await,
             ProgramCounterRelative(_) => unimplemented!(),
         }
+    }
+
+    /// Reads the octet that a read-modify-write instruction acts on. The read cycle is 1 clock cycle longer in memory.
+    async fn read_octet_to_modify(&mut self, operand: Operand) -> u8 {
+        let value = self.read_octet(operand).await;
+        if !matches!(operand, RegisterImplied(_)) {
+            self.extend_machine_cycle(1).await;
+        }
+        value
     }
 
     async fn read_doublet(&mut self, operand: Operand) -> u16 {
@@ -167,6 +212,8 @@ impl Z80 {
             _ => self.write_octet(operand, value as u8).await,
         }
     }
+
+    // Instruction fetches
 
     /// Fetches an opcode from memory, or from the interrupting device during an interrupt response.
     pub(crate) async fn fetch_opcode(&mut self) -> u8 {
@@ -336,91 +383,35 @@ impl Z80 {
     }
 
     pub async fn inc(&mut self, destination: Operand) {
-        let current_value;
-        let new_value;
-
-        match destination {
-            RegisterImplied(_) => {
-                let input = self.read_octet(destination).await;
-                let output = input.wrapping_add(1);
-                current_value = input as u16;
-                new_value = output as u16;
-                self.write_octet(destination, output).await;
-            }
-            RegisterPairImplied(_) => {
-                // Extend the machine cycle by 2 clock cycles.
-                self.extend_machine_cycle(1).await;
-                current_value = self.read_doublet(destination).await;
-                new_value = current_value.wrapping_add(1);
-                self.write_doublet(destination, new_value).await;
-                self.extend_machine_cycle(1).await;
-                return;
-            }
-            MemoryIndirect(_) | MemoryIndexed(_, _) => {
-                let input = self.read_octet(destination).await;
-                let output = input.wrapping_add(1);
-                current_value = input as u16;
-                new_value = output as u16;
-                // Extend the memory read machine cycle by 1 clock cycle.
-                self.extend_machine_cycle(1).await;
-                self.write_octet(destination, output).await;
-            }
-            _ => unimplemented!(),
+        if let RegisterPairImplied(pair) = destination {
+            // Extend the machine cycle by 2 clock cycles.
+            self.extend_machine_cycle(1).await;
+            self.registers[pair] = self.registers[pair].wrapping_add(1);
+            self.extend_machine_cycle(1).await;
+            return;
         }
 
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.registers.set_flag(
-            Flag::HALF_CARRY,
-            (current_value ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
-        );
-        self.registers.set_flag(Flag::OVERFLOW, new_value == 0x80);
-        self.set_sign_flag(new_value as u8);
-        self.set_zero_flag(new_value as u8);
-        self.set_bit_flags(new_value as u8);
+        let value = self.read_octet_to_modify(destination).await;
+        let sum = value.wrapping_add(1);
+        self.write_octet(destination, sum).await;
+        // The carry flag is not affected.
+        self.set_addition_flags(value, 1, sum, self.registers.flag(Flag::CARRY));
     }
 
     pub async fn dec(&mut self, destination: Operand) {
-        let current_value;
-        let new_value;
-
-        match destination {
-            RegisterImplied(_) => {
-                let input = self.read_octet(destination).await;
-                let output = input.wrapping_sub(1);
-                current_value = input as u16;
-                new_value = output as u16;
-                self.write_octet(destination, output).await;
-            }
-            RegisterPairImplied(_) => {
-                // Extend the machine cycle by 2 clock cycles.
-                self.extend_machine_cycle(1).await;
-                current_value = self.read_doublet(destination).await;
-                new_value = current_value.wrapping_sub(1);
-                self.write_doublet(destination, new_value).await;
-                self.extend_machine_cycle(1).await;
-                return;
-            }
-            MemoryIndirect(_) | MemoryIndexed(_, _) => {
-                let input = self.read_octet(destination).await;
-                let output = input.wrapping_sub(1);
-                current_value = input as u16;
-                new_value = output as u16;
-                // Extend the memory read machine cycle by 1 clock cycle.
-                self.extend_machine_cycle(1).await;
-                self.write_octet(destination, output).await;
-            }
-            _ => unimplemented!(),
+        if let RegisterPairImplied(pair) = destination {
+            // Extend the machine cycle by 2 clock cycles.
+            self.extend_machine_cycle(1).await;
+            self.registers[pair] = self.registers[pair].wrapping_sub(1);
+            self.extend_machine_cycle(1).await;
+            return;
         }
 
-        self.registers.set_flag(Flag::SUBTRACT, true);
-        self.registers.set_flag(
-            Flag::HALF_CARRY,
-            (current_value ^ new_value) & (Flag::HALF_CARRY as u16) != 0,
-        );
-        self.registers.set_flag(Flag::OVERFLOW, new_value == 0x7F);
-        self.set_sign_flag(new_value as u8);
-        self.set_zero_flag(new_value as u8);
-        self.set_bit_flags(new_value as u8);
+        let value = self.read_octet_to_modify(destination).await;
+        let difference = value.wrapping_sub(1);
+        self.write_octet(destination, difference).await;
+        // The carry flag is not affected.
+        self.set_subtraction_flags(value, 1, difference, self.registers.flag(Flag::CARRY));
     }
 
     pub fn rla(&mut self) {
@@ -690,267 +681,123 @@ impl Z80 {
     }
 
     pub async fn add(&mut self, source: Operand, destination: Operand) {
-        match destination {
-            RegisterImplied(_) => {
-                let values = (self.read_octet(source).await, self.read_octet(destination).await);
-                let (new_value, overflow) = values.1.overflowing_add(values.0);
-                self.write_octet(destination, new_value).await;
+        if let RegisterPairImplied(pair) = destination {
+            let (a, b) = (self.registers[pair], self.read_doublet(source).await);
+            let (sum, carry) = a.overflowing_add(b);
+            let (high, low) = pair.to_single_register_types();
 
-                self.registers.set_flag(
-                    Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
-                );
-                self.registers.set_flag(
-                    Flag::OVERFLOW,
-                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
-                );
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value);
-                self.registers.set_flag(Flag::CARRY, overflow);
-                self.set_bit_flags(new_value);
-            }
-            RegisterPairImplied(pair) => {
-                let values =
-                    (self.read_doublet(source).await, self.read_doublet(destination).await);
-                let (new_value, overflow) = values.1.overflowing_add(values.0);
-                let registers = pair.to_single_register_types();
+            // Split the octet operations across two internal machine cycles
+            // of 4 and 3 clock cycles, respectively.
+            self.internal_cycle(2).await;
+            self.registers[WZ] = a.wrapping_add(1); // timing based on SBC/ADC netlist simulation
+            self.extend_machine_cycle(1).await;
+            self.registers[low] = sum as u8;
+            self.extend_machine_cycle(1).await;
 
-                // Split the octet operations across two internal machine cycles
-                // of 4 and 3 clock cycles, respectively.
-                self.internal_cycle(2).await;
-                self.registers[WZ] = values.1.wrapping_add(1); // timing based on SBC/ADC netlist simulation
-                self.extend_machine_cycle(1).await;
-                self.write_octet(RegisterImplied(registers.1), new_value as u8).await;
-                self.extend_machine_cycle(1).await;
+            self.internal_cycle(3).await;
+            self.registers[high] = (sum >> 8) as u8;
 
-                self.internal_cycle(3).await;
-                self.write_octet(RegisterImplied(registers.0), (new_value >> 8) as u8).await;
-
-                self.registers.set_flag(
-                    Flag::HALF_CARRY,
-                    ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
-                );
-                self.registers.set_flag(Flag::CARRY, overflow);
-                self.set_bit_flags((new_value >> 8) as u8);
-            }
-            _ => unimplemented!(),
+            // Unlike ADC, this does not affect the sign, zero and overflow flags.
+            self.registers.set_flag(Flag::HALF_CARRY, (a ^ b ^ sum) & 0x1000 != 0);
+            self.registers.set_flag(Flag::SUBTRACT, false);
+            self.registers.set_flag(Flag::CARRY, carry);
+            self.set_bit_flags((sum >> 8) as u8);
+        } else {
+            let (a, b) = (self.read_octet(destination).await, self.read_octet(source).await);
+            let (sum, carry) = a.overflowing_add(b);
+            self.write_octet(destination, sum).await;
+            self.set_addition_flags(a, b, sum, carry);
         }
-
-        self.registers.set_flag(Flag::SUBTRACT, false);
     }
 
     pub async fn adc(&mut self, source: Operand, destination: Operand) {
-        match destination {
-            RegisterImplied(_) => {
-                let values = (self.read_octet(source).await, self.read_octet(destination).await);
-                let (new_value, mut overflow) = values
-                    .1
-                    .overflowing_add(values.0.wrapping_add(self.registers.flag(Flag::CARRY) as u8));
-                if new_value == values.1 && self.registers.flag(Flag::C) {
-                    overflow = true;
-                }
+        let carry = self.registers.flag(Flag::CARRY);
+        if let RegisterPairImplied(pair) = destination {
+            let (a, b) = (self.registers[pair], self.read_doublet(source).await);
+            let (sum, carry) = a.carrying_add(b, carry);
 
-                self.write_doublet(destination, new_value as u16).await;
+            // The operation spans two internal machine cycles of 4 and 3 clock cycles, respectively. Unlike in ADD,
+            // both octets are written at the end of the second one, as the difference is not externally visible.
+            self.internal_cycle(2).await;
+            self.registers[WZ] = a.wrapping_add(1);
+            self.extend_machine_cycle(2).await;
+            self.internal_cycle(3).await;
+            self.registers[pair] = sum;
 
-                self.registers.set_flag(
-                    Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
-                );
-                self.registers.set_flag(
-                    Flag::OVERFLOW,
-                    ((values.0 ^ values.1 ^ 0x80) & (values.0 ^ new_value) & 0x80) != 0,
-                );
-                self.registers.set_flag(Flag::CARRY, overflow);
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value);
-                self.set_bit_flags(new_value);
-            }
-            RegisterPairImplied(_) => {
-                // The arithmetic operation spans two internal machine cycles of 4 and 3 clock cycles, respectively.
-                self.internal_cycle(2).await;
-                let values =
-                    (self.read_doublet(source).await, self.read_doublet(destination).await);
-                self.registers[WZ] = values.1.wrapping_add(1);
-                self.extend_machine_cycle(1).await;
-                // The low byte is set to the destination here, but since this is between registers,
-                // the operation is not timing-sensitive and we can defer the whole operation to the
-                // next machine cycle.
-                self.extend_machine_cycle(1).await;
-                self.internal_cycle(3).await;
-                let (new_value, mut overflow) = values.1.overflowing_add(
-                    values.0.wrapping_add(self.registers.flag(Flag::CARRY) as u16),
-                );
-                if new_value == values.1 && self.registers.flag(Flag::C) {
-                    overflow = true;
-                }
-                self.write_doublet(destination, new_value).await;
-
-                self.registers.set_flag(
-                    Flag::HALF_CARRY,
-                    ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
-                );
-                self.registers.set_flag(
-                    Flag::OVERFLOW,
-                    (values.0 ^ values.1 ^ 0x8000) & (values.0 ^ new_value) & 0x8000 != 0,
-                );
-                self.set_zero_flag((new_value | new_value >> 8) as u8);
-                self.set_sign_flag((new_value >> 8) as u8);
-                self.set_bit_flags((new_value >> 8) as u8);
-                self.registers.set_flag(Flag::CARRY, overflow);
-            }
-            _ => unimplemented!(),
+            // The flags are those of the high octets, except for the zero flag.
+            let [a, b, high] = [a, b, sum].map(|value| (value >> 8) as u8);
+            self.set_addition_flags(a, b, high, carry);
+            self.registers.set_flag(Flag::ZERO, sum == 0);
+        } else {
+            let (a, b) = (self.read_octet(destination).await, self.read_octet(source).await);
+            let (sum, carry) = a.carrying_add(b, carry);
+            self.write_octet(destination, sum).await;
+            self.set_addition_flags(a, b, sum, carry);
         }
-
-        self.registers.set_flag(Flag::SUBTRACT, false);
     }
 
     pub async fn sub(&mut self, source: Operand) {
         // Unlike SBC, the destination is always implied to be the A register.
-        let values = (self.read_octet(source).await, self.registers[A]);
-        let new_value = values.1.wrapping_sub(values.0);
-        self.registers[A] = new_value;
-
-        self.registers.set_flag(
-            Flag::HALF_CARRY,
-            (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
-        );
-        self.registers
-            .set_flag(Flag::OVERFLOW, (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0);
-        self.set_zero_flag(new_value);
-        self.set_sign_flag(new_value);
-        self.registers.set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
-        self.registers.set_flag(Flag::SUBTRACT, true);
-        self.set_bit_flags(new_value);
+        let (a, b) = (self.registers[A], self.read_octet(source).await);
+        let (difference, borrow) = a.overflowing_sub(b);
+        self.registers[A] = difference;
+        self.set_subtraction_flags(a, b, difference, borrow);
     }
 
     pub async fn sbc(&mut self, source: Operand, destination: Operand) {
-        match destination {
-            RegisterImplied(_) => {
-                let values = (self.read_octet(source).await, self.read_octet(destination).await);
-                let new_value = (values.1)
-                    .wrapping_sub(values.0)
-                    .wrapping_sub(self.registers.flag(Flag::CARRY) as u8);
-                self.write_octet(destination, new_value).await;
+        let borrow = self.registers.flag(Flag::CARRY);
+        if let RegisterPairImplied(pair) = destination {
+            let (a, b) = (self.registers[pair], self.read_doublet(source).await);
+            let (difference, borrow) = a.borrowing_sub(b, borrow);
 
-                self.registers.set_flag(
-                    Flag::CARRY,
-                    (values.1 as i32
-                        - values.0 as i32
-                        - if self.registers.flag(Flag::C) { 1 } else { 0 })
-                        < 0,
-                );
-                self.registers.set_flag(
-                    Flag::HALF_CARRY,
-                    (values.0 ^ values.1 ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
-                );
-                self.registers.set_flag(
-                    Flag::OVERFLOW,
-                    (values.0 ^ values.1) & (values.1 ^ new_value) & 0x80 != 0,
-                );
-                self.set_zero_flag(new_value);
-                self.set_sign_flag(new_value);
-                self.set_bit_flags(new_value);
-            }
-            RegisterPairImplied(_) => {
-                // The arithmetic operation spans two internal machine cycles of 4 and 3 clock cycles, respectively.
-                self.internal_cycle(2).await;
-                let values =
-                    (self.read_doublet(source).await, self.read_doublet(destination).await);
-                self.registers[WZ] = values.1.wrapping_add(1);
-                self.extend_machine_cycle(1).await;
-                // The low byte is set to the destination here, but since this is between registers,
-                // the operation is not timing-sensitive and we can defer the whole operation to the
-                // next machine cycle.
-                self.extend_machine_cycle(1).await;
-                self.internal_cycle(3).await;
-                let new_value = values
-                    .1
-                    .wrapping_sub(values.0)
-                    .wrapping_sub(self.registers.flag(Flag::CARRY) as u16);
-                self.write_doublet(destination, new_value).await;
+            // The operation spans two internal machine cycles of 4 and 3 clock cycles, respectively. Unlike in ADD,
+            // both octets are written at the end of the second one, as the difference is not externally visible.
+            self.internal_cycle(2).await;
+            self.registers[WZ] = a.wrapping_add(1);
+            self.extend_machine_cycle(2).await;
+            self.internal_cycle(3).await;
+            self.registers[pair] = difference;
 
-                self.registers.set_flag(
-                    Flag::CARRY,
-                    (values.1 as i32
-                        - values.0 as i32
-                        - if self.registers.flag(Flag::C) { 1 } else { 0 })
-                        < 0,
-                );
-                self.registers.set_flag(
-                    Flag::HALF_CARRY,
-                    ((values.0 ^ values.1 ^ new_value) >> 8) & (Flag::HALF_CARRY as u16) != 0,
-                );
-                self.registers.set_flag(
-                    Flag::OVERFLOW,
-                    (values.0 ^ values.1) & (values.1 ^ new_value) & 0x8000 != 0,
-                );
-                self.set_zero_flag((new_value | new_value >> 8) as u8);
-                self.set_sign_flag((new_value >> 8) as u8);
-                self.set_bit_flags((new_value >> 8) as u8);
-            }
-            _ => unimplemented!(),
-        };
-
-        self.registers.set_flag(Flag::SUBTRACT, true);
+            // The flags are those of the high octets, except for the zero flag.
+            let [a, b, high] = [a, b, difference].map(|value| (value >> 8) as u8);
+            self.set_subtraction_flags(a, b, high, borrow);
+            self.registers.set_flag(Flag::ZERO, difference == 0);
+        } else {
+            let (a, b) = (self.read_octet(destination).await, self.read_octet(source).await);
+            let (difference, borrow) = a.borrowing_sub(b, borrow);
+            self.write_octet(destination, difference).await;
+            self.set_subtraction_flags(a, b, difference, borrow);
+        }
     }
 
     pub async fn and(&mut self, source: Operand) {
-        let values = (self.read_octet(source).await, self.registers[A]);
-        let new_value = values.0 & values.1;
-        self.registers[A] = new_value;
-
-        self.registers.set_flag(Flag::CARRY, false);
+        let value = self.read_octet(source).await;
+        self.registers[A] &= value;
+        self.set_logic_flags(self.registers[A]);
         self.registers.set_flag(Flag::HALF_CARRY, true);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
+        self.registers.set_flag(Flag::CARRY, false);
     }
 
     pub async fn or(&mut self, source: Operand) {
-        let values = (self.read_octet(source).await, self.registers[A]);
-        let new_value = values.0 | values.1;
-        self.registers[A] = new_value;
-
+        let value = self.read_octet(source).await;
+        self.registers[A] |= value;
+        self.set_logic_flags(self.registers[A]);
         self.registers.set_flag(Flag::CARRY, false);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
     }
 
     pub async fn xor(&mut self, source: Operand) {
-        let values = (self.read_octet(source).await, self.registers[A]);
-        let new_value = values.0 ^ values.1;
-        self.registers[A] = new_value;
-
+        let value = self.read_octet(source).await;
+        self.registers[A] ^= value;
+        self.set_logic_flags(self.registers[A]);
         self.registers.set_flag(Flag::CARRY, false);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
     }
 
     pub async fn cp(&mut self, source: Operand) {
-        let values = (self.read_octet(source).await, self.registers[A]);
-        let result = values.1.wrapping_sub(values.0);
-
-        self.registers.set_flag(Flag::CARRY, (values.1 as i32 - values.0 as i32) < 0);
-        self.registers.set_flag(
-            Flag::HALF_CARRY,
-            (values.0 ^ values.1 ^ result) & (Flag::HALF_CARRY as u8) != 0,
-        );
-        self.registers
-            .set_flag(Flag::OVERFLOW, (values.0 ^ values.1) & (values.1 ^ result) & 0x80 != 0);
-        self.registers.set_flag(Flag::SUBTRACT, true);
-        self.set_sign_flag(result);
-        self.set_zero_flag(result);
-        self.set_bit_flags(values.0);
+        let (a, b) = (self.registers[A], self.read_octet(source).await);
+        let (difference, borrow) = a.overflowing_sub(b);
+        self.set_subtraction_flags(a, b, difference, borrow);
+        // The undocumented flags are those of the operand rather than of the result.
+        self.set_bit_flags(b);
     }
 
     pub fn cpl(&mut self) {
