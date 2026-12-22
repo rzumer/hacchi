@@ -281,8 +281,7 @@ impl Upd765a {
                     drives.write(unit, head, density, byte);
                 }
                 Output::Processor => {
-                    // A processor that did not provide its byte in time overruns the write. After TC, zeros fill the
-                    // rest of the field (1982, p. 471).
+                    // A processor that did not provide its byte in time overruns the write.
                     if execution.is_waiting {
                         execution.st0 |= st0::ABNORMAL;
                         execution.st1 |= st1::OR;
@@ -290,7 +289,7 @@ impl Upd765a {
                         self.finish(execution.clone(), delay::RESULT);
                         return false;
                     }
-                    let value = if execution.has_ended { 0 } else { self.data };
+                    let value = self.data;
                     if execution.command == Command::Format {
                         // The bytes of the processor are C, H, R and N, after the address mark.
                         let mark_length = if density == Density::Mfm { 4 } else { 1 };
@@ -310,8 +309,13 @@ impl Upd765a {
                     drives.write(unit, head, density, TrackByte { value, is_mark: false });
                 }
             }
-            if next == Some(Output::Processor) && !execution.has_ended {
-                self.request(execution, false);
+            if next == Some(Output::Processor) {
+                if execution.has_ended {
+                    // Zeros fill the rest of the field (1982, p. 471).
+                    self.data = 0;
+                } else {
+                    self.request(execution, false);
+                }
             }
             if next.is_none() {
                 return self.end_of_write(execution);
