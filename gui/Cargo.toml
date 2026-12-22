@@ -31,6 +31,8 @@ features = ["accesskit", "default_fonts", "persistence", "wayland", "wgpu", "x11
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe"] }
 tempfile = "3"
+# The version that eframe depends on, whose noop backend checks what it is told to draw without a graphics card.
+wgpu = { version = "30.0", default-features = false, features = ["noop"] }
 
 [lints]
 workspace = true
