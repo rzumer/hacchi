@@ -4,7 +4,7 @@ use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
 use crate::{crt, keyboard, serial};
 use hacchi::disk_unit::Model;
-use hacchi::pc8001::{Ram, SerialRate};
+use hacchi::pc8001::{PlotterPort, Ram, SerialRate};
 use hacchi::printer;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -31,6 +31,8 @@ pub struct Settings {
     /// Whether a printer is connected to the machine, and its configuration.
     pub has_printer: bool,
     pub printer: printer::Configuration,
+    /// The port that the plotter is connected to, if any.
+    pub plotter: Option<PlotterPort>,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
     /// Whether the machine has 32 KB of RAM, rather than 16 KB.
@@ -86,6 +88,7 @@ impl Default for Settings {
             tape_volume: 0,
             has_printer: false,
             printer: Default::default(),
+            plotter: None,
             has_cassette: false,
             has_32_kb: false,
             expansion: Default::default(),
@@ -114,6 +117,7 @@ impl Default for Settings {
 pub struct Peripherals {
     pub has_printer: bool,
     pub printer: printer::Configuration,
+    pub plotter: Option<PlotterPort>,
     pub has_cassette: bool,
     pub has_disk_unit: bool,
     pub disk_unit_model: Model,

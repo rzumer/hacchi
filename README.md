@@ -11,11 +11,12 @@ NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-
 | Memory | PC-8006 memory packs, and PC-8012-02 RAM cards (up to 128 KB) |
 | Disk units | PC-8031, PC-8031-1V, PC-8031-1W and PC-8031-2W, with up to 4 drives |
 | Printers | PC-8023 and PC-8023A-C, connected to the computer or to the disk unit |
+| Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
 Disks are read from D88 and IMD images and written to D88 images. Tapes are read and written as T88 images, CMT images and WAV recordings.
 
-The serial ports of the PC-8011 and the PC-8001's own serial connector can be connected to other programs over TCP. The PC-8011's parallel port is emulated, but cannot be connected to anything yet. The PC-8011's IEEE-488 interface, the PCG-8100 and the PC-8001mkII are not yet supported.
+The serial ports of the PC-8011 and the PC-8001's own serial connector can be connected to other programs over TCP. The PC-8011's IEEE-488 interface, the PCG-8100 and the PC-8001mkII are not yet supported.
 
 ## Design
 
@@ -40,6 +41,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `monitor` | Color monitor |
 | `pc8001` | PC-8001 main board and expansion units |
 | `pic` | µPB8214 interrupt controller |
+| `plotter` | WX4671 pen plotter |
 | `ppi` | 8255 parallel interface |
 | `printer` | PC-8023 and PC-8023A-C printers |
 | `serial` | Link that connects a serial port to the host |

@@ -14,6 +14,7 @@ use crate::serial::{Connection, SerialPort};
 use crate::settings::{Peripherals, SavedDisk, Settings, SettingsDraft};
 use hacchi::disk_unit::{Pc8031, MAX_DRIVES};
 use hacchi::pc8001::{Configuration, Keyboard, Ram, CHARACTER_ROM_SIZE};
+use hacchi::plotter::Wx4671;
 use hacchi::printer;
 use hacchi::serial::Link;
 use hacchi::tape::OUTPUT_TIME_CONSTANT;
@@ -102,6 +103,7 @@ impl Emulator {
             peripherals: Peripherals {
                 has_printer: settings.has_printer,
                 printer: settings.printer,
+                plotter: settings.plotter,
                 has_cassette: settings.has_cassette,
                 has_disk_unit: settings.has_disk_unit,
                 disk_unit_model: settings.disk_unit_model,
@@ -141,6 +143,7 @@ impl Emulator {
             tape_volume: self.tape_volume,
             has_printer: self.peripherals.has_printer,
             printer: self.peripherals.printer,
+            plotter: self.peripherals.plotter,
             has_cassette: self.peripherals.has_cassette,
             has_32_kb: self.configuration.ram == Ram::Kb32,
             expansion: self.expansion,
@@ -425,6 +428,7 @@ impl Emulator {
         let configuration = machine.printer_configuration(PrinterPort::Machine);
         peripherals.has_printer = configuration.is_some();
         peripherals.printer = configuration.unwrap_or(peripherals.printer);
+        peripherals.plotter = machine.plotter_port();
         peripherals.has_disk_unit = machine.disk_unit().is_some();
         if let Some(unit) = machine.disk_unit() {
             peripherals.disk_unit_model = unit.model();
@@ -483,6 +487,8 @@ impl Emulator {
         let has_disk_unit = peripherals.has_disk_unit && self.configuration.expansion.is_some();
         let firmware = self.roms.disk_unit().filter(|_| has_disk_unit);
         let Some(machine) = &mut self.machine else { return };
+        // The plotter changes ports first, as the printer would take its place on the printer port.
+        machine.set_plotter(peripherals.plotter);
         machine.set_printer(peripherals.has_printer.then_some(peripherals.printer));
         machine.set_disk_unit(
             firmware,
@@ -517,6 +523,11 @@ impl Emulator {
             PrinterPort::Machine => self.peripherals.printer,
             PrinterPort::DiskUnit => self.peripherals.disk_unit_printer,
         }
+    }
+
+    /// Returns the plotter, if it is connected.
+    pub fn plotter(&mut self) -> Option<&mut Wx4671> {
+        self.machine.as_mut().and_then(Machine::plotter)
     }
 
     /// Returns whether a cassette recorder is connected.
@@ -663,6 +674,7 @@ mod tests {
     use crate::roms::N_BASIC_SIZE;
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
+    use hacchi::pc8001::PlotterPort;
     use hacchi::pc8001::SerialRate;
     use hacchi::printer::Country;
     use tempfile::{tempdir, TempDir};
@@ -715,6 +727,7 @@ mod tests {
         draft.peripherals = Peripherals {
             has_printer: true,
             printer: printer::Model::Pc8023A_C.into(),
+            plotter: Some(PlotterPort::Pc8011),
             has_cassette: true,
             has_disk_unit: true,
             disk_unit_model: Model::Pc8031_1V,
@@ -828,6 +841,60 @@ mod tests {
         draft.peripherals.printer.has_slashed_zero = false;
         assert!(emulator.apply_settings(&draft));
         assert_eq!([Some(true), Some(false)], are_selected(&mut emulator));
+    }
+
+    /// The plotter takes the printer port, or the parallel port of a PC-8011. It stays turned on, here with its ALARM
+    /// lamp lit, when it changes ports and when the machine is turned off.
+    #[test]
+    fn plotter() {
+        use hacchi::clock::MILLISECOND;
+
+        let directory = tempdir().unwrap();
+        let mut emulator = self::emulator(&directory);
+        // Returns whether the plotter that is connected was turned on already.
+        let mut connect = |ram, unit, port| {
+            let mut draft = emulator.settings_draft();
+            draft.ram = ram;
+            draft.expansion.unit = unit;
+            draft.peripherals.has_printer = port != Some(PlotterPort::Printer);
+            draft.peripherals.plotter = port;
+            assert!(emulator.apply_settings(&draft));
+            assert_eq!(draft, emulator.settings_draft());
+            let machine = emulator.machine.as_mut().unwrap();
+            let printer = machine.printer_configuration(PrinterPort::Machine);
+            assert_eq!(draft.peripherals.has_printer, printer.is_some());
+            let plotter = machine.plotter()?;
+            let was_on = plotter.is_alarm_lit();
+            for code in *b"?\n" {
+                plotter.advance(MILLISECOND, code, false);
+                plotter.advance(MILLISECOND, code, true);
+            }
+            plotter.advance(MILLISECOND, 0, true);
+            assert!(plotter.is_alarm_lit());
+            Some(was_on)
+        };
+        let (kb16, kb32) = (Ram::Kb16, Ram::Kb32);
+        let (none, pc8011) = (ExpansionUnit::None, ExpansionUnit::Pc8011);
+        let (printer_port, parallel_port) = (Some(PlotterPort::Printer), Some(PlotterPort::Pc8011));
+        assert_eq!(None, connect(kb16, none, None));
+        assert_eq!(Some(false), connect(kb16, none, printer_port));
+        assert_eq!(Some(true), connect(kb32, none, printer_port));
+        assert_eq!(None, connect(kb16, none, parallel_port));
+        assert_eq!(Some(false), connect(kb16, pc8011, parallel_port));
+        assert_eq!(Some(true), connect(kb32, pc8011, parallel_port));
+        assert_eq!(Some(true), connect(kb32, pc8011, printer_port));
+        assert_eq!(Some(true), connect(kb32, pc8011, parallel_port));
+
+        // A state has the plotter with its port.
+        let path = directory.path().join("machine.state");
+        std::fs::write(&path, emulator.machine.as_mut().unwrap().save_state()).unwrap();
+        let mut draft = emulator.settings_draft();
+        draft.peripherals.plotter = None;
+        emulator.apply_settings(&draft);
+        assert!(emulator.plotter().is_none());
+        emulator.load_state(&path);
+        assert!(emulator.plotter().unwrap().is_alarm_lit());
+        assert_eq!(parallel_port, emulator.settings().plotter);
     }
 
     /// A disk unit is connected to the expansion unit once its firmware is chosen, and stays as it is when the machine

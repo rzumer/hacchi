@@ -5,9 +5,10 @@ use crate::serial::SerialPort;
 use hacchi::clock;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{
-    Configuration, ExpansionUnit, Keyboard, Pc8001, SerialRate, CPU_FREQUENCY, ROM_SOCKETS,
-    SAMPLE_RATE,
+    Configuration, ExpansionUnit, Keyboard, Pc8001, PlotterPort, SerialRate, CPU_FREQUENCY,
+    ROM_SOCKETS, SAMPLE_RATE,
 };
+use hacchi::plotter::Wx4671;
 use hacchi::printer::{self, Output, Pc8023};
 use hacchi::serial::Link;
 use hacchi::speaker::Speaker;
@@ -232,6 +233,10 @@ impl Machine {
         if let Some(printer) = other.pc8001.disconnect_printer() {
             self.pc8001.connect_printer(printer);
         }
+        let port = other.pc8001.plotter_port();
+        if let (Some(port), Some(plotter)) = (port, other.pc8001.disconnect_plotter()) {
+            self.pc8001.connect_plotter(port, plotter);
+        }
         self.are_printers_new = other.are_printers_new;
     }
 
@@ -307,6 +312,28 @@ impl Machine {
     pub fn take_printed(&mut self, port: PrinterPort) -> Option<(Output, bool)> {
         let output = self.printer(port)?.take_output();
         Some((output, std::mem::take(&mut self.are_printers_new[port as usize])))
+    }
+
+    /// Connects the plotter to a port, or disconnects it if there is none. It stays turned on when it goes from one
+    /// port to the other.
+    pub fn set_plotter(&mut self, port: Option<PlotterPort>) {
+        if self.pc8001.plotter_port() == port {
+            return;
+        }
+        let plotter = self.pc8001.disconnect_plotter().unwrap_or_default();
+        if let Some(port) = port {
+            self.pc8001.connect_plotter(port, plotter);
+        }
+    }
+
+    /// Returns the port that the plotter is connected to, if any.
+    pub fn plotter_port(&self) -> Option<PlotterPort> {
+        self.pc8001.plotter_port()
+    }
+
+    /// Returns the plotter, if it is connected.
+    pub fn plotter(&mut self) -> Option<&mut Wx4671> {
+        self.pc8001.plotter()
     }
 
     /// Returns whether the machine has a serial port.
