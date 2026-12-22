@@ -23,7 +23,8 @@ mod settings;
 use app::App;
 use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
 use keyboard::HostKeyboard;
-use std::{cell::RefCell, rc::Rc};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -92,21 +93,34 @@ fn main() -> eframe::Result {
     };
     let event_loop = EventLoop::with_user_event().build()?;
     let keyboard = Rc::new(RefCell::new(HostKeyboard::default()));
+    let has_started = Rc::new(Cell::new(false));
     let interface = eframe::create_native(
         "Hacchi",
         options,
         Box::new({
             let keyboard = keyboard.clone();
+            let has_started = has_started.clone();
             // The paths are saved, and the program can be launched from another directory the next time.
             let files = std::env::args_os()
                 .skip(1)
                 .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()))
                 .collect();
-            |context| Ok(Box::new(App::new(context, keyboard, audio::Audio::new(), files)))
+            move |context| {
+                has_started.set(true);
+                Ok(Box::new(App::new(context, keyboard, audio::Audio::new(), files)))
+            }
         }),
         &event_loop,
     );
     event_loop.run_app(&mut Window { interface, keyboard })?;
 
+    // The GUI library writes why it could not create the window to a log, which the program does not have.
+    if !has_started.get() {
+        let message =
+            "The window could not be created. The driver of the graphics card may be missing.";
+        let dialog = rfd::MessageDialog::new().set_title("Hacchi").set_description(message);
+        dialog.set_level(rfd::MessageLevel::Error).show();
+        return Err(eframe::Error::AppCreation(message.into()));
+    }
     Ok(())
 }
