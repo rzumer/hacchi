@@ -32,10 +32,10 @@
 mod renderer;
 mod signal;
 
-use eframe::egui::{self, Rect, TextureId};
-use eframe::{egui_glow, glow};
+use eframe::egui::{self, ColorImage, Rect};
+use eframe::egui_wgpu::{self, wgpu, CallbackResources, RenderState, ScreenDescriptor};
 use hacchi::monitor::Monitor;
-use renderer::{Program, Renderer};
+use renderer::{AfterglowUniforms, Renderer, ScreenUniforms, SignalUniforms, SpotUniforms};
 use serde::{Deserialize, Serialize};
 use signal::{Amplifier, Reflection};
 use std::sync::{Arc, Mutex};
@@ -654,67 +654,83 @@ impl Uniforms {
         }
     }
 
-    /// Sets the afterglow of the phosphors, which several programs need.
-    unsafe fn set_afterglow(&self, gl: &glow::Context, program: &Program) {
+    /// Returns the afterglow of the phosphors, which several shaders need.
+    fn afterglow(&self) -> AfterglowUniforms {
         let values = |value: fn(&Afterglow) -> f32| self.afterglow.each_ref().map(value);
-        // SAFETY: the program is bound.
-        unsafe {
-            program.vec3(gl, "afterglow_level", values(|afterglow| afterglow.level));
-            program.vec3(gl, "afterglow_time", values(|afterglow| afterglow.time));
-            program.vec3(gl, "afterglow_exponent", values(|afterglow| afterglow.exponent));
-            program.vec3(gl, "afterglow_rate", values(|afterglow| afterglow.time_constant.recip()));
+        let padded = |value| {
+            let [red, green, blue] = values(value);
+            [red, green, blue, 0.0]
+        };
+        AfterglowUniforms {
+            level: padded(|afterglow| afterglow.level),
+            time: padded(|afterglow| afterglow.time),
+            exponent: padded(|afterglow| afterglow.exponent),
+            rate: padded(|afterglow| afterglow.time_constant.recip()),
             // The shaders take the largest number of single precision for a knee that is infinite.
-            program.vec3(gl, "afterglow_knee", values(|afterglow| afterglow.knee.min(f32::MAX)));
-            program.vec3(gl, "afterglow_tail", values(|afterglow| afterglow.tail_exponent));
-            program.float(gl, "afterglow_end", Afterglow::END);
+            knee: padded(|afterglow| afterglow.knee.min(f32::MAX)),
+            tail: values(|afterglow| afterglow.tail_exponent),
+            end: Afterglow::END,
         }
     }
 
-    /// Sets the uniforms of the program that turns the signal into light.
-    unsafe fn set_signal(&self, gl: &glow::Context, program: &Program) {
-        // SAFETY: the program is bound.
-        unsafe {
-            program.float(gl, "gamma", self.gamma);
-            program.float(gl, "natural_frequency", self.amplifier[0]);
-            program.float(gl, "damping", self.amplifier[1]);
-            program.float(gl, "noise", self.noise);
-            program.int(gl, "monochrome", i32::from(self.is_monochrome));
-            program.float(gl, "reflection_delay", self.reflection.delay);
-            program.float(gl, "reflection_level", self.reflection.level);
-            self.set_afterglow(gl, program);
+    /// Returns the uniforms of the shader that turns the signal into light, for a frame of the given number that is
+    /// drawn some time after the last one, in seconds.
+    fn signal(&self, elapsed: f32, frame: u32) -> SignalUniforms {
+        SignalUniforms {
+            afterglow: self.afterglow(),
+            elapsed,
+            gamma: self.gamma,
+            natural_frequency: self.amplifier[0],
+            damping: self.amplifier[1],
+            noise: self.noise,
+            monochrome: self.is_monochrome.into(),
+            reflection_delay: self.reflection.delay,
+            reflection_level: self.reflection.level,
+            frame,
+            samples: renderer::SAMPLES as i32,
+            padding: Default::default(),
         }
     }
 
-    /// Sets the uniforms of the program that spreads the light horizontally.
-    unsafe fn set_spot(&self, gl: &glow::Context, program: &Program) {
-        // SAFETY: the program is bound.
-        unsafe {
-            program.float(gl, "sigma", self.spot[0] * renderer::SAMPLES as f32);
-            program.float(gl, "blooming", self.blooming);
-            self.set_afterglow(gl, program);
+    /// Returns the uniforms of the shader that spreads the light horizontally.
+    fn spot(&self) -> SpotUniforms {
+        SpotUniforms {
+            afterglow: self.afterglow(),
+            sigma: self.spot[0] * renderer::SAMPLES as f32,
+            blooming: self.blooming,
+            padding: Default::default(),
         }
     }
 
-    /// Sets the uniforms of the program that draws the screen.
-    unsafe fn set_screen(&self, gl: &glow::Context, program: &Program) {
-        // SAFETY: the program is bound.
-        unsafe {
-            program.vec2(gl, "glass", self.glass);
-            program.vec2(gl, "edges", self.edges);
-            program.float(gl, "radius", self.radius);
-            program.float(gl, "distance", VIEWING_DISTANCE);
-            program.float(gl, "sigma", self.spot[1]);
-            program.float(gl, "blooming", self.blooming);
-            program.int(gl, "mask", self.mask.0);
-            program.float(gl, "pitch", self.mask.1);
-            program.float(gl, "coverage", self.mask.2);
-            program.float(gl, "fill", Mask::FILL);
-            program.float(gl, "slot_height", Mask::SLOT_HEIGHT);
-            program.float(gl, "penumbra", self.mask.3);
-            program.int(gl, "converged", i32::from(self.offsets == [[[0.0; 2]; 3]; 2]));
-            program.vec2_array(gl, "center_offsets", &self.offsets[0]);
-            program.vec2_array(gl, "corner_offsets", &self.offsets[1]);
-            program.mat3(gl, "phosphors", self.phosphors);
+    /// Returns the uniforms of the shader that draws the screen in the given area of a window of the given height, in
+    /// pixels, with the fraction of the light of a large area that the halation adds to it.
+    fn screen(&self, area: Rect, height: f32, halation_total: f32) -> ScreenUniforms {
+        let [center, corner] = self.offsets;
+        ScreenUniforms {
+            samples: renderer::SAMPLES as i32,
+            height,
+            origin: [area.min.x, height - area.max.y],
+            size: area.size().into(),
+            glass: self.glass,
+            edges: self.edges,
+            radius: self.radius,
+            distance: VIEWING_DISTANCE,
+            sigma: self.spot[1],
+            blooming: self.blooming,
+            converged: (self.offsets == [[[0.0; 2]; 3]; 2]).into(),
+            offsets_padding: 0,
+            offsets: std::array::from_fn(|gun| {
+                [center[gun][0], center[gun][1], corner[gun][0], corner[gun][1]]
+            }),
+            mask: self.mask.0,
+            pitch: self.mask.1,
+            coverage: self.mask.2,
+            fill: Mask::FILL,
+            slot_height: Mask::SLOT_HEIGHT,
+            penumbra: self.mask.3,
+            halation_total,
+            phosphors_padding: 0,
+            phosphors: self.phosphors.map(|[red, green, blue]| [red, green, blue, 0.0]),
         }
     }
 }
@@ -728,40 +744,66 @@ pub struct Crt {
 }
 
 impl Crt {
-    /// Prepares the shaders with the OpenGL context of the interface, if there is one and it supports them.
-    pub fn new(gl: Option<&Arc<glow::Context>>, monitor: Option<Model>) -> Self {
-        let renderer = gl
-            .ok_or_else(|| "The interface does not use OpenGL.".to_string())
-            .and_then(|gl| Renderer::new(gl, Monitor::WIDTH, Monitor::HEIGHT))
+    /// Prepares the shaders with the graphics card that draws the interface, if there is one and it supports them.
+    pub fn new(state: Option<&RenderState>, monitor: Option<Model>) -> Self {
+        let renderer = state
+            .ok_or_else(|| "The interface does not use wgpu.".to_string())
+            .and_then(|state| Renderer::new(state, Monitor::WIDTH, Monitor::HEIGHT))
             .map(|renderer| Arc::new(Mutex::new(renderer)));
         Self { monitor, renderer }
     }
 
-    /// Returns what draws the picture in the given texture through the tube of the monitor, in the given area, if a
-    /// monitor is emulated.
-    pub fn callback(&self, rect: Rect, picture: TextureId) -> Option<egui::PaintCallback> {
-        let renderer = self.renderer.clone().ok()?;
-        let tube = Tube::new(self.monitor?);
-        let uniforms = Uniforms::new(&tube);
-        let callback = egui_glow::CallbackFn::new(move |info, painter| {
-            let Some(picture) = painter.texture(picture) else { return };
-            renderer.lock().unwrap().paint(&info, painter, picture, &uniforms);
-        });
-        Some(egui::PaintCallback { rect, callback: Arc::new(callback) })
+    /// Replaces the picture that the tube displays, whose colors are the voltages of the guns.
+    pub fn set_picture(&self, picture: &ColorImage) {
+        if let Ok(renderer) = &self.renderer {
+            renderer.lock().unwrap().set_picture(picture);
+        }
     }
 
-    /// Draws the picture in the given texture through the tube of the monitor, if one is emulated. Returns false if
-    /// it is left to the caller to display it as it is.
-    pub fn paint(&self, painter: &egui::Painter, rect: Rect, picture: TextureId) -> bool {
-        let callback = self.callback(rect, picture);
+    /// Returns what draws the picture through the tube of the monitor, in the given area, if a monitor is emulated.
+    pub fn callback(&self, rect: Rect) -> Option<egui::PaintCallback> {
+        let renderer = self.renderer.clone().ok()?;
+        let uniforms = Uniforms::new(&Tube::new(self.monitor?));
+        let callback = Callback { renderer, uniforms, rect };
+        Some(egui_wgpu::Callback::new_paint_callback(rect, callback))
+    }
+
+    /// Draws the picture through the tube of the monitor, if one is emulated. Returns false if it is left to the
+    /// caller to display it as it is.
+    pub fn paint(&self, painter: &egui::Painter, rect: Rect) -> bool {
+        let callback = self.callback(rect);
         callback.map(|callback| painter.add(callback)).is_some()
     }
+}
 
-    /// Frees the resources of the shaders.
-    pub fn destroy(&self, gl: &glow::Context) {
-        if let Ok(renderer) = &self.renderer {
-            renderer.lock().unwrap().destroy(gl);
-        }
+/// Draws a frame in an area of the interface.
+struct Callback {
+    renderer: Arc<Mutex<Renderer>>,
+    uniforms: Uniforms,
+    rect: Rect,
+}
+
+impl egui_wgpu::CallbackTrait for Callback {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        window: &ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        _resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let mut renderer = self.renderer.lock().unwrap();
+        renderer.prepare(encoder, window, self.rect, &self.uniforms);
+        vec![]
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        _resources: &CallbackResources,
+    ) {
+        self.renderer.lock().unwrap().paint(pass);
     }
 }
 
