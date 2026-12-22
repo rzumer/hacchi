@@ -7,7 +7,7 @@ use crate::disks;
 use crate::files;
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
-use crate::machine::{Machine, PrinterSwitch};
+use crate::machine::{Machine, PrinterPort, PrinterSwitch};
 use crate::printer::Paper;
 use crate::roms::{Kind, Roms};
 use crate::serial::{self, Connection, SerialPort};
@@ -332,33 +332,6 @@ impl ExpansionChoice {
                     ExpansionUnit::Pc8013 => self.pc8013.show(ui, 1),
                 });
             }
-        }
-    }
-}
-
-/// The printer ports that a printer can be connected to.
-#[derive(Clone, Copy)]
-pub enum PrinterPort {
-    Machine,
-    DiskUnit,
-}
-
-impl PrinterPort {
-    const ALL: [Self; 2] = [Self::Machine, Self::DiskUnit];
-
-    /// Returns the title of the window of the printer.
-    fn title(self) -> &'static str {
-        match self {
-            Self::Machine => "Printer",
-            Self::DiskUnit => "Disk unit printer",
-        }
-    }
-
-    /// Returns the label of the menu item that shows that window.
-    fn show_label(self) -> &'static str {
-        match self {
-            Self::Machine => "Show the printer…",
-            Self::DiskUnit => "Show the disk unit printer…",
         }
     }
 }
@@ -781,9 +754,13 @@ impl App {
 
     /// Shows the button that opens the window of a printer, if it is connected.
     fn show_printer_button(&mut self, ui: &mut Ui, port: PrinterPort) {
+        let label = match port {
+            PrinterPort::Machine => "Show the printer…",
+            PrinterPort::DiskUnit => "Show the disk unit printer…",
+        };
         ui.add_enabled_ui(self.is_printer_connected(port), |ui| {
-            if ui.button(port.show_label()).clicked() {
-                focus_window(ui.ctx(), port.title());
+            if ui.button(label).clicked() {
+                focus_window(ui.ctx(), printer_title(port));
                 self.printouts[port as usize].is_window_open = true;
             }
         });
@@ -1275,7 +1252,7 @@ impl App {
 
     /// Shows what a printer has printed, which can be saved or torn off.
     fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame, port: PrinterPort) {
-        let title = port.title();
+        let title = printer_title(port);
         let is_open =
             self.printouts[port as usize].is_window_open && self.is_printer_connected(port);
         // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
@@ -1787,6 +1764,14 @@ enum DiskAction {
     Save,
     Eject,
     Protect(bool),
+}
+
+/// Returns the title of the window of a printer.
+fn printer_title(port: PrinterPort) -> &'static str {
+    match port {
+        PrinterPort::Machine => "Printer",
+        PrinterPort::DiskUnit => "Disk unit printer",
+    }
 }
 
 /// Shows a choice of the model of a printer and of its country. Another model comes with the country that NEC sets it

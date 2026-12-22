@@ -1,6 +1,5 @@
 //! The synchronization of the machine with real time.
 
-use crate::app::PrinterPort;
 use crate::roms::Roms;
 use crate::serial::SerialPort;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
@@ -9,6 +8,17 @@ use hacchi::printer::{self, Mark, Pc8023};
 use hacchi::serial::Link;
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
+
+/// The printer ports that a printer can be connected to.
+#[derive(Clone, Copy)]
+pub enum PrinterPort {
+    Machine,
+    DiskUnit,
+}
+
+impl PrinterPort {
+    pub const ALL: [Self; 2] = [Self::Machine, Self::DiskUnit];
+}
 
 /// The switches on the control panel of the printer.
 #[derive(Clone, Copy)]
