@@ -3,6 +3,7 @@
 //! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
 
 use super::*;
+use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
@@ -529,6 +530,56 @@ fn n_basic_state() {
     run_frames(&mut other, 30);
     let screen = read_screen(&other);
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+}
+
+/// A snapshot restores the program, the settings of the display and the position of the cursor, whether it is taken at
+/// the prompt, as in the emulator N80, or by a program that is called from the monitor, as on a real machine.
+#[ignore]
+#[test]
+fn n_basic_snapshot() {
+    let characters = &[0xFF; CHARACTER_ROM_SIZE];
+    let configuration = Configuration { ram: Ram::Kb32, ..Configuration::default() };
+    let mut machine = boot_with_configuration(characters, configuration);
+    for line in ["width 80,25\n", "console ,,,1\n", "color 2\n", "10 print 6*7\n"] {
+        type_text(&mut machine, line);
+        run_frames(&mut machine, 10); // N-BASIC misses the keys that are pressed while it clears the screen.
+    }
+    // The return address is at the top of the stack while N-BASIC waits for the vertical retrace.
+    while machine.cpu().registers[RegisterPairType::PC] != 0x03E4 {
+        machine.step();
+    }
+    let mut snapshot: Vec<_> = (0x8000..0xFF3D).map(|address| machine.peek(address)).collect();
+    snapshot.push(0xC9); // RET
+    snapshot.extend(machine.cpu().registers[RegisterPairType::SP].to_le_bytes());
+
+    let load = |snapshot: &[u8]| {
+        let mut machine = power_on(characters, configuration);
+        assert_eq!(Ok(()), machine.load_snapshot(snapshot));
+        run_frames(&mut machine, 2);
+        machine
+    };
+    let mut other = load(&snapshot);
+    assert_eq!(read_screen(&machine), read_screen(&other));
+    let picture = machine.monitor().picture();
+    let is_same_picture = (0..64).any(|_| {
+        other.run_frame();
+        picture == other.monitor().picture()
+    });
+    assert!(is_same_picture, "the cursor should blink, and the rest should be the same");
+
+    snapshot.extend([0xED, 0x73, 0x3E, 0xFF, HALT]); // LD (0xFF3E), SP; HALT
+    let mut machine = load(&snapshot);
+    type_text(&mut machine, "width 40\n");
+    run_frames(&mut machine, 10);
+    type_text(&mut machine, "mon\ngff40\n");
+    run_until_halt(&mut machine);
+    let snapshot: Vec<_> = (0x8000..0xFF40).map(|address| machine.peek(address)).collect();
+    let mut machine = load(&snapshot);
+    type_text(&mut machine, "run\n");
+    run_frames(&mut machine, 30);
+    let screen = read_screen(&machine);
+    assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+    assert!(!screen.contains("error"), "unexpected screen:\n{screen}");
 }
 
 /// With a PC-8033 but no disk unit, N-BASIC tries to reach the disk unit when it starts, and gives up after a timeout

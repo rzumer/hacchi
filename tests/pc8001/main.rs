@@ -4,6 +4,7 @@ mod display;
 mod n_basic;
 mod plotter;
 mod ports;
+mod snapshot;
 #[cfg(feature = "state")]
 mod state;
 mod timing;

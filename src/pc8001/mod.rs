@@ -22,6 +22,7 @@ mod memory;
 mod plotter;
 mod reset;
 mod serial;
+mod snapshot;
 mod video;
 
 use crate::cpu::{Z80Variant, Z80};
@@ -42,6 +43,7 @@ pub use keyboard::Keyboard;
 pub use plotter::PlotterPort;
 use plotter::PrinterPortDevice;
 pub use serial::SerialRate;
+pub use snapshot::SnapshotError;
 pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
 
 /// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.

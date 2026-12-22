@@ -101,7 +101,7 @@ mod status {
 pub(super) struct Board {
     /// The memory is saved apart from the rest of the state, so as to leave out the contents of the ROMs.
     #[cfg_attr(feature = "state", serde(skip))]
-    memory: Memory,
+    pub memory: Memory,
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
     pub video: Video,
