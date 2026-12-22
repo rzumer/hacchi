@@ -70,6 +70,6 @@ jobs:
       - name: Install the audio library that the graphical interface needs
         run: sudo apt-get update && sudo apt-get install --yes libasound2-dev
       - name: Validate code quality
-        run: cargo clippy --workspace
+        run: cargo clippy --workspace --all-targets -- --deny warnings
       - name: Validate default test suite code coverage
         run: cargo llvm-cov --quiet --show-missing-lines --fail-under-functions 90
