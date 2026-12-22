@@ -45,6 +45,24 @@ impl Z80 {
         self.flag_state = FlagState::Assigned;
     }
 
+    /// Sets the undocumented flags to the bits of the A register. On some models, SCF and CCF combine them with the
+    /// flags if the previous instruction did not set any.
+    fn set_bit_flags_from_accumulator(&mut self) {
+        // Variant behavior per Patrik Rak and David Banks c. 2018-2024.
+        let bit_flags_mask = match self.variant {
+            Z80Variant::NMOS | Z80Variant::CMOS if self.flag_state == FlagState::Stable => {
+                self.registers[A] | self.registers[F]
+            }
+            Z80Variant::ST if self.flag_state == FlagState::Stable => {
+                // Bit 5 is unchanged. On real hardware, bit 3 is unstable and may also remain set.
+                (self.registers[A] & 0b0000_1000) | (self.registers[F] & 0b0010_0000)
+            }
+            _ => self.registers[A],
+        };
+
+        self.set_bit_flags(bit_flags_mask);
+    }
+
     /// Sets the flags to those of an addition of two octets.
     fn set_addition_flags(&mut self, a: u8, b: u8, sum: u8, carry: bool) {
         self.set_sign_flag(sum);
@@ -782,19 +800,7 @@ impl Z80 {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // Variant behavior per Patrik Rak and David Banks c. 2018-2024.
-        let bit_flags_mask = match self.variant {
-            Z80Variant::NMOS | Z80Variant::CMOS if self.flag_state == FlagState::Stable => {
-                self.registers[A] | self.registers[F]
-            }
-            Z80Variant::ST if self.flag_state == FlagState::Stable => {
-                // Bit 5 is unchanged. On real hardware, bit 3 is unstable and may also remain set.
-                (self.registers[A] & 0b0000_1000) | (self.registers[F] & 0b0010_0000)
-            }
-            _ => self.registers[A],
-        };
-
-        self.set_bit_flags(bit_flags_mask);
+        self.set_bit_flags_from_accumulator();
     }
 
     pub fn ccf(&mut self) {
@@ -803,19 +809,7 @@ impl Z80 {
         self.registers.set_flag(Flag::CARRY, !current_carry);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        // Variant behavior per Patrik Rak and David Banks c. 2018-2024.
-        let bit_flags_mask = match self.variant {
-            Z80Variant::NMOS | Z80Variant::CMOS if self.flag_state == FlagState::Stable => {
-                self.registers[A] | self.registers[F]
-            }
-            Z80Variant::ST if self.flag_state == FlagState::Stable => {
-                // Bit 5 is unchanged. On real hardware, bit 3 is unstable and may also remain set.
-                (self.registers[A] & 0b0000_1000) | (self.registers[F] & 0b0010_0000)
-            }
-            _ => self.registers[A],
-        };
-
-        self.set_bit_flags(bit_flags_mask);
+        self.set_bit_flags_from_accumulator();
     }
 
     pub fn halt(&mut self) {
@@ -894,23 +888,15 @@ impl Z80 {
         };
 
         let port_value = self.read_octet(source).await;
-
-        if let Some(dst) = destination {
-            self.write_octet(dst, port_value).await;
+        if let Some(destination) = destination {
+            self.write_octet(destination, port_value).await;
         }
 
-        if let PortDirect(_) = source {
-            // Per The Undocumented Z80 Documented,
-            // flags are untouched for the IN A,(n) variant.
-            return;
+        // Per The Undocumented Z80 Documented,
+        // flags are untouched for the IN A,(n) variant.
+        if let PortIndirect(_) = source {
+            self.set_logic_flags(port_value);
         }
-
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(port_value);
-        self.set_zero_flag(port_value);
-        self.set_parity_flag(port_value);
-        self.set_bit_flags(port_value);
     }
 
     pub async fn out(&mut self, source: Operand, destination: Operand) {
@@ -970,26 +956,17 @@ impl Z80 {
     }
 
     pub async fn bit(&mut self, destination: Operand) {
-        let bit_flags_mask = match destination {
-            RegisterImpliedBit(reg, _) => self.read_octet(RegisterImplied(reg)).await,
-            MemoryIndirectBit(_, _)
-            | MemoryIndexedBit(_, _, _)
-            | MemoryIndexedBitAndRegister(_, _, _, _) => {
-                // TODO: MAME uses another variable to handle the indexed case.
-                // Is it needed for accuracy?
-                self.registers[W]
-            }
-            _ => unimplemented!(),
-        };
-
         let bit_value = self.read_octet(destination).await;
-
-        self.registers.set_flag(Flag::SUBTRACT, false);
+        self.set_logic_flags(bit_value);
         self.registers.set_flag(Flag::HALF_CARRY, true);
-        self.set_zero_flag(bit_value);
-        self.set_sign_flag(bit_value);
-        self.set_parity_flag(bit_value);
-        self.set_bit_flags(bit_flags_mask);
+
+        // The undocumented flags do not come from the tested bit, but from the whole register, or from the high byte of
+        // WZ for operands in memory. If they are indexed, this is their effective address, as described in
+        // The Undocumented Z80 Documented.
+        self.set_bit_flags(match destination {
+            RegisterImpliedBit(reg, _) => self.registers[reg],
+            _ => self.registers[W],
+        });
     }
 
     pub async fn res(&mut self, destination: Operand) {
