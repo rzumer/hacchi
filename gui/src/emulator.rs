@@ -16,6 +16,7 @@ use hacchi::disk_unit::{Pc8031, MAX_DRIVES};
 use hacchi::pc8001::{Configuration, Keyboard, Ram, CHARACTER_ROM_SIZE};
 use hacchi::printer;
 use hacchi::serial::Link;
+use hacchi::tape::OUTPUT_TIME_CONSTANT;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,9 @@ pub struct Emulator {
     /// recordings that they are played from.
     pub drive_volume: u8,
     drive_sounds: Option<DriveSounds>,
+    /// The volume of the sound of the tapes in percent, and its last sample, for the filter that rounds it.
+    pub tape_volume: u8,
+    last_tape_sample: f32,
     pub cassette: Cassette,
     /// The image of the disk in each drive of the disk unit.
     pub disk_images: [disks::Image; MAX_DRIVES],
@@ -115,6 +119,8 @@ impl Emulator {
             printer_sounds,
             drive_volume: settings.drive_volume,
             drive_sounds,
+            tape_volume: settings.tape_volume,
+            last_tape_sample: 0.0,
             cassette: Cassette::default(),
             disk_images: Default::default(),
             lamp_levels: [0.0; MAX_DRIVES],
@@ -132,6 +138,7 @@ impl Emulator {
             is_muted: self.is_muted,
             printer_volume: self.printer_volume,
             drive_volume: self.drive_volume,
+            tape_volume: self.tape_volume,
             has_printer: self.peripherals.has_printer,
             printer: self.peripherals.printer,
             has_cassette: self.peripherals.has_cassette,
@@ -567,7 +574,8 @@ impl Emulator {
         }
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
         let mut samples = machine.take_samples();
-        // The same goes for the disk unit and its step pulses.
+        // The same goes for the speaker of the cassette recorder, and for the disk unit and its step pulses.
+        let tape_samples = machine.take_recorder_samples();
         let pulses = machine.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             if self.printer_volume > 0 {
@@ -584,6 +592,18 @@ impl Emulator {
                 let volume = f32::from(self.drive_volume) / 100.0;
                 if let (Some(sounds), Some(unit)) = (&mut self.drive_sounds, machine.disk_unit()) {
                     sounds.add(unit, &pulses, volume, &mut samples);
+                }
+            }
+            if self.tape_volume > 0 {
+                // An ordinary recorder is silent while its earphone output is connected to the machine, but the data
+                // recorders of NEC play the tape at the same time (PC-8001mkII User's Manual, p. 2-5). Its signal was
+                // rounded by the output circuit of the machine when it was recorded.
+                let volume = f32::from(self.tape_volume) / 100.0;
+                let period = 1.0 / f64::from(audio.sample_rate());
+                let share = 1.0 - (-period / OUTPUT_TIME_CONSTANT).exp() as f32;
+                for (sample, tape_sample) in samples.iter_mut().zip(tape_samples) {
+                    self.last_tape_sample += share * (tape_sample - self.last_tape_sample);
+                    *sample += volume * self.last_tape_sample;
                 }
             }
             audio.play(&samples, self.is_turbo);
@@ -708,13 +728,14 @@ mod tests {
         };
         assert!(emulator.apply_settings(&draft));
         emulator.drive_volume = 50;
+        emulator.tape_volume = 25;
 
         let settings = emulator.settings();
         let mut other = Emulator::new(&settings, None);
         other.open_files(settings.roms);
         assert!(other.machine.is_some() && other.error.is_none());
         assert_eq!(draft, other.settings_draft());
-        assert_eq!(50, other.drive_volume);
+        assert_eq!((50, 25), (other.drive_volume, other.tape_volume));
     }
 
     /// A state restores the machine in another emulator, with its printer, the configuration of the printer, and the

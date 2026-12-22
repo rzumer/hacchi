@@ -365,6 +365,7 @@ impl App {
                 let sounds = [
                     ("Printer sound", has_sound, &mut self.emulator.printer_volume),
                     ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
+                    ("Tape sound", has_sound, &mut self.emulator.tape_volume),
                 ];
                 for (name, is_enabled, volume) in sounds {
                     ui.add_enabled_ui(is_enabled, |ui| {
