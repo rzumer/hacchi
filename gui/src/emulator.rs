@@ -4,6 +4,7 @@
 use crate::audio::Audio;
 use crate::cassette::Cassette;
 use crate::disks;
+use crate::drive_sounds::DriveSounds;
 use crate::expansion::ExpansionChoice;
 use crate::files;
 use crate::machine::{Machine, PrinterPort};
@@ -47,6 +48,10 @@ pub struct Emulator {
     /// [`PrinterPort::ALL`], if there is an output device.
     pub printer_volume: u8,
     printer_sounds: Option<[Sound; 2]>,
+    /// The volume of the sounds of the disk drives in percent, and these sounds, if there are an output device and the
+    /// recordings that they are played from.
+    pub drive_volume: u8,
+    drive_sounds: Option<DriveSounds>,
     pub cassette: Cassette,
     /// The image of the disk in each drive of the disk unit.
     pub disk_images: [disks::Image; MAX_DRIVES],
@@ -71,7 +76,7 @@ impl Emulator {
             (Kind::Pc8011Proms, &settings.pc8011_proms),
             (Kind::Pc8012Prom, &settings.pc8012_prom),
         ];
-        let errors: Vec<_> = images
+        let mut errors: Vec<_> = images
             .into_iter()
             .filter_map(|(kind, path)| roms.open(path.as_ref()?, Some(kind)).err())
             .collect();
@@ -81,6 +86,10 @@ impl Emulator {
         };
         let printer_sounds =
             audio.as_ref().map(|audio| [(); 2].map(|()| Sound::new(audio.sample_rate())));
+        let drive_sounds = audio.as_ref().and_then(|audio| {
+            let sounds = DriveSounds::open(&DriveSounds::folder()?, audio.sample_rate());
+            sounds.map_err(|error| errors.push(error)).ok()
+        });
         Self {
             roms,
             machine: None,
@@ -104,6 +113,8 @@ impl Emulator {
             is_muted: settings.is_muted,
             printer_volume: settings.printer_volume,
             printer_sounds,
+            drive_volume: settings.drive_volume,
+            drive_sounds,
             cassette: Cassette::default(),
             disk_images: Default::default(),
             lamp_levels: [0.0; MAX_DRIVES],
@@ -120,6 +131,7 @@ impl Emulator {
             roms: self.roms.paths().map(Into::into).collect(),
             is_muted: self.is_muted,
             printer_volume: self.printer_volume,
+            drive_volume: self.drive_volume,
             has_printer: self.peripherals.has_printer,
             printer: self.peripherals.printer,
             has_cassette: self.peripherals.has_cassette,
@@ -510,6 +522,11 @@ impl Emulator {
         self.audio.is_some()
     }
 
+    /// Returns whether the disk drives can be heard, which takes an output device and their recordings.
+    pub fn has_drive_sounds(&self) -> bool {
+        self.drive_sounds.is_some()
+    }
+
     /// Returns the contents of the character generator, if the machine has its ROM images.
     pub fn characters(&self) -> Option<&[u8; CHARACTER_ROM_SIZE]> {
         self.roms.contents().map(|(_, characters)| characters)
@@ -550,6 +567,8 @@ impl Emulator {
         }
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
         let mut samples = machine.take_samples();
+        // The same goes for the disk unit and its step pulses.
+        let pulses = machine.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             if self.printer_volume > 0 {
                 let volume = f32::from(self.printer_volume) / 100.0;
@@ -559,6 +578,12 @@ impl Emulator {
                     if let Some(printer) = machine.printer(port) {
                         sound.add(printer, volume, &mut samples);
                     }
+                }
+            }
+            if self.drive_volume > 0 {
+                let volume = f32::from(self.drive_volume) / 100.0;
+                if let (Some(sounds), Some(unit)) = (&mut self.drive_sounds, machine.disk_unit()) {
+                    sounds.add(unit, &pulses, volume, &mut samples);
                 }
             }
             audio.play(&samples, self.is_turbo);
@@ -682,12 +707,14 @@ mod tests {
             serial_rates: [SerialRate::Baud1200, SerialRate::Baud300, SerialRate::Baud4800],
         };
         assert!(emulator.apply_settings(&draft));
+        emulator.drive_volume = 50;
 
         let settings = emulator.settings();
         let mut other = Emulator::new(&settings, None);
         other.open_files(settings.roms);
         assert!(other.machine.is_some() && other.error.is_none());
         assert_eq!(draft, other.settings_draft());
+        assert_eq!(50, other.drive_volume);
     }
 
     /// A state restores the machine in another emulator, with its printer, the configuration of the printer, and the

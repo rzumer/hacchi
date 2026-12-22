@@ -123,7 +123,7 @@ impl Audio {
     }
 
     /// Plays samples of the speaker of the machine, which tell how much of the time its input was on, from 0 to 1. The
-    /// sounds of the printers may be added to them.
+    /// sounds of the printers and of the disk drives may be added to them.
     ///
     /// A speaker only reproduces the changes of its input, whereas these samples stay at 1 for as long as it is on.
     /// Their constant part is removed by a filter that lets them return to 0 over a few milliseconds.
