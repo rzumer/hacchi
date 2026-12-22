@@ -27,7 +27,7 @@ use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::monitor::Monitor;
 use crate::printer::Pc8023;
-use crate::serial::Link;
+use crate::serial::{Link, SerialInputs, SerialOutputs};
 use crate::speaker::Speaker;
 use board::Board;
 pub use clock::CPU_FREQUENCY;
@@ -38,7 +38,7 @@ pub use expansion::{
     PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
-pub use serial::{SerialInputs, SerialOutputs, SerialRate};
+pub use serial::SerialRate;
 pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
 
 /// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.
@@ -305,7 +305,7 @@ impl Pc8001 {
 
     /// Connects a link to the serial connector, which exchanges bytes with the host at the rate of the connector.
     pub fn connect_serial_link(&mut self) {
-        self.board.serial.set_link(Some(Link::default()));
+        self.board.serial.set_link(Some(Box::default()));
     }
 
     /// Disconnects the link, along with the bytes that it has yet to send or that the host has yet to take. The lines of

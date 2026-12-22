@@ -3,11 +3,11 @@
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::{
-    ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCard, SerialInputs,
-    SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
+    ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCard, SerialRate,
+    PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
 };
 use hacchi::printer::{Pc8023, Shape};
-use hacchi::serial::Link;
+use hacchi::serial::{Link, SerialInputs};
 use test_case::test_case;
 
 /// A piece of program that waits for about 4 ms, which leaves the printer the time to acknowledge a byte:

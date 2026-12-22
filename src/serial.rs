@@ -1,4 +1,5 @@
-//! A link that connects a serial port to the host, and exchanges bytes with the machine through its data lines.
+//! The connector of a serial port, and a link that connects it to the host and exchanges bytes with the machine through
+//! its data lines.
 //!
 //! The link stands for a device at the other end of the cable that is set for the same format of characters as the
 //! USART of the port, and that runs from the same clock. It thus turns what the machine sends into bytes of its data
@@ -16,16 +17,85 @@
 //! (`TERM`), and turns them off while the USART serves the cassette interface. The device itself never pauses the
 //! machine.
 
-use crate::pc8001::{SerialInputs, SerialOutputs};
-use crate::usart::CharacterFormat;
+use crate::usart::{CharacterFormat, I8251};
 use std::collections::VecDeque;
+
+/// The lines of a serial connector that the machine reads, as their levels on the connector. They are all high when
+/// nothing is connected: the PC-8001 pulls up CTS, DSR and CD (R49, R45 and R73), and leaves RxD floating.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct SerialInputs {
+    /// Received data. It is low for a 1, and when the line is idle.
+    pub rxd: bool,
+    /// Clear to send. It lets the machine send data when it is high.
+    pub cts: bool,
+    /// Data set ready. It is bit 7 of the status of the USART.
+    pub dsr: bool,
+    /// Carrier detect. The PC-8001 reads it from bit 2 of port 40, while its serial connector is selected.
+    pub cd: bool,
+}
+
+impl Default for SerialInputs {
+    fn default() -> Self {
+        Self { rxd: true, cts: true, dsr: true, cd: true }
+    }
+}
+
+/// The lines of a serial connector that the machine drives, as their levels on the connector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SerialOutputs {
+    /// Transmitted data. It is low for a 1, and when the line is idle.
+    pub txd: bool,
+    /// Request to send. It is high while the output of the USART is active.
+    pub rts: bool,
+    /// Data terminal ready. It is high while the output of the USART is active.
+    pub dtr: bool,
+}
+
+impl From<&I8251> for SerialOutputs {
+    /// Returns the lines of a connector that a USART drives through inverters. Its RTS and DTR outputs are active low,
+    /// so their lines are high while they are active.
+    fn from(usart: &I8251) -> Self {
+        Self { txd: !usart.txd(), rts: usart.rts(), dtr: usart.dtr() }
+    }
+}
+
+/// A serial connector, along with the link that is connected to it, if any, which then drives the lines that the
+/// machine reads.
+#[derive(Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct Connector {
+    /// The lines that the machine reads while no link is connected.
+    pub lines: SerialInputs,
+    /// The link is boxed so that connectors do not take much more space when there is none.
+    pub link: Option<Box<Link>>,
+}
+
+impl Connector {
+    /// Returns the lines that the machine reads.
+    pub fn inputs(&self) -> SerialInputs {
+        self.link.as_deref().map_or(self.lines, Link::inputs)
+    }
+
+    /// Passes an edge of the clock of the port on to the link. The USART goes through it first, so that the data of
+    /// each one is sampled before it changes.
+    pub fn clock_edge(&mut self, is_rising: bool, usart: &I8251) {
+        if let Some(link) = &mut self.link {
+            if is_rising {
+                link.rising_edge(usart.into(), usart.character_format());
+            } else {
+                link.falling_edge(usart.into(), usart.character_format());
+            }
+        }
+    }
+}
 
 /// A character that is being sent or received, as the levels of its bits from the first one, where a 1 is a mark.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Character {
     format: CharacterFormat,
-    /// The bits that remain, from the next one.
+    /// The bits that remain to be sent, from the next one, or those received so far, from the first one.
     bits: u16,
     /// The number of bits that remain, including the start bit and the stop bit.
     length: u8,
@@ -33,9 +103,23 @@ struct Character {
     clocks: u8,
 }
 
-/// The number of framing bits in a character, the start bit and a stop bit, and its parity bit, if any.
-fn framing_length(format: &CharacterFormat) -> u8 {
-    2 + u8::from(format.parity.is_some())
+impl Character {
+    /// Returns a character to send, which holds as many of the lowest bits of a byte as there are data bits.
+    fn new(format: CharacterFormat, byte: u8) -> Self {
+        let data = byte & (0xFF >> (8 - format.data_bits));
+        let length = character_length(&format);
+        // The start bit is a 0, and the stop bit a 1. The parity bit precedes the latter.
+        let mut bits = u16::from(data) << 1 | 1 << (length - 1);
+        if let Some(parity) = format.parity {
+            bits |= u16::from(parity.bit(data)) << (length - 2);
+        }
+        Self { format, bits, length, clocks: 0 }
+    }
+}
+
+/// Returns the number of bits in a character, including its start bit, its parity bit, if any, and one stop bit.
+fn character_length(format: &CharacterFormat) -> u8 {
+    1 + format.data_bits + u8::from(format.parity.is_some()) + 1
 }
 
 /// A link between a serial port and the host.
@@ -104,7 +188,7 @@ impl Link {
         let is_marking = !outputs.txd;
         if self.receiving.is_none() {
             let Some(format) = format.filter(|_| !is_marking) else { return };
-            let length = format.data_bits + framing_length(&format);
+            let length = character_length(&format);
             self.receiving =
                 Some(Character { format, bits: 0, length, clocks: format.clock_factor / 2 });
         }
@@ -115,8 +199,7 @@ impl Link {
             return;
         }
         character.clocks = character.format.clock_factor - 1;
-        let total_length = character.format.data_bits + framing_length(&character.format);
-        let index = total_length - character.length;
+        let index = character_length(&character.format) - character.length;
         character.bits |= u16::from(is_marking) << index;
         character.length -= 1;
 
@@ -149,27 +232,15 @@ impl Link {
             }
         }
         let is_settled = |format: &CharacterFormat| {
-            let length = u16::from(format.data_bits + framing_length(format) - 1);
+            let length = u16::from(character_length(format) - 1);
             self.idle_clocks
                 >= length * u16::from(format.clock_factor) + u16::from(format.stop_clocks)
         };
         if self.sending.as_ref().is_none_or(|character| character.length == 0) {
             let is_machine_ready = outputs.rts && outputs.dtr;
             let format = format.filter(|format| is_machine_ready && is_settled(format));
-            self.sending = format.and_then(|format| Some((format, self.pending.pop_front()?))).map(
-                |(format, byte)| {
-                    let data = byte & (0xFF >> (8 - format.data_bits));
-                    let parity = format.parity.map(|parity| parity.bit(data));
-                    let mut bits = u16::from(data) << 1;
-                    let mut length = 1 + format.data_bits;
-                    if let Some(parity) = parity {
-                        bits |= u16::from(parity) << length;
-                        length += 1;
-                    }
-                    bits |= 1 << length;
-                    Character { format, bits, length: length + 1, clocks: 0 }
-                },
-            );
+            self.sending =
+                format.and_then(|format| Some(Character::new(format, self.pending.pop_front()?)));
         }
 
         let Some(character) = &mut self.sending else {
