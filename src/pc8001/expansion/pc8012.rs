@@ -88,7 +88,7 @@ impl Device for Pc8012 {
                 data = self.prom.get(address).copied();
             }
         }
-        let (vector, int) = self.interrupts.clock_edge(bus, previous, &[]);
+        let (vector, int) = self.interrupts.clock_edge(bus, previous, 0);
         BusInputs { data: vector.or(data), int, exton: true, rom_disable, ..BusInputs::default() }
     }
 }
