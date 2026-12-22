@@ -205,7 +205,7 @@ impl Pc8001 {
     /// that is connected to the machine, such as a cassette recorder, keeps up with it.
     pub fn run_frame_with(&mut self, mut after_step: impl FnMut(&mut Self)) {
         for is_complete in [true, false] {
-            while self.board.is_picture_complete() == is_complete {
+            while self.board.video.is_vertical_retrace() == is_complete {
                 self.step();
                 after_step(self);
             }
@@ -219,7 +219,7 @@ impl Pc8001 {
 
     /// Returns the number of CPU clock cycles elapsed since the machine was powered on.
     pub fn elapsed_cycles(&self) -> u64 {
-        self.board.elapsed_edges() / 2
+        self.board.elapsed_edges / 2
     }
 
     /// Returns the CPU, whose state is only meaningful in between instructions.
@@ -234,7 +234,7 @@ impl Pc8001 {
 
     /// Returns the monitor, whose picture is complete when [`Self::run_frame`] returns.
     pub fn monitor(&self) -> &Monitor {
-        self.board.monitor()
+        &self.board.monitor
     }
 
     /// Returns the speaker, in order to take the audio samples that it produces.
@@ -261,7 +261,9 @@ impl Pc8001 {
     /// they do not fill are left empty. A PC-8011 takes up to [`PC8011_PROM_AREA_SIZE`] bytes, and a PC-8012 or a
     /// PC-8013 up to [`PROM_SIZE`]. Nothing changes with a unit that has no such sockets.
     pub fn set_expansion_proms(&mut self, contents: &[u8]) {
-        self.board.set_expansion_proms(contents);
+        if let Some(expansion) = &mut self.board.expansion {
+            expansion.set_proms(contents);
+        }
     }
 
     pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {
@@ -270,7 +272,7 @@ impl Pc8001 {
 
     /// Returns the unit on the expansion bus, if any, for example to reach the serial and parallel ports of a PC-8011.
     pub fn expansion(&mut self) -> Option<&mut ExpansionUnit> {
-        self.board.expansion()
+        self.board.expansion.as_mut()
     }
 
     /// Returns the disk unit on the expansion unit, if any, for example to insert disks in its drives.
@@ -281,55 +283,55 @@ impl Pc8001 {
     /// Connects a printer to the machine. Without one, the BUSY signal reads as active, and N-BASIC
     /// waits forever when it has something to print.
     pub fn connect_printer(&mut self, printer: Pc8023) {
-        self.board.connect_printer(printer);
+        self.board.printer = Some(printer);
     }
 
     /// Disconnects the printer, if any, and returns it with what it has yet to print. It can be connected to another
     /// machine, as when this one is turned off, since a printer has a power supply of its own.
     pub fn disconnect_printer(&mut self) -> Option<Pc8023> {
-        self.board.disconnect_printer()
+        self.board.printer.take().map(Pc8023::unplugged)
     }
 
     /// Returns the printer, if one is connected, in order to take what it has received.
     pub fn printer(&mut self) -> Option<&mut Pc8023> {
-        self.board.printer()
+        self.board.printer.as_mut()
     }
 
     /// Sets the lines of the serial connector that the machine reads. They are all high until then, as when nothing is
     /// connected. A link drives them instead while it is connected.
     pub fn set_serial_inputs(&mut self, inputs: SerialInputs) {
-        self.board.set_serial_inputs(inputs);
+        self.board.serial.set_connector(inputs);
     }
 
     /// Connects a link to the serial connector, which exchanges bytes with the host at the rate of the connector.
     pub fn connect_serial_link(&mut self) {
-        self.board.set_serial_link(Some(Link::default()));
+        self.board.serial.set_link(Some(Link::default()));
     }
 
     /// Disconnects the link, along with the bytes that it has yet to send or that the host has yet to take. The lines of
     /// the connector go back to those set with [`Self::set_serial_inputs`].
     pub fn disconnect_serial_link(&mut self) {
-        self.board.set_serial_link(None);
+        self.board.serial.set_link(None);
     }
 
     /// Returns the link on the serial connector, if one is connected, in order to exchange bytes with the machine.
     pub fn serial_link(&mut self) -> Option<&mut Link> {
-        self.board.serial_link()
+        self.board.serial.link()
     }
 
     /// Returns the lines of the serial connector that the machine drives.
     pub fn serial_outputs(&self) -> SerialOutputs {
-        self.board.serial_outputs()
+        self.board.serial.connector_outputs()
     }
 
     /// Returns the rate of the serial connector.
     pub fn serial_rate(&self) -> SerialRate {
-        self.board.serial_rate()
+        self.board.serial.connector_rate()
     }
 
     /// Sets the jumper that selects the rate of the serial connector.
     pub fn set_serial_rate(&mut self, rate: SerialRate) {
-        self.board.set_serial_rate(rate);
+        self.board.serial.set_connector_rate(rate);
     }
 
     /// Returns the signal that the cassette interface sends to a recorder, which is high or low.
@@ -337,27 +339,27 @@ impl Pc8001 {
     /// It is a tone of 2400 Hz for a 1 and of 1200 Hz for a 0, and it is always present, whether or not data is being
     /// saved.
     pub fn tape_output(&self) -> bool {
-        self.board.tape_output()
+        self.board.serial.tape_output()
     }
 
     /// Sets the signal that a cassette recorder plays back, as the comparator of the cassette interface sees it: high
     /// or low.
     pub fn set_tape_input(&mut self, level: bool) {
-        self.board.set_tape_input(level);
+        self.board.serial.set_tape_input(level);
     }
 
     /// Returns whether the machine lets the motor of the cassette recorder run, through its remote control plug.
     pub fn is_tape_motor_on(&self) -> bool {
-        self.board.is_tape_motor_on()
+        self.board.serial.is_motor_on()
     }
 
     /// Returns the keyboard, in order to press or release keys.
     pub fn keyboard(&mut self) -> &mut Keyboard {
-        self.board.keyboard()
+        &mut self.board.keyboard
     }
 
     /// Presses or releases the reset button.
     pub fn set_reset_button(&mut self, is_pressed: bool) {
-        self.board.set_reset_button(is_pressed);
+        self.board.reset.set_button(is_pressed);
     }
 }
