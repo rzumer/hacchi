@@ -1,9 +1,9 @@
-//! The paper of the printer, which is drawn dot by dot and saved as a PDF document.
+//! The paper of the printer, which is drawn dot by dot under the print head and saved as a PDF document.
 
 mod pdf;
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Ui};
-use hacchi::printer::{CharacterSet, FormLength, Mark, Model, Pc8023, Script, Strike};
+use hacchi::printer::{CharacterSet, FormLength, Mark, Model, Output, Pc8023, Script, Strike};
 use std::collections::BTreeMap;
 
 /// Returns the character of Unicode that is nearest to that of a code in the given character set.
@@ -59,17 +59,28 @@ const PIN_SPACING: f32 = Strike::PIN_SPACING as f32 / Pc8023::FEED_UNITS_PER_INC
 /// The diameter of a dot in inches. The ink spreads beyond the pin: dots measure from 1/75 to 1/46 inch in scans of
 /// what these printers printed, and those of neighboring pins join in solid shapes.
 const DOT_SIZE: f32 = 1.25 * PIN_SPACING;
+/// How far the paper is visible below the head and below the top of the last band that has marks, in inches.
+const VISIBLE_MARGIN: f32 = 1.0;
+/// The size of the shape that stands for the head, in inches. The real one hides what it prints.
+const HEAD_SIZE: egui::Vec2 = vec2(0.3, 0.3);
+const HEAD_COLOR: Color32 = Color32::from_black_alpha(96);
 
 /// Returns the height of a sheet in inches, which is that of a form with lines of 1/6 inch.
 fn sheet_height(form_length: FormLength) -> i32 {
     form_length as i32 / 6
 }
 
-/// Returns the position of the center of each dot of a strike, in inches from the left and top edges of the first
-/// sheet.
+/// Returns the position of the center of the top pin of the head, in inches from the left and top edges of the first
+/// sheet, from the position that the printer gives.
+fn top_pin(x: u32, y: i32) -> (f32, f32) {
+    let x = LEFT_MARGIN + x as f32 / Pc8023::UNITS_PER_INCH as f32 + PIN_SPACING / 2.0;
+    let y = TOP_MARGIN + y as f32 / Pc8023::FEED_UNITS_PER_INCH as f32 + PIN_SPACING / 2.0;
+    (x, y)
+}
+
+/// Returns the position of the center of each dot of a strike, as [`top_pin`] does.
 fn dots(strike: &Strike) -> impl Iterator<Item = (f32, f32)> + '_ {
-    let x = LEFT_MARGIN + strike.x as f32 / Pc8023::UNITS_PER_INCH as f32 + PIN_SPACING / 2.0;
-    let y = TOP_MARGIN + strike.y as f32 / Pc8023::FEED_UNITS_PER_INCH as f32 + PIN_SPACING / 2.0;
+    let (x, y) = top_pin(strike.x, strike.y);
     let pins = (0..9).filter(|pin| strike.pins >> pin & 1 != 0);
     pins.map(move |pin| (x, y + pin as f32 * PIN_SPACING))
 }
@@ -86,9 +97,12 @@ struct Band {
 }
 
 /// What the printer has printed since its paper was last torn off.
+#[derive(Default)]
 pub struct Paper {
+    strikes: Vec<Strike>,
+    /// The characters, for the text of the document.
     marks: Vec<Mark>,
-    /// How far down the marks go from where the printer makes them, in [`Pc8023::FEED_UNITS_PER_INCH`].
+    /// How far down the first sheet is from where the printer has it, in [`Pc8023::FEED_UNITS_PER_INCH`].
     offset: i32,
     /// The picture of the paper in strips, by their number from the top of the first sheet.
     bands: BTreeMap<i32, Band>,
@@ -105,49 +119,41 @@ impl Paper {
     /// How much of the light a dot takes away where the ribbon struck the paper.
     const INK: f32 = 0.9;
 
-    pub fn new() -> Self {
-        Self { marks: vec![], offset: 0, bands: BTreeMap::new() }
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.marks.is_empty()
+        self.strikes.is_empty()
     }
 
-    /// Tears the paper off, which leaves a blank sheet.
-    pub fn clear(&mut self) {
-        self.marks.clear();
-        self.offset = 0;
-        self.bands.clear();
+    /// Tears the paper off. The printer, whose paper is at the given position, goes on with a blank sheet.
+    pub fn tear_off(&mut self, y: i32, form_length: FormLength) {
+        *self = Self::default();
+        self.start_sheet(y, form_length);
     }
 
-    /// Moves the marks that follow to the first blank sheet after the others, unless the paper is blank. The first of
-    /// them, whose position is given, stays where it is on its sheet.
+    /// Has a printer, whose paper is at the given position, go on at the same place of the first blank sheet after
+    /// those that have marks.
     ///
     /// This is for a printer that takes the place of another one, as its marks would cover the others. All sheets have
     /// the length of the forms of the new printer. If those of the other one had another length, what it has printed
     /// is divided into sheets differently, but none of it is lost.
     pub fn start_sheet(&mut self, y: i32, form_length: FormLength) {
         let sheet = sheet_height(form_length);
-        let top = TOP_MARGIN + y as f32 / Pc8023::FEED_UNITS_PER_INCH as f32;
-        self.offset = self.bands.keys().next_back().map_or(0, |last_band| {
-            let sheets = last_band.div_euclid(sheet) + 1 - (top / sheet as f32).floor() as i32;
-            sheets * sheet * Pc8023::FEED_UNITS_PER_INCH as i32
-        });
+        let blank_sheet =
+            self.bands.keys().next_back().map_or(0, |band| band.div_euclid(sheet) + 1);
+        let sheets = blank_sheet - (top_pin(0, y).1 / sheet as f32).floor() as i32;
+        self.offset = sheets * sheet * Pc8023::FEED_UNITS_PER_INCH as i32;
     }
 
-    /// Adds marks that the printer has made.
-    pub fn extend(&mut self, marks: impl IntoIterator<Item = Mark>) {
-        marks.into_iter().for_each(|mark| self.add(mark));
-    }
-
-    fn add(&mut self, mut mark: Mark) {
-        mark.y += self.offset;
-        for strike in mark.strikes() {
+    /// Adds what the printer has made.
+    pub fn extend(&mut self, output: Output) {
+        for (_, mut strike) in output.strikes {
+            strike.y += self.offset;
             for (x, y) in dots(&strike) {
                 self.draw_dot(x * Self::RESOLUTION, y * Self::RESOLUTION);
             }
+            self.strikes.push(strike);
         }
-        self.marks.push(mark);
+        let offset = self.offset;
+        self.marks.extend(output.marks.into_iter().map(|mark| Mark { y: mark.y + offset, ..mark }));
     }
 
     /// Darkens the pixels that a dot covers, whose center is given in pixels.
@@ -174,42 +180,57 @@ impl Paper {
         }
     }
 
-    /// Draws the paper in sheets of the given length, from the first one to the end of the last one that has marks, as
-    /// large as a sheet fits in the width of the given area and in the given height, and in the middle of the area.
-    pub fn show(&mut self, ui: &mut Ui, height: f32, form_length: FormLength) {
-        // The number of bands of a sheet, as each one is 1 inch high.
-        let sheet = sheet_height(form_length);
-        let sheet_size = vec2(Self::WIDTH as f32, sheet as f32 * Self::RESOLUTION);
-        let scale = (ui.available_width() / sheet_size.x).min(height / sheet_size.y);
-        let band_height = Self::BAND_HEIGHT as f32 * scale;
-        let gap = SHEET_GAP * Self::RESOLUTION * scale;
-        // The sheets from the first one that has marks, or the one where the printer began, to the last one.
-        let first_band = self.bands.keys().next().copied().unwrap_or(0).min(0);
-        let last_band = self.bands.keys().next_back().copied().unwrap_or(0);
-        let (first, last) = (first_band.div_euclid(sheet), last_band.div_euclid(sheet));
-        let sheets = (last - first + 1) as f32;
-        // The top of a band, from the top of the paper.
-        let band_top = |band: i32| {
-            let offset = band - first * sheet;
-            offset as f32 * band_height + offset.div_euclid(sheet) as f32 * gap
-        };
+    /// Shows the paper in sheets of the given length, with the head of the printer over it, at the position that the
+    /// printer gives. A whole sheet fits in the view.
+    ///
+    /// The paper ends a little below the head, or below the last marks if it was fed back. The view stays at this end
+    /// unless the user scrolls back, so that the head keeps its height and the paper moves up from there.
+    pub fn show(&mut self, ui: &mut Ui, form_length: FormLength, head: (u32, i32)) {
+        let height = ui.available_height();
+        // The edges of the view would darken the lines that go past them.
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+        egui::ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .auto_shrink(false)
+            .show(ui, |ui| self.draw(ui, height, form_length, head));
+    }
 
-        let size = vec2(ui.available_width(), sheets * sheet_size.y * scale + (sheets - 1.0) * gap);
+    /// Draws the paper in the view of [`Self::show`], whose height is given.
+    fn draw(&mut self, ui: &mut Ui, height: f32, form_length: FormLength, head: (u32, i32)) {
+        let sheet = sheet_height(form_length);
+        let scale = (ui.available_width() / SHEET_WIDTH).min(height / sheet as f32);
+        let (head_x, head_y) = top_pin(head.0, head.1 + self.offset);
+        let (first_band, last_band) = (self.bands.keys().next(), self.bands.keys().next_back());
+        let first_band = first_band.map_or(0, |band| *band.min(&0));
+        let first_sheet = first_band.min(head_y.floor() as i32).div_euclid(sheet);
+        // Converts a distance from the top of the first sheet, in inches, into one from the top of what is drawn, in
+        // points. The bands are 1 inch high, so that their numbers are such distances too.
+        let position = |y: f32| {
+            let sheets = (y / sheet as f32).floor() as i32 - first_sheet;
+            (y - (first_sheet * sheet) as f32 + sheets as f32 * SHEET_GAP) * scale
+        };
+        let last = last_band.map_or(head_y, |band| head_y.max(*band as f32));
+        let end = position(last) + VISIBLE_MARGIN * scale;
+
+        let size = vec2(ui.available_width(), end.max(height));
         let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let area = Rect::from_center_size(area.center(), vec2(sheet_size.x * scale, area.height()));
-        for number in first..=last {
-            let top = area.top() + band_top(number * sheet);
-            let rect = Rect::from_min_size(pos2(area.left(), top), sheet_size * scale);
+        let left = area.center().x - SHEET_WIDTH * scale / 2.0;
+        let paper =
+            Rect::from_min_size(pos2(left, area.bottom() - end), vec2(SHEET_WIDTH * scale, end));
+        let part = |y: f32, height: f32| {
+            let top = pos2(paper.left(), paper.top() + position(y));
+            Rect::from_min_size(top, vec2(paper.width(), height * scale)).intersect(paper)
+        };
+        let sheets = (first_sheet..).map(|number| part((number * sheet) as f32, sheet as f32));
+        for rect in sheets.take_while(|rect| rect.is_positive()) {
             ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
         }
 
         // The two copies of the picture whose sizes are nearest to that on the screen are blended.
-        let height = band_height * ui.pixels_per_point();
-        let reduction = (Self::BAND_HEIGHT as f32 / height).log2();
+        let reduction = (Self::RESOLUTION / (scale * ui.pixels_per_point())).log2();
         let reduction = reduction.clamp(0.0, Self::REDUCTIONS as f32);
         for (number, band) in &mut self.bands {
-            let top = area.top() + band_top(*number);
-            let rect = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), band_height));
+            let rect = part(*number as f32, 1.0);
             if !ui.is_rect_visible(rect) {
                 continue;
             }
@@ -238,6 +259,13 @@ impl Paper {
                 ui.painter().image(texture, rect, uv, Color32::WHITE.gamma_multiply(opacity));
             }
         }
+
+        let pins = pos2(
+            paper.left() + head_x * scale,
+            paper.top() + position(head_y) + 4.0 * PIN_SPACING * scale,
+        );
+        let rect = Rect::from_center_size(pins, HEAD_SIZE * scale);
+        ui.painter().rect_filled(rect, 2.0, HEAD_COLOR);
     }
 }
 
@@ -245,6 +273,12 @@ impl Paper {
 mod tests {
     use super::*;
     use hacchi::printer::{Configuration, Shape};
+
+    /// Returns what a printer makes when it prints the given marks.
+    pub(super) fn output<const N: usize>(marks: [Mark; N]) -> Output {
+        let strikes = marks.iter().flat_map(Mark::strikes).map(|strike| (0, strike)).collect();
+        Output { strikes, marks: marks.into(), ..Default::default() }
+    }
 
     pub(super) fn mark(shape: Shape, column: u32, y: i32) -> Mark {
         Mark {
@@ -260,29 +294,85 @@ mod tests {
         }
     }
 
-    /// The marks of another printer begin on the first blank sheet, at the same place on it. A blank paper stays as it
-    /// is, even if the printer has fed it past its first sheets.
+    /// The marks of another printer begin on the first blank sheet, at the same place on it. So do those that follow
+    /// once the paper is torn off, even if the printer is past its first sheet.
     #[test]
     fn other_printers() {
         const INCH: i32 = Pc8023::FEED_UNITS_PER_INCH as i32;
-        let mut paper = Paper::new();
+        let mut paper = Paper::default();
         let mut print = |y: i32, form_length| {
             paper.start_sheet(y, form_length);
-            paper.extend([mark(Shape::Dots(1), 0, y), mark(Shape::Dots(1), 0, y + INCH)]);
+            paper.extend(output([mark(Shape::Dots(1), 0, y), mark(Shape::Dots(1), 0, y + INCH)]));
             paper.marks[paper.marks.len() - 2].y
         };
-        assert_eq!(23 * INCH, print(23 * INCH, FormLength::Lines66));
-        for sheet in 3..6 {
+        for sheet in 0..3 {
             assert_eq!((11 * sheet + 1) * INCH, print(INCH, FormLength::Lines66));
         }
         // The printer of a state is on its third sheet.
-        assert_eq!((11 * 6 + 2) * INCH, print((11 * 2 + 2) * INCH, FormLength::Lines66));
-        // The last marks are 69 inches from the top, which is on the sixth sheet of 12 inches.
-        assert_eq!(12 * 6 * INCH, print(0, FormLength::Lines72));
+        assert_eq!((11 * 3 + 2) * INCH, print((11 * 2 + 2) * INCH, FormLength::Lines66));
+        // The last marks are 36 inches from the top, which is on the fourth sheet of 12 inches.
+        assert_eq!(12 * 4 * INCH, print(0, FormLength::Lines72));
 
-        paper.clear();
-        paper.extend([mark(Shape::Dots(1), 0, INCH)]);
-        assert_eq!(INCH, paper.marks[0].y);
+        paper.tear_off(25 * INCH, FormLength::Lines66);
+        assert!(paper.is_empty() && paper.bands.is_empty());
+        paper.extend(output([mark(Shape::Dots(1), 0, 26 * INCH)]));
+        assert_eq!((4 * INCH, 4 * INCH), (paper.strikes[0].y, paper.marks[0].y));
+    }
+
+    /// The head keeps its height in the view while the paper moves under it, unless the user scrolls back: the paper
+    /// then stays where it is, and the head goes down.
+    #[test]
+    fn view() {
+        use egui_kittest::Harness;
+
+        const LINE: i32 = Pc8023::LINE_SPACING as i32;
+        const SIZE: egui::Vec2 = vec2(400.0, 500.0);
+        /// Has the head move to the given position, then returns the tops of the first sheet and of the head.
+        fn tops(harness: &mut Harness<(Paper, (u32, i32))>, position: (u32, i32)) -> (f32, f32) {
+            harness.state_mut().1 = position;
+            // The view only follows the end of the paper once it knows its new height.
+            harness.run_steps(3);
+            let top = |color| {
+                let mut shapes = harness.output().shapes.iter();
+                let top = shapes.find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(shape) if shape.fill == color => Some(shape.rect.top()),
+                    _ => None,
+                });
+                top.unwrap()
+            };
+            (top(Color32::WHITE), top(HEAD_COLOR))
+        }
+
+        let mut harness = Harness::builder().with_size(SIZE).build_ui_state(
+            |ui, (paper, position): &mut (Paper, _)| paper.show(ui, FormLength::Lines66, *position),
+            (Paper::default(), (0, 0)),
+        );
+        let is_near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let (paper, head) = tops(&mut harness, (0, 0));
+        let line = paper - tops(&mut harness, (0, LINE)).0;
+        assert!(line > 5.0);
+        // The end of the paper is on the second sheet from 59 lines on.
+        for lines in [20, 40, 60] {
+            let (new_paper, new_head) = tops(&mut harness, (0, lines * LINE));
+            assert!(is_near(head, new_head));
+            assert!(is_near(paper - lines as f32 * line, new_paper));
+        }
+
+        harness.event(egui::Event::PointerMoved(SIZE.to_pos2() / 2.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 40.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        // Scrolling is animated.
+        harness.run_steps(30);
+        let (paper, new_head) = tops(&mut harness, (0, 60 * LINE));
+        assert!(new_head > head + line);
+        let (new_paper, last_head) = tops(&mut harness, (0, 61 * LINE));
+        assert!(is_near(paper, new_paper));
+        assert!(is_near(new_head + line, last_head));
     }
 
     #[test]
@@ -305,9 +395,9 @@ mod tests {
     /// A dot darkens the paper where the head struck it, a quarter of an inch from the edges of the sheet.
     #[test]
     fn picture() {
-        let mut paper = Paper::new();
+        let mut paper = Paper::default();
         assert!(paper.is_empty());
-        paper.extend([mark(Shape::Dots(0b1000_0001), 0, 0)]);
+        paper.extend(output([mark(Shape::Dots(0b1000_0001), 0, 0)]));
         assert_eq!(vec![0], paper.bands.keys().copied().collect::<Vec<_>>());
 
         let pixel =
@@ -319,20 +409,19 @@ mod tests {
         assert_eq!(u8::MAX, pixel(&paper, 66, 61));
 
         // A line of 12 inches further is on the second sheet.
-        paper.extend([mark(Shape::Dots(1), 0, 12 * 144)]);
+        paper.extend(output([mark(Shape::Dots(1), 0, 12 * 144)]));
         assert_eq!(vec![0, 12], paper.bands.keys().copied().collect::<Vec<_>>());
-        paper.clear();
-        assert!(paper.is_empty() && paper.bands.is_empty());
     }
 
     /// The reduced copies of the picture have the same ink as the picture.
     #[test]
     fn reductions() {
-        let mut paper = Paper::new();
-        paper.extend((0..10).map(|column| mark(Shape::Character(b'A'), column, 0)));
+        let mut paper = Paper::default();
+        let columns: [u32; 10] = std::array::from_fn(|column| column as u32);
+        paper.extend(output(columns.map(|column| mark(Shape::Character(b'A'), column, 0))));
         let context = egui::Context::default();
         let mut output = context
-            .run_ui(egui::RawInput::default(), |ui| paper.show(ui, 600.0, FormLength::Lines66));
+            .run_ui(egui::RawInput::default(), |ui| paper.show(ui, FormLength::Lines66, (0, 0)));
         let textures = paper.bands[&0].textures.iter();
         let copies: Vec<_> = textures
             .map(|texture| {

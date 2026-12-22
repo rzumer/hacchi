@@ -86,17 +86,12 @@ impl FileDialog {
 }
 
 /// What a printer has printed since its paper was last torn off, and its window.
+#[derive(Default)]
 struct Printout {
     paper: Paper,
     is_window_open: bool,
     /// When the printer last printed something, which opens its window when it begins again after a pause.
     last_print: Option<Instant>,
-}
-
-impl Default for Printout {
-    fn default() -> Self {
-        Self { paper: Paper::new(), is_window_open: false, last_print: None }
-    }
 }
 
 /// The state of the window.
@@ -267,16 +262,19 @@ impl App {
             let form_length = self.emulator.printer_configuration(port).form_length;
             let Some(machine) = &mut self.emulator.machine else { return };
             let printout = &mut self.printouts[port as usize];
-            let (marks, is_new_printer) = machine.take_printed(port);
+            let Some((_, y)) = machine.printer_position(port) else { continue };
+            let Some((output, is_new_printer)) = machine.take_printed(port) else { continue };
             if is_new_printer {
-                printout.paper.start_sheet(marks[0].y, form_length);
+                // The printer may have fed the paper since its first strike.
+                let y = output.strikes.first().map_or(y, |(_, strike)| strike.y);
+                printout.paper.start_sheet(y, form_length);
             }
-            if !marks.is_empty() {
+            if !output.strikes.is_empty() {
                 let is_beginning = printout.last_print.is_none_or(|time| now - time > PRINT_PAUSE);
                 printout.is_window_open |= is_beginning;
                 printout.last_print = Some(now);
             }
-            printout.paper.extend(marks);
+            printout.paper.extend(output);
         }
     }
 
@@ -767,6 +765,9 @@ impl App {
         let is_open =
             self.printouts[port as usize].is_window_open && self.emulator.has_printer(port);
         let form_length = self.emulator.printer_configuration(port).form_length;
+        let machine = self.emulator.machine.as_mut();
+        let position =
+            machine.and_then(|machine| machine.printer_position(port)).unwrap_or_default();
         // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
         const SIZE: Vec2 = vec2(440.0, 600.0);
         let min_size = vec2(300.0, 300.0);
@@ -801,16 +802,12 @@ impl App {
                         app.save_paper(ui.ctx(), frame, port);
                     }
                     if ui.button("Tear off").clicked() {
-                        app.printouts[port as usize].paper.clear();
+                        app.printouts[port as usize].paper.tear_off(position.1, form_length);
                     }
                 });
             });
             ui.separator();
-            // A whole sheet fits in the window, and the last one stays in view.
-            let height = ui.available_height();
-            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                app.printouts[port as usize].paper.show(ui, height, form_length);
-            });
+            app.printouts[port as usize].paper.show(ui, form_length, position);
         });
         self.printouts[port as usize].is_window_open = is_open;
     }
@@ -1906,18 +1903,9 @@ mod tests {
         click(&mut window, "LF");
         click(&mut window, "TOF");
         // What it has printed is drawn on the paper, until the paper is torn off.
-        let mark = hacchi::printer::Mark {
-            shape: hacchi::printer::Shape::Dots(0xFF),
-            character_set: hacchi::printer::Configuration::default().into(),
-            x: 0,
-            y: 0,
-            dot_width: 102,
-            is_enlarged: false,
-            is_enhanced: false,
-            is_underlined: false,
-            is_proportional: false,
-        };
-        window.state_mut().printouts[PrinterPort::Machine as usize].paper.extend([mark]);
+        let strike = hacchi::printer::Strike { x: 0, y: 0, pins: 0xFF };
+        let output = hacchi::printer::Output { strikes: vec![(0, strike)], ..Default::default() };
+        window.state_mut().printouts[PrinterPort::Machine as usize].paper.extend(output);
         window.run_steps(5);
         click(&mut window, "Tear off");
         assert!(window.state().printouts[PrinterPort::Machine as usize].paper.is_empty());
