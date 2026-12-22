@@ -43,7 +43,9 @@
 
 use super::interrupts::InterruptController;
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
+use crate::pc8001::clock::CPU_EDGE;
 use crate::pc8001::serial::SerialRate;
+use crate::plotter::Wx4671;
 use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};
 use crate::usart::{Variant, I8251};
 
@@ -236,6 +238,9 @@ pub struct Pc8011 {
     /// The latches of ports B1 and B3.
     parallel_data: u8,
     parallel_outputs: u8,
+    /// The plotter on the parallel port, if any. It is boxed so that the unit does not take much more space when there
+    /// is none.
+    pub(in crate::pc8001) plotter: Option<Box<Wx4671>>,
     /// The value of the port that the read cycle under way reads, if it reads one of the serial or parallel ports.
     read_value: Option<u8>,
 }
@@ -257,6 +262,7 @@ impl Pc8011 {
             parallel_inputs: ParallelInputs::default(),
             parallel_data: 0,
             parallel_outputs: 0,
+            plotter: None,
             read_value: None,
         }
     }
@@ -342,6 +348,12 @@ impl Device for Pc8011 {
         }
         if let Some((port, data)) = bus.cpu.ended_io_write(&previous.cpu) {
             self.write_port(port, data);
+        }
+        let ParallelOutputs { data, outputs } = self.parallel_outputs();
+        if let Some(plotter) = &mut self.plotter {
+            // STROBE is connected to /OUT0, and BUSY to DI0.
+            plotter.advance(CPU_EDGE, data, outputs & 1 != 0);
+            self.parallel_inputs.data = 0xFE | u8::from(plotter.is_busy());
         }
         // Ports are read at the beginning of a read cycle.
         if bus.cpu.is_io_read() && !previous.cpu.is_io_read() {

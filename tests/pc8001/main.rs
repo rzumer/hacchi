@@ -2,6 +2,7 @@
 
 mod display;
 mod n_basic;
+mod plotter;
 mod ports;
 #[cfg(feature = "state")]
 mod state;

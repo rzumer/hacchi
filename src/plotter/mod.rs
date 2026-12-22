@@ -202,6 +202,11 @@ impl Wx4671 {
         self.is_alarm && self.operations.is_empty()
     }
 
+    /// Returns the plotter without its cable. It stays turned on, but no longer knows the level of STROBE.
+    pub(crate) fn unplugged(self) -> Self {
+        Self { strobe: None, ..self }
+    }
+
     /// Removes and returns the strokes drawn since the last call, in order.
     pub fn take_output(&mut self) -> Vec<Stroke> {
         std::mem::take(&mut self.drawn)

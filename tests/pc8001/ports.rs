@@ -12,10 +12,10 @@ use test_case::test_case;
 
 /// A piece of program that waits for about 4 ms, which leaves the printer the time to acknowledge a byte:
 /// LD HL, 0x0200; DEC HL; LD A, H; OR L; JR NZ, -5.
-const WAIT: [u8; 8] = [0x21, 0x00, 0x02, 0x2B, 0x7C, 0xB5, 0x20, 0xFB];
+pub const WAIT: [u8; 8] = [0x21, 0x00, 0x02, 0x2B, 0x7C, 0xB5, 0x20, 0xFB];
 
 /// Runs a program, then returns the value of the A register.
-fn run(machine: &mut Pc8001) -> u8 {
+pub fn run(machine: &mut Pc8001) -> u8 {
     run_until_halt(machine);
     machine.cpu().registers[SingleRegisterType::A]
 }
@@ -857,7 +857,7 @@ fn real_time_interrupt(
 }
 
 /// Returns a machine with a PC-8011, about to run the given program.
-fn machine_with_pc8011(program: &[u8]) -> Pc8001 {
+pub fn machine_with_pc8011(program: &[u8]) -> Pc8001 {
     let expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 0 };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], configuration)

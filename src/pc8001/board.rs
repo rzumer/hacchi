@@ -4,6 +4,7 @@ use super::clock::{Divider, VideoClock, CPU_EDGE};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
 use super::memory::Memory;
+use super::plotter::PrinterPortDevice;
 use super::reset::ResetCircuit;
 use super::serial::SerialInterface;
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
@@ -15,7 +16,6 @@ use crate::crtc;
 use crate::disk_unit::Pc8031;
 use crate::dma;
 use crate::monitor::Monitor;
-use crate::printer::Pc8023;
 use crate::speaker::Speaker;
 
 /// The value read when nothing drives the data bus.
@@ -138,7 +138,7 @@ pub(super) struct Board {
     control: u8,
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
-    pub printer: Option<Pc8023>,
+    pub printer_port: Option<PrinterPortDevice>,
     /// The device on the expansion bus, the signals that the board sends it, and those that it drives.
     pub expansion: Option<Unit>,
     bus_outputs: BusOutputs,
@@ -180,7 +180,7 @@ impl Board {
             settings: 0,
             control: 0,
             is_printer_waiting: false,
-            printer: None,
+            printer_port: None,
             expansion: configuration.expansion.map(Unit::new),
             bus_outputs: BusOutputs::default(),
             bus_inputs: BusInputs::default(),
@@ -237,15 +237,12 @@ impl Board {
         }
         self.write_port(&previous);
 
-        if let Some(printer) = &mut self.printer {
-            let was_acknowledging = printer.is_acknowledging();
-            printer.advance(
-                CPU_EDGE,
-                self.printer_data,
-                self.control & control::PRINTER_STROBE == 0,
-            );
+        if let Some(device) = &mut self.printer_port {
+            let was_acknowledging = device.is_acknowledging();
+            let strobe = self.control & control::PRINTER_STROBE != 0;
+            device.advance(CPU_EDGE, self.printer_data, strobe);
             // The flip-flop is cleared when the ACK signal begins, unless the strobe signal is still active.
-            if printer.is_acknowledging() && !was_acknowledging {
+            if device.is_acknowledging() && !was_acknowledging {
                 self.is_printer_waiting = false;
                 self.update_printer();
             }
@@ -448,8 +445,11 @@ impl Board {
     /// Returns the status signals that are read from port 40.
     fn status(&mut self) -> u8 {
         let signals = [
-            // The input of the buffer is left floating when there is no printer, which makes it high.
-            (status::PRINTER_BUSY, self.printer.as_ref().is_none_or(Pc8023::is_busy)),
+            // The input of the buffer is left floating when nothing is connected, which makes it high.
+            (
+                status::PRINTER_BUSY,
+                self.printer_port.as_ref().is_none_or(PrinterPortDevice::is_busy),
+            ),
             (status::PRINTER_WAITING, self.is_printer_waiting),
             (status::CARRIER, self.serial.carrier()),
             // A resistor pulls the line up when there is no expansion unit (p. 2).
