@@ -125,11 +125,16 @@ pub struct SettingsDraft {
 }
 
 impl SettingsDraft {
+    /// Returns whether an image is given for a kind of ROM.
+    pub fn has_rom(&self, kind: Kind) -> bool {
+        !self.rom_paths[kind as usize].trim().is_empty()
+    }
+
     /// Returns why a disk unit cannot be connected, if it cannot. It needs an expansion unit and its firmware.
     pub fn missing_for_disk_unit(&self) -> Option<&'static str> {
         if self.expansion.unit == ExpansionUnit::None {
             Some("Needs an expansion unit")
-        } else if self.rom_paths[Kind::DiskUnit as usize].trim().is_empty() {
+        } else if !self.has_rom(Kind::DiskUnit) {
             Some("Needs the disk unit ROM")
         } else {
             None
