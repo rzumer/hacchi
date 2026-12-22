@@ -6,7 +6,7 @@ use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{
     Configuration, ExpansionUnit, Keyboard, Pc8001, SerialRate, CPU_FREQUENCY, ROM_SOCKETS,
 };
-use hacchi::printer::{self, Mark, Pc8023};
+use hacchi::printer::{self, Output, Pc8023};
 use hacchi::serial::Link;
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
@@ -36,7 +36,7 @@ pub struct Machine {
     last_update: Instant,
     /// The duration by which the machine is late. It can be negative, since the machine runs for whole frames.
     delay: f64,
-    /// Whether each printer is another one than before and has yet to print, in the order of [`PrinterPort::ALL`].
+    /// Whether each printer is another one than when its output was last taken, in the order of [`PrinterPort::ALL`].
     are_printers_new: [bool; 2],
 }
 
@@ -266,12 +266,17 @@ impl Machine {
         }
     }
 
-    /// Removes and returns what the printer on a port has printed since the last call, and whether these are the first
-    /// marks of another printer than before.
-    pub fn take_printed(&mut self, port: PrinterPort) -> (Vec<Mark>, bool) {
-        let marks = self.printer(port).map(Pc8023::take_output).unwrap_or_default().marks;
-        let is_new = !marks.is_empty() && std::mem::take(&mut self.are_printers_new[port as usize]);
-        (marks, is_new)
+    /// Returns the position of the head and of the paper of the printer on a port, if one is connected (see
+    /// [`Pc8023::position`]).
+    pub fn printer_position(&mut self, port: PrinterPort) -> Option<(u32, i32)> {
+        self.printer(port).map(|printer| printer.position())
+    }
+
+    /// Removes and returns what the printer on a port has printed since the last call, if one is connected, and whether
+    /// it is another printer than before.
+    pub fn take_printed(&mut self, port: PrinterPort) -> Option<(Output, bool)> {
+        let output = self.printer(port)?.take_output();
+        Some((output, std::mem::take(&mut self.are_printers_new[port as usize])))
     }
 
     /// Returns whether the machine has a serial port.

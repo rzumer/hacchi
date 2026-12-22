@@ -23,8 +23,8 @@ impl Paper {
 
         // The dots of each page: lines without a length, which round ends make into disks.
         let mut pages: BTreeMap<i32, (String, String)> = BTreeMap::new();
-        for strike in self.marks.iter().flat_map(|mark| mark.strikes()) {
-            for (x, y) in dots(&strike) {
+        for strike in &self.strikes {
+            for (x, y) in dots(strike) {
                 let (dots, _) = pages.entry(sheet(y)).or_default();
                 let (x, y) = point(x, y);
                 dots.push_str(&format!("{x:.2} {y:.2} m {x:.2} {y:.2} l\n"));
@@ -56,8 +56,8 @@ impl Paper {
                 "/F{font} {size:.2} Tf {stretch:.2} Tz 1 0 0 1 {x:.2} {y:.2} Tm <{code:02X}> Tj\n"
             ));
         }
-        // Every sheet from the first one to the last one that has marks is a page, as in the window, even a blank one
-        // that the paper was fed past.
+        // Every sheet from the first one to the last one that has marks is a page, even a blank one that the paper was
+        // fed past.
         let first = pages.keys().next().copied().unwrap_or(0).min(0);
         let last = pages.keys().next_back().copied().unwrap_or(0);
         for number in first..=last {
@@ -183,7 +183,7 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::mark;
+    use super::super::tests::{mark, output};
     use super::*;
     use hacchi::printer::{Configuration, Mark, Model, Script};
     use std::io::Read;
@@ -213,8 +213,8 @@ mod tests {
             },
             ..mark(Shape::Character(0xB1), 3, 0)
         };
-        let mut paper = Paper::new();
-        paper.extend([
+        let mut paper = Paper::default();
+        paper.extend(output([
             mark(Shape::Character(b':'), 1, 0),
             mark(Shape::Character(b'!'), 0, 0),
             mark(Shape::Dots(1), 0, 11 * 144),
@@ -223,7 +223,7 @@ mod tests {
                 character_set: Configuration::from(Model::Pc8023A_C).into(),
                 ..mark(Shape::Character(b'\\'), 4, 0)
             },
-        ]);
+        ]));
 
         let pdf = paper.pdf(FormLength::Lines66);
         assert!(pdf.starts_with(b"%PDF-1.4\n"));
@@ -266,8 +266,8 @@ mod tests {
     /// with forms of 72 lines.
     #[test]
     fn form_lengths() {
-        let mut paper = Paper::new();
-        paper.extend([mark(Shape::Dots(1), 0, 0), mark(Shape::Dots(1), 0, 11 * 144)]);
+        let mut paper = Paper::default();
+        paper.extend(output([mark(Shape::Dots(1), 0, 0), mark(Shape::Dots(1), 0, 11 * 144)]));
         for (form_length, height, pages) in
             [(FormLength::Lines66, 792, 2), (FormLength::Lines72, 864, 1)]
         {
@@ -281,8 +281,8 @@ mod tests {
     /// A sheet that the paper was fed past without a mark is a blank page between the others.
     #[test]
     fn blank_sheets() {
-        let mut paper = Paper::new();
-        paper.extend([mark(Shape::Dots(1), 0, 0), mark(Shape::Dots(1), 0, 22 * 144)]);
+        let mut paper = Paper::default();
+        paper.extend(output([mark(Shape::Dots(1), 0, 0), mark(Shape::Dots(1), 0, 22 * 144)]));
         let pdf = paper.pdf(FormLength::Lines66);
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
         let streams = streams(&pdf);
