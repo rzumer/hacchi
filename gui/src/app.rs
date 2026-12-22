@@ -107,12 +107,12 @@ pub struct App {
 
 impl App {
     /// Restores the previous state, and starts the machine if its ROM images are available.
-    /// Those that are given replace the ones that were last open.
+    /// The files that are given replace the ones that were last open.
     pub fn new(
         context: &eframe::CreationContext,
         keyboard: Rc<RefCell<HostKeyboard>>,
         audio: Option<Audio>,
-        roms: Vec<PathBuf>,
+        files: Vec<PathBuf>,
     ) -> Self {
         let settings: Settings = context
             .storage
@@ -147,7 +147,7 @@ impl App {
             menu_height: 0.0,
         };
         app.keyboard.borrow_mut().set_bindings(settings.key_bindings);
-        app.open_files(settings.roms.into_iter().chain(roms));
+        app.open_files(settings.roms.into_iter().chain(files));
         app.emulator.restore_disks(settings.disks);
         app
     }

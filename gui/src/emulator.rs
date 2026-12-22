@@ -282,13 +282,19 @@ impl Emulator {
         self.disk_images[drive] = Default::default();
     }
 
-    /// Restores the disks that were in the drives of the disk unit when the program exited. A disk whose image cannot
-    /// be read anymore is ejected, and the user is told.
+    /// Restores the disks that were in the drives of the disk unit when the program exited, except in the drives that
+    /// already have one from the files that were given at launch. A disk whose image cannot be read anymore is ejected,
+    /// and the user is told.
     pub fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
         let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
         let mut errors: Vec<_> = self.error.take().into_iter().collect();
         for (index, saved) in saved.into_iter().enumerate() {
             let (Some(saved), Some(drive)) = (saved, unit.drive(index)) else { continue };
+            // Each drive would save its own changes over those of the other one if both had the same image.
+            let is_open = self.disk_images.iter().any(|image| image.path() == Some(&saved.path));
+            if is_open || drive.disk().is_some() {
+                continue;
+            }
             match self.disk_images[index].open(&saved.path, drive) {
                 Ok(()) => drive.set_write_protected(saved.is_write_protected),
                 Err(error) => errors.push(format!(
@@ -700,6 +706,59 @@ mod tests {
         assert!(emulator.error.as_ref().unwrap().starts_with("Disk 2 could not be loaded from "));
         assert_eq!(None, emulator.disk_images[1].path());
         assert!(drive(&mut emulator, 1).disk().is_none());
+    }
+
+    /// The files that are given at launch replace the saved ones, and the saved disks go to the drives that remain.
+    #[test]
+    fn given_files() {
+        let directory = tempdir().unwrap();
+        let disk = d88::write(&Disk::unformatted(84));
+        let [first, second, given] =
+            ["first.d88", "second.d88", "given.d88"].map(|name| file(&directory, name, &disk));
+        let mut emulator = emulator_with_disk_unit(&directory);
+        emulator.open_disk(0, &first);
+        emulator.open_disk(1, &second);
+        let state = directory.path().join("machine.state");
+        emulator.save_state(&state);
+        let mut launch = |given: &Path| {
+            let settings = emulator.settings();
+            let mut emulator = Emulator::new(&settings, None);
+            emulator.open_files(settings.roms.into_iter().chain([given.into()]));
+            emulator.restore_disks(settings.disks);
+            emulator
+        };
+        let paths = |emulator: &Emulator| {
+            [0, 1].map(|drive| emulator.disk_images[drive].path().map(Path::to_path_buf))
+        };
+
+        let emulator = launch(&given);
+        assert_eq!([Some(given), Some(second.clone())], paths(&emulator));
+        assert!(emulator.error.is_none());
+
+        // A disk is in one drive at a time.
+        let mut emulator = launch(&second);
+        assert_eq!([Some(second.clone()), None], paths(&emulator));
+        assert!(drive(&mut emulator, 1).disk().is_none());
+
+        // The disk that was in the drive is restored if the given one cannot be used.
+        let emulator = launch(&file(&directory, "invalid.d88", &[]));
+        assert_eq!([Some(first.clone()), Some(second.clone())], paths(&emulator));
+        assert!(emulator.error.unwrap().contains("invalid.d88 cannot be used: "));
+
+        // A state comes with its own disks.
+        let mut emulator = launch(&state);
+        assert_eq!([None, None], paths(&emulator));
+        assert!(drive(&mut emulator, 0).disk().is_some());
+        assert!(emulator.error.is_none());
+
+        let program = file(&directory, "other.rom", &[1; N_BASIC_SIZE]);
+        let emulator = launch(&program);
+        assert_eq!(Some(program.as_path()), emulator.roms.path(Kind::Program));
+        assert_eq!([Some(first.clone()), Some(second.clone())], paths(&emulator));
+
+        let emulator = launch(&file(&directory, "tape.cmt", &[0x3A]));
+        assert_eq!("tape.cmt", emulator.cassette.name());
+        assert_eq!([Some(first), Some(second)], paths(&emulator));
     }
 
     /// Changes made to a disk are saved to its image, and not to one that cannot be written.
