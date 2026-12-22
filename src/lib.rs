@@ -10,6 +10,7 @@ pub mod fdc;
 pub mod monitor;
 pub mod pc8001;
 pub mod pic;
+pub mod plotter;
 pub mod ppi;
 pub mod printer;
 pub mod serial;

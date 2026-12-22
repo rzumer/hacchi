@@ -1,0 +1,813 @@
+//! An emulator of the Watanabe WX4671 MIPLOT, a flatbed pen plotter for paper of up to A3.
+//!
+//! Its maker had the PC-8001 among the computers that it connects to (ASCII, October 1980, p. 110), and a dealer
+//! connected it to the printer port, without any other interface (I/O, December 1980, p. 264).
+//!
+//! No copy of its manuals was found. The emulator follows what these articles say of it:
+//! - Interface Age, May 1981, pp. 58-62, with the circuit and the timing of the interface, the commands and the marks.
+//! - 月刊マイコン, August 1981, pp. 227-233, with the settings at power-up and the parameters that can be omitted.
+//! - m&p COMPUTER 6, September 1980, pp. 42-47, which describes each command.
+//! - CHIP, January 1981, pp. 30-33, with the speed and the terminators.
+//! - Mikro+Kleincomputer 80-4, pp. 11-13, with the errors and the drawing of the self-test.
+//! - CBM/PET News 82-5, pp. 18-21, with the subroutines of the maker's manual for the computers of Commodore.
+//!
+//! The self-test and the printer mode, which the keys of the panel select at power-up, are not emulated.
+
+use crate::clock::{Duration, MICROSECOND, MILLISECOND};
+use font::Shape;
+use std::collections::VecDeque;
+use std::ops::{Add, RangeInclusive};
+
+mod font;
+
+/// A position on the paper from the origin, which is the bottom left corner of the plotting area. Its coordinates are
+/// in units of 0.1 mm, the smallest step of the commands (CHIP, p. 32).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Add for Point {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self { x: self.x + other.x, y: self.y + other.y }
+    }
+}
+
+impl Point {
+    /// Returns the point at the given fraction of the way to another one.
+    fn towards(self, end: Self, fraction: f64) -> Self {
+        let coordinate =
+            |start: i32, end: i32| start + (f64::from(end - start) * fraction).round() as i32;
+        Self { x: coordinate(self.x, end.x), y: coordinate(self.y, end.y) }
+    }
+}
+
+/// A straight line that the pen drew, or a dot if both ends are the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Stroke {
+    pub start: Point,
+    pub end: Point,
+}
+
+impl Stroke {
+    /// Returns the number of steps that the motors take. Each axis has its own motor, and both turn at the same time.
+    fn steps(&self) -> u32 {
+        self.start.x.abs_diff(self.end.x).max(self.start.y.abs_diff(self.end.y))
+    }
+}
+
+/// A movement of the pen, with the stroke that it draws if the pen is down.
+#[derive(Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+struct Operation {
+    time_left: Duration,
+    stroke: Option<Stroke>,
+}
+
+/// What the plotter does with the last code that it received.
+#[derive(Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum Phase {
+    /// It waits for a code.
+    #[default]
+    Ready,
+    /// It reads the code, for the given time.
+    Reading(Duration),
+    /// It carries out the command that the code ended.
+    Executing,
+    /// It acknowledges the code, for the given time.
+    Acknowledging(Duration),
+}
+
+/// What stops the plotter and lights the ALARM lamp: a wrong command, wrong parameters, or a pen that would leave the
+/// plotting area.
+struct Alarm;
+
+/// The plotter, with its pen up at the origin when it is turned on.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Wx4671 {
+    /// The levels of the data lines and of STROBE when they were last sampled.
+    data: u8,
+    strobe: Option<bool>,
+    phase: Phase,
+    /// The command that is being received.
+    command: Vec<u8>,
+    /// The movements of the pen that remain for the last command.
+    operations: VecDeque<Operation>,
+    /// The strokes drawn since the last call to [`Self::take_output`].
+    drawn: Vec<Stroke>,
+    /// Whether an error stopped the plotter.
+    is_alarm: bool,
+
+    /// Where the pen is once it has made these movements, and whether it is down.
+    position: Point,
+    is_pen_down: bool,
+    is_dashed: bool,
+    /// The length of the dashes and of the gaps between them, in units of 0.1 mm.
+    dash_length: i32,
+    /// The size of the characters and of the marks, from 0 to 15.
+    size: i32,
+    /// The direction of the characters, in quarters of a turn counterclockwise.
+    rotation: i32,
+}
+
+impl Default for Wx4671 {
+    fn default() -> Self {
+        Self {
+            data: 0,
+            strobe: None,
+            phase: Phase::Ready,
+            command: vec![],
+            operations: VecDeque::new(),
+            drawn: vec![],
+            is_alarm: false,
+            position: Point::default(),
+            is_pen_down: false,
+            // Solid lines, and horizontal characters of 3.5 by 2 mm (月刊マイコン, p. 229). m&p COMPUTER has them at
+            // size 3 instead, but gives two different heights for that size (pp. 45-46).
+            is_dashed: false,
+            size: 4,
+            rotation: 0,
+            // The length that the plotter has at power-up is not known. This is that of the FP-215 of Tandy, which has
+            // similar commands (Operation Manual, command B).
+            dash_length: 30,
+        }
+    }
+}
+
+impl Wx4671 {
+    /// The number of units of [`Point`] per millimeter, and the size of the plotting area in these units, whose edges
+    /// belong to it (月刊マイコン, list 1, p. 230).
+    pub const UNITS_PER_MILLIMETER: i32 = 10;
+    pub const WIDTH: i32 = 3600;
+    pub const HEIGHT: i32 = 2600;
+
+    /// The duration of the ACK pulse (Interface Age, figure 2, p. 59).
+    const ACK_DURATION: Duration = 2 * MICROSECOND;
+    /// The time that the plotter takes to read a code. No document gives it, and this is a guess. All that is known is
+    /// that it is at most 1.7 ms, which a program in machine language that plotted 1000 points over 33 cm in about 25 s
+    /// leaves for each code (S. Hellmann, dissertation, Erlangen, 1981, p. 107).
+    const READ_DURATION: Duration = 100 * MICROSECOND;
+    /// The time that a motor takes for 0.1 mm, at 50 mm/s (CHIP, p. 32). No document mentions an acceleration.
+    const STEP_DURATION: Duration = 2 * MILLISECOND;
+    /// The time that the pen takes to go up or down. No document gives it. This estimate comes from two drawings that
+    /// the same subroutine sent from an HP-85 (MCmicrocomputer 1, September 1981, pp. 60-61): 360 rays in 20 minutes,
+    /// with 720 movements up or down, and 7 circles in 6 minutes, with 14 of them. Once the lines are drawn at the
+    /// speed of the motors, and if each code takes the same time to send in both, 0.18 s remains for each movement.
+    ///
+    /// The self-test then takes 3 min 40 s instead of about 4 minutes, and the squares of m&p COMPUTER take 24 minutes
+    /// instead of about 20 (pp. 46-47).
+    const PEN_DURATION: Duration = 200 * MILLISECOND;
+
+    /// The codes that end a command, whichever is used (CHIP, p. 31).
+    const TERMINATORS: RangeInclusive<u8> = 0x00..=0x0D;
+    /// The distance between the origins of two characters, which are 4 units wide and 7 high (m&p COMPUTER, p. 46).
+    const CHARACTER_PITCH: i32 = 7;
+    /// How far the ticks of an axis go on each side, read from the drawing of the self-test.
+    const TICK_LENGTH: i32 = 5;
+
+    /// Lets time pass, then samples the lines DB0 to DB6 and the level of STROBE.
+    pub fn advance(&mut self, duration: Duration, data: u8, strobe: bool) {
+        self.operate(duration);
+
+        // The rising edge of STROBE sets the flip-flop that drives BUSY, and has no effect while it is already set
+        // (Interface Age, figure 3, p. 59).
+        self.data = data & 0x7F;
+        if self.strobe.replace(strobe) == Some(false) && strobe && !self.is_busy() {
+            self.phase = Phase::Reading(Self::READ_DURATION);
+        }
+    }
+
+    /// Returns whether BUSY is active, which it is from the rising edge of STROBE until the plotter has read the code
+    /// (Interface Age, figure 2, p. 59), and until the pen has carried out the command if the code ended one.
+    pub fn is_busy(&self) -> bool {
+        // No document mentions that the plotter could receive the next command while it carries one out. If it did, the
+        // drawings that give the duration of the pen would make it too slow for the self-test.
+        matches!(self.phase, Phase::Reading(_) | Phase::Executing)
+    }
+
+    /// Returns whether ACK is active.
+    pub fn is_acknowledging(&self) -> bool {
+        matches!(self.phase, Phase::Acknowledging(_))
+    }
+
+    /// Returns whether the ALARM lamp is lit.
+    pub fn is_alarm_lit(&self) -> bool {
+        // The pen first draws what comes before the error.
+        self.is_alarm && self.operations.is_empty()
+    }
+
+    /// Removes and returns the strokes drawn since the last call, in order.
+    pub fn take_output(&mut self) -> Vec<Stroke> {
+        std::mem::take(&mut self.drawn)
+    }
+
+    /// Returns what the pen has drawn of a stroke that is not complete.
+    pub fn current_stroke(&self) -> Option<Stroke> {
+        let operation = self.operations.front()?;
+        let stroke = operation.stroke?;
+        let duration = Duration::from(stroke.steps()) * Self::STEP_DURATION;
+        let elapsed = duration - operation.time_left;
+        let end = stroke.start.towards(stroke.end, elapsed as f64 / duration as f64);
+        Some(Stroke { end, ..stroke })
+    }
+
+    /// Lets the plotter work for the given time.
+    fn operate(&mut self, mut duration: Duration) {
+        loop {
+            match &mut self.phase {
+                Phase::Ready => return,
+                Phase::Reading(time_left) | Phase::Acknowledging(time_left)
+                    if *time_left > duration =>
+                {
+                    *time_left -= duration;
+                    return;
+                }
+                Phase::Reading(time_left) => {
+                    duration -= *time_left;
+                    self.phase = Phase::Executing;
+                    self.read(self.data);
+                }
+                Phase::Executing => match self.operations.front_mut() {
+                    Some(operation) if operation.time_left > duration => {
+                        operation.time_left -= duration;
+                        return;
+                    }
+                    Some(operation) => {
+                        duration -= operation.time_left;
+                        self.drawn.extend(operation.stroke);
+                        self.operations.pop_front();
+                    }
+                    None => self.phase = Phase::Acknowledging(Self::ACK_DURATION),
+                },
+                Phase::Acknowledging(_) => self.phase = Phase::Ready,
+            }
+        }
+    }
+
+    /// Reads a code, and carries out the command that it ends. A terminator alone does nothing, so that a carriage
+    /// return may come before a line feed.
+    fn read(&mut self, code: u8) {
+        if !Self::TERMINATORS.contains(&code) {
+            self.command.push(code);
+            return;
+        }
+        let command = std::mem::take(&mut self.command);
+        if let Some((letter, text)) = command.split_first() {
+            // Once stopped, the plotter only reacts to H (Mikro+Kleincomputer, p. 12).
+            let is_ignored = self.is_alarm && *letter != b'H';
+            self.is_alarm = is_ignored || self.execute(*letter, text).is_err();
+        }
+    }
+
+    /// Carries out a command, given its letter and what follows it. The commands are in m&p COMPUTER (pp. 45-46), and
+    /// what they do without parameters in 月刊マイコン (p. 229).
+    fn execute(&mut self, letter: u8, text: &[u8]) -> Result<(), Alarm> {
+        if letter == b'P' {
+            return self.print(text);
+        }
+
+        let parameters = Self::parameters(text)?;
+        match (letter, &parameters[..]) {
+            (b'D' | b'I' | b'M' | b'R', []) => self.follow(letter, &[0, 0])?,
+            (b'D' | b'I' | b'M' | b'R', coordinates) => self.follow(letter, coordinates)?,
+            (b'L', []) => self.is_dashed = true,
+            (b'L', [line @ 0..=1]) => self.is_dashed = *line == 1,
+            (b'B', [length @ 1..=127]) => self.dash_length = *length,
+            (b'X', [axis @ 0..=1, interval, count]) if *interval >= 0 && *count >= 0 => {
+                self.draw_axis(*axis == 1, *interval, *count)?;
+            }
+            (b'H', []) => self.travel_to(Point::default())?,
+            (b'S', []) => self.size = 0,
+            (b'S', [size @ 0..=15]) => self.size = *size,
+            (b'Q', []) => self.rotation = 2,
+            (b'Q', [rotation @ 0..=3]) => self.rotation = *rotation,
+            (b'N', []) => self.draw_mark(2)?,
+            (b'N', [mark @ 1..=6]) => self.draw_mark(*mark)?,
+            _ => return Err(Alarm),
+        }
+        Ok(())
+    }
+
+    /// Returns the parameters in the given text, which are whole numbers of up to 4 digits with commas in between
+    /// (Interface Age, figure 6, p. 60).
+    ///
+    /// There may be spaces around them. The subroutines of the maker send the numbers as BASIC writes them, after a
+    /// space (CBM/PET News, p. 19), and a program for the TRS-80 leaves one on both sides (TRS-80 User Club München,
+    /// Clubzeitung 25, p. 36).
+    fn parameters(text: &[u8]) -> Result<Vec<i32>, Alarm> {
+        if text.trim_ascii().is_empty() {
+            return Ok(vec![]);
+        }
+        let parameter = |text: &[u8]| {
+            let text = text.trim_ascii();
+            let digits = text.strip_prefix(b"-").unwrap_or(text);
+            if !(1..=4).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
+                return Err(Alarm);
+            }
+            let number =
+                digits.iter().fold(0, |number, digit| number * 10 + i32::from(digit - b'0'));
+            Ok(if digits.len() < text.len() { -number } else { number })
+        };
+        text.split(|byte| *byte == b',').map(parameter).collect()
+    }
+
+    /// Goes through the given points: D and I draw lines, M and R move with the pen up, and the coordinates of I and R
+    /// are relative to the previous point.
+    fn follow(&mut self, letter: u8, coordinates: &[i32]) -> Result<(), Alarm> {
+        for point in coordinates.chunks(2) {
+            let [x, y] = *point else { return Err(Alarm) };
+            let origin =
+                if matches!(letter, b'I' | b'R') { self.position } else { Point::default() };
+            let point = origin + Point { x, y };
+            if matches!(letter, b'D' | b'I') {
+                self.draw_line(point)?;
+            } else {
+                self.travel_to(point)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws a line of the selected type from the pen to the given point, where the pen stays down.
+    ///
+    /// Whether the dashes of a line go on from those of the previous one is not known. Each line is taken to begin with
+    /// a dash, as on the DXY-880 of Roland, which has similar commands (Operation Manual, p. 4-6). The end of a line is
+    /// a dot if a dash would begin there, as in the drawing of the self-test.
+    fn draw_line(&mut self, end: Point) -> Result<(), Alarm> {
+        if !self.is_dashed {
+            self.set_pen(true);
+            return self.move_to(end);
+        }
+
+        let start = self.position;
+        let length = f64::from(end.x - start.x).hypot(f64::from(end.y - start.y));
+        let mut distance = 0.0;
+        let mut is_dash = true;
+        while distance <= length {
+            self.set_pen(is_dash);
+            distance += f64::from(self.dash_length);
+            self.move_to(start.towards(end, distance.min(length) / length.max(1.0)))?;
+            is_dash = !is_dash;
+        }
+        Ok(())
+    }
+
+    /// Draws an axis from the pen, with the given number of intervals and a tick at both ends of each. The pen stays at
+    /// the end of the axis, since the subroutines for the computers of Commodore move it back before they draw another
+    /// one (CBM/PET News, p. 18).
+    fn draw_axis(&mut self, is_horizontal: bool, interval: i32, count: i32) -> Result<(), Alarm> {
+        let start = self.position;
+        // Returns the point at the given distances from the start, along the axis and across it.
+        let locate = |along: i32, across: i32| {
+            let (x, y) = if is_horizontal { (along, across) } else { (across, along) };
+            start + Point { x, y }
+        };
+        self.set_pen(true);
+        for index in 0..=count {
+            let distance = index * interval;
+            for offset in [0, Self::TICK_LENGTH, -Self::TICK_LENGTH, 0] {
+                self.move_to(locate(distance, offset))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws a mark around the pen, which then returns to the center, from where the lines go on in the drawing of the
+    /// self-test. The size of the marks depends on S, but nothing says that their direction depends on Q (m&p COMPUTER,
+    /// p. 46).
+    fn draw_mark(&mut self, mark: i32) -> Result<(), Alarm> {
+        let center = self.position;
+        let scale = self.scale();
+        let locate = |x: i32, y: i32| center + Point { x: scale * x, y: scale * y };
+        self.draw_shape(font::MARKS[mark as usize - 1], locate)?;
+        self.travel_to(center)
+    }
+
+    /// Draws characters from the pen, which is at the bottom left corner of the first one, and ends where the next one
+    /// would be. The text cannot be empty (月刊マイコン, p. 229). What the codes 0Eh to 1Fh do is not known. They are
+    /// taken for spaces.
+    fn print(&mut self, text: &[u8]) -> Result<(), Alarm> {
+        if text.is_empty() {
+            return Err(Alarm);
+        }
+
+        let origin = self.position;
+        let scale = self.scale();
+        let rotation = self.rotation;
+        let locate = |x: i32, y: i32| {
+            let (x, y) = (scale * x, scale * y);
+            // The articles give angles of 0 to 270 degrees, without their direction. They are taken to be
+            // counterclockwise, as on the MP2300, a later plotter of the same maker (User's Manual, p. 7-46).
+            let (x, y) = match rotation {
+                0 => (x, y),
+                1 => (-y, x),
+                2 => (-x, -y),
+                _ => (y, -x),
+            };
+            origin + Point { x, y }
+        };
+        let mut offset = 0;
+        for code in text {
+            self.draw_shape(font::character(*code), |x, y| locate(offset + x, y))?;
+            offset += Self::CHARACTER_PITCH;
+        }
+        self.travel_to(locate(offset, 0))
+    }
+
+    /// Returns the length of a unit of the characters and of the marks (m&p COMPUTER, p. 45).
+    fn scale(&self) -> i32 {
+        self.size + 1
+    }
+
+    /// Draws a shape, given where its points are on the paper.
+    fn draw_shape(
+        &mut self,
+        shape: Shape,
+        locate: impl Fn(i32, i32) -> Point,
+    ) -> Result<(), Alarm> {
+        for points in shape {
+            let mut points = points.iter().map(|(x, y)| locate(*x, *y));
+            if let Some(start) = points.next() {
+                self.travel_to(start)?;
+            }
+            self.set_pen(true);
+            points.try_for_each(|point| self.move_to(point))?;
+        }
+        Ok(())
+    }
+
+    /// Raises the pen, then moves it to the given point.
+    fn travel_to(&mut self, point: Point) -> Result<(), Alarm> {
+        self.set_pen(false);
+        self.move_to(point)
+    }
+
+    /// Lowers or raises the pen.
+    fn set_pen(&mut self, is_down: bool) {
+        if self.is_pen_down != is_down {
+            self.is_pen_down = is_down;
+            self.operations.push_back(Operation { time_left: Self::PEN_DURATION, stroke: None });
+        }
+    }
+
+    /// Moves the pen in a straight line to the given point, or up to the edge of the plotting area if the point is
+    /// outside, where the plotter stops (Mikro+Kleincomputer, p. 12).
+    fn move_to(&mut self, point: Point) -> Result<(), Alarm> {
+        let start = self.position;
+        // Returns how far the pen can go for one axis, as a fraction of the way.
+        let limit = |start: i32, end: i32, size: i32| {
+            let edge = end.clamp(0, size);
+            if edge == end {
+                1.0
+            } else {
+                f64::from(edge - start) / f64::from(end - start)
+            }
+        };
+        let fraction =
+            limit(start.x, point.x, Self::WIDTH).min(limit(start.y, point.y, Self::HEIGHT));
+        self.position = start.towards(point, fraction);
+
+        let stroke = Stroke { start, end: self.position };
+        self.operations.push_back(Operation {
+            time_left: Duration::from(stroke.steps()) * Self::STEP_DURATION,
+            stroke: self.is_pen_down.then_some(stroke),
+        });
+        if self.position == point {
+            Ok(())
+        } else {
+            Err(Alarm)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::SECOND;
+
+    /// The ends of a stroke, as coordinates.
+    type Ends = [(i32, i32); 2];
+
+    /// Sends the given codes, and returns how long the plotter was busy with the last one.
+    fn send(plotter: &mut Wx4671, codes: &[u8]) -> Duration {
+        let mut duration = 0;
+        for code in codes {
+            plotter.advance(0, *code, false);
+            plotter.advance(0, *code, true);
+            duration = 0;
+            while plotter.is_busy() {
+                // The movements of the pen do not need as much precision as the handshake.
+                let is_moving = !plotter.operations.is_empty();
+                let step = if is_moving { MILLISECOND } else { MICROSECOND };
+                plotter.advance(step, *code, true);
+                duration += step;
+            }
+        }
+        duration
+    }
+
+    /// Sends a command to a plotter, and returns the strokes that it draws.
+    fn draw_with(plotter: &mut Wx4671, command: &str) -> Vec<Ends> {
+        send(plotter, command.as_bytes());
+        send(plotter, b"\n");
+        let ends = |stroke: &Stroke| [stroke.start, stroke.end].map(|point| (point.x, point.y));
+        plotter.take_output().iter().map(ends).collect()
+    }
+
+    /// Sends commands to a new plotter, and returns the strokes that the last one draws.
+    fn draw(commands: &[&str]) -> Vec<Ends> {
+        let mut plotter = Wx4671::default();
+        commands.iter().map(|command| draw_with(&mut plotter, command)).last().unwrap()
+    }
+
+    /// Returns the strokes that go through the given points.
+    fn path(points: &[(i32, i32)]) -> Vec<Ends> {
+        points.windows(2).map(|ends| [ends[0], ends[1]]).collect()
+    }
+
+    /// The rising edge of STROBE makes the plotter busy, until it reads the data lines and acknowledges the code.
+    #[test]
+    fn handshake() {
+        let mut plotter = Wx4671::default();
+        // The level that STROBE has when the plotter is connected is not an edge.
+        plotter.advance(0, b'H', true);
+        assert!(!plotter.is_busy());
+        plotter.advance(0, b'H', false);
+        assert!(!plotter.is_busy());
+
+        plotter.advance(0, b'H', true);
+        assert!(plotter.is_busy() && !plotter.is_acknowledging());
+        plotter.advance(Wx4671::READ_DURATION - 1, b'D', false);
+        assert!(plotter.is_busy() && plotter.command.is_empty());
+        plotter.advance(1, 0, false);
+        assert!(!plotter.is_busy() && plotter.is_acknowledging());
+        assert_eq!(b"D", &plotter.command[..]);
+
+        plotter.advance(Wx4671::ACK_DURATION - 1, 0, false);
+        assert!(plotter.is_acknowledging());
+        plotter.advance(1, 0, false);
+        assert!(!plotter.is_busy() && !plotter.is_acknowledging());
+    }
+
+    /// An edge of STROBE is lost while the plotter is busy.
+    #[test]
+    fn strobe_while_busy() {
+        let mut plotter = Wx4671::default();
+        for strobe in [false, true, false, true] {
+            plotter.advance(MICROSECOND, b'D', strobe);
+        }
+        plotter.advance(MILLISECOND, 0, true);
+        assert!(!plotter.is_busy());
+        assert_eq!(b"D", &plotter.command[..]);
+    }
+
+    /// The plotter is busy until the pen has made the movements of a command: 0.2 s to go down, and 1 s for 50 mm on
+    /// the longest axis.
+    #[test]
+    fn durations() {
+        let mut plotter = Wx4671::default();
+        assert_eq!(Wx4671::READ_DURATION, send(&mut plotter, b"D500,300"));
+        let expected = Wx4671::READ_DURATION + Wx4671::PEN_DURATION + SECOND;
+        assert!(send(&mut plotter, b"\n").abs_diff(expected) <= MILLISECOND);
+
+        // The pen is already down.
+        send(&mut plotter, b"I0,-250");
+        let expected = Wx4671::READ_DURATION + SECOND / 2;
+        assert!(send(&mut plotter, b"\n").abs_diff(expected) <= MILLISECOND);
+    }
+
+    /// A stroke can be seen while the pen draws it, and is complete at its end.
+    #[test]
+    fn current_stroke() {
+        let mut plotter = Wx4671::default();
+        send(&mut plotter, b"D500,250");
+        plotter.advance(0, b'\r', false);
+        plotter.advance(0, b'\r', true);
+        plotter.advance(Wx4671::READ_DURATION, b'\r', true);
+        assert_eq!(None, plotter.current_stroke());
+
+        plotter.advance(Wx4671::PEN_DURATION, 0, true);
+        let start = Point::default();
+        assert_eq!(Some(Stroke { start, end: start }), plotter.current_stroke());
+        plotter.advance(SECOND / 5, 0, true);
+        let end = Point { x: 100, y: 50 };
+        assert_eq!(Some(Stroke { start, end }), plotter.current_stroke());
+        assert!(plotter.take_output().is_empty());
+
+        plotter.advance(SECOND, 0, true);
+        assert_eq!(None, plotter.current_stroke());
+        assert_eq!(vec![Stroke { start, end: Point { x: 500, y: 250 } }], plotter.take_output());
+    }
+
+    /// Codes 00h to 0Dh end a command, and do nothing after another one.
+    #[test]
+    fn terminators() {
+        for terminator in 0x00..=0x0D {
+            let mut plotter = Wx4671::default();
+            send(&mut plotter, b"D100,0");
+            send(&mut plotter, &[terminator, b'\n']);
+            assert_eq!(1, plotter.take_output().len());
+            assert!(!plotter.is_alarm_lit());
+        }
+
+        let mut plotter = Wx4671::default();
+        send(&mut plotter, b"D100,0\x0E\n");
+        assert!(plotter.is_alarm_lit());
+    }
+
+    /// The eighth data line is not connected.
+    #[test]
+    fn seven_bits() {
+        let mut plotter = Wx4671::default();
+        send(&mut plotter, &b"D100,0\n".map(|code| code | 0x80));
+        assert_eq!(1, plotter.take_output().len());
+    }
+
+    #[test]
+    fn vectors() {
+        assert_eq!(path(&[(0, 0), (100, 50)]), draw(&["D100,50"]));
+        assert_eq!(path(&[(200, 300), (150, 420)]), draw(&["M200,300", "I-50,120"]));
+        assert_eq!(path(&[(50, 420), (0, 0)]), draw(&["M200,300", "R-150,120", "D0,0"]));
+        assert!(draw(&["M200,300"]).is_empty());
+
+        let frame = path(&[(0, 0), (3600, 0), (3600, 2600), (0, 2600), (0, 0)]);
+        assert_eq!(frame, draw(&["I3600,0,0,2600,-3600,0,0,-2600"]));
+        assert_eq!(frame, draw(&["D 3600 , 0 , 3600 , 2600 , 0 , 2600 , 0 , 0 "]));
+    }
+
+    #[test]
+    fn omitted_parameters() {
+        assert_eq!(path(&[(100, 50), (0, 0)]), draw(&["M100,50", "D"]));
+        assert_eq!(path(&[(0, 0), (100, 50)]), draw(&["M100,50", "M", "D100,50"]));
+        // I lowers the pen, which leaves a dot, and R raises it.
+        let mut plotter = Wx4671::default();
+        assert_eq!(path(&[(0, 0), (0, 0)]), draw_with(&mut plotter, "I"));
+        assert!(plotter.is_pen_down);
+        assert!(draw_with(&mut plotter, "R").is_empty());
+        assert!(!plotter.is_pen_down);
+
+        assert_eq!(draw(&["L1", "D90,0"]), draw(&["L", "D90,0"]));
+        assert_eq!(draw(&["S0", "PA"]), draw(&["S", "PA"]));
+        assert_eq!(draw(&["M500,500", "Q2", "PA"]), draw(&["M500,500", "Q", "PA"]));
+        assert_eq!(draw(&["M500,500", "N2"]), draw(&["M500,500", "N"]));
+    }
+
+    /// The dashes are as long as the gaps, along the line. A line that ends where a dash begins ends with a dot.
+    #[test]
+    fn dashed_lines() {
+        let expected = vec![[(0, 0), (50, 0)], [(100, 0), (150, 0)], [(200, 0), (200, 0)]];
+        assert_eq!(expected, draw(&["L1", "B50", "D200,0"]));
+        let expected = vec![[(0, 0), (30, 40)], [(60, 80), (75, 100)]];
+        assert_eq!(expected, draw(&["B50", "L1", "D75,100"]));
+        assert_eq!(path(&[(0, 0), (200, 0)]), draw(&["L1", "B50", "L0", "D200,0"]));
+    }
+
+    #[test]
+    fn axes() {
+        let tick = |x| [(x, 200), (x, 205), (x, 195), (x, 200)];
+        let horizontal = path(&[&[(100, 200)][..], &tick(100), &tick(250), &tick(400)].concat());
+        assert_eq!(horizontal, draw(&["M100,200", "X1,150,2"]));
+        let turned: Vec<_> = horizontal.iter().map(|ends| ends.map(|(x, y)| (y, x))).collect();
+        assert_eq!(turned, draw(&["M200,100", "X0,150,2"]));
+        assert_eq!(path(&[(400, 200), (0, 0)]), draw(&["M100,200", "X1,150,2", "D0,0"]));
+    }
+
+    /// The marks are centered on the pen, which returns there.
+    #[test]
+    fn marks() {
+        assert_eq!(path(&[(500, 400), (500, 400)]), draw(&["M500,400", "N1"]));
+        let triangle = path(&[(500, 400), (500, 420), (520, 390), (480, 390), (500, 420)]);
+        assert_eq!(triangle, draw(&["M500,400", "S9", "N4"]));
+        assert_eq!(triangle, draw(&["M500,400", "S9", "Q1", "N4"]));
+        for mark in ["N1", "N2", "N3", "N4", "N5", "N6"] {
+            assert_eq!(path(&[(500, 400), (0, 0)]), draw(&["M500,400", mark, "D0,0"]));
+        }
+    }
+
+    /// The characters have a size and a direction, and go on from one command to the next.
+    #[test]
+    fn characters() {
+        // L is 4 units wide and 7 high, and the units are 0.5 mm long at power-up.
+        assert_eq!(path(&[(500, 535), (500, 500), (520, 500)]), draw(&["M500,500", "PL"]));
+        for (rotation, points) in [
+            ("Q0", [(500, 514), (500, 500), (508, 500)]),
+            ("Q1", [(486, 500), (500, 500), (500, 508)]),
+            ("Q2", [(500, 486), (500, 500), (492, 500)]),
+            ("Q3", [(514, 500), (500, 500), (500, 492)]),
+        ] {
+            assert_eq!(path(&points), draw(&["M500,500", "S1", rotation, "PL"]));
+        }
+
+        let whole = draw(&["M500,500", "PA B"]);
+        let mut plotter = Wx4671::default();
+        draw_with(&mut plotter, "M500,500");
+        let parts = [draw_with(&mut plotter, "PA "), draw_with(&mut plotter, "PB")];
+        assert_eq!(whole, parts.concat());
+        assert_eq!(Point { x: 500 + 3 * 35, y: 500 }, plotter.position);
+    }
+
+    /// Every character has a shape, and they are all different.
+    #[test]
+    fn character_shapes() {
+        let shapes: Vec<_> = (0x21..=0x7E).map(font::character).collect();
+        for (index, shape) in shapes.iter().enumerate() {
+            assert!(!shape.is_empty() && shape.iter().all(|points| points.len() > 1));
+            assert!(!shapes[..index].contains(shape));
+        }
+        assert!([0x0E, 0x1F, 0x20, 0x7F].iter().all(|code| font::character(*code).is_empty()));
+    }
+
+    #[test]
+    fn wrong_commands() {
+        let commands = [
+            "A",
+            " D",
+            "d100,100",
+            "L2",
+            "B",
+            "B0",
+            "B128",
+            "S16",
+            "Q4",
+            "N0",
+            "N7",
+            "X",
+            "X1,100",
+            "X2,100,1",
+            "X1,-100,1",
+            "H0",
+            "P",
+            "D100",
+            "D100,",
+            "D100,1.5",
+            "D10000,0",
+            "D1 0,0",
+            "D+1,0",
+            "D--1,0",
+            "D-,0",
+        ];
+        for command in commands {
+            let mut plotter = Wx4671::default();
+            draw_with(&mut plotter, "M500,500");
+            assert!(!plotter.is_alarm_lit());
+            assert!(draw_with(&mut plotter, command).is_empty(), "{command}");
+            assert!(plotter.is_alarm_lit(), "{command}");
+        }
+    }
+
+    /// The pen stops at the edge of the plotting area. Only H then has an effect, and the pen returns to the origin.
+    #[test]
+    fn off_scale() {
+        let mut plotter = Wx4671::default();
+        draw_with(&mut plotter, "M3400,2000");
+        let stroke = path(&[(3400, 2000), (3600, 2100)]);
+        assert_eq!(stroke, draw_with(&mut plotter, "I400,200,0,-100"));
+        for command in ["D0,0", "", "\r"] {
+            assert!(draw_with(&mut plotter, command).is_empty());
+            assert!(plotter.is_alarm_lit());
+        }
+        assert!(draw_with(&mut plotter, "H").is_empty());
+        assert!(!plotter.is_alarm_lit());
+        assert_eq!(path(&[(0, 0), (100, 0)]), draw_with(&mut plotter, "D100,0"));
+
+        assert_eq!(path(&[(100, 100), (50, 0)]), draw(&["M100,100", "D0,-100"]));
+        assert_eq!(path(&[(0, 0), (0, 2600)]), draw(&["D0,2601"]));
+    }
+
+    /// A drawing of m&p COMPUTER that took about 20 minutes (pp. 46-47): 35 groups of 16 squares inside each other,
+    /// each one turned by 6 degrees from the previous one, and as large as it can be inside it.
+    #[test]
+    fn published_duration() {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, SQRT_2};
+        const TURN: f64 = PI / 30.0;
+
+        let mut plotter = Wx4671::default();
+        let mut duration = 0;
+        for group in 0..35 {
+            let (x, y) = (300 + group / 5 * 500, 255 + group % 5 * 500);
+            let turn = if group % 2 == 0 { TURN } else { -TURN };
+            let mut radius = 250.0 * SQRT_2;
+            for square in 0..16 {
+                let direction = FRAC_PI_4 + f64::from(square) * turn;
+                for corner in 0..5 {
+                    let angle = direction + f64::from(corner) * FRAC_PI_2;
+                    let letter = if corner == 0 { 'M' } else { 'D' };
+                    let x = x + (radius * angle.cos()) as i32;
+                    let y = y + (radius * angle.sin()) as i32;
+                    for code in format!("{letter}{x},{y}\n").bytes() {
+                        duration += send(&mut plotter, &[code]);
+                    }
+                }
+                radius /= TURN.sin() + TURN.cos();
+            }
+        }
+        assert_eq!(35 * 16 * 4, plotter.take_output().len());
+        assert!((16..25).contains(&(duration / (60 * SECOND))));
+    }
+}
