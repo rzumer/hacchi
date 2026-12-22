@@ -4,7 +4,7 @@ use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::{
     ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCard, SerialInputs,
-    SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, SERIAL_CHANNELS,
+    SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
 };
 use hacchi::serial::Link;
 use test_case::test_case;
@@ -575,11 +575,7 @@ fn pc8011_memory_modes() {
         0x3A, 0x00, 0x10, // LD A, (0x1000)
         HALT,
     ];
-    let expansion = Expansion::Pc8011 {
-        reset_mode: Pc8011ResetMode::default(),
-        memory_packs: 2,
-        serial_rates: Default::default(),
-    };
+    let expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 2 };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     run_until_halt(&mut machine);
@@ -610,11 +606,7 @@ fn pc8011_proms() {
     ];
     let mut prom = [0; 0x800];
     prom[..program.len()].copy_from_slice(&program);
-    let expansion = Expansion::Pc8011 {
-        reset_mode: Pc8011ResetMode::Mode1,
-        memory_packs: 0,
-        serial_rates: Default::default(),
-    };
+    let expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::Mode1, memory_packs: 0 };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let rom = [0x5A; ROM_SIZE];
     let mut machine = Pc8001::with_configuration(
@@ -646,11 +638,7 @@ fn pc8011_reset_modes() {
         (Pc8011ResetMode::Mode3, 0x5A),
     ];
     for (reset_mode, expected) in modes {
-        let expansion = Some(Expansion::Pc8011 {
-            reset_mode,
-            memory_packs: 0,
-            serial_rates: Default::default(),
-        });
+        let expansion = Some(Expansion::Pc8011 { reset_mode, memory_packs: 0 });
         let configuration = Configuration { expansion, ..Configuration::default() };
         let roms = [Some(&rom), None, None, None];
         let mut machine = Pc8001::with_configuration(roms, &[0; CHARACTER_ROM_SIZE], configuration);
@@ -685,11 +673,7 @@ fn pc8011_memory_packs() {
         0x3A, 0x00, 0x40, // LD A, (0x4000)
         HALT,
     ];
-    let expansion = Expansion::Pc8011 {
-        reset_mode: Pc8011ResetMode::default(),
-        memory_packs: 1,
-        serial_rates: Default::default(),
-    };
+    let expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 1 };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     run_until_halt(&mut machine);
@@ -783,11 +767,7 @@ fn interrupt_counter(vector: u8, status: u8) -> (Vec<u8>, u16) {
 }
 
 /// A PC-8011 without RAM.
-const PC8011: Expansion = Expansion::Pc8011 {
-    reset_mode: Pc8011ResetMode::Mode0,
-    memory_packs: 0,
-    serial_rates: [SerialRate::Baud300; SERIAL_CHANNELS],
-};
+const PC8011: Expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::Mode0, memory_packs: 0 };
 
 /// The real-time interrupt of the PC-8011 comes 600 times a second on level 2 of its first interrupt controller, whose
 /// vector is 04. That of the PC-8012 is on level 0, with vector 00. A handler that writes the level of the interrupt
@@ -817,11 +797,7 @@ fn real_time_interrupt(
 
 /// Returns a machine with a PC-8011, about to run the given program.
 fn machine_with_pc8011(program: &[u8]) -> Pc8001 {
-    let expansion = Expansion::Pc8011 {
-        reset_mode: Pc8011ResetMode::default(),
-        memory_packs: 0,
-        serial_rates: [SerialRate::Baud4800; SERIAL_CHANNELS],
-    };
+    let expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 0 };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], configuration)
 }
@@ -895,10 +871,13 @@ fn pc8011_serial_loopback() {
     assert!(outputs.rts && outputs.dtr);
 }
 
-/// A link on the second serial channel exchanges bytes with its USART at the rate of the channel.
+/// A link on the second serial channel exchanges bytes with its USART at the rate of the channel, which the other
+/// channel does not share.
 #[test]
 fn pc8011_serial_link() {
     let mut machine = machine_with_pc8011(&link_program(0xC2, 0xC3));
+    pc8011(&mut machine).set_serial_rate(1, SerialRate::Baud4800);
+    assert_eq!(SerialRate::Baud300, pc8011(&mut machine).serial_rate(0));
     pc8011(&mut machine).connect_serial_link(1);
     let spacing_cycles = run_link(&mut machine, |machine| pc8011(machine).serial_link(1).unwrap());
     let bit_cycles = CPU_FREQUENCY / 4800;

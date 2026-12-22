@@ -256,11 +256,8 @@ mod tests {
     fn expansion_proms() {
         use hacchi::pc8001::{Pc8011ResetMode, RamCard, PC8012_SLOTS, PC8013_SLOTS};
         use std::io::Write;
-        let pc8011 = Some(Expansion::Pc8011 {
-            reset_mode: Pc8011ResetMode::default(),
-            memory_packs: 0,
-            serial_rates: Default::default(),
-        });
+        let pc8011 =
+            Some(Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 0 });
         let pc8012 = Some(Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] });
         let ram_cards = [None; PC8013_SLOTS];
         let pc8013 = Some(Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards });

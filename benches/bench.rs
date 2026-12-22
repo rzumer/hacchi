@@ -155,11 +155,7 @@ fn bench_pc8001(c: &mut Criterion) {
     // LD HL, 0x4000; LD A, (HL); LD (HL), A; INC L; JR -5
     const DISK_UNIT_LOOP: [u8; 8] = [0x21, 0x00, 0x40, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
 
-    let pc8011 = Expansion::Pc8011 {
-        reset_mode: Default::default(),
-        memory_packs: 2,
-        serial_rates: Default::default(),
-    };
+    let pc8011 = Expansion::Pc8011 { reset_mode: Default::default(), memory_packs: 2 };
     let pc8012 = Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] };
     let machines = [
         ("Frame", None, false, MEMORY_LOOP),

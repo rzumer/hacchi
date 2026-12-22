@@ -184,6 +184,11 @@ impl SerialInterface {
         (&self.usart).into()
     }
 
+    /// Returns the rate of the serial connector.
+    pub fn connector_rate(&self) -> SerialRate {
+        self.connector_rate
+    }
+
     /// Sets the jumper that selects the rate of the serial connector.
     pub fn set_connector_rate(&mut self, rate: SerialRate) {
         self.connector_rate = rate;

@@ -554,11 +554,7 @@ fn n_basic_pc8033_without_disk_unit() {
 #[ignore]
 fn n_basic_expansion_proms() {
     let proms = fs::read(env::var("EXPANSION_ROM").expect("EXPANSION_ROM must be set")).unwrap();
-    let expansion = Expansion::Pc8011 {
-        reset_mode: Pc8011ResetMode::Mode3,
-        memory_packs: 0,
-        serial_rates: Default::default(),
-    };
+    let expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::Mode3, memory_packs: 0 };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
     machine.set_expansion_proms(&proms);

@@ -105,11 +105,11 @@ struct SerialChannel {
 }
 
 impl SerialChannel {
-    fn new(rate: SerialRate) -> Self {
+    fn new() -> Self {
         let mut channel = Self {
             usart: I8251::new(Variant::I8251),
             inputs: SerialInputs::default(),
-            rate,
+            rate: SerialRate::default(),
             clock: false,
             link: None,
         };
@@ -265,13 +265,9 @@ pub struct Pc8011 {
 }
 
 impl Pc8011 {
-    /// Returns a unit with the given memory mode after a power-up or a reset, number of PC-8006 memory packs, up to
-    /// [`MAX_MEMORY_PACKS`], and rates of its serial channels.
-    pub fn new(
-        reset_mode: ResetMode,
-        memory_packs: usize,
-        serial_rates: [SerialRate; SERIAL_CHANNELS],
-    ) -> Self {
+    /// Returns a unit with the given memory mode after a power-up or a reset, and number of PC-8006 memory packs, up to
+    /// [`MAX_MEMORY_PACKS`].
+    pub fn new(reset_mode: ResetMode, memory_packs: usize) -> Self {
         assert!(memory_packs <= MAX_MEMORY_PACKS, "a PC-8011 takes two memory packs");
         Self {
             disk_port: DiskPort::default(),
@@ -280,7 +276,7 @@ impl Pc8011 {
             proms: Vec::new(),
             reset_mode,
             mode: reset_mode.into(),
-            serial: serial_rates.map(SerialChannel::new),
+            serial: std::array::from_fn(|_| SerialChannel::new()),
             sclock_periods: 0,
             parallel_inputs: ParallelInputs::default(),
             parallel_data: 0,
@@ -314,6 +310,17 @@ impl Pc8011 {
     /// Returns the link of a serial channel, from 0, if one is connected, in order to exchange bytes with the machine.
     pub fn serial_link(&mut self, channel: usize) -> Option<&mut Link> {
         self.serial[channel].link.as_deref_mut()
+    }
+
+    /// Returns the rate of a serial channel, from 0.
+    pub fn serial_rate(&self, channel: usize) -> SerialRate {
+        self.serial[channel].rate
+    }
+
+    /// Sets the rate of a serial channel, from 0, which switch SW2 chooses. Until then, it is that of the connector of
+    /// a new PC-8001, as the manual gives no factory setting (pp. 3-4 and 3-5).
+    pub fn set_serial_rate(&mut self, channel: usize, rate: SerialRate) {
+        self.serial[channel].rate = rate;
     }
 
     pub fn set_parallel_inputs(&mut self, inputs: ParallelInputs) {
