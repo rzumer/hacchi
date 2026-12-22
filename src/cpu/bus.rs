@@ -538,20 +538,15 @@ impl Z80 {
         byte
     }
 
-    /// Runs an opcode fetch (M1) cycle at the given address.
-    pub(crate) async fn opcode_fetch_cycle(&mut self, address: u16) -> u8 {
-        self.run_m1_cycle(MachineCycle::OpcodeFetch, 4, address).await
-    }
-
-    /// Runs an interrupt acknowledge cycle, which is an M1 cycle that reads a byte from the interrupting device.
-    pub(crate) async fn interrupt_acknowledge_cycle(&mut self) -> u8 {
-        let address = self.registers[RegisterPairType::PC];
-        self.run_m1_cycle(MachineCycle::InterruptAcknowledge, 6, address).await
-    }
-
-    /// Runs either type of M1 cycle, which also refreshes memory while the opcode is being decoded.
-    async fn run_m1_cycle(&mut self, cycle: MachineCycle, clock_cycles: u8, address: u16) -> u8 {
-        self.bus.address.set(address);
+    /// Runs an M1 cycle, which reads an opcode from memory, or a byte from the interrupting device during an interrupt
+    /// response. It also refreshes memory while the opcode is being decoded.
+    pub(crate) async fn m1_cycle(&mut self) -> u8 {
+        let (cycle, clock_cycles) = if self.int_ack {
+            (MachineCycle::InterruptAcknowledge, 6)
+        } else {
+            (MachineCycle::OpcodeFetch, 4)
+        };
+        self.bus.address.set(self.registers[RegisterPairType::PC]);
         self.bus.refresh_address.set(self.registers[RegisterPairType::IR]);
         let opcode = self.run_machine_cycle(cycle, clock_cycles).await;
 
