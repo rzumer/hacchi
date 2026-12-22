@@ -14,6 +14,7 @@ use crate::printer::Paper;
 use crate::roms::Kind;
 use crate::serial::{self, SerialPort};
 use crate::settings::{Settings, SettingsDraft};
+use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{
     self, vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
     ViewportCommand,
@@ -21,7 +22,7 @@ use eframe::egui::{
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{monochrome_level, Pc8011ResetMode, Ram, SerialRate, RAM_CARD_BANKS};
-use hacchi::printer::{self, Country};
+use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::Mode;
 use rfd::{AsyncFileDialog, FileHandle};
 use std::cell::RefCell;
@@ -601,6 +602,8 @@ impl App {
                         configure_printer(ui, "printer", &mut peripherals.printer);
                     });
                 });
+                let is_connected = peripherals.has_printer;
+                configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
                 ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
                 ui.horizontal(|ui| match missing {
                     None => {
@@ -639,14 +642,16 @@ impl App {
                                 format!("Adds {added} drives")
                             });
                         });
+                        let printer = &mut peripherals.disk_unit_printer;
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut peripherals.has_disk_unit_printer, "Printer");
                             ui.add_enabled_ui(peripherals.has_disk_unit_printer, |ui| {
-                                let printer = &mut peripherals.disk_unit_printer;
                                 configure_printer(ui, "disk unit printer", printer);
                             });
                             ui.weak("On the disk unit's port");
                         });
+                        let is_connected = peripherals.has_disk_unit_printer;
+                        configure_printer_options(ui, "disk unit printer", is_connected, printer);
                     });
                 });
             });
@@ -1228,8 +1233,8 @@ fn configure_io_unit(ui: &mut Ui, choice: &mut IoUnitChoice, min: usize) {
     });
 }
 
-/// Shows a choice of the model of a printer and of its country. Another model comes with the country that NEC sets it
-/// for.
+/// Shows a choice of the model of a printer and of its country, and the button that unfolds its options. Another model
+/// comes with the country that NEC sets it for.
 fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configuration) {
     let model = configuration.model;
     egui::ComboBox::from_id_salt((id, "model")).selected_text(model.to_string()).show_ui(
@@ -1239,7 +1244,9 @@ fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configu
                 if ui.selectable_label(choice == model, choice.to_string()).clicked()
                     && choice != model
                 {
-                    *configuration = choice.into();
+                    let country = printer::Configuration::from(choice).country;
+                    *configuration =
+                        printer::Configuration { model: choice, country, ..*configuration };
                 }
             }
         },
@@ -1253,6 +1260,74 @@ fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configu
                 ui.selectable_value(&mut configuration.country, choice, choice.to_string());
             }
         });
+    let mut options = printer_options(ui, id);
+    if ui.add(egui::Button::new("Options").selected(options.is_open())).clicked() {
+        options.toggle(ui);
+        options.store(ui.ctx());
+    }
+}
+
+/// Returns whether the options of a printer are unfolded, which they are not at first.
+fn printer_options(ui: &Ui, id: &str) -> CollapsingState {
+    let id = egui::Id::unique((id, "options"));
+    CollapsingState::load_with_default_open(ui.ctx(), id, false)
+}
+
+/// Shows the options of a printer under its model, if they are unfolded. They only change while it is connected.
+fn configure_printer_options(
+    ui: &mut Ui,
+    id: &str,
+    is_connected: bool,
+    configuration: &mut printer::Configuration,
+) {
+    printer_options(ui, id).show_body_unindented(ui, |ui| {
+        if !is_connected {
+            ui.disable();
+        }
+        ui.indent((id, "options"), |ui| {
+            egui::Grid::new((id, "options")).num_columns(2).show(ui, |ui| {
+                ui.label("Page length");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut configuration.form_length, FormLength::Lines66, "66 lines");
+                    ui.radio_value(&mut configuration.form_length, FormLength::Lines72, "72 lines");
+                });
+                ui.end_row();
+                ui.label("Zero");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut configuration.has_slashed_zero, true, "Slashed");
+                    ui.radio_value(&mut configuration.has_slashed_zero, false, "Plain");
+                });
+                ui.end_row();
+                ui.label("Initial pitch");
+                ui.horizontal(|ui| {
+                    let is_proportional = &mut configuration.is_initially_proportional;
+                    ui.radio_value(is_proportional, false, "Pica");
+                    ui.radio_value(is_proportional, true, "Proportional");
+                });
+                ui.end_row();
+                ui.label("Data bits");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut configuration.has_7_bit_codes, false, "8");
+                    ui.radio_value(&mut configuration.has_7_bit_codes, true, "7");
+                });
+                ui.end_row();
+                let label = ui.label("Selected by number");
+                let numbers =
+                    [(None, "No"), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3")];
+                show_choice(ui, (id, "number"), &mut configuration.device_number, &numbers)
+                    .labelled_by(label.id);
+                ui.end_row();
+            });
+            let label = "Line feed after a carriage return";
+            ui.checkbox(&mut configuration.has_return_feed, label);
+            ui.checkbox(&mut configuration.has_full_line_feed, "Line feed after a full line");
+            let label = "Print the line before a paper feed";
+            ui.checkbox(&mut configuration.are_feeds_print_commands, label);
+            let label = "Programs can select and deselect the printer";
+            ui.checkbox(&mut configuration.has_selection_codes, label);
+            ui.checkbox(&mut configuration.is_initially_selected, "Selected at power-on");
+        });
+    });
 }
 
 /// Shows the access lamp of a drive of the disk unit with the given level of light, from 0 to 1. It is assumed to be
@@ -1462,6 +1537,15 @@ mod tests {
         assert!(window.query_by_label_contains("has 100 bytes, expected").is_none());
     }
 
+    /// Chooses a value in the first list that has the given one.
+    fn choose(window: &mut Harness<App>, from: &str, to: &str) {
+        window.query_all_by_value(from).next().unwrap().scroll_to_me();
+        window.run_steps(20);
+        window.query_all_by_value(from).next().unwrap().click();
+        window.run_steps(5);
+        click(window, to);
+    }
+
     /// The model and the country of the printer are chosen in the settings, and a printer of another configuration
     /// takes the place of the one that was connected.
     #[test]
@@ -1485,13 +1569,6 @@ mod tests {
         // Another model comes with its own country. The printer of the disk unit has choices of its own.
         window.state_mut().open_settings(&egui::Context::default());
         window.run_steps(5);
-        let choose = |window: &mut Harness<App>, from: &str, to: &str| {
-            window.query_all_by_value(from).next().unwrap().scroll_to_me();
-            window.run_steps(20);
-            window.query_all_by_value(from).next().unwrap().click();
-            window.run_steps(5);
-            click(window, to);
-        };
         choose(&mut window, "PC-8023", "PC-8023A-C");
         assert_eq!(1, window.query_all_by_value("US").count());
         assert_eq!(1, window.query_all_by_value("PC-8023").count());
@@ -1501,6 +1578,73 @@ mod tests {
             printer::Configuration { country: Country::Sweden, ..printer::Model::Pc8023A_C.into() };
         assert_eq!(Some(expected), configuration(&mut window));
         let peripherals = window.state().emulator.settings_draft().peripherals;
+        assert_eq!(expected, peripherals.printer);
+        assert_eq!(printer::Configuration::default(), peripherals.disk_unit_printer);
+    }
+
+    /// The options of a printer unfold below its model, and another model keeps them. Even in the smallest window, they
+    /// scroll above the buttons.
+    #[test]
+    fn printer_options() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().window_sizes.insert("Settings".into(), Vec2::ZERO);
+        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
+        window.run_steps(5);
+        assert!(window.query_by_label("Page length").is_none());
+
+        // The first button is that of the printer of the machine, and the other one that of the disk unit.
+        window.query_all_by_label("Options").next().unwrap().scroll_to_me();
+        window.run_steps(20);
+        window.query_all_by_label("Options").next().unwrap().click();
+        window.run_steps(20);
+        for label in [
+            "72 lines",
+            "Plain",
+            "Proportional",
+            "7",
+            "Line feed after a carriage return",
+            "Line feed after a full line",
+            "Print the line before a paper feed",
+            "Programs can select and deselect the printer",
+            "Selected at power-on",
+        ] {
+            window.get_by_label(label).scroll_to_me();
+            window.run_steps(20);
+            let bottom = window.get_by_label(label).rect().bottom();
+            assert!(bottom <= window.get_by_label("OK").rect().top());
+            click(&mut window, label);
+        }
+        window.get_by_label("Selected by number").scroll_to_me();
+        window.run_steps(20);
+        window.get_by_value("No").click();
+        window.run_steps(5);
+        click(&mut window, "2");
+        let expected = printer::Configuration {
+            model: printer::Model::Pc8023,
+            country: Country::Japan,
+            form_length: FormLength::Lines72,
+            has_selection_codes: false,
+            has_full_line_feed: false,
+            are_feeds_print_commands: true,
+            has_return_feed: true,
+            has_slashed_zero: false,
+            device_number: Some(2),
+            is_initially_proportional: true,
+            has_7_bit_codes: true,
+            is_initially_selected: false,
+        };
+        let draft = window.state().settings_draft.as_ref().unwrap();
+        assert_eq!(expected, draft.peripherals.printer);
+
+        choose(&mut window, "PC-8023", "PC-8023A-C");
+        click(&mut window, "OK");
+        let peripherals = window.state().emulator.settings_draft().peripherals;
+        let expected = printer::Configuration {
+            model: printer::Model::Pc8023A_C,
+            country: Country::UnitedStates,
+            ..expected
+        };
         assert_eq!(expected, peripherals.printer);
         assert_eq!(printer::Configuration::default(), peripherals.disk_unit_printer);
     }
