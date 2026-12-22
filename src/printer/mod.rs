@@ -134,6 +134,8 @@ pub struct Configuration {
     pub is_initially_proportional: bool,
     /// Whether codes have 7 bits instead of 8: SW2-6 (p. 37).
     pub has_7_bit_codes: bool,
+    /// Whether the printer is selected when it is turned on: SW2-7 (p. 37).
+    pub is_initially_selected: bool,
 }
 
 impl Default for Configuration {
@@ -143,7 +145,8 @@ impl Default for Configuration {
 }
 
 impl From<Model> for Configuration {
-    /// Returns the configuration of a new printer (pp. 33-37; PC-Techknow 8000, p. 115).
+    /// Returns the configuration of a new printer (pp. 33-37; PC-Techknow 8000, p. 115), but for SW2-7. NEC sets it so
+    /// that SEL has to be pressed each time the printer is turned on. Here, the printer is ready once connected.
     fn from(model: Model) -> Self {
         let country = match model {
             Model::Pc8023 => Country::Japan,
@@ -161,6 +164,7 @@ impl From<Model> for Configuration {
             device_number: None,
             is_initially_proportional: false,
             has_7_bit_codes: false,
+            is_initially_selected: true,
         }
     }
 }
@@ -496,17 +500,9 @@ impl Pc8023 {
     const FORMAT_END: u8 = 0x1E;
     const FEED: u8 = 0x1F;
 
-    /// Returns a printer that was just turned on and then selected with its SEL switch, ready to print what a computer
-    /// sends it.
-    pub fn selected(configuration: Configuration) -> Self {
-        let mut printer = Self::new(configuration);
-        printer.press_select();
-        printer
-    }
-
-    /// Returns a printer that was just turned on. It is not selected until its SEL switch is pressed (p. 37).
+    /// Returns a printer that was just turned on.
     pub fn new(configuration: Configuration) -> Self {
-        Self {
+        let mut printer = Self {
             configuration,
             is_strobe_active: None,
             ack_time_left: 0,
@@ -540,7 +536,11 @@ impl Pc8023 {
             head: 0,
             operations: VecDeque::new(),
             printed: vec![],
+        };
+        if configuration.is_initially_selected {
+            printer.press_select();
         }
+        printer
     }
 
     /// Returns the format that the printer has until one is loaded: channel 2 every 6 lines from the top of the
@@ -1163,12 +1163,16 @@ mod tests {
         printer_of(Configuration::default())
     }
 
-    /// Returns a printer of the given configuration that is selected.
+    /// Returns a printer of the given configuration, once it is ready.
     fn printer_of(configuration: Configuration) -> Pc8023 {
         let mut printer = Pc8023::new(configuration);
-        printer.press_select();
         (0..10).for_each(|_| printer.advance(PERIOD, 0, false));
         printer
+    }
+
+    /// Returns a PC-8023 that has yet to be selected.
+    fn deselected_printer() -> Pc8023 {
+        Pc8023::new(Configuration { is_initially_selected: false, ..Default::default() })
     }
 
     /// Returns the rows of dots of the given columns, from the top pin.
@@ -1238,11 +1242,11 @@ mod tests {
         assert_eq!(vec![Shape::Character(0x42)], shapes);
     }
 
-    /// The printer is busy until its SEL switch is pressed, or until it receives the code that selects it. It
-    /// prints what it has before the code that deselects it takes effect.
+    /// A printer that is not selected is busy until its SEL switch is pressed, or until it receives the code that
+    /// selects it. It prints what it has before the code that deselects it takes effect.
     #[test]
     fn selection() {
-        let mut printer = Pc8023::new(Configuration::default());
+        let mut printer = deselected_printer();
         printer.advance(PERIOD, b'A', false);
         assert!(printer.is_busy());
         printer.advance(PERIOD, b'A', true);
@@ -1345,7 +1349,7 @@ mod tests {
     #[test]
     fn panel_switches() {
         const LINE: i32 = Pc8023::LINE_SPACING as i32;
-        let mut printer = Pc8023::new(Configuration::default());
+        let mut printer = deselected_printer();
         let y = printer.y;
         printer.press_line_feed();
         assert_eq!(y + LINE, printer.y);
