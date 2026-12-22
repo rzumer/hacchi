@@ -76,7 +76,10 @@ fn dots(strike: &Strike) -> impl Iterator<Item = (f32, f32)> + '_ {
 struct Band {
     /// The brightness of each pixel.
     pixels: Vec<u8>,
-    texture: Option<egui::TextureHandle>,
+    /// The picture, then copies of it that are each half as large as the previous one, known as mipmaps. The thin lines
+    /// of the picture would break up if the graphics card reduced it by more than half at once, and egui does not make
+    /// these copies itself when it draws through wgpu.
+    textures: Vec<egui::TextureHandle>,
     is_changed: bool,
 }
 
@@ -93,6 +96,8 @@ impl Paper {
     const WIDTH: usize = (SHEET_WIDTH * Self::RESOLUTION) as usize;
     /// The height of a strip in pixels, which is 1 inch.
     const BAND_HEIGHT: usize = Self::RESOLUTION as usize;
+    /// How many times the width and the height of a strip can be halved.
+    const REDUCTIONS: usize = 3;
     /// How much of the light a dot takes away where the ribbon struck the paper.
     const INK: f32 = 0.9;
 
@@ -133,7 +138,7 @@ impl Paper {
             let band =
                 self.bands.entry(y.div_euclid(Self::BAND_HEIGHT as i32)).or_insert_with(|| Band {
                     pixels: vec![u8::MAX; Self::WIDTH * Self::BAND_HEIGHT],
-                    texture: None,
+                    textures: vec![],
                     is_changed: true,
                 });
             band.is_changed = true;
@@ -176,28 +181,39 @@ impl Paper {
             ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
         }
 
+        // The two copies of the picture whose sizes are nearest to that on the screen are blended.
+        let height = band_height * ui.pixels_per_point();
+        let reduction = (Self::BAND_HEIGHT as f32 / height).log2();
+        let reduction = reduction.clamp(0.0, Self::REDUCTIONS as f32);
         for (number, band) in &mut self.bands {
             let top = area.top() + band_top(*number);
             let rect = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), band_height));
             if !ui.is_rect_visible(rect) {
                 continue;
             }
-            if std::mem::take(&mut band.is_changed) || band.texture.is_none() {
-                let size = [Self::WIDTH, Self::BAND_HEIGHT];
-                let image = egui::ColorImage::from_gray(size, &band.pixels);
-                // The picture is shown smaller than it is, which mipmaps keep smooth.
-                let options = egui::TextureOptions {
-                    mipmap_mode: Some(egui::TextureFilter::Linear),
-                    ..egui::TextureOptions::LINEAR
-                };
-                match &mut band.texture {
-                    Some(texture) => texture.set(image, options),
-                    None => band.texture = Some(ui.ctx().load_texture("paper", image, options)),
-                }
+            if std::mem::take(&mut band.is_changed) {
+                let reductions = (0..=Self::REDUCTIONS).map(|reduction| {
+                    // Each pixel is the average of a square of the picture.
+                    let side = 1 << reduction;
+                    let [width, height] = [Self::WIDTH / side, Self::BAND_HEIGHT / side];
+                    let average = |index: usize| {
+                        let (x, y) = (index % width * side, index / width * side);
+                        let rows = band.pixels.chunks(Self::WIDTH).skip(y).take(side);
+                        let square = rows.flat_map(|row| &row[x..x + side]);
+                        let sum: usize = square.map(|pixel| usize::from(*pixel)).sum();
+                        ((sum + side * side / 2) / (side * side)) as u8
+                    };
+                    let pixels = (0..width * height).map(average);
+                    let image = egui::ColorImage::from_gray_iter([width, height], pixels);
+                    ui.ctx().load_texture("paper", image, egui::TextureOptions::LINEAR)
+                });
+                band.textures = reductions.collect();
             }
-            if let Some(texture) = &band.texture {
-                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let layers = [(reduction.ceil(), 1.0), (reduction.floor(), 1.0 - reduction.fract())];
+            for (reduction, opacity) in layers {
+                let texture = band.textures[reduction as usize].id();
+                ui.painter().image(texture, rect, uv, Color32::WHITE.gamma_multiply(opacity));
             }
         }
     }
@@ -260,5 +276,30 @@ mod tests {
         assert_eq!(vec![0, 12], paper.bands.keys().copied().collect::<Vec<_>>());
         paper.clear();
         assert!(paper.is_empty() && paper.bands.is_empty());
+    }
+
+    /// The reduced copies of the picture have the same ink as the picture.
+    #[test]
+    fn reductions() {
+        let mut paper = Paper::new();
+        paper.extend((0..10).map(|column| mark(Shape::Character(b'A'), column, 0)));
+        let context = egui::Context::default();
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| paper.show(ui, 600.0));
+        let textures = paper.bands[&0].textures.iter();
+        let copies: Vec<_> = textures
+            .map(|texture| {
+                let egui::ImageData::Color(image) =
+                    &output.textures_delta.set[&texture.id()][0].image;
+                let ink = image.pixels().iter().map(|pixel| u32::from(u8::MAX - pixel.r()));
+                (image.resolution(), ink.sum::<u32>() as f32 / image.pixels().len() as f32)
+            })
+            .collect();
+        // egui panics if they are dropped, since nothing has drawn them.
+        output.textures_delta.clear();
+        let sizes: Vec<_> = copies.iter().map(|(size, _)| *size).collect();
+        assert_eq!(vec![[2040, 240], [1020, 120], [510, 60], [255, 30]], sizes);
+        for (size, ink) in &copies {
+            assert!((ink / copies[0].1 - 1.0).abs() < 0.01, "{size:?}");
+        }
     }
 }
