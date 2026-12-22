@@ -4,7 +4,7 @@ use crate::expansion::ExpansionUnit;
 use crate::settings::SettingsDraft;
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Ui, Vec2};
 use hacchi::pc8001::PlotterPort;
-use hacchi::plotter::{Point, PositionKey, Stroke, Wx4671};
+use hacchi::plotter::{Mode, Point, PositionKey, Stroke, Wx4671};
 use std::time::{Duration, Instant};
 
 /// The size of a sheet of A3 in millimeters, which is the largest that the plotter takes.
@@ -25,7 +25,7 @@ fn position(point: Point) -> Pos2 {
     pos2(margin.x + millimeters(point.x), SHEET_SIZE.y - margin.y - millimeters(point.y))
 }
 
-/// Shows the choice of the port of the plotter.
+/// Shows the choice of the port of the plotter and of its mode.
 pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
     let has_pc8011 = draft.expansion.unit == ExpansionUnit::Pc8011;
     let peripherals = &mut draft.peripherals;
@@ -45,6 +45,11 @@ pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
                 peripherals.plotter = port;
                 peripherals.has_printer &= port != Some(PlotterPort::Printer);
             }
+        }
+        let mut is_printer = peripherals.plotter_mode == Mode::Printer;
+        let checkbox = egui::Checkbox::new(&mut is_printer, "Printer mode");
+        if ui.add_enabled(peripherals.plotter.is_some(), checkbox).clicked() {
+            peripherals.plotter_mode = if is_printer { Mode::Printer } else { Mode::Plotter };
         }
     });
 }
@@ -123,6 +128,10 @@ impl PlotterWindow {
                 }
                 if ui.button("New sheet").clicked() {
                     self.strokes.clear();
+                    // In printer mode, the user presses this key once the sheet is changed.
+                    if plotter.is_waiting_for_sheet() {
+                        self.key = Some(PositionKey::Up);
+                    }
                 }
             });
         });
@@ -215,6 +224,14 @@ mod tests {
         assert_eq!((false, Some(PlotterPort::Printer)), choose(pc8011, "Printer port"));
         window.run();
         assert_eq!(None, window.state().peripherals.plotter);
+        window.get_by_label("Printer mode").click();
+        window.run();
+        assert_eq!(Mode::Plotter, window.state().peripherals.plotter_mode);
+        window.get_by_label("PC-8011 parallel port").click();
+        window.run();
+        window.get_by_label("Printer mode").click();
+        window.run();
+        assert_eq!(Mode::Printer, window.state().peripherals.plotter_mode);
     }
 
     /// The keys of the panel move the pen while they are held.
@@ -243,6 +260,33 @@ mod tests {
         let position = window.state().1.pen_position();
         window.run_steps(3);
         assert_eq!(position, window.state().1.pen_position());
+    }
+
+    /// A new sheet lets the plotter go on after the last line in printer mode.
+    #[test]
+    fn full_sheet() {
+        let mut plotter = Wx4671::new(Mode::Printer);
+        for code in b"-\n".repeat(26) {
+            plotter.advance(MILLISECOND, code, false);
+            plotter.advance(MILLISECOND, code, true);
+            plotter.advance(10 * SECOND, code, true);
+        }
+        assert!(plotter.is_waiting_for_sheet());
+
+        let mut window = Harness::new_ui_state(
+            |ui, (window, plotter): &mut (PlotterWindow, Wx4671)| {
+                window.update(plotter);
+                plotter.advance(SECOND, 0, true);
+                window.show(ui, plotter);
+            },
+            (PlotterWindow::default(), plotter),
+        );
+        window.run_steps(3);
+        assert!(window.state().1.is_waiting_for_sheet());
+        window.get_by_label("New sheet").click();
+        window.run_steps(3);
+        assert!(!window.state().1.is_waiting_for_sheet());
+        assert!(window.state().0.strokes.is_empty());
     }
 
     /// The sheet keeps what was drawn until the user changes it. The origin of the plotting area is 30 mm from the left

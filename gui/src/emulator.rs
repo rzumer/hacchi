@@ -104,6 +104,7 @@ impl Emulator {
                 has_printer: settings.has_printer,
                 printer: settings.printer,
                 plotter: settings.plotter,
+                plotter_mode: settings.plotter_mode,
                 has_cassette: settings.has_cassette,
                 has_disk_unit: settings.has_disk_unit,
                 disk_unit_model: settings.disk_unit_model,
@@ -144,6 +145,7 @@ impl Emulator {
             has_printer: self.peripherals.has_printer,
             printer: self.peripherals.printer,
             plotter: self.peripherals.plotter,
+            plotter_mode: self.peripherals.plotter_mode,
             has_cassette: self.peripherals.has_cassette,
             has_32_kb: self.configuration.ram == Ram::Kb32,
             expansion: self.expansion,
@@ -429,6 +431,9 @@ impl Emulator {
         peripherals.has_printer = configuration.is_some();
         peripherals.printer = configuration.unwrap_or(peripherals.printer);
         peripherals.plotter = machine.plotter_port();
+        if let Some(plotter) = machine.plotter() {
+            peripherals.plotter_mode = plotter.mode();
+        }
         peripherals.has_disk_unit = machine.disk_unit().is_some();
         if let Some(unit) = machine.disk_unit() {
             peripherals.disk_unit_model = unit.model();
@@ -488,7 +493,7 @@ impl Emulator {
         let firmware = self.roms.disk_unit().filter(|_| has_disk_unit);
         let Some(machine) = &mut self.machine else { return };
         // The plotter changes ports first, as the printer would take its place on the printer port.
-        machine.set_plotter(peripherals.plotter);
+        machine.set_plotter(peripherals.plotter, peripherals.plotter_mode);
         machine.set_printer(peripherals.has_printer.then_some(peripherals.printer));
         machine.set_disk_unit(
             firmware,
@@ -676,6 +681,7 @@ mod tests {
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::PlotterPort;
     use hacchi::pc8001::SerialRate;
+    use hacchi::plotter::Mode;
     use hacchi::printer::Country;
     use tempfile::{tempdir, TempDir};
 
@@ -728,6 +734,7 @@ mod tests {
             has_printer: true,
             printer: printer::Model::Pc8023A_C.into(),
             plotter: Some(PlotterPort::Pc8011),
+            plotter_mode: Mode::Printer,
             has_cassette: true,
             has_disk_unit: true,
             disk_unit_model: Model::Pc8031_1V,
@@ -844,7 +851,7 @@ mod tests {
     }
 
     /// The plotter takes the printer port, or the parallel port of a PC-8011. It stays turned on, here with its ALARM
-    /// lamp lit, when it changes ports and when the machine is turned off.
+    /// lamp lit, when it changes ports and when the machine is turned off. It is turned off to change its mode.
     #[test]
     fn plotter() {
         use hacchi::clock::MILLISECOND;
@@ -895,6 +902,16 @@ mod tests {
         emulator.load_state(&path);
         assert!(emulator.plotter().unwrap().is_alarm_lit());
         assert_eq!(parallel_port, emulator.settings().plotter);
+
+        // The state also has its mode.
+        draft.peripherals.plotter = parallel_port;
+        draft.peripherals.plotter_mode = Mode::Printer;
+        emulator.apply_settings(&draft);
+        let plotter = emulator.plotter().unwrap();
+        assert!(!plotter.is_alarm_lit() && plotter.mode() == Mode::Printer);
+        emulator.load_state(&path);
+        assert!(emulator.plotter().unwrap().is_alarm_lit());
+        assert_eq!(Mode::Plotter, emulator.settings().plotter_mode);
     }
 
     /// A disk unit is connected to the expansion unit once its firmware is chosen, and stays as it is when the machine

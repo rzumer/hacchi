@@ -8,7 +8,7 @@ use hacchi::pc8001::{
     Configuration, ExpansionUnit, Keyboard, Pc8001, PlotterPort, SerialRate, CPU_FREQUENCY,
     ROM_SOCKETS, SAMPLE_RATE,
 };
-use hacchi::plotter::Wx4671;
+use hacchi::plotter::{Mode, Wx4671};
 use hacchi::printer::{self, Output, Pc8023};
 use hacchi::serial::Link;
 use hacchi::speaker::Speaker;
@@ -315,13 +315,15 @@ impl Machine {
     }
 
     /// Connects the plotter to a port, or disconnects it if there is none. It stays turned on when it goes from one
-    /// port to the other.
-    pub fn set_plotter(&mut self, port: Option<PlotterPort>) {
-        if self.pc8001.plotter_port() == port {
+    /// port to the other, but is turned off and on to change its mode.
+    pub fn set_plotter(&mut self, port: Option<PlotterPort>, mode: Mode) {
+        let is_same_mode = self.plotter().is_none_or(|plotter| plotter.mode() == mode);
+        if self.pc8001.plotter_port() == port && is_same_mode {
             return;
         }
-        let plotter = self.pc8001.disconnect_plotter().unwrap_or_default();
+        let plotter = self.pc8001.disconnect_plotter().filter(|_| is_same_mode);
         if let Some(port) = port {
+            let plotter = plotter.unwrap_or_else(|| Wx4671::new(mode));
             self.pc8001.connect_plotter(port, plotter);
         }
     }

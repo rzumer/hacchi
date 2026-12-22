@@ -5,7 +5,7 @@ use super::ports::{machine_with_pc8011, run, WAIT};
 use super::*;
 use hacchi::cpu::register::SingleRegisterType;
 use hacchi::pc8001::PlotterPort;
-use hacchi::plotter::{Point, Stroke};
+use hacchi::plotter::{Mode, Point, Stroke, Wx4671};
 use hacchi::printer::Pc8023;
 #[cfg(feature = "state")]
 use test_case::test_case;
@@ -136,6 +136,25 @@ fn n_basic_plotter() {
     let points = [(0, 0), (42, 30), (0, 30)].map(|(x, y)| Point { x, y });
     let strokes = points.windows(2).map(|ends| Stroke { start: ends[0], end: ends[1] });
     assert_eq!(strokes.collect::<Vec<_>>(), plotter.take_output());
+}
+
+/// `LLIST` writes a program in printer mode, with a line of text for each of its lines.
+#[ignore]
+#[test]
+fn n_basic_listing() {
+    let mut machine = boot();
+    machine.connect_plotter(PlotterPort::Printer, Wx4671::new(Mode::Printer));
+    type_text(&mut machine, "10 end\n20 end\nllist\n");
+    run_frames(&mut machine, 60 * 30);
+
+    let plotter = machine.plotter().unwrap();
+    assert!(!plotter.is_alarm_lit());
+    // The first line is at 256.8 mm, and the next ones are 10 mm apart.
+    let line = |stroke: &Stroke| (2568 + 99 - stroke.start.y) / 100;
+    let lines: Vec<_> = plotter.take_output().iter().map(line).collect();
+    assert!(lines.is_sorted());
+    assert_eq!(Some(&1), lines.last());
+    assert_eq!(Point { x: 8, y: 2368 }, plotter.pen_position());
 }
 
 /// The plotter is part of the state of the machine, along with the stroke that it is drawing.
