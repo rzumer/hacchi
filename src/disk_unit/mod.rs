@@ -311,7 +311,7 @@ impl Pc8031 {
 
     /// Connects a printer to the printer port.
     pub fn connect_printer(&mut self, configuration: printer::Configuration) {
-        self.printer = Some(Pc8023::selected(configuration));
+        self.printer = Some(Pc8023::new(configuration));
     }
 
     /// Disconnects the printer, along with what it has yet to print.
