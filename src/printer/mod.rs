@@ -130,6 +130,8 @@ pub struct Configuration {
     /// The number of the printer, from 0 to 3, for programs that select one printer out of several: SW2-2 to SW2-4
     /// (p. 36). A printer without a number prints everything that it receives.
     pub device_number: Option<u8>,
+    /// Whether the printer is in the proportional mode when it is turned on, instead of the pica pitch: SW2-5 (p. 37).
+    pub is_initially_proportional: bool,
 }
 
 impl Default for Configuration {
@@ -155,6 +157,7 @@ impl From<Model> for Configuration {
             has_return_feed: false,
             has_slashed_zero: true,
             device_number: None,
+            is_initially_proportional: false,
         }
     }
 }
@@ -498,7 +501,11 @@ impl Pc8023 {
             is_line_feed_requested: false,
             buffer: VecDeque::new(),
             command: Command::None,
-            pitch: Pitch::Pica,
+            pitch: if configuration.is_initially_proportional {
+                Pitch::Proportional
+            } else {
+                Pitch::Pica
+            },
             is_enlarged: false,
             is_enhanced: false,
             is_underlined: false,
@@ -1430,6 +1437,12 @@ mod tests {
         let strikes = print(&mut printer, b"\x1BPI\r")[0].strikes();
         assert!(strikes.len() > 3);
         assert_eq!(1, strikes.iter().filter(|strike| strike.pins == 0b111_1111).count());
+
+        // A switch has the printer begin in this mode.
+        let configuration = Configuration { is_initially_proportional: true, ..Default::default() };
+        let marks = print(&mut printer_of(configuration), b"I\x1BNI\r");
+        assert_eq!(strikes, marks[0].strikes());
+        assert!(!marks[1].is_proportional);
     }
 
     /// An image is a number of columns of dots, as wide as those of the characters. The modes of the characters
