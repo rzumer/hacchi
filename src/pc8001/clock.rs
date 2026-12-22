@@ -33,7 +33,6 @@ pub type VideoClock = Clock<{ clock::period(4 * 315_000_000, 88) }>;
 ///
 /// These counters are never reset, so their outputs only depend on the time elapsed since the machine was powered on.
 /// Their state is unknown at that point, and is taken to be 0 here.
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Divider;
 
 impl Divider {

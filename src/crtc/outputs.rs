@@ -49,7 +49,6 @@ impl Outputs {
 
 /// The color attributes of a character.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Color {
     pub green: bool,
     pub red: bool,

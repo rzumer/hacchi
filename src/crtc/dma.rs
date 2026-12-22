@@ -20,7 +20,6 @@ const FIRST_REQUEST_DELAY: u8 = 20;
 
 /// A row to transfer.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum Fetch {
     /// The first row of the next frame
     FirstRow,
