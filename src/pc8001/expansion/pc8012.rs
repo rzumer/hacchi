@@ -29,7 +29,7 @@
 //! PC-8033.
 
 use super::interrupts::InterruptController;
-use super::ram_card::{RamCard, RamCardSlot};
+use super::ram_card::{RamCard, RamCardJumpers};
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 
 /// The port that enables the PROM.
@@ -39,7 +39,7 @@ const PROM_PORT: u8 = 0xE7;
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8012 {
     pub(super) disk_port: DiskPort,
-    pub(super) ram_cards: Vec<RamCardSlot>,
+    ram_cards: Vec<RamCard>,
     /// The contents of the PROM, which are empty if its socket is.
     #[cfg_attr(feature = "state", serde(skip))]
     pub(super) prom: Vec<u8>,
@@ -49,10 +49,10 @@ pub struct Pc8012 {
 
 impl Pc8012 {
     /// Returns a unit with PC-8012-02 cards that have the given jumpers.
-    pub fn new(ram_cards: impl IntoIterator<Item = RamCard>) -> Self {
+    pub fn new(ram_cards: impl IntoIterator<Item = RamCardJumpers>) -> Self {
         Self {
             disk_port: DiskPort::default(),
-            ram_cards: ram_cards.into_iter().map(RamCardSlot::new).collect(),
+            ram_cards: ram_cards.into_iter().map(RamCard::new).collect(),
             prom: Vec::new(),
             is_prom_enabled: false,
             interrupts: InterruptController::pc8012(),
@@ -63,8 +63,7 @@ impl Pc8012 {
 impl Device for Pc8012 {
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
         // The cards and the 8255 share the data bus, where a low output wins.
-        let port_data = self.disk_port.clock_edge(bus, previous);
-        let mut data = port_data;
+        let mut data = self.disk_port.clock_edge(bus, previous);
         let mut is_rom_killed = false;
         for card in &mut self.ram_cards {
             if let Some(value) = card.clock_edge(bus, previous) {

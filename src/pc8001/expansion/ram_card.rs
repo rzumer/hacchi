@@ -35,29 +35,29 @@ pub const BANKS: u8 = 4;
 /// The jumpers of a PC-8012-02, which choose its bank for reads and for writes, from 0 to 3.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub struct RamCard {
+pub struct RamCardJumpers {
     pub read_bank: u8,
     pub write_bank: u8,
 }
 
-impl RamCard {
-    /// Returns a card whose jumpers both select the given bank.
+impl RamCardJumpers {
+    /// Returns jumpers that both select the given bank.
     pub fn bank(bank: u8) -> Self {
         Self { read_bank: bank, write_bank: bank }
     }
 }
 
-/// A PC-8012-02 in a slot.
+/// A PC-8012-02.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) struct RamCardSlot {
-    pub jumpers: RamCard,
+pub(super) struct RamCard {
+    jumpers: RamCardJumpers,
     ram: Vec<u8>,
     is_readable: bool,
     is_writable: bool,
 }
 
-impl RamCardSlot {
-    pub fn new(jumpers: RamCard) -> Self {
+impl RamCard {
+    pub fn new(jumpers: RamCardJumpers) -> Self {
         assert!(jumpers.read_bank < BANKS && jumpers.write_bank < BANKS, "a card has 4 banks");
         Self { jumpers, ram: vec![0; RAM_SIZE], is_readable: false, is_writable: true }
     }

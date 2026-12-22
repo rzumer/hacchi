@@ -254,13 +254,13 @@ mod tests {
     /// unit has its own.
     #[test]
     fn expansion_proms() {
-        use hacchi::pc8001::{Pc8011ResetMode, RamCard, PC8012_SLOTS, PC8013_SLOTS};
+        use hacchi::pc8001::{Pc8011ResetMode, RamCardJumpers, PC8012_SLOTS, PC8013_SLOTS};
         use std::io::Write;
         let pc8011 =
             Some(Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 0 });
         let pc8012 = Some(Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] });
         let ram_cards = [None; PC8013_SLOTS];
-        let pc8013 = Some(Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards });
+        let pc8013 = Some(Expansion::Pc8013 { ram_card: RamCardJumpers::bank(0), ram_cards });
         for (size, is_valid) in [(0x800, true), (0x1800, true), (0x2000, true), (0x2800, false)] {
             let mut file = tempfile::NamedTempFile::new().unwrap();
             file.write_all(&vec![0x5A; size]).unwrap();

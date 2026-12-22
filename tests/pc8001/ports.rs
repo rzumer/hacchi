@@ -3,8 +3,8 @@
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::{
-    ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCard, SerialRate,
-    PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
+    ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCardJumpers,
+    SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
 };
 use hacchi::printer::{Pc8023, Shape};
 use hacchi::serial::{Link, SerialInputs};
@@ -579,7 +579,7 @@ fn pc8012_ram_card() {
         HALT,
     ];
     let mut ram_cards = [None; PC8012_SLOTS];
-    ram_cards[0] = Some(RamCard::bank(0));
+    ram_cards[0] = Some(RamCardJumpers::bank(0));
     let configuration = Configuration {
         expansion: Some(Expansion::Pc8012 { ram_cards }),
         ..Configuration::default()
@@ -703,7 +703,8 @@ fn pc8011_reset_modes() {
 #[test]
 fn pc8012_prom_after_reset() {
     let pc8012 = Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] };
-    let pc8013 = Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards: [None; PC8013_SLOTS] };
+    let pc8013 =
+        Expansion::Pc8013 { ram_card: RamCardJumpers::bank(0), ram_cards: [None; PC8013_SLOTS] };
     for expansion in [pc8012, pc8013] {
         assert_eq!(0xA5, run_after_reset(expansion, &PROM));
         assert_eq!(0x5A, run_after_reset(expansion, &[]));
@@ -766,7 +767,7 @@ fn pc8012_prom() {
     // The PROM of the PC-8013 is the same, beside its card.
     let units = [
         Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] },
-        Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards: [None; PC8013_SLOTS] },
+        Expansion::Pc8013 { ram_card: RamCardJumpers::bank(0), ram_cards: [None; PC8013_SLOTS] },
     ];
     for expansion in units {
         for (prom, expected) in [(&prom[..], 0xA5), (&[], 0xFF)] {
