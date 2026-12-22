@@ -131,14 +131,14 @@ mod tests {
         let mut rs = RegisterSet::default();
         rs[F] = 0b10101010;
 
-        assert_eq!(true, rs.flag(Flag::S));
-        assert_eq!(false, rs.flag(Flag::Z));
-        assert_eq!(true, rs.flag(Flag::F5));
-        assert_eq!(false, rs.flag(Flag::H));
-        assert_eq!(true, rs.flag(Flag::F3));
-        assert_eq!(false, rs.flag(Flag::PV));
-        assert_eq!(true, rs.flag(Flag::N));
-        assert_eq!(false, rs.flag(Flag::C));
+        assert!(rs.flag(Flag::S));
+        assert!(!rs.flag(Flag::Z));
+        assert!(rs.flag(Flag::F5));
+        assert!(!rs.flag(Flag::H));
+        assert!(rs.flag(Flag::F3));
+        assert!(!rs.flag(Flag::PV));
+        assert!(rs.flag(Flag::N));
+        assert!(!rs.flag(Flag::C));
     }
 
     #[test]
