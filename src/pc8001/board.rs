@@ -161,7 +161,7 @@ impl Board {
             dmac: dma::I8257::default(),
             crtc: crtc::Upd3301::default(),
             video: Video::new(characters),
-            monitor: Monitor::new(),
+            monitor: Monitor::default(),
             serial: SerialInterface::default(),
             calendar: Domain::new(calendar::Upd1990::default()),
             keyboard: Keyboard::default(),

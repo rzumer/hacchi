@@ -47,6 +47,23 @@ pub struct Monitor {
     frame_dots: u32,
 }
 
+impl Default for Monitor {
+    fn default() -> Self {
+        Self {
+            picture: vec![0; Self::WIDTH * Self::HEIGHT],
+            hsync: false,
+            vsync: false,
+            phase: 0.0,
+            period: Self::DOT_FREQUENCY / Self::HORIZONTAL_FREQUENCY,
+            filtered_error: 0.0,
+            filter_dots: 0,
+            is_line_synchronized: false,
+            line: 0,
+            frame_dots: 0,
+        }
+    }
+}
+
 impl Monitor {
     /// The width of the picture in dots.
     pub const WIDTH: usize = 720;
@@ -75,7 +92,8 @@ impl Monitor {
     const DETECTOR_WIDTH: f64 = 4.7e-6;
     /// The time constants of the loop filter in seconds: a capacitor of 1 µF which is charged through 150 kΩ and
     /// 3.3 kΩ, the latter of which lets part of the phase error through at once (AN921). They make the loop resonate
-    /// at 85 Hz with a damping coefficient of 0.8.
+    /// at 85 Hz with a damping ratio of 0.89, whose square is the damping coefficient of 0.8 that AN921 gives
+    /// (equation 8).
     const FILTER_TIME: f64 = 1e-6 * (150e3 + 3.3e3);
     const FILTER_LEAD_TIME: f64 = 1e-6 * 3.3e3;
 
@@ -85,21 +103,6 @@ impl Monitor {
     /// The earliest that VSYNC can start the vertical retrace, in dots. The oscillator follows frequencies that are up
     /// to 22% above its own (Philips), and ignores pulses that come any sooner.
     const VERTICAL_LOCK_PERIOD: u32 = (Self::VERTICAL_PERIOD as f64 / 1.22) as u32;
-
-    pub fn new() -> Self {
-        Self {
-            picture: vec![0; Self::WIDTH * Self::HEIGHT],
-            hsync: false,
-            vsync: false,
-            phase: 0.0,
-            period: Self::DOT_FREQUENCY / Self::HORIZONTAL_FREQUENCY,
-            filtered_error: 0.0,
-            filter_dots: 0,
-            is_line_synchronized: false,
-            line: 0,
-            frame_dots: 0,
-        }
-    }
 
     /// Returns the color of each dot of the picture, from left to right, then from top to bottom.
     pub fn picture(&self) -> &[u8] {
@@ -217,12 +220,6 @@ impl Monitor {
     }
 }
 
-impl Default for Monitor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,7 +262,7 @@ mod tests {
     /// The picture is steady once the oscillators have locked onto regular signals.
     #[test]
     fn lock() {
-        let mut monitor = Monitor::new();
+        let mut monitor = Monitor::default();
         display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
         let expected = Some(MARK - Monitor::LEFT - 2);
         assert!(marks(&monitor).iter().all(|mark| *mark == expected), "{:?}", marks(&monitor));
@@ -280,7 +277,7 @@ mod tests {
         const DELAY: i32 = 20;
         const STEP_LINE: usize = 40;
 
-        let mut monitor = Monitor::new();
+        let mut monitor = Monitor::default();
         display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
         for line in 0..FRAME_LINES {
             let dots = if line == STEP_LINE { LINE_DOTS + DELAY as usize } else { LINE_DOTS };
@@ -306,7 +303,7 @@ mod tests {
     /// The horizontal oscillator runs at its own frequency without HSYNC, so the lines of the signal drift.
     #[test]
     fn no_horizontal_synchronization() {
-        let mut monitor = Monitor::new();
+        let mut monitor = Monitor::default();
         for _ in 0..2 * FRAME_LINES {
             let mut colors = [0; LINE_DOTS];
             colors[MARK] = 7;
@@ -325,7 +322,7 @@ mod tests {
     #[test_case::test_case(300, false; "53 Hz")]
     #[test_case::test_case(200, false; "80 Hz")]
     fn vertical_lock(lines: usize, is_locked: bool) {
-        let mut monitor = Monitor::new();
+        let mut monitor = Monitor::default();
         display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
         let mut tops = vec![];
         for _ in 0..6 {
