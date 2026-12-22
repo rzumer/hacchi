@@ -273,7 +273,25 @@ impl Z80 {
                     }
                     break;
                 }
-                Err(next_state) => state = next_state,
+                Err(next_state) => {
+                    // If another octet has to be fetched, this one is the low octet of a 16-bit operand. It is written
+                    // at once, to the destination of LD instructions with an immediate operand, or to Z for others.
+                    if matches!(state, RootOperand | ExtendedOperand | IndexedOperand) {
+                        use SingleRegisterType::*;
+                        let (prefix, opcode) = (bytes[0], bytes[length - 2]);
+                        let register = match (opcode, prefix) {
+                            (0x01, _) => C,
+                            (0x11, _) => E,
+                            (0x21, 0xDD) => IXL,
+                            (0x21, 0xFD) => IYL,
+                            (0x21, _) => L,
+                            (0x31, _) => SPL,
+                            _ => Z,
+                        };
+                        self.registers[register] = byte;
+                    }
+                    state = next_state;
+                }
             }
         }
 
@@ -368,10 +386,10 @@ impl Z80 {
     /// The RESET line is sampled on every rising edge. Zilog requires it to be active for at least 3 clock cycles.
     /// Shorter pulses can have other effects, such as the [special reset], which are not emulated.
     ///
-    /// The registers that an aborted instruction had yet to write are left unchanged. Some of them can differ from real
-    /// hardware, as they are written at the end of the instruction here. In a simulation of the Visual 6502 project's
-    /// netlist, most arithmetic results are written during the opcode fetch that follows, and each octet of a 16-bit
-    /// load is written as soon as it is read.
+    /// The registers that an aborted instruction has not written yet are left unchanged. Arithmetic results can differ
+    /// from real hardware, as they are written before the end of the instruction here, whereas most of them are written
+    /// during the next opcode fetch in a simulation of the Visual 6502 project's netlist. In the same simulation,
+    /// `IN A,(n)` and `OUT (n),A` write A to W two clock cycles earlier than here, while the operand is fetched.
     ///
     /// [special reset]: https://github.com/redcode/Z80/wiki/Z80-Special-Reset
     async fn run_operation(&mut self) {
