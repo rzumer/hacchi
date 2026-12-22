@@ -5,7 +5,7 @@ use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
 use super::memory::Memory;
 use super::reset::ResetCircuit;
-use super::serial::{SerialInputs, SerialInterface, SerialOutputs, SerialRate};
+use super::serial::SerialInterface;
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{Configuration, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
@@ -16,7 +16,6 @@ use crate::disk_unit::Pc8031;
 use crate::dma;
 use crate::monitor::Monitor;
 use crate::printer::Pc8023;
-use crate::serial::Link;
 use crate::speaker::Speaker;
 
 /// The value read when nothing drives the data bus.
@@ -106,13 +105,13 @@ pub(super) struct Board {
     memory: Memory,
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
-    video: Video,
-    monitor: Monitor,
-    serial: SerialInterface,
+    pub video: Video,
+    pub monitor: Monitor,
+    pub serial: SerialInterface,
     /// The calendar, whose oscillator has its own crystal (X3).
     calendar: Domain<calendar::Upd1990>,
-    keyboard: Keyboard,
-    reset: ResetCircuit,
+    pub keyboard: Keyboard,
+    pub reset: ResetCircuit,
 
     video_clock: VideoClock,
     speaker: Speaker,
@@ -122,7 +121,7 @@ pub(super) struct Board {
     /// The input of the speaker, and the number of clock edges that had elapsed when the speaker last received it.
     is_speaker_on: bool,
     speaker_edges: u64,
-    elapsed_edges: u64,
+    pub elapsed_edges: u64,
 
     /// The outputs of the CPU after the last clock edge. IC39 gates IORQ with RD and WR into IOR and IOW.
     cpu: CpuOutputs,
@@ -140,9 +139,9 @@ pub(super) struct Board {
     control: u8,
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
-    printer: Option<Pc8023>,
+    pub printer: Option<Pc8023>,
     /// The device on the expansion bus, the signals that the board sends it, and those that it drives.
-    expansion: Option<Unit>,
+    pub expansion: Option<Unit>,
     bus_outputs: BusOutputs,
     bus: BusInputs,
 }
@@ -511,18 +510,6 @@ impl Board {
         self.crtc.outputs().vrtc
     }
 
-    pub fn elapsed_edges(&self) -> u64 {
-        self.elapsed_edges
-    }
-
-    pub fn monitor(&self) -> &Monitor {
-        &self.monitor
-    }
-
-    pub fn connect_printer(&mut self, printer: Pc8023) {
-        self.printer = Some(printer);
-    }
-
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
     #[cfg(feature = "state")]
     pub fn ram(&self) -> Vec<u8> {
@@ -542,7 +529,7 @@ impl Board {
                 None => add(0),
             }
         }
-        // So do the PROMs of the expansion unit and the firmware of the disk unit, if any.
+        // The PROMs of the expansion unit and the firmware of the disk unit are ROMs as well.
         if let Some(expansion) = &self.expansion {
             expansion.proms().iter().for_each(|byte| add(*byte));
         }
@@ -575,18 +562,6 @@ impl Board {
         *self = state;
     }
 
-    /// Puts PROMs with the given contents in the sockets of the unit on the expansion bus, if it has them.
-    pub fn set_expansion_proms(&mut self, contents: &[u8]) {
-        if let Some(expansion) = &mut self.expansion {
-            expansion.set_proms(contents);
-        }
-    }
-
-    /// Returns the unit on the expansion bus, if any.
-    pub fn expansion(&mut self) -> Option<&mut Unit> {
-        self.expansion.as_mut()
-    }
-
     /// Returns the port for a mini disk unit of the unit on the expansion bus, if it has one.
     pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
         self.expansion.as_mut().and_then(Unit::disk_port)
@@ -601,50 +576,6 @@ impl Board {
         self.expansion.as_ref().and_then(Unit::disk_port_ref).and_then(DiskPort::disk_unit_ref)
     }
 
-    pub fn disconnect_printer(&mut self) -> Option<Pc8023> {
-        self.printer.take().map(Pc8023::unplugged)
-    }
-
-    pub fn printer(&mut self) -> Option<&mut Pc8023> {
-        self.printer.as_mut()
-    }
-
-    pub fn set_serial_inputs(&mut self, inputs: SerialInputs) {
-        self.serial.set_connector(inputs);
-    }
-
-    pub fn serial_outputs(&self) -> SerialOutputs {
-        self.serial.connector_outputs()
-    }
-
-    pub fn set_serial_link(&mut self, link: Option<Link>) {
-        self.serial.set_link(link);
-    }
-
-    pub fn serial_link(&mut self) -> Option<&mut Link> {
-        self.serial.link()
-    }
-
-    pub fn serial_rate(&self) -> SerialRate {
-        self.serial.connector_rate()
-    }
-
-    pub fn set_serial_rate(&mut self, rate: SerialRate) {
-        self.serial.set_connector_rate(rate);
-    }
-
-    pub fn tape_output(&self) -> bool {
-        self.serial.tape_output()
-    }
-
-    pub fn set_tape_input(&mut self, level: bool) {
-        self.serial.set_tape_input(level);
-    }
-
-    pub fn is_tape_motor_on(&self) -> bool {
-        self.serial.is_motor_on()
-    }
-
     pub fn speaker(&mut self) -> &mut Speaker {
         self.update_speaker();
         &mut self.speaker
@@ -656,18 +587,6 @@ impl Board {
         let edges = self.elapsed_edges - self.speaker_edges;
         self.speaker.drive(self.is_speaker_on, edges * CPU_EDGE);
         self.speaker_edges = self.elapsed_edges;
-    }
-
-    pub fn is_picture_complete(&self) -> bool {
-        self.video.is_vertical_retrace()
-    }
-
-    pub fn keyboard(&mut self) -> &mut Keyboard {
-        &mut self.keyboard
-    }
-
-    pub fn set_reset_button(&mut self, is_pressed: bool) {
-        self.reset.set_button(is_pressed);
     }
 }
 
