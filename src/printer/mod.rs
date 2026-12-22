@@ -119,6 +119,9 @@ pub struct Configuration {
     pub form_length: FormLength,
     /// Whether DC1 selects the printer and DC3 deselects it: SW1-5 (p. 34).
     pub has_selection_codes: bool,
+    /// Whether LF (line feed), VT (vertical tab), FF (form feed) and US (unit separator) print the line that waits, as
+    /// CR (carriage return) does: SW1-7 (p. 35).
+    pub are_feeds_print_commands: bool,
 }
 
 impl Default for Configuration {
@@ -134,7 +137,13 @@ impl From<Model> for Configuration {
             Model::Pc8023 => Country::Japan,
             Model::Pc8023A_C => Country::UnitedStates,
         };
-        Self { model, country, form_length: FormLength::Lines66, has_selection_codes: true }
+        Self {
+            model,
+            country,
+            form_length: FormLength::Lines66,
+            has_selection_codes: true,
+            are_feeds_print_commands: false,
+        }
     }
 }
 
@@ -716,10 +725,17 @@ impl Pc8023 {
 
     /// Reads a code that feeds the paper: LF (line feed), VT (vertical tab), FF (form feed) or US (unit separator).
     ///
-    /// It is ignored while a line waits for its print command, according to the manual for Apple users for FF (p. 34), to
-    /// that of the C.Itoh 8510A for VT, FF and US (User's Manual, 1982, pp. 41-43), and to the firmware of the 8510S, a
-    /// later model, for LF.
+    /// In the logical-seeking mode, a switch makes these codes print the line first (pp. 38-39). NEC's manual does not
+    /// name US among them, but that of the C.Itoh 8510A does (User's Manual, 1982, p. 43).
+    ///
+    /// Otherwise, they are ignored while a line waits for its print command, according to the manual for Apple users
+    /// for FF (p. 34), to that of the 8510A for VT, FF and US (pp. 41-43), and to the firmware of the 8510S, a later
+    /// model, for LF.
     fn read_feed(&mut self, feed: impl FnOnce(&mut Self)) {
+        if self.configuration.are_feeds_print_commands && !self.is_incremental {
+            self.print_line();
+            self.x = self.margin;
+        }
         if self.line.is_empty() {
             feed(self);
         }
@@ -1595,6 +1611,21 @@ mod tests {
             let y = printer.y;
             print(&mut printer, &[b"\x1B[A", feed].concat());
             assert!(printer.y > y);
+        }
+    }
+
+    /// A switch makes the codes that feed the paper print the line that waits first, with the paper where it was.
+    #[test]
+    fn printing_feeds() {
+        let configuration = Configuration { are_feeds_print_commands: true, ..Default::default() };
+        let feeds = [(b"\n".as_slice(), 1), (b"\x0B", 6), (b"\x0C", 66), (b"\x1F\x13", 3)];
+        for (feed, lines) in feeds {
+            let mut printer = printer_of(configuration);
+            let marks = print(&mut printer, &[b"\x1BL002A", feed, b"B\r"].concat());
+            assert_eq!(vec![(b'A', 2, 0), (b'B', 2, lines)], characters(&marks));
+            // The head stays where it is in the incremental mode.
+            let marks = print(&mut printer, &[b"\x1BL000\x1B[A", feed, b"B"].concat());
+            assert_eq!([0, 1], [characters(&marks)[0].1, characters(&marks)[1].1]);
         }
     }
 
