@@ -137,8 +137,8 @@ impl Emulator {
         }
     }
 
-    /// Applies the settings that the user has accepted. The machine starts again if a ROM image, its RAM or its
-    /// expansion unit has changed. Returns whether all of them could be applied.
+    /// Applies the settings that the user has accepted. The machine starts again if a ROM image, its RAM, its
+    /// expansion unit or its disk unit has changed. Returns whether all of them could be applied.
     pub fn apply_settings(&mut self, draft: &SettingsDraft) -> bool {
         let mut errors = Vec::new();
         let mut is_changed = false;
@@ -162,12 +162,18 @@ impl Emulator {
             Configuration { ram: draft.ram, expansion: draft.expansion.expansion() };
         is_changed |= configuration != self.configuration;
         self.configuration = configuration;
+        // N-BASIC and DISK BASIC only set up the disk unit when they start, so the machine must restart if it changes.
+        let (old, new) = (self.peripherals, draft.peripherals);
+        is_changed |= new.has_disk_unit != old.has_disk_unit
+            || new.has_disk_unit
+                && (new.disk_unit_model != old.disk_unit_model
+                    || new.has_disk_unit_expansion != old.has_disk_unit_expansion);
+        self.peripherals = new;
         if is_changed {
             self.power_on();
+        } else {
+            self.connect_peripherals();
         }
-
-        self.peripherals = draft.peripherals;
-        self.connect_peripherals();
 
         if !errors.is_empty() {
             self.error = Some(errors.join("\n"));
@@ -683,6 +689,35 @@ mod tests {
         assert!(emulator.apply_settings(&without_expansion));
         assert!(emulator.disk_unit().is_none());
         assert_eq!(without_expansion, emulator.settings_draft());
+    }
+
+    /// The machine starts again when the drives of the disk unit change, with the disks that were in them, but not when
+    /// a printer is connected.
+    #[test]
+    fn restart() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        // The program turns on the motor of the cassette recorder: LD A, 8; OUT (0x30), A; HALT
+        let mut rom = [0; N_BASIC_SIZE];
+        rom[..5].copy_from_slice(&[0x3E, 0x08, 0xD3, 0x30, 0x76]);
+        let disk = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
+        emulator.open_files([file(&directory, "program.rom", &rom), disk]);
+        let is_motor_on =
+            |emulator: &Emulator| emulator.machine.as_ref().unwrap().is_tape_motor_on();
+        emulator.is_turbo = true;
+        while !is_motor_on(&emulator) {
+            emulator.run(Keyboard::default());
+        }
+
+        let mut draft = emulator.settings_draft();
+        draft.peripherals.has_printer ^= true;
+        assert!(emulator.apply_settings(&draft));
+        assert!(is_motor_on(&emulator));
+        draft.peripherals.has_disk_unit_expansion = true;
+        assert!(emulator.apply_settings(&draft));
+        assert!(!is_motor_on(&emulator));
+        assert_eq!(4, emulator.disk_unit().unwrap().drive_count());
+        assert!(drive(&mut emulator, 0).disk().is_some());
     }
 
     /// The disks in the drives are restored at launch, with their protection from writes, unless their images
