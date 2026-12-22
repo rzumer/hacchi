@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 /// Returns the character of Unicode that is nearest to that of a code in the given character set.
 ///
 /// The character set of the PC-8023 is that of the PC-8001: JIS X 0201, which is ASCII with a yen sign in place of
-/// the backslash and katakana from A1h to DFh, with graphic characters around the katakana. The PC-8023A-C has ASCII,
-/// and Greek letters and signs in place of the katakana.
+/// the backslash and katakana from A1h to DFh, with graphic characters around the katakana. The PC-8023A-C has Greek
+/// letters and signs in place of the katakana. The country replaces some of the characters of ASCII.
 fn character(character_set: CharacterSet, code: u8) -> Option<char> {
     const BLOCKS: [char; 32] = [
         '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '┼', '┴', '┬',
@@ -29,8 +29,11 @@ fn character(character_set: CharacterSet, code: u8) -> Option<char> {
     const CHARACTERS: &str =
         "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ\
                               まみむめもやゆよらりるれろわん";
-    match (character_set.model, character_set.script, code) {
-        (Model::Pc8023, _, b'\\') => Some('¥'),
+    let configuration = character_set.configuration;
+    if let Some(character) = configuration.country.character(code) {
+        return Some(character);
+    }
+    match (configuration.model, character_set.script, code) {
         (_, _, 0x20..=0x7E) => Some(char::from(code)),
         (_, _, 0x80..=0x9F) => Some(BLOCKS[usize::from(code - 0x80)]),
         (_, Script::Hiragana, _) if Pc8023::HIRAGANA.contains(&code) => {
@@ -203,12 +206,12 @@ impl Paper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hacchi::printer::Shape;
+    use hacchi::printer::{Configuration, Shape};
 
     pub(super) fn mark(shape: Shape, column: u32, y: i32) -> Mark {
         Mark {
             shape,
-            character_set: Model::Pc8023.into(),
+            character_set: Configuration::default().into(),
             x: column * 816,
             y,
             dot_width: 102,
@@ -225,13 +228,15 @@ mod tests {
             codes.iter().filter_map(|code| character(character_set, *code)).collect()
         };
         let codes = [b'A', b'\\', 0x87, 0xB1, 0xE8, 0xF1, 0xFF];
-        assert_eq!("A¥█ｱ♠円", text(Model::Pc8023.into(), &codes));
-        assert_eq!("A\\█³♠┄", text(Model::Pc8023A_C.into(), &codes));
+        let japanese = CharacterSet::from(Configuration::default());
+        let western = CharacterSet::from(Configuration::from(Model::Pc8023A_C));
+        assert_eq!("A¥█ｱ♠円", text(japanese, &codes));
+        assert_eq!("A\\█³♠┄", text(western, &codes));
 
-        let hiragana = CharacterSet { model: Model::Pc8023, script: Script::Hiragana };
+        let hiragana = CharacterSet { script: Script::Hiragana, ..japanese };
         assert_eq!("A･をーあんﾞ", text(hiragana, &[b'A', 0xA5, 0xA6, 0xB0, 0xB1, 0xDD, 0xDE]));
         let greek = [0xA1, 0xC0, 0xDA, 0xDB, 0xDC, 0xDF];
-        assert_eq!("≥αχ°⁰μ", text(Model::Pc8023A_C.into(), &greek));
+        assert_eq!("≥αχ°⁰μ", text(western, &greek));
     }
 
     /// A dot darkens the paper where the head struck it, a quarter of an inch from the edges of the sheet.

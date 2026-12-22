@@ -278,10 +278,10 @@ impl Pc8001 {
         self.board.disk_unit()
     }
 
-    /// Connects a printer of the given model to the machine. Without one, the BUSY signal reads as active, and N-BASIC
+    /// Connects a printer to the machine. Without one, the BUSY signal reads as active, and N-BASIC
     /// waits forever when it has something to print.
-    pub fn connect_printer(&mut self, model: printer::Model) {
-        self.board.connect_printer(model);
+    pub fn connect_printer(&mut self, configuration: printer::Configuration) {
+        self.board.connect_printer(configuration);
     }
 
     /// Disconnects the printer, along with what it has yet to print.

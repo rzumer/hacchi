@@ -184,7 +184,7 @@ impl Document {
 mod tests {
     use super::super::tests::mark;
     use super::*;
-    use hacchi::printer::{Mark, Model, Script};
+    use hacchi::printer::{Configuration, Mark, Model, Script};
     use std::io::Read;
 
     /// Returns the contents of the streams of a PDF document.
@@ -206,7 +206,10 @@ mod tests {
     #[test]
     fn document() {
         let hiragana = Mark {
-            character_set: CharacterSet { model: Model::Pc8023, script: Script::Hiragana },
+            character_set: CharacterSet {
+                configuration: Configuration::default(),
+                script: Script::Hiragana,
+            },
             ..mark(Shape::Character(0xB1), 3, 0)
         };
         let mut paper = Paper::new();
@@ -215,7 +218,10 @@ mod tests {
             mark(Shape::Character(b'!'), 0, 0),
             mark(Shape::Dots(1), 0, 11 * 144),
             hiragana,
-            Mark { character_set: Model::Pc8023A_C.into(), ..mark(Shape::Character(b'\\'), 4, 0) },
+            Mark {
+                character_set: Configuration::from(Model::Pc8023A_C).into(),
+                ..mark(Shape::Character(b'\\'), 4, 0)
+            },
         ]);
 
         let pdf = paper.pdf();
