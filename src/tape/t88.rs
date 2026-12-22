@@ -16,6 +16,8 @@ pub enum T88Error {
     Truncated,
     /// The data is recorded in a way that the PC-8001 cannot read: only 600 baud, 8 bits without parity are supported.
     Unsupported,
+    /// The tape lasts for more than 90 minutes.
+    TooLong,
 }
 
 impl fmt::Display for T88Error {
@@ -26,6 +28,7 @@ impl fmt::Display for T88Error {
             T88Error::Unsupported => {
                 "its data is not recorded at 600 baud with 8 bits and no parity"
             }
+            T88Error::TooLong => "it lasts for more than 90 minutes",
         })
     }
 }
@@ -86,7 +89,12 @@ impl Tape {
             if start > time {
                 areas.push(Area::Blank(start - time));
             }
-            time = start.max(time) + area.ticks();
+            time = start.max(time).saturating_add(area.ticks());
+            // The duration in a damaged tag can be up to 10 days, whose signal does not fit in memory. The time is
+            // rounded down to a second, since a tape can be slightly longer once its intervals are rounded to ticks.
+            if time / 4800 > Self::MAX_DURATION {
+                return Err(T88Error::TooLong);
+            }
             areas.push(area);
         }
 
@@ -171,6 +179,18 @@ mod tests {
         assert_eq!(Ok(Tape::from_areas(&expected)), Tape::from_t88(&example));
     }
 
+    /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes.
+    #[test]
+    fn long_silence() {
+        const MINUTE: u32 = 60 * 4800;
+
+        let areas = [Area::Blank(20 * MINUTE), Area::Space(400), Area::Blank(30 * MINUTE)];
+        let tape = Tape::from_areas(&areas);
+        assert_same_areas(&areas, &tape.areas());
+        let tape = Tape::from_t88(&tape.to_t88()).unwrap();
+        assert_eq!(20 * 60 * u64::from(Tape::RATE), tape.intervals()[0]);
+    }
+
     #[test]
     fn t88_errors() {
         assert_eq!(Err(T88Error::Header), Tape::from_t88(b"PC-8801 Tape Image"));
@@ -181,5 +201,16 @@ mod tests {
         let data_type = image.windows(2).position(|bytes| bytes == [0xCC, 0x00]).unwrap();
         image[data_type + 1] = 0x01;
         assert_eq!(Err(T88Error::Unsupported), Tape::from_t88(&image));
+
+        // Tags whose start or duration is damaged.
+        let too_long = (Tape::MAX_DURATION + 1) * 4800;
+        for id in [BLANK, SPACE, MARK] {
+            for (start, duration) in [(0, u32::MAX), (u32::MAX, 1), (0, too_long)] {
+                let mut image = HEADER.to_vec();
+                image.extend([id.to_le_bytes(), [8, 0]].concat());
+                image.extend([start.to_le_bytes(), duration.to_le_bytes()].concat());
+                assert_eq!(Err(T88Error::TooLong), Tape::from_t88(&image));
+            }
+        }
     }
 }

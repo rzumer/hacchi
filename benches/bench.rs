@@ -192,14 +192,15 @@ fn bench_tape(c: &mut Criterion) {
         machine.run_frame_with(|machine| {
             let cycles = machine.elapsed_cycles();
             let (motor, output) = (machine.is_tape_motor_on(), machine.tape_output());
-            machine.set_tape_input(recorder.advance((cycles - last) as u32, motor, output));
+            machine.set_tape_input(recorder.advance(cycles - last, motor, output));
             last = cycles;
         });
     }
 
     let mut machine = create_pc8001(None, LOOP);
     // Two minutes of a tone of 2400 Hz, which is more than the benchmark plays.
-    let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::RATE / 4800; 2 * 60 * 4800]));
+    let mut recorder =
+        Recorder::new(Tape::from_intervals(vec![(Tape::RATE / 4800).into(); 2 * 60 * 4800]));
     recorder.set_mode(Mode::Play);
     let start = machine.elapsed_cycles();
     run_frame(&mut machine, &mut recorder);

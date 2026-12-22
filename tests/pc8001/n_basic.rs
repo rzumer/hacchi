@@ -468,7 +468,7 @@ fn run_recorder(machine: &mut Pc8001, recorder: &mut hacchi::tape::Recorder) {
     let mut last = 0;
     run_tape(machine, |machine, time| {
         let (motor, output) = (machine.is_tape_motor_on(), machine.tape_output());
-        let input = recorder.advance((time - last) as u32, motor, output);
+        let input = recorder.advance(time - last, motor, output);
         machine.set_tape_input(input);
         last = time;
     });

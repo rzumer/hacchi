@@ -195,14 +195,14 @@ impl Tape {
                 let position = (threshold - last_filtered) / (filtered - last_filtered);
                 let time = (index as f64 - 1.0 + position.clamp(0.0, 1.0)) * period;
                 let edge = (time * f64::from(Self::RATE)).round().max(0.0) as u64;
-                *intervals.last_mut().unwrap() = (edge - last_edge) as u32;
+                *intervals.last_mut().unwrap() = edge - last_edge;
                 intervals.push(0);
                 last_edge = edge;
             }
         }
         let end = (data.len() / (encoding.bytes * encoding.channels)) as f64 * period;
         let end = (end * f64::from(Self::RATE)).round() as u64;
-        *intervals.last_mut().unwrap() = end.saturating_sub(last_edge) as u32;
+        *intervals.last_mut().unwrap() = end.saturating_sub(last_edge);
 
         Ok(Self { intervals })
     }
@@ -216,7 +216,7 @@ impl Tape {
 
         // The times at which the signal changes, in seconds, from the first rising edge on.
         let mut edges = self.intervals.iter().scan(0u64, |time, interval| {
-            *time += u64::from(*interval);
+            *time += interval;
             Some(*time as f64 / f64::from(Self::RATE))
         });
         let mut next_edge = edges.next();
@@ -309,7 +309,7 @@ mod tests {
                 pairs.skip(1).map(|(expected, interval)| expected.abs_diff(*interval)).max();
             // The capacitors move each edge by a time that depends on what precedes it, by up to 60 µs or so, and the
             // recording locates it to within a sample. Tones differ by 208 µs, which leaves a wide margin.
-            let tolerance = Tape::RATE / rate + Tape::RATE * 6 / 100_000;
+            let tolerance = u64::from(Tape::RATE / rate + Tape::RATE * 6 / 100_000);
             assert!(error.unwrap() < tolerance, "{rate} Hz: {error:?}");
         }
     }
@@ -357,6 +357,23 @@ mod tests {
         // The signal settles around 0 after the capacitor, so its swing is twice its amplitude at first.
         assert_eq!(1, Tape::from_wav(&file(3, 1, 32, &wave(0.05))).unwrap().intervals().len());
         assert!(Tape::from_wav(&file(3, 1, 32, &wave(0.2))).unwrap().intervals().len() > 190);
+    }
+
+    /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes, before and after an edge.
+    #[test]
+    fn long_silence() {
+        const RATE: u32 = 2000;
+        const SECONDS: u32 = 20 * 60;
+
+        let length = (RATE * SECONDS) as usize;
+        let mut recording = file(1, 1, 8, &[vec![0x80; length], vec![0x00; length]].concat());
+        recording[24..28].copy_from_slice(&RATE.to_le_bytes());
+        let tape = Tape::from_wav(&recording).unwrap();
+        let duration = u64::from(SECONDS) * u64::from(Tape::RATE);
+        assert_eq!(2 * duration, tape.duration());
+        assert_eq!(2, tape.intervals().len());
+        // The edge is located to within a sample.
+        assert!(tape.intervals()[0].abs_diff(duration) <= u64::from(Tape::RATE.div_ceil(RATE)));
     }
 
     #[test]

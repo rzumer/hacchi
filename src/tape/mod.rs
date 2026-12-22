@@ -44,7 +44,7 @@ impl std::error::Error for FileError {}
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tape {
     /// The durations for which the signal is alternately low and high, starting with low, in units of [`Tape::RATE`].
-    intervals: Vec<u32>,
+    intervals: Vec<u64>,
 }
 
 /// An area of a tape.
@@ -65,8 +65,11 @@ impl Tape {
     /// The signal of its cassette interface only changes every 832 units, or a multiple of that.
     pub const RATE: u32 = 3_993_600;
 
+    /// The maximum duration of a tape in seconds, which is that of one side of a C-180 cassette.
+    const MAX_DURATION: u32 = 90 * 60;
+
     /// The duration of a tick of the T88 format, which is half a period of 2400 Hz.
-    const TICK: u32 = Self::RATE / 4800;
+    const TICK: u64 = Self::RATE as u64 / 4800;
     /// The number of ticks in a bit at 600 baud, and in a byte with its start bit and 2 stop bits.
     const BIT_TICKS: usize = 8;
     const BYTE_TICKS: usize = 11 * Self::BIT_TICKS;
@@ -85,18 +88,18 @@ impl Tape {
 
     /// Returns a tape whose signal is alternately low and high for the given durations, starting with low, in units
     /// of [`Tape::RATE`].
-    pub fn from_intervals(intervals: Vec<u32>) -> Self {
+    pub fn from_intervals(intervals: Vec<u64>) -> Self {
         Self { intervals }
     }
 
     /// Returns the durations for which the signal is alternately low and high, starting with low.
-    pub fn intervals(&self) -> &[u32] {
+    pub fn intervals(&self) -> &[u64] {
         &self.intervals
     }
 
     /// Returns the duration of the tape in units of [`Tape::RATE`].
     pub fn duration(&self) -> u64 {
-        self.intervals.iter().map(|interval| u64::from(*interval)).sum()
+        self.intervals.iter().sum()
     }
 
     /// Returns a tape on which the given areas are recorded, with the signal that the PC-8001 makes for them.
@@ -237,10 +240,10 @@ pub struct Recorder {
     mode: Mode,
     /// The position of the head: the interval of the tape that it is on, and the time since the beginning of it.
     interval: usize,
-    time: u32,
+    time: u64,
     /// While recording, the intervals of the tape that the head has yet to reach, from the farthest one to the next
     /// one, and the level of the next one. The recording replaces them as it goes.
-    ahead: Vec<u32>,
+    ahead: Vec<u64>,
     is_ahead_high: bool,
     /// Whether something was recorded since the tape was put in the recorder.
     is_modified: bool,
@@ -260,7 +263,7 @@ impl Recorder {
     }
 
     /// Puts the intervals that a recording has not reached back after those that it has made.
-    fn join(intervals: &mut Vec<u32>, ahead: &[u32], is_ahead_high: bool) {
+    fn join(intervals: &mut Vec<u64>, ahead: &[u64], is_ahead_high: bool) {
         let Some((next, rest)) = ahead.split_last() else {
             return;
         };
@@ -276,8 +279,7 @@ impl Recorder {
     /// Returns the time that the tape takes to reach its current position from its beginning, in units of
     /// [`Tape::RATE`].
     pub fn position(&self) -> u64 {
-        let intervals = self.tape.intervals.iter().take(self.interval);
-        intervals.map(|interval| u64::from(*interval)).sum::<u64>() + u64::from(self.time)
+        self.tape.intervals.iter().take(self.interval).sum::<u64>() + self.time
     }
 
     /// Goes back to the beginning of the tape, and stops.
@@ -330,7 +332,7 @@ impl Recorder {
 
     /// Lets time pass, in units of [`Tape::RATE`], with the given state of the motor control and of the signal that
     /// the computer sends. Returns the signal that the recorder sends to the computer.
-    pub fn advance(&mut self, duration: u32, is_motor_on: bool, input: bool) -> bool {
+    pub fn advance(&mut self, duration: u64, is_motor_on: bool, input: bool) -> bool {
         if !is_motor_on {
             return false;
         }
@@ -409,7 +411,7 @@ mod tests {
         // then 9 bits of the lower tone, between the higher tone of the marks and of its own stop bits.
         let expected = [vec![0, 2, 1, 1], vec![2; 36], vec![1; 16 + 4]].concat();
         assert_eq!(expected, ticks);
-        assert_eq!(u64::from(96 * Tape::TICK), tape.duration());
+        assert_eq!(96 * Tape::TICK, tape.duration());
     }
 
     /// Asserts that areas are the same, but for the tick where a tone begins or ends. That depends on the level of the
