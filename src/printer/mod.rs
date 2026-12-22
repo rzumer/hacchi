@@ -127,6 +127,9 @@ pub struct Configuration {
     pub has_return_feed: bool,
     /// Whether the zero has a slash: SW2-1 (p. 35).
     pub has_slashed_zero: bool,
+    /// The number of the printer, from 0 to 3, for programs that select one printer out of several: SW2-2 to SW2-4
+    /// (p. 36). A printer without a number prints everything that it receives.
+    pub device_number: Option<u8>,
 }
 
 impl Default for Configuration {
@@ -151,6 +154,7 @@ impl From<Model> for Configuration {
             are_feeds_print_commands: false,
             has_return_feed: false,
             has_slashed_zero: true,
+            device_number: None,
         }
     }
 }
@@ -373,6 +377,8 @@ pub struct Pc8023 {
     /// selected.
     is_selected: bool,
     is_paused: bool,
+    /// Whether the printer prints what it receives. If it has a number, it only does once a program selects it.
+    is_addressed: bool,
     /// Whether the LF switch was pressed and the printer has yet to act on it.
     is_line_feed_requested: bool,
     /// The bytes that were received and that the printer has yet to read.
@@ -488,6 +494,7 @@ impl Pc8023 {
             full_time_left: 0,
             is_selected: false,
             is_paused: false,
+            is_addressed: configuration.device_number.is_none(),
             is_line_feed_requested: false,
             buffer: VecDeque::new(),
             command: Command::None,
@@ -686,6 +693,7 @@ impl Pc8023 {
     /// Reads a byte that is not part of a command: a character or a function code (pp. 38-42).
     fn read_code(&mut self, byte: u8) {
         match byte {
+            _ if !self.is_addressed && !matches!(byte, Self::ESCAPE | Self::DESELECT) => {}
             // The carriage return is the print command.
             Self::CARRIAGE_RETURN => {
                 self.print_line();
@@ -757,8 +765,18 @@ impl Pc8023 {
     }
 
     /// Reads the byte that follows ESC (pp. 45-51).
+    ///
+    /// ESC a to ESC d select the printer with the number 0 to 3, and ESC ` ends the selection of every printer (pp.
+    /// 50-51). Until its number is selected, a printer that has one receives data without printing them (Apple Users,
+    /// p. 32), so it stays ready. As in the firmware of the 8510S, a later model, it then only reads these codes and
+    /// DC3, and keeps the line that waits.
     fn read_escape(&mut self, byte: u8) {
         match byte {
+            b'`' if self.configuration.device_number.is_some() => self.is_addressed = false,
+            b'a'..=b'd' if self.configuration.device_number == Some(byte - b'a') => {
+                self.is_addressed = true;
+            }
+            _ if !self.is_addressed => {}
             b'N' => self.pitch = Pitch::Pica,
             b'E' => self.pitch = Pitch::Elite,
             b'Q' => self.pitch = Pitch::Condensed,
@@ -798,8 +816,7 @@ impl Pc8023 {
                 self.command =
                     Command::Tabs { is_setting: byte == b'(', stops: vec![], digits: vec![] };
             }
-            // The other codes do nothing. Among them are those that select one printer out of several, which SW2-2
-            // turns off.
+            // The other codes do nothing.
             _ => {}
         }
     }
@@ -1189,6 +1206,35 @@ mod tests {
         assert!(!printer.is_selected() && printer.is_busy());
         printer.press_select();
         assert!(print(&mut printer, b"\r").is_empty());
+    }
+
+    /// A printer with a number discards what it receives until a program selects this number, but stays ready. The
+    /// codes that select one do nothing on a printer without a number.
+    #[test]
+    fn device_number() {
+        // ESC b does not end the selection of another printer, but ESC ` does.
+        const DATA: &[u8] = b"\n\x0EA\r\x1BcB\r\x1BbC\x1B`D\r\x1BcE\r\x1BbF\r\x1B`";
+        let everything =
+            [(b'A', 0, 1), (b'B', 0, 1), (b'C', 0, 1), (b'D', 2, 1), (b'E', 0, 1), (b'F', 0, 1)];
+        let expected = [
+            (None, everything.as_slice()),
+            (Some(0), &[]),
+            (Some(1), &[(b'C', 0, 0), (b'F', 1, 0)]),
+            (Some(2), &[(b'B', 0, 0), (b'C', 0, 0), (b'E', 1, 0), (b'F', 0, 0)]),
+        ];
+        for (device_number, expected) in expected {
+            let configuration = Configuration { device_number, ..Default::default() };
+            let mut printer = printer_of(configuration);
+            let marks = print(&mut printer, DATA);
+            let mut marks = characters(&marks);
+            marks.sort();
+            assert_eq!(expected, marks);
+            // DC3 still deselects the printer.
+            assert!(printer.is_selected() && !printer.is_busy());
+            printer.advance(PERIOD, Pc8023::DESELECT, false);
+            printer.advance(PERIOD, Pc8023::DESELECT, true);
+            assert!(!printer.is_selected());
+        }
     }
 
     /// Characters are only printed once a print command follows them, at 100 per second. The carriage return does
