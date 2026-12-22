@@ -386,6 +386,37 @@ fn head_load_and_write_enable() {
     assert!((0.30..0.33).contains(&seconds), "{seconds} s");
 }
 
+/// A seek unloads the head, so that the next command takes longer by the head load time. This is 48 ms with the values
+/// of Specify of the PC-8031-2W, whose last byte, 19, gives 12 units of 4 ms at 4 MHz.
+#[test]
+fn head_unload_during_seek() {
+    let mut system = System::new();
+    system.ready();
+    // Reads an ID field, and returns the time that it takes in milliseconds.
+    let read_id = |system: &mut System| {
+        let start = system.clocks;
+        system.command(&[0x4A, 0x00]);
+        system.result();
+        (system.clocks - start) as f64 / 4000.0
+    };
+    // An ID field passes under the head every 12 ms at most, except around the index hole.
+    let is_loaded = |milliseconds: f64| milliseconds < 25.0;
+    assert!(!is_loaded(read_id(&mut system)));
+    assert!(is_loaded(read_id(&mut system)));
+    assert!(system.fdc.head_load());
+
+    system.command(&[0x0F, 0x00, 1]);
+    system.run_until(0.001, |system| !system.fdc.head_load());
+    assert_eq!(vec![0x20, 1], system.sense_interrupt());
+    let milliseconds = read_id(&mut system);
+    assert!((46.0..75.0).contains(&milliseconds), "{milliseconds} ms");
+
+    // The head is still loaded after a seek to the same cylinder.
+    system.command(&[0x0F, 0x00, 1]);
+    assert_eq!(vec![0x20, 1], system.sense_interrupt());
+    assert!(is_loaded(read_id(&mut system)));
+}
+
 /// Format records a track that the controller reads back, like the firmware of the PC-8031-2W does.
 #[test]
 fn format() {
