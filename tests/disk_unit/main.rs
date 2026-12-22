@@ -99,7 +99,7 @@ fn printer() {
     // Printing the line takes well under a second.
     for _ in 0..8_000_000 {
         unit.clock_edge();
-        shapes.extend(unit.printer().unwrap().take_output().iter().map(|mark| mark.shape));
+        shapes.extend(unit.printer().unwrap().take_output().marks.iter().map(|mark| mark.shape));
     }
     assert_eq!(vec![Shape::Character(b'A')], shapes);
 }

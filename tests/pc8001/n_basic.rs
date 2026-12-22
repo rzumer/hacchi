@@ -364,7 +364,7 @@ fn n_basic_printer() {
 
     let character = Pc8023::UNITS_PER_INCH / 10;
     let line = i32::try_from(Pc8023::LINE_SPACING).unwrap();
-    let marks = machine.printer().unwrap().take_output();
+    let marks = machine.printer().unwrap().take_output().marks;
     let marks: Vec<_> =
         marks.iter().map(|mark| (mark.shape, mark.x / character, mark.y / line)).collect();
     // The spaces around the number leave no mark.

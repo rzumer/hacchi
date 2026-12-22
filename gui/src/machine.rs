@@ -269,7 +269,7 @@ impl Machine {
     /// Removes and returns what the printer on a port has printed since the last call, and whether these are the first
     /// marks of another printer than before.
     pub fn take_printed(&mut self, port: PrinterPort) -> (Vec<Mark>, bool) {
-        let marks = self.printer(port).map(Pc8023::take_output).unwrap_or_default();
+        let marks = self.printer(port).map(Pc8023::take_output).unwrap_or_default().marks;
         let is_new = !marks.is_empty() && std::mem::take(&mut self.are_printers_new[port as usize]);
         (marks, is_new)
     }

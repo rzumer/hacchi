@@ -243,6 +243,7 @@ pub struct Mark {
 
 /// The pins that strike the paper at a position of the head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Strike {
     /// The position of the head, in [`Pc8023::UNITS_PER_INCH`] from the left end of the line.
     pub x: u32,
@@ -256,6 +257,18 @@ impl Strike {
     /// The distance between two pins, in [`Pc8023::FEED_UNITS_PER_INCH`]. A line spacing of 2/144 inch is that of
     /// one dot (p. 22).
     pub const PIN_SPACING: i32 = 2;
+}
+
+/// What a printer has made since its output was last taken.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Output {
+    /// The time since the output was last taken.
+    pub duration: Duration,
+    /// The strikes, from the first to the last, with the time of each one since the output was last taken.
+    pub strikes: Vec<(Duration, Strike)>,
+    /// The marks that the head is done with, in the order in which it made them.
+    pub marks: Vec<Mark>,
 }
 
 impl Mark {
@@ -281,7 +294,7 @@ impl Mark {
         self.columns().len() as u32 * self.dot_width * (1 + u32::from(self.is_enlarged))
     }
 
-    /// Returns the strikes of the head that make the mark.
+    /// Returns the strikes of the head that make the mark, from left to right.
     ///
     /// The manuals do not tell where the dots of enlarged and enhanced characters go, so this follows what the
     /// printer prints in its manual for Apple users, where single dots can be measured. The columns of an enlarged
@@ -366,13 +379,17 @@ enum Command {
     Feed,
 }
 
-/// Something that the mechanism does, which takes time.
+/// A movement of the head or of the paper, and what the head makes at the end of it.
 #[derive(Clone)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Operation {
-    /// The duration of the movement of the head or of the paper.
     duration: Duration,
-    /// The mark that the head then makes, if any.
+    time_left: Duration,
+    /// The positions of the head over the paper before and after the movement (see [`Pc8023::position`]).
+    start: (u32, i32),
+    end: (u32, i32),
+    strike: Option<Strike>,
+    /// The mark that is complete then.
     mark: Option<Mark>,
 }
 
@@ -383,7 +400,7 @@ struct Operation {
 /// beginning of the strobe to that of ACK (p. 59). It is also active while the printer is not selected, and while it
 /// has no room for more bytes.
 ///
-/// Characters and images go to the paper as [`Mark`]s, at the times when the head makes them.
+/// The head strikes each column of dots of a [`Mark`] when it reaches it, in the direction of its movement.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8023 {
     configuration: Configuration,
@@ -425,13 +442,13 @@ pub struct Pc8023 {
     /// The marks of the line that has yet to be printed, and where the next one goes.
     line: Vec<Mark>,
     x: u32,
-    /// The position of the paper, in [`Self::FEED_UNITS_PER_INCH`] and in lines of the form.
+    /// The positions of the paper and of the head once all of [`Self::operations`] are done, that of the paper in
+    /// [`Self::FEED_UNITS_PER_INCH`] and in lines of the form.
     y: i32,
     form_line: usize,
-    /// Where the head is once it has done all of [`Self::operations`].
     head: u32,
     operations: VecDeque<Operation>,
-    printed: Vec<Mark>,
+    output: Output,
 }
 
 impl Pc8023 {
@@ -535,7 +552,7 @@ impl Pc8023 {
             form_line: 0,
             head: 0,
             operations: VecDeque::new(),
-            printed: vec![],
+            output: Output::default(),
         };
         if configuration.is_initially_selected {
             printer.press_select();
@@ -666,9 +683,21 @@ impl Pc8023 {
         (1..=Self::ACK_DURATION).contains(&self.ack_time_left)
     }
 
-    /// Removes and returns the marks made since the last call, in the order in which the head made them.
-    pub fn take_output(&mut self) -> Vec<Mark> {
-        std::mem::take(&mut self.printed)
+    /// Returns the position of the head from the left end of the line, in [`Self::UNITS_PER_INCH`], and that of the
+    /// paper, in [`Self::FEED_UNITS_PER_INCH`]. They are those that a [`Strike`] would have.
+    pub fn position(&self) -> (u32, i32) {
+        let Some(operation) = self.operations.front() else { return (self.head, self.y) };
+        let (start, end) = (operation.start, operation.end);
+        let left = operation.time_left as f64 / operation.duration.max(1) as f64;
+        let between = |start: f64, end: f64| end + (start - end) * left;
+        let x = between(start.0.into(), end.0.into());
+        let y = between(start.1.into(), end.1.into());
+        (x.round() as u32, y.round() as i32)
+    }
+
+    /// Removes and returns what the printer has made since the last call.
+    pub fn take_output(&mut self) -> Output {
+        std::mem::take(&mut self.output)
     }
 
     /// Runs the mechanism for the given time. The printer reads its buffer whenever the mechanism has nothing left to do.
@@ -680,14 +709,17 @@ impl Pc8023 {
             self.is_paused = is_requested && !self.buffer.is_empty();
         }
 
+        self.output.duration += duration;
         loop {
             while let Some(operation) = self.operations.front_mut() {
-                if operation.duration > duration {
-                    operation.duration -= duration;
+                if operation.time_left > duration {
+                    operation.time_left -= duration;
                     return;
                 }
-                duration -= operation.duration;
-                self.printed.extend(operation.mark);
+                duration -= operation.time_left;
+                let time = self.output.duration - duration;
+                self.output.strikes.extend(operation.strike.map(|strike| (time, strike)));
+                self.output.marks.extend(operation.mark);
                 self.operations.pop_front();
             }
             if self.is_paused {
@@ -1089,21 +1121,39 @@ impl Pc8023 {
     fn strike(&mut self, mark: Mark, is_leftward: bool) {
         let (left, right) = (mark.x, mark.x + mark.width());
         let (start, end) = if is_leftward { (right, left) } else { (left, right) };
-        self.move_head(start);
-        self.move_head(end);
-        let is_blank = mark.shape == Shape::Character(b' ') && !mark.is_underlined;
-        if let Some(operation) = self.operations.back_mut().filter(|_| !is_blank) {
-            operation.mark = Some(mark);
+        let mut strikes = mark.strikes();
+        if is_leftward {
+            strikes.reverse();
         }
+        self.move_head(start);
+        for strike in strikes {
+            self.move_head(strike.x).strike = Some(strike);
+        }
+        let is_blank = mark.shape == Shape::Character(b' ') && !mark.is_underlined;
+        self.move_head(end).mark = (!is_blank).then_some(mark);
     }
 
-    /// Moves the head to the given position.
-    fn move_head(&mut self, x: u32) {
+    /// Moves the head to the given position. Returns this operation, for what the head makes at the end of it.
+    fn move_head(&mut self, x: u32) -> &mut Operation {
         // The difference between two rounded times makes a movement last as long in several parts as in one.
         let time = |x: u32| u64::from(x) * SECOND / Self::HEAD_SPEED;
         let duration = time(self.head).abs_diff(time(x));
-        self.operations.push_back(Operation { duration, mark: None });
-        self.head = x;
+        self.add_operation(duration, (x, self.y))
+    }
+
+    /// Adds an operation that ends with the head at the given position over the paper.
+    fn add_operation(&mut self, duration: Duration, end: (u32, i32)) -> &mut Operation {
+        let start = (self.head, self.y);
+        (self.head, self.y) = end;
+        self.operations.push_back(Operation {
+            duration,
+            time_left: duration,
+            start,
+            end,
+            strike: None,
+            mark: None,
+        });
+        self.operations.back_mut().unwrap()
     }
 
     /// Feeds the paper by the given number of lines, in the current direction.
@@ -1157,9 +1207,9 @@ impl Pc8023 {
     fn feed(&mut self, lines: usize) {
         let distance = lines as u64 * u64::from(self.line_spacing);
         let duration = distance * Self::LINE_FEED_DURATION / u64::from(Self::LINE_SPACING);
-        self.operations.push_back(Operation { duration, mark: None });
         let distance = i32::try_from(distance).unwrap_or(i32::MAX);
-        self.y += if self.is_reverse { -distance } else { distance };
+        let y = self.y + if self.is_reverse { -distance } else { distance };
+        self.add_operation(duration, (self.head, y));
     }
 }
 
@@ -1220,7 +1270,7 @@ mod tests {
         while !(printer.operations.is_empty() && printer.buffer.is_empty()) {
             printer.advance(PERIOD, 0, false);
         }
-        printer.take_output()
+        printer.take_output().marks
     }
 
     /// Returns the codes and the positions of the given marks, the latter in characters of the pica pitch and in
@@ -1273,7 +1323,7 @@ mod tests {
         send(&mut printer, b'B');
         printer.advance(PERIOD, Pc8023::DESELECT, true);
         (0..RATE / 50).for_each(|_| printer.advance(PERIOD, 0, false));
-        let marks = printer.take_output();
+        let marks = printer.take_output().marks;
         assert_eq!(vec![(b'B', 0, 0)], characters(&marks));
         assert!(printer.is_busy());
         printer.press_select();
@@ -1335,13 +1385,13 @@ mod tests {
             send(&mut printer, byte);
         }
         (0..1_000_000).for_each(|_| printer.advance(PERIOD, 0, false));
-        assert!(printer.take_output().is_empty());
+        assert!(printer.take_output().marks.is_empty());
 
         send(&mut printer, b'\r');
         let mut times = vec![];
         for time in 0..100_000u64 {
             printer.advance(PERIOD, 0, false);
-            times.extend(std::iter::repeat_n(time, printer.take_output().len()));
+            times.extend(std::iter::repeat_n(time, printer.take_output().marks.len()));
         }
         // The space leaves no mark, but takes as long as a character.
         assert_eq!(4, times.len());
@@ -1359,6 +1409,52 @@ mod tests {
         assert!(periods.unwrap().abs_diff(RATE / 10) <= 310, "{periods:?}");
         let marks = print(&mut printer, b"E\r");
         assert_eq!(vec![(b'E', 0, 1)], characters(&marks));
+    }
+
+    /// The head strikes each column when it reaches it, in both directions, and is done with the mark once it has gone
+    /// over its whole width. The paper moves at a constant speed too.
+    #[test]
+    fn columns() {
+        const BLOCK: u8 = 0x87;
+        // A character is 8 columns wide and takes 10 ms.
+        const COLUMN: Duration = 10 * MILLISECOND / 8;
+        let mut printer = printer();
+        for is_leftward in [false, true] {
+            let y = printer.y;
+            send(&mut printer, BLOCK);
+            printer.take_output();
+            // The codes are read at the end of the first period with a strobe.
+            printer.advance(PERIOD, b'\r', false);
+            printer.advance(PERIOD, b'\r', true);
+            let mut positions = vec![];
+            for _ in 0..8 {
+                printer.advance(COLUMN / 2, 0, false);
+                positions.push(printer.position());
+                assert!(printer.output.marks.is_empty());
+                printer.advance(COLUMN / 2, 0, false);
+            }
+            let output = printer.take_output();
+            assert_eq!(2 * PERIOD + 8 * COLUMN, output.duration);
+            assert_eq!(1, output.marks.len());
+
+            let column = PICA / 8;
+            let columns: Vec<u32> =
+                if is_leftward { (0..8).rev().collect() } else { (0..8).collect() };
+            let expected: Vec<_> = columns.iter().map(|x| (x * column + column / 2, y)).collect();
+            assert_eq!(expected, positions);
+            let strikes = output.strikes.iter().map(|(_, strike)| *strike);
+            let expected = columns.iter().map(|x| Strike { x: x * column, y, pins: 0xFF });
+            assert_eq!(expected.collect::<Vec<_>>(), strikes.collect::<Vec<_>>());
+            for (index, (time, _)) in (u64::from(is_leftward)..).zip(output.strikes) {
+                assert!(time.abs_diff(2 * PERIOD + index * COLUMN) <= 1);
+            }
+
+            send(&mut printer, b'\n');
+            printer.advance(50 * MILLISECOND, 0, false);
+            assert_eq!(y + 12, printer.position().1);
+            printer.advance(50 * MILLISECOND, 0, false);
+            assert_eq!(y + 24, printer.position().1);
+        }
     }
 
     /// The LF and TOF switches only feed the paper while the printer is deselected.
@@ -1396,13 +1492,13 @@ mod tests {
             let mut marks = vec![];
             while marks.is_empty() {
                 printer.advance(PERIOD, 0, false);
-                marks.extend(printer.take_output());
+                marks.extend(printer.take_output().marks);
             }
             if !is_pressed_first {
                 printer.press_line_feed();
             }
             (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
-            marks.extend(printer.take_output());
+            marks.extend(printer.take_output().marks);
             let shapes: Vec<Shape> = marks.iter().map(|mark| mark.shape).collect();
             assert_eq!(shapes, [Shape::Character(b'A'), Shape::Character(b'B')]);
 
@@ -1413,7 +1509,7 @@ mod tests {
 
             printer.press_select();
             (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
-            marks.extend(printer.take_output());
+            marks.extend(printer.take_output().marks);
             assert_eq!(4, marks.len());
             assert_eq!(marks[2].y, marks[0].y + 2 * LINE);
         }
@@ -1440,7 +1536,7 @@ mod tests {
         printer.press_select();
         printer.press_top_of_form();
         (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
-        let marks = printer.take_output();
+        let marks = printer.take_output().marks;
         assert_eq!(2, marks.len());
         assert_eq!(marks[0].y + Pc8023::LINE_SPACING as i32, printer.y);
     }
