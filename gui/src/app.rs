@@ -3,7 +3,7 @@
 use crate::audio::Audio;
 use crate::cassette;
 use crate::disks;
-use crate::emulator::{Emulator, STATE_EXTENSION};
+use crate::emulator::{Emulator, SNAPSHOT_EXTENSION, STATE_EXTENSION};
 use crate::expansion::{ExpansionUnit, IoUnitChoice};
 use crate::files;
 use crate::graphics;
@@ -352,11 +352,11 @@ impl App {
                     if ui.button("Load state…").clicked() {
                         let dialog =
                             AsyncFileDialog::new().set_title("Load a state of the machine");
-                        let dialog =
-                            dialog.add_filter("State", &[STATE_EXTENSION]).set_parent(frame);
+                        let extensions = [STATE_EXTENSION, SNAPSHOT_EXTENSION];
+                        let dialog = dialog.add_filter("State", &extensions).set_parent(frame);
                         self.file_dialog =
                             Some(FileDialog::new(ui.ctx(), dialog.pick_file(), |app, path| {
-                                app.emulator.load_state(&path);
+                                app.open_files([path]);
                             }));
                     }
                 });
