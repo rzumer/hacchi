@@ -17,6 +17,7 @@ mod machine;
 mod printer;
 mod roms;
 mod serial;
+mod settings;
 
 use app::App;
 use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
