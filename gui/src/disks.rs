@@ -1,13 +1,78 @@
 //! The disk images that the drives of the disk unit open and save: D88 images, which are also saved, and IMD images,
 //! which are only read.
 
+use crate::autosave::Autosave;
 use crate::files;
-use hacchi::disk::{d88, imd, Disk};
+use hacchi::disk::{d88, imd, Disk, Drive};
 use std::path::{Path, PathBuf};
 
 /// The extensions of the disk images that can be opened, and that of those that are saved.
 pub const EXTENSIONS: [&str; 2] = ["d88", "imd"];
 pub const SAVED_EXTENSION: &str = "d88";
+
+/// The image that the disk in a drive was read from or last saved to, if any.
+#[derive(Default)]
+pub struct Image {
+    path: Option<PathBuf>,
+    autosave: Autosave,
+}
+
+impl Image {
+    /// Inserts the disk of an image in the drive. The error does not name the image.
+    pub fn open(&mut self, path: &Path, drive: &mut Drive) -> Result<(), String> {
+        drive.insert(read(path)?);
+        *self = Self { path: Some(path.into()), autosave: Autosave::default() };
+        Ok(())
+    }
+
+    /// Saves the disk in the drive, if there is one, as an image.
+    pub fn save(&mut self, path: &Path, drive: &mut Drive) -> Result<(), String> {
+        let Some(disk) = drive.disk() else { return Ok(()) };
+        write(path, disk)?;
+        drive.clear_modified();
+        *self = Self { path: Some(path.into()), autosave: Autosave::default() };
+        Ok(())
+    }
+
+    /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`. An image in a
+    /// format that is only read is left alone.
+    pub fn save_changes(&mut self, drive: &mut Drive, is_urgent: bool) -> Result<(), String> {
+        let Some(path) = self.path.as_ref().filter(|path| can_save(path)) else { return Ok(()) };
+        let is_due = self.autosave.is_due(drive.is_modified(), is_urgent);
+        drive.clear_modified();
+        let Some(disk) = drive.disk().filter(|_| is_due) else { return Ok(()) };
+        let result = write(path, disk);
+        self.autosave.set_saved(result.is_ok());
+        result
+    }
+
+    /// Returns whether the disk in the drive has changes that are not saved.
+    pub fn has_changes(&self, drive: &Drive) -> bool {
+        drive.is_modified() || self.autosave.has_changes()
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Returns the name of the disk in the drive.
+    pub fn name(&self, drive: &Drive) -> String {
+        match (&self.path, drive.disk()) {
+            (_, None) => "No disk".to_string(),
+            (Some(path), Some(_)) => {
+                path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+            }
+            (None, Some(_)) => "Disk".to_string(),
+        }
+    }
+
+    /// Returns the name under which the disk is offered to be saved, which has the extension of the images that are
+    /// saved.
+    pub fn saved_name(&self) -> PathBuf {
+        let name = self.path.as_deref().and_then(Path::file_name);
+        name.map_or("disk".into(), PathBuf::from).with_extension(SAVED_EXTENSION)
+    }
+}
 
 /// Returns whether a file is a disk image, according to its name.
 pub fn is_image(path: &Path) -> bool {
@@ -15,13 +80,13 @@ pub fn is_image(path: &Path) -> bool {
 }
 
 /// Returns whether the changes to a disk can be saved to its image.
-pub fn can_save(path: &Path) -> bool {
+fn can_save(path: &Path) -> bool {
     files::has_extension(path, SAVED_EXTENSION)
 }
 
 /// Reads the disk of an image, in the format that its extension gives. The disk is protected from writes if its image
 /// cannot be written. The error does not name the image.
-pub fn read(path: &Path) -> Result<Disk, String> {
+fn read(path: &Path) -> Result<Disk, String> {
     let image = std::fs::read(path).map_err(|error| error.to_string())?;
     let mut disk = if files::has_extension(path, "imd") {
         imd::read(&image).map_err(|error| error.to_string())?
@@ -33,15 +98,8 @@ pub fn read(path: &Path) -> Result<Disk, String> {
     Ok(disk)
 }
 
-/// Returns the name under which a disk read from an image is offered to be saved, which has the extension of the
-/// images that are saved.
-pub fn saved_name(path: Option<&Path>) -> PathBuf {
-    let name = path.and_then(Path::file_name).map_or("disk".into(), PathBuf::from);
-    name.with_extension(SAVED_EXTENSION)
-}
-
 /// Saves a disk as an image. If the file already is one, only the tracks that differ are written again.
-pub fn write(path: &Path, disk: &Disk) -> Result<(), String> {
+fn write(path: &Path, disk: &Disk) -> Result<(), String> {
     let image = std::fs::read(path).ok().and_then(|image| d88::update(&image, disk).ok());
     files::write(path, &image.unwrap_or_else(|| d88::write(disk)))
 }
@@ -89,7 +147,8 @@ mod tests {
             Some((vec![0x5A; 256], false)),
             disk.tracks[0].as_ref().unwrap().sectors()[0].data
         );
-        assert_eq!(PathBuf::from("disk.d88"), saved_name(Some(&path)));
-        assert_eq!(PathBuf::from("disk.d88"), saved_name(None));
+        let image = Image { path: Some(path), ..Image::default() };
+        assert_eq!(PathBuf::from("disk.d88"), image.saved_name());
+        assert_eq!(PathBuf::from("disk.d88"), Image::default().saved_name());
     }
 }

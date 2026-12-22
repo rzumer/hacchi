@@ -1,7 +1,6 @@
 //! The window, which displays the picture of the machine under a menu.
 
 use crate::audio::Audio;
-use crate::autosave::Autosave;
 use crate::cassette::{self, Cassette};
 use crate::disks;
 use crate::files;
@@ -375,9 +374,8 @@ pub struct App {
     disk_unit_printer: printer::Configuration,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
-    /// The image that the disk in each drive was read from or last saved to, if any.
-    disk_paths: [Option<PathBuf>; MAX_DRIVES],
-    disk_autosaves: [Autosave; MAX_DRIVES],
+    /// The image of the disk in each drive of the disk unit.
+    disk_images: [disks::Image; MAX_DRIVES],
     /// When the disks and the tape were last checked for changes to save.
     last_autosave_check: Instant,
     disk_unit_model: Model,
@@ -452,8 +450,7 @@ impl App {
             printouts: Default::default(),
             disk_unit_model: settings.disk_unit_model,
             has_disk_unit_expansion: settings.has_disk_unit_expansion,
-            disk_paths: Default::default(),
-            disk_autosaves: Default::default(),
+            disk_images: Default::default(),
             last_autosave_check: Instant::now(),
             is_disk_window_open: false,
             serial_connections: settings.serial_connections.map(Connection::new),
@@ -500,17 +497,13 @@ impl App {
     fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
         let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
         let mut errors: Vec<_> = self.error.take().into_iter().collect();
-        for (drive, saved) in saved.into_iter().enumerate() {
-            let (Some(saved), Some(drive_state)) = (saved, unit.drive(drive)) else { continue };
-            match disks::read(&saved.path) {
-                Ok(disk) => {
-                    drive_state.insert(disk);
-                    drive_state.set_write_protected(saved.is_write_protected);
-                    self.disk_paths[drive] = Some(saved.path);
-                }
+        for (index, saved) in saved.into_iter().enumerate() {
+            let (Some(saved), Some(drive)) = (saved, unit.drive(index)) else { continue };
+            match self.disk_images[index].open(&saved.path, drive) {
+                Ok(()) => drive.set_write_protected(saved.is_write_protected),
                 Err(error) => errors.push(format!(
                     "Disk {} could not be loaded from {}: {error}.",
-                    drive + 1,
+                    index + 1,
                     saved.path.display()
                 )),
             }
@@ -525,7 +518,7 @@ impl App {
         };
         (0..unit.drive_count())
             .map(|drive| {
-                let path = self.disk_paths[drive].clone()?;
+                let path = self.disk_images[drive].path()?.into();
                 let is_write_protected = unit.drive(drive)?.is_write_protected();
                 Some(SavedDisk { path, is_write_protected })
             })
@@ -537,19 +530,9 @@ impl App {
         self.last_autosave_check = Instant::now();
         let mut errors: Vec<_> = self.cassette.save_changes(is_urgent).err().into_iter().collect();
         if let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) {
-            for (index, path) in self.disk_paths.iter().enumerate() {
-                let Some(path) = path.as_ref().filter(|path| disks::can_save(path)) else {
-                    continue;
-                };
-                let Some(drive) = unit.drive(index) else { continue };
-                let autosave = &mut self.disk_autosaves[index];
-                let is_due = autosave.is_due(drive.is_modified(), is_urgent);
-                drive.clear_modified();
-                if let Some(disk) = drive.disk().filter(|_| is_due) {
-                    let result = disks::write(path, disk);
-                    autosave.set_saved(result.is_ok());
-                    errors.extend(result.err());
-                }
+            for (index, image) in self.disk_images.iter_mut().enumerate() {
+                let Some(drive) = unit.drive(index) else { break };
+                errors.extend(image.save_changes(drive, is_urgent).err());
             }
         }
         if !errors.is_empty() {
@@ -570,18 +553,13 @@ impl App {
             return;
         };
         // Each drive would save its own changes over those of the other one.
-        let other = self.disk_paths.iter().position(|other| other.as_deref() == Some(path));
+        let other = self.disk_images.iter().position(|image| image.path() == Some(path));
         if let Some(other) = other.filter(|other| *other != drive) {
             self.error = Some(format!("{} is in drive {}.", path.display(), other + 1));
             return;
         }
-        match disks::read(path) {
-            Ok(disk) => {
-                drive_state.insert(disk);
-                self.disk_paths[drive] = Some(path.into());
-                self.disk_autosaves[drive] = Autosave::default();
-                self.is_disk_window_open = true;
-            }
+        match self.disk_images[drive].open(path, drive_state) {
+            Ok(()) => self.is_disk_window_open = true,
             Err(error) => self.error = Some(files::unusable(path, error)),
         }
     }
@@ -631,8 +609,7 @@ impl App {
                 let configuration = machine.printer_configuration(PrinterPort::DiskUnit);
                 self.has_disk_unit_printer = configuration.is_some();
                 self.disk_unit_printer = configuration.unwrap_or(self.disk_unit_printer);
-                self.disk_paths = Default::default();
-                self.disk_autosaves = Default::default();
+                self.disk_images = Default::default();
                 // The state has the sample rate of the host that saved it.
                 if let Some(audio) = &self.audio {
                     machine.set_sample_rate(audio.sample_rate());
@@ -810,8 +787,7 @@ impl App {
         machine.set_disk_unit(firmware, self.disk_unit_model, self.has_disk_unit_expansion);
         machine.set_disk_unit_printer(self.has_disk_unit_printer.then_some(self.disk_unit_printer));
         if machine.disk_unit().is_none() {
-            self.disk_paths = Default::default();
-            self.disk_autosaves = Default::default();
+            self.disk_images = Default::default();
         }
         self.is_paused = false;
     }
@@ -1466,16 +1442,9 @@ impl App {
                 }
                 let Some(unit) = app.machine.as_mut().and_then(Machine::disk_unit) else { return };
                 let Some(drive_state) = unit.drive(drive) else { return };
-                let name = match (&app.disk_paths[drive], drive_state.disk()) {
-                    (_, None) => "No disk".to_string(),
-                    (Some(path), Some(_)) => {
-                        path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-                    }
-                    (None, Some(_)) => "Disk".to_string(),
-                };
-                let has_changes =
-                    drive_state.is_modified() || app.disk_autosaves[drive].has_changes();
-                let modified = if has_changes { " *" } else { "" };
+                let image = &app.disk_images[drive];
+                let name = image.name(drive_state);
+                let modified = if image.has_changes(drive_state) { " *" } else { "" };
                 let has_disk = drive_state.disk().is_some();
                 let mut is_protected = drive_state.is_write_protected();
                 let is_motor_on = drive_state.is_motor_on();
@@ -1523,7 +1492,7 @@ impl App {
                 }
             }
             DiskAction::Save => {
-                let name = disks::saved_name(self.disk_paths[drive].as_deref());
+                let name = self.disk_images[drive].saved_name();
                 let dialog = rfd::FileDialog::new().set_title("Save the disk as an image");
                 let dialog = dialog.add_filter("D88 image", &[disks::SAVED_EXTENSION]);
                 let path = dialog.set_file_name(name.to_string_lossy()).save_file();
@@ -1531,14 +1500,8 @@ impl App {
                 let Some(path) = path else { return };
                 let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
                 let Some(drive_state) = unit.drive(drive) else { return };
-                let Some(disk) = drive_state.disk() else { return };
-                match disks::write(&path, disk) {
-                    Ok(()) => {
-                        drive_state.clear_modified();
-                        self.disk_paths[drive] = Some(path);
-                        self.disk_autosaves[drive] = Autosave::default();
-                    }
-                    Err(error) => self.error = Some(error),
+                if let Err(error) = self.disk_images[drive].save(&path, drive_state) {
+                    self.error = Some(error);
                 }
             }
             DiskAction::Eject => {
@@ -1551,8 +1514,7 @@ impl App {
                 {
                     drive.eject();
                 }
-                self.disk_paths[drive] = None;
-                self.disk_autosaves[drive] = Autosave::default();
+                self.disk_images[drive] = Default::default();
             }
             DiskAction::Protect(is_protected) => {
                 if let Some(drive) = self
@@ -2234,7 +2196,7 @@ mod tests {
         let mut window = disk_unit_window();
         window.state_mut().restore_disks(saved);
         assert!(window.state().error.is_none());
-        assert_eq!(Some(&path), window.state().disk_paths[1].as_ref());
+        assert_eq!(Some(path.as_path()), window.state().disk_images[1].path());
         let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
         assert!(unit.drive(1).unwrap().is_write_protected());
 
@@ -2249,7 +2211,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .starts_with("Disk 2 could not be loaded from "));
-        assert_eq!(None, window.state().disk_paths[1]);
+        assert_eq!(None, window.state().disk_images[1].path());
         let unit = window.state_mut().machine.as_mut().unwrap().disk_unit().unwrap();
         assert!(unit.drive(1).unwrap().disk().is_none());
     }
