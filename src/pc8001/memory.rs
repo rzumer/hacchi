@@ -59,9 +59,9 @@ impl Memory {
 
     /// Sets the contents of the RAM, in the order of [`Self::ram_contents`]. What is missing is filled with zeros.
     pub fn set_ram_contents(&mut self, contents: &[u8]) {
-        let mut contents = contents.chunks_exact(RAM_SIZE);
+        let mut banks = contents.as_chunks::<RAM_SIZE>().0.iter();
         for bank in self.ram.iter_mut().flatten() {
-            bank.copy_from_slice(contents.next().unwrap_or(&[0; RAM_SIZE]));
+            bank.copy_from_slice(banks.next().unwrap_or(&[0; RAM_SIZE]));
         }
     }
 }

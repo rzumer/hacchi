@@ -55,7 +55,7 @@ const FIRST_BITS: u64 = 0x0101_0101_0101_0101;
 /// Returns 8 bytes, the first of which is the lowest, that are each 1 if the corresponding bit from the left is set.
 fn spread_bits(bits: u8) -> u64 {
     // Each byte keeps a different bit, which is then carried to bit 7 unless it is 0.
-    let bits = u64::from(bits) * FIRST_BITS & 0x0102_0408_1020_4080;
+    let bits = (u64::from(bits) * FIRST_BITS) & 0x0102_0408_1020_4080;
     (bits + 0x7F * FIRST_BITS) >> 7 & FIRST_BITS
 }
 
@@ -220,7 +220,7 @@ impl Video {
 
         // Every dot is a byte, so this gives it the color for a 1 or for a 0.
         let (off, on) = (u64::from(self.color(false)), u64::from(self.color(true)));
-        let colors = off * FIRST_BITS ^ dots * (off ^ on);
+        let colors = (off * FIRST_BITS) ^ (dots * (off ^ on));
         let count = usize::from(end - self.displayed_dots);
         monitor.display(&colors.to_le_bytes()[..count], self.hsync, self.vsync());
         self.displayed_dots = end;

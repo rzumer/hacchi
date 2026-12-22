@@ -501,11 +501,9 @@ mod tests {
         let opcode = [0x04]; // INC B
 
         let mut cpu = System::default();
-        for i in 0..opcode.len() {
-            cpu.bus
-                .memory
-                .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
-        }
+        cpu.registers[RegisterPairType::PC] = 0;
+
+        cpu.bus.memory[..opcode.len()].copy_from_slice(&opcode);
 
         cpu.step();
 
@@ -519,11 +517,7 @@ mod tests {
         let mut cpu = System::default();
         cpu.registers[RegisterPairType::PC] = 0;
 
-        for i in 0..opcode.len() {
-            cpu.bus
-                .memory
-                .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
-        }
+        cpu.bus.memory[..opcode.len()].copy_from_slice(&opcode);
 
         cpu.step();
 
@@ -565,11 +559,7 @@ mod tests {
         let mut cpu = System::default();
         cpu.registers[RegisterPairType::PC] = 0;
 
-        for i in 0..opcode.len() {
-            cpu.bus
-                .memory
-                .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
-        }
+        cpu.bus.memory[..opcode.len()].copy_from_slice(&opcode);
 
         // The program counter moves forward to decode the HALT
         // instruction before it actually takes effect.

@@ -73,7 +73,7 @@ fn ppi() {
 #[test]
 fn printer() {
     let mut program = Vec::new();
-    for byte in [b'A', b'\r'] {
+    for &byte in b"A\r" {
         #[rustfmt::skip]
         program.extend_from_slice(&[
             0xDB, 0xF7,       // IN A, (0xF7)

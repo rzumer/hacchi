@@ -1,3 +1,5 @@
+#![allow(clippy::zero_prefixed_literal, reason = "z80test numbers its tests with three digits")]
+
 #[path = "../common/mod.rs"]
 mod common;
 

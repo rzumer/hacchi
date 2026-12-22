@@ -158,7 +158,7 @@ mod tests {
 
         // The example of the specification, but for the rate: "ABCDEF" from the fifth second.
         let example = [
-            &HEADER[..],
+            HEADER,
             &[
                 0x01, 0x01, 0x12, 0x00, 0xC0, 0x5D, 0x00, 0x00, 0x10, 0x02, 0x00, 0x00, 0x06, 0x00,
                 0xCC, 0x00,

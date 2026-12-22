@@ -177,7 +177,7 @@ mod tests {
 
         // Each input is active for one span of a few edges out of many.
         let is_active = |seed: u64, length: u64, odds: u64| {
-            random(edge / length << 8 | seed).is_multiple_of(odds)
+            random((edge / length) << 8 | seed).is_multiple_of(odds)
         };
         pins.wait.set(is_active(1, 4, 8));
         pins.int.set(is_active(2, 40, 8));
