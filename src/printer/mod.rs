@@ -660,7 +660,7 @@ impl Pc8023 {
                 self.read_tabs(byte, is_setting, stops, digits)
             }
             Command::Format(bytes) => self.read_format(byte, bytes),
-            Command::Feed => self.feed_by_command(byte),
+            Command::Feed => self.read_feed(|printer| printer.feed_by_command(byte)),
         }
     }
 
@@ -676,9 +676,11 @@ impl Pc8023 {
                     self.move_head(self.margin);
                 }
             }
-            Self::LINE_FEED => self.feed_lines(1),
-            Self::VERTICAL_TAB_CODE => self.feed_to_channel(Self::VERTICAL_TAB),
-            Self::FORM_FEED => self.feed_to_top(),
+            Self::LINE_FEED => self.read_feed(|printer| printer.feed_lines(1)),
+            Self::VERTICAL_TAB_CODE => {
+                self.read_feed(|printer| printer.feed_to_channel(Self::VERTICAL_TAB))
+            }
+            Self::FORM_FEED => self.read_feed(Self::feed_to_top),
             // The cancel code only exists where a line waits to be printed.
             Self::CANCEL if !self.is_incremental => {
                 self.line.clear();
@@ -709,6 +711,17 @@ impl Pc8023 {
             0x20.. => self.print(Shape::Character(byte)),
             // The other codes do nothing. Among them are DC2 and DC4, which only have a function for 7-bit codes.
             _ => {}
+        }
+    }
+
+    /// Reads a code that feeds the paper: LF (line feed), VT (vertical tab), FF (form feed) or US (unit separator).
+    ///
+    /// It is ignored while a line waits for its print command, according to the manual for Apple users for FF (p. 34), to
+    /// that of the C.Itoh 8510A for VT, FF and US (User's Manual, 1982, pp. 41-43), and to the firmware of the 8510S, a
+    /// later model, for LF.
+    fn read_feed(&mut self, feed: impl FnOnce(&mut Self)) {
+        if self.line.is_empty() {
+            feed(self);
         }
     }
 
@@ -1566,6 +1579,23 @@ mod tests {
         assert_eq!(24 + 18, y(&mut printer, b"\x1Br\n"));
         assert_eq!(24 + 18 + 3 * 24, y(&mut printer, b"\x1Bf\x1BA\x1F\x13"));
         assert_eq!(5, printer.form_line);
+    }
+
+    /// While a line waits to be printed, the codes that feed the paper are ignored.
+    #[test]
+    fn ignored_feeds() {
+        for feed in [b"\n".as_slice(), b"\x0B", b"\x0C", b"\x1F\x13", b"\x1F\x02"] {
+            let mut printer = printer();
+            let marks = print(&mut printer, &[b"A", feed, b"B\r"].concat());
+            assert_eq!(vec![(b'A', 0, 0), (b'B', 1, 0)], characters(&marks));
+            assert_eq!(0, printer.y);
+            print(&mut printer, feed);
+            assert!(printer.y > 0);
+            // No line waits in the incremental mode.
+            let y = printer.y;
+            print(&mut printer, &[b"\x1B[A", feed].concat());
+            assert!(printer.y > y);
+        }
     }
 
     /// The vertical tab feeds the paper to the next line that is a multiple of 6, and the form feed to the top of
