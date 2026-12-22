@@ -1136,8 +1136,6 @@ mod tests {
         assert_eq!(vec![(b'E', 0, 1)], characters(&marks));
     }
 
-    /// A line is printed from the end that the head is nearest to.
-
     /// The LF and TOF switches only feed the paper while the printer is deselected.
     #[test]
     fn panel_switches() {
@@ -1454,7 +1452,7 @@ mod tests {
                 let mut printer = printer_of(Configuration { model, country });
                 let mut american =
                     printer_of(Configuration { model, country: Country::UnitedStates });
-                for pitch in [b'N', b'P'] {
+                for &pitch in b"NP" {
                     let columns = |printer: &mut Pc8023, code| {
                         print(printer, &[0x1B, pitch, code, b'\r'])[0].columns()
                     };

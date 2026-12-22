@@ -2013,7 +2013,7 @@ mod tests {
 
         run!(cpu.adc(OctetImmediate(0x01), RegisterImplied(A)));
         assert_eq!(0x49, cpu.registers[A]);
-        assert_eq!(0 as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+        assert_eq!(0, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
     #[test]

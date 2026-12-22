@@ -760,11 +760,7 @@ fn test_instruction_duration(opcode: &[u8], expected: usize) {
     let mut cpu = System::default();
     cpu.power_on();
     cpu.registers[RegisterPairType::PC] = 0;
-    for i in 0..opcode.len() {
-        cpu.bus
-            .memory
-            .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
-    }
+    cpu.bus.memory[..opcode.len()].copy_from_slice(opcode);
 
     cpu.step();
 
@@ -784,11 +780,7 @@ fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
     cpu.power_on();
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[SingleRegisterType::B] = 1;
-    for i in 0..opcode.len() {
-        cpu.bus
-            .memory
-            .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
-    }
+    cpu.bus.memory[..opcode.len()].copy_from_slice(opcode);
 
     cpu.step();
 
@@ -807,11 +799,7 @@ fn test_instruction_duration_bcz_early_exit(opcode: &[u8], expected: usize) {
     cpu.power_on();
     cpu.registers[RegisterPairType::PC] = 0;
     cpu.registers[RegisterPairType::BC] = 1;
-    for i in 0..opcode.len() {
-        cpu.bus
-            .memory
-            .write_byte(cpu.registers[RegisterPairType::PC].wrapping_add(i as u16), opcode[i]);
-    }
+    cpu.bus.memory[..opcode.len()].copy_from_slice(opcode);
 
     cpu.step();
 

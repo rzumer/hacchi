@@ -40,5 +40,14 @@ codegen-units = 1
 name = "bench"
 harness = false
 
+[lints]
+workspace = true
+
 [workspace]
 members = ["gui"]
+
+[workspace.lints.clippy]
+# This is reported for fields that are set through `Deref`, which an initializer cannot do.
+field_reassign_with_default = "allow"
+# `x % 2 == 0` is as clear as `x.is_multiple_of(2)`. Recent versions of Clippy accept it.
+manual_is_multiple_of = "allow"

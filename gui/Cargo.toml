@@ -29,3 +29,6 @@ features = ["accesskit", "default_fonts", "glow", "persistence", "wayland", "x11
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe"] }
 tempfile = "3"
+
+[lints]
+workspace = true
