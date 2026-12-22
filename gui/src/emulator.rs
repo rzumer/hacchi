@@ -69,13 +69,14 @@ impl Emulator {
             .into_iter()
             .filter_map(|(kind, path)| roms.open(path.as_ref()?, Some(kind)).err())
             .collect();
+        let configuration = Configuration {
+            ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
+            expansion: settings.expansion.expansion(&roms),
+        };
         Self {
             roms,
             machine: None,
-            configuration: Configuration {
-                ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
-                expansion: settings.expansion.expansion(),
-            },
+            configuration,
             expansion: settings.expansion,
             peripherals: Peripherals {
                 has_printer: settings.has_printer,
@@ -165,7 +166,7 @@ impl Emulator {
             }
         }
         let configuration =
-            Configuration { ram: draft.ram, expansion: draft.expansion.expansion() };
+            Configuration { ram: draft.ram, expansion: draft.expansion.expansion(&self.roms) };
         is_changed |= configuration != self.configuration;
         self.configuration = configuration;
         self.expansion = draft.expansion;

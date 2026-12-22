@@ -4,7 +4,7 @@ use crate::audio::Audio;
 use crate::cassette;
 use crate::disks;
 use crate::emulator::{Emulator, STATE_EXTENSION};
-use crate::expansion::{ExpansionChoice, ExpansionUnit, IoUnitChoice, Pc8011Choice};
+use crate::expansion::{ExpansionUnit, IoUnitChoice};
 use crate::files;
 use crate::graphics;
 use crate::keyboard::HostKeyboard;
@@ -20,7 +20,7 @@ use eframe::egui::{
 };
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{monochrome_level, Ram, SerialRate, RAM_CARD_BANKS};
+use hacchi::pc8001::{monochrome_level, Pc8011ResetMode, Ram, SerialRate, RAM_CARD_BANKS};
 use hacchi::printer::{self, Country};
 use hacchi::tape::Mode;
 use rfd::{AsyncFileDialog, FileHandle};
@@ -588,7 +588,7 @@ impl App {
                 ui.add_space(24.0);
                 ui.heading("Expansion unit");
                 ui.add_space(8.0);
-                configure_expansion(ui, &mut draft.expansion);
+                configure_expansion(ui, &mut draft);
 
                 ui.add_space(24.0);
                 ui.heading("Peripherals");
@@ -1152,18 +1152,18 @@ fn printer_title(port: PrinterPort) -> &'static str {
 }
 
 /// Shows the choice of the expansion unit, with what can be chosen of it below.
-fn configure_expansion(ui: &mut Ui, choice: &mut ExpansionChoice) {
+fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
     for unit in ExpansionUnit::ALL {
         ui.horizontal(|ui| {
-            ui.radio_value(&mut choice.unit, unit, unit.name());
+            ui.radio_value(&mut draft.expansion.unit, unit, unit.name());
             ui.weak(unit.description());
         });
-        if choice.unit == unit {
+        if draft.expansion.unit == unit {
             ui.indent("expansion unit", |ui| match unit {
                 ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
-                ExpansionUnit::Pc8011 => configure_pc8011(ui, &mut choice.pc8011),
-                ExpansionUnit::Pc8012 => configure_io_unit(ui, &mut choice.pc8012, 0),
-                ExpansionUnit::Pc8013 => configure_io_unit(ui, &mut choice.pc8013, 1),
+                ExpansionUnit::Pc8011 => configure_pc8011(ui, draft),
+                ExpansionUnit::Pc8012 => configure_io_unit(ui, &mut draft.expansion.pc8012, 0),
+                ExpansionUnit::Pc8013 => configure_io_unit(ui, &mut draft.expansion.pc8013, 1),
             });
         }
     }
@@ -1178,12 +1178,40 @@ fn configure_serial_rate(ui: &mut Ui, label: &str, port: SerialPort, rates: &mut
     ui.end_row();
 }
 
-fn configure_pc8011(ui: &mut Ui, choice: &mut Pc8011Choice) {
-    ui.horizontal(|ui| {
+fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
+    let has_proms = draft.has_rom(Kind::Pc8011Proms);
+    let choice = &mut draft.expansion.pc8011;
+    egui::Grid::new("PC-8011").num_columns(2).show(ui, |ui| {
         ui.label("RAM");
-        for (packs, size) in ["None", "16 KB", "32 KB"].into_iter().enumerate() {
-            ui.radio_value(&mut choice.memory_packs, packs, size);
-        }
+        ui.horizontal(|ui| {
+            for (packs, size) in ["None", "16 KB", "32 KB"].into_iter().enumerate() {
+                ui.radio_value(&mut choice.memory_packs, packs, size);
+            }
+        });
+        ui.end_row();
+
+        let label = ui.label("Memory at reset");
+        ui.horizontal(|ui| {
+            // Without PROMs, the memory of the PC-8001 is shown, but the setting is kept for when they have an image.
+            let mut without_proms = Pc8011ResetMode::Mode0;
+            let mode = if has_proms { &mut choice.reset_mode } else { &mut without_proms };
+            ui.add_enabled_ui(has_proms, |ui| {
+                let modes = [
+                    (Pc8011ResetMode::Mode0, "PC-8001 ROM"),
+                    (Pc8011ResetMode::Mode1, "PROMs at 0000-1FFF"),
+                    (Pc8011ResetMode::Mode3, "PROMs at 6000-7FFF"),
+                ];
+                show_choice(ui, "PC-8011 reset mode", mode, &modes).labelled_by(label.id);
+            });
+            if !has_proms {
+                ui.weak("Needs the PC-8011 PROMs");
+            }
+        });
+        ui.end_row();
+
+        let rates = &mut draft.peripherals.serial_rates;
+        configure_serial_rate(ui, "Serial channel 1", SerialPort::Pc8011(0), rates);
+        configure_serial_rate(ui, "Serial channel 2", SerialPort::Pc8011(1), rates);
     });
 }
 
@@ -1333,10 +1361,11 @@ fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::expansion::Pc8011Choice;
     use crate::roms::N_BASIC_SIZE;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
-    use hacchi::pc8001::CHARACTER_ROM_SIZE;
+    use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
     use std::io::Write;
     use tempfile::NamedTempFile;
 
@@ -1714,11 +1743,23 @@ mod tests {
         let choice = window.state().emulator.settings_draft().expansion;
         assert_eq!((ExpansionUnit::Pc8013, 2), (choice.unit, choice.pc8013.ram_cards));
 
+        // The PC-8011 can only start with its PROMs once they have an image.
         choose(&mut window, "PC-8011");
-        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.memory_packs = 2;
+        window.get_by_label("Needs the PC-8011 PROMs");
+        let proms = rom_image(PC8011_PROM_AREA_SIZE);
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.rom_paths[Kind::Pc8011Proms as usize] = proms.path().display().to_string();
+        draft.expansion.pc8011.memory_packs = 2;
+        window.run_steps(5);
+        assert!(window.query_by_label("Needs the PC-8011 PROMs").is_none());
+        window.get_by_value("PC-8001 ROM").click();
+        window.run_steps(5);
+        click(&mut window, "PROMs at 6000-7FFF");
         click(&mut window, "OK");
         let choice = window.state().emulator.settings_draft().expansion;
-        assert_eq!((ExpansionUnit::Pc8011, 2), (choice.unit, choice.pc8011.memory_packs));
+        assert_eq!(ExpansionUnit::Pc8011, choice.unit);
+        let expected = Pc8011Choice { memory_packs: 2, reset_mode: Pc8011ResetMode::Mode3 };
+        assert_eq!(expected, choice.pc8011);
     }
 
     /// The window of the disk unit shows the disk of each drive, and opens when a disk image is dropped.

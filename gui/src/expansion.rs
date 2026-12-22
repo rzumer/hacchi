@@ -1,5 +1,6 @@
 //! The choice of the unit on the expansion bus, and of what each unit contains.
 
+use crate::roms::{Kind, Roms};
 use hacchi::pc8001::{Expansion, Pc8011ResetMode, RamCard, RAM_CARD_BANKS};
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +45,8 @@ impl ExpansionUnit {
 pub struct Pc8011Choice {
     /// The number of PC-8006 memory packs of 16 KB.
     pub memory_packs: usize,
+    /// The memory that the PC-8001 has after a power-up or a reset.
+    pub reset_mode: Pc8011ResetMode,
 }
 
 /// What can be chosen of a PC-8012 or a PC-8013.
@@ -86,13 +89,17 @@ impl Default for ExpansionChoice {
 }
 
 impl ExpansionChoice {
-    /// Returns the expansion of the machine.
-    pub fn expansion(self) -> Option<Expansion> {
+    /// Returns the expansion of the machine. A reset only enables the PROMs of a unit if they are among the given
+    /// images, as nothing would answer in their place otherwise.
+    pub fn expansion(self, roms: &Roms) -> Option<Expansion> {
         match self.unit {
             ExpansionUnit::None => None,
             ExpansionUnit::Pc8033 => Some(Expansion::Pc8033),
             ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
-                reset_mode: Pc8011ResetMode::default(),
+                reset_mode: match roms.path(Kind::Pc8011Proms) {
+                    Some(_) => self.pc8011.reset_mode,
+                    None => Pc8011ResetMode::Mode0,
+                },
                 memory_packs: self.pc8011.memory_packs,
             }),
             ExpansionUnit::Pc8012 => {
@@ -109,7 +116,7 @@ impl ExpansionChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hacchi::pc8001::PC8013_SLOTS;
+    use hacchi::pc8001::{PC8013_SLOTS, PROM_SIZE};
 
     /// A PC-8013 has the card that comes with it in bank 0, and the others in the next banks.
     #[test]
@@ -120,17 +127,22 @@ mod tests {
         let mut ram_cards = [None; PC8013_SLOTS];
         ram_cards[0] = Some(RamCard::bank(1));
         let expected = Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards };
-        assert_eq!(Some(expected), choice.expansion());
+        assert_eq!(Some(expected), choice.expansion(&Roms::default()));
     }
 
-    /// A PC-8011 has up to two PC-8006, and starts in mode 0.
+    /// A PC-8011 has up to two PC-8006, and only starts with its PROMs if they have an image.
     #[test]
     fn pc8011() {
-        let pc8011 = Pc8011Choice { memory_packs: 2 };
+        let pc8011 = Pc8011Choice { memory_packs: 2, reset_mode: Pc8011ResetMode::Mode1 };
         let choice =
             ExpansionChoice { unit: ExpansionUnit::Pc8011, pc8011, ..ExpansionChoice::default() };
-        let expected =
-            Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 2 };
-        assert_eq!(Some(expected), choice.expansion());
+        let expected = |reset_mode| Some(Expansion::Pc8011 { reset_mode, memory_packs: 2 });
+        let mut roms = Roms::default();
+        assert_eq!(expected(Pc8011ResetMode::Mode0), choice.expansion(&roms));
+
+        let mut proms = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut proms, &[0; PROM_SIZE]).unwrap();
+        roms.open(proms.path(), Some(Kind::Pc8011Proms)).unwrap();
+        assert_eq!(expected(Pc8011ResetMode::Mode1), choice.expansion(&roms));
     }
 }
