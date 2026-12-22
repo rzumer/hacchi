@@ -38,6 +38,19 @@
 //! and so the PC-8031 family is taken to be wired as the PC-8801mkII is. At power-on, the firmware writes 05 before
 //! FF, so that the first drive of each unit starts before the second.
 //!
+//! A 74LS155 decodes the unit select outputs of the disk controller into the DRIVE SEL signal of each drive, whatever
+//! the state of the other outputs (PC-Techknow 8801mkII, p. 324), so that the polling of the drives selects each of
+//! them in turn. NEC's manual describes the access lamps of the drives accordingly: in standby, those of drives 1 to 3
+//! have about 20% of their full brightness and that of drive 4 about 80%, and during an access, that of the drive has
+//! its full brightness and the others are off (PC-8031B/32B Mini Disk Unit Reference Manual, p. 6). Enri says the same
+//! of the PC-80S31, with drive 4 near 100% in standby (cmpslv2.starfree.jp), and all the models are taken to be alike.
+//!
+//! The lamps are therefore taken to light while their drive is selected, which the polling of the controller does for
+//! 1.5% of the time for units 0 to 2 and 95.6% for unit 3. The levels of the manual must be judged by eye rather than
+//! parts of the time, since they add up to more than 100%, and 1.5% of the light looks brighter than that: an sRGB
+//! display shows it at 13% of its scale. With the windows of the polling that Intel gives instead ([`crate::fdc`]),
+//! the lamp of drive 4 would only give twice as much light as the others.
+//!
 //! The board also has a printer port, which the PC-80S31 and the PC-8801mkII lack (p. 342). PC-8001マシン語活用ハンドブック
 //! describes it on the PC-8031 as the middle connector at the back, with the same pins as the printer connector of the
 //! PC-8001, which NEC's manual calls unused and for which NEC provided no software (p. 227):
@@ -216,6 +229,9 @@ pub struct Pc8031 {
     ppi: I8255,
     fdc: Upd765a,
     drives: UnitDrives,
+    /// The number of clock cycles for which the lamp of each drive was lit since [`Self::take_lamp_levels`] was last
+    /// called. It is lit while the disk controller selects the drive.
+    lit_cycles: [u64; MAX_DRIVES],
     /// The latch of port F8, which turns the motors on and enables write precompensation.
     drive_control: u8,
     /// The latch of port F7: the data lines of the printer, and the window of the data separator in its lower 4 bits.
@@ -243,6 +259,7 @@ impl Pc8031 {
             ppi: I8255::default(),
             fdc: Upd765a::default(),
             drives: UnitDrives(drives.collect()),
+            lit_cycles: [0; MAX_DRIVES],
             drive_control: 0,
             printer_data: 0,
             is_printer_strobe_active: false,
@@ -267,6 +284,16 @@ impl Pc8031 {
     /// Returns the drive with the given index, the first one being 0, if the unit has it.
     pub fn drive(&mut self, index: usize) -> Option<&mut Drive> {
         self.drives.0.get_mut(index)
+    }
+
+    /// Returns how much light the lamp of each drive gave since the last call, from 0 to 1, and starts to measure it again.
+    /// This is the fraction of the time for which the lamp was lit, since the polling of the drives turns it on and off
+    /// faster than the eye can see. It is 0 for all of them if no time has passed.
+    pub fn take_lamp_levels(&mut self) -> [f32; MAX_DRIVES] {
+        let cycles = mem::take(&mut self.lit_cycles);
+        // One of the units is selected at any time.
+        let total = cycles.iter().sum::<u64>().max(1);
+        cycles.map(|count| (count as f64 / total as f64) as f32)
     }
 
     /// Returns whether write precompensation is enabled, which only matters for the magnetic flux on a real disk.
@@ -330,6 +357,7 @@ impl Pc8031 {
         // The disk controller and the drives run on the same clock as the processor.
         if pins.clk.get() {
             self.fdc.tick(&mut self.drives);
+            self.lit_cycles[usize::from(self.fdc.unit_select())] += 1;
             for drive in &mut self.drives.0 {
                 drive.tick();
             }
