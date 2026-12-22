@@ -314,7 +314,7 @@ impl Z80 {
 
     pub async fn ld(&mut self, source: Operand, destination: Operand) {
         match (source, destination) {
-            (RegisterImplied(I), RegisterImplied(A)) | (RegisterImplied(R), RegisterImplied(A)) => {
+            (RegisterImplied(I | R), RegisterImplied(A)) => {
                 // Extend the machine cycle by 1 clock cycle.
                 // In this case, the write occurs overlapped with the following M1 cycle, so
                 // this is too early even if we tick before the operation, but since we are
@@ -322,11 +322,7 @@ impl Z80 {
                 self.extend_machine_cycle(1).await;
                 let value = self.read_octet(source).await;
                 self.write_octet(destination, value).await;
-                self.registers.set_flag(Flag::SUBTRACT, false);
-                self.registers.set_flag(Flag::HALF_CARRY, false);
-                self.set_zero_flag(value);
-                self.set_sign_flag(value);
-                self.set_bit_flags(value);
+                self.set_logic_flags(value);
                 // Normally, IFF2 (temporary storage for the interrupts enabled flip-flop) is copied
                 // to the P/V flag with the LD A,I and LD A,R instructions, but on NMOS and some ST models,
                 // the flag is reset if a maskable interrupt is accepted, since IFF2 is cleared at the same time.
@@ -355,74 +351,42 @@ impl Z80 {
                 };
                 self.registers.set_flag(Flag::PV, parity);
             }
-            (RegisterImplied(A), RegisterImplied(I)) | (RegisterImplied(A), RegisterImplied(R)) => {
+            (RegisterImplied(A), RegisterImplied(I | R)) => {
                 let value = self.read_octet(source).await;
                 self.write_octet(destination, value).await;
                 // Extend the machine cycle by 1 clock cycle.
                 // In this case, the write occurs prior to the cycle extension.
                 self.extend_machine_cycle(1).await;
             }
-            (RegisterImplied(_), MemoryIndirect(reg)) if reg != HL => {
-                let reg_value = self.registers[reg];
-                let value = self.read_octet(source).await;
-                self.write_octet(destination, value).await;
-                self.registers[W] = self.registers[A];
-                self.registers[Z] = reg_value.wrapping_add(1) as u8;
-            }
-            (_, MemoryIndirect(_)) => {
-                // Only the first byte in memory needs to be modified.
-                let value = self.read_octet(source).await;
-                self.write_octet(destination, value).await;
-            }
-            (RegisterImplied(_), MemoryDirect(addr)) => {
-                // Only the first byte in memory needs to be modified.
-                let value = self.read_octet(source).await;
-                self.write_octet(destination, value).await;
-                self.registers[W] = self.registers[A];
-                self.registers[Z] = addr.wrapping_add(1) as u8;
-            }
-            (RegisterPairImplied(_), MemoryDirect(addr)) => {
-                let new_value = self.read_doublet(source).await;
-                self.write_doublet(destination, new_value).await;
-                self.registers[WZ] = addr.wrapping_add(1);
-            }
-            (MemoryDirect(addr), RegisterImplied(_)) => {
-                let value = self.read_octet(source).await;
-                self.write_octet(destination, value).await;
-                self.registers[WZ] = addr.wrapping_add(1);
-            }
-            (MemoryIndirect(reg), RegisterImplied(_)) if reg != HL => {
-                let reg_value = self.registers[reg];
-                let value = self.read_octet(source).await;
-                self.write_octet(destination, value).await;
-                self.registers[WZ] = reg_value.wrapping_add(1);
-            }
-            (_, RegisterImplied(_)) => {
-                let value = self.read_octet(source).await;
-                self.write_octet(destination, value).await;
-            }
-            (MemoryDirect(addr), RegisterPairImplied(_)) => {
-                let new_value = self.read_doublet(source).await;
-                self.write_doublet(destination, new_value).await;
-                self.registers[WZ] = addr.wrapping_add(1);
-            }
-            (RegisterPairImplied(_), RegisterPairImplied(_)) => {
+            (RegisterPairImplied(source), RegisterPairImplied(destination)) => {
                 // Extend the machine cycle by 2 clock cycles.
                 // The write occurs with the falling edge of the first extension cycle.
                 self.extend_machine_cycle(1).await;
-                let new_value = self.read_doublet(source).await;
-                self.write_doublet(destination, new_value).await;
+                self.registers[destination] = self.registers[source];
                 self.extend_machine_cycle(1).await;
             }
-            (_, RegisterPairImplied(_)) => {
-                let new_value = self.read_doublet(source).await;
-                self.write_doublet(destination, new_value).await;
+            (RegisterPairImplied(_), _) | (_, RegisterPairImplied(_)) => {
+                let value = self.read_doublet(source).await;
+                self.write_doublet(destination, value).await;
             }
-            (OctetImmediate(_) | RegisterImplied(_), MemoryIndexed(_, _)) => {
+            _ => {
                 let value = self.read_octet(source).await;
                 self.write_octet(destination, value).await;
             }
-            _ => unimplemented!(),
+        }
+
+        // Set WZ to the address that follows that of the operand in memory, if it is direct or in BC or DE.
+        match (source, destination) {
+            (RegisterImplied(_), MemoryDirect(_) | MemoryIndirect(BC | DE)) => {
+                // Writes of the A register put it in the high byte instead.
+                self.registers[Z] = self.memory_address(destination).wrapping_add(1) as u8;
+                self.registers[W] = self.registers[A];
+            }
+            (operand @ (MemoryDirect(_) | MemoryIndirect(BC | DE)), _)
+            | (_, operand @ MemoryDirect(_)) => {
+                self.registers[WZ] = self.memory_address(operand).wrapping_add(1);
+            }
+            _ => {}
         }
     }
 
