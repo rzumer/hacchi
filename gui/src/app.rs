@@ -258,14 +258,19 @@ impl App {
         }
     }
 
-    /// Adds what the printers have printed since the last call to their paper. The window of a printer opens when it
-    /// begins to print, but stays closed if the user closes it while it prints.
+    /// Adds what the printers have printed since the last call to their paper, on a new sheet for another printer than
+    /// before. The window of a printer opens when it begins to print, but stays closed if the user closes it while it
+    /// prints.
     fn update_printouts(&mut self) {
-        let Some(machine) = &mut self.emulator.machine else { return };
         let now = Instant::now();
         for port in PrinterPort::ALL {
+            let form_length = self.emulator.printer_configuration(port).form_length;
+            let Some(machine) = &mut self.emulator.machine else { return };
             let printout = &mut self.printouts[port as usize];
-            let marks = machine.take_printed(port);
+            let (marks, is_new_printer) = machine.take_printed(port);
+            if is_new_printer {
+                printout.paper.start_sheet(marks[0].y, form_length);
+            }
             if !marks.is_empty() {
                 let is_beginning = printout.last_print.is_none_or(|time| now - time > PRINT_PAUSE);
                 printout.is_window_open |= is_beginning;
@@ -1448,7 +1453,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
-    use std::io::Write;
+    use std::io::{Seek, Write};
     use tempfile::NamedTempFile;
 
     /// Returns a temporary ROM image of the given size, whose contents are blank.
@@ -1652,6 +1657,71 @@ mod tests {
         };
         assert_eq!(expected, peripherals.printer);
         assert_eq!(printer::Configuration::default(), peripherals.disk_unit_printer);
+    }
+
+    /// Another printer begins on a new sheet, whether it has other options, is connected again, or comes from a state.
+    /// The same one goes on where it was, even if the machine is reset or turned off.
+    #[test]
+    fn printed_sheets() {
+        // The program sends a line to the printer each time that the machine starts.
+        let mut program = vec![0x3E, 0x01, 0xD3, 0x40]; // LD A, 0x01; OUT (0x40), A
+        for byte in *b"A\r\n" {
+            #[rustfmt::skip]
+            program.extend([
+                0x3E, byte, 0xD3, 0x10, // LD A, byte; OUT (0x10), A
+                0x3E, 0x00, 0xD3, 0x40, // LD A, 0x00; OUT (0x40), A
+                0x3E, 0x01, 0xD3, 0x40, // LD A, 0x01; OUT (0x40), A
+                // Wait for about 4 ms, until the printer has acknowledged the byte.
+                0x21, 0x00, 0x02, 0x2B, 0x7C, 0xB5, 0x20, 0xFB, // LD HL, 0x0200; DEC HL; LD A, H; OR L; JR NZ, -5
+            ]);
+        }
+        program.extend([0x18, 0xFE]); // JR -2
+        let (mut rom, font) = (rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE));
+        rom.rewind().unwrap();
+        rom.write_all(&program).unwrap();
+        let mut window = window(&[]);
+        window.state_mut().emulator.open_files([rom.path().into(), font.path().into()]);
+        window.state_mut().emulator.is_turbo = true;
+
+        let set = |window: &mut Harness<App>, change: fn(&mut SettingsDraft)| {
+            let emulator = &mut window.state_mut().emulator;
+            let mut draft = emulator.settings_draft();
+            change(&mut draft);
+            assert!(emulator.apply_settings(&draft));
+        };
+        // Has the program print a line, then returns the number of sheets.
+        let print = |window: &mut Harness<App>| {
+            let printer = PrinterPort::Machine as usize;
+            window.state_mut().printouts[printer].last_print = None;
+            window.state_mut().emulator.machine.as_mut().unwrap().reset();
+            for _ in 0..1000 {
+                window.step();
+                if window.state().printouts[printer].last_print.is_some() {
+                    break;
+                }
+            }
+            let pdf = window.state().printouts[printer].paper.pdf(FormLength::Lines66);
+            String::from_utf8_lossy(&pdf).matches("/Type /Page /Parent").count()
+        };
+        set(&mut window, |draft| draft.peripherals.has_printer = true);
+        assert_eq!(1, print(&mut window));
+        assert_eq!(1, print(&mut window));
+        set(&mut window, |draft| draft.ram = Ram::Kb32);
+        assert_eq!(1, print(&mut window));
+
+        for sheets in 2..5 {
+            set(&mut window, |draft| draft.peripherals.printer.has_slashed_zero ^= true);
+            assert_eq!(sheets, print(&mut window));
+        }
+        set(&mut window, |draft| draft.peripherals.has_printer = false);
+        set(&mut window, |draft| draft.peripherals.has_printer = true);
+        assert_eq!(5, print(&mut window));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("printer.state");
+        let emulator = &mut window.state_mut().emulator;
+        std::fs::write(&path, emulator.machine.as_mut().unwrap().save_state()).unwrap();
+        emulator.load_state(&path);
+        assert_eq!(6, print(&mut window));
     }
 
     /// The Settings window only changes the machine once its settings are accepted, and stays open if a ROM image

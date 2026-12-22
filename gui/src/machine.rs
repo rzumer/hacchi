@@ -36,6 +36,8 @@ pub struct Machine {
     last_update: Instant,
     /// The duration by which the machine is late. It can be negative, since the machine runs for whole frames.
     delay: f64,
+    /// Whether each printer is another one than before and has yet to print, in the order of [`PrinterPort::ALL`].
+    are_printers_new: [bool; 2],
 }
 
 impl Machine {
@@ -59,7 +61,7 @@ impl Machine {
 
         let mut pc8001 = Pc8001::with_configuration(sockets, characters, configuration);
         pc8001.set_expansion_proms(roms.expansion_proms(configuration.expansion));
-        Some(Self { pc8001, last_update: now, delay: 0.0 })
+        Some(Self { pc8001, last_update: now, delay: 0.0, are_printers_new: [false; 2] })
     }
 
     /// Runs the machine up to the given time, and returns whether it has displayed a new frame. The cassette recorder
@@ -137,9 +139,11 @@ impl Machine {
         self.pc8001.save_state()
     }
 
-    /// Restores a state that was saved with the same ROMs.
+    /// Restores a state that was saved with the same ROMs. Its printers take the place of those that are connected.
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), String> {
-        self.pc8001.load_state(state).map_err(|error| error.to_string())
+        self.pc8001.load_state(state).map_err(|error| error.to_string())?;
+        self.are_printers_new = [true; 2];
+        Ok(())
     }
 
     /// Connects a printer of the given configuration to the machine, or disconnects it if there is none. A printer of
@@ -151,6 +155,7 @@ impl Machine {
         self.pc8001.disconnect_printer();
         if let Some(configuration) = configuration {
             self.pc8001.connect_printer(Pc8023::new(configuration));
+            self.are_printers_new[PrinterPort::Machine as usize] = true;
         }
     }
 
@@ -197,6 +202,7 @@ impl Machine {
         if let Some(printer) = other.pc8001.disconnect_printer() {
             self.pc8001.connect_printer(printer);
         }
+        self.are_printers_new = other.are_printers_new;
     }
 
     /// Connects a disk unit, which only works if the machine has an expansion unit. Returns whether it did.
@@ -256,12 +262,16 @@ impl Machine {
         unit.disconnect_printer();
         if let Some(configuration) = configuration {
             unit.connect_printer(Pc8023::new(configuration));
+            self.are_printers_new[PrinterPort::DiskUnit as usize] = true;
         }
     }
 
-    /// Removes and returns what the printer on a port has printed since the last call.
-    pub fn take_printed(&mut self, port: PrinterPort) -> Vec<Mark> {
-        self.printer(port).map(|printer| printer.take_output()).unwrap_or_default()
+    /// Removes and returns what the printer on a port has printed since the last call, and whether these are the first
+    /// marks of another printer than before.
+    pub fn take_printed(&mut self, port: PrinterPort) -> (Vec<Mark>, bool) {
+        let marks = self.printer(port).map(Pc8023::take_output).unwrap_or_default();
+        let is_new = !marks.is_empty() && std::mem::take(&mut self.are_printers_new[port as usize]);
+        (marks, is_new)
     }
 
     /// Returns whether the machine has a serial port.
@@ -360,7 +370,7 @@ mod tests {
     fn machine(now: Instant) -> Machine {
         let mut pc8001 = Pc8001::new([None; ROM_SOCKETS], &[0; hacchi::pc8001::CHARACTER_ROM_SIZE]);
         pc8001.run_frame();
-        Machine { pc8001, last_update: now, delay: 0.0 }
+        Machine { pc8001, last_update: now, delay: 0.0, are_printers_new: [false; 2] }
     }
 
     /// Returns the duration that the machine has gone through since it was returned by `machine`, in seconds.
@@ -457,7 +467,8 @@ mod tests {
             sockets[0] = Some(&rom);
             let pc8001 = Pc8001::new(sockets, &[0; hacchi::pc8001::CHARACTER_ROM_SIZE]);
             let start = Instant::now();
-            let mut machine = Machine { pc8001, last_update: start, delay: 0.0 };
+            let mut machine =
+                Machine { pc8001, last_update: start, delay: 0.0, are_printers_new: [false; 2] };
 
             let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::RATE; 4]));
             recorder.set_mode(Mode::Play);

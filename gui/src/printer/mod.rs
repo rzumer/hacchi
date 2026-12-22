@@ -88,6 +88,8 @@ struct Band {
 /// What the printer has printed since its paper was last torn off.
 pub struct Paper {
     marks: Vec<Mark>,
+    /// How far down the marks go from where the printer makes them, in [`Pc8023::FEED_UNITS_PER_INCH`].
+    offset: i32,
     /// The picture of the paper in strips, by their number from the top of the first sheet.
     bands: BTreeMap<i32, Band>,
 }
@@ -104,7 +106,7 @@ impl Paper {
     const INK: f32 = 0.9;
 
     pub fn new() -> Self {
-        Self { marks: vec![], bands: BTreeMap::new() }
+        Self { marks: vec![], offset: 0, bands: BTreeMap::new() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -114,7 +116,23 @@ impl Paper {
     /// Tears the paper off, which leaves a blank sheet.
     pub fn clear(&mut self) {
         self.marks.clear();
+        self.offset = 0;
         self.bands.clear();
+    }
+
+    /// Moves the marks that follow to the first blank sheet after the others, unless the paper is blank. The first of
+    /// them, whose position is given, stays where it is on its sheet.
+    ///
+    /// This is for a printer that takes the place of another one, as its marks would cover the others. All sheets have
+    /// the length of the forms of the new printer. If those of the other one had another length, what it has printed
+    /// is divided into sheets differently, but none of it is lost.
+    pub fn start_sheet(&mut self, y: i32, form_length: FormLength) {
+        let sheet = sheet_height(form_length);
+        let top = TOP_MARGIN + y as f32 / Pc8023::FEED_UNITS_PER_INCH as f32;
+        self.offset = self.bands.keys().next_back().map_or(0, |last_band| {
+            let sheets = last_band.div_euclid(sheet) + 1 - (top / sheet as f32).floor() as i32;
+            sheets * sheet * Pc8023::FEED_UNITS_PER_INCH as i32
+        });
     }
 
     /// Adds marks that the printer has made.
@@ -122,7 +140,8 @@ impl Paper {
         marks.into_iter().for_each(|mark| self.add(mark));
     }
 
-    fn add(&mut self, mark: Mark) {
+    fn add(&mut self, mut mark: Mark) {
+        mark.y += self.offset;
         for strike in mark.strikes() {
             for (x, y) in dots(&strike) {
                 self.draw_dot(x * Self::RESOLUTION, y * Self::RESOLUTION);
@@ -239,6 +258,31 @@ mod tests {
             is_underlined: false,
             is_proportional: false,
         }
+    }
+
+    /// The marks of another printer begin on the first blank sheet, at the same place on it. A blank paper stays as it
+    /// is, even if the printer has fed it past its first sheets.
+    #[test]
+    fn other_printers() {
+        const INCH: i32 = Pc8023::FEED_UNITS_PER_INCH as i32;
+        let mut paper = Paper::new();
+        let mut print = |y: i32, form_length| {
+            paper.start_sheet(y, form_length);
+            paper.extend([mark(Shape::Dots(1), 0, y), mark(Shape::Dots(1), 0, y + INCH)]);
+            paper.marks[paper.marks.len() - 2].y
+        };
+        assert_eq!(23 * INCH, print(23 * INCH, FormLength::Lines66));
+        for sheet in 3..6 {
+            assert_eq!((11 * sheet + 1) * INCH, print(INCH, FormLength::Lines66));
+        }
+        // The printer of a state is on its third sheet.
+        assert_eq!((11 * 6 + 2) * INCH, print((11 * 2 + 2) * INCH, FormLength::Lines66));
+        // The last marks are 69 inches from the top, which is on the sixth sheet of 12 inches.
+        assert_eq!(12 * 6 * INCH, print(0, FormLength::Lines72));
+
+        paper.clear();
+        paper.extend([mark(Shape::Dots(1), 0, INCH)]);
+        assert_eq!(INCH, paper.marks[0].y);
     }
 
     #[test]
