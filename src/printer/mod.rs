@@ -119,9 +119,13 @@ pub struct Configuration {
     pub form_length: FormLength,
     /// Whether DC1 selects the printer and DC3 deselects it: SW1-5 (p. 34).
     pub has_selection_codes: bool,
+    /// Whether a full line that is printed without a print command is followed by a line feed: SW1-6 (p. 34).
+    pub has_full_line_feed: bool,
     /// Whether LF (line feed), VT (vertical tab), FF (form feed) and US (unit separator) print the line that waits, as
     /// CR (carriage return) does: SW1-7 (p. 35).
     pub are_feeds_print_commands: bool,
+    /// Whether CR is followed by a line feed: SW1-8 (p. 35).
+    pub has_return_feed: bool,
 }
 
 impl Default for Configuration {
@@ -142,7 +146,9 @@ impl From<Model> for Configuration {
             country,
             form_length: FormLength::Lines66,
             has_selection_codes: true,
+            has_full_line_feed: true,
             are_feeds_print_commands: false,
+            has_return_feed: false,
         }
     }
 }
@@ -676,13 +682,18 @@ impl Pc8023 {
     /// Reads a byte that is not part of a command: a character or a function code (pp. 38-42).
     fn read_code(&mut self, byte: u8) {
         match byte {
-            // The carriage return is the print command. It does not feed the paper, as SW1-8 is off.
+            // The carriage return is the print command.
             Self::CARRIAGE_RETURN => {
                 self.print_line();
                 self.x = self.margin;
                 // In the incremental mode, the head itself returns.
                 if self.is_incremental {
                     self.move_head(self.margin);
+                }
+                // This code also works without print data (p. 38), so it is taken to feed the paper then too, as the
+                // firmware of the 8510S does.
+                if self.configuration.has_return_feed {
+                    self.feed_lines(1);
                 }
             }
             Self::LINE_FEED => self.read_feed(|printer| printer.feed_lines(1)),
@@ -930,9 +941,9 @@ impl Pc8023 {
     /// Prints a character or a column of an image.
     ///
     /// In the logical-seeking mode, which the printer starts in, marks wait until a print command comes or until
-    /// they make a whole line. In the latter case, the paper is also fed by a line, as SW1-6 is on (p. 52). The
-    /// manual says that images cannot be printed in the incremental mode, nor in the elite and condensed pitches
-    /// (pp. 18, 47), but a printer that was tried prints them (Apple Users, pp. 15-16, 30).
+    /// they make a whole line (p. 52). The manual says that images cannot be printed in the incremental mode, nor in
+    /// the elite and condensed pitches (pp. 18, 47), but a printer that was tried prints them (Apple Users, pp. 15-16,
+    /// 30).
     fn print(&mut self, shape: Shape) {
         let mark = self.blank(shape);
         let has_room = self.x + 2 * mark.width() <= Self::LINE_WIDTH;
@@ -952,7 +963,9 @@ impl Pc8023 {
         if !has_room {
             self.print_line();
             self.x = self.margin;
-            self.feed_lines(1);
+            if self.configuration.has_full_line_feed {
+                self.feed_lines(1);
+            }
         }
     }
 
@@ -1302,15 +1315,31 @@ mod tests {
         assert_eq!((b'J', 1, 1), characters(&marks)[8]);
     }
 
-    /// A whole line is printed without a print command, and the paper is fed by a line.
+    /// A whole line is printed without a print command, and the paper is fed by a line unless a switch prevents it.
     #[test]
     fn whole_line() {
-        let mut printer = printer();
-        let marks = print(&mut printer, &[b'A'; 81]);
-        assert_eq!(80, marks.len());
-        assert!(marks.iter().all(|mark| mark.y == 0));
-        let marks = print(&mut printer, b"\r");
-        assert_eq!(vec![(b'A', 0, 1)], characters(&marks));
+        for (has_full_line_feed, y) in [(true, 1), (false, 0)] {
+            let configuration = Configuration { has_full_line_feed, ..Default::default() };
+            let mut printer = printer_of(configuration);
+            let marks = print(&mut printer, &[b'A'; 81]);
+            assert_eq!(80, marks.len());
+            assert!(marks.iter().all(|mark| mark.y == 0));
+            let marks = print(&mut printer, b"\r");
+            assert_eq!(vec![(b'A', 0, y)], characters(&marks));
+        }
+    }
+
+    /// A switch makes each carriage return feed the paper by a line, in the current direction.
+    #[test]
+    fn return_feeds() {
+        let configuration = Configuration { has_return_feed: true, ..Default::default() };
+        let mut printer = printer_of(configuration);
+        let marks = print(&mut printer, b"A\r\rB\r\nC\r\x1BrD\r");
+        let lines = [(b'A', 0, 0), (b'B', 0, 2), (b'C', 0, 4), (b'D', 0, 5)];
+        assert_eq!(lines.to_vec(), characters(&marks));
+        assert_eq!(4 * 24, printer.y);
+        let marks = print(&mut printer, b"\x1Bf\x1B[E\rF");
+        assert_eq!(vec![(b'E', 0, 4), (b'F', 0, 5)], characters(&marks));
     }
 
     /// The pitches have 80, 96 and 136 characters per line, and enlarged characters are twice as wide.
