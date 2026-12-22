@@ -509,8 +509,9 @@ impl Z80 {
         self.run_machine_cycle(MachineCycle::Internal, clock_cycles).await;
     }
 
-    /// Loads the effective address of an indexed instruction into WZ, in a machine cycle of 5 clock cycles. The cycle
-    /// also reads the byte at `read_address`, if there is one, which is returned.
+    /// Loads the effective address of an indexed instruction, or the target address of a relative jump, into WZ, in a
+    /// machine cycle of 5 clock cycles. The cycle also reads the byte at `read_address`, if there is one, and returns
+    /// it.
     pub(crate) async fn load_effective_address(
         &mut self,
         effective_address: u16,

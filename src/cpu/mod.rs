@@ -257,10 +257,12 @@ impl Z80 {
             bytes[length] = byte;
             length += 1;
 
-            // The M1 cycle of DJNZ is extended before its operand is fetched, so it has to be recognized before the
-            // instruction is decoded. DD and FD prefixes have no effect on it.
+            // The M1 cycle of DJNZ is extended to decrement B before its operand is fetched, so it has to be recognized
+            // before the instruction is decoded. DD and FD prefixes have no effect on it.
             if byte == 0x10 && matches!(state, RootOpcode | IndexedOpcode) {
                 self.extend_machine_cycle(1).await;
+                let b = &mut self.registers[SingleRegisterType::B];
+                *b = b.wrapping_sub(1);
             }
 
             // Attempt to decode the instruction, and progress according to the decoding state.
