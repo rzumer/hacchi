@@ -227,7 +227,8 @@ pub enum Mode {
     Stop,
     /// Plays the tape from its current position, and stops at its end.
     Play,
-    /// Records over the tape from its current position, for as long as it lasts. What comes after on the tape stays.
+    /// Records over the tape from its current position, and stops 90 minutes from the beginning of the tape. What comes
+    /// after the recording stays.
     Record,
 }
 
@@ -245,6 +246,8 @@ pub struct Recorder {
     /// one, and the level of the next one. The recording replaces them as it goes.
     ahead: Vec<u64>,
     is_ahead_high: bool,
+    /// While recording, the time left before the end of the tape.
+    remaining: u64,
     /// Whether something was recorded since the tape was put in the recorder.
     is_modified: bool,
 }
@@ -326,6 +329,8 @@ impl Recorder {
             self.ahead.push(intervals[self.interval].saturating_sub(self.time));
             self.is_ahead_high = self.interval % 2 == 1;
             intervals[self.interval] = self.time;
+            let end = u64::from(Tape::MAX_DURATION) * u64::from(Tape::RATE);
+            self.remaining = end.saturating_sub(self.position());
         }
         self.mode = mode;
     }
@@ -354,7 +359,10 @@ impl Recorder {
                     self.mode = Mode::Stop;
                 }
             }
+            Mode::Record if self.remaining == 0 => self.set_mode(Mode::Stop),
             Mode::Record => {
+                let duration = duration.min(self.remaining);
+                self.remaining -= duration;
                 self.is_modified = true;
                 // Intervals are alternately low and high.
                 if input != (self.interval % 2 == 1) {
@@ -523,5 +531,30 @@ mod tests {
         assert_eq!(vec![0, 150, 30, 220, 100, 100], recorder.tape().intervals());
         recorder.advance(1000, true, false);
         assert_eq!(vec![0, 120, 1000], recorder.tape().intervals());
+    }
+
+    /// A recording stops at the end of the tape, whose image can still be read.
+    #[test]
+    fn end_of_tape() {
+        // Intervals that are rounded up to a tick.
+        let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::TICK * 7 / 2; 100]));
+        recorder.set_mode(Mode::Play);
+        recorder.advance(Tape::TICK * 350, true, false);
+        recorder.set_mode(Mode::Record);
+        let end = u64::from(Tape::MAX_DURATION) * u64::from(Tape::RATE);
+        recorder.advance(end, true, true);
+        recorder.advance(1, true, false);
+        assert_eq!(Mode::Stop, recorder.mode());
+        assert_eq!(end, recorder.position());
+        assert_eq!(end, recorder.tape().duration());
+        assert!(Tape::from_t88(&recorder.tape().to_t88()).is_ok());
+
+        // Nothing is recorded from there on.
+        recorder.clear_modified();
+        recorder.set_mode(Mode::Record);
+        recorder.advance(1, true, true);
+        assert_eq!(Mode::Stop, recorder.mode());
+        assert!(!recorder.is_modified());
+        assert_eq!(end, recorder.tape().duration());
     }
 }
