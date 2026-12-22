@@ -932,6 +932,33 @@ mod tests {
         assert_eq!([[[0.0; 2]; 3]; 2], uniforms.offsets);
     }
 
+    /// The shaders compile, and take the uniforms and the textures that they are given. The backend checks all that a
+    /// graphics card would be told to do, but draws nothing.
+    #[test]
+    fn shaders() {
+        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        setup.instance_descriptor.backends = wgpu::Backends::NOOP;
+        setup.instance_descriptor.backend_options.noop.enable = true;
+        let wgpu_setup = egui_wgpu::WgpuSetup::CreateNew(setup);
+        let instance = pollster::block_on(wgpu_setup.new_instance());
+        let configuration = egui_wgpu::WgpuConfiguration { wgpu_setup, ..Default::default() };
+        let state = RenderState::create(&configuration, &instance, None, Default::default());
+        let state = pollster::block_on(state).unwrap();
+
+        let mut renderer = Renderer::new(&state, Monitor::WIDTH, Monitor::HEIGHT).unwrap();
+        renderer.set_picture(&ColorImage::filled(
+            [Monitor::WIDTH, Monitor::HEIGHT],
+            egui::Color32::WHITE,
+        ));
+        let window = ScreenDescriptor { size_in_pixels: [800, 600], pixels_per_point: 1.0 };
+        let area = Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(720.0, 540.0));
+        for model in Model::ALL {
+            let mut encoder = state.device.create_command_encoder(&Default::default());
+            renderer.prepare(&mut encoder, &window, area, &Uniforms::new(&Tube::new(model)));
+            state.queue.submit([encoder.finish()]);
+        }
+    }
+
     /// Returns the light that a faceplate returns over the whole screen, relative to that of a point, by integrating
     /// over rings of the given width up to a distance.
     fn halation_total(faceplate: &Faceplate, reach: f32, width: f32) -> f32 {
