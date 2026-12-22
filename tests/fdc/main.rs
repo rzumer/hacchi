@@ -386,6 +386,58 @@ fn head_load_and_write_enable() {
     assert!((0.30..0.33).contains(&seconds), "{seconds} s");
 }
 
+/// The unit select outputs stay on a drive until its head unloads, without polling the others. A change of the READY
+/// signal of any drive in the meantime is reported afterwards.
+#[test]
+fn unit_select_while_head_is_loaded() {
+    let mut system = System::new();
+    system.drives.0[1].insert(disk());
+    system.drives.0[1].set_motor(true);
+    // Both drives become ready in the same cycle, which only interrupts once.
+    system.ready();
+    system.command(&[0x08]);
+    assert_eq!(vec![0xC1, 0], system.result());
+
+    system.command(&[0x4A, 0x00]);
+    system.result();
+    let ejected = system.drives.0[1].eject().unwrap();
+    system.run_until(0.4, |system| {
+        assert!(!system.fdc.head_load() || system.fdc.unit_select() == 0 && !system.fdc.int());
+        !system.fdc.head_load()
+    });
+    assert_eq!(vec![0xC9, 0], system.sense_interrupt());
+    system.drives.0[1].insert(ejected);
+    assert_eq!(vec![0xC1, 0], system.sense_interrupt());
+
+    // Meanwhile, Sense Drive Status still reports the signals of the other drive, and leaves the head loaded.
+    system.command(&[0x4A, 0x00]);
+    system.result();
+    system.command(&[0x04, 0x01]);
+    assert_eq!(vec![0x39], system.result());
+    assert!(system.fdc.head_load());
+
+    // A seek of the other drive unloads the head, so that the controller selects the drive to step.
+    system.command(&[0x0F, 0x01, 1]);
+    system.run_until(0.01, |system| system.fdc.unit_select() == 1);
+    assert!(!system.fdc.head_load());
+    assert_eq!(vec![0x21, 1], system.sense_interrupt());
+}
+
+/// A command that writes to a protected disk is refused before the head loads.
+#[test]
+fn no_head_load_for_protected_disk() {
+    let mut system = System::new();
+    system.drives.0[0].set_write_protected(true);
+    system.ready();
+    system.command(&[0x45, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    system.run_until(0.01, |system| {
+        assert!(!system.fdc.head_load());
+        system.fdc.int()
+    });
+    assert_eq!(vec![0x40, 0x02, 0x00, 0, 0, 1, 1], system.result());
+    assert!(!system.fdc.head_load());
+}
+
 /// A seek unloads the head, so that the next command takes longer by the head load time. This is 48 ms with the values
 /// of Specify of the PC-8031-2W, whose last byte, 19, gives 12 units of 4 ms at 4 MHz.
 #[test]

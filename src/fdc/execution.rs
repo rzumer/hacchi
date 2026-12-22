@@ -166,9 +166,10 @@ impl Upd765a {
             return;
         }
 
-        // The head loads, unless it still is from the last command (roudoudou, episode 3). The head load time counts
-        // periods of 2 ms at 8 MHz.
-        let is_loaded = self.head_unload_countdown.take().is_some();
+        // The head loads, unless it still is from the last command (roudoudou, episode 3). The controller does not seem
+        // to compare the units of both commands, since NEC finds this particularly valuable to copy a disk from one
+        // drive to another (1982, p. 470). The head load time counts periods of 2 ms at 8 MHz.
+        let is_loaded = self.loaded_unit.replace(unit).is_some();
         let periods = if is_loaded { 0 } else { periods(self.head_load, 2, 128) };
         execution.stage = Stage::HeadLoad { periods, clocks: delay::LOADED_HEAD };
         self.status = msr::CB | if self.is_non_dma { msr::EXM } else { 0 };
@@ -706,8 +707,8 @@ impl Upd765a {
     fn end(&mut self, execution: Execution) {
         let [c, h, r, n] = execution.id;
         self.last_id = execution.id;
-        // The head unloads after the head unload time, in periods of 16 ms at 8 MHz.
-        self.head_unload_countdown = Some(periods(self.head_unload, 16, 16));
+        // If the command loaded the head, it unloads after the head unload time, in periods of 16 ms at 8 MHz.
+        self.head_unload_countdown = periods(self.head_unload, 16, 16);
         self.result(vec![execution.st0, execution.st1, execution.st2, c, h, r, n]);
         self.int = true;
     }

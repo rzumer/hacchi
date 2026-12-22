@@ -26,10 +26,11 @@
 //! its requests go unanswered and every transfer overruns, as Kevin Thacker measured on a CPC without a Specify
 //! command (`fdc_poweron`, dma_po).
 //!
-//! The head load and write enable outputs are given, though they only time the drives. The following parts are left
-//! out:
-//! - The other outputs that only time the drives: precompensation, the VCO of the data separator, and the select lines
-//!   that the controller cycles through while it polls the drives.
+//! The unit select, head load and write enable outputs are given, though they only time the drives. The following parts
+//! are left out:
+//! - The other outputs that only time the drives: precompensation and the VCO of the data separator.
+//! - The unit select outputs during Sense Drive Status, which selects its drive for a few µs (NEC, Application Note 8,
+//!   fig. 11).
 //! - Bytes that the data separator reads out of phase, such as the following address marks in a read that runs past a
 //!   sector. They are read as recorded.
 
@@ -321,8 +322,10 @@ pub struct Upd765a {
     ready: [bool; 4],
     /// The clock period within the cycle of the polling.
     cycle: u32,
-    /// The cycles until the head unloads, while it is loaded.
-    head_unload_countdown: Option<u32>,
+    /// The unit whose head is loaded, if any.
+    loaded_unit: Option<u8>,
+    /// The cycles until the head unloads, after the command that loaded it.
+    head_unload_countdown: u32,
     /// The last ID register of a command that reads or writes, which Read ID reports when it cannot read one.
     last_id: [u8; 4],
 }
@@ -346,7 +349,8 @@ impl Default for Upd765a {
             // Polling begins at once after a reset (AP-116, p. 2-212), so that a drive that is ready interrupts within
             // a cycle (NEC, µPD765A/B data sheet, RESET pin). The first clock period begins a cycle.
             cycle: CYCLE - 1,
-            head_unload_countdown: None,
+            loaded_unit: None,
+            head_unload_countdown: 0,
             last_id: [0; 4],
         }
     }
@@ -394,16 +398,14 @@ impl Upd765a {
     /// Returns whether the head load output (HL) is active: while a command that reads or writes loads the head and
     /// uses it, and afterwards until the head unload time runs out or a seek begins.
     pub fn head_load(&self) -> bool {
-        matches!(self.phase, Phase::Execution(_)) || self.head_unload_countdown.is_some()
+        self.loaded_unit.is_some()
     }
 
-    /// Returns the unit that the unit select outputs (US0 and US1) select: that of a command that reads or writes while
-    /// it executes, and otherwise the one that the polling selects (Application Note 10, fig. 12).
+    /// Returns the unit that the unit select outputs (US0 and US1) select: the one whose head is loaded, until it
+    /// unloads (NEC, Application Note 8, fig. 7 to 9), and otherwise the one that the polling selects (Application
+    /// Note 10, fig. 12).
     pub fn unit_select(&self) -> u8 {
-        match &self.phase {
-            Phase::Execution(execution) => execution.unit,
-            _ => (self.cycle / POLL_WINDOW).min(3) as u8,
-        }
+        self.loaded_unit.unwrap_or((self.cycle / POLL_WINDOW).min(3) as u8)
     }
 
     /// Returns whether the write enable output (WE) is active, while the controller writes to the disk.
@@ -597,7 +599,7 @@ impl Upd765a {
                     // the same measurement seem to follow seeks of 0 cylinders. Two things are not documented and only
                     // taken to be so: the head unloads as soon as the command starts, and Recalibrate unloads it even
                     // if it is already at track 0.
-                    self.head_unload_countdown = None;
+                    self.loaded_unit = None;
                 }
             }
             _ => self.start_execution(command, bytes, drives),
@@ -666,20 +668,23 @@ impl Upd765a {
         self.seeks[index] = Some(seek);
     }
 
-    /// Advances the time until the head unloads by a cycle.
+    /// Advances the time until the head unloads by a cycle, which only runs once the command that loaded it has ended.
     fn tick_head_unload(&mut self) {
-        if let Some(countdown) = &mut self.head_unload_countdown {
-            *countdown = countdown.saturating_sub(1);
-            if *countdown == 0 {
-                self.head_unload_countdown = None;
+        if !matches!(self.phase, Phase::Execution(_)) {
+            self.head_unload_countdown = self.head_unload_countdown.saturating_sub(1);
+            if self.head_unload_countdown == 0 {
+                self.loaded_unit = None;
             }
         }
     }
 
-    /// Polls the READY signal of a drive, outside of the commands that read or write, and reports a change. Each
-    /// drive has a single pending result, with its latest state (Kevin Thacker, `fdc_poweron`, pcn_po).
+    /// Polls the READY signal of a drive and reports a change. Each drive has a single pending result, with its latest
+    /// state (Kevin Thacker, `fdc_poweron`, pcn_po).
+    ///
+    /// The controller does not poll the drives while a head is loaded, so that a change is only reported once it
+    /// unloads (Intel, 82077 data sheet, 1988, p. 7-57, whose polling is that of the 8272A).
     fn poll_drive(&mut self, unit: u8, drives: &impl DriveSet) {
-        if matches!(self.phase, Phase::Execution(_)) {
+        if self.head_load() {
             return;
         }
         let index = usize::from(unit);
