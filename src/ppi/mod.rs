@@ -158,10 +158,11 @@ mod mode {
 
 /// An Intel 8255A or NEC µPD8255A.
 ///
-/// The CPU accesses it through the methods that follow the edges of RD and WR while it is selected, with the address
-/// on A0 and A1. Read cycles go through [`Self::start_read`], [`Self::read`] for as long as RD is active, and
-/// [`Self::end_read`]. Write cycles go through [`Self::start_write`] and [`Self::write`], which takes the data on
-/// the rising edge of WR (Intel, p. 1-69).
+/// The CPU accesses it through [`Self::follow_bus`], which finds the edges of RD and WR while the chip is selected, and
+/// [`Self::read`], which gives the value on the data bus for as long as RD is active. Each edge also has a method of
+/// its own, with the address on A0 and A1. Read cycles go through [`Self::start_read`] and [`Self::end_read`], and
+/// write cycles through [`Self::start_write`] and [`Self::write`], which takes the data on the rising edge of WR
+/// (Intel, p. 1-69).
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct I8255 {
@@ -297,8 +298,8 @@ impl I8255 {
         self.outputs[port as usize]
     }
 
-    /// Returns whether a group is in mode 1 or 2, where the state of the chip depends on its inputs. In mode 0, they only
-    /// matter while they are read.
+    /// Returns whether a group is in mode 1 or 2, where the state of the chip depends on its inputs. In mode 0, they
+    /// only matter while they are read.
     pub fn has_handshake(&self) -> bool {
         self.groups().next().is_some()
     }
@@ -314,7 +315,7 @@ impl I8255 {
                         !self.is_high(group.output.map_or(0, |handshake| handshake.strobe))
                     }
                     Some(group) => group.output.is_some(),
-                    None => !self.is_mode_0_input(port),
+                    None => !self.is_input(index),
                 };
                 (self.latches[index], if is_driven { 0xFF } else { 0 })
             }
@@ -334,40 +335,36 @@ impl I8255 {
         self.update();
     }
 
+    /// Returns whether port A (0) or B (1) is an input, which has no meaning for port A in mode 2.
+    fn is_input(&self, port: usize) -> bool {
+        self.mode & [mode::PORT_A_INPUT, mode::PORT_B_INPUT][port] != 0
+    }
+
     /// Returns the handshake of the group of port A (0) or B (1), or nothing in mode 0.
     fn group(&self, port: usize) -> Option<Group> {
-        let (stb, ack) = if port == 0 {
-            (Handshake { strobe: 4, flag: 5 }, Handshake { strobe: 6, flag: 7 })
+        let is_input = self.is_input(port);
+        if port == 0 {
+            let group_mode = self.mode & mode::GROUP_A;
+            let is_bidirectional = group_mode > mode::GROUP_A_MODE_1;
+            (group_mode != 0).then_some(Group {
+                port,
+                input: (is_bidirectional || is_input).then_some(Handshake { strobe: 4, flag: 5 }),
+                output: (is_bidirectional || !is_input).then_some(Handshake { strobe: 6, flag: 7 }),
+                intr: 3,
+            })
         } else {
-            (Handshake { strobe: 2, flag: 1 }, Handshake { strobe: 2, flag: 1 })
-        };
-        let (is_handshake, is_bidirectional, is_input) = if port == 0 {
-            (
-                self.mode & mode::GROUP_A != 0,
-                self.mode & mode::GROUP_A > mode::GROUP_A_MODE_1,
-                self.mode & mode::PORT_A_INPUT != 0,
-            )
-        } else {
-            (self.mode & mode::GROUP_B_MODE_1 != 0, false, self.mode & mode::PORT_B_INPUT != 0)
-        };
-        is_handshake.then_some(Group {
-            port,
-            input: (is_bidirectional || is_input).then_some(stb),
-            output: (is_bidirectional || !is_input).then_some(ack),
-            intr: if port == 0 { 3 } else { 0 },
-        })
+            let handshake = Handshake { strobe: 2, flag: 1 };
+            (self.mode & mode::GROUP_B_MODE_1 != 0).then_some(Group {
+                port,
+                input: is_input.then_some(handshake),
+                output: (!is_input).then_some(handshake),
+                intr: 0,
+            })
+        }
     }
 
     fn groups(&self) -> impl Iterator<Item = Group> {
         [self.group(0), self.group(1)].into_iter().flatten()
-    }
-
-    fn is_mode_0_input(&self, port: Port) -> bool {
-        match port {
-            Port::A => self.mode & mode::PORT_A_INPUT != 0,
-            Port::B => self.mode & mode::PORT_B_INPUT != 0,
-            Port::C => unreachable!(),
-        }
     }
 
     fn is_high(&self, bit: u8) -> bool {
@@ -381,13 +378,13 @@ impl I8255 {
     /// Returns the INTR output of a group.
     fn intr(&self, group: &Group) -> bool {
         let port = Some(group.port as u8);
-        let is_input = group.input.is_some_and(|handshake| {
+        let is_input_full = group.input.is_some_and(|handshake| {
             self.ibf[group.port] && self.is_high(handshake.strobe) && self.reading != port
         });
-        let is_output = group.output.is_some_and(|handshake| {
+        let is_output_empty = group.output.is_some_and(|handshake| {
             !self.obf[group.port] && self.is_high(handshake.strobe) && self.writing != port
         });
-        is_input && self.is_inte(group.input) || is_output && self.is_inte(group.output)
+        is_input_full && self.is_inte(group.input) || is_output_empty && self.is_inte(group.output)
     }
 
     /// Returns the bits of port C that the handshakes drive, and their levels. OBF is active low.
@@ -418,7 +415,7 @@ impl I8255 {
         match self.group(index) {
             Some(group) if group.input.is_some() => self.input_latches[index],
             Some(_) => self.latches[index],
-            None if self.is_mode_0_input(port) => self.pins[index],
+            None if self.is_input(index) => self.pins[index],
             None => self.latches[index],
         }
     }
@@ -433,10 +430,10 @@ impl I8255 {
         levels | self.latches[2] & (inte | outputs) | self.pins[2] & inputs
     }
 
-    /// Updates the handshakes and the outputs after a change of the state or of the inputs of the chip. While STB is low, IBF is set and the input latch follows
-    /// the pins of its port. While ACK is low, OBF is reset.
+    /// Updates the handshakes and the outputs after a change of the state or of the inputs of the chip. While STB is
+    /// low, IBF is set and the input latch follows the pins of its port. While ACK is low, OBF is reset.
     fn update(&mut self) {
-        for group in [self.group(0), self.group(1)].into_iter().flatten() {
+        for group in self.groups() {
             if group.input.is_some_and(|handshake| !self.is_high(handshake.strobe)) {
                 self.ibf[group.port] = true;
                 self.input_latches[group.port] = self.pins[group.port];
