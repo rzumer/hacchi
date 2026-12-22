@@ -102,10 +102,10 @@ impl InterruptController {
             self.is_timer_enabled = false;
             self.is_timer_requesting = false;
         }
-        let port = bus.port();
-        let is_writing = bus.is_io_write();
+        let port = bus.cpu.port();
+        let is_writing = bus.cpu.is_io_write();
         if is_writing && port == TIMER_PORT {
-            self.is_timer_enabled = bus.data & 1 != 0;
+            self.is_timer_enabled = bus.cpu.data & 1 != 0;
             self.is_timer_requesting &= self.is_timer_enabled;
         }
         if bus.sclock && !previous.sclock {
@@ -115,7 +115,7 @@ impl InterruptController {
 
         // The acknowledge cycle reads the vector, which clears the request of the µPB8212, and that of the
         // real-time interrupt if it is the one that is taken.
-        if !(bus.iorq && bus.m1) {
+        if !(bus.cpu.iorq && bus.cpu.m1) {
             self.acknowledged = None;
         } else if self.acknowledged.is_none() && self.is_requesting {
             self.acknowledged = Some(self.vector);
@@ -145,7 +145,7 @@ impl InterruptController {
                 // R7 is the highest request of a chip, which is level 0. Those of the second chip come from the
                 // extended I/O bus, where nothing is connected.
                 requests: if index == 0 { levels.reverse_bits() } else { 0 },
-                status: bus.data & 0x0F,
+                status: bus.cpu.data & 0x0F,
                 ecs: is_writing && port == STATUS_PORT + index as u8,
                 clock: bus.clock,
                 inte: true,

@@ -72,7 +72,7 @@ impl Device for Pc8012 {
             is_rom_killed |= card.is_rom_killed();
         }
 
-        if let Some((PROM_PORT, data)) = bus.ended_io_write(previous) {
+        if let Some((PROM_PORT, data)) = bus.cpu.ended_io_write(&previous.cpu) {
             self.is_prom_enabled = data & 1 == 0;
         }
         if bus.reset {
@@ -80,10 +80,10 @@ impl Device for Pc8012 {
         }
 
         let mut rom_disable = [is_rom_killed; 4];
-        let address = usize::from(bus.address);
+        let address = usize::from(bus.cpu.address);
         if self.is_prom_enabled && !is_rom_killed && address < PROM_SIZE {
             rom_disable[0] = true;
-            if bus.mreq && bus.rd {
+            if bus.cpu.mreq && bus.cpu.rd {
                 data = self.prom.get(address).copied();
             }
         }

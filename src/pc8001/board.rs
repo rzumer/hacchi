@@ -284,14 +284,7 @@ impl Board {
         };
         let previous = self.bus_outputs;
         self.bus_outputs = BusOutputs {
-            address: pins.address.get(),
-            data: pins.data.get(),
-            m1: pins.m1.get(),
-            mreq: pins.mreq.get(),
-            iorq: pins.iorq.get(),
-            rd: pins.rd.get(),
-            wr: pins.wr.get(),
-            rfsh: pins.rfsh.get(),
+            cpu: pins.into(),
             reset: self.reset.is_active(),
             clock: pins.clk.get(),
             // SCLOCK is the first output of IC87 (p. 7).
@@ -410,7 +403,7 @@ impl Board {
 
     /// Applies the effects of an I/O read cycle that has just ended, given the outputs that the CPU had during it.
     fn end_port_read(&mut self, previous: &CpuOutputs) {
-        let address = previous.address as u8;
+        let address = previous.port();
         match Port::from(address) {
             Port::Crtc => self.crtc.end_read(address),
             Port::Dmac => self.dmac.end_read(address),
@@ -424,17 +417,15 @@ impl Board {
     /// follow the data bus for as long as it is active.
     fn write_port(&mut self, previous: &CpuOutputs) {
         if self.cpu.is_io_write() {
-            if Port::from(self.cpu.address as u8) == Port::PrinterData {
+            if Port::from(self.cpu.port()) == Port::PrinterData {
                 self.printer_data = self.cpu.data;
                 self.update_calendar();
             }
             return;
         }
-        if !previous.is_io_write() {
+        let Some((address, data)) = self.cpu.ended_io_write(previous) else {
             return;
-        }
-
-        let (address, data) = (previous.address as u8, previous.data);
+        };
         match Port::from(address) {
             Port::Usart => self.serial.usart.write(address, data),
             Port::Settings => {
@@ -711,10 +702,13 @@ mod tests {
         let outputs = &driver(&board).outputs;
         // The board is still in the reset that follows power-on.
         let expected = BusOutputs {
-            address: 0xE6,
-            data: 0x01,
-            iorq: true,
-            wr: true,
+            cpu: CpuOutputs {
+                address: 0xE6,
+                data: 0x01,
+                iorq: true,
+                wr: true,
+                ..Default::default()
+            },
             reset: true,
             ..Default::default()
         };
