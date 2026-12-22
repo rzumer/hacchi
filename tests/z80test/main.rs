@@ -54,7 +54,7 @@ fn compare_screen_memory(cpu: &System, reference_image: &[u8]) {
             let ink = colour_attr & 0b0000_0111;
             let colour = if pixel_on { ink } else { paper };
             let flash = colour_attr & 0b1000_0000 != 0;
-            assert_eq!(false, flash, "flash not supported");
+            assert!(!flash, "flash not supported");
             let bright = colour_attr & 0b0100_0000 != 0;
             let intensity = 0b1011_1111 | (bright as u8) << 6;
             let (g, r, b) = (

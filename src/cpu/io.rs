@@ -139,30 +139,30 @@ mod tests {
     #[test]
     fn test_control_pin_get_set() {
         let pin = ControlPin::new(false);
-        assert_eq!(pin.get(), false);
+        assert!(!pin.get());
         pin.set(true);
-        assert_eq!(pin.get(), true);
+        assert!(pin.get());
     }
 
     #[test]
     fn test_edge_triggered_control_pin_get_set() {
         let pin = EdgeTriggeredControlPin::new(false);
         pin.set(true);
-        assert_eq!(pin.get(), true);
-        assert_eq!(pin.triggered(), true);
+        assert!(pin.get());
+        assert!(pin.triggered());
         pin.set(false);
-        assert_eq!(pin.get(), false);
-        assert_eq!(pin.triggered(), true);
+        assert!(!pin.get());
+        assert!(pin.triggered());
     }
 
     #[test]
     fn test_edge_triggered_control_pin_pulse_reset() {
         let pin = EdgeTriggeredControlPin::new(false);
         pin.pulse();
-        assert_eq!(pin.get(), false);
-        assert_eq!(pin.triggered(), true);
+        assert!(!pin.get());
+        assert!(pin.triggered());
         pin.reset();
-        assert_eq!(pin.get(), false);
-        assert_eq!(pin.triggered(), false);
+        assert!(!pin.get());
+        assert!(!pin.triggered());
     }
 }

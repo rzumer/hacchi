@@ -30,20 +30,20 @@ fn test_nmi() {
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert_eq!(0, cpu.registers[SingleRegisterType::B]);
-    assert_eq!(true, cpu.nmi_ack);
+    assert!(cpu.nmi_ack);
 
     // The CPU processes the NMI and jumps to the service routine,
     // without yet having executed an instruction from it.
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
     assert_eq!(0, cpu.registers[SingleRegisterType::B]);
-    assert_eq!(false, cpu.nmi_ack);
+    assert!(!cpu.nmi_ack);
 
     // The CPU processes the first instruction in the NMI service routine.
     cpu.step();
     assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
     assert_eq!(1, cpu.registers[SingleRegisterType::B]);
-    assert_eq!(false, cpu.nmi_ack);
+    assert!(!cpu.nmi_ack);
 }
 
 #[test]
@@ -70,22 +70,22 @@ fn test_nmi_return() {
     // IFF1 is cleared at acknowledgement time, while IFF2 is preserved.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     // The CPU processes the NMI and jumps to the service routine,
     // without yet having executed an instruction from it.
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     // The CPU processes the return instruction in the NMI service routine,
     // restoring IFF1 from IFF2.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(true, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(cpu.iff1);
+    assert!(cpu.iff2);
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn test_int_mode_1() {
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert_eq!(0, cpu.registers[SingleRegisterType::B]);
-    assert_eq!(true, cpu.int_ack);
+    assert!(cpu.int_ack);
 
     // Reset the INT pin.
     cpu.pins.int.set(false);
@@ -124,13 +124,13 @@ fn test_int_mode_1() {
     cpu.step();
     assert_eq!(0x0038, cpu.registers[RegisterPairType::PC]);
     assert_eq!(0, cpu.registers[SingleRegisterType::B]);
-    assert_eq!(false, cpu.int_ack);
+    assert!(!cpu.int_ack);
 
     // The CPU processes the first instruction in the INT service routine.
     cpu.step();
     assert_eq!(0x0039, cpu.registers[RegisterPairType::PC]);
     assert_eq!(1, cpu.registers[SingleRegisterType::B]);
-    assert_eq!(false, cpu.int_ack);
+    assert!(!cpu.int_ack);
 }
 
 #[test]
@@ -158,8 +158,8 @@ fn test_int_return() {
     // IFF1 and IFF2 are both cleared at acknowledgement time, disabling subsequent interrupt requests.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(!cpu.iff2);
 
     // Reset the INT pin.
     cpu.pins.int.set(false);
@@ -168,14 +168,14 @@ fn test_int_return() {
     // without yet having executed an instruction from it.
     cpu.step();
     assert_eq!(0x0038, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(!cpu.iff2);
 
     // The CPU processes the return instruction in the INT service routine.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(!cpu.iff2);
 }
 
 #[test]
@@ -210,8 +210,8 @@ fn test_nmi_priority() {
     // IFF1 is cleared at acknowledgement time, while IFF2 is preserved.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     // The CPU processes the NMI and jumps to the service routine,
     // without yet having executed an instruction from it.
@@ -219,8 +219,8 @@ fn test_nmi_priority() {
     // because IFF1 was cleared by the NMI acknowledgement step.
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     // Reset the INT pin.
     cpu.pins.int.set(false);
@@ -229,16 +229,16 @@ fn test_nmi_priority() {
     // restoring IFF1 from IFF2.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(true, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(cpu.iff1);
+    assert!(cpu.iff2);
 
     // The CPU processes the next opcode in the main program.
     // Since the INT line was cleared prior to the completion of the NMI service routine,
     // no interrupt is triggered.
     cpu.step();
     assert_eq!(0x0002, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(true, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(cpu.iff1);
+    assert!(cpu.iff2);
 
     // Set the INT pin.
     cpu.pins.int.set(true);
@@ -248,8 +248,8 @@ fn test_nmi_priority() {
     // IFF1 and IFF2 are both cleared at acknowledgement time, disabling subsequent interrupt requests.
     cpu.step();
     assert_eq!(0x0003, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(!cpu.iff2);
 
     // Reset the INT pin.
     cpu.pins.int.set(false);
@@ -258,14 +258,14 @@ fn test_nmi_priority() {
     // without yet having executed an instruction from it.
     cpu.step();
     assert_eq!(0x0038, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(!cpu.iff2);
 
     // The CPU processes the return instruction in the INT service routine.
     cpu.step();
     assert_eq!(0x0003, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(!cpu.iff2);
 }
 
 #[test]
@@ -295,15 +295,15 @@ fn test_nested_nmi() {
     // IFF1 is cleared at acknowledgement time, while IFF2 is preserved.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     // The CPU processes the NMI and jumps to the service routine,
     // without yet having executed an instruction from it.
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     // Trigger the NMI pin again at the beginning of the next instruction.
     cpu.bus.device = Box::new(|pins| {
@@ -318,14 +318,14 @@ fn test_nested_nmi() {
     cpu.step();
     cpu.bus.device = Box::new(|_| {});
     assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     // The CPU processes the second NMI and jumps to the service routine again.
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     // The CPU steps through the NOP instructions in the NMI service routine.
     cpu.step();
@@ -338,8 +338,8 @@ fn test_nested_nmi() {
     // the interrupt service routine.
     cpu.step();
     assert_eq!(0x0067, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(true, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(cpu.iff1);
+    assert!(cpu.iff2);
 
     // The CPU steps through the NOP instructions in the NMI service routine.
     cpu.step();
@@ -349,8 +349,8 @@ fn test_nested_nmi() {
     // This time, PC is restored to its value prior to the initial NMI request being processed.
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(true, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(cpu.iff1);
+    assert!(cpu.iff2);
 }
 
 /// Returns a function emulating a device that responds to interrupt acknowledge cycles
@@ -423,7 +423,7 @@ fn test_int_response(
     // Execute a NOP, after which the INT request is acknowledged.
     cpu.pins.int.set(true);
     cpu.step();
-    assert_eq!(true, cpu.int_ack);
+    assert!(cpu.int_ack);
     cpu.pins.int.set(false);
     let refresh = cpu.registers[SingleRegisterType::R];
 
@@ -431,9 +431,9 @@ fn test_int_response(
     cpu.bus.elapsed_edges = 0;
     cpu.step();
 
-    assert_eq!(false, cpu.int_ack);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(false, cpu.iff2);
+    assert!(!cpu.int_ack);
+    assert!(!cpu.iff1);
+    assert!(!cpu.iff2);
     assert_eq!(expected_pc, cpu.registers[RegisterPairType::PC]);
     assert_eq!(expected_cycles, cpu.bus.elapsed_cycles());
     assert_eq!(expected_ack_cycles, ack_cycles.get());
@@ -561,17 +561,17 @@ fn test_nmi_edge_triggered() {
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
     cpu.step();
-    assert_eq!(false, cpu.nmi_ack);
+    assert!(!cpu.nmi_ack);
     cpu.step();
     assert_eq!(0x0068, cpu.registers[RegisterPairType::PC]);
 
     // Releasing the line does not trigger a request, but activating it again does.
     cpu.pins.nmi.set(false);
     cpu.step();
-    assert_eq!(false, cpu.nmi_ack);
+    assert!(!cpu.nmi_ack);
     cpu.pins.nmi.set(true);
     cpu.step();
-    assert_eq!(true, cpu.nmi_ack);
+    assert!(cpu.nmi_ack);
 }
 
 /// Pulses the NMI line right after the given clock edge of a 4-cycle NOP instruction.
@@ -609,7 +609,7 @@ fn test_nmi_during_response(request_edge: usize, expected: bool) {
     let mut cpu = System::default();
     cpu.pins.nmi.pulse();
     cpu.step();
-    assert_eq!(true, cpu.nmi_ack);
+    assert!(cpu.nmi_ack);
 
     cpu.bus.device = Box::new(move |pins| {
         edge += 1;
@@ -617,7 +617,7 @@ fn test_nmi_during_response(request_edge: usize, expected: bool) {
     });
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(false, cpu.nmi_ack);
+    assert!(!cpu.nmi_ack);
 
     // The first instruction of the service routine is always executed.
     cpu.step();
@@ -639,7 +639,7 @@ fn test_nmi_during_int_response() {
     cpu.pins.nmi.pulse();
     cpu.step();
     assert_eq!(0x0038, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(true, cpu.nmi_ack);
+    assert!(cpu.nmi_ack);
     cpu.step();
     assert_eq!(0x0066, cpu.registers[RegisterPairType::PC]);
 }
@@ -655,14 +655,14 @@ fn test_nmi_after_ei() {
 
     cpu.pins.nmi.pulse();
     cpu.step();
-    assert_eq!(true, cpu.nmi_ack);
-    assert_eq!(false, cpu.iff1);
-    assert_eq!(true, cpu.iff2);
+    assert!(cpu.nmi_ack);
+    assert!(!cpu.iff1);
+    assert!(cpu.iff2);
 
     cpu.step();
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
-    assert_eq!(true, cpu.iff1);
+    assert!(cpu.iff1);
 }
 
 /// Validates the P/V flag after LD A,I when interrupts are requested during the instruction.
@@ -702,20 +702,20 @@ fn test_reset_clears_interrupt_state() {
     let mut cpu = System::default();
     cpu.bus.memory.write_byte(0x0000, 0x76); // HALT
     cpu.step();
-    assert_eq!(true, cpu.pins.halt.get());
+    assert!(cpu.pins.halt.get());
     cpu.pins.nmi.pulse();
 
     cpu.reset();
     cpu.bus.memory.write_byte(0x0000, 0x00); // NOP
     cpu.step();
-    assert_eq!(false, cpu.pins.halt.get());
-    assert_eq!(false, cpu.nmi_ack);
+    assert!(!cpu.pins.halt.get());
+    assert!(!cpu.nmi_ack);
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
 
     // An acknowledged request is also discarded.
     cpu.pins.nmi.pulse();
     cpu.step();
-    assert_eq!(true, cpu.nmi_ack);
+    assert!(cpu.nmi_ack);
     cpu.reset();
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);

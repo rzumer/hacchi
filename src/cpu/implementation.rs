@@ -1809,7 +1809,7 @@ mod tests {
         cpu.rla();
 
         assert_eq!(0b10000011, cpu.registers[A]);
-        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+        assert!(!cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
@@ -1821,7 +1821,7 @@ mod tests {
         cpu.rla();
 
         assert_eq!(0b00000010, cpu.registers[A]);
-        assert_eq!(true, cpu.registers.flag(Flag::CARRY));
+        assert!(cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
@@ -1832,7 +1832,7 @@ mod tests {
         cpu.rlca();
 
         assert_eq!(0b10000010, cpu.registers[A]);
-        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+        assert!(!cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
@@ -1843,7 +1843,7 @@ mod tests {
         cpu.rlca();
 
         assert_eq!(0b00000011, cpu.registers[A]);
-        assert_eq!(true, cpu.registers.flag(Flag::CARRY));
+        assert!(cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
@@ -1855,7 +1855,7 @@ mod tests {
         cpu.rra();
 
         assert_eq!(0b11000001, cpu.registers[A]);
-        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+        assert!(!cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
@@ -1867,7 +1867,7 @@ mod tests {
         cpu.rra();
 
         assert_eq!(0b01000000, cpu.registers[A]);
-        assert_eq!(true, cpu.registers.flag(Flag::CARRY));
+        assert!(cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
@@ -1878,7 +1878,7 @@ mod tests {
         cpu.rrca();
 
         assert_eq!(0b01000001, cpu.registers[A]);
-        assert_eq!(false, cpu.registers.flag(Flag::CARRY));
+        assert!(!cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
@@ -1889,7 +1889,7 @@ mod tests {
         cpu.rrca();
 
         assert_eq!(0b11000000, cpu.registers[A]);
-        assert_eq!(true, cpu.registers.flag(Flag::CARRY));
+        assert!(cpu.registers.flag(Flag::CARRY));
     }
 
     #[test]
