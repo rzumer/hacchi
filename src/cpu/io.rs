@@ -1,8 +1,6 @@
 use std::cell::Cell;
 use std::fmt;
 
-pub type AddressPins<T> = Cell<T>;
-pub type DataPins<T> = Cell<T>;
 pub type ControlPin = Cell<bool>;
 
 /// An edge-triggered control pin that detects and records a transition in value from `false` to `true`.
@@ -13,15 +11,11 @@ pub struct EdgeTriggeredControlPin {
     triggered: Cell<bool>,
 }
 impl EdgeTriggeredControlPin {
-    pub fn new(value: bool) -> Self {
-        Self { pin: Cell::new(value), triggered: Cell::new(false) }
-    }
-
     pub fn get(&self) -> bool {
         self.pin.get()
     }
 
-    /// Set the pin value and record the edge transition if goes from `false` to `true`.
+    /// Set the pin value and record the transition if it goes from `false` to `true`.
     pub fn set(&self, value: bool) {
         self.triggered.set(self.triggered.get() | !self.pin.get() & value);
         self.pin.set(value);
@@ -46,8 +40,8 @@ impl EdgeTriggeredControlPin {
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct PinSet {
-    pub address: AddressPins<u16>,
-    pub data: DataPins<u8>,
+    pub address: Cell<u16>,
+    pub data: Cell<u8>,
 
     pub m1: ControlPin,
     pub mreq: ControlPin,
@@ -137,16 +131,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_control_pin_get_set() {
-        let pin = ControlPin::new(false);
-        assert!(!pin.get());
-        pin.set(true);
-        assert!(pin.get());
-    }
-
-    #[test]
     fn test_edge_triggered_control_pin_get_set() {
-        let pin = EdgeTriggeredControlPin::new(false);
+        let pin = EdgeTriggeredControlPin::default();
         pin.set(true);
         assert!(pin.get());
         assert!(pin.triggered());
@@ -157,7 +143,7 @@ mod tests {
 
     #[test]
     fn test_edge_triggered_control_pin_pulse_reset() {
-        let pin = EdgeTriggeredControlPin::new(false);
+        let pin = EdgeTriggeredControlPin::default();
         pin.pulse();
         assert!(!pin.get());
         assert!(pin.triggered());
