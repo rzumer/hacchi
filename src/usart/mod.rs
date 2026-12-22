@@ -75,6 +75,13 @@ pub enum Parity {
     Even,
 }
 
+impl Parity {
+    /// Returns the parity bit that goes with a character.
+    pub fn bit(self, character: u8) -> bool {
+        (character.count_ones() % 2 != 0) == (self == Parity::Even)
+    }
+}
+
 /// The format of characters in asynchronous mode, which the mode instruction sets.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]

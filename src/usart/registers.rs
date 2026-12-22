@@ -42,13 +42,6 @@ impl Mode {
         (self.parity_length() != 0).then_some(parity)
     }
 
-    /// Returns the parity bit that goes with a character.
-    pub fn parity_bit(self, character: u8) -> bool {
-        let is_even = self.0 & 0x20 != 0;
-        let is_odd_character = character.count_ones() % 2 != 0;
-        is_odd_character == is_even
-    }
-
     /// Returns a character without its unused upper bits.
     pub fn truncate(self, character: u8) -> u8 {
         character & (0xFF >> (8 - self.character_length()))

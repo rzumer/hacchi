@@ -17,7 +17,7 @@
 //! machine.
 
 use crate::pc8001::{SerialInputs, SerialOutputs};
-use crate::usart::{CharacterFormat, Parity};
+use crate::usart::CharacterFormat;
 use std::collections::VecDeque;
 
 /// A character that is being sent or received, as the levels of its bits from the first one, where a 1 is a mark.
@@ -36,15 +36,6 @@ struct Character {
 /// The number of framing bits in a character, the start bit and a stop bit, and its parity bit, if any.
 fn framing_length(format: &CharacterFormat) -> u8 {
     2 + u8::from(format.parity.is_some())
-}
-
-/// Returns the parity bit of a character.
-fn parity_bit(parity: Parity, character: u8) -> bool {
-    let is_odd = character.count_ones() % 2 != 0;
-    match parity {
-        Parity::Even => is_odd,
-        Parity::Odd => !is_odd,
-    }
 }
 
 /// A link between a serial port and the host.
@@ -168,7 +159,7 @@ impl Link {
             self.sending = format.and_then(|format| Some((format, self.pending.pop_front()?))).map(
                 |(format, byte)| {
                     let data = byte & (0xFF >> (8 - format.data_bits));
-                    let parity = format.parity.map(|parity| parity_bit(parity, data));
+                    let parity = format.parity.map(|parity| parity.bit(data));
                     let mut bits = u16::from(data) << 1;
                     let mut length = 1 + format.data_bits;
                     if let Some(parity) = parity {
@@ -201,6 +192,7 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usart::Parity;
 
     /// 7 data bits, even parity, 1 stop bit, with a clock factor of 16.
     const FORMAT: CharacterFormat = CharacterFormat {
