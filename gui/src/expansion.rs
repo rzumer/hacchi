@@ -1,8 +1,6 @@
 //! The choice of the unit on the expansion bus, and of what each unit contains.
 
-use hacchi::pc8001::{
-    Expansion, Pc8011ResetMode, RamCard, SerialRate, RAM_CARD_BANKS, SERIAL_CHANNELS,
-};
+use hacchi::pc8001::{Expansion, Pc8011ResetMode, RamCard, RAM_CARD_BANKS};
 use serde::{Deserialize, Serialize};
 
 /// The units that can be connected to the expansion bus.
@@ -46,8 +44,6 @@ impl ExpansionUnit {
 pub struct Pc8011Choice {
     /// The number of PC-8006 memory packs of 16 KB.
     pub memory_packs: usize,
-    /// The rates of the serial channels that switch SW2 chooses, which nothing in the interface connects to yet.
-    serial_rates: [SerialRate; SERIAL_CHANNELS],
 }
 
 /// What can be chosen of a PC-8012 or a PC-8013.
@@ -98,7 +94,6 @@ impl ExpansionChoice {
             ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
                 reset_mode: Pc8011ResetMode::default(),
                 memory_packs: self.pc8011.memory_packs,
-                serial_rates: self.pc8011.serial_rates,
             }),
             ExpansionUnit::Pc8012 => {
                 Some(Expansion::Pc8012 { ram_cards: self.pc8012.ram_cards(0) })
@@ -117,10 +112,9 @@ impl ExpansionChoice {
         match expansion {
             None => Self::default(),
             Some(Expansion::Pc8033) => unit(ExpansionUnit::Pc8033),
-            Some(Expansion::Pc8011 { memory_packs, serial_rates, .. }) => Self {
-                pc8011: Pc8011Choice { memory_packs, serial_rates },
-                ..unit(ExpansionUnit::Pc8011)
-            },
+            Some(Expansion::Pc8011 { memory_packs, .. }) => {
+                Self { pc8011: Pc8011Choice { memory_packs }, ..unit(ExpansionUnit::Pc8011) }
+            }
             Some(Expansion::Pc8012 { ram_cards }) => Self {
                 pc8012: IoUnitChoice { ram_cards: count(&ram_cards) },
                 ..unit(ExpansionUnit::Pc8012)
@@ -154,14 +148,11 @@ mod tests {
     /// A PC-8011 has up to two PC-8006, and starts in mode 0.
     #[test]
     fn pc8011() {
-        let pc8011 = Pc8011Choice { memory_packs: 2, ..Pc8011Choice::default() };
+        let pc8011 = Pc8011Choice { memory_packs: 2 };
         let choice =
             ExpansionChoice { unit: ExpansionUnit::Pc8011, pc8011, ..ExpansionChoice::default() };
-        let expected = Expansion::Pc8011 {
-            reset_mode: Pc8011ResetMode::default(),
-            memory_packs: 2,
-            serial_rates: Default::default(),
-        };
+        let expected =
+            Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 2 };
         assert_eq!(Some(expected), choice.expansion());
         assert_eq!(choice, ExpansionChoice::of(Some(expected)));
     }

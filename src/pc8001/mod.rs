@@ -321,6 +321,11 @@ impl Pc8001 {
         self.board.serial_outputs()
     }
 
+    /// Returns the rate of the serial connector.
+    pub fn serial_rate(&self) -> SerialRate {
+        self.board.serial_rate()
+    }
+
     /// Sets the jumper that selects the rate of the serial connector.
     pub fn set_serial_rate(&mut self, rate: SerialRate) {
         self.board.set_serial_rate(rate);

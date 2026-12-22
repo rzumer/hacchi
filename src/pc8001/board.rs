@@ -625,6 +625,10 @@ impl Board {
         self.serial.link()
     }
 
+    pub fn serial_rate(&self) -> SerialRate {
+        self.serial.connector_rate()
+    }
+
     pub fn set_serial_rate(&mut self, rate: SerialRate) {
         self.serial.set_connector_rate(rate);
     }

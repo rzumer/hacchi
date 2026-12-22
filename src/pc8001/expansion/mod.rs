@@ -20,8 +20,6 @@ mod pc8012;
 mod pc8033;
 mod ram_card;
 
-use super::serial::SerialRate;
-
 pub use disk_port::DiskPort;
 pub use pc8011::{
     ParallelInputs, ParallelOutputs, Pc8011, ResetMode as Pc8011ResetMode,
@@ -44,14 +42,9 @@ pub const PC8013_SLOTS: usize = 6;
 pub enum Expansion {
     /// An I/O port for a floppy disk unit, without the disk unit.
     Pc8033,
-    /// An expansion unit with serial and parallel ports, with the memory mode that a power-up or a reset gives, a
-    /// number of optional PC-8006 memory packs of 16 KB, up to [`PC8011_MAX_MEMORY_PACKS`], and the rates of its serial
-    /// channels that its switch SW2 chooses.
-    Pc8011 {
-        reset_mode: Pc8011ResetMode,
-        memory_packs: usize,
-        serial_rates: [SerialRate; SERIAL_CHANNELS],
-    },
+    /// An expansion unit with serial and parallel ports, with the memory mode that a power-up or a reset gives, and a
+    /// number of optional PC-8006 memory packs of 16 KB, up to [`PC8011_MAX_MEMORY_PACKS`].
+    Pc8011 { reset_mode: Pc8011ResetMode, memory_packs: usize },
     /// An I/O unit with expansion card slots, which only support PC-8012-02 RAM cards of 32 KB for now.
     Pc8012 { ram_cards: [Option<RamCard>; PC8012_SLOTS] },
     /// A PC-8012 that comes with a PC-8012-02 card, `ram_card`. More of them can be added in its other slots.
@@ -159,8 +152,8 @@ impl Unit {
     pub(super) fn new(expansion: Expansion) -> Self {
         match expansion {
             Expansion::Pc8033 => Unit::Pc8033(Pc8033::default()),
-            Expansion::Pc8011 { reset_mode, memory_packs, serial_rates } => {
-                Unit::Pc8011(Pc8011::new(reset_mode, memory_packs, serial_rates))
+            Expansion::Pc8011 { reset_mode, memory_packs } => {
+                Unit::Pc8011(Pc8011::new(reset_mode, memory_packs))
             }
             Expansion::Pc8012 { ram_cards } => {
                 Unit::Pc8012(Pc8012::new(ram_cards.into_iter().flatten()))
