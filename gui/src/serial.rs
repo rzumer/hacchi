@@ -4,6 +4,7 @@
 //! the emulator, or a server that does not negotiate options. Telnet servers usually start with such negotiations,
 //! which the machine then receives as characters, since the Telnet protocol is not implemented.
 
+use hacchi::pc8001::SerialRate;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
@@ -40,6 +41,15 @@ impl fmt::Display for SerialPort {
         }
     }
 }
+
+/// The rates that a serial port can be set to, with their names.
+pub const RATES: [(SerialRate, &str); 5] = [
+    (SerialRate::Baud300, "300 baud"),
+    (SerialRate::Baud600, "600 baud"),
+    (SerialRate::Baud1200, "1200 baud"),
+    (SerialRate::Baud2400, "2400 baud"),
+    (SerialRate::Baud4800, "4800 baud"),
+];
 
 /// Whether a port connects to another program, or waits for one to connect to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

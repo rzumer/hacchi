@@ -86,6 +86,7 @@ impl Emulator {
                 has_disk_unit_expansion: settings.has_disk_unit_expansion,
                 has_disk_unit_printer: settings.has_disk_unit_printer,
                 disk_unit_printer: settings.disk_unit_printer,
+                serial_rates: settings.serial_rates,
             },
             is_paused: false,
             is_turbo: false,
@@ -122,6 +123,7 @@ impl Emulator {
             has_disk_unit_printer: self.peripherals.has_disk_unit_printer,
             disk_unit_printer: self.peripherals.disk_unit_printer,
             disks: self.saved_disks(),
+            serial_rates: self.peripherals.serial_rates,
             serial_connections: self
                 .serial_connections
                 .each_ref()
@@ -360,7 +362,8 @@ impl Emulator {
         }
     }
 
-    /// Restores the state of the machine from a file. The peripherals that the state has are connected.
+    /// Restores the state of the machine from a file. The peripherals that the state has are connected, and the serial
+    /// ports have its rates.
     pub fn load_state(&mut self, path: &Path) {
         self.save_changes(true);
         let Some(machine) = &mut self.machine else {
@@ -385,6 +388,10 @@ impl Emulator {
         let configuration = machine.printer_configuration(PrinterPort::DiskUnit);
         peripherals.has_disk_unit_printer = configuration.is_some();
         peripherals.disk_unit_printer = configuration.unwrap_or(peripherals.disk_unit_printer);
+        for port in SerialPort::ALL {
+            let rate = &mut peripherals.serial_rates[port.index()];
+            *rate = machine.serial_rate(port).unwrap_or(*rate);
+        }
         // The disks of the state come without the names of their images.
         self.disk_images = Default::default();
         // The state has the sample rate of the host that saved it.
@@ -422,7 +429,8 @@ impl Emulator {
         self.connect_peripherals();
     }
 
-    /// Connects the peripherals that the user has chosen to the machine, and disconnects the others.
+    /// Connects the peripherals that the user has chosen to the machine, disconnects the others, and sets the rates of
+    /// the serial ports.
     fn connect_peripherals(&mut self) {
         self.save_changes(true);
         let peripherals = self.peripherals;
@@ -441,6 +449,9 @@ impl Emulator {
         );
         if machine.disk_unit().is_none() {
             self.disk_images = Default::default();
+        }
+        for port in SerialPort::ALL {
+            machine.set_serial_rate(port, peripherals.serial_rates[port.index()]);
         }
         self.is_paused = false;
     }
@@ -561,6 +572,7 @@ mod tests {
     use crate::roms::N_BASIC_SIZE;
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
+    use hacchi::pc8001::SerialRate;
     use hacchi::printer::{self, Country};
     use tempfile::{tempdir, TempDir};
 
@@ -621,6 +633,7 @@ mod tests {
                 country: Country::Germany,
                 ..Default::default()
             },
+            serial_rates: [SerialRate::Baud1200, SerialRate::Baud300, SerialRate::Baud4800],
         };
         assert!(emulator.apply_settings(&draft));
 
@@ -631,7 +644,8 @@ mod tests {
         assert_eq!(draft, other.settings_draft());
     }
 
-    /// A state restores the machine in another emulator, with its printer and the configuration of the printer.
+    /// A state restores the machine in another emulator, with its printer, the configuration of the printer, and the
+    /// rate of its serial connector.
     #[test]
     fn states() {
         let directory = tempdir().unwrap();
@@ -639,6 +653,7 @@ mod tests {
         let mut draft = emulator.settings_draft();
         draft.peripherals.has_printer = true;
         draft.peripherals.printer = printer::Model::Pc8023A_C.into();
+        draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud600;
         emulator.apply_settings(&draft);
         emulator.is_turbo = true;
         assert_eq!(Some(true), emulator.run(Keyboard::default()));
@@ -659,6 +674,33 @@ mod tests {
         assert!(other.error.is_none());
         other.open_files([path]);
         assert!(other.error.is_some());
+    }
+
+    /// Each serial port has its own rate, which changes without starting the machine again.
+    #[test]
+    fn serial_rates() {
+        let directory = tempdir().unwrap();
+        let mut emulator = self::emulator(&directory);
+        let mut draft = emulator.settings_draft();
+        draft.expansion.unit = ExpansionUnit::Pc8011;
+        draft.peripherals.serial_rates =
+            [SerialRate::Baud1200, SerialRate::Baud600, SerialRate::Baud4800];
+        let apply = |emulator: &mut Emulator, draft: &SettingsDraft| {
+            assert!(emulator.apply_settings(draft));
+            let machine = emulator.machine.as_mut().unwrap();
+            let rates = SerialPort::ALL.map(|port| machine.serial_rate(port).unwrap());
+            assert_eq!(draft.peripherals.serial_rates, rates);
+        };
+        apply(&mut emulator, &draft);
+
+        emulator.is_turbo = true;
+        assert_eq!(Some(true), emulator.run(Keyboard::default()));
+        let state = emulator.machine.as_mut().unwrap().save_state();
+        let mut other = draft.clone();
+        other.peripherals.serial_rates[1] = SerialRate::Baud2400;
+        apply(&mut emulator, &other);
+        apply(&mut emulator, &draft);
+        assert!(state == emulator.machine.as_mut().unwrap().save_state());
     }
 
     /// A disk unit is connected to the expansion unit once its firmware is chosen, and stays as it is when the machine
