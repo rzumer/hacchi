@@ -1,0 +1,761 @@
+//! The emulator without its interface: the machine, the peripherals connected to it, and the files that the user opens
+//! and saves.
+
+use crate::audio::Audio;
+use crate::cassette::Cassette;
+use crate::disks;
+use crate::expansion::ExpansionChoice;
+use crate::files;
+use crate::machine::{Machine, PrinterPort};
+use crate::roms::{Kind, Roms};
+use crate::serial::{Connection, SerialPort};
+use crate::settings::{Peripherals, SavedDisk, Settings, SettingsDraft};
+use hacchi::disk_unit::{Pc8031, MAX_DRIVES};
+use hacchi::pc8001::{Configuration, Keyboard, Ram, CHARACTER_ROM_SIZE};
+use hacchi::serial::Link;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The extension of the files that hold a state of the machine.
+pub const STATE_EXTENSION: &str = "state";
+/// The number of bytes that a link holds for the machine at most. The others wait in its connection, which holds back
+/// the other program once it is full.
+const LINK_QUEUE: usize = 64;
+
+/// The machine with its ROMs, its peripherals, and how it runs.
+pub struct Emulator {
+    roms: Roms,
+    /// The machine, once its ROM images are open.
+    pub machine: Option<Machine>,
+    /// The hardware of the machine that stays the same while it runs.
+    configuration: Configuration,
+    peripherals: Peripherals,
+    pub is_paused: bool,
+    /// Whether the machine is in turbo mode, which runs it as fast as the host allows.
+    pub is_turbo: bool,
+    /// When the machine is powered on again, while a hard reset has it powered off.
+    power_on_time: Option<Instant>,
+    /// The output device for the sound, if the host has one.
+    audio: Option<Audio>,
+    pub is_muted: bool,
+    pub cassette: Cassette,
+    /// The image of the disk in each drive of the disk unit.
+    pub disk_images: [disks::Image; MAX_DRIVES],
+    /// When the disks and the tape were last checked for changes to save.
+    last_autosave_check: Instant,
+    /// The connection of each serial port to another program, in the order of [`SerialPort::ALL`].
+    pub serial_connections: [Connection; 3],
+    /// The last error, which the interface shows until the user closes it.
+    pub error: Option<String>,
+}
+
+impl Emulator {
+    /// Returns an emulator with the hardware of the given settings. The machine starts once its ROM images are open.
+    pub fn new(settings: &Settings, audio: Option<Audio>) -> Self {
+        let mut roms = Roms::default();
+        // The size of these images does not tell which kind they are of.
+        let images = [
+            (Kind::DiskUnit, &settings.disk_unit_rom),
+            (Kind::ExpansionRom, &settings.expansion_rom),
+            (Kind::Pc8011Proms, &settings.pc8011_proms),
+            (Kind::Pc8012Prom, &settings.pc8012_prom),
+        ];
+        let errors: Vec<_> = images
+            .into_iter()
+            .filter_map(|(kind, path)| roms.open(path.as_ref()?, Some(kind)).err())
+            .collect();
+        Self {
+            roms,
+            machine: None,
+            configuration: Configuration {
+                ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
+                expansion: settings.expansion.expansion(),
+            },
+            peripherals: Peripherals {
+                has_printer: settings.has_printer,
+                printer: settings.printer,
+                has_cassette: settings.has_cassette,
+                has_disk_unit: settings.has_disk_unit,
+                disk_unit_model: settings.disk_unit_model,
+                has_disk_unit_expansion: settings.has_disk_unit_expansion,
+                has_disk_unit_printer: settings.has_disk_unit_printer,
+                disk_unit_printer: settings.disk_unit_printer,
+            },
+            is_paused: false,
+            is_turbo: false,
+            power_on_time: None,
+            audio,
+            is_muted: settings.is_muted,
+            cassette: Cassette::default(),
+            disk_images: Default::default(),
+            last_autosave_check: Instant::now(),
+            serial_connections: settings.serial_connections.clone().map(Connection::new),
+            error: (!errors.is_empty()).then(|| errors.join("\n")),
+        }
+    }
+
+    /// Returns the settings to save, where those of the interface have their default values.
+    pub fn settings(&mut self) -> Settings {
+        let path = |kind| self.roms.path(kind).map(Into::into);
+        Settings {
+            roms: self.roms.paths().map(Into::into).collect(),
+            is_muted: self.is_muted,
+            has_printer: self.peripherals.has_printer,
+            printer: self.peripherals.printer,
+            has_cassette: self.peripherals.has_cassette,
+            has_32_kb: self.configuration.ram == Ram::Kb32,
+            expansion: ExpansionChoice::of(self.configuration.expansion),
+            has_disk_unit: self.peripherals.has_disk_unit,
+            disk_unit_rom: path(Kind::DiskUnit),
+            expansion_rom: path(Kind::ExpansionRom),
+            pc8011_proms: path(Kind::Pc8011Proms),
+            pc8012_prom: path(Kind::Pc8012Prom),
+            disk_unit_model: self.peripherals.disk_unit_model,
+            has_disk_unit_expansion: self.peripherals.has_disk_unit_expansion,
+            has_disk_unit_printer: self.peripherals.has_disk_unit_printer,
+            disk_unit_printer: self.peripherals.disk_unit_printer,
+            disks: self.saved_disks(),
+            serial_connections: self
+                .serial_connections
+                .each_ref()
+                .map(|connection| connection.settings.clone()),
+            ..Settings::default()
+        }
+    }
+
+    /// Returns the current settings, for the user to change.
+    pub fn settings_draft(&self) -> SettingsDraft {
+        let path = |kind| self.roms.path(kind).map(|path| path.display().to_string());
+        SettingsDraft {
+            rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
+            ram: self.configuration.ram,
+            expansion: ExpansionChoice::of(self.configuration.expansion),
+            peripherals: self.peripherals,
+        }
+    }
+
+    /// Applies the settings that the user has accepted. The machine starts again if a ROM image, its RAM or its
+    /// expansion unit has changed. Returns whether all of them could be applied.
+    pub fn apply_settings(&mut self, draft: &SettingsDraft) -> bool {
+        let mut errors = Vec::new();
+        let mut is_changed = false;
+        for (kind, path) in Kind::ALL.into_iter().zip(&draft.rom_paths) {
+            let path = Path::new(path.trim());
+            if self.roms.path(kind) == Some(path) {
+                continue;
+            }
+            // An empty field removes the image.
+            if path.as_os_str().is_empty() {
+                is_changed |= self.roms.path(kind).is_some();
+                self.roms.close(kind);
+                continue;
+            }
+            match self.roms.open(path, Some(kind)) {
+                Ok(()) => is_changed = true,
+                Err(error) => errors.push(error),
+            }
+        }
+        let configuration =
+            Configuration { ram: draft.ram, expansion: draft.expansion.expansion() };
+        is_changed |= configuration != self.configuration;
+        self.configuration = configuration;
+        if is_changed {
+            self.power_on();
+        }
+
+        self.peripherals = draft.peripherals;
+        self.connect_peripherals();
+
+        if !errors.is_empty() {
+            self.error = Some(errors.join("\n"));
+        }
+        errors.is_empty()
+    }
+
+    /// Opens ROM images, then starts the machine again with them. It is not affected if none of them are valid.
+    /// Tape images among them go to the cassette recorder instead, disk images to the drives of the disk unit, from
+    /// the first one, and a state is restored once the machine has started. Returns whether a tape and a disk were
+    /// inserted.
+    pub fn open_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> (bool, bool) {
+        let (mut has_tape, mut has_disk) = (false, false);
+        let mut errors = Vec::new();
+        let mut is_changed = false;
+        let mut state = None;
+        let mut disks = Vec::new();
+        for path in paths {
+            if Cassette::is_image(&path) {
+                has_tape |= self.open_tape(&path);
+                continue;
+            }
+            if disks::is_image(&path) {
+                disks.push(path);
+                continue;
+            }
+            if files::has_extension(&path, STATE_EXTENSION) {
+                state = Some(path);
+                continue;
+            }
+            match self.roms.open(&path, None) {
+                Ok(()) => is_changed = true,
+                Err(error) => errors.push(error),
+            }
+        }
+
+        if !errors.is_empty() {
+            self.error = Some(errors.join("\n"));
+        }
+        if is_changed {
+            self.power_on();
+        }
+        let drives = self.disk_unit().map_or(0, |unit| unit.drive_count());
+        for (drive, path) in disks.iter().take(drives).enumerate() {
+            has_disk |= self.open_disk(drive, path);
+        }
+        if let Some(state) = state {
+            self.load_state(&state);
+        }
+        (has_tape, has_disk)
+    }
+
+    /// Puts the tape of an image in the cassette recorder, which is connected if it was not. Returns whether it could.
+    pub fn open_tape(&mut self, path: &Path) -> bool {
+        self.save_changes(true);
+        if let Err(error) = self.cassette.open(path) {
+            self.error = Some(error);
+            return false;
+        }
+        self.peripherals.has_cassette = true;
+        true
+    }
+
+    /// Replaces the tape with a blank one.
+    pub fn eject_tape(&mut self) {
+        self.save_changes(true);
+        self.cassette.eject();
+    }
+
+    /// Returns the disk unit, if one is connected.
+    pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
+        self.machine.as_mut().and_then(Machine::disk_unit)
+    }
+
+    /// Inserts the disk of an image in a drive of the disk unit. Returns whether it could.
+    pub fn open_disk(&mut self, drive: usize, path: &Path) -> bool {
+        self.save_changes(true);
+        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else {
+            self.error =
+                Some("A disk can only be inserted once the disk unit is connected.".to_string());
+            return false;
+        };
+        let Some(drive_state) = unit.drive(drive) else {
+            self.error = Some(format!("The disk unit has no drive {}.", drive + 1));
+            return false;
+        };
+        // Each drive would save its own changes over those of the other one.
+        let other = self.disk_images.iter().position(|image| image.path() == Some(path));
+        if let Some(other) = other.filter(|other| *other != drive) {
+            self.error = Some(format!("{} is in drive {}.", path.display(), other + 1));
+            return false;
+        }
+        if let Err(error) = self.disk_images[drive].open(path, drive_state) {
+            self.error = Some(files::unusable(path, error));
+            return false;
+        }
+        true
+    }
+
+    /// Saves the disk in a drive of the disk unit as an image.
+    pub fn save_disk(&mut self, drive: usize, path: &Path) {
+        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
+        let Some(drive_state) = unit.drive(drive) else { return };
+        if let Err(error) = self.disk_images[drive].save(path, drive_state) {
+            self.error = Some(error);
+        }
+    }
+
+    /// Ejects the disk in a drive of the disk unit.
+    pub fn eject_disk(&mut self, drive: usize) {
+        self.save_changes(true);
+        if let Some(drive_state) = self.disk_unit().and_then(|unit| unit.drive(drive)) {
+            drive_state.eject();
+        }
+        self.disk_images[drive] = Default::default();
+    }
+
+    /// Restores the disks that were in the drives of the disk unit when the program exited. A disk whose image cannot
+    /// be read anymore is ejected, and the user is told.
+    pub fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
+        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
+        let mut errors: Vec<_> = self.error.take().into_iter().collect();
+        for (index, saved) in saved.into_iter().enumerate() {
+            let (Some(saved), Some(drive)) = (saved, unit.drive(index)) else { continue };
+            match self.disk_images[index].open(&saved.path, drive) {
+                Ok(()) => drive.set_write_protected(saved.is_write_protected),
+                Err(error) => errors.push(format!(
+                    "Disk {} could not be loaded from {}: {error}.",
+                    index + 1,
+                    saved.path.display()
+                )),
+            }
+        }
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    }
+
+    /// Returns the disk in each drive of the disk unit, if it came from an image, to be restored at launch.
+    fn saved_disks(&mut self) -> Vec<Option<SavedDisk>> {
+        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else {
+            return Vec::new();
+        };
+        (0..unit.drive_count())
+            .map(|drive| {
+                let path = self.disk_images[drive].path()?.into();
+                let is_write_protected = unit.drive(drive)?.is_write_protected();
+                Some(SavedDisk { path, is_write_protected })
+            })
+            .collect()
+    }
+
+    /// Saves the changes to the disks and the tape to their images once writing has paused, or at once if `is_urgent`.
+    pub fn save_changes(&mut self, is_urgent: bool) {
+        self.last_autosave_check = Instant::now();
+        let mut errors: Vec<_> = self.cassette.save_changes(is_urgent).err().into_iter().collect();
+        if let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) {
+            for (index, image) in self.disk_images.iter_mut().enumerate() {
+                let Some(drive) = unit.drive(index) else { break };
+                errors.extend(image.save_changes(drive, is_urgent).err());
+            }
+        }
+        if !errors.is_empty() {
+            self.error = Some(errors.join("\n"));
+        }
+    }
+
+    /// Saves the changes to the disks and the tape if writing has paused since the last check, or at once while the
+    /// machine is paused. The interface calls this regularly.
+    pub fn autosave(&mut self) {
+        /// How long writing to a disk or a tape has to pause for its changes to be saved.
+        const PAUSE: Duration = Duration::from_secs(1);
+        if self.last_autosave_check.elapsed() >= PAUSE {
+            self.save_changes(self.is_paused);
+        }
+    }
+
+    /// Saves the state of the machine in a file.
+    pub fn save_state(&mut self, path: &Path) {
+        let Some(machine) = &mut self.machine else { return };
+        if let Err(error) = files::write(path, &machine.save_state()) {
+            self.error = Some(error);
+        }
+    }
+
+    /// Restores the state of the machine from a file. The peripherals that the state has are connected.
+    pub fn load_state(&mut self, path: &Path) {
+        self.save_changes(true);
+        let Some(machine) = &mut self.machine else {
+            self.error =
+                Some("A state can only be loaded once the ROM images are open.".to_string());
+            return;
+        };
+        if let Err(error) = files::read(path, |state| machine.load_state(state)) {
+            self.error = Some(error);
+            return;
+        }
+
+        let peripherals = &mut self.peripherals;
+        let configuration = machine.printer_configuration(PrinterPort::Machine);
+        peripherals.has_printer = configuration.is_some();
+        peripherals.printer = configuration.unwrap_or(peripherals.printer);
+        peripherals.has_disk_unit = machine.disk_unit().is_some();
+        if let Some(unit) = machine.disk_unit() {
+            peripherals.disk_unit_model = unit.model();
+            peripherals.has_disk_unit_expansion = unit.has_expansion();
+        }
+        let configuration = machine.printer_configuration(PrinterPort::DiskUnit);
+        peripherals.has_disk_unit_printer = configuration.is_some();
+        peripherals.disk_unit_printer = configuration.unwrap_or(peripherals.disk_unit_printer);
+        // The disks of the state come without the names of their images.
+        self.disk_images = Default::default();
+        // The state has the sample rate of the host that saved it.
+        if let Some(audio) = &self.audio {
+            machine.set_sample_rate(audio.sample_rate());
+        }
+        self.is_paused = false;
+    }
+
+    /// Powers the machine off for a short while, as when its switch is flipped off and on.
+    pub fn power_off(&mut self) {
+        /// How long the machine stays off.
+        const DURATION: Duration = Duration::from_millis(300);
+
+        self.power_on_time = Some(Instant::now() + DURATION);
+        self.is_paused = false;
+    }
+
+    /// Returns whether the machine is powered on, which it is except during a hard reset.
+    pub fn is_powered(&self) -> bool {
+        self.power_on_time.is_none()
+    }
+
+    /// Starts the machine from its initial state. The disk unit has a power supply of its own, so that it stays as it
+    /// is, with its disks.
+    fn power_on(&mut self) {
+        let disk_unit = self.machine.as_mut().and_then(Machine::take_disk_unit);
+        self.machine = Machine::new(&self.roms, self.configuration, Instant::now());
+        if let (Some(machine), Some(unit)) = (&mut self.machine, disk_unit) {
+            machine.connect_disk_unit(unit);
+        }
+        if let (Some(machine), Some(audio)) = (&mut self.machine, &self.audio) {
+            machine.set_sample_rate(audio.sample_rate());
+        }
+        self.connect_peripherals();
+    }
+
+    /// Connects the peripherals that the user has chosen to the machine, and disconnects the others.
+    fn connect_peripherals(&mut self) {
+        self.save_changes(true);
+        let peripherals = self.peripherals;
+        // All expansion units have a port for a disk unit.
+        let has_disk_unit = peripherals.has_disk_unit && self.configuration.expansion.is_some();
+        let firmware = self.roms.disk_unit().filter(|_| has_disk_unit);
+        let Some(machine) = &mut self.machine else { return };
+        machine.set_printer(peripherals.has_printer.then_some(peripherals.printer));
+        machine.set_disk_unit(
+            firmware,
+            peripherals.disk_unit_model,
+            peripherals.has_disk_unit_expansion,
+        );
+        machine.set_disk_unit_printer(
+            peripherals.has_disk_unit_printer.then_some(peripherals.disk_unit_printer),
+        );
+        if machine.disk_unit().is_none() {
+            self.disk_images = Default::default();
+        }
+        self.is_paused = false;
+    }
+
+    /// Returns whether a printer is connected to a port.
+    pub fn has_printer(&mut self, port: PrinterPort) -> bool {
+        match port {
+            PrinterPort::Machine => self.peripherals.has_printer,
+            PrinterPort::DiskUnit => {
+                self.machine.as_mut().is_some_and(Machine::has_disk_unit_printer)
+            }
+        }
+    }
+
+    /// Returns whether a cassette recorder is connected.
+    pub fn has_cassette(&self) -> bool {
+        self.peripherals.has_cassette
+    }
+
+    /// Returns whether the host has an output device for the sound.
+    pub fn has_audio(&self) -> bool {
+        self.audio.is_some()
+    }
+
+    /// Returns the contents of the character generator, if the machine has its ROM images.
+    pub fn characters(&self) -> Option<&[u8; CHARACTER_ROM_SIZE]> {
+        self.roms.contents().map(|(_, characters)| characters)
+    }
+
+    /// Runs the machine and its peripherals up to the present, with the given state of the keys. Returns whether it has
+    /// displayed a new frame, or `None` if there is no machine or if it is paused.
+    pub fn run(&mut self, keyboard: Keyboard) -> Option<bool> {
+        if let Some(time) = self.power_on_time {
+            let now = Instant::now();
+            if now < time {
+                // Time goes by without the machine while it is off.
+                self.machine.iter_mut().for_each(|machine| machine.pause_until(now));
+                return Some(false);
+            }
+            self.power_on_time = None;
+            self.power_on();
+        }
+
+        let machine = self.machine.as_mut()?;
+        machine.set_keyboard(keyboard);
+        let now = Instant::now();
+        if self.is_paused {
+            machine.pause_until(now);
+            return None;
+        }
+        let recorder = self.peripherals.has_cassette.then_some(&mut self.cassette.recorder);
+        let is_updated = if self.is_turbo {
+            machine.run_turbo(recorder);
+            true
+        } else {
+            machine.run_until(now, recorder)
+        };
+        // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
+        let samples = machine.take_samples();
+        if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
+            audio.play(&samples, self.is_turbo);
+        }
+        self.update_serial_ports();
+        Some(is_updated)
+    }
+
+    /// Makes the connection of a serial port to another program, or closes it if it is open.
+    pub fn toggle_serial_connection(&mut self, port: SerialPort) {
+        let connection = &mut self.serial_connections[port.index()];
+        if connection.is_open() {
+            connection.close();
+            self.machine.iter_mut().for_each(|machine| machine.set_serial_link(port, false));
+        } else if let Err(error) = connection.open() {
+            self.error = Some(error);
+        }
+    }
+
+    /// Connects a link to each serial port while it has a connection, and passes the bytes of each one to the other. A
+    /// link stays for as long as the machine has yet to receive the last bytes of a connection that is over. The
+    /// connections of the ports that the machine does not have are closed.
+    fn update_serial_ports(&mut self) {
+        let Some(machine) = &mut self.machine else { return };
+        let mut errors = Vec::new();
+        for port in SerialPort::ALL {
+            let connection = &mut self.serial_connections[port.index()];
+            if !machine.has_serial_port(port) {
+                connection.close();
+                continue;
+            }
+            let link = machine.serial_link(port);
+            let room =
+                LINK_QUEUE.saturating_sub(link.as_ref().map_or(0, |link| link.pending_len()));
+            let sent = link.map(Link::take_received).unwrap_or_default();
+            let received = connection.update(&sent, room).unwrap_or_else(|error| {
+                errors.push(error);
+                Vec::new()
+            });
+            let has_pending = machine.serial_link(port).is_some_and(|link| link.pending_len() > 0);
+            machine.set_serial_link(port, connection.is_connected() || has_pending);
+            if let Some(link) = machine.serial_link(port) {
+                link.send(&received);
+            }
+        }
+        if !errors.is_empty() {
+            self.error = Some(errors.join("\n"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expansion::{ExpansionUnit, IoUnitChoice};
+    use crate::roms::N_BASIC_SIZE;
+    use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
+    use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
+    use hacchi::printer::{self, Country};
+    use tempfile::{tempdir, TempDir};
+
+    /// Writes a file, and returns its location.
+    fn file(directory: &TempDir, name: &str, contents: &[u8]) -> PathBuf {
+        let path = directory.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    /// Returns an emulator whose machine has blank ROMs, which are written in the given directory.
+    fn emulator(directory: &TempDir) -> Emulator {
+        let mut emulator = Emulator::new(&Settings::default(), None);
+        assert!(emulator.machine.is_none());
+        emulator.open_files([
+            file(directory, "n-basic.rom", &[0; N_BASIC_SIZE]),
+            file(directory, "font.rom", &[0; CHARACTER_ROM_SIZE]),
+        ]);
+        assert!(emulator.machine.is_some() && emulator.error.is_none());
+        emulator
+    }
+
+    /// Returns an emulator that also has a PC-8033 and a disk unit.
+    fn emulator_with_disk_unit(directory: &TempDir) -> Emulator {
+        let firmware = file(directory, "disk-unit.rom", &[0; DISK_UNIT_ROM_SIZE]);
+        let mut emulator = emulator(directory);
+        let mut draft = emulator.settings_draft();
+        draft.rom_paths[Kind::DiskUnit as usize] = firmware.display().to_string();
+        draft.expansion.unit = ExpansionUnit::Pc8033;
+        draft.peripherals.has_disk_unit = true;
+        assert!(emulator.apply_settings(&draft));
+        emulator
+    }
+
+    fn drive(emulator: &mut Emulator, index: usize) -> &mut Drive {
+        emulator.disk_unit().unwrap().drive(index).unwrap()
+    }
+
+    /// The settings that are saved give the same hardware and the same files when they are restored.
+    #[test]
+    fn settings() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        let mut draft = emulator.settings_draft();
+        draft.ram = Ram::Kb32;
+        draft.expansion.unit = ExpansionUnit::Pc8013;
+        draft.expansion.pc8013 = IoUnitChoice { ram_cards: 3 };
+        draft.peripherals = Peripherals {
+            has_printer: true,
+            printer: printer::Model::Pc8023A_C.into(),
+            has_cassette: true,
+            has_disk_unit: true,
+            disk_unit_model: Model::Pc8031_1V,
+            has_disk_unit_expansion: true,
+            has_disk_unit_printer: true,
+            disk_unit_printer: printer::Configuration {
+                country: Country::Germany,
+                ..Default::default()
+            },
+        };
+        assert!(emulator.apply_settings(&draft));
+
+        let settings = emulator.settings();
+        let mut other = Emulator::new(&settings, None);
+        other.open_files(settings.roms);
+        assert!(other.machine.is_some() && other.error.is_none());
+        assert_eq!(draft, other.settings_draft());
+    }
+
+    /// A state restores the machine in another emulator, with its printer and the configuration of the printer.
+    #[test]
+    fn states() {
+        let directory = tempdir().unwrap();
+        let mut emulator = self::emulator(&directory);
+        let mut draft = emulator.settings_draft();
+        draft.peripherals.has_printer = true;
+        draft.peripherals.printer = printer::Model::Pc8023A_C.into();
+        emulator.apply_settings(&draft);
+        emulator.is_turbo = true;
+        assert_eq!(Some(true), emulator.run(Keyboard::default()));
+        let path = directory.path().join("machine.state");
+        emulator.save_state(&path);
+
+        let mut other = self::emulator(&directory);
+        other.is_paused = true;
+        other.open_files([path.clone()]);
+        assert!(other.error.is_none() && !other.is_paused);
+        assert_eq!(draft, other.settings_draft());
+        let state = std::fs::read(&path).unwrap();
+        assert!(state == other.machine.as_mut().unwrap().save_state());
+
+        // A state that was saved with other ROMs is refused.
+        let mut other = self::emulator(&directory);
+        other.open_files([file(&directory, "n-basic.rom", &[1; N_BASIC_SIZE])]);
+        assert!(other.error.is_none());
+        other.open_files([path]);
+        assert!(other.error.is_some());
+    }
+
+    /// A disk unit is connected to the expansion unit once its firmware is chosen, and stays as it is when the machine
+    /// is powered on again.
+    #[test]
+    fn disk_unit() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        let disk = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
+        assert_eq!((false, true), emulator.open_files([disk]));
+        emulator.power_on();
+        assert!(drive(&mut emulator, 0).disk().is_some());
+
+        let draft = emulator.settings_draft();
+        let mut without_firmware = draft.clone();
+        without_firmware.rom_paths[Kind::DiskUnit as usize].clear();
+        assert!(emulator.apply_settings(&without_firmware));
+        assert!(emulator.disk_unit().is_none());
+        assert_eq!(without_firmware, emulator.settings_draft());
+
+        assert!(emulator.apply_settings(&draft));
+        assert!(emulator.disk_unit().is_some());
+
+        let mut without_expansion = draft;
+        without_expansion.expansion.unit = ExpansionUnit::None;
+        assert!(emulator.apply_settings(&without_expansion));
+        assert!(emulator.disk_unit().is_none());
+        assert_eq!(without_expansion, emulator.settings_draft());
+    }
+
+    /// The disks in the drives are restored at launch, with their protection from writes, unless their images
+    /// are gone.
+    #[test]
+    fn saved_disks() {
+        let directory = tempdir().unwrap();
+        let path = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
+        let mut emulator = emulator_with_disk_unit(&directory);
+        emulator.open_disk(1, &path);
+        drive(&mut emulator, 1).set_write_protected(true);
+        let saved = emulator.saved_disks();
+        assert!(saved[0].is_none());
+        let disk = saved[1].as_ref().unwrap();
+        assert_eq!((path.as_path(), true), (disk.path.as_path(), disk.is_write_protected));
+
+        let mut emulator = emulator_with_disk_unit(&directory);
+        emulator.restore_disks(saved);
+        assert!(emulator.error.is_none());
+        assert_eq!(Some(path.as_path()), emulator.disk_images[1].path());
+        assert!(drive(&mut emulator, 1).is_write_protected());
+
+        // An image that is gone leaves its drive empty.
+        let saved = emulator.saved_disks();
+        std::fs::remove_file(&path).unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        emulator.restore_disks(saved);
+        assert!(emulator.error.as_ref().unwrap().starts_with("Disk 2 could not be loaded from "));
+        assert_eq!(None, emulator.disk_images[1].path());
+        assert!(drive(&mut emulator, 1).disk().is_none());
+    }
+
+    /// Changes made to a disk are saved to its image, and not to one that cannot be written.
+    #[test]
+    fn saved_changes() {
+        // A disk with a sector full of the same byte.
+        let track = |value| {
+            let sector = Sector {
+                id: Id { c: 0, h: 0, r: 1, n: 1 },
+                density: Density::Mfm,
+                is_deleted: false,
+                has_id_error: false,
+                data: Some((vec![value; 256], false)),
+            };
+            Track::new(Density::Mfm, &[sector])
+        };
+        let mut disk = Disk::unformatted(84);
+        disk.tracks[0] = Some(track(0x5A));
+        let directory = tempdir().unwrap();
+        let path = file(&directory, "system.d88", &d88::write(&disk));
+
+        let mut emulator = emulator_with_disk_unit(&directory);
+        emulator.open_disk(0, &path);
+        assert_eq!(Some(track(0x5A)), drive(&mut emulator, 0).disk().unwrap().tracks[0]);
+
+        // The whole track is written again. The changes are not saved until the disk is ejected.
+        let written = track(0xA5);
+        let drive_state = drive(&mut emulator, 0);
+        drive_state.set_motor(true);
+        for _ in 0..drive_state.revolution() {
+            let position = drive_state.position(Density::Mfm).unwrap();
+            drive_state.write(0, Density::Mfm, written.bytes[position]);
+            drive_state.tick();
+        }
+        assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
+        assert!(drive(&mut emulator, 0).is_modified());
+        emulator.eject_disk(0);
+        assert!(drive(&mut emulator, 0).disk().is_none());
+
+        emulator.open_disk(0, &path);
+        assert!(emulator.error.is_none());
+        // A disk is in one drive at a time.
+        emulator.open_disk(1, &path);
+        assert!(emulator.error.take().unwrap().ends_with("is in drive 1."));
+        let sectors = drive(&mut emulator, 0).disk().unwrap().tracks[0].as_ref().unwrap().sectors();
+        assert_eq!(Some((vec![0xA5; 256], false)), sectors[0].data);
+        assert!(!drive(&mut emulator, 0).is_modified());
+        assert!(!drive(&mut emulator, 0).is_write_protected());
+
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        emulator.open_disk(0, &path);
+        assert!(drive(&mut emulator, 0).is_write_protected());
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+    }
+}
