@@ -455,8 +455,10 @@ fn test_reset_state(reset_edge: usize, expected_write: bool) {
 /// that it would write on the same clock edge. In each case, a register pair is written at the end of the given clock
 /// cycle, which comes from the same simulation as the timing diagrams.
 #[rustfmt::skip]
+#[test_case(&[0x01, 0x22, 0x11],       BC, 7,  0x0207, 0x0222; "low octet in LD BC, nn")]
 #[test_case(&[0x2A, 0x00, 0x80],       HL, 13, 0x1234, 0x1244; "low octet in LD HL, (nn)")]
-#[test_case(&[0x32, 0x22, 0x11],       WZ, 10, 0xAAAA, 0x1122; "address in LD (nn), A")]
+#[test_case(&[0x32, 0x22, 0x11],       WZ, 7,  0xAAAA, 0xAA22; "low address octet in LD (nn), A")]
+#[test_case(&[0x32, 0x22, 0x11],       WZ, 10, 0xAA22, 0x1122; "high address octet in LD (nn), A")]
 #[test_case(&[0x32, 0x22, 0x11],       WZ, 12, 0x1122, 0x1123; "next address in LD (nn), A")]
 #[test_case(&[0x0A],                   WZ, 6,  0xAAAA, 0x0208; "next address in LD A, (BC)")]
 #[test_case(&[0xC5],                   SP, 7,  0x7FFF, 0x7FFE; "second decrement in PUSH BC")]
@@ -467,6 +469,7 @@ fn test_reset_state(reset_edge: usize, expected_write: bool) {
 #[test_case(&[0xE3],                   SP, 13, 0x8001, 0x8000; "decrement in EX (SP), HL")]
 #[test_case(&[0x09],                   HL, 7,  0x1234, 0x123B; "low octet in ADD HL, BC")]
 #[test_case(&[0x09],                   HL, 11, 0x123B, 0x143B; "high octet in ADD HL, BC")]
+#[test_case(&[0xC3, 0x22, 0x11],       WZ, 7,  0xAAAA, 0xAA22; "low octet in JP nn")]
 #[test_case(&[0xC9],                   WZ, 7,  0xAAAA, 0xAA44; "low octet in RET")]
 #[test_case(&[0xDB, 0x22],             WZ, 9,  0x9922, 0x9923; "next address in IN A, (n)")]
 #[test_case(&[0xD3, 0xFF],             WZ, 9,  0x99FF, 0x9900; "next address in OUT (n), A")]
