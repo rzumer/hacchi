@@ -1220,6 +1220,7 @@ mod tests {
         assert_eq!(marks[0].y + Pc8023::LINE_SPACING as i32, printer.y);
     }
 
+    /// A line is printed from the end that the head is nearest to.
     #[test]
     fn logical_seeking() {
         let mut printer = printer();
