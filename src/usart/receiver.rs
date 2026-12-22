@@ -352,11 +352,9 @@ impl Receiver {
 
     /// Stores a character in the buffer and updates the parity and overrun error flags.
     fn store(&mut self, character: u8, stop_length: u8, is_enabled: bool, format: &Format) {
-        if format.mode.parity_length() != 0 {
-            let parity_bit = self.converter >> (15 - stop_length) & 1 != 0;
-            if parity_bit != format.mode.parity_bit(character) {
-                self.errors |= status::PARITY_ERROR;
-            }
+        let parity_bit = self.converter >> (15 - stop_length) & 1 != 0;
+        if format.mode.parity().is_some_and(|parity| parity_bit != parity.bit(character)) {
+            self.errors |= status::PARITY_ERROR;
         }
 
         if self.is_full {

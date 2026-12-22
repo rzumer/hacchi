@@ -212,8 +212,8 @@ impl Transmitter {
         self.converter = u16::from(character);
         self.converter_length = mode.character_length();
 
-        if mode.parity_length() != 0 {
-            self.converter |= u16::from(mode.parity_bit(character)) << self.converter_length;
+        if let Some(parity) = mode.parity() {
+            self.converter |= u16::from(parity.bit(character)) << self.converter_length;
             self.converter_length += 1;
         }
 
