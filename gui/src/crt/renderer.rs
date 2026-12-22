@@ -1,6 +1,6 @@
-//! The shaders that render the picture as a tube displays it, through OpenGL.
+//! The shaders that render the picture as a tube displays it, through wgpu.
 //!
-//! The picture goes through three passes, each of which draws a triangle that covers its target:
+//! The picture goes through several passes, each of which draws a triangle that covers its target:
 //! 1. `signal` turns the voltages of the picture into the light that the beam makes the phosphors emit. It keeps that
 //!    of the last time that each phosphor was struck, and the time since, from which the light that is left is known.
 //!    Its targets have [`SAMPLES`] columns per dot, so that the signal can be filtered.
@@ -14,224 +14,187 @@
 //! light that persists from one frame to the next fades to levels that 8 bits cannot tell apart.
 
 use super::{Faceplate, Uniforms};
-use eframe::egui_glow::{self, ShaderVersion};
-use eframe::glow::{self, HasContext};
+use bytemuck::{Pod, Zeroable};
+use eframe::egui::{ColorImage, Rect};
+use eframe::egui_wgpu::{RenderState, ScreenDescriptor};
+use eframe::wgpu::{self, BindingResource, TextureFormat, TextureUsages, TextureView};
 use std::time::Instant;
 
 /// The number of samples of each line of the signal per dot.
 pub const SAMPLES: usize = 4;
 
-const VERTEX_SHADER: &str = include_str!("triangle.vert");
-const COMMON_SHADER: &str = include_str!("common.glsl");
-const SIGNAL_SHADER: &str = include_str!("signal.frag");
-const SPOT_SHADER: &str = include_str!("spot.frag");
-const CELLS_SHADER: &str = include_str!("cells.frag");
-const HALATION_SHADER: &str = include_str!("halation.frag");
-const SCREEN_SHADER: &str = include_str!("screen.frag");
+const VERTEX_SHADER: &str = include_str!("triangle.wgsl");
+const COMMON_SHADER: &str = include_str!("common.wgsl");
+const SIGNAL_SHADER: &str = include_str!("signal.wgsl");
+const SPOT_SHADER: &str = include_str!("spot.wgsl");
+const CELLS_SHADER: &str = include_str!("cells.wgsl");
+const HALATION_SHADER: &str = include_str!("halation.wgsl");
+const SCREEN_SHADER: &str = include_str!("screen.wgsl");
 
-/// The outputs of the fragment shaders, in the order of the textures of their targets.
-const OUTPUTS: [&str; 2] = ["f_light", "f_age"];
+/// The format of the targets of every pass but the last.
+const LIGHT_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// The programs and the textures of the passes.
 pub struct Renderer {
-    /// The programs only read the index of each vertex, but OpenGL cannot draw without a vertex array.
-    vertex_array: glow::VertexArray,
     signal: Program,
     spot: Program,
     cells: Program,
     halation: Program,
     screen: Program,
+    /// The voltage of each gun for each dot.
+    picture: TextureView,
     /// The light of the phosphors when they were last struck, and the time since, in the targets of the last frame and
     /// of the next one.
-    light: [Target; 2],
+    light: [[TextureView; 2]; 2],
     /// Which of [`Self::light`] holds the last frame.
     last: usize,
     /// The light of each line after it is spread horizontally.
-    lines: Target,
-    /// The targets and the kernel of the halation of the last faceplate, if it was drawn.
+    lines: TextureView,
+    /// The targets and the kernel of the halation of the last faceplate.
     returned: Option<Halation>,
+    /// Reads textures with linear interpolation.
+    linear: wgpu::Sampler,
+    /// What the program of the screen reads, once the other passes have drawn it.
+    screen_bindings: Option<wgpu::BindGroup>,
     /// When the last frame was drawn, which tells how much its light has faded.
     last_time: Option<Instant>,
     /// The number of frames drawn, from which the noise of each one is made.
     frame: u32,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
 }
 
 impl Renderer {
     /// Compiles the programs and creates the textures for a picture of the given size in dots and lines. This fails
-    /// where the version of OpenGL is too old for the programs.
-    pub fn new(gl: &glow::Context, width: usize, height: usize) -> Result<Self, String> {
-        let version = ShaderVersion::get(gl);
-        // The programs use integer operations and `texelFetch`, which need GLSL 1.30 or GLSL ES 3.00.
-        if !version.is_new_shader_interface() {
-            return Err(format!("{version:?} does not support the shaders of the monitor"));
-        }
-        // Programs with several outputs give their locations in GLSL ES 3.00, which GLSL 1.40 cannot do. They are
-        // bound before the programs are linked there instead.
-        let header = if version.is_embedded() {
-            "precision highp float;\nprecision highp int;\n#define OUTPUT(location) layout(location = location)\n"
-        } else {
-            "#define OUTPUT(location)\n"
-        };
-        let header = format!("{}{header}", version.version_declaration());
+    /// where the graphics card cannot draw in floating-point textures, or compile the programs.
+    pub fn new(state: &RenderState, width: usize, height: usize) -> Result<Self, String> {
+        let device = &state.device;
+        // An error that no scope catches ends the program.
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
 
-        // SAFETY: the objects are only used with the context that created them.
-        unsafe {
-            let vertex_array = gl.create_vertex_array()?;
-            let program = |source| Program::new(gl, &header, source);
-            let light_width = width * SAMPLES;
-            Ok(Self {
-                vertex_array,
-                signal: program(SIGNAL_SHADER)?,
-                spot: program(SPOT_SHADER)?,
-                cells: program(CELLS_SHADER)?,
-                halation: program(HALATION_SHADER)?,
-                screen: program(SCREEN_SHADER)?,
-                light: [
-                    Target::new(gl, light_width, height, 2)?,
-                    Target::new(gl, light_width, height, 2)?,
-                ],
-                last: 0,
-                lines: Target::new(gl, light_width, height, 1)?,
-                returned: None,
-                last_time: None,
-                frame: 0,
-            })
+        let [width, height] = [width as u32, height as u32];
+        let target = || create_target(device, [width * SAMPLES as u32, height]);
+        let renderer = Self {
+            signal: Program::new::<SignalUniforms>(device, SIGNAL_SHADER, &[LIGHT_FORMAT; 2]),
+            spot: Program::new::<SpotUniforms>(device, SPOT_SHADER, &[LIGHT_FORMAT]),
+            cells: Program::new::<[f32; 2]>(device, CELLS_SHADER, &[LIGHT_FORMAT]),
+            halation: Program::new::<[i32; 2]>(device, HALATION_SHADER, &[LIGHT_FORMAT]),
+            screen: Program::new::<ScreenUniforms>(device, SCREEN_SHADER, &[state.target_format]),
+            picture: create_texture(
+                device,
+                [width, height],
+                TextureFormat::Rgba8Unorm,
+                TextureUsages::COPY_DST,
+            ),
+            light: [[target(), target()], [target(), target()]],
+            last: 0,
+            lines: target(),
+            returned: None,
+            linear: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            screen_bindings: None,
+            last_time: None,
+            frame: 0,
+            device: device.clone(),
+            queue: state.queue.clone(),
+        };
+
+        let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
+        match errors.into_iter().flatten().next() {
+            Some(error) => Err(error.to_string()),
+            None => Ok(renderer),
         }
     }
 
-    /// Draws the picture whose voltages are in the given texture, in the viewport of the painter.
-    pub fn paint(
+    /// Replaces the picture, whose colors are the voltages of the guns.
+    pub fn set_picture(&self, picture: &ColorImage) {
+        write_texture(&self.queue, &self.picture, picture.as_raw());
+    }
+
+    /// Draws the light of the next frame, which [`Self::paint`] shows in the given area of the interface.
+    pub fn prepare(
         &mut self,
-        info: &eframe::egui::PaintCallbackInfo,
-        painter: &egui_glow::Painter,
-        picture: glow::Texture,
+        encoder: &mut wgpu::CommandEncoder,
+        window: &ScreenDescriptor,
+        area: Rect,
         uniforms: &Uniforms,
     ) {
-        let gl = painter.gl();
         let now = Instant::now();
         // A frame that has never been drawn was struck long ago.
         let elapsed = self.last_time.map_or(Uniforms::LONG_AGO, |time| (now - time).as_secs_f32());
         self.last_time = Some(now);
 
         let next = 1 - self.last;
-        // SAFETY: the objects are only used with the context that created them, and the state that the painter of the
-        // interface relies on is restored by it after the callback, but for the framebuffer.
-        unsafe {
-            gl.bind_vertex_array(Some(self.vertex_array));
-            gl.disable(glow::BLEND);
-            gl.disable(glow::SCISSOR_TEST);
+        let [last_light, last_age] = &self.light[self.last];
+        let [light, age] = &self.light[next];
+        self.frame = self.frame.wrapping_add(1);
+        let bindings = self.signal.bind(
+            &self.device,
+            &self.queue,
+            &uniforms.signal(elapsed, self.frame),
+            &[
+                BindingResource::TextureView(&self.picture),
+                BindingResource::TextureView(last_light),
+                BindingResource::TextureView(last_age),
+            ],
+        );
+        self.signal.draw(encoder, &bindings, &[light, age]);
+        self.last = next;
 
-            self.light[next].bind(gl);
-            self.signal.bind(gl);
-            self.signal.texture(gl, "picture", 0, picture);
-            self.signal.texture(gl, "previous_light", 1, self.light[self.last].textures[0]);
-            self.signal.texture(gl, "previous_age", 2, self.light[self.last].textures[1]);
-            self.signal.float(gl, "elapsed", elapsed);
-            self.frame = self.frame.wrapping_add(1);
-            self.signal.uint(gl, "frame", self.frame);
-            self.signal.int(gl, "samples", SAMPLES as i32);
-            uniforms.set_signal(gl, &self.signal);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-            self.last = next;
+        let bindings = self.spot.bind(
+            &self.device,
+            &self.queue,
+            &uniforms.spot(),
+            &[BindingResource::TextureView(light), BindingResource::TextureView(age)],
+        );
+        self.spot.draw(encoder, &bindings, &[&self.lines]);
 
-            self.lines.bind(gl);
-            self.spot.bind(gl);
-            self.spot.texture(gl, "light", 0, self.light[next].textures[0]);
-            self.spot.texture(gl, "age", 1, self.light[next].textures[1]);
-            uniforms.set_spot(gl, &self.spot);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        // The targets and the kernel of the halation are prepared again when the faceplate or the screen changes.
+        let key = (uniforms.halation, uniforms.glass);
+        let halation = match &self.returned {
+            Some(halation) if halation.key == key => halation,
+            _ => self.returned.insert(Halation::new(&self.device, &self.queue, key)),
+        };
+        let bindings = self.cells.bind(
+            &self.device,
+            &self.queue,
+            &halation.count.map(|count| count as f32),
+            &[BindingResource::TextureView(&self.lines)],
+        );
+        self.cells.draw(encoder, &bindings, &[&halation.cells]);
+        let bindings = self.halation.bind(
+            &self.device,
+            &self.queue,
+            &halation.radius.map(|radius| radius as i32),
+            &[
+                BindingResource::TextureView(&halation.cells),
+                BindingResource::TextureView(&halation.kernel),
+            ],
+        );
+        self.halation.draw(encoder, &bindings, &[&halation.returned]);
 
-            let halation = self.draw_halation(gl, uniforms.halation, uniforms.glass);
-
-            // The screen is drawn where the interface wants it, over what is already there.
-            gl.bind_framebuffer(glow::FRAMEBUFFER, painter.intermediate_fbo());
-            let viewport = info.viewport_in_pixels();
-            gl.viewport(
-                viewport.left_px,
-                viewport.from_bottom_px,
-                viewport.width_px,
-                viewport.height_px,
-            );
-            let clip = info.clip_rect_in_pixels();
-            gl.enable(glow::SCISSOR_TEST);
-            gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
-            self.screen.bind(gl);
-            self.screen.texture(gl, "lines", 0, self.lines.textures[0]);
-            if let Some((returned, total)) = halation {
-                self.screen.texture(gl, "halation", 1, returned);
-                self.screen.float(gl, "halation_total", total);
-            } else {
-                self.screen.float(gl, "halation_total", 0.0);
-            }
-            // The viewport in pixels is cut to the window, unlike the area of the picture.
-            let area = info.viewport * info.pixels_per_point;
-            let origin = [area.min.x, info.screen_size_px[1] as f32 - area.max.y];
-            self.screen.vec2(gl, "origin", origin);
-            self.screen.vec2(gl, "size", area.size().into());
-            uniforms.set_screen(gl, &self.screen);
-            self.screen.int(gl, "samples", SAMPLES as i32);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-
-            gl.bind_vertex_array(None);
-            gl.active_texture(glow::TEXTURE0);
-        }
+        let area = area * window.pixels_per_point;
+        let height = window.size_in_pixels[1] as f32;
+        self.screen_bindings = Some(self.screen.bind(
+            &self.device,
+            &self.queue,
+            &uniforms.screen(area, height, halation.total),
+            &[
+                BindingResource::TextureView(&self.lines),
+                BindingResource::TextureView(&halation.returned),
+                BindingResource::Sampler(&self.linear),
+            ],
+        ));
     }
 
-    /// Draws the light that the faceplate returns to each cell of a screen of the given size, from the light of the
-    /// lines, and returns its texture and the fraction of the light of a large area that it adds to it. The targets and
-    /// the kernel are prepared again when the faceplate or the screen changes. Nothing is drawn if they cannot be.
-    unsafe fn draw_halation(
-        &mut self,
-        gl: &glow::Context,
-        faceplate: Faceplate,
-        screen: [f32; 2],
-    ) -> Option<(glow::Texture, f32)> {
-        if self.returned.as_ref().is_none_or(|halation| halation.key != (faceplate, screen)) {
-            // SAFETY: the objects are only used with the context that created them.
-            unsafe {
-                if let Some(halation) = self.returned.take() {
-                    halation.destroy(gl);
-                }
-                self.returned = Halation::new(gl, faceplate, screen).ok();
-            }
-        }
-        let halation = self.returned.as_ref()?;
-        // SAFETY: the objects are only used with the context that created them.
-        unsafe {
-            halation.cells.bind(gl);
-            self.cells.bind(gl);
-            self.cells.texture(gl, "lines", 0, self.lines.textures[0]);
-            self.cells.vec2(
-                gl,
-                "cells",
-                [halation.cells.width as f32, halation.cells.height as f32],
-            );
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-
-            halation.returned.bind(gl);
-            self.halation.bind(gl);
-            self.halation.texture(gl, "cells", 0, halation.cells.textures[0]);
-            self.halation.texture(gl, "kernel", 1, halation.kernel);
-            self.halation.vec2(gl, "radius", halation.radius.map(|radius| radius as f32));
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-        }
-        Some((halation.returned.textures[0], halation.total))
-    }
-
-    /// Deletes the programs and the textures.
-    pub fn destroy(&self, gl: &glow::Context) {
-        // SAFETY: the objects are only used with the context that created them, and are not used afterwards.
-        unsafe {
-            gl.delete_vertex_array(self.vertex_array);
-            for program in [&self.signal, &self.spot, &self.cells, &self.halation, &self.screen] {
-                gl.delete_program(program.program);
-            }
-            for target in self.light.iter().chain([&self.lines]) {
-                target.destroy(gl);
-            }
-            if let Some(halation) = &self.returned {
-                halation.destroy(gl);
-            }
+    /// Draws the screen in the viewport of the interface, over what is already there.
+    pub fn paint(&self, pass: &mut wgpu::RenderPass) {
+        if let Some(bindings) = &self.screen_bindings {
+            self.screen.draw_in(pass, bindings);
         }
     }
 }
@@ -240,13 +203,15 @@ impl Renderer {
 struct Halation {
     /// The faceplate, and the size of the screen in millimeters.
     key: (Faceplate, [f32; 2]),
+    /// The number of cells across the screen and down it.
+    count: [u32; 2],
     /// The light of the screen averaged over each cell.
-    cells: Target,
+    cells: TextureView,
     /// The light that the glass returns to each cell.
-    returned: Target,
+    returned: TextureView,
     /// The light that each cell sends back to the one at the center, in a single channel of 32-bit floating-point
     /// numbers, and the number of cells on each side of the center.
-    kernel: glow::Texture,
+    kernel: TextureView,
     radius: [usize; 2],
     /// The fraction of the light of a large area that the glass adds to it.
     total: f32,
@@ -254,243 +219,236 @@ struct Halation {
 
 impl Halation {
     /// Creates the targets of a grid of cells of about [`Faceplate::CELL`] over the screen, and the kernel.
-    unsafe fn new(
-        gl: &glow::Context,
-        faceplate: Faceplate,
-        screen: [f32; 2],
-    ) -> Result<Self, String> {
-        let count = screen.map(|size| (size / Faceplate::CELL).round().max(1.0) as usize);
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, key: (Faceplate, [f32; 2])) -> Self {
+        let (faceplate, screen) = key;
+        let count = screen.map(|size| (size / Faceplate::CELL).round().max(1.0) as u32);
         let cell = [screen[0] / count[0] as f32, screen[1] / count[1] as f32];
         let (weights, radius) = faceplate.kernel(cell);
-        let bytes: Vec<u8> = weights.iter().flat_map(|weight| weight.to_ne_bytes()).collect();
-        // SAFETY: the caller only uses the objects with this context.
-        unsafe {
-            let kernel = gl.create_texture()?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(kernel));
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::R32F as i32,
-                2 * radius[0] as i32 + 1,
-                2 * radius[1] as i32 + 1,
-                0,
-                glow::RED,
-                glow::FLOAT,
-                glow::PixelUnpackData::Slice(Some(&bytes)),
-            );
-            for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::NEAREST as i32);
-            }
-            Ok(Self {
-                key: (faceplate, screen),
-                cells: Target::new(gl, count[0], count[1], 1)?,
-                returned: Target::new(gl, count[0], count[1], 1)?,
-                kernel,
-                radius,
-                total: weights.iter().sum(),
-            })
-        }
-    }
-
-    unsafe fn destroy(&self, gl: &glow::Context) {
-        // SAFETY: the caller does not use the objects afterwards.
-        unsafe {
-            self.cells.destroy(gl);
-            self.returned.destroy(gl);
-            gl.delete_texture(self.kernel);
+        let kernel = create_texture(
+            device,
+            radius.map(|radius| 2 * radius as u32 + 1),
+            TextureFormat::R32Float,
+            TextureUsages::COPY_DST,
+        );
+        write_texture(queue, &kernel, bytemuck::cast_slice(&weights));
+        Self {
+            key,
+            count,
+            cells: create_target(device, count),
+            returned: create_target(device, count),
+            kernel,
+            radius,
+            total: weights.iter().sum(),
         }
     }
 }
 
-/// A program, which is made of the vertex shader and of a fragment shader.
-pub struct Program {
-    program: glow::Program,
+/// The afterglow of the phosphors, laid out as in `common.wgsl`, where a vector of three components takes up the space
+/// of four.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct AfterglowUniforms {
+    pub level: [f32; 4],
+    pub time: [f32; 4],
+    pub exponent: [f32; 4],
+    pub rate: [f32; 4],
+    pub knee: [f32; 4],
+    pub tail: [f32; 3],
+    pub end: f32,
+}
+
+/// The uniforms of `signal.wgsl`.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct SignalUniforms {
+    pub afterglow: AfterglowUniforms,
+    pub elapsed: f32,
+    pub gamma: f32,
+    pub natural_frequency: f32,
+    pub damping: f32,
+    pub noise: f32,
+    pub monochrome: u32,
+    pub reflection_delay: f32,
+    pub reflection_level: f32,
+    pub frame: u32,
+    pub samples: i32,
+    pub padding: [u32; 2],
+}
+
+/// The uniforms of `spot.wgsl`.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct SpotUniforms {
+    pub afterglow: AfterglowUniforms,
+    pub sigma: f32,
+    pub blooming: f32,
+    pub padding: [u32; 2],
+}
+
+/// The uniforms of `screen.wgsl`.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct ScreenUniforms {
+    pub samples: i32,
+    pub height: f32,
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    pub glass: [f32; 2],
+    pub edges: [f32; 2],
+    pub radius: f32,
+    pub distance: f32,
+    pub sigma: f32,
+    pub blooming: f32,
+    pub converged: u32,
+    pub offsets_padding: u32,
+    pub offsets: [[f32; 4]; 3],
+    pub mask: i32,
+    pub pitch: f32,
+    pub coverage: f32,
+    pub fill: f32,
+    pub slot_height: f32,
+    pub penumbra: f32,
+    pub halation_total: f32,
+    pub phosphors_padding: u32,
+    pub phosphors: [[f32; 4]; 3],
+}
+
+/// A pipeline, which draws a triangle that covers its targets with a fragment shader, and the uniforms of that shader.
+struct Program {
+    pipeline: wgpu::RenderPipeline,
+    uniforms: wgpu::Buffer,
 }
 
 impl Program {
-    /// Compiles and links a program with the fragment shader whose source is given, after a header that declares the
-    /// version of GLSL.
-    unsafe fn new(gl: &glow::Context, header: &str, fragment_source: &str) -> Result<Self, String> {
-        // SAFETY: the caller only uses the program with this context.
-        unsafe {
-            let program = gl.create_program()?;
-            let mut shaders = vec![];
-            let fragment_source = format!("{COMMON_SHADER}\n{fragment_source}");
-            for (kind, source) in
-                [(glow::VERTEX_SHADER, VERTEX_SHADER), (glow::FRAGMENT_SHADER, &fragment_source)]
-            {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, &format!("{header}{source}"));
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    return Err(gl.get_shader_info_log(shader));
-                }
-                gl.attach_shader(program, shader);
-                shaders.push(shader);
-            }
-            if !gl.version().is_embedded {
-                for (location, output) in OUTPUTS.iter().enumerate() {
-                    gl.bind_frag_data_location(program, location as u32, output);
-                }
-            }
-            gl.link_program(program);
-            let is_linked = gl.get_program_link_status(program);
-            for shader in shaders {
-                gl.detach_shader(program, shader);
-                gl.delete_shader(shader);
-            }
-            if !is_linked {
-                return Err(gl.get_program_info_log(program));
-            }
-            Ok(Self { program })
-        }
+    /// Compiles the fragment shader whose source and type of uniforms are given, to draw in targets of the given
+    /// formats.
+    fn new<U: Pod>(device: &wgpu::Device, source: &str, formats: &[TextureFormat]) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{VERTEX_SHADER}\n{COMMON_SHADER}\n{source}").into(),
+            ),
+        });
+        let targets: Vec<_> = formats.iter().map(|format| Some((*format).into())).collect();
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: size_of::<U>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { pipeline, uniforms }
     }
 
-    unsafe fn bind(&self, gl: &glow::Context) {
-        // SAFETY: the program belongs to this context.
-        unsafe { gl.use_program(Some(self.program)) };
+    /// Gives the shader its uniforms, and returns what binds them and the resources that are given, in the order of
+    /// their numbers in the shader.
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uniforms: &impl Pod,
+        resources: &[BindingResource],
+    ) -> wgpu::BindGroup {
+        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(uniforms));
+        let resources = [self.uniforms.as_entire_binding()].into_iter().chain(resources.to_vec());
+        let entries: Vec<_> = (0..)
+            .zip(resources)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        })
     }
 
-    /// The location of a uniform, whose name is that of the shader without its `u_` prefix. A uniform that the
-    /// compiler removed because it is not used has none, and setting it does nothing.
-    fn location(&self, gl: &glow::Context, name: &str) -> Option<glow::UniformLocation> {
-        // SAFETY: the program belongs to this context.
-        unsafe { gl.get_uniform_location(self.program, &format!("u_{name}")) }
+    /// Draws in the given textures.
+    fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        bindings: &wgpu::BindGroup,
+        targets: &[&TextureView],
+    ) {
+        let attachments: Vec<_> = targets
+            .iter()
+            .map(|view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })
+            })
+            .collect();
+        self.draw_in(
+            &mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &attachments,
+                ..Default::default()
+            }),
+            bindings,
+        );
     }
 
-    pub unsafe fn float(&self, gl: &glow::Context, name: &str, value: f32) {
-        // SAFETY: the program is bound.
-        unsafe { gl.uniform_1_f32(self.location(gl, name).as_ref(), value) };
-    }
-
-    pub unsafe fn int(&self, gl: &glow::Context, name: &str, value: i32) {
-        // SAFETY: the program is bound.
-        unsafe { gl.uniform_1_i32(self.location(gl, name).as_ref(), value) };
-    }
-
-    pub unsafe fn uint(&self, gl: &glow::Context, name: &str, value: u32) {
-        // SAFETY: the program is bound.
-        unsafe { gl.uniform_1_u32(self.location(gl, name).as_ref(), value) };
-    }
-
-    pub unsafe fn vec2(&self, gl: &glow::Context, name: &str, [x, y]: [f32; 2]) {
-        // SAFETY: the program is bound.
-        unsafe { gl.uniform_2_f32(self.location(gl, name).as_ref(), x, y) };
-    }
-
-    pub unsafe fn vec3(&self, gl: &glow::Context, name: &str, [x, y, z]: [f32; 3]) {
-        // SAFETY: the program is bound.
-        unsafe { gl.uniform_3_f32(self.location(gl, name).as_ref(), x, y, z) };
-    }
-
-    pub unsafe fn vec2_array(&self, gl: &glow::Context, name: &str, values: &[[f32; 2]]) {
-        // SAFETY: the program is bound.
-        unsafe { gl.uniform_2_f32_slice(self.location(gl, name).as_ref(), values.as_flattened()) };
-    }
-
-    /// Sets a 3x3 matrix from its columns.
-    pub unsafe fn mat3(&self, gl: &glow::Context, name: &str, columns: [[f32; 3]; 3]) {
-        // SAFETY: the program is bound.
-        unsafe {
-            gl.uniform_matrix_3_f32_slice(
-                self.location(gl, name).as_ref(),
-                false,
-                columns.as_flattened(),
-            )
-        };
-    }
-
-    /// Binds a texture to a unit, and has a sampler read from it.
-    unsafe fn texture(&self, gl: &glow::Context, name: &str, unit: u32, texture: glow::Texture) {
-        // SAFETY: the program is bound, and the texture belongs to this context.
-        unsafe {
-            gl.active_texture(glow::TEXTURE0 + unit);
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            self.int(gl, name, unit as i32);
-        }
+    /// Draws in the viewport of a pass that has begun.
+    fn draw_in(&self, pass: &mut wgpu::RenderPass, bindings: &wgpu::BindGroup) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, bindings, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 
-/// Textures that a pass draws in, through a framebuffer.
-struct Target {
-    textures: Vec<glow::Texture>,
-    framebuffer: glow::Framebuffer,
-    width: i32,
-    height: i32,
+/// Creates a black texture that the shaders can read, and that can be used as given besides.
+fn create_texture(
+    device: &wgpu::Device,
+    [width, height]: [u32; 2],
+    format: TextureFormat,
+    usage: TextureUsages,
+) -> TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: usage | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    texture.create_view(&Default::default())
 }
 
-impl Target {
-    /// Creates black textures of 16-bit floating-point colors, which are read with linear interpolation.
-    unsafe fn new(
-        gl: &glow::Context,
-        width: usize,
-        height: usize,
-        count: u32,
-    ) -> Result<Self, String> {
-        let (width, height) = (width as i32, height as i32);
-        let black = vec![0; width as usize * height as usize * 8];
-        // SAFETY: the caller only uses the textures with this context.
-        unsafe {
-            let framebuffer = gl.create_framebuffer()?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            let mut textures = vec![];
-            for index in 0..count {
-                let texture = gl.create_texture()?;
-                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                gl.tex_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    glow::RGBA16F as i32,
-                    width,
-                    height,
-                    0,
-                    glow::RGBA,
-                    glow::HALF_FLOAT,
-                    glow::PixelUnpackData::Slice(Some(&black)),
-                );
-                for (parameter, value) in [
-                    (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-                    (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-                ] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
-                }
-                gl.framebuffer_texture_2d(
-                    glow::FRAMEBUFFER,
-                    glow::COLOR_ATTACHMENT0 + index,
-                    glow::TEXTURE_2D,
-                    Some(texture),
-                    0,
-                );
-                textures.push(texture);
-            }
-            let attachments: Vec<_> =
-                (0..count).map(|index| glow::COLOR_ATTACHMENT0 + index).collect();
-            gl.draw_buffers(&attachments);
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(format!("floating-point textures cannot be drawn in ({status:#x})"));
-            }
-            Ok(Self { textures, framebuffer, width, height })
-        }
-    }
+/// Creates a black texture that a pass can draw light in.
+fn create_target(device: &wgpu::Device, size: [u32; 2]) -> TextureView {
+    create_texture(device, size, LIGHT_FORMAT, TextureUsages::RENDER_ATTACHMENT)
+}
 
-    unsafe fn destroy(&self, gl: &glow::Context) {
-        // SAFETY: the caller does not use the objects afterwards.
-        unsafe {
-            gl.delete_framebuffer(self.framebuffer);
-            self.textures.iter().for_each(|texture| gl.delete_texture(*texture));
-        }
-    }
-
-    /// Has the next pass draw in these textures.
-    unsafe fn bind(&self, gl: &glow::Context) {
-        // SAFETY: the framebuffer belongs to this context.
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
-            gl.viewport(0, 0, self.width, self.height);
-        }
-    }
+/// Replaces all the texels of a texture with those that are given, row by row.
+fn write_texture(queue: &wgpu::Queue, texture: &TextureView, texels: &[u8]) {
+    let texture = texture.texture();
+    let layout = wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(texels.len() as u32 / texture.height()),
+        rows_per_image: None,
+    };
+    queue.write_texture(texture.as_image_copy(), texels, layout, texture.size());
 }

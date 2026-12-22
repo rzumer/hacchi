@@ -130,7 +130,7 @@ impl App {
             is_serial_window_open: false,
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_aspect_corrected: settings.is_aspect_corrected,
-            crt: crate::crt::Crt::new(context.gl.as_ref(), settings.monitor),
+            crt: crate::crt::Crt::new(context.wgpu_render_state.as_ref(), settings.monitor),
             picture_scale: 1.0,
             settings_draft: None,
             window_positions: Default::default(),
@@ -229,6 +229,7 @@ impl App {
         // each other otherwise.
         let is_sharp = !self.is_aspect_corrected && self.picture_scale.fract() == 0.0;
         let options = if is_sharp { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
+        self.crt.set_picture(&image);
         self.texture.set(image, options);
     }
 
@@ -250,6 +251,7 @@ impl App {
                         // The picture goes away until the machine is powered on again.
                         let size = [Monitor::WIDTH, Monitor::HEIGHT];
                         let black = ColorImage::filled(size, Color32::BLACK);
+                        self.crt.set_picture(&black);
                         self.texture.set(black, TextureOptions::NEAREST);
                     }
                     ui.separator();
@@ -415,7 +417,7 @@ impl App {
         let corner = ((area.center() * pixels_per_point).to_vec2() - size / 2.0).round();
         let picture = Rect::from_min_size(corner.to_pos2(), size) / pixels_per_point;
 
-        if !self.crt.paint(ui.painter(), picture, self.texture.id()) {
+        if !self.crt.paint(ui.painter(), picture) {
             let texture_area = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             ui.painter().image(self.texture.id(), picture, texture_area, Color32::WHITE);
         }
@@ -1005,11 +1007,8 @@ impl eframe::App for App {
         eframe::set_value(storage, eframe::APP_KEY, &settings);
     }
 
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.emulator.save_changes(true);
-        if let Some(gl) = gl {
-            self.crt.destroy(gl);
-        }
     }
 }
 
@@ -1420,8 +1419,8 @@ mod tests {
         click(&mut window, "Aspect ratio correction");
         assert!(!window.state().is_aspect_corrected);
 
-        // The monitor decides which output of the machine is displayed, even without the tube, which needs OpenGL,
-        // which the window of the tests does not have.
+        // The monitor decides which output of the machine is displayed, even without the tube, which the window of
+        // the tests has no graphics card to draw.
         if window.query_by_label("Monitor").is_none() {
             click(&mut window, "View");
         }
