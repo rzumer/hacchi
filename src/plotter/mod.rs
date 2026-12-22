@@ -11,8 +11,7 @@
 //! - Mikro+Kleincomputer 80-4, pp. 11-13, with the errors and the drawing of the self-test.
 //! - CBM/PET News 82-5, pp. 18-21, with the subroutines of the maker's manual for the computers of Commodore.
 //!
-//! The self-test and the printer mode, which the keys of the panel select at power-up, are not emulated, nor is the
-//! PEN UP switch.
+//! The self-test, which the four keys of the panel start at power-up, and the PEN UP switch are not emulated.
 
 use crate::clock::{Duration, MICROSECOND, MILLISECOND};
 use font::Shape;
@@ -74,6 +73,17 @@ impl Operation {
     }
 }
 
+/// What the plotter does with the codes that it receives, which it only changes when it is turned on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Mode {
+    /// It carries out commands.
+    #[default]
+    Plotter,
+    /// It writes the codes as text. The keys -X and +X select this mode while they are held at power-up (CHIP, p. 32).
+    Printer,
+}
+
 /// The keys of the panel that move the pen: -X, +X, +Y and -Y.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -97,6 +107,8 @@ enum Phase {
     Reading(Duration),
     /// It carries out the command that the code ended.
     Executing,
+    /// It waits for another sheet, after the last line in printer mode.
+    WaitingForSheet,
     /// It acknowledges the code, for the given time.
     Acknowledging(Duration),
 }
@@ -108,13 +120,14 @@ struct Alarm;
 /// The plotter, with its pen up at the origin when it is turned on.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Wx4671 {
+    mode: Mode,
     /// The levels of the data lines and of STROBE when they were last sampled.
     data: u8,
     strobe: Option<bool>,
     phase: Phase,
     /// The key of the panel that is held, if any.
     key: Option<PositionKey>,
-    /// The command that is being received.
+    /// The command that is being received, or the line of text in printer mode.
     command: Vec<u8>,
     /// The movements of the pen that remain for the last command.
     operations: VecDeque<Operation>,
@@ -133,11 +146,14 @@ pub struct Wx4671 {
     size: i32,
     /// The direction of the characters, in quarters of a turn counterclockwise.
     rotation: i32,
+    /// The number of lines written on the sheet in printer mode.
+    line: i32,
 }
 
 impl Default for Wx4671 {
     fn default() -> Self {
         Self {
+            mode: Mode::Plotter,
             data: 0,
             strobe: None,
             phase: Phase::Ready,
@@ -156,6 +172,7 @@ impl Default for Wx4671 {
             // The length that the plotter has at power-up is not known. This is that of the FP-215 of Tandy, which has
             // similar commands (Operation Manual, command B).
             dash_length: 30,
+            line: 0,
         }
     }
 }
@@ -193,6 +210,30 @@ impl Wx4671 {
     /// How far the ticks of an axis go on each side, read from the drawing of the self-test.
     const TICK_LENGTH: i32 = 5;
 
+    /// The number of characters in a line and of lines on a sheet in printer mode (CHIP, p. 32).
+    const LINE_LENGTH: usize = 97;
+    const LINES: i32 = 26;
+    /// The distance between two lines, if they are spread over the height of the plotting area.
+    const LINE_PITCH: i32 = Self::HEIGHT / Self::LINES;
+
+    /// Returns a plotter that is turned on in the given mode. In printer mode, the pen first goes to the top left
+    /// corner (CHIP, p. 32).
+    pub fn new(mode: Mode) -> Self {
+        let mut plotter = Self { mode, ..Self::default() };
+        if mode == Mode::Printer {
+            // The size is fixed at 3 (m&p COMPUTER, p. 46). The same sentence gives a height of 2.1 mm, which is that
+            // of size 2.
+            plotter.size = 3;
+            plotter.is_alarm = plotter.begin_line().is_err();
+            plotter.phase = Phase::Positioning;
+        }
+        plotter
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     /// Lets time pass, then samples the lines DB0 to DB6 and the level of STROBE.
     pub fn advance(&mut self, duration: Duration, data: u8, strobe: bool) {
         self.operate(duration);
@@ -210,7 +251,12 @@ impl Wx4671 {
     pub fn is_busy(&self) -> bool {
         // No document mentions that the plotter could receive the next command while it carries one out. If it did, the
         // drawings that give the duration of the pen would make it too slow for the self-test.
-        matches!(self.phase, Phase::Reading(_) | Phase::Executing)
+        matches!(self.phase, Phase::Reading(_) | Phase::Executing | Phase::WaitingForSheet)
+    }
+
+    /// Returns whether the sheet is full in printer mode. The plotter goes on after the +Y key is pressed.
+    pub fn is_waiting_for_sheet(&self) -> bool {
+        matches!(self.phase, Phase::WaitingForSheet)
     }
 
     /// Returns whether ACK is active.
@@ -254,9 +300,10 @@ impl Wx4671 {
     fn operate(&mut self, mut duration: Duration) {
         loop {
             match &mut self.phase {
-                // The keys are taken to only work between two codes, and to stop with the plotter.
+                // The keys are taken to only move the pen between two codes, and to stop with the plotter. No document
+                // says whether they also do in printer mode.
                 Phase::Ready => match self.key {
-                    Some(key) if !self.is_alarm => {
+                    Some(key) if self.mode == Mode::Plotter && !self.is_alarm => {
                         self.phase = Phase::Positioning;
                         self.step(key);
                     }
@@ -284,8 +331,16 @@ impl Wx4671 {
                         self.operations.pop_front();
                     }
                     None if matches!(self.phase, Phase::Positioning) => self.phase = Phase::Ready,
+                    None if self.line == Self::LINES => self.phase = Phase::WaitingForSheet,
                     None => self.phase = Phase::Acknowledging(Self::ACK_DURATION),
                 },
+                Phase::WaitingForSheet => {
+                    if self.key != Some(PositionKey::Up) {
+                        return;
+                    }
+                    self.line = 0;
+                    self.phase = Phase::Acknowledging(Self::ACK_DURATION);
+                }
                 Phase::Acknowledging(_) => self.phase = Phase::Ready,
             }
         }
@@ -309,19 +364,40 @@ impl Wx4671 {
         }
     }
 
-    /// Reads a code, and carries out the command that it ends. A terminator alone does nothing, so that a carriage
-    /// return may come before a line feed.
+    /// Reads a code, and carries out the command or writes the line that it ends. A terminator alone does nothing, so
+    /// that a carriage return may come before a line feed. In printer mode, both also only start one line on the
+    /// MP2300, a later plotter of the same maker (User's Manual, p. 4-6).
     fn read(&mut self, code: u8) {
-        if !Self::TERMINATORS.contains(&code) {
+        let is_terminator = Self::TERMINATORS.contains(&code);
+        if !is_terminator {
             self.command.push(code);
+        }
+        // What happens to a longer line is not known. It is taken to continue on the next one, since the plotter also
+        // carries out a command once its memory is full (CHIP, p. 31).
+        let is_line_full = self.mode == Mode::Printer && self.command.len() == Self::LINE_LENGTH;
+        if !is_terminator && !is_line_full {
             return;
         }
+
         let command = std::mem::take(&mut self.command);
-        if let Some((letter, text)) = command.split_first() {
+        if self.mode == Mode::Printer {
+            if !command.is_empty() {
+                self.line += 1;
+                self.is_alarm = self.print(&command).and_then(|()| self.begin_line()).is_err();
+            }
+        } else if let Some((letter, text)) = command.split_first() {
             // Once stopped, the plotter only reacts to H (Mikro+Kleincomputer, p. 12).
             let is_ignored = self.is_alarm && *letter != b'H';
             self.is_alarm = is_ignored || self.execute(*letter, text).is_err();
         }
+    }
+
+    /// Moves the pen to the beginning of the next line in printer mode, or of the first one if the sheet is full.
+    fn begin_line(&mut self) -> Result<(), Alarm> {
+        // Characters go up to 2 units to the left of their origin and 8 units above it, and must not leave the area.
+        let x = 2 * self.scale();
+        let y = Self::HEIGHT - 8 * self.scale() - self.line % Self::LINES * Self::LINE_PITCH;
+        self.travel_to(Point { x, y })
     }
 
     /// Carries out a command, given its letter and what follows it. The commands are in m&p COMPUTER (pp. 45-46), and
@@ -451,6 +527,9 @@ impl Wx4671 {
     /// Draws characters from the pen, which is at the bottom left corner of the first one, and ends where the next one
     /// would be. The text cannot be empty (月刊マイコン, p. 229). What the codes 0Eh to 1Fh do is not known. They are
     /// taken for spaces.
+    ///
+    /// In printer mode, codes without a character are written as underlined characters (CHIP, p. 32). The article does
+    /// not say which ones. They are taken to be those of the caret notation: an underlined N for 0Eh, and so on.
     fn print(&mut self, text: &[u8]) -> Result<(), Alarm> {
         if text.is_empty() {
             return Err(Alarm);
@@ -473,7 +552,12 @@ impl Wx4671 {
         };
         let mut offset = 0;
         for code in text {
-            self.draw_shape(font::character(*code), |x, y| locate(offset + x, y))?;
+            if self.mode == Mode::Printer && !(0x20..=0x7E).contains(code) {
+                self.draw_shape(font::character(code ^ 0x40), |x, y| locate(offset + x, y))?;
+                self.draw_shape(&[&[(0, -1), (4, -1)]], |x, y| locate(offset + x, y))?;
+            } else {
+                self.draw_shape(font::character(*code), |x, y| locate(offset + x, y))?;
+            }
             offset += Self::CHARACTER_PITCH;
         }
         self.travel_to(locate(offset, 0))
@@ -908,6 +992,71 @@ mod tests {
             assert!(!plotter.is_alarm_lit());
             assert_eq!(Point::default(), plotter.pen_position());
         }
+    }
+
+    /// The pen goes to the top left corner when printer mode is selected, and each line begins 10 mm under the previous
+    /// one. A line feed after a carriage return has no effect.
+    #[test]
+    fn printer_mode() {
+        let mut plotter = Wx4671::new(Mode::Printer);
+        assert_eq!(Point::default(), plotter.pen_position());
+        plotter.advance(6 * SECOND, 0, false);
+        assert_eq!(Point { x: 8, y: 2568 }, plotter.pen_position());
+
+        // L is 1.6 mm wide and 2.8 mm high.
+        let letter = |x, y| path(&[(x, y + 28), (x, y), (x + 16, y)]);
+        assert!(draw_with(&mut plotter, "\r").is_empty());
+        assert_eq!([letter(8, 2568), letter(36, 2568)].concat(), draw_with(&mut plotter, "LL\r"));
+        assert_eq!(Point { x: 8, y: 2468 }, plotter.pen_position());
+        assert_eq!(letter(64, 2468), draw_with(&mut plotter, "  L"));
+        assert!(!plotter.is_alarm_lit());
+    }
+
+    /// Codes without a character are underlined characters in printer mode.
+    #[test]
+    fn underlined_characters() {
+        for (code, character) in [(0x0E, "N"), (0x1F, "_"), (0x7F, "?")] {
+            let expected = draw_with(&mut Wx4671::new(Mode::Printer), character);
+            let mut strokes =
+                draw_with(&mut Wx4671::new(Mode::Printer), &char::from(code).to_string());
+            assert_eq!(Some([(8, 2564), (24, 2564)]), strokes.pop());
+            assert_eq!(expected, strokes);
+        }
+    }
+
+    /// The text goes on with the next line after 97 characters.
+    #[test]
+    fn full_line() {
+        let mut plotter = Wx4671::new(Mode::Printer);
+        assert_eq!(2 * 97, draw_with(&mut plotter, &"L".repeat(97)).len());
+        assert_eq!(Point { x: 8, y: 2468 }, plotter.pen_position());
+        assert_eq!([(8, 2496), (8, 2468)], draw_with(&mut plotter, "L")[0]);
+    }
+
+    /// The plotter stays busy after line 26, with the pen at the top left corner, until the user presses the +Y key.
+    #[test]
+    fn full_sheet() {
+        let mut plotter = Wx4671::new(Mode::Printer);
+        for _ in 0..25 {
+            // These characters go the furthest to the left, above and under the others.
+            draw_with(&mut plotter, "_{g");
+        }
+        for code in *b"L\n" {
+            plotter.advance(MILLISECOND, code, false);
+            plotter.advance(MILLISECOND, code, true);
+        }
+        plotter.advance(100 * SECOND, 0, true);
+        assert_eq!(2, plotter.take_output().len());
+        assert!(plotter.is_waiting_for_sheet() && plotter.is_busy());
+        assert_eq!(Point { x: 8, y: 2568 }, plotter.pen_position());
+
+        plotter.set_key(Some(PositionKey::Down));
+        plotter.advance(SECOND, 0, true);
+        assert!(plotter.is_waiting_for_sheet());
+        plotter.set_key(Some(PositionKey::Up));
+        plotter.advance(SECOND, 0, true);
+        assert!(!plotter.is_waiting_for_sheet() && !plotter.is_busy() && !plotter.is_alarm_lit());
+        assert_eq!([(8, 2596), (8, 2568)], draw_with(&mut plotter, "L")[0]);
     }
 
     /// A drawing of m&p COMPUTER that took about 20 minutes (pp. 46-47): 35 groups of 16 squares inside each other,
