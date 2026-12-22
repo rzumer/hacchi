@@ -11,7 +11,8 @@
 //! - Mikro+Kleincomputer 80-4, pp. 11-13, with the errors and the drawing of the self-test.
 //! - CBM/PET News 82-5, pp. 18-21, with the subroutines of the maker's manual for the computers of Commodore.
 //!
-//! The self-test and the printer mode, which the keys of the panel select at power-up, are not emulated.
+//! The self-test and the printer mode, which the keys of the panel select at power-up, are not emulated, nor is the
+//! PEN UP switch.
 
 use crate::clock::{Duration, MICROSECOND, MILLISECOND};
 use font::Shape;
@@ -54,28 +55,44 @@ pub struct Stroke {
     pub end: Point,
 }
 
-impl Stroke {
-    /// Returns the number of steps that the motors take. Each axis has its own motor, and both turn at the same time.
-    fn steps(&self) -> u32 {
-        self.start.x.abs_diff(self.end.x).max(self.start.y.abs_diff(self.end.y))
-    }
-}
-
-/// A movement of the pen, with the stroke that it draws if the pen is down.
+/// A movement of the pen, along a line or up or down.
 #[derive(Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Operation {
+    duration: Duration,
     time_left: Duration,
-    stroke: Option<Stroke>,
+    /// The line that the pen follows, whose ends are the same if it goes up or down.
+    line: Stroke,
+    is_drawing: bool,
 }
 
-/// What the plotter does with the last code that it received.
+impl Operation {
+    /// Returns where the pen is on its line.
+    fn pen_position(&self) -> Point {
+        let elapsed = self.duration - self.time_left;
+        self.line.start.towards(self.line.end, elapsed as f64 / self.duration as f64)
+    }
+}
+
+/// The keys of the panel that move the pen: -X, +X, +Y and -Y.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum PositionKey {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// What the plotter does, mostly with the last code that it received.
 #[derive(Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Phase {
     /// It waits for a code.
     #[default]
     Ready,
+    /// It moves the pen by one step for a key of the panel, and can receive a code in the meantime.
+    Positioning,
     /// It reads the code, for the given time.
     Reading(Duration),
     /// It carries out the command that the code ended.
@@ -95,6 +112,8 @@ pub struct Wx4671 {
     data: u8,
     strobe: Option<bool>,
     phase: Phase,
+    /// The key of the panel that is held, if any.
+    key: Option<PositionKey>,
     /// The command that is being received.
     command: Vec<u8>,
     /// The movements of the pen that remain for the last command.
@@ -122,6 +141,7 @@ impl Default for Wx4671 {
             data: 0,
             strobe: None,
             phase: Phase::Ready,
+            key: None,
             command: vec![],
             operations: VecDeque::new(),
             drawn: vec![],
@@ -155,6 +175,8 @@ impl Wx4671 {
     const READ_DURATION: Duration = 100 * MICROSECOND;
     /// The time that a motor takes for 0.1 mm, at 50 mm/s (CHIP, p. 32). No document mentions an acceleration.
     const STEP_DURATION: Duration = 2 * MILLISECOND;
+    /// The time that the pen takes for 0.1 mm while a key of the panel is held, at about 20 mm/s (m&p COMPUTER, p. 43).
+    const KEY_STEP_DURATION: Duration = 5 * MILLISECOND;
     /// The time that the pen takes to go up or down. No document gives it. This estimate comes from two drawings that
     /// the same subroutine sent from an HP-85 (MCmicrocomputer 1, September 1981, pp. 60-61): 360 rays in 20 minutes,
     /// with 720 movements up or down, and 7 circles in 6 minutes, with 14 of them. Once the lines are drawn at the
@@ -202,6 +224,16 @@ impl Wx4671 {
         self.is_alarm && self.operations.is_empty()
     }
 
+    /// Holds a key of the panel, or releases the one that is held.
+    pub fn set_key(&mut self, key: Option<PositionKey>) {
+        self.key = key;
+    }
+
+    /// Returns where the pen is.
+    pub fn pen_position(&self) -> Point {
+        self.operations.front().map_or(self.position, Operation::pen_position)
+    }
+
     /// Returns the plotter without its cable. It stays turned on, but no longer knows the level of STROBE.
     pub(crate) fn unplugged(self) -> Self {
         Self { strobe: None, ..self }
@@ -214,19 +246,22 @@ impl Wx4671 {
 
     /// Returns what the pen has drawn of a stroke that is not complete.
     pub fn current_stroke(&self) -> Option<Stroke> {
-        let operation = self.operations.front()?;
-        let stroke = operation.stroke?;
-        let duration = Duration::from(stroke.steps()) * Self::STEP_DURATION;
-        let elapsed = duration - operation.time_left;
-        let end = stroke.start.towards(stroke.end, elapsed as f64 / duration as f64);
-        Some(Stroke { end, ..stroke })
+        let operation = self.operations.front().filter(|operation| operation.is_drawing)?;
+        Some(Stroke { end: operation.pen_position(), ..operation.line })
     }
 
     /// Lets the plotter work for the given time.
     fn operate(&mut self, mut duration: Duration) {
         loop {
             match &mut self.phase {
-                Phase::Ready => return,
+                // The keys are taken to only work between two codes, and to stop with the plotter.
+                Phase::Ready => match self.key {
+                    Some(key) if !self.is_alarm => {
+                        self.phase = Phase::Positioning;
+                        self.step(key);
+                    }
+                    _ => return,
+                },
                 Phase::Reading(time_left) | Phase::Acknowledging(time_left)
                     if *time_left > duration =>
                 {
@@ -238,20 +273,39 @@ impl Wx4671 {
                     self.phase = Phase::Executing;
                     self.read(self.data);
                 }
-                Phase::Executing => match self.operations.front_mut() {
+                Phase::Positioning | Phase::Executing => match self.operations.front_mut() {
                     Some(operation) if operation.time_left > duration => {
                         operation.time_left -= duration;
                         return;
                     }
                     Some(operation) => {
                         duration -= operation.time_left;
-                        self.drawn.extend(operation.stroke);
+                        self.drawn.extend(operation.is_drawing.then_some(operation.line));
                         self.operations.pop_front();
                     }
+                    None if matches!(self.phase, Phase::Positioning) => self.phase = Phase::Ready,
                     None => self.phase = Phase::Acknowledging(Self::ACK_DURATION),
                 },
                 Phase::Acknowledging(_) => self.phase = Phase::Ready,
             }
+        }
+    }
+
+    /// Moves the raised pen by one step in the direction of a key of the panel. The ALARM lamp lights if the pen would
+    /// leave the plotting area (m&p COMPUTER, p. 43).
+    fn step(&mut self, key: PositionKey) {
+        self.set_pen(false);
+        let (x, y) = match key {
+            PositionKey::Left => (-1, 0),
+            PositionKey::Right => (1, 0),
+            PositionKey::Up => (0, 1),
+            PositionKey::Down => (0, -1),
+        };
+        let end = self.position + Point { x, y };
+        if (0..=Self::WIDTH).contains(&end.x) && (0..=Self::HEIGHT).contains(&end.y) {
+            self.add_operation(Self::KEY_STEP_DURATION, end, false);
+        } else {
+            self.is_alarm = true;
         }
     }
 
@@ -457,7 +511,7 @@ impl Wx4671 {
     fn set_pen(&mut self, is_down: bool) {
         if self.is_pen_down != is_down {
             self.is_pen_down = is_down;
-            self.operations.push_back(Operation { time_left: Self::PEN_DURATION, stroke: None });
+            self.add_operation(Self::PEN_DURATION, self.position, false);
         }
     }
 
@@ -476,18 +530,22 @@ impl Wx4671 {
         };
         let fraction =
             limit(start.x, point.x, Self::WIDTH).min(limit(start.y, point.y, Self::HEIGHT));
-        self.position = start.towards(point, fraction);
-
-        let stroke = Stroke { start, end: self.position };
-        self.operations.push_back(Operation {
-            time_left: Duration::from(stroke.steps()) * Self::STEP_DURATION,
-            stroke: self.is_pen_down.then_some(stroke),
-        });
+        let end = start.towards(point, fraction);
+        // Each axis has its own motor, and both turn at the same time.
+        let steps = start.x.abs_diff(end.x).max(start.y.abs_diff(end.y));
+        self.add_operation(Duration::from(steps) * Self::STEP_DURATION, end, self.is_pen_down);
         if self.position == point {
             Ok(())
         } else {
             Err(Alarm)
         }
+    }
+
+    /// Adds a movement of the pen in a straight line to the given point, after those that remain.
+    fn add_operation(&mut self, duration: Duration, end: Point, is_drawing: bool) {
+        let line = Stroke { start: self.position, end };
+        self.operations.push_back(Operation { duration, time_left: duration, line, is_drawing });
+        self.position = end;
     }
 }
 
@@ -783,6 +841,73 @@ mod tests {
 
         assert_eq!(path(&[(100, 100), (50, 0)]), draw(&["M100,100", "D0,-100"]));
         assert_eq!(path(&[(0, 0), (0, 2600)]), draw(&["D0,2601"]));
+    }
+
+    /// The keys move the raised pen by 20 mm per second, and do not make the plotter busy.
+    #[test]
+    fn position_keys() {
+        let mut plotter = Wx4671::default();
+        for (key, point) in [
+            (PositionKey::Right, (200, 0)),
+            (PositionKey::Up, (200, 200)),
+            (PositionKey::Left, (0, 200)),
+            (PositionKey::Down, (0, 0)),
+        ] {
+            plotter.set_key(Some(key));
+            plotter.advance(SECOND - 1, 0, false);
+            assert!(!plotter.is_busy());
+            plotter.set_key(None);
+            plotter.advance(SECOND, 0, false);
+            assert_eq!(Point { x: point.0, y: point.1 }, plotter.pen_position());
+        }
+
+        draw_with(&mut plotter, "D100,0");
+        plotter.set_key(Some(PositionKey::Up));
+        plotter.advance(Wx4671::PEN_DURATION + SECOND - 1, 0, false);
+        plotter.set_key(None);
+        assert!(plotter.take_output().is_empty());
+        assert_eq!(path(&[(100, 200), (100, 300)]), draw_with(&mut plotter, "I0,100"));
+    }
+
+    /// The plotter takes a code while a key moves the pen, and completes the step before the command.
+    #[test]
+    fn strobe_while_positioning() {
+        let mut plotter = Wx4671::default();
+        send(&mut plotter, b"I100,0");
+        plotter.set_key(Some(PositionKey::Right));
+        plotter.advance(MILLISECOND, b'\n', false);
+        plotter.set_key(None);
+        plotter.advance(0, b'\n', true);
+        assert!(plotter.is_busy());
+        plotter.advance(SECOND, b'\n', true);
+        assert!(!plotter.is_busy());
+        let stroke = Stroke { start: Point { x: 1, y: 0 }, end: Point { x: 101, y: 0 } };
+        assert_eq!(vec![stroke], plotter.take_output());
+    }
+
+    /// A key that moves the pen past the edge lights the ALARM lamp, and has no effect until H turns it off.
+    #[test]
+    fn position_key_at_edge() {
+        for (start, inward, outward) in [
+            ("M0,100", PositionKey::Right, PositionKey::Left),
+            ("M3600,100", PositionKey::Left, PositionKey::Right),
+            ("M100,2600", PositionKey::Down, PositionKey::Up),
+            ("M100,0", PositionKey::Up, PositionKey::Down),
+        ] {
+            let mut plotter = Wx4671::default();
+            draw_with(&mut plotter, start);
+            let position = plotter.pen_position();
+            for key in [outward, inward] {
+                plotter.set_key(Some(key));
+                plotter.advance(SECOND, 0, false);
+                assert!(plotter.is_alarm_lit());
+                assert_eq!(position, plotter.pen_position());
+            }
+            plotter.set_key(None);
+            draw_with(&mut plotter, "H");
+            assert!(!plotter.is_alarm_lit());
+            assert_eq!(Point::default(), plotter.pen_position());
+        }
     }
 
     /// A drawing of m&p COMPUTER that took about 20 minutes (pp. 46-47): 35 groups of 16 squares inside each other,
