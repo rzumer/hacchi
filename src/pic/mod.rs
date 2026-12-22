@@ -94,18 +94,17 @@ pub struct Inputs {
 impl I8214 {
     /// Updates the chip after its inputs change, and returns whether it activates INT.
     pub fn update(&mut self, inputs: &Inputs) -> bool {
-        if !self.is_disabled {
-            self.requests = inputs.requests;
-        }
         // The register is transparent while ECS is active, and INT DIS is cleared when it ends.
         if inputs.ecs {
             self.status = !inputs.status & 0b0111;
             self.is_comparison_disabled = inputs.status & 0b1000 != 0;
         } else if self.ecs {
             self.is_disabled = false;
-            self.requests = inputs.requests;
         }
         self.ecs = inputs.ecs;
+        if !self.is_disabled {
+            self.requests = inputs.requests;
+        }
 
         if inputs.clock && !self.clock {
             let highest = self.highest_request();
