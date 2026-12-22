@@ -195,17 +195,6 @@ impl Unit {
             Unit::Test(_) => None,
         }
     }
-
-    #[cfg(feature = "state")]
-    pub(super) fn disk_port_ref(&self) -> Option<&DiskPort> {
-        match self {
-            Unit::Pc8033(pc8033) => Some(&pc8033.disk_port),
-            Unit::Pc8011(unit) => Some(&unit.disk_port),
-            Unit::Pc8012(unit) | Unit::Pc8013(unit) => Some(&unit.disk_port),
-            #[cfg(test)]
-            Unit::Test(_) => None,
-        }
-    }
 }
 
 impl Device for Unit {

@@ -43,11 +43,6 @@ impl DiskPort {
         self.disk_unit.as_mut().map(Domain::sync)
     }
 
-    #[cfg(feature = "state")]
-    pub fn disk_unit_ref(&self) -> Option<&Pc8031> {
-        self.disk_unit.as_ref().map(Domain::part)
-    }
-
     /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after it
     /// and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
