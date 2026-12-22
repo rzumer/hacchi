@@ -202,14 +202,14 @@ impl Z80 {
                                 // but the CPU does not enforce it, and uses the value on the data bus as it is.
                                 let vector = (self.registers[SingleRegisterType::I] as u16) << 8
                                     | opcode as u16;
+                                // As with other calls, WZ holds the address of the service routine.
                                 self.ld(
                                     Operand::MemoryDirect(vector),
-                                    Operand::RegisterPairImplied(RegisterPairType::PC),
+                                    Operand::RegisterPairImplied(RegisterPairType::WZ),
                                 )
                                 .await;
-                                // As with other calls, WZ holds the address of the service routine.
-                                self.registers[RegisterPairType::WZ] =
-                                    self.registers[RegisterPairType::PC];
+                                self.registers[RegisterPairType::PC] =
+                                    self.registers[RegisterPairType::WZ];
                                 break;
                             }
                             _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
