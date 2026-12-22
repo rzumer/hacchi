@@ -97,7 +97,11 @@ fn main() -> eframe::Result {
         options,
         Box::new({
             let keyboard = keyboard.clone();
-            let files = std::env::args_os().skip(1).map(Into::into).collect();
+            // The paths are saved, and the program can be launched from another directory the next time.
+            let files = std::env::args_os()
+                .skip(1)
+                .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()))
+                .collect();
             |context| Ok(Box::new(App::new(context, keyboard, audio::Audio::new(), files)))
         }),
         &event_loop,
