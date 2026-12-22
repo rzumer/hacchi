@@ -476,7 +476,12 @@ impl Pc8023 {
 
     /// The speed of the head, in [`Self::UNITS_PER_INCH`] per second. The printer prints 100 ordinary characters
     /// per second (p. 1), which are 10 inches at 10 characters per inch. The head is taken to move at this speed for
-    /// every pitch, and when it passes over blank paper.
+    /// every pitch, and when it passes over blank paper. The time that it needs to turn around is not known, and is
+    /// neglected.
+    ///
+    /// A magazine measured 81 characters per second over 50 lines of 80 characters (Antic, August 1982, pp. 8-9).
+    /// With the switches as NEC sets them, the paper is fed when such a line is full, and again by its line feed, which
+    /// makes 80 characters per second here. The article does not tell whether the paper was fed twice.
     const HEAD_SPEED: u64 = 10 * Self::UNITS_PER_INCH as u64;
     /// The duration of a line feed of 1/6 inch, which the manual gives as 100 ms at most (p. 2).
     const LINE_FEED_DURATION: Duration = 100 * MILLISECOND;
@@ -1409,6 +1414,24 @@ mod tests {
         assert!(periods.unwrap().abs_diff(RATE / 10) <= 310, "{periods:?}");
         let marks = print(&mut printer, b"E\r");
         assert_eq!(vec![(b'E', 0, 1)], characters(&marks));
+    }
+
+    /// Lines of 80 characters are printed at about the speed that Antic measured (see [`Pc8023::HEAD_SPEED`]).
+    #[test]
+    fn speed() {
+        const LINES: usize = 5;
+        let mut printer = printer_of(Model::Pc8023A_C.into());
+        printer.take_output();
+        for _ in 0..LINES {
+            [b'A'; 80].iter().chain(b"\r\n").for_each(|byte| _ = send(&mut printer, *byte));
+        }
+        while !printer.operations.is_empty() {
+            printer.advance(PERIOD, 0, false);
+        }
+        let output = printer.take_output();
+        assert_eq!(80 * LINES, output.marks.len());
+        let speed = (80 * LINES) as f64 * SECOND as f64 / output.duration as f64;
+        assert!((speed - 81.0).abs() < 2.0, "{speed}");
     }
 
     /// The head strikes each column when it reaches it, in both directions, and is done with the mark once it has gone
