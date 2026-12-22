@@ -23,10 +23,14 @@ use hacchi::monitor::Monitor;
 use hacchi::pc8001::{monochrome_level, Ram, RAM_CARD_BANKS};
 use hacchi::printer::{self, Country};
 use hacchi::tape::Mode;
+use rfd::{AsyncFileDialog, FileHandle};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::rc::Rc;
-use std::time::Instant;
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
 
 /// The initial size of the window, which holds the picture at twice its size, and leaves enough space for the menu.
 /// The interface measures everything in fractional points, which are pixels unless the screen of the host is scaled.
@@ -56,7 +60,29 @@ const STRETCH: f32 = (PICTURE_SIZE.x / Monitor::WIDTH as f32)
 
 const FULL_SCREEN_KEY: Key = Key::F11;
 /// How long the printer has to stop printing for what it prints next to open its window again.
-const PRINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+const PRINT_PAUSE: Duration = Duration::from_secs(1);
+
+/// What to do with the file that the user chooses in a dialog.
+type FileAction = Box<dyn FnOnce(&mut App, PathBuf)>;
+
+/// A dialog in which the user is choosing a file. The machine keeps running in the meantime.
+struct FileDialog {
+    /// The window that the dialog was opened from.
+    window: egui::ViewportId,
+    /// Gives the file once the dialog is closed, or `None` if the user has cancelled.
+    choice: Pin<Box<dyn Future<Output = Option<FileHandle>>>>,
+    action: FileAction,
+}
+
+impl FileDialog {
+    fn new(
+        ctx: &Context,
+        choice: impl Future<Output = Option<FileHandle>> + 'static,
+        action: impl FnOnce(&mut App, PathBuf) + 'static,
+    ) -> Self {
+        Self { window: ctx.viewport_id(), choice: Box::pin(choice), action: Box::new(action) }
+    }
+}
 
 /// What a printer has printed since its paper was last torn off, and its window.
 struct Printout {
@@ -89,6 +115,8 @@ pub struct App {
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
     settings_draft: Option<SettingsDraft>,
+    /// The file dialog that is open, if any. The windows cannot be used until it is closed.
+    file_dialog: Option<FileDialog>,
     /// Where each secondary window was opened, by its title, and for how many frames it has been open.
     window_positions: std::collections::HashMap<&'static str, (egui::Pos2, u8, Vec2)>,
     /// The size that each secondary window had when it was last open, by its title, which it opens with again.
@@ -140,6 +168,7 @@ impl App {
             renderer,
             picture_scale: 1.0,
             settings_draft: None,
+            file_dialog: None,
             window_positions: Default::default(),
             window_sizes: settings
                 .window_sizes
@@ -242,6 +271,9 @@ impl App {
 
     fn show_menu(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         egui::MenuBar::new().ui(ui, |ui| {
+            if self.file_dialog.is_some() {
+                ui.disable();
+            }
             ui.menu_button("Machine", |ui| {
                 if ui.button("Settings…").clicked() {
                     self.open_settings(ui.ctx());
@@ -264,21 +296,28 @@ impl App {
                     ui.separator();
                     if ui.button("Save state…").clicked() {
                         let dialog =
-                            rfd::FileDialog::new().set_title("Save the state of the machine");
+                            AsyncFileDialog::new().set_title("Save the state of the machine");
                         let dialog =
                             dialog.add_filter("State", &[STATE_EXTENSION]).set_parent(frame);
-                        if let Some(path) = dialog.set_file_name("machine.state").save_file() {
-                            self.emulator.save_state(&path);
+                        let choice = dialog.set_file_name("machine.state").save_file();
+                        // The machine keeps running while the user chooses the file, so its state is taken now.
+                        if let Some(machine) = &mut self.emulator.machine {
+                            let state = machine.save_state();
+                            self.file_dialog =
+                                Some(FileDialog::new(ui.ctx(), choice, move |app, path| {
+                                    app.write_file(&path, &state);
+                                }));
                         }
                     }
                     if ui.button("Load state…").clicked() {
                         let dialog =
-                            rfd::FileDialog::new().set_title("Load a state of the machine");
+                            AsyncFileDialog::new().set_title("Load a state of the machine");
                         let dialog =
                             dialog.add_filter("State", &[STATE_EXTENSION]).set_parent(frame);
-                        if let Some(path) = dialog.pick_file() {
-                            self.emulator.load_state(&path);
-                        }
+                        self.file_dialog =
+                            Some(FileDialog::new(ui.ctx(), dialog.pick_file(), |app, path| {
+                                app.emulator.load_state(&path);
+                            }));
                     }
                 });
                 ui.add_enabled_ui(self.emulator.has_audio(), |ui| {
@@ -453,7 +492,7 @@ impl App {
         let Some(mut draft) = self.settings_draft.take() else { return };
         let (mut is_accepted, mut is_cancelled) = (false, false);
         let (size, min_size) = (vec2(560.0, 560.0), vec2(400.0, 160.0));
-        let mut is_open = self.show_window(ctx, "Settings", size, min_size, true, |_, ui| {
+        let mut is_open = self.show_window(ctx, "Settings", size, min_size, true, |app, ui| {
             // The buttons stay in the bottom right corner, in the margins of the window, and the settings scroll
             // above them when the window is too small for all of them.
             let buttons =
@@ -477,7 +516,7 @@ impl App {
                         if ui.button("Browse…").clicked() {
                             let title = format!("Choose the {}", kind.description());
                             // The dialog is not attached to the main window, which would come in front of this one.
-                            let mut dialog = rfd::FileDialog::new().set_title(title);
+                            let mut dialog = AsyncFileDialog::new().set_title(title);
                             // The dialog starts where the current image is.
                             let directory = std::path::Path::new(path.trim()).parent();
                             if let Some(directory) =
@@ -485,10 +524,15 @@ impl App {
                             {
                                 dialog = dialog.set_directory(directory);
                             }
-                            if let Some(file) = dialog.pick_file() {
-                                *path = file.display().to_string();
-                            }
-                            focus_window(ui.ctx(), "Settings");
+                            app.file_dialog = Some(FileDialog::new(
+                                ui.ctx(),
+                                dialog.pick_file(),
+                                move |app, path| {
+                                    if let Some(draft) = &mut app.settings_draft {
+                                        draft.rom_paths[kind as usize] = path.display().to_string();
+                                    }
+                                },
+                            ));
                         }
                     });
                 }
@@ -620,6 +664,9 @@ impl App {
         if is_open {
             let placement = self.window_placement(ctx, title, size, min_size);
             let size = show_viewport(ctx, title, &placement, &mut is_open, |ui| {
+                if self.file_dialog.is_some() {
+                    ui.disable();
+                }
                 add_contents(self, ui);
             });
             if let Some(size) = size {
@@ -696,7 +743,7 @@ impl App {
                 }
                 ui.add_enabled_ui(!app.printouts[port as usize].paper.is_empty(), |ui| {
                     if ui.button("Save…").clicked() {
-                        app.save_paper(frame, port);
+                        app.save_paper(ui.ctx(), frame, port);
                     }
                     if ui.button("Tear off").clicked() {
                         app.printouts[port as usize].paper.clear();
@@ -723,23 +770,23 @@ impl App {
                 let modified = if emulator.cassette.has_changes() { " *" } else { "" };
                 ui.strong(format!("{}{modified}", emulator.cassette.name()));
                 if ui.button("Open…").clicked() {
-                    let dialog = rfd::FileDialog::new().set_title("Open a tape");
+                    let dialog = AsyncFileDialog::new().set_title("Open a tape");
                     let dialog =
                         dialog.add_filter("Tape images and recordings", &cassette::EXTENSIONS);
-                    if let Some(path) = dialog.set_parent(frame).pick_file() {
-                        emulator.open_tape(&path);
-                    }
+                    let choice = dialog.set_parent(frame).pick_file();
+                    app.file_dialog = Some(FileDialog::new(ui.ctx(), choice, |app, path| {
+                        app.emulator.open_tape(&path);
+                    }));
                 }
                 if ui.button("Save as…").clicked() {
-                    let dialog = rfd::FileDialog::new().set_title("Save the tape");
+                    let dialog = AsyncFileDialog::new().set_title("Save the tape");
                     let dialog =
                         dialog.add_filter("T88 image", &["t88"]).add_filter("CMT image", &["cmt"]);
                     let dialog = dialog.add_filter("WAV recording", &["wav"]);
-                    if let Some(path) =
-                        dialog.set_file_name("tape.t88").set_parent(frame).save_file()
-                    {
-                        emulator.error = emulator.cassette.save(&path).err();
-                    }
+                    let choice = dialog.set_file_name("tape.t88").set_parent(frame).save_file();
+                    app.file_dialog = Some(FileDialog::new(ui.ctx(), choice, |app, path| {
+                        app.emulator.error = app.emulator.cassette.save(&path).err();
+                    }));
                 }
                 if ui.button("New tape").clicked() {
                     emulator.eject_tape();
@@ -881,26 +928,24 @@ impl App {
     }
 
     /// Carries out what the user asked of a drive. The dialogs are not attached to the main window, which would come
-    /// in front of the window of the disk unit, and that window is brought back to the front after them.
+    /// in front of the window of the disk unit.
     fn apply_disk_action(&mut self, ctx: &Context, drive: usize, action: DiskAction) {
         match action {
             DiskAction::Open => {
-                let dialog = rfd::FileDialog::new().set_title("Open a disk image");
-                let path = dialog.add_filter("Disk images", &disks::EXTENSIONS).pick_file();
-                focus_window(ctx, "Disk unit");
-                if let Some(path) = path {
-                    self.emulator.open_disk(drive, &path);
-                }
+                let dialog = AsyncFileDialog::new().set_title("Open a disk image");
+                let choice = dialog.add_filter("Disk images", &disks::EXTENSIONS).pick_file();
+                self.file_dialog = Some(FileDialog::new(ctx, choice, move |app, path| {
+                    app.emulator.open_disk(drive, &path);
+                }));
             }
             DiskAction::Save => {
                 let name = self.emulator.disk_images[drive].saved_name();
-                let dialog = rfd::FileDialog::new().set_title("Save the disk as an image");
+                let dialog = AsyncFileDialog::new().set_title("Save the disk as an image");
                 let dialog = dialog.add_filter("D88 image", &[disks::SAVED_EXTENSION]);
-                let path = dialog.set_file_name(name.to_string_lossy()).save_file();
-                focus_window(ctx, "Disk unit");
-                if let Some(path) = path {
-                    self.emulator.save_disk(drive, &path);
-                }
+                let choice = dialog.set_file_name(name.to_string_lossy()).save_file();
+                self.file_dialog = Some(FileDialog::new(ctx, choice, move |app, path| {
+                    app.emulator.save_disk(drive, &path);
+                }));
             }
             DiskAction::Eject => self.emulator.eject_disk(drive),
             DiskAction::Protect(is_protected) => {
@@ -912,12 +957,36 @@ impl App {
     }
 
     /// Saves what a printer has printed as a PDF document that the user selects.
-    fn save_paper(&mut self, frame: &eframe::Frame, port: PrinterPort) {
-        let dialog = rfd::FileDialog::new().set_title("Save what was printed").set_parent(frame);
+    fn save_paper(&mut self, ctx: &Context, frame: &eframe::Frame, port: PrinterPort) {
+        let dialog = AsyncFileDialog::new().set_title("Save what was printed").set_parent(frame);
         let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
-        let Some(path) = dialog.save_file() else { return };
-        if let Err(error) = files::write(&path, &self.printouts[port as usize].paper.pdf()) {
+        self.file_dialog = Some(FileDialog::new(ctx, dialog.save_file(), move |app, path| {
+            app.write_file(&path, &app.printouts[port as usize].paper.pdf());
+        }));
+    }
+
+    /// Writes a file, and shows the error if that fails.
+    fn write_file(&mut self, path: &Path, contents: &[u8]) {
+        if let Err(error) = files::write(path, contents) {
             self.emulator.error = Some(error);
+        }
+    }
+
+    /// Carries out the action of the file dialog once the user has closed it.
+    fn update_file_dialog(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.file_dialog.take() else { return };
+        match dialog.choice.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())) {
+            Poll::Pending => {
+                self.file_dialog = Some(dialog);
+                // Nothing else updates the window while the machine is paused.
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            Poll::Ready(file) => {
+                ctx.send_viewport_cmd_to(dialog.window, ViewportCommand::Focus);
+                if let Some(file) = file {
+                    (dialog.action)(self, file.into());
+                }
+            }
         }
     }
 
@@ -938,6 +1007,7 @@ impl eframe::App for App {
     /// Runs the machine. This is also called while the window is hidden.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.emulator.autosave();
+        self.update_file_dialog(ctx);
 
         // The Settings window has text to type in, so the keyboard is its own while it is open.
         let is_interface_active =
@@ -1390,6 +1460,39 @@ mod tests {
         click(&mut window, "OK");
         assert_eq!(Ram::Kb32, window.state().emulator.settings_draft().ram);
         assert!(!window.state().emulator.is_paused);
+    }
+
+    /// The machine keeps running while a file dialog is open, but the windows cannot be used. The file is then given to
+    /// the action of the dialog.
+    #[test]
+    fn file_dialog() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let context = egui::Context::default();
+        window.state_mut().open_settings(&context);
+        let action = |app: &mut App, path: PathBuf| {
+            app.settings_draft.as_mut().unwrap().rom_paths[0] = path.display().to_string();
+        };
+        let dialog = FileDialog::new(&context, std::future::pending(), action);
+        window.state_mut().file_dialog = Some(dialog);
+        window.state_mut().emulator.is_turbo = true;
+        let state = |window: &mut Harness<App>| {
+            window.state_mut().emulator.machine.as_mut().unwrap().save_state()
+        };
+        let start = state(&mut window);
+        window.run_steps(5);
+        assert!(start != state(&mut window));
+        click(&mut window, "Cancel");
+        assert!(window.state().settings_draft.is_some());
+
+        let choice = std::future::ready(Some(PathBuf::from("chosen.rom").into()));
+        let dialog = FileDialog::new(&context, choice, action);
+        window.state_mut().file_dialog = Some(dialog);
+        window.run_steps(5);
+        assert!(window.state().file_dialog.is_none());
+        let draft = window.state().settings_draft.as_ref().unwrap();
+        assert_eq!("chosen.rom", draft.rom_paths[0]);
+        click(&mut window, "Cancel");
+        assert!(window.state().settings_draft.is_none());
     }
 
     #[test]
