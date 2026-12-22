@@ -1,5 +1,6 @@
 mod firmware;
 
+use hacchi::clock::SECOND;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
 use hacchi::ppi::Port;
@@ -177,4 +178,43 @@ fn lamps() {
         0x18, 0xFE, // JR -2
     ];
     assert_eq!([0.0, 1.0, 0.0, 0.0], levels(&read_id));
+}
+
+/// Seek sends a step pulse every 13 cycles of the polling, of 8192 clock periods each, with a step rate of 3. The unit
+/// gives the time of each one since they were last taken.
+#[test]
+fn step_pulses() {
+    // Specify with the values of the firmware, then Seek for unit 1 to cylinder 3.
+    let commands = [0x03, 0x3A, 0x19, 0x0F, 0x01, 0x03];
+    let mut program = Vec::new();
+    for byte in commands {
+        #[rustfmt::skip]
+        program.extend_from_slice(&[
+            0xDB, 0xFA, // IN A, (0xFA)
+            0x07,       // RLCA
+            0x30, 0xFB, // JR NC, -5
+            0x3E, byte, // LD A, byte
+            0xD3, 0xFB, // OUT (0xFB), A
+        ]);
+    }
+    program.extend_from_slice(&[0x18, 0xFE]); // JR -2
+    let mut rom = [0xFF; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    let mut unit = Pc8031::new(&rom, Model::default(), false);
+
+    // Runs the unit for a number of cycles, and returns the step pulses with their times in clock periods.
+    let mut run = |cycles: u64| -> Vec<_> {
+        for _ in 0..cycles * 8192 * 2 {
+            unit.clock_edge();
+        }
+        let pulses = unit.take_step_pulses().into_iter();
+        pulses
+            .map(|pulse| (pulse.drive, pulse.is_inward, pulse.time / (SECOND / 4_000_000)))
+            .collect()
+    };
+    // The controller steps unit 1 in its window of the polling, 120 periods after the beginning of a cycle.
+    assert_eq!(vec![(1, true, 13 * 8192 + 120)], run(20));
+    assert_eq!(vec![(1, true, 6 * 8192 + 120), (1, true, 19 * 8192 + 120)], run(40));
+    assert!(run(40).is_empty());
+    assert_eq!(3, unit.drive(1).unwrap().cylinder());
 }
