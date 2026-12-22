@@ -6,7 +6,7 @@ use super::*;
 use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{ModeSwitch, RamCard, CPU_FREQUENCY, PC8012_SLOTS};
+use hacchi::pc8001::{Pc8011ResetMode, RamCard, CPU_FREQUENCY, PC8012_SLOTS};
 use std::{env, fs};
 use test_case::test_case;
 
@@ -555,7 +555,7 @@ fn n_basic_pc8033_without_disk_unit() {
 fn n_basic_expansion_proms() {
     let proms = fs::read(env::var("EXPANSION_ROM").expect("EXPANSION_ROM must be set")).unwrap();
     let expansion = Expansion::Pc8011 {
-        mode_switch: ModeSwitch { is_1_on: false, is_2_on: false },
+        reset_mode: Pc8011ResetMode::Mode3,
         memory_packs: 0,
         serial_rates: Default::default(),
     };

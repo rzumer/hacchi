@@ -1,6 +1,8 @@
 //! The choice of the unit on the expansion bus, and of what each unit contains.
 
-use hacchi::pc8001::{Expansion, ModeSwitch, RamCard, SerialRate, RAM_CARD_BANKS, SERIAL_CHANNELS};
+use hacchi::pc8001::{
+    Expansion, Pc8011ResetMode, RamCard, SerialRate, RAM_CARD_BANKS, SERIAL_CHANNELS,
+};
 use serde::{Deserialize, Serialize};
 
 /// The units that can be connected to the expansion bus.
@@ -94,7 +96,7 @@ impl ExpansionChoice {
             ExpansionUnit::None => None,
             ExpansionUnit::Pc8033 => Some(Expansion::Pc8033),
             ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
-                mode_switch: ModeSwitch::default(),
+                reset_mode: Pc8011ResetMode::default(),
                 memory_packs: self.pc8011.memory_packs,
                 serial_rates: self.pc8011.serial_rates,
             }),
@@ -156,7 +158,7 @@ mod tests {
         let choice =
             ExpansionChoice { unit: ExpansionUnit::Pc8011, pc8011, ..ExpansionChoice::default() };
         let expected = Expansion::Pc8011 {
-            mode_switch: ModeSwitch::default(),
+            reset_mode: Pc8011ResetMode::default(),
             memory_packs: 2,
             serial_rates: Default::default(),
         };
