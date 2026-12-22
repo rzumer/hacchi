@@ -387,7 +387,7 @@ impl Device for Pc8011 {
             | u8::from(self.serial[1].usart.rxrdy()) << 5
             | u8::from(self.parallel_inputs.int9) << 6
             | u8::from(self.parallel_inputs.int8) << 7;
-        let (vector, int) = self.interrupts.clock_edge(bus, previous, &[levels]);
+        let (vector, int) = self.interrupts.clock_edge(bus, previous, levels);
         BusInputs {
             data: vector.or(data),
             int,

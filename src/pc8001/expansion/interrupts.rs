@@ -88,14 +88,14 @@ impl InterruptController {
         }
     }
 
-    /// Updates the controller after an edge of the clock, given the requests of the other parts of the unit to each
-    /// chip, bit n for level n, and returns the vector that it drives on the data bus during an interrupt acknowledge
+    /// Updates the controller after an edge of the clock, given the requests of the other parts of the unit to the
+    /// first chip, bit n for level n. Returns the vector that it drives on the data bus during an interrupt acknowledge
     /// cycle, if any, and whether it asks the CPU for an interrupt.
     pub fn clock_edge(
         &mut self,
         bus: &BusOutputs,
         previous: &BusOutputs,
-        levels: &[u8],
+        levels: u8,
     ) -> (Option<u8>, bool) {
         if bus.reset {
             self.is_requesting = false;
@@ -124,17 +124,15 @@ impl InterruptController {
                 self.is_timer_requesting = false;
             }
         }
-        let data = self.acknowledged;
 
-        let timer = if self.is_timer_requesting { 1 << self.timer_level } else { 0 };
-        let is_idle = timer == 0
-            && levels.iter().all(|&levels| levels == 0)
+        let levels = levels | u8::from(self.is_timer_requesting) << self.timer_level;
+        let is_idle = levels == 0
             && !is_writing
             && !self.was_interrupting
             && self.chips.iter().all(I8214::is_idle);
         if is_idle {
             self.chips.iter_mut().for_each(|chip| chip.set_clock(bus.clock));
-            return (data, self.is_requesting);
+            return (self.acknowledged, self.is_requesting);
         }
 
         let mut etlg = true;
@@ -143,11 +141,10 @@ impl InterruptController {
         let mut enlg = false;
         let has_second_chip = self.chips.len() > 1;
         for (index, chip) in self.chips.iter_mut().enumerate() {
-            let levels =
-                levels.get(index).copied().unwrap_or(0) | if index == 0 { timer } else { 0 };
             let inputs = Inputs {
-                // R7 is the highest request of a chip, which is level 0.
-                requests: levels.reverse_bits(),
+                // R7 is the highest request of a chip, which is level 0. Those of the second chip come from the
+                // extended I/O bus, where nothing is connected.
+                requests: if index == 0 { levels.reverse_bits() } else { 0 },
                 status: bus.data & 0x0F,
                 ecs: is_writing && port == STATUS_PORT + index as u8,
                 clock: bus.clock,
@@ -173,6 +170,6 @@ impl InterruptController {
             self.is_requesting = true;
         }
         self.was_interrupting = is_interrupting;
-        (data, self.is_requesting)
+        (self.acknowledged, self.is_requesting)
     }
 }
