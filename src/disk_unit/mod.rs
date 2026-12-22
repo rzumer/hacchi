@@ -274,9 +274,9 @@ impl Pc8031 {
         self.drive_control & drive_control::PRECOMPENSATION != 0
     }
 
-    /// Connects a printer of the given model to the printer port.
-    pub fn connect_printer(&mut self, model: printer::Model) {
-        self.printer = Some(Pc8023::selected(model));
+    /// Connects a printer to the printer port.
+    pub fn connect_printer(&mut self, configuration: printer::Configuration) {
+        self.printer = Some(Pc8023::selected(configuration));
     }
 
     /// Disconnects the printer, along with what it has yet to print.

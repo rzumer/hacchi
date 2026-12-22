@@ -2080,7 +2080,7 @@ mod tests {
         // What it has printed is drawn on the paper, until the paper is torn off.
         let mark = hacchi::printer::Mark {
             shape: hacchi::printer::Shape::Dots(0xFF),
-            character_set: hacchi::printer::Model::Pc8023.into(),
+            character_set: hacchi::printer::Configuration::default().into(),
             x: 0,
             y: 0,
             dot_width: 102,

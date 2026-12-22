@@ -11,18 +11,17 @@ use std::fmt;
 
 mod font;
 
-/// The models of the printer, which have the same mechanism and commands, and differ by their characters. NEC sets the
-/// switches of each for its country, and those of both to print a slashed zero (pp. 33-35; PC-Techknow 8000, p. 115).
+/// The models of the printer, which have the same mechanism and commands, and differ by their characters. The switches
+/// of both are set to print a slashed zero (p. 35; PC-Techknow 8000, p. 115).
 #[allow(non_camel_case_types, reason = "these are NEC's part numbers")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Model {
-    /// The Japanese model, set for Japan. It prints the character set of the PC-8001, with a yen sign and katakana, and
-    /// hiragana after ESC &.
+    /// The Japanese model. It prints the character set of the PC-8001, with katakana, and hiragana after ESC &.
     #[default]
     Pc8023,
-    /// The model sold abroad, set for the United States. It prints ASCII, with Greek letters and signs in place of the
-    /// katakana, as in its table of 8-bit codes (p. 63).
+    /// The model sold abroad. It has Greek letters and signs in place of the hiragana, and dashed lines in place of the
+    /// kanji (p. 63).
     Pc8023A_C,
 }
 
@@ -39,6 +38,83 @@ impl fmt::Display for Model {
     }
 }
 
+/// The countries that a printer can be set for, with switches SW1-1 to SW1-3 (p. 33; PC-Techknow 8000, p. 115).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Country {
+    #[default]
+    Japan,
+    UnitedStates,
+    UnitedKingdom,
+    Germany,
+    Sweden,
+}
+
+impl Country {
+    pub const ALL: [Self; 5] =
+        [Self::Japan, Self::UnitedStates, Self::UnitedKingdom, Self::Germany, Self::Sweden];
+
+    /// Returns the character that a code prints in place of that of ASCII, if it is another one (p. 64).
+    ///
+    /// The table does not have Japan, whose yen sign is in that of the C.Itoh 8510A (User's Manual, 1982, p. 55). The
+    /// latter has the pound sign at 24h, but is the same for the other countries.
+    pub fn character(self, code: u8) -> Option<char> {
+        Some(match (self, code) {
+            (Self::Japan, b'\\') => '¥',
+            (Self::UnitedKingdom, b'#') => '£',
+            (Self::Sweden, b'$') => '¤',
+            (Self::Germany, b'@') => '§',
+            (Self::Sweden, b'@') => 'É',
+            (Self::Germany | Self::Sweden, b'[') => 'Ä',
+            (Self::Germany | Self::Sweden, b'\\') => 'Ö',
+            (Self::Germany, b']') => 'Ü',
+            (Self::Sweden, b']') => 'Å',
+            (Self::Sweden, b'^') => 'Ü',
+            (Self::Sweden, b'`') => 'é',
+            (Self::Germany | Self::Sweden, b'{') => 'ä',
+            (Self::Germany | Self::Sweden, b'|') => 'ö',
+            (Self::Germany, b'}') => 'ü',
+            (Self::Sweden, b'}') => 'å',
+            (Self::Germany, b'~') => 'ß',
+            (Self::Sweden, b'~') => 'ü',
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for Country {
+    /// Writes the code of the country in the manual.
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Japan => "JA",
+            Self::UnitedStates => "US",
+            Self::UnitedKingdom => "UK",
+            Self::Germany => "GE",
+            Self::Sweden => "SW",
+        })
+    }
+}
+
+/// What a printer is and how its switches are set. They are taken to have an effect only when the printer is turned on,
+/// as the firmware of the 8510S, a later model of the C.Itoh 8510, reads them then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Configuration {
+    pub model: Model,
+    pub country: Country,
+}
+
+impl From<Model> for Configuration {
+    /// Returns the configuration of a new printer (p. 33; PC-Techknow 8000, p. 115).
+    fn from(model: Model) -> Self {
+        let country = match model {
+            Model::Pc8023 => Country::Japan,
+            Model::Pc8023A_C => Country::UnitedStates,
+        };
+        Self { model, country }
+    }
+}
+
 /// The scripts of the characters that codes A1h to DFh print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -50,22 +126,29 @@ pub enum Script {
     Greek,
 }
 
-/// The characters that the codes print, which depend on the model of the printer and on what ESC & selected.
+/// The characters that the codes print, which depend on the printer and on what ESC & selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct CharacterSet {
-    pub model: Model,
+    pub configuration: Configuration,
     pub script: Script,
 }
 
-impl From<Model> for CharacterSet {
-    /// Returns the character set that a printer of the given model has when it is turned on.
-    fn from(model: Model) -> Self {
-        let script = match model {
-            Model::Pc8023 => Script::Katakana,
-            Model::Pc8023A_C => Script::Greek,
+impl From<Configuration> for CharacterSet {
+    /// Returns the character set that a printer has when it is turned on.
+    ///
+    /// The PC-8023A-C has katakana when it is set for Japan, like the C.Itoh 8510A (User's Manual, 1982, p. 54). NEC's
+    /// table for Japan has the Greek letters instead (p. 63), but also a backslash, where a PC-8023A-C that was set for
+    /// Japan printed a yen sign (User's Manual for Apple Users, 1982, sample pages). The firmware of the 8510S, a later
+    /// model, prints the katakana as well.
+    ///
+    /// What the PC-8023 prints for another country is not documented. It is given the katakana.
+    fn from(configuration: Configuration) -> Self {
+        let script = match (configuration.model, configuration.country) {
+            (Model::Pc8023, _) | (_, Country::Japan) => Script::Katakana,
+            (Model::Pc8023A_C, _) => Script::Greek,
         };
-        Self { model, script }
+        Self { configuration, script }
     }
 }
 
@@ -346,17 +429,16 @@ impl Pc8023 {
     const FORMAT_END: u8 = 0x1E;
     const FEED: u8 = 0x1F;
 
-    /// Returns a printer of the given model that was just turned on and then selected with its SEL switch, ready to
-    /// print what a computer sends it.
-    pub fn selected(model: Model) -> Self {
-        let mut printer = Self::new(model);
+    /// Returns a printer that was just turned on and then selected with its SEL switch, ready to print what a computer
+    /// sends it.
+    pub fn selected(configuration: Configuration) -> Self {
+        let mut printer = Self::new(configuration);
         printer.press_select();
         printer
     }
 
-    /// Returns a printer of the given model that was just turned on. It is not selected until its SEL switch is pressed
-    /// (p. 37).
-    pub fn new(model: Model) -> Self {
+    /// Returns a printer that was just turned on. It is not selected until its SEL switch is pressed (p. 37).
+    pub fn new(configuration: Configuration) -> Self {
         Self {
             is_strobe_active: None,
             ack_time_left: 0,
@@ -370,7 +452,7 @@ impl Pc8023 {
             is_enlarged: false,
             is_enhanced: false,
             is_underlined: false,
-            character_set: model.into(),
+            character_set: configuration.into(),
             is_incremental: false,
             line_spacing: Self::LINE_SPACING,
             is_reverse: false,
@@ -444,8 +526,8 @@ impl Pc8023 {
         }
     }
 
-    pub fn model(&self) -> Model {
-        self.character_set.model
+    pub fn configuration(&self) -> Configuration {
+        self.character_set.configuration
     }
 
     /// Returns whether the printer is selected, which its SELECT lamp shows.
@@ -621,9 +703,9 @@ impl Pc8023 {
             // 5Fh print when SW2-6 is set for 7-bit codes (C.Itoh 8510A User's Manual, 1982, p. 54), as the 8-bit codes
             // have the graphic characters and the Greek ones already. The firmware of the 8510S, a later model, does
             // the same. The hiragana are those of the Japanese model (PC-Techknow 8000, p. 113).
-            b'$' | b'#' => self.character_set = self.character_set.model.into(),
+            b'$' | b'#' => self.character_set = self.character_set.configuration.into(),
             b'&' => {
-                self.character_set.script = match self.character_set.model {
+                self.character_set.script = match self.character_set.configuration.model {
                     Model::Pc8023 => Script::Hiragana,
                     Model::Pc8023A_C => Script::Greek,
                 }
@@ -919,12 +1001,12 @@ mod tests {
 
     /// Returns a PC-8023 that is selected.
     fn printer() -> Pc8023 {
-        printer_of(Model::Pc8023)
+        printer_of(Configuration::default())
     }
 
-    /// Returns a printer of the given model that is selected.
-    fn printer_of(model: Model) -> Pc8023 {
-        let mut printer = Pc8023::new(model);
+    /// Returns a printer of the given configuration that is selected.
+    fn printer_of(configuration: Configuration) -> Pc8023 {
+        let mut printer = Pc8023::new(configuration);
         printer.press_select();
         (0..10).for_each(|_| printer.advance(PERIOD, 0, false));
         printer
@@ -1001,7 +1083,7 @@ mod tests {
     /// prints what it has before the code that deselects it takes effect.
     #[test]
     fn selection() {
-        let mut printer = Pc8023::new(Model::Pc8023);
+        let mut printer = Pc8023::new(Configuration::default());
         printer.advance(PERIOD, b'A', false);
         assert!(printer.is_busy());
         printer.advance(PERIOD, b'A', true);
@@ -1060,7 +1142,7 @@ mod tests {
     #[test]
     fn panel_switches() {
         const LINE: i32 = Pc8023::LINE_SPACING as i32;
-        let mut printer = Pc8023::new(Model::Pc8023);
+        let mut printer = Pc8023::new(Configuration::default());
         let y = printer.y;
         printer.press_line_feed();
         assert_eq!(y + LINE, printer.y);
@@ -1262,7 +1344,7 @@ mod tests {
             "...#....", "..#.#...", ".#...#..", "#.....#.", "#######.", "#.....#.", "#.....#.",
             "........", "........",
         ];
-        let shape = |code| font::fixed(Model::Pc8023.into(), code);
+        let shape = |code| font::fixed(Configuration::default().into(), code);
         assert_eq!(expected.to_vec(), rows(shape(b'A')));
         assert_eq!([0x0FF; 8], *shape(0x87));
         assert_eq!([&[0; 8]; 2], [shape(0x1F), shape(0xF8)]);
@@ -1311,9 +1393,10 @@ mod tests {
     /// and dashed lines in place of the kanji, as the 8510A does. ESC & changes nothing.
     #[test]
     fn western_characters() {
-        let mut western = printer_of(Model::Pc8023A_C);
+        let configuration = Configuration::from(Model::Pc8023A_C);
+        let mut western = printer_of(configuration);
         let marks = print(&mut western, b"Az\\\xC0\xF1\x1B&@\xC0\r");
-        assert!(marks.iter().all(|mark| mark.character_set == Model::Pc8023A_C.into()));
+        assert!(marks.iter().all(|mark| mark.character_set == configuration.into()));
         let codes: Vec<_> = characters(&marks).iter().map(|(code, ..)| *code).collect();
         assert_eq!(vec![b'A', b'z', b'\\', 0xC0, 0xF1, b'@', 0xC0], codes);
 
@@ -1342,6 +1425,60 @@ mod tests {
         assert_eq!(12, marks[0].columns().len());
         let pins: Vec<_> = marks[0].columns().iter().copied().filter(|pins| *pins != 0).collect();
         assert_eq!(vec![0x001, 0x002, 0x004, 0x008, 0x010, 0x020, 0x040], pins);
+    }
+
+    /// The country replaces some characters of ASCII on both models, with shapes of their own in each pitch.
+    #[test]
+    fn national_characters() {
+        // The table of the manual (p. 64), with the yen sign of Japan.
+        const CODES: &[u8] = b"#$@[\\]^`{|}~";
+        let expected = [
+            (Country::Japan, "#$@[¥]^`{|}~"),
+            (Country::UnitedStates, "#$@[\\]^`{|}~"),
+            (Country::UnitedKingdom, "£$@[\\]^`{|}~"),
+            (Country::Germany, "#$§ÄÖÜ^`äöüß"),
+            (Country::Sweden, "#¤ÉÄÖÅÜéäöåü"),
+        ];
+        for (country, characters) in expected {
+            let character = |code| country.character(code).unwrap_or(char::from(code));
+            assert_eq!(
+                characters,
+                (*CODES).iter().map(|code| character(*code)).collect::<String>()
+            );
+            let others = (0..=u8::MAX).filter(|code| !CODES.contains(code));
+            assert!(others
+                .map(|code| country.character(code))
+                .all(|character| character.is_none()));
+
+            for model in Model::ALL {
+                let mut printer = printer_of(Configuration { model, country });
+                let mut american =
+                    printer_of(Configuration { model, country: Country::UnitedStates });
+                for pitch in [b'N', b'P'] {
+                    let columns = |printer: &mut Pc8023, code| {
+                        print(printer, &[0x1B, pitch, code, b'\r'])[0].columns()
+                    };
+                    for code in 0x21..=0x7E {
+                        let is_national = country.character(code).is_some();
+                        let is_same = columns(&mut printer, code) == columns(&mut american, code);
+                        assert_eq!(is_national, !is_same, "{model} {country} {code:02X}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The PC-8023A-C prints katakana when it is set for Japan, and its Greek letters after ESC &.
+    #[test]
+    fn western_model_in_japan() {
+        let configuration = Configuration { model: Model::Pc8023A_C, country: Country::Japan };
+        let mut western = printer_of(configuration);
+        let mut columns = |bytes: &[u8]| print(&mut western, bytes)[0].columns();
+        let (katakana, greek) = (columns(b"\xB1\r"), columns(b"\x1B&\xB1\r"));
+        let mut japanese = printer();
+        assert_eq!(print(&mut japanese, b"\xB1\r")[0].columns(), katakana);
+        let mut american = printer_of(Model::Pc8023A_C.into());
+        assert_eq!(print(&mut american, b"\xB1\r")[0].columns(), greek);
     }
 
     /// The left margin and the tab stops are counted in characters, and a wrong list clears the stops.

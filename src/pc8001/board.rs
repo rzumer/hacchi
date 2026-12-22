@@ -519,8 +519,8 @@ impl Board {
         &self.monitor
     }
 
-    pub fn connect_printer(&mut self, model: printer::Model) {
-        self.printer = Some(Pc8023::selected(model));
+    pub fn connect_printer(&mut self, configuration: printer::Configuration) {
+        self.printer = Some(Pc8023::selected(configuration));
     }
 
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
