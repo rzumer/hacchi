@@ -22,7 +22,7 @@ mod serial;
 mod settings;
 
 use app::App;
-use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+use eframe::egui_wgpu::WgpuSetup;
 use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
 use keyboard::HostKeyboard;
 use std::cell::{OnceCell, RefCell};
@@ -140,12 +140,7 @@ fn main() -> eframe::Result {
 
     let renderer_path = eframe::storage_dir(NAME).map(|directory| directory.join("renderer"));
     let renderer = graphics::Choice::load(renderer_path.clone());
-    let mut wgpu_options = WgpuConfiguration::default();
-    if let WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        setup.native_adapter_selector = renderer.adapter_selector();
-    }
-    let options = NativeOptions {
-        wgpu_options,
+    let mut options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
             .with_inner_size(app::DEFAULT_SIZE)
@@ -158,6 +153,9 @@ fn main() -> eframe::Result {
         })),
         ..NativeOptions::default()
     };
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.native_adapter_selector = renderer.adapter_selector();
+    }
     let event_loop = EventLoop::with_user_event().build()?;
     let keyboard = Rc::new(RefCell::new(HostKeyboard::default()));
     let app = SharedApp::default();
