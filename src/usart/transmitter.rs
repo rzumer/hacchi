@@ -1,6 +1,6 @@
 //! The transmitter, which converts characters to a serial data stream.
 
-use super::registers::{Format, Mode};
+use super::registers::{Mode, Settings};
 use super::Variant;
 
 /// The transmitter: a data buffer followed by a parallel-to-serial converter.
@@ -75,8 +75,8 @@ impl Transmitter {
     }
 
     /// Returns the level of the serial data, not considering breaks.
-    pub fn level(&self, is_enabled: bool, format: &Format) -> bool {
-        if is_enabled || format.variant == Variant::I8251A {
+    pub fn level(&self, is_enabled: bool, settings: &Settings) -> bool {
+        if is_enabled || settings.variant == Variant::I8251A {
             return self.level;
         }
 
@@ -85,7 +85,7 @@ impl Transmitter {
         // We take it that the clamp does not stop the converter, since the TxEN bit does not affect
         // TxEMPTY (NEC 1977), and that it requires a transmission to have taken place in synchronous
         // mode, since the line is marking until then (NEC 1977).
-        !(format.mode.is_synchronous() && self.has_started)
+        !(settings.mode.is_synchronous() && self.has_started)
     }
 
     /// Returns whether the buffer can accept a character.
@@ -104,21 +104,21 @@ impl Transmitter {
     }
 
     /// Advances to the center of a bit if it is as long as a clock period.
-    pub fn rising_edge(&mut self, is_enabled: bool, format: &Format) {
-        if self.is_last_bit && format.mode.clock_factor() == 1 {
-            self.reach_last_center(is_enabled, format.mode);
+    pub fn rising_edge(&mut self, is_enabled: bool, settings: &Settings) {
+        if self.is_last_bit && settings.mode.clock_factor() == 1 {
+            self.reach_last_center(is_enabled, settings.mode);
         }
     }
 
     /// Advances to the next bit or, if it is longer than a clock period, possibly to its center.
-    pub fn falling_edge(&mut self, is_enabled: bool, format: &Format) {
-        let half_bit = format.mode.clock_factor() / 2;
+    pub fn falling_edge(&mut self, is_enabled: bool, settings: &Settings) {
+        let half_bit = settings.mode.clock_factor() / 2;
 
         self.clocks = self.clocks.saturating_sub(1);
         if self.clocks == 0 {
-            self.start_bit(is_enabled, format);
-        } else if self.is_last_bit && self.clocks == half_bit + format.mode.extra_stop_clocks() {
-            self.reach_last_center(is_enabled, format.mode);
+            self.start_bit(is_enabled, settings);
+        } else if self.is_last_bit && self.clocks == half_bit + settings.mode.extra_stop_clocks() {
+            self.reach_last_center(is_enabled, settings.mode);
         }
     }
 
@@ -129,9 +129,9 @@ impl Transmitter {
     /// states this for the first character that follows a reset, which may also start on the second
     /// edge on the µPD8251A. Later characters are assumed to do the same. MAME instead makes them
     /// wait for the next bit boundary of the previous character.
-    fn start_bit(&mut self, is_enabled: bool, format: &Format) {
-        if self.converter_length == 0 && !self.load_character(is_enabled, format.mode) {
-            self.load_sync(is_enabled, format);
+    fn start_bit(&mut self, is_enabled: bool, settings: &Settings) {
+        if self.converter_length == 0 && !self.load_character(is_enabled, settings.mode) {
+            self.load_sync(is_enabled, settings);
         }
 
         self.is_last_bit = self.converter_length == 1;
@@ -143,9 +143,9 @@ impl Transmitter {
         self.level = self.converter & 1 != 0;
         self.converter >>= 1;
         self.converter_length -= 1;
-        self.clocks = format.mode.clock_factor();
+        self.clocks = settings.mode.clock_factor();
         if self.is_last_bit {
-            self.clocks += format.mode.extra_stop_clocks();
+            self.clocks += settings.mode.extra_stop_clocks();
         }
     }
 
@@ -188,20 +188,20 @@ impl Transmitter {
     /// They are not sent before the first character (Smith). It is not known whether they resume
     /// along with the transmitter if it is disabled then enabled again without further data. We
     /// assume that they do.
-    fn load_sync(&mut self, is_enabled: bool, format: &Format) {
+    fn load_sync(&mut self, is_enabled: bool, settings: &Settings) {
         if self.is_sync_pending {
             self.is_sync_pending = false;
-            self.load_converter(format.sync_characters[1], format.mode);
-        } else if format.mode.is_synchronous() && self.has_started && is_enabled {
-            self.is_sync_pending = format.mode.has_double_sync();
-            self.load_converter(format.sync_characters[0], format.mode);
+            self.load_converter(settings.sync_characters[1], settings.mode);
+        } else if settings.mode.is_synchronous() && self.has_started && is_enabled {
+            self.is_sync_pending = settings.mode.has_double_sync();
+            self.load_converter(settings.sync_characters[0], settings.mode);
         } else {
             return;
         }
 
         // TxEMPTY pulses before each SYNC character on the 8251 (NEC 1977), but remains active
         // until the next data character on the 8251A (Intel).
-        if format.variant == Variant::I8251 {
+        if settings.variant == Variant::I8251 {
             self.converter_empty = false;
         }
     }
