@@ -3,7 +3,7 @@
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::{
-    ExpansionUnit, ModeSwitch, ParallelInputs, ParallelOutputs, Pc8011, RamCard, SerialInputs,
+    ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCard, SerialInputs,
     SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, SERIAL_CHANNELS,
 };
 use hacchi::serial::Link;
@@ -576,7 +576,7 @@ fn pc8011_memory_modes() {
         HALT,
     ];
     let expansion = Expansion::Pc8011 {
-        mode_switch: ModeSwitch::default(),
+        reset_mode: Pc8011ResetMode::default(),
         memory_packs: 2,
         serial_rates: Default::default(),
     };
@@ -611,7 +611,7 @@ fn pc8011_proms() {
     let mut prom = [0; 0x800];
     prom[..program.len()].copy_from_slice(&program);
     let expansion = Expansion::Pc8011 {
-        mode_switch: ModeSwitch { is_1_on: false, is_2_on: true },
+        reset_mode: Pc8011ResetMode::Mode1,
         memory_packs: 0,
         serial_rates: Default::default(),
     };
@@ -630,9 +630,9 @@ fn pc8011_proms() {
     assert_eq!([0x5A, 0xC3, 0xFF], registers);
 }
 
-/// Switch SW1 of a PC-8011 chooses the memory mode after a power-up and after a reset.
+/// A power-up and a reset give a PC-8011 the memory mode that it is set to.
 #[test]
-fn pc8011_mode_switch() {
+fn pc8011_reset_modes() {
     // The PROM and the first ROM load different values.
     let program = |value| [0x3E, value, HALT];
     let mut prom = [0; 0x800];
@@ -640,16 +640,14 @@ fn pc8011_mode_switch() {
     let mut rom = [0; ROM_SIZE];
     rom[..3].copy_from_slice(&program(0x5A));
 
-    let settings = [
-        ((true, true), 0x5A),
-        ((false, true), 0xA5),
-        ((true, false), 0xA5),
-        ((false, false), 0x5A),
+    let modes = [
+        (Pc8011ResetMode::Mode0, 0x5A),
+        (Pc8011ResetMode::Mode1, 0xA5),
+        (Pc8011ResetMode::Mode3, 0x5A),
     ];
-    for ((is_1_on, is_2_on), expected) in settings {
-        let mode_switch = ModeSwitch { is_1_on, is_2_on };
+    for (reset_mode, expected) in modes {
         let expansion = Some(Expansion::Pc8011 {
-            mode_switch,
+            reset_mode,
             memory_packs: 0,
             serial_rates: Default::default(),
         });
@@ -688,7 +686,7 @@ fn pc8011_memory_packs() {
         HALT,
     ];
     let expansion = Expansion::Pc8011 {
-        mode_switch: ModeSwitch::default(),
+        reset_mode: Pc8011ResetMode::default(),
         memory_packs: 1,
         serial_rates: Default::default(),
     };
@@ -786,7 +784,7 @@ fn interrupt_counter(vector: u8, status: u8) -> (Vec<u8>, u16) {
 
 /// A PC-8011 without RAM.
 const PC8011: Expansion = Expansion::Pc8011 {
-    mode_switch: ModeSwitch { is_1_on: true, is_2_on: true },
+    reset_mode: Pc8011ResetMode::Mode0,
     memory_packs: 0,
     serial_rates: [SerialRate::Baud300; SERIAL_CHANNELS],
 };
@@ -820,7 +818,7 @@ fn real_time_interrupt(
 /// Returns a machine with a PC-8011, about to run the given program.
 fn machine_with_pc8011(program: &[u8]) -> Pc8001 {
     let expansion = Expansion::Pc8011 {
-        mode_switch: ModeSwitch::default(),
+        reset_mode: Pc8011ResetMode::default(),
         memory_packs: 0,
         serial_rates: [SerialRate::Baud4800; SERIAL_CHANNELS],
     };

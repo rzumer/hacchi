@@ -11,7 +11,7 @@
 //!
 //! The RAM takes the writes to 0000-7FFF in every mode (note on p. 2-2; 月刊マイコン, June 1981, p. 127). An OUT to
 //! port E0, E1, E2 or E3 selects mode 0, 1, 2 or 3, whatever its data. The two switches of SW1, on the front of the
-//! unit, choose the mode that a power-up or a reset gives ([`ModeSwitch`]).
+//! unit, choose the mode that a power-up or a reset gives ([`ResetMode`]).
 //!
 //! The Japanese unit comes without RAM, and takes up to 32 KB of it from the PC-8006 (catalogue), a memory pack of
 //! eight µPD416 for 16 KB that the PC-8001 takes as well. The exported PC-8011B of the manual has the 32 KB (p. 1-1).
@@ -177,33 +177,28 @@ impl SerialChannel {
     }
 }
 
-/// The DIP switch SW1, which holds two small switches, numbered 1 and 2. They choose the memory mode after a power-up or
-/// a reset (table 2-1), and have no effect until then. SW2, beside it on the front of the unit, is another DIP switch,
-/// for the rates of the serial channels (p. 3-4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The memory modes that DIP switch SW1 can choose for a power-up or a reset (table 2-1). It has no effect until then.
+///
+/// It holds two small switches, both on for mode 0 and both off for mode 3. Mode 1 is taken to be with 1 off and 2 on,
+/// since the opposite setting gives it after a reset, but leaves the mode after a power-up undefined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub struct ModeSwitch {
-    pub is_1_on: bool,
-    pub is_2_on: bool,
+pub enum ResetMode {
+    /// The memory of the PC-8001.
+    #[default]
+    Mode0,
+    /// The PROM area at 0000-1FFF.
+    Mode1,
+    /// The PROM area at 6000-7FFF.
+    Mode3,
 }
 
-impl Default for ModeSwitch {
-    /// Returns the setting for mode 0, which leaves the memory of the PC-8001 as it is.
-    fn default() -> Self {
-        Self { is_1_on: true, is_2_on: true }
-    }
-}
-
-impl ModeSwitch {
-    /// Returns the mode that the switches choose.
-    ///
-    /// With 1 on and 2 off, a reset gives mode 1, but the mode after a power-up is undefined. It is taken to be mode 1
-    /// as well.
-    fn mode(self) -> MemoryMode {
-        match (self.is_1_on, self.is_2_on) {
-            (true, true) => MemoryMode::Mode0,
-            (false, true) | (true, false) => MemoryMode::Mode1,
-            (false, false) => MemoryMode::Mode3,
+impl From<ResetMode> for MemoryMode {
+    fn from(mode: ResetMode) -> Self {
+        match mode {
+            ResetMode::Mode0 => Self::Mode0,
+            ResetMode::Mode1 => Self::Mode1,
+            ResetMode::Mode3 => Self::Mode3,
         }
     }
 }
@@ -255,8 +250,8 @@ pub struct Pc8011 {
     /// The contents of the PROMs, from the first socket. The sockets after them are empty.
     #[cfg_attr(feature = "state", serde(skip))]
     pub(super) proms: Vec<u8>,
-    /// SW1, and the current mode.
-    mode_switch: ModeSwitch,
+    /// The mode that a reset gives, and the current one.
+    reset_mode: ResetMode,
     mode: MemoryMode,
     serial: [SerialChannel; SERIAL_CHANNELS],
     /// The count of the periods of SCLOCK that makes the clocks of the serial channels.
@@ -270,10 +265,10 @@ pub struct Pc8011 {
 }
 
 impl Pc8011 {
-    /// Returns a unit with the given setting of SW1, number of PC-8006 memory packs, up to [`MAX_MEMORY_PACKS`], and rates
-    /// of its serial channels.
+    /// Returns a unit with the given memory mode after a power-up or a reset, number of PC-8006 memory packs, up to
+    /// [`MAX_MEMORY_PACKS`], and rates of its serial channels.
     pub fn new(
-        mode_switch: ModeSwitch,
+        reset_mode: ResetMode,
         memory_packs: usize,
         serial_rates: [SerialRate; SERIAL_CHANNELS],
     ) -> Self {
@@ -283,8 +278,8 @@ impl Pc8011 {
             interrupts: InterruptController::pc8011(),
             ram: vec![0; memory_packs * MEMORY_PACK_SIZE],
             proms: Vec::new(),
-            mode_switch,
-            mode: mode_switch.mode(),
+            reset_mode,
+            mode: reset_mode.into(),
             serial: serial_rates.map(SerialChannel::new),
             sclock_periods: 0,
             parallel_inputs: ParallelInputs::default(),
@@ -356,7 +351,7 @@ impl Pc8011 {
 impl Device for Pc8011 {
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
         if bus.reset {
-            self.mode = self.mode_switch.mode();
+            self.mode = self.reset_mode.into();
             self.parallel_outputs = 0;
             for channel in &mut self.serial {
                 channel.usart.reset();

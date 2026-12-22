@@ -156,7 +156,7 @@ fn bench_pc8001(c: &mut Criterion) {
     const DISK_UNIT_LOOP: [u8; 8] = [0x21, 0x00, 0x40, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
 
     let pc8011 = Expansion::Pc8011 {
-        mode_switch: Default::default(),
+        reset_mode: Default::default(),
         memory_packs: 2,
         serial_rates: Default::default(),
     };

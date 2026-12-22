@@ -254,10 +254,10 @@ mod tests {
     /// unit has its own.
     #[test]
     fn expansion_proms() {
-        use hacchi::pc8001::{ModeSwitch, RamCard, PC8012_SLOTS, PC8013_SLOTS};
+        use hacchi::pc8001::{Pc8011ResetMode, RamCard, PC8012_SLOTS, PC8013_SLOTS};
         use std::io::Write;
         let pc8011 = Some(Expansion::Pc8011 {
-            mode_switch: ModeSwitch::default(),
+            reset_mode: Pc8011ResetMode::default(),
             memory_packs: 0,
             serial_rates: Default::default(),
         });
