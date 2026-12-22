@@ -7,6 +7,7 @@ use crate::disks;
 use crate::expansion::ExpansionChoice;
 use crate::files;
 use crate::machine::{Machine, PrinterPort};
+use crate::printer::Sound;
 use crate::roms::{Kind, Roms};
 use crate::serial::{Connection, SerialPort};
 use crate::settings::{Peripherals, SavedDisk, Settings, SettingsDraft};
@@ -42,6 +43,10 @@ pub struct Emulator {
     /// The output device for the sound, if the host has one.
     audio: Option<Audio>,
     pub is_muted: bool,
+    /// The volume of the sounds of the printers in percent, and those of the printer on each port, in the order of
+    /// [`PrinterPort::ALL`], if there is an output device.
+    pub printer_volume: u8,
+    printer_sounds: Option<[Sound; 2]>,
     pub cassette: Cassette,
     /// The image of the disk in each drive of the disk unit.
     pub disk_images: [disks::Image; MAX_DRIVES],
@@ -74,6 +79,8 @@ impl Emulator {
             ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
             expansion: settings.expansion.expansion(&roms),
         };
+        let printer_sounds =
+            audio.as_ref().map(|audio| [(); 2].map(|()| Sound::new(audio.sample_rate())));
         Self {
             roms,
             machine: None,
@@ -95,6 +102,8 @@ impl Emulator {
             power_on_time: None,
             audio,
             is_muted: settings.is_muted,
+            printer_volume: settings.printer_volume,
+            printer_sounds,
             cassette: Cassette::default(),
             disk_images: Default::default(),
             lamp_levels: [0.0; MAX_DRIVES],
@@ -110,6 +119,7 @@ impl Emulator {
         Settings {
             roms: self.roms.paths().map(Into::into).collect(),
             is_muted: self.is_muted,
+            printer_volume: self.printer_volume,
             has_printer: self.peripherals.has_printer,
             printer: self.peripherals.printer,
             has_cassette: self.peripherals.has_cassette,
@@ -506,7 +516,8 @@ impl Emulator {
     }
 
     /// Runs the machine and its peripherals up to the present, with the given state of the keys. Returns whether it has
-    /// displayed a new frame, or `None` if there is no machine or if it is paused.
+    /// displayed a new frame, or `None` if there is no machine or if it is paused. What the printers have made has to
+    /// be taken before the next call, as its sound would be played again.
     pub fn run(&mut self, keyboard: Keyboard) -> Option<bool> {
         if let Some(time) = self.power_on_time {
             let now = Instant::now();
@@ -538,8 +549,18 @@ impl Emulator {
                 machine.disk_unit().map(Pc8031::take_lamp_levels).unwrap_or_default();
         }
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
-        let samples = machine.take_samples();
+        let mut samples = machine.take_samples();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
+            if self.printer_volume > 0 {
+                let volume = f32::from(self.printer_volume) / 100.0;
+                for (port, sound) in
+                    PrinterPort::ALL.into_iter().zip(self.printer_sounds.iter_mut().flatten())
+                {
+                    if let Some(printer) = machine.printer(port) {
+                        sound.add(printer, volume, &mut samples);
+                    }
+                }
+            }
             audio.play(&samples, self.is_turbo);
         }
         self.update_serial_ports();

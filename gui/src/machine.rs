@@ -165,7 +165,7 @@ impl Machine {
     }
 
     /// Returns the printer on a port, if one is connected.
-    fn printer(&mut self, port: PrinterPort) -> Option<&mut Pc8023> {
+    pub fn printer(&mut self, port: PrinterPort) -> Option<&mut Pc8023> {
         match port {
             PrinterPort::Machine => self.pc8001.printer(),
             PrinterPort::DiskUnit => self.pc8001.disk_unit().and_then(Pc8031::printer),
