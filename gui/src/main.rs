@@ -74,7 +74,8 @@ impl ApplicationHandler<UserEvent> for Window<'_> {
     }
 }
 
-/// Runs the emulator. ROM images can be given as arguments, and replace those that were last open.
+/// Runs the emulator. ROM images, tapes, disks and a state can be given as arguments, and replace those that were last
+/// open.
 fn main() -> eframe::Result {
     let options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -96,8 +97,8 @@ fn main() -> eframe::Result {
         options,
         Box::new({
             let keyboard = keyboard.clone();
-            let roms = std::env::args_os().skip(1).map(Into::into).collect();
-            |context| Ok(Box::new(App::new(context, keyboard, audio::Audio::new(), roms)))
+            let files = std::env::args_os().skip(1).map(Into::into).collect();
+            |context| Ok(Box::new(App::new(context, keyboard, audio::Audio::new(), files)))
         }),
         &event_loop,
     );
