@@ -391,18 +391,11 @@ impl Z80 {
     ) -> bool {
         bus.reset_state.set(ResetState::Inactive);
 
-        poll_fn(|context| {
-            // The instruction can still progress on the clock edge that aborts it.
-            let state = if bus.is_busy.get() {
-                Poll::Pending
-            } else {
-                instruction.as_mut().poll(context).map(|()| true)
-            };
-
-            match bus.reset_state.get() {
-                ResetState::Active { .. } => Poll::Ready(false),
-                _ => state,
-            }
+        poll_fn(|context| match bus.reset_state.get() {
+            // The registers that the instruction would write on this clock edge are left unchanged.
+            ResetState::Active { .. } => Poll::Ready(false),
+            _ if bus.is_busy.get() => Poll::Pending,
+            _ => instruction.as_mut().poll(context).map(|()| true),
         })
         .await
     }

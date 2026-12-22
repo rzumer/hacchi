@@ -376,6 +376,28 @@ fn test_reset_state(reset_edge: usize, expected_write: bool) {
     assert!(!cpu.iff1 && !cpu.iff2);
 }
 
+/// The registers that an instruction would write on the clock edge that aborts it are left unchanged. The expected values
+/// come from the same simulation as the timing diagrams.
+#[test_case(5, 0x2240; "before L is written")]
+#[test_case(6, 0x2240; "when L is written")]
+#[test_case(7, 0x2247; "after L is written")]
+#[test_case(10, 0x2247; "when H is written")]
+#[test_case(11, 0x2447; "after H is written")]
+fn test_reset_register_writes(reset_cycle: usize, expected_value: u16) {
+    let mut edge = 0;
+    let mut cpu = system(&[0x09]); // ADD HL, BC
+    cpu.registers[RegisterPairType::HL] = 0x2240;
+    cpu.registers[RegisterPairType::BC] = 0x0207;
+    cpu.bus.device = Box::new(move |pins| {
+        edge += 1;
+        let first_edge = (reset_cycle - 1) * 2;
+        pins.reset.set((first_edge..first_edge + 6).contains(&edge));
+    });
+    cpu.step();
+
+    assert_eq!(expected_value, cpu.registers[RegisterPairType::HL]);
+}
+
 /// The CPU can be reset while it is in a WAIT state, unlike what would happen if it had to complete the bus cycle.
 #[test]
 fn test_reset_during_wait() {
