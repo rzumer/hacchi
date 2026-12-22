@@ -12,6 +12,7 @@ mod disks;
 mod emulator;
 mod expansion;
 mod files;
+mod graphics;
 mod keyboard;
 mod keycaps;
 mod machine;
@@ -21,6 +22,7 @@ mod serial;
 mod settings;
 
 use app::App;
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
 use keyboard::HostKeyboard;
 use std::cell::{OnceCell, RefCell};
@@ -99,9 +101,18 @@ impl ApplicationHandler<UserEvent> for Window<'_> {
 /// Runs the emulator. ROM images, tapes, disks and a state can be given as arguments, and replace those that were last
 /// open.
 fn main() -> eframe::Result {
+    const NAME: &str = "Hacchi";
+
+    let renderer_path = eframe::storage_dir(NAME).map(|directory| directory.join("renderer"));
+    let renderer = graphics::Choice::load(renderer_path.clone());
+    let mut wgpu_options = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        setup.native_adapter_selector = renderer.adapter_selector();
+    }
     let options = NativeOptions {
+        wgpu_options,
         viewport: egui::ViewportBuilder::default()
-            .with_title("Hacchi")
+            .with_title(NAME)
             .with_inner_size(app::DEFAULT_SIZE)
             // The default icon is that of the GUI library.
             .with_icon(egui::IconData::default()),
@@ -116,7 +127,7 @@ fn main() -> eframe::Result {
     let keyboard = Rc::new(RefCell::new(HostKeyboard::default()));
     let main_window = Rc::new(OnceCell::new());
     let interface = eframe::create_native(
-        "Hacchi",
+        NAME,
         options,
         Box::new({
             let keyboard = keyboard.clone();
@@ -130,7 +141,7 @@ fn main() -> eframe::Result {
                 if let Some(window) = context.winit_window() {
                     let _ = main_window.set(window.clone());
                 }
-                Ok(Box::new(App::new(context, keyboard, audio::Audio::new(), files)))
+                Ok(Box::new(App::new(context, renderer, keyboard, audio::Audio::new(), files)))
             }
         }),
         &event_loop,
@@ -139,9 +150,11 @@ fn main() -> eframe::Result {
 
     // The GUI library writes why it could not create the window to a log, which the program does not have.
     if main_window.get().is_none() {
+        // Without this, a renderer that does not work could never be changed.
+        let _ = graphics::Choice::load(renderer_path).set(None);
         let message =
             "The window could not be created. The driver of the graphics card may be missing.";
-        let dialog = rfd::MessageDialog::new().set_title("Hacchi").set_description(message);
+        let dialog = rfd::MessageDialog::new().set_title(NAME).set_description(message);
         dialog.set_level(rfd::MessageLevel::Error).show();
         return Err(eframe::Error::AppCreation(message.into()));
     }

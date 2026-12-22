@@ -6,6 +6,7 @@ use crate::disks;
 use crate::emulator::{Emulator, STATE_EXTENSION};
 use crate::expansion::{ExpansionChoice, ExpansionUnit, IoUnitChoice, Pc8011Choice};
 use crate::files;
+use crate::graphics;
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
@@ -84,6 +85,7 @@ pub struct App {
     texture: TextureHandle,
     is_aspect_corrected: bool,
     crt: crate::crt::Crt,
+    renderer: graphics::Choice,
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
     settings_draft: Option<SettingsDraft>,
@@ -110,6 +112,7 @@ impl App {
     /// The files that are given replace the ones that were last open.
     pub fn new(
         context: &eframe::CreationContext,
+        mut renderer: graphics::Choice,
         keyboard: Rc<RefCell<HostKeyboard>>,
         audio: Option<Audio>,
         files: Vec<PathBuf>,
@@ -120,6 +123,9 @@ impl App {
             .unwrap_or_default();
         let black = ColorImage::filled([Monitor::WIDTH, Monitor::HEIGHT], Color32::BLACK);
 
+        if let Some(state) = &context.wgpu_render_state {
+            renderer.set_state(state);
+        }
         crate::keycaps::load_badge_fonts(&context.egui_ctx);
         let mut app = Self {
             emulator: Emulator::new(&settings, audio),
@@ -131,6 +137,7 @@ impl App {
             texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_aspect_corrected: settings.is_aspect_corrected,
             crt: crate::crt::Crt::new(context.wgpu_render_state.as_ref(), settings.monitor),
+            renderer,
             picture_scale: 1.0,
             settings_draft: None,
             window_positions: Default::default(),
@@ -305,6 +312,11 @@ impl App {
                     }
                     if self.crt.monitor != monitor {
                         self.update_texture();
+                    }
+                });
+                ui.menu_button("Renderer", |ui| {
+                    if let Err(error) = self.renderer.show(ui) {
+                        self.emulator.error = Some(error);
                     }
                 });
                 let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
@@ -1184,9 +1196,9 @@ mod tests {
     fn window(rom_sizes: &[usize]) -> Harness<'static, App> {
         let roms: Vec<_> = rom_sizes.iter().map(|size| rom_image(*size)).collect();
         let paths = roms.iter().map(|rom| rom.path().into()).collect();
-        Harness::builder()
-            .with_size(DEFAULT_SIZE)
-            .build_eframe(|context| App::new(context, Rc::default(), None, paths))
+        Harness::builder().with_size(DEFAULT_SIZE).build_eframe(|context| {
+            App::new(context, Default::default(), Rc::default(), None, paths)
+        })
     }
 
     /// Opens a ROM image of the given size in an existing window.
@@ -1581,9 +1593,9 @@ mod tests {
         n_basic.write_all(&rom).unwrap();
         let font = rom_image(CHARACTER_ROM_SIZE);
         let paths = vec![n_basic.path().into(), font.path().into()];
-        let mut window = Harness::builder()
-            .with_size(DEFAULT_SIZE)
-            .build_eframe(|context| App::new(context, Rc::default(), None, paths));
+        let mut window = Harness::builder().with_size(DEFAULT_SIZE).build_eframe(|context| {
+            App::new(context, Default::default(), Rc::default(), None, paths)
+        });
 
         click(&mut window, "Peripherals");
         click(&mut window, "Show the serial ports…");
