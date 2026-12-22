@@ -81,6 +81,7 @@ use crate::fdc::{DriveSet, Upd765a};
 use crate::ppi::{Access, Port, I8255};
 use crate::printer::Pc8023;
 use std::cell::Ref;
+use std::collections::VecDeque;
 use std::mem;
 
 /// The size of the firmware.
@@ -94,6 +95,9 @@ const FLOATING_BUS: u8 = 0xFF;
 pub const CLOCK_FREQUENCY: u64 = 4_000_000;
 /// The largest number of drives, which the firmware selects by their unit number on the disk controller.
 pub const MAX_DRIVES: usize = 4;
+/// The largest number of step pulses that the unit holds for [`Pc8031::take_step_pulses`]. Once it is reached, the
+/// oldest one is discarded for every new one.
+const MAX_STEP_PULSES: usize = 1024;
 
 /// The models of the unit, which have the same board and differ by their drives (NEC catalogues of the PC-8031-1V,
 /// December 1981, and of the PC-8031-1W and PC-8031-2W, June 1982; PC-8031B/32B Mini Disk Unit Reference Manual).
@@ -172,15 +176,32 @@ mod port {
     pub const PPI: u8 = 0xFC;
 }
 
+/// A step pulse that a drive received, which moves its head by a cylinder and makes most of the noise of the drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct StepPulse {
+    /// The index of the drive, the first one being 0.
+    pub drive: usize,
+    /// Whether the head moves towards the center of the disk.
+    pub is_inward: bool,
+    /// The time between the previous call of [`Pc8031::take_step_pulses`] and the pulse.
+    pub time: Duration,
+}
+
 /// The drives as the disk controller sees them. Each one is selected by its unit number, and turns while the
 /// firmware has its motor on.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-struct UnitDrives(Vec<Drive>);
+struct UnitDrives {
+    units: Vec<Drive>,
+    /// The time and the step pulses since [`Pc8031::take_step_pulses`] was last called.
+    time: Duration,
+    step_pulses: VecDeque<StepPulse>,
+}
 
 impl UnitDrives {
     fn get(&self, unit: u8) -> Option<&Drive> {
-        self.0.get(usize::from(unit))
+        self.units.get(usize::from(unit))
     }
 }
 
@@ -206,8 +227,13 @@ impl DriveSet for UnitDrives {
         self.get(unit).is_some_and(|drive| drive.heads() == 2)
     }
     fn step(&mut self, unit: u8, is_inward: bool) {
-        if let Some(drive) = self.0.get_mut(usize::from(unit)) {
+        let index = usize::from(unit);
+        if let Some(drive) = self.units.get_mut(index) {
             drive.step(is_inward);
+            if self.step_pulses.len() == MAX_STEP_PULSES {
+                self.step_pulses.pop_front();
+            }
+            self.step_pulses.push_back(StepPulse { drive: index, is_inward, time: self.time });
         }
     }
     fn position(&self, unit: u8, density: Density) -> Option<usize> {
@@ -217,7 +243,7 @@ impl DriveSet for UnitDrives {
         self.get(unit).and_then(|drive| drive.read(head, density)).map(|(_, byte)| byte)
     }
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte) {
-        if let Some(drive) = self.0.get_mut(usize::from(unit)) {
+        if let Some(drive) = self.units.get_mut(usize::from(unit)) {
             drive.write(head, density, byte);
         }
     }
@@ -256,8 +282,9 @@ impl Pc8031 {
         let mut cpu = Z80::default();
         cpu.variant = Z80Variant::NEC;
         cpu.power_on();
-        let drives =
-            (0..model.drives(has_expansion)).map(|_| Drive::new(CLOCK_FREQUENCY, model.heads()));
+        let units = (0..model.drives(has_expansion))
+            .map(|_| Drive::new(CLOCK_FREQUENCY, model.heads()))
+            .collect();
         Self {
             model,
             has_expansion,
@@ -266,7 +293,7 @@ impl Pc8031 {
             ram: vec![0; RAM_SIZE],
             ppi: I8255::default(),
             fdc: Upd765a::default(),
-            drives: UnitDrives(drives.collect()),
+            drives: UnitDrives { units, time: 0, step_pulses: VecDeque::new() },
             lit_cycles: [0; MAX_DRIVES],
             drive_control: 0,
             printer_data: 0,
@@ -286,12 +313,12 @@ impl Pc8031 {
 
     /// Returns the number of drives.
     pub fn drive_count(&self) -> usize {
-        self.drives.0.len()
+        self.drives.units.len()
     }
 
     /// Returns the drive with the given index, the first one being 0, if the unit has it.
     pub fn drive(&mut self, index: usize) -> Option<&mut Drive> {
-        self.drives.0.get_mut(index)
+        self.drives.units.get_mut(index)
     }
 
     /// Returns how much light the lamp of each drive gave since the last call, from 0 to 1, and starts to measure it again.
@@ -302,6 +329,12 @@ impl Pc8031 {
         // One of the units is selected at any time.
         let total = cycles.iter().sum::<u64>().max(1);
         cycles.map(|count| (count as f64 / total as f64) as f32)
+    }
+
+    /// Removes and returns the step pulses that the drives received since the last call, from the oldest to the newest.
+    pub fn take_step_pulses(&mut self) -> Vec<StepPulse> {
+        self.drives.time = 0;
+        self.drives.step_pulses.drain(..).collect()
     }
 
     /// Returns whether write precompensation is enabled, which only matters for the magnetic flux on a real disk.
@@ -371,9 +404,10 @@ impl Pc8031 {
         if pins.clk.get() {
             self.fdc.tick(&mut self.drives);
             self.lit_cycles[usize::from(self.fdc.unit_select())] += 1;
-            for drive in &mut self.drives.0 {
+            for drive in &mut self.drives.units {
                 drive.tick();
             }
+            self.drives.time += 2 * Self::PERIOD;
         }
 
         if let Some(printer) = &mut self.printer {
@@ -456,7 +490,7 @@ impl Pc8031 {
             port::PRINTER => self.printer_data = value,
             port::DRIVE_CONTROL => {
                 self.drive_control = value & 0x0F;
-                for (index, drive) in self.drives.0.iter_mut().enumerate() {
+                for (index, drive) in self.drives.units.iter_mut().enumerate() {
                     drive.set_motor(value & drive_control::MOTORS[index] != 0);
                 }
             }
