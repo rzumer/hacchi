@@ -3376,7 +3376,153 @@ mod tests {
         assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
     }
 
-    // TODO: Test the other instructions that use the I/O ports.
+    #[test]
+    fn outd() {
+        let mut cpu = System::default();
+        cpu.registers[BC] = 0x8123;
+        cpu.registers[HL] = 0x1000;
+        cpu.bus.memory.write_byte(0x1000, 0x90);
+
+        run!(cpu.outd());
+        assert_eq!(0x8023, cpu.registers[BC]);
+        assert_eq!(0x0FFF, cpu.registers[HL]);
+        assert_eq!(0x8022, cpu.registers[WZ]);
+        assert_eq!(0x90, cpu.bus.ports[0x23]);
+        // The sum of the value and of L is 0x18F.
+        assert_eq!(
+            Flag::S as u8 | Flag::H as u8 | Flag::PV as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn ini() {
+        let mut cpu = System::default();
+        cpu.registers[BC] = 0x1223;
+        cpu.registers[HL] = 0x1000;
+        cpu.bus.ports[0x23] = 0x34;
+
+        run!(cpu.ini());
+        assert_eq!(0x1123, cpu.registers[BC]);
+        assert_eq!(0x1001, cpu.registers[HL]);
+        assert_eq!(0x1224, cpu.registers[WZ]);
+        assert_eq!(0x34, cpu.bus.memory.read_byte(0x1000));
+        // The sum of the value and of C + 1 is 0x58.
+        assert_eq!(Flag::PV as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+    }
+
+    #[test]
+    fn ind() {
+        let mut cpu = System::default();
+        cpu.registers[BC] = 0x0123;
+        cpu.registers[HL] = 0x1000;
+        cpu.bus.ports[0x23] = 0xF0;
+
+        run!(cpu.ind());
+        assert_eq!(0x0023, cpu.registers[BC]);
+        assert_eq!(0x0FFF, cpu.registers[HL]);
+        assert_eq!(0x0122, cpu.registers[WZ]);
+        assert_eq!(0xF0, cpu.bus.memory.read_byte(0x1000));
+        // The sum of the value and of C - 1 is 0x112.
+        assert_eq!(
+            Flag::Z as u8 | Flag::H as u8 | Flag::N as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    /// Checks that a block I/O instruction is repeated until B is zero, with the given flags while it is.
+    macro_rules! assert_repeats {
+        ($operation:ident, $bc:expr, $hl:expr, $value:expr, $flags:expr) => {{
+            let mut cpu = System::default();
+            cpu.registers[BC] = $bc;
+            cpu.registers[HL] = $hl;
+            cpu.bus.ports[0x23] = $value;
+            cpu.bus.memory.write_byte($hl, $value);
+
+            cpu.registers[PC] = 0x2002;
+            run!(cpu.$operation());
+            assert_eq!(0x2000, cpu.registers[PC]);
+            assert_eq!(0x2001, cpu.registers[WZ]);
+            assert_eq!($bc - 0x0100, cpu.registers[BC]);
+            assert_eq!($flags, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+            cpu.registers[B] = 1;
+            cpu.registers[PC] = 0x2002;
+            run!(cpu.$operation());
+            assert_eq!(0x2002, cpu.registers[PC]);
+            assert_eq!(0, cpu.registers[B]);
+            assert!(cpu.registers.flag(Flag::Z));
+        }};
+    }
+
+    #[test]
+    fn repeated_io() {
+        const N: u8 = Flag::N as u8;
+        const PV: u8 = Flag::PV as u8;
+        const H: u8 = Flag::H as u8;
+        const C: u8 = Flag::C as u8;
+
+        // The half-carry and parity flags depend on B and on the carry and subtract flags of each iteration.
+        assert_repeats!(inir, 0x0223, 0x1000, 0x34, PV);
+        assert_repeats!(indr, 0x1223, 0x1000, 0xF0, N | C);
+        assert_repeats!(otir, 0x1023, 0x10FE, 0x34, H | PV | C);
+        assert_repeats!(otdr, 0x1123, 0x1000, 0x90, H | N | C);
+    }
+
+    #[test]
+    fn in_port() {
+        let mut cpu = System::default();
+        cpu.registers[A] = 0x12;
+        cpu.registers[BC] = 0x1023;
+        cpu.bus.ports[0x23] = 0x80;
+
+        // Set the C flag to ensure that it is not cleared.
+        cpu.registers.set_flag(Flag::C, true);
+
+        // The variant with an immediate port number does not affect the flags.
+        run!(cpu.r#in(PortDirect(0x23), Some(RegisterImplied(A))));
+        assert_eq!(0x80, cpu.registers[A]);
+        assert_eq!(0x1224, cpu.registers[WZ]);
+        assert_eq!(Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        run!(cpu.r#in(PortIndirect(C), Some(RegisterImplied(D))));
+        assert_eq!(0x80, cpu.registers[D]);
+        assert_eq!(0x1024, cpu.registers[WZ]);
+        assert_eq!(Flag::S as u8 | Flag::C as u8, cpu.registers[F] & DOCUMENTED_FLAGS);
+
+        // The undocumented IN (C) only affects the flags.
+        cpu.bus.ports[0x23] = 0x00;
+        run!(cpu.r#in(PortIndirect(C), None));
+        assert_eq!(0x1023, cpu.registers[BC]);
+        assert_eq!(
+            Flag::Z as u8 | Flag::PV as u8 | Flag::C as u8,
+            cpu.registers[F] & DOCUMENTED_FLAGS
+        );
+    }
+
+    #[test]
+    fn out_port() {
+        let mut cpu = System::default();
+        cpu.registers[A] = 0x12;
+        cpu.registers[BC] = 0x10FF;
+        cpu.registers[D] = 0x34;
+
+        // The increment does not carry over to W in the variant with an immediate port number.
+        run!(cpu.out(RegisterImplied(A), PortDirect(0xFF)));
+        assert_eq!(0x12, cpu.bus.ports[0xFF]);
+        assert_eq!(0x1200, cpu.registers[WZ]);
+
+        run!(cpu.out(RegisterImplied(D), PortIndirect(C)));
+        assert_eq!(0x34, cpu.bus.ports[0xFF]);
+        assert_eq!(0x1100, cpu.registers[WZ]);
+
+        // The value of the undocumented OUT (C),0 depends on the model.
+        for (variant, value) in [(Z80Variant::NMOS, 0x00), (Z80Variant::CMOS, 0xFF)] {
+            cpu.variant = variant;
+            run!(cpu.out(OctetImplied(0), PortIndirect(C)));
+            assert_eq!(value, cpu.bus.ports[0xFF]);
+        }
+    }
 
     #[test]
     fn rotate_indexed_memory_and_register() {
