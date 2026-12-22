@@ -104,7 +104,7 @@ impl Machine {
                 self.pc8001.run_frame_with(|pc8001| {
                     let cycles = pc8001.elapsed_cycles();
                     let (motor, output) = (pc8001.is_tape_motor_on(), pc8001.tape_output());
-                    let input = recorder.advance((cycles - last) as u32, motor, output);
+                    let input = recorder.advance(cycles - last, motor, output);
                     pc8001.set_tape_input(input);
                     last = cycles;
                 });
@@ -470,7 +470,7 @@ mod tests {
             let mut machine =
                 Machine { pc8001, last_update: start, delay: 0.0, are_printers_new: [false; 2] };
 
-            let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::RATE; 4]));
+            let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::RATE.into(); 4]));
             recorder.set_mode(Mode::Play);
             // The power-on reset of the machine takes most of the first tenth of a second.
             machine.run_until(start + Duration::from_millis(100), Some(&mut recorder));
