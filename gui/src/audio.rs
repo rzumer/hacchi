@@ -19,13 +19,14 @@ struct Queue {
 }
 
 impl Queue {
-    /// The duration of the reserve, in seconds. It adds as much delay to the sound.
-    const RESERVE: f64 = 0.05;
+    /// The duration of the reserve, in seconds. It adds as much delay to the sound, but the host can take almost 100 ms
+    /// to update the windows when one is opened.
+    const RESERVE: f64 = 0.1;
     /// The longest duration that can wait, in seconds. Older samples are dropped beyond that, which happens if the host
     /// takes them more slowly than the machine makes them.
     const MAX_DURATION: f64 = 0.2;
     /// The duration of sound to keep in the queue in turbo mode, in seconds.
-    const COMPRESSED_DURATION: f64 = 0.1;
+    const COMPRESSED_DURATION: f64 = 0.15;
     /// The duration of the fade between two parts of the sound in turbo mode, in seconds.
     const FADE: f64 = 0.003;
 
@@ -170,11 +171,11 @@ mod tests {
     #[test]
     fn reserve() {
         let mut queue = Queue::default();
-        queue.push(&[1.0; 40], 1000);
+        queue.push(&[1.0; 90], 1000);
         assert_eq!(0.0, queue.pop());
         queue.push(&[1.0; 11], 1000);
-        let played: Vec<_> = (0..60).map(|_| queue.pop()).collect();
-        assert_eq!([vec![1.0; 50], vec![0.0; 10]].concat(), played);
+        let played: Vec<_> = (0..110).map(|_| queue.pop()).collect();
+        assert_eq!([vec![1.0; 100], vec![0.0; 10]].concat(), played);
 
         queue.push(&[1.0; 10], 1000);
         assert_eq!(0.0, queue.pop());
@@ -207,7 +208,8 @@ mod tests {
         }
 
         let duration = |value: f32| played.iter().filter(|sample| **sample == value).count();
-        assert!((180..=300).contains(&duration(1.0)), "{}", duration(1.0));
+        // The first sound also fills the queue.
+        assert!((180..=350).contains(&duration(1.0)), "{}", duration(1.0));
         assert!((90..=110).contains(&duration(2.0)), "{}", duration(2.0));
         assert!((8..=10).contains(&duration(3.0)), "{}", duration(3.0));
         let position = |value: f32| played.iter().position(|sample| *sample == value).unwrap();
@@ -218,9 +220,9 @@ mod tests {
     #[test]
     fn no_compression() {
         let mut queue = Queue::default();
-        let samples: Vec<_> = (0..90).map(|index| index as f32).collect();
+        let samples: Vec<_> = (0..140).map(|index| index as f32).collect();
         queue.push_compressed(&samples[..60], 1000);
         queue.push_compressed(&samples[60..], 1000);
-        assert_eq!(samples, (0..90).map(|_| queue.pop()).collect::<Vec<_>>());
+        assert_eq!(samples, (0..140).map(|_| queue.pop()).collect::<Vec<_>>());
     }
 }
