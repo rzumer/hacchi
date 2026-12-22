@@ -104,27 +104,6 @@ impl ExpansionChoice {
             }),
         }
     }
-
-    /// Returns the choice that gives an expansion of the machine.
-    pub fn of(expansion: Option<Expansion>) -> Self {
-        let count = |cards: &[Option<RamCard>]| cards.iter().flatten().count();
-        let unit = |unit| Self { unit, ..Self::default() };
-        match expansion {
-            None => Self::default(),
-            Some(Expansion::Pc8033) => unit(ExpansionUnit::Pc8033),
-            Some(Expansion::Pc8011 { memory_packs, .. }) => {
-                Self { pc8011: Pc8011Choice { memory_packs }, ..unit(ExpansionUnit::Pc8011) }
-            }
-            Some(Expansion::Pc8012 { ram_cards }) => Self {
-                pc8012: IoUnitChoice { ram_cards: count(&ram_cards) },
-                ..unit(ExpansionUnit::Pc8012)
-            },
-            Some(Expansion::Pc8013 { ram_cards, .. }) => Self {
-                pc8013: IoUnitChoice { ram_cards: 1 + count(&ram_cards) },
-                ..unit(ExpansionUnit::Pc8013)
-            },
-        }
-    }
 }
 
 #[cfg(test)]
@@ -142,7 +121,6 @@ mod tests {
         ram_cards[0] = Some(RamCard::bank(1));
         let expected = Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards };
         assert_eq!(Some(expected), choice.expansion());
-        assert_eq!(choice, ExpansionChoice::of(Some(expected)));
     }
 
     /// A PC-8011 has up to two PC-8006, and starts in mode 0.
@@ -154,6 +132,5 @@ mod tests {
         let expected =
             Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 2 };
         assert_eq!(Some(expected), choice.expansion());
-        assert_eq!(choice, ExpansionChoice::of(Some(expected)));
     }
 }

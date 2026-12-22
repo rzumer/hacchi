@@ -29,6 +29,9 @@ pub struct Emulator {
     pub machine: Option<Machine>,
     /// The hardware of the machine that stays the same while it runs.
     configuration: Configuration,
+    /// The unit on the expansion bus that the user has chosen, and what each of the other ones contains if it is
+    /// chosen again.
+    expansion: ExpansionChoice,
     peripherals: Peripherals,
     pub is_paused: bool,
     /// Whether the machine is in turbo mode, which runs it as fast as the host allows.
@@ -73,6 +76,7 @@ impl Emulator {
                 ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
                 expansion: settings.expansion.expansion(),
             },
+            expansion: settings.expansion,
             peripherals: Peripherals {
                 has_printer: settings.has_printer,
                 printer: settings.printer,
@@ -107,7 +111,7 @@ impl Emulator {
             printer: self.peripherals.printer,
             has_cassette: self.peripherals.has_cassette,
             has_32_kb: self.configuration.ram == Ram::Kb32,
-            expansion: ExpansionChoice::of(self.configuration.expansion),
+            expansion: self.expansion,
             has_disk_unit: self.peripherals.has_disk_unit,
             disk_unit_rom: path(Kind::DiskUnit),
             expansion_rom: path(Kind::ExpansionRom),
@@ -132,7 +136,7 @@ impl Emulator {
         SettingsDraft {
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
             ram: self.configuration.ram,
-            expansion: ExpansionChoice::of(self.configuration.expansion),
+            expansion: self.expansion,
             peripherals: self.peripherals,
         }
     }
@@ -162,6 +166,7 @@ impl Emulator {
             Configuration { ram: draft.ram, expansion: draft.expansion.expansion() };
         is_changed |= configuration != self.configuration;
         self.configuration = configuration;
+        self.expansion = draft.expansion;
         // N-BASIC and DISK BASIC only set up the disk unit when they start, so the machine must restart if it changes.
         let (old, new) = (self.peripherals, draft.peripherals);
         is_changed |= new.has_disk_unit != old.has_disk_unit
@@ -603,6 +608,7 @@ mod tests {
         draft.ram = Ram::Kb32;
         draft.expansion.unit = ExpansionUnit::Pc8013;
         draft.expansion.pc8013 = IoUnitChoice { ram_cards: 3 };
+        draft.expansion.pc8011.memory_packs = 2;
         draft.peripherals = Peripherals {
             has_printer: true,
             printer: printer::Model::Pc8023A_C.into(),
