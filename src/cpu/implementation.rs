@@ -633,14 +633,17 @@ impl Z80 {
         if let RegisterPairImplied(pair) = destination {
             let (a, b) = (self.registers[pair], self.read_doublet(source));
             let (sum, carry) = a.carrying_add(b, carry);
+            let (high, low) = pair.to_single_register_types();
 
-            // The operation spans two internal machine cycles of 4 and 3 clock cycles, respectively. Unlike in ADD,
-            // both octets are written at the end of the second one, as the difference is not externally visible.
+            // Split the octet operations as in ADD.
             self.internal_cycle(2).await;
             self.registers[WZ] = a.wrapping_add(1);
-            self.extend_machine_cycle(2).await;
+            self.extend_machine_cycle(1).await;
+            self.registers[low] = sum as u8;
+            self.extend_machine_cycle(1).await;
+
             self.internal_cycle(3).await;
-            self.registers[pair] = sum;
+            self.registers[high] = (sum >> 8) as u8;
 
             // The flags are those of the high octets, except for the zero flag.
             let [a, b, high] = [a, b, sum].map(|value| (value >> 8) as u8);
@@ -667,14 +670,17 @@ impl Z80 {
         if let RegisterPairImplied(pair) = destination {
             let (a, b) = (self.registers[pair], self.read_doublet(source));
             let (difference, borrow) = a.borrowing_sub(b, borrow);
+            let (high, low) = pair.to_single_register_types();
 
-            // The operation spans two internal machine cycles of 4 and 3 clock cycles, respectively. Unlike in ADD,
-            // both octets are written at the end of the second one, as the difference is not externally visible.
+            // Split the octet operations as in ADD.
             self.internal_cycle(2).await;
             self.registers[WZ] = a.wrapping_add(1);
-            self.extend_machine_cycle(2).await;
+            self.extend_machine_cycle(1).await;
+            self.registers[low] = difference as u8;
+            self.extend_machine_cycle(1).await;
+
             self.internal_cycle(3).await;
-            self.registers[pair] = difference;
+            self.registers[high] = (difference >> 8) as u8;
 
             // The flags are those of the high octets, except for the zero flag.
             let [a, b, high] = [a, b, difference].map(|value| (value >> 8) as u8);
@@ -744,20 +750,14 @@ impl Z80 {
         }
 
         if let ProgramCounterRelative(_) = source {
-            // 5T internal machine cycle for displacement computation.
-            self.internal_cycle(5).await;
-            self.registers[WZ] = value;
+            self.load_effective_address(value, None).await;
         }
 
         self.registers[PC] = value;
     }
 
     pub async fn djnz(&mut self, source: Operand) {
-        // B is decremented without affecting flags.
-        // Technically, the decrement operation is part of the
-        // operand read machine cycle, but it is not timing-sensitive.
-        self.registers[B] = self.registers[B].wrapping_sub(1);
-
+        // B was decremented before the operand was fetched.
         if self.registers[B] != 0 {
             self.jp(source, None).await;
         }
@@ -2657,32 +2657,27 @@ mod tests {
     #[test]
     fn djnz() {
         let mut cpu = System::default();
-        cpu.registers[A] = 0;
-        cpu.registers[B] = 3;
+        cpu.bus.memory[..5].copy_from_slice(&[0x10, 0x01, 0x00, 0x10, 0x01]); // DJNZ 3; NOP; DJNZ 6
+        cpu.registers[B] = 2;
 
-        while cpu.registers[B] > 1 {
-            run!(cpu.djnz(ProgramCounterRelative(1)));
-            cpu.registers[A] += 1;
+        cpu.step();
+        assert_eq!(1, cpu.registers[B]);
+        assert_eq!(3, cpu.registers[PC]);
+        assert_eq!(0, cpu.registers[F]);
 
-            assert_eq!(3 - cpu.registers[B] as u16, cpu.registers[PC]);
-            assert_eq!(3 - cpu.registers[B], cpu.registers[A]);
-            assert_eq!(0, cpu.registers[F]);
-        }
-
-        run!(cpu.djnz(ProgramCounterRelative(1)));
-        assert_eq!(2, cpu.registers[PC]);
-        assert_eq!(2, cpu.registers[A]);
+        cpu.step();
         assert_eq!(0, cpu.registers[B]);
+        assert_eq!(5, cpu.registers[PC]);
         assert_eq!(0, cpu.registers[F]);
     }
 
     #[test]
     fn djnz_with_overflow() {
         let mut cpu = System::default();
-        cpu.registers[B] = 2;
-        cpu.registers[PC] = 0xFFFE;
+        cpu.registers[PC] = 0xFFFC;
+        cpu.bus.memory[0xFFFC..0xFFFE].copy_from_slice(&[0x10, 0x05]);
 
-        run!(cpu.djnz(ProgramCounterRelative(5)));
+        cpu.step();
 
         assert_eq!(3, cpu.registers[PC]);
     }
@@ -2690,10 +2685,9 @@ mod tests {
     #[test]
     fn djnz_with_underflow() {
         let mut cpu = System::default();
-        cpu.registers[B] = 2;
-        cpu.registers[PC] = 1;
+        cpu.bus.memory[..2].copy_from_slice(&[0x10, 0xFA]);
 
-        run!(cpu.djnz(ProgramCounterRelative(-5)));
+        cpu.step();
 
         assert_eq!(0xFFFC, cpu.registers[PC]);
     }
