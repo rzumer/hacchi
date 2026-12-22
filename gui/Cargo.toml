@@ -17,6 +17,7 @@ bytemuck = { version = "1.25", features = ["derive"] }
 cpal = "0.18.2"
 flate2 = "1.1"
 hacchi = { path = "..", features = ["state"] }
+hound = "3.5"
 pollster = "1.0"
 rfd = "0.18"
 serde = { version = "1.0", features = ["derive"] }

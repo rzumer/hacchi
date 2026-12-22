@@ -9,6 +9,7 @@ mod autosave;
 mod cassette;
 mod crt;
 mod disks;
+mod drive_sounds;
 mod emulator;
 mod expansion;
 mod files;

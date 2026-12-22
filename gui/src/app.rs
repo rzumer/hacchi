@@ -361,14 +361,22 @@ impl App {
                     }
                 });
                 let has_sound = self.emulator.has_audio() && !self.emulator.is_muted;
-                ui.add_enabled_ui(has_sound, |ui| {
-                    ui.menu_button("Printer sound", |ui| {
-                        for (volume, label) in [(0, "Off"), (25, "25%"), (50, "50%"), (100, "100%")]
-                        {
-                            ui.radio_value(&mut self.emulator.printer_volume, volume, label);
-                        }
+                let has_drive_sound = has_sound && self.emulator.has_drive_sounds();
+                let sounds = [
+                    ("Printer sound", has_sound, &mut self.emulator.printer_volume),
+                    ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
+                ];
+                for (name, is_enabled, volume) in sounds {
+                    ui.add_enabled_ui(is_enabled, |ui| {
+                        ui.menu_button(name, |ui| {
+                            for (percentage, label) in
+                                [(0, "Off"), (25, "25%"), (50, "50%"), (100, "100%")]
+                            {
+                                ui.radio_value(volume, percentage, label);
+                            }
+                        });
                     });
-                });
+                }
                 ui.separator();
                 if ui.button("Quit").clicked() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
