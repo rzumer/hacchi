@@ -323,12 +323,19 @@ impl Program {
     /// Compiles the fragment shader whose source and type of uniforms are given, to draw in targets of the given
     /// formats.
     fn new<U: Pod>(device: &wgpu::Device, source: &str, formats: &[TextureFormat]) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let source = format!("{VERTEX_SHADER}\n{COMMON_SHADER}\n{source}");
+        let descriptor = wgpu::ShaderModuleDescriptor {
             label: None,
-            source: wgpu::ShaderSource::Wgsl(
-                format!("{VERTEX_SHADER}\n{COMMON_SHADER}\n{source}").into(),
-            ),
-        });
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        };
+        // By default, wgpu counts the iterations of each loop to stop those that would never end, which makes a tube
+        // take up to 1.4 times as long to draw on an integrated graphics card.
+        let checks = wgpu::ShaderRuntimeChecks {
+            force_loop_bounding: false,
+            ..wgpu::ShaderRuntimeChecks::checked()
+        };
+        // SAFETY: all the loops of the shaders count up to a bound that they do not change.
+        let module = unsafe { device.create_shader_module_trusted(descriptor, checks) };
         let targets: Vec<_> = formats.iter().map(|format| Some((*format).into())).collect();
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
