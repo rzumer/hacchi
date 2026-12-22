@@ -1,8 +1,9 @@
 //! A clock-edge-precise Z80 CPU emulator.
 //!
 //! The CPU only interacts with the rest of the system through its pins. It is implemented with asynchronous functions
-//! that are suspended until the next clock edge. [`Z80::step`] runs an instruction to completion, along with the devices
-//! that surround the CPU, whereas an [`EdgeSteppedZ80`] is driven one edge at a time.
+//! that are suspended until the machine cycles that they request are complete. [`Z80::step`] runs an instruction to
+//! completion, along with the devices that surround the CPU, whereas an [`EdgeSteppedZ80`] is driven one edge at a
+//! time.
 
 mod bus;
 mod edge_stepped;

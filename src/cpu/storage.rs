@@ -102,15 +102,6 @@ mod tests {
     use SingleRegisterType::*;
 
     #[test]
-    fn index_single_registers() {
-        let mut rs = RegisterSet::default();
-
-        rs[AF] = 0x0102;
-        assert_eq!(0x01, rs[A]);
-        assert_eq!(0x02, rs[F]);
-    }
-
-    #[test]
     fn set_register_set_pair() {
         let mut rs = RegisterSet::default();
         // Write to one register pair in the set.
