@@ -79,7 +79,7 @@ use crate::cpu::{EdgeSteppedZ80, Z80Variant, Z80};
 use crate::disk::{Density, Drive, TrackByte};
 use crate::fdc::{DriveSet, Upd765a};
 use crate::ppi::{Access, Port, I8255};
-use crate::printer::{self, Pc8023};
+use crate::printer::Pc8023;
 use std::cell::Ref;
 use std::mem;
 
@@ -310,13 +310,13 @@ impl Pc8031 {
     }
 
     /// Connects a printer to the printer port.
-    pub fn connect_printer(&mut self, configuration: printer::Configuration) {
-        self.printer = Some(Pc8023::new(configuration));
+    pub fn connect_printer(&mut self, printer: Pc8023) {
+        self.printer = Some(printer);
     }
 
-    /// Disconnects the printer, along with what it has yet to print.
-    pub fn disconnect_printer(&mut self) {
-        self.printer = None;
+    /// Disconnects the printer, if any, and returns it with what it has yet to print.
+    pub fn disconnect_printer(&mut self) -> Option<Pc8023> {
+        self.printer.take().map(Pc8023::unplugged)
     }
 
     /// Returns the printer, if one is connected, in order to take what it has printed and to press its switches.

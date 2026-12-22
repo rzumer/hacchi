@@ -4,7 +4,7 @@ use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{Density, Disk, Id, Sector, Track};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::ppi::Port;
-use hacchi::printer::{self, Shape};
+use hacchi::printer::{Pc8023, Shape};
 
 /// The host's side of the cable, which talks to the firmware of a unit with the handshake of its 8255s, as the
 /// firmware of the PC-8031-2W receives bytes (06D9) and sends them (070F).
@@ -96,7 +96,7 @@ impl Host {
 #[ignore]
 fn printer_from_the_host() {
     let mut host = Host::new();
-    host.unit.connect_printer(printer::Configuration::default());
+    host.unit.connect_printer(Pc8023::new(Default::default()));
 
     #[rustfmt::skip]
     let mut program = vec![

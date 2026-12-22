@@ -431,13 +431,13 @@ impl Emulator {
         self.power_on_time.is_none()
     }
 
-    /// Starts the machine from its initial state. The disk unit has a power supply of its own, so that it stays as it
-    /// is, with its disks.
+    /// Starts the machine from its initial state. The disk unit and the printers have power supplies of their own, so
+    /// that they stay as they are, with their disks and their paper.
     fn power_on(&mut self) {
-        let disk_unit = self.machine.as_mut().and_then(Machine::take_disk_unit);
+        let old = self.machine.take();
         self.machine = Machine::new(&self.roms, self.configuration, Instant::now());
-        if let (Some(machine), Some(unit)) = (&mut self.machine, disk_unit) {
-            machine.connect_disk_unit(unit);
+        if let (Some(machine), Some(old)) = (&mut self.machine, old) {
+            machine.take_peripherals(old);
         }
         if let (Some(machine), Some(audio)) = (&mut self.machine, &self.audio) {
             machine.set_sample_rate(audio.sample_rate());
@@ -593,6 +593,7 @@ impl Emulator {
 mod tests {
     use super::*;
     use crate::expansion::{ExpansionUnit, IoUnitChoice};
+    use crate::machine::PrinterSwitch;
     use crate::roms::N_BASIC_SIZE;
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
@@ -725,6 +726,39 @@ mod tests {
         apply(&mut emulator, &other);
         apply(&mut emulator, &draft);
         assert!(state == emulator.machine.as_mut().unwrap().save_state());
+    }
+
+    /// The printers stay turned on when the machine is turned off, and when another disk unit takes the place of the
+    /// one that a printer is connected to. A printer that was just turned on is selected, unlike these.
+    #[test]
+    fn printers_with_their_own_power() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        let mut draft = emulator.settings_draft();
+        draft.peripherals.has_printer = true;
+        draft.peripherals.has_disk_unit_printer = true;
+        assert!(emulator.apply_settings(&draft));
+        let machine = emulator.machine.as_mut().unwrap();
+        for port in PrinterPort::ALL {
+            machine.press_printer_switch(port, PrinterSwitch::Select);
+        }
+
+        let are_selected = |emulator: &mut Emulator| {
+            let machine = emulator.machine.as_mut().unwrap();
+            PrinterPort::ALL.map(|port| machine.is_printer_selected(port))
+        };
+        emulator.power_on();
+        assert_eq!([Some(false), Some(false)], are_selected(&mut emulator));
+        draft.ram = Ram::Kb32;
+        assert!(emulator.apply_settings(&draft));
+        assert_eq!([Some(false), Some(false)], are_selected(&mut emulator));
+        draft.peripherals.disk_unit_model = Model::Pc8031;
+        assert!(emulator.apply_settings(&draft));
+        assert_eq!([Some(false), Some(false)], are_selected(&mut emulator));
+
+        draft.peripherals.printer.has_slashed_zero = false;
+        assert!(emulator.apply_settings(&draft));
+        assert_eq!([Some(true), Some(false)], are_selected(&mut emulator));
     }
 
     /// A disk unit is connected to the expansion unit once its firmware is chosen, and stays as it is when the machine

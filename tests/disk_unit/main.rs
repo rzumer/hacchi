@@ -3,7 +3,7 @@ mod firmware;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
 use hacchi::ppi::Port;
-use hacchi::printer::{self, Shape};
+use hacchi::printer::{Pc8023, Shape};
 
 /// Returns a unit that runs the given program from address 0, until it reaches the end of it.
 fn run(program: &[u8]) -> Pc8031 {
@@ -94,7 +94,7 @@ fn printer() {
     let mut rom = [0xFF; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
     let mut unit = Pc8031::new(&rom, Model::default(), false);
-    unit.connect_printer(printer::Configuration::default());
+    unit.connect_printer(Pc8023::new(Default::default()));
     let mut shapes = Vec::new();
     // Printing the line takes well under a second.
     for _ in 0..8_000_000 {

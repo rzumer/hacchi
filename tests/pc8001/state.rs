@@ -61,12 +61,12 @@ fn restored_machine() {
 /// A printer that is connected to the machine is part of its state, with its configuration.
 #[test]
 fn printer() {
-    use hacchi::printer::{Configuration, Country, Model};
+    use hacchi::printer::{Configuration, Country, Model, Pc8023};
 
     let british = Configuration { country: Country::UnitedKingdom, ..Model::Pc8023A_C.into() };
     for configuration in [Configuration::default(), british] {
         let mut machine = busy_machine();
-        machine.connect_printer(configuration);
+        machine.connect_printer(Pc8023::new(configuration));
         run(&mut machine, 1000);
         let mut other = busy_machine();
         assert_eq!(Ok(()), other.load_state(&machine.save_state()));
