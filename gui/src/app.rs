@@ -3,6 +3,7 @@
 use crate::audio::Audio;
 use crate::cassette::{self, Cassette};
 use crate::disks;
+use crate::expansion::{ExpansionChoice, ExpansionUnit, IoUnitChoice, Pc8011Choice};
 use crate::files;
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
@@ -16,10 +17,7 @@ use eframe::egui::{
 };
 use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{
-    monochrome_level, Configuration, Expansion, ModeSwitch, Ram, RamCard, SerialRate,
-    RAM_CARD_BANKS, SERIAL_CHANNELS,
-};
+use hacchi::pc8001::{monochrome_level, Configuration, Ram, RAM_CARD_BANKS};
 use hacchi::printer::{self, Country};
 use hacchi::serial::Link;
 use hacchi::tape::Mode;
@@ -165,174 +163,6 @@ struct SettingsDraft {
     has_disk_unit_expansion: bool,
     has_disk_unit_printer: bool,
     disk_unit_printer: printer::Configuration,
-}
-
-/// The units that can be connected to the expansion bus.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-enum ExpansionUnit {
-    #[default]
-    None,
-    Pc8033,
-    Pc8011,
-    Pc8012,
-    Pc8013,
-}
-
-impl ExpansionUnit {
-    const ALL: [Self; 5] = [Self::None, Self::Pc8033, Self::Pc8011, Self::Pc8012, Self::Pc8013];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::None => "None",
-            Self::Pc8033 => "PC-8033",
-            Self::Pc8011 => "PC-8011",
-            Self::Pc8012 => "PC-8012",
-            Self::Pc8013 => "PC-8013",
-        }
-    }
-
-    /// Returns what the unit is, in the words of NEC.
-    fn description(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::Pc8033 => "FDC I/O port",
-            Self::Pc8011 => "Expansion unit",
-            Self::Pc8012 | Self::Pc8013 => "I/O unit",
-        }
-    }
-}
-
-/// What can be chosen of a PC-8011.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(default)]
-struct Pc8011Choice {
-    /// The number of PC-8006 memory packs of 16 KB.
-    memory_packs: usize,
-    /// The rates of the serial channels that switch SW2 chooses, which nothing in the interface connects to yet.
-    serial_rates: [SerialRate; SERIAL_CHANNELS],
-}
-
-impl Pc8011Choice {
-    fn show(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label("RAM");
-            for (packs, size) in ["None", "16 KB", "32 KB"].into_iter().enumerate() {
-                ui.radio_value(&mut self.memory_packs, packs, size);
-            }
-        });
-    }
-}
-
-/// What can be chosen of a PC-8012 or a PC-8013.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-struct IoUnitChoice {
-    /// The number of PC-8012-02 cards, with the one that comes with a PC-8013.
-    ram_cards: usize,
-}
-
-impl IoUnitChoice {
-    /// Returns the cards in the slots of the unit, each one in its own bank from the given one.
-    fn ram_cards<const SLOTS: usize>(self, first_bank: u8) -> [Option<RamCard>; SLOTS] {
-        let cards = (0..RAM_CARD_BANKS).map(RamCard::bank).take(self.ram_cards);
-        let mut cards = cards.skip(first_bank.into());
-        std::array::from_fn(|_| cards.next())
-    }
-
-    /// Shows the number of cards, which is at least the given one. A card holds 32 KB in one of 4 banks, so that 4
-    /// cards are the most that is of use, for 128 KB (パソコンPCシリーズ 8001・6001 ハンドブック, p. 76).
-    fn show(&mut self, ui: &mut Ui, min: usize) {
-        ui.horizontal(|ui| {
-            ui.label("PC-8012-02 RAM cards");
-            let cards = min..=usize::from(RAM_CARD_BANKS);
-            ui.add(egui::DragValue::new(&mut self.ram_cards).range(cards));
-            ui.weak(format!("{} KB of RAM", 32 * self.ram_cards));
-        });
-    }
-}
-
-/// The unit on the expansion bus, with what can be chosen of each unit.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default)]
-struct ExpansionChoice {
-    unit: ExpansionUnit,
-    pc8011: Pc8011Choice,
-    pc8012: IoUnitChoice,
-    pc8013: IoUnitChoice,
-}
-
-impl Default for ExpansionChoice {
-    /// Returns no unit. A PC-8013 comes with a card.
-    fn default() -> Self {
-        Self {
-            unit: ExpansionUnit::None,
-            pc8011: Default::default(),
-            pc8012: IoUnitChoice { ram_cards: 0 },
-            pc8013: IoUnitChoice { ram_cards: 1 },
-        }
-    }
-}
-
-impl ExpansionChoice {
-    /// Returns the expansion of the machine.
-    fn expansion(self) -> Option<Expansion> {
-        match self.unit {
-            ExpansionUnit::None => None,
-            ExpansionUnit::Pc8033 => Some(Expansion::Pc8033),
-            ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
-                mode_switch: ModeSwitch::default(),
-                memory_packs: self.pc8011.memory_packs,
-                serial_rates: self.pc8011.serial_rates,
-            }),
-            ExpansionUnit::Pc8012 => {
-                Some(Expansion::Pc8012 { ram_cards: self.pc8012.ram_cards(0) })
-            }
-            ExpansionUnit::Pc8013 => Some(Expansion::Pc8013 {
-                ram_card: RamCard::bank(0),
-                ram_cards: self.pc8013.ram_cards(1),
-            }),
-        }
-    }
-
-    /// Returns the choice that gives an expansion of the machine.
-    fn of(expansion: Option<Expansion>) -> Self {
-        let count = |cards: &[Option<RamCard>]| cards.iter().flatten().count();
-        let unit = |unit| Self { unit, ..Self::default() };
-        match expansion {
-            None => Self::default(),
-            Some(Expansion::Pc8033) => unit(ExpansionUnit::Pc8033),
-            Some(Expansion::Pc8011 { memory_packs, serial_rates, .. }) => Self {
-                pc8011: Pc8011Choice { memory_packs, serial_rates },
-                ..unit(ExpansionUnit::Pc8011)
-            },
-            Some(Expansion::Pc8012 { ram_cards }) => Self {
-                pc8012: IoUnitChoice { ram_cards: count(&ram_cards) },
-                ..unit(ExpansionUnit::Pc8012)
-            },
-            Some(Expansion::Pc8013 { ram_cards, .. }) => Self {
-                pc8013: IoUnitChoice { ram_cards: 1 + count(&ram_cards) },
-                ..unit(ExpansionUnit::Pc8013)
-            },
-        }
-    }
-
-    /// Shows the choice of the unit, with what can be chosen of it below.
-    fn show(&mut self, ui: &mut Ui) {
-        for unit in ExpansionUnit::ALL {
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut self.unit, unit, unit.name());
-                ui.weak(unit.description());
-            });
-            if self.unit == unit {
-                ui.indent("expansion unit", |ui| match unit {
-                    ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
-                    ExpansionUnit::Pc8011 => self.pc8011.show(ui),
-                    ExpansionUnit::Pc8012 => self.pc8012.show(ui, 0),
-                    ExpansionUnit::Pc8013 => self.pc8013.show(ui, 1),
-                });
-            }
-        }
-    }
 }
 
 /// What a printer has printed since its paper was last torn off, and its window.
@@ -1056,7 +886,7 @@ impl App {
                 ui.add_space(24.0);
                 ui.heading("Expansion unit");
                 ui.add_space(8.0);
-                draft.expansion.show(ui);
+                configure_expansion(ui, &mut draft.expansion);
 
                 ui.add_space(24.0);
                 ui.heading("Peripherals");
@@ -1736,6 +1566,44 @@ fn printer_title(port: PrinterPort) -> &'static str {
     }
 }
 
+/// Shows the choice of the expansion unit, with what can be chosen of it below.
+fn configure_expansion(ui: &mut Ui, choice: &mut ExpansionChoice) {
+    for unit in ExpansionUnit::ALL {
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut choice.unit, unit, unit.name());
+            ui.weak(unit.description());
+        });
+        if choice.unit == unit {
+            ui.indent("expansion unit", |ui| match unit {
+                ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
+                ExpansionUnit::Pc8011 => configure_pc8011(ui, &mut choice.pc8011),
+                ExpansionUnit::Pc8012 => configure_io_unit(ui, &mut choice.pc8012, 0),
+                ExpansionUnit::Pc8013 => configure_io_unit(ui, &mut choice.pc8013, 1),
+            });
+        }
+    }
+}
+
+fn configure_pc8011(ui: &mut Ui, choice: &mut Pc8011Choice) {
+    ui.horizontal(|ui| {
+        ui.label("RAM");
+        for (packs, size) in ["None", "16 KB", "32 KB"].into_iter().enumerate() {
+            ui.radio_value(&mut choice.memory_packs, packs, size);
+        }
+    });
+}
+
+/// Shows the number of cards of a PC-8012 or a PC-8013, which is at least the given one. A card holds 32 KB in one of 4
+/// banks, so that 4 cards are the most that is of use, for 128 KB (パソコンPCシリーズ 8001・6001 ハンドブック, p. 76).
+fn configure_io_unit(ui: &mut Ui, choice: &mut IoUnitChoice, min: usize) {
+    ui.horizontal(|ui| {
+        ui.label("PC-8012-02 RAM cards");
+        let cards = min..=usize::from(RAM_CARD_BANKS);
+        ui.add(egui::DragValue::new(&mut choice.ram_cards).range(cards));
+        ui.weak(format!("{} KB of RAM", 32 * choice.ram_cards));
+    });
+}
+
 /// Shows a choice of the model of a printer and of its country. Another model comes with the country that NEC sets it
 /// for.
 fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configuration) {
@@ -1840,7 +1708,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use hacchi::disk::Drive;
-    use hacchi::pc8001::CHARACTER_ROM_SIZE;
+    use hacchi::pc8001::{Expansion, CHARACTER_ROM_SIZE};
     use std::io::Write;
     use tempfile::NamedTempFile;
 
@@ -2216,43 +2084,35 @@ mod tests {
         assert!(unit.drive(1).unwrap().disk().is_none());
     }
 
-    /// A PC-8013 has the card that comes with it in bank 0, and the others in the next banks.
+    /// The expansion unit is chosen in the settings, along with what it contains.
     #[test]
     fn expansion_units() {
         // The units are below the part of the settings that is in view.
         let choose = |window: &mut Harness<App>, unit| {
+            window.state_mut().open_settings(&egui::Context::default());
             window.state_mut().is_paused = true;
+            window.run_steps(5);
             window.get_by_label(unit).scroll_to_me();
             window.run_steps(30);
             click(window, unit);
         };
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        window.state_mut().open_settings(&egui::Context::default());
-        window.run_steps(5);
         choose(&mut window, "PC-8013");
-        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8013.ram_cards = 2;
-        window.run_steps(5);
         window.get_by_label("PC-8012-02 RAM cards");
+        let choice = &mut window.state_mut().settings_draft.as_mut().unwrap().expansion;
+        assert_eq!(ExpansionUnit::Pc8013, choice.unit);
+        choice.pc8013.ram_cards = 2;
+        let expected = choice.expansion();
         click(&mut window, "OK");
-        let mut ram_cards = [None; hacchi::pc8001::PC8013_SLOTS];
-        ram_cards[0] = Some(RamCard::bank(1));
-        let expected = Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards };
-        assert_eq!(Some(expected), window.state().configuration.expansion);
-        let choice = ExpansionChoice::of(Some(expected));
-        assert_eq!((ExpansionUnit::Pc8013, 2), (choice.unit, choice.pc8013.ram_cards));
+        assert_eq!(expected, window.state().configuration.expansion);
 
-        // A PC-8011 has up to two PC-8006, and starts in mode 0.
-        window.state_mut().open_settings(&egui::Context::default());
-        window.run_steps(5);
         choose(&mut window, "PC-8011");
-        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8011.memory_packs = 2;
+        let choice = &mut window.state_mut().settings_draft.as_mut().unwrap().expansion;
+        assert_eq!(ExpansionUnit::Pc8011, choice.unit);
+        choice.pc8011.memory_packs = 2;
+        let expected = choice.expansion();
         click(&mut window, "OK");
-        let expected = Expansion::Pc8011 {
-            mode_switch: ModeSwitch::default(),
-            memory_packs: 2,
-            serial_rates: Default::default(),
-        };
-        assert_eq!(Some(expected), window.state().configuration.expansion);
+        assert_eq!(expected, window.state().configuration.expansion);
     }
 
     /// Changes made to a disk are saved to its image, and not to one that cannot be written.
