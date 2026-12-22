@@ -260,9 +260,11 @@ impl Z80 {
             };
         }
 
+        // A reset that begins during the fetch turns HALT off before it aborts the instruction.
+        let is_halted = self.pins.halt.get();
         let opcode = self.opcode_fetch_cycle(self.registers[PC]).await;
 
-        if self.pins.halt.get() || self.nmi_ack {
+        if is_halted || self.nmi_ack {
             // While the CPU is halted, and during an NMI response, opcodes are fetched but ignored.
             0x00
         } else {

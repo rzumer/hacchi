@@ -331,7 +331,7 @@ fn test_halt() {
     );
 }
 
-/// The RESET line is sampled on every rising edge, and all outputs are inactive from the falling edge of the following
+/// The RESET line is sampled on every rising edge, and the instruction is aborted on the falling edge of the following
 /// clock cycle. The first opcode is fetched two clock cycles after the line is found to be inactive.
 #[test]
 fn test_reset() {
@@ -346,6 +346,78 @@ fn test_reset() {
         RFSH   __   __   ##   ##   __   __   __   __   __   __   __   __   __   ##   ##
         ",
     );
+}
+
+/// An opcode fetch is completed if the RESET line is first found to be active during its second clock cycle.
+#[test]
+fn test_reset_during_opcode_fetch() {
+    check(
+        &mut system(&[0x00]), // NOP
+        "
+               T1   T2   T3   T4   Tx   Tx   T1   T2   T3   T4
+        RESET  _#   ##   ##   #_   __   __   __   __   __   __
+        A      0000 0000 4000 4000 4000 4000 0000 0000 0000 0000
+        M1     ##   ##   __   __   __   __   ##   ##   __   __
+        MREQ   _#   ##   _#   #_   __   __   _#   ##   _#   #_
+        RD     _#   ##   __   __   __   __   _#   ##   __   __
+        RFSH   __   __   ##   ##   __   __   __   __   ##   ##
+        ",
+    );
+}
+
+/// A machine cycle that has yet to begin when the RESET line is sampled does so as a memory read cycle, whatever it was
+/// meant to do. Here, it is one that does not use the bus.
+#[test]
+fn test_reset_before_internal_cycle() {
+    check(
+        &mut system(&[0x09]), // ADD HL, BC
+        "
+               T1   T2   T3   T4   T1   Tx   Tx   Tx   T1   T2
+        RESET  __   __   _#   ##   ##   #_   __   __   __   __
+        M1     ##   ##   __   __   __   __   __   __   ##   ##
+        MREQ   _#   ##   _#   #_   _#   #_   __   __   _#   ##
+        RD     _#   ##   __   __   _#   #_   __   __   _#   ##
+        RFSH   __   __   ##   ##   __   __   __   __   __   __
+        ",
+    );
+}
+
+/// An I/O cycle does not activate IORQ if the RESET line is found to be active during its first clock cycle.
+#[test]
+fn test_reset_during_io_write() {
+    check(
+        &mut system(&[0xD3, 0x34]), // OUT (0x34), A
+        "
+               T1   T2   T3   T4   T1   T2   T3   T1   Tx   Tx   Tx   Tx   T1   T2
+        RESET  __   __   __   __   __   __   _#   ##   ##   #_   __   __   __   __
+        M1     ##   ##   __   __   __   __   __   __   __   __   __   __   ##   ##
+        MREQ   _#   ##   _#   #_   _#   ##   #_   __   __   __   __   __   _#   ##
+        IORQ   __   __   __   __   __   __   __   __   __   __   __   __   __   __
+        RD     _#   ##   __   __   _#   ##   #_   __   __   __   __   __   _#   ##
+        WR     __   __   __   __   __   __   __   __   __   __   __   __   __   __
+        RFSH   __   __   ##   ##   __   __   __   __   __   __   __   __   __   __
+        ",
+    );
+}
+
+/// The HALT line is released before the instruction is aborted, but the opcode that follows is still not executed.
+#[test]
+fn test_reset_while_halted() {
+    let mut cpu = system(&[0x76, 0x3C]); // HALT; INC A
+    cpu.registers[A] = 0x56;
+    check(
+        &mut cpu,
+        "
+               T1   T2   T3   T4   T1   T2   T3   T4   T1   Tx   Tx   Tx   T1
+        RESET  __   __   __   __   __   __   _#   ##   ##   #_   __   __   __
+        M1     ##   ##   __   __   ##   ##   __   __   ##   __   __   __   ##
+        MREQ   _#   ##   _#   #_   _#   ##   _#   #_   _#   #_   __   __   _#
+        RD     _#   ##   __   __   _#   ##   __   __   _#   #_   __   __   _#
+        RFSH   __   __   ##   ##   __   __   ##   ##   __   __   __   __   __
+        HALT   __   __   __   _#   ##   ##   ##   #_   __   __   __   __   __
+        ",
+    );
+    assert_eq!(0x56, cpu.registers[A]);
 }
 
 /// Only some of the registers are affected by a reset. A memory write cycle takes place if it has reached T2 when
@@ -408,7 +480,7 @@ fn test_reset_during_wait() {
         WAIT   ##   ##   ##   ##   ##   ##   ##   ##   ##   ##
         RESET  __   __   _#   ##   ##   #_   __   __   __   __
         A      0000 0000 0000 0000 0000 0000 0000 0000 0000 0000
-        M1     ##   ##   ##   ##   #_   __   __   __   ##   ##
+        M1     ##   ##   ##   ##   ##   __   __   __   ##   ##
         MREQ   _#   ##   ##   ##   #_   __   __   __   _#   ##
         RD     _#   ##   ##   ##   #_   __   __   __   _#   ##
         ",

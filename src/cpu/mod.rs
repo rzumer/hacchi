@@ -118,19 +118,8 @@ impl Z80 {
     /// registers, and deactivates all outputs. Other registers are not affected: The Undocumented Z80 Documented states
     /// that AF and SP are also set to 0xFFFF, but they are preserved in a simulation of the Visual 6502 project's netlist.
     pub fn reset(&mut self) {
-        self.registers[RegisterPairType::PC] = 0x0000;
-        self.registers[RegisterPairType::IR] = 0x0000;
-        self.interrupt_mode = 0;
-        self.iff1 = false;
-        self.iff2 = false;
-
-        // Discard any outstanding requests.
-        self.bus.reset();
-        self.int = false;
-        self.nmi = false;
-        self.int_ack = false;
-        self.nmi_ack = false;
-        self.pins.nmi.reset();
+        self.reset_registers();
+        self.bus.cancel_reset();
 
         for output in [
             &self.pins.m1,
@@ -144,6 +133,23 @@ impl Z80 {
         ] {
             output.set(false);
         }
+    }
+
+    /// Resets the registers and the interrupt state, and discards any outstanding requests.
+    fn reset_registers(&mut self) {
+        self.registers[RegisterPairType::PC] = 0x0000;
+        self.registers[RegisterPairType::IR] = 0x0000;
+        self.interrupt_mode = 0;
+        self.iff1 = false;
+        self.iff2 = false;
+
+        // Discard any outstanding requests.
+        self.bus.reset();
+        self.int = false;
+        self.nmi = false;
+        self.int_ack = false;
+        self.nmi_ack = false;
+        self.pins.nmi.reset();
     }
 
     async fn fetch_decode_instruction(&mut self) {
@@ -372,7 +378,7 @@ impl Z80 {
         if bus.is_resetting() {
             self.run_reset_cycle().await;
         } else if !Self::run_until_reset(&bus, pin!(self.run_instruction())).await {
-            self.reset();
+            self.reset_registers();
         }
     }
 

@@ -98,6 +98,8 @@ pub(super) struct BusInterface {
     edge: Cell<u8>,
     /// The clock edge that completes the machine cycle, which is the falling edge of its last clock cycle.
     last_edge: Cell<u8>,
+    /// Whether the next clock cycle is a WAIT state that a device requested.
+    is_waiting: Cell<bool>,
     address: Cell<u16>,
     /// The address output during the second half of an M1 cycle to refresh memory.
     refresh_address: Cell<u16>,
@@ -117,11 +119,17 @@ pub(super) struct BusInterface {
 impl BusInterface {
     /// Discards the current machine cycle and any outstanding requests.
     pub fn reset(&self) {
+        self.is_waiting.set(false);
         self.is_busy.set(false);
         self.busrq.set(false);
         self.int.set(false);
         self.nmi.set(false);
         self.nmi_serviced.set(false);
+    }
+
+    /// Ends a reset that is in progress.
+    pub fn cancel_reset(&self) {
+        self.reset_state.set(ResetState::Inactive);
     }
 
     /// Returns whether the CPU is being reset.
@@ -151,32 +159,82 @@ impl BusInterface {
         let is_rising_edge = self.edge.get() % 2 == 0;
         let is_resetting =
             self.reset_state.get() != ResetState::Inactive || is_rising_edge && pins.reset.get();
-        let is_aborted = is_resetting && self.advance_reset(pins, is_rising_edge);
+        if is_resetting && self.advance_reset(pins, is_rising_edge) {
+            return true;
+        }
 
         self.advance_machine_cycle(pins);
-        !self.is_busy.get() || is_aborted
+        !self.is_busy.get()
     }
 
     /// Advances a reset past the next clock edge, and returns whether the current operation is aborted.
     ///
-    /// The RESET line is sampled on every rising edge, and the operation is aborted on the falling edge of the following
-    /// clock cycle. This is based on a simulation of the Visual 6502 project's Z80 netlist, as it is not documented. It
-    /// implies that a memory write cycle only takes place if it has reached T2 when the line is sampled, and that the
-    /// CPU can be reset while in a WAIT state.
+    /// The RESET line is sampled on every rising edge, and the operation is aborted on the falling edge of the
+    /// following clock cycle. If the line is first found to be active during T2 of an M1 cycle, this happens a clock
+    /// cycle later (US patent 4,486,827, fig. 11), which leaves enough time to refresh memory.
+    ///
+    /// The rest is not documented. It comes from simulations of the Visual 6502 project's netlist and of the model of
+    /// Nuked-MD-FPGA, which were both made from photographs of the die, and agree with each other. They imply that a
+    /// memory write cycle only takes place if it has reached T2 when the line is sampled, and that the CPU can be reset
+    /// while in a WAIT state.
     #[cold]
     fn advance_reset(&self, pins: &PinSet, is_rising_edge: bool) -> bool {
-        let (next_state, is_aborted) = match self.reset_state.get() {
-            ResetState::Inactive => (ResetState::Pending(3), false),
-            ResetState::Pending(1) => (ResetState::Active { is_released: false }, true),
-            ResetState::Pending(edges) => (ResetState::Pending(edges - 1), false),
-            ResetState::Active { .. } if is_rising_edge => {
-                (ResetState::Active { is_released: !pins.reset.get() }, false)
+        use MachineCycle::*;
+
+        let (cycle, edge) = (self.cycle.get(), self.edge.get());
+        let next_state = match self.reset_state.get() {
+            ResetState::Inactive | ResetState::Ending if is_rising_edge && pins.reset.get() => {
+                let is_m1_cycle = matches!(cycle, OpcodeFetch | InterruptAcknowledge);
+                let is_postponed = is_m1_cycle && edge == 2 && !self.is_waiting.get();
+                ResetState::Pending(if is_postponed { 5 } else { 3 })
             }
-            state => (state, false),
+            ResetState::Pending(1) => {
+                for output in [&pins.mreq, &pins.iorq, &pins.rd, &pins.wr, &pins.halt, &pins.busack]
+                {
+                    output.set(false);
+                }
+                // The outputs that the machine cycle activates on this edge remain active for a clock cycle. In T1,
+                // these are always those of a memory read, as the type of the machine cycle was lost before it began.
+                match (cycle, edge) {
+                    (Extension, _) => {}
+                    (_, 1) => {
+                        pins.mreq.set(true);
+                        pins.rd.set(true);
+                    }
+                    (OpcodeFetch, 5) | (InterruptAcknowledge, 9) => pins.mreq.set(true),
+                    _ => {}
+                }
+                self.reset_state.set(ResetState::Active { is_released: false });
+                return true;
+            }
+            ResetState::Pending(edges) => {
+                pins.halt.set(false);
+                // The type of the machine cycle is lost on the falling edge after the line is sampled. If this is that
+                // of T1, an internal cycle activates MREQ like a memory access, and an I/O cycle does not go any
+                // further.
+                if edges == 3 && edge == 1 {
+                    match cycle {
+                        Internal => pins.mreq.set(true),
+                        IoRead | IoWrite => self.cycle.set(Internal),
+                        _ => {}
+                    }
+                }
+                ResetState::Pending(edges - 1)
+            }
+            ResetState::Active { .. } if is_rising_edge => {
+                pins.m1.set(false);
+                pins.rfsh.set(false);
+                ResetState::Active { is_released: !pins.reset.get() }
+            }
+            state => {
+                pins.mreq.set(false);
+                pins.rd.set(false);
+                state
+            }
         };
         self.reset_state.set(next_state);
 
-        is_aborted
+        false
     }
 
     /// Advances the machine cycle past the next clock edge.
@@ -325,7 +383,8 @@ impl BusInterface {
     /// Returns the edge that follows the falling edge on which the WAIT line is sampled.
     /// WAIT states repeat the clock cycle that precedes them, during which outputs do not change any further.
     fn after_wait(&self, pins: &PinSet, edge: u8) -> u8 {
-        if pins.wait.get() {
+        self.is_waiting.set(pins.wait.get());
+        if self.is_waiting.get() {
             if edge == self.last_edge.get() {
                 // Only the clock cycles before the WAIT state were requested, so the operation is resumed first.
                 self.last_edge.set(edge - 2);
@@ -359,6 +418,7 @@ impl BusInterface {
             is_busy,
             edge,
             last_edge,
+            is_waiting,
             address,
             refresh_address,
             data,
@@ -372,6 +432,7 @@ impl BusInterface {
         self.is_busy.set(is_busy.get());
         self.edge.set(edge.get());
         self.last_edge.set(last_edge.get());
+        self.is_waiting.set(is_waiting.get());
         self.address.set(address.get());
         self.refresh_address.set(refresh_address.get());
         self.data.set(data.get());
@@ -389,8 +450,6 @@ impl Z80 {
         bus: &BusInterface,
         mut instruction: Pin<&mut impl Future<Output = ()>>,
     ) -> bool {
-        bus.reset_state.set(ResetState::Inactive);
-
         poll_fn(|context| match bus.reset_state.get() {
             // The registers that the instruction would write on this clock edge are left unchanged.
             ResetState::Active { .. } => Poll::Ready(false),
@@ -411,13 +470,16 @@ impl Z80 {
             ResetState::Active { is_released: true } => {
                 self.bus.reset_state.set(ResetState::Ending)
             }
-            ResetState::Ending => {
-                self.bus.reset_state.set(ResetState::Inactive);
+            ResetState::Active { is_released: false } => {}
+            state => {
+                // Otherwise, the RESET line was activated again.
+                if state == ResetState::Ending {
+                    self.bus.reset_state.set(ResetState::Inactive);
+                }
                 self.bus.reset();
                 self.nmi = false;
                 self.pins.nmi.reset();
             }
-            _ => {}
         }
     }
 

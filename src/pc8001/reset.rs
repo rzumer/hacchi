@@ -8,10 +8,11 @@ use super::clock::CPU_FREQUENCY;
 ///
 /// The reset button does not drive the signal: it clears a flip-flop (IC43) through a filter that removes its bounces
 /// (R77, C98 and IC42). Once the button is released, the next opcode fetch sets the flip-flop again, and a gate (IC35)
-/// compares its output with a copy that is delayed by R34 and C77, which makes a short pulse. As a result, holding
-/// the button does not have any effect, and neither the machine cycle that precedes the reset nor the refresh of dynamic
-/// memory is disturbed. This is presumably the purpose of the circuit: the manual of the PC-8011 expansion unit warns
-/// that the contents of memory can be lost if the CPU stops refreshing it for too long.
+/// compares its output with a copy that is delayed by R34 and C77, which makes a short pulse. As a result, holding the
+/// button does not have any effect, and neither the machine cycle that precedes the reset nor the refresh of dynamic
+/// memory is disturbed, as the CPU completes an opcode fetch if its reset begins there. This is presumably the purpose
+/// of the circuit: the manual of the PC-8011 expansion unit warns that the contents of memory can be lost if the CPU
+/// stops refreshing it for too long.
 ///
 /// C98 starts out discharged like C81, so the flip-flop is also cleared at power-on, and the first opcode fetch that
 /// follows the power-on reset triggers the pulse as well.
