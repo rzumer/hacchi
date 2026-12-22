@@ -158,6 +158,8 @@ fn printer() {
     let last = run(&mut machine);
     let statuses = [machine.peek(0xC000), machine.peek(0xC001), last].map(|status| status & !0x20);
     assert_eq!([0b1100_1111, 0b1100_1100, 0b1100_1100], statuses);
+    // The head takes 10 ms to go over the character, and the second frame is a whole one.
+    (0..2).for_each(|_| machine.run_frame());
     let shapes: Vec<_> =
         machine.printer().unwrap().take_output().iter().map(|mark| mark.shape).collect();
     assert_eq!(vec![Shape::Character(b'A')], shapes);
