@@ -15,7 +15,7 @@ use crate::crtc;
 use crate::disk_unit::Pc8031;
 use crate::dma;
 use crate::monitor::Monitor;
-use crate::printer::{self, Pc8023};
+use crate::printer::Pc8023;
 use crate::serial::Link;
 use crate::speaker::Speaker;
 
@@ -519,8 +519,8 @@ impl Board {
         &self.monitor
     }
 
-    pub fn connect_printer(&mut self, configuration: printer::Configuration) {
-        self.printer = Some(Pc8023::new(configuration));
+    pub fn connect_printer(&mut self, printer: Pc8023) {
+        self.printer = Some(printer);
     }
 
     /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
@@ -601,8 +601,8 @@ impl Board {
         self.expansion.as_ref().and_then(Unit::disk_port_ref).and_then(DiskPort::disk_unit_ref)
     }
 
-    pub fn disconnect_printer(&mut self) {
-        self.printer = None;
+    pub fn disconnect_printer(&mut self) -> Option<Pc8023> {
+        self.printer.take().map(Pc8023::unplugged)
     }
 
     pub fn printer(&mut self) -> Option<&mut Pc8023> {

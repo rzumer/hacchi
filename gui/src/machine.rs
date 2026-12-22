@@ -150,7 +150,7 @@ impl Machine {
         }
         self.pc8001.disconnect_printer();
         if let Some(configuration) = configuration {
-            self.pc8001.connect_printer(configuration);
+            self.pc8001.connect_printer(Pc8023::new(configuration));
         }
     }
 
@@ -188,19 +188,25 @@ impl Machine {
         self.pc8001.disk_unit()
     }
 
-    /// Disconnects the disk unit, if any, and returns it.
-    pub fn take_disk_unit(&mut self) -> Option<Pc8031> {
-        self.pc8001.disconnect_disk_unit()
+    /// Takes the peripherals that have a power supply of their own from the machine that this one takes the place of.
+    /// They stay turned on in the meantime. The disk unit is only kept if this machine has an expansion unit.
+    pub fn take_peripherals(&mut self, mut other: Self) {
+        if let Some(unit) = other.pc8001.disconnect_disk_unit() {
+            self.connect_disk_unit(unit);
+        }
+        if let Some(printer) = other.pc8001.disconnect_printer() {
+            self.pc8001.connect_printer(printer);
+        }
     }
 
     /// Connects a disk unit, which only works if the machine has an expansion unit. Returns whether it did.
-    pub fn connect_disk_unit(&mut self, unit: Pc8031) -> bool {
+    fn connect_disk_unit(&mut self, unit: Pc8031) -> bool {
         self.pc8001.connect_disk_unit(unit).is_ok()
     }
 
     /// Connects a disk unit of the given model with the given firmware, or disconnects it if there is none. A unit
-    /// with other firmware, of another model or with other drives is replaced by a new one, which takes its disks
-    /// where it has the same drives.
+    /// with other firmware, of another model or with other drives is replaced by a new one, which takes its printer,
+    /// and its disks where it has the same drives.
     pub fn set_disk_unit(
         &mut self,
         firmware: Option<&[u8; DISK_UNIT_ROM_SIZE]>,
@@ -208,7 +214,7 @@ impl Machine {
         has_expansion: bool,
     ) {
         let Some(firmware) = firmware else {
-            self.take_disk_unit();
+            self.pc8001.disconnect_disk_unit();
             return;
         };
         let is_same = |unit: &mut Pc8031| {
@@ -220,7 +226,10 @@ impl Machine {
             return;
         }
         let mut unit = Pc8031::new(firmware, model, has_expansion);
-        if let Some(mut old) = self.take_disk_unit() {
+        if let Some(mut old) = self.pc8001.disconnect_disk_unit() {
+            if let Some(printer) = old.disconnect_printer() {
+                unit.connect_printer(printer);
+            }
             for drive in 0..unit.drive_count() {
                 if let (Some(disk), Some(new)) =
                     (old.drive(drive).and_then(|old| old.eject()), unit.drive(drive))
@@ -246,7 +255,7 @@ impl Machine {
         let Some(unit) = self.disk_unit() else { return };
         unit.disconnect_printer();
         if let Some(configuration) = configuration {
-            unit.connect_printer(configuration);
+            unit.connect_printer(Pc8023::new(configuration));
         }
     }
 

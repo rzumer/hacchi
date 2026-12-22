@@ -6,8 +6,13 @@ use hacchi::pc8001::{
     ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCard, SerialInputs,
     SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
 };
+use hacchi::printer::{Pc8023, Shape};
 use hacchi::serial::Link;
 use test_case::test_case;
+
+/// A piece of program that waits for about 4 ms, which leaves the printer the time to acknowledge a byte:
+/// LD HL, 0x0200; DEC HL; LD A, H; OR L; JR NZ, -5.
+const WAIT: [u8; 8] = [0x21, 0x00, 0x02, 0x2B, 0x7C, 0xB5, 0x20, 0xFB];
 
 /// Runs a program, then returns the value of the A register.
 fn run(machine: &mut Pc8001) -> u8 {
@@ -135,10 +140,6 @@ fn speaker(control: u8, expected_periods: usize) {
 /// which takes 0.3 ms and clears bit 1. It prints the line once it has received a carriage return.
 #[test]
 fn printer() {
-    use hacchi::printer::Shape;
-
-    // Wait for about 4 ms.
-    const WAIT: [u8; 8] = [0x21, 0x00, 0x02, 0x2B, 0x7C, 0xB5, 0x20, 0xFB]; // LD HL, 0x0200; DEC HL; LD A, H; OR L; JR NZ, -5
     #[rustfmt::skip]
     let program = [
         &out(0x40, 0x01)[..], &out(0x10, b'A'), &out(0x40, 0x00), &out(0x40, 0x01),
@@ -152,7 +153,7 @@ fn printer() {
     .concat();
 
     let mut machine = machine(&program);
-    machine.connect_printer(Default::default());
+    machine.connect_printer(Pc8023::new(Default::default()));
     // Bit 5 tells the vertical retrace, which comes and goes in the meantime.
     let last = run(&mut machine);
     let statuses = [machine.peek(0xC000), machine.peek(0xC001), last].map(|status| status & !0x20);
@@ -162,8 +163,45 @@ fn printer() {
     assert_eq!(vec![Shape::Character(b'A')], shapes);
 
     // The printer can be taken away.
-    machine.disconnect_printer();
+    assert!(machine.disconnect_printer().is_some());
     assert!(machine.printer().is_none());
+}
+
+/// A printer goes on when the machine is turned off and on: it prints what it has received, and its paper stays where
+/// it is. It neither takes the state of a machine that starts for a strobe, nor misses the first byte. Here, this byte
+/// ends a command that begins before the machine is turned off, and that enhances the next character.
+#[test]
+fn printer_with_its_own_power() {
+    let send = |bytes: &[u8]| {
+        let mut program = out(0x40, 0x01).to_vec();
+        for byte in bytes {
+            program.extend(
+                [&out(0x10, *byte)[..], &out(0x40, 0x00), &out(0x40, 0x01), &WAIT].concat(),
+            );
+        }
+        program.push(HALT);
+        program
+    };
+
+    let mut machine = self::machine(&send(b"\nA\r\n\x1B"));
+    machine.connect_printer(Pc8023::new(Default::default()));
+    run(&mut machine);
+    let mut printer = machine.disconnect_printer().unwrap();
+    assert!(printer.take_output().is_empty());
+
+    let mut machine = self::machine(&send(b"!B\r"));
+    machine.connect_printer(printer);
+    run(&mut machine);
+    let start = machine.elapsed_cycles();
+    while machine.elapsed_cycles() < start + CPU_FREQUENCY {
+        machine.step();
+    }
+    let marks = machine.printer().unwrap().take_output();
+    let marks: Vec<_> = marks.iter().map(|mark| (mark.shape, mark.y, mark.is_enhanced)).collect();
+    assert_eq!(
+        vec![(Shape::Character(b'A'), 24, false), (Shape::Character(b'B'), 48, true)],
+        marks
+    );
 }
 
 /// A byte that the USART sends through the cassette interface comes back when the output of the interface is connected

@@ -387,7 +387,7 @@ struct Operation {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8023 {
     configuration: Configuration,
-    /// The last state of DATA STROBE, which is unknown until the printer is first told about it.
+    /// The last state of DATA STROBE, which is unknown until the printer is told about it once connected.
     is_strobe_active: Option<bool>,
     /// The time until the end of the ACK pulse, which only begins once [`Self::ACK_DURATION`] remains.
     ack_time_left: Duration,
@@ -552,6 +552,15 @@ impl Pc8023 {
             _ => 0,
         };
         (0..length as usize).map(line).collect()
+    }
+
+    /// Returns the printer without its cable. It stays turned on, but no longer knows the state of DATA STROBE.
+    ///
+    /// The latch that drives this signal on the PC-8001 has an unknown state from the time when the machine is turned
+    /// off until a program writes to it (schematic, p. 4). The level that the printer finds once it is connected again
+    /// is not taken for the beginning of a strobe.
+    pub(crate) fn unplugged(self) -> Self {
+        Self { is_strobe_active: None, ..self }
     }
 
     /// Presses the SEL switch, which selects the printer or deselects it (p. 57). The printer sends an ACK pulse
