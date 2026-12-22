@@ -77,6 +77,20 @@ impl Z80 {
         self.registers.set_flag(Flag::SUBTRACT, false);
     }
 
+    /// Sets the flags to those of a block I/O instruction. The carry, half-carry and parity flags depend on the sum of
+    /// the value that it transferred and of another one, which is often named "t" or "tmp".
+    fn set_block_io_flags(&mut self, value: u8, addend: u8) {
+        self.set_zero_flag(self.registers[B]);
+        self.set_sign_flag(self.registers[B]);
+        self.set_bit_flags(self.registers[B]);
+
+        let (sum, overflow) = value.overflowing_add(addend);
+        self.registers.set_flag(Flag::SUBTRACT, value & 0b1000_0000 != 0);
+        self.registers.set_flag(Flag::CARRY, overflow);
+        self.registers.set_flag(Flag::HALF_CARRY, overflow);
+        self.set_parity_flag((sum & 0b0000_0111) ^ self.registers[B]);
+    }
+
     // Operands
 
     /// Returns the address of an operand in memory.
@@ -258,6 +272,36 @@ impl Z80 {
         self.extend_machine_cycle(2).await;
 
         byte
+    }
+
+    // Repetition of block instructions
+
+    /// Repeats a block instruction by reverting PC to its start, in a 5T internal machine cycle.
+    async fn repeat_block_instruction(&mut self) {
+        self.internal_cycle(3).await;
+        self.registers[PC] = self.registers[PC].wrapping_sub(2);
+        self.registers[WZ] = self.registers[PC].wrapping_add(1);
+        self.extend_machine_cycle(2).await;
+        // Per David Banks, bit flags are copied from the high byte of PC during this process.
+        self.set_bit_flags((self.registers[PC] >> 8) as u8);
+    }
+
+    /// Repeats a block I/O instruction, which also changes its half-carry and parity flags.
+    async fn repeat_block_io_instruction(&mut self) {
+        self.repeat_block_instruction().await;
+
+        // Per David Banks, these flags are set according to the B register and to the flags out of the instruction.
+        let b = self.registers[B];
+        let (parity, half_carry) = if !self.registers.flag(Flag::CARRY) {
+            (b, self.registers.flag(Flag::HALF_CARRY))
+        } else if self.registers.flag(Flag::SUBTRACT) {
+            (b.wrapping_sub(1), b & 0b0000_1111 == 0b0000)
+        } else {
+            (b.wrapping_add(1), b & 0b0000_1111 == 0b1111)
+        };
+        let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
+        self.set_parity_flag(parity_mask ^ parity & 0b0111);
+        self.registers.set_flag(Flag::HALF_CARRY, half_carry);
     }
 
     // Operation implementations
@@ -1046,49 +1090,14 @@ impl Z80 {
 
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
 
-        self.set_zero_flag(self.registers[B]);
-        self.set_sign_flag(self.registers[B]);
-        self.set_bit_flags(self.registers[B]);
-
-        // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let (tmp, overflow) = mem_value.overflowing_add(self.registers[L]);
-        self.registers.set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
-        self.registers.set_flag(Flag::CARRY, overflow);
-        self.registers.set_flag(Flag::HALF_CARRY, overflow);
-        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
+        self.set_block_io_flags(mem_value, self.registers[L]);
     }
 
     pub async fn otdr(&mut self) {
         self.outd().await;
 
         if self.registers[B] != 0 {
-            // The instruction is repeated by reverting PC to the start of the instruction
-            // in a 5T internal machine cycle.
-            self.internal_cycle(3).await;
-            self.registers[PC] = self.registers[PC].wrapping_sub(2);
-            self.registers[WZ] = self.registers[PC].wrapping_add(1);
-            self.extend_machine_cycle(2).await;
-            // Per David Banks, bit flags are copied from the high byte of PC during this process,
-            // and the half-carry and parity flags are set according to the B register and flags out of OUTD.
-            self.set_bit_flags((self.registers[PC] >> 8) as u8);
-            let (parity, half_carry) = {
-                let b_low_nibble = self.registers[B] & 0b0000_1111;
-                let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
-                if self.registers.flag(Flag::CARRY) {
-                    if self.registers.flag(Flag::SUBTRACT) {
-                        (parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111, b_low_nibble == 0)
-                    } else {
-                        (
-                            parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
-                            b_low_nibble == 0b1111,
-                        )
-                    }
-                } else {
-                    (parity_mask ^ b_low_nibble & 0b0111, self.registers.flag(Flag::HALF_CARRY))
-                }
-            };
-            self.set_parity_flag(parity);
-            self.registers.set_flag(Flag::HALF_CARRY, half_carry);
+            self.repeat_block_io_instruction().await;
         }
     }
 
@@ -1105,49 +1114,14 @@ impl Z80 {
 
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
 
-        self.set_zero_flag(self.registers[B]);
-        self.set_sign_flag(self.registers[B]);
-        self.set_bit_flags(self.registers[B]);
-
-        // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let (tmp, overflow) = self.registers[C].wrapping_sub(1).overflowing_add(port_value);
-        self.registers.set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
-        self.registers.set_flag(Flag::CARRY, overflow);
-        self.registers.set_flag(Flag::HALF_CARRY, overflow);
-        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
+        self.set_block_io_flags(port_value, self.registers[C].wrapping_sub(1));
     }
 
     pub async fn indr(&mut self) {
         self.ind().await;
 
         if self.registers[B] != 0 {
-            // The instruction is repeated by reverting PC to the start of the instruction
-            // in a 5T internal machine cycle.
-            self.internal_cycle(3).await;
-            self.registers[PC] = self.registers[PC].wrapping_sub(2);
-            self.registers[WZ] = self.registers[PC].wrapping_add(1);
-            self.extend_machine_cycle(2).await;
-            // Per David Banks, bit flags are copied from the high byte of PC during this process,
-            // and the half-carry and parity flags are set according to the B register and flags out of IND.
-            self.set_bit_flags((self.registers[PC] >> 8) as u8);
-            let (parity, half_carry) = {
-                let b_low_nibble = self.registers[B] & 0b0000_1111;
-                let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
-                if self.registers.flag(Flag::CARRY) {
-                    if self.registers.flag(Flag::SUBTRACT) {
-                        (parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111, b_low_nibble == 0)
-                    } else {
-                        (
-                            parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
-                            b_low_nibble == 0b1111,
-                        )
-                    }
-                } else {
-                    (parity_mask ^ b_low_nibble & 0b0111, self.registers.flag(Flag::HALF_CARRY))
-                }
-            };
-            self.set_parity_flag(parity);
-            self.registers.set_flag(Flag::HALF_CARRY, half_carry);
+            self.repeat_block_io_instruction().await;
         }
     }
 
@@ -1163,49 +1137,14 @@ impl Z80 {
 
         self.registers[HL] = self.registers[HL].wrapping_add(1);
 
-        self.set_zero_flag(self.registers[B]);
-        self.set_sign_flag(self.registers[B]);
-        self.set_bit_flags(self.registers[B]);
-
-        // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let (tmp, overflow) = mem_value.overflowing_add(self.registers[L]);
-        self.registers.set_flag(Flag::SUBTRACT, mem_value & 0b1000_0000 != 0);
-        self.registers.set_flag(Flag::CARRY, overflow);
-        self.registers.set_flag(Flag::HALF_CARRY, overflow);
-        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
+        self.set_block_io_flags(mem_value, self.registers[L]);
     }
 
     pub async fn otir(&mut self) {
         self.outi().await;
 
         if self.registers[B] != 0 {
-            // The instruction is repeated by reverting PC to the start of the instruction
-            // in a 5T internal machine cycle.
-            self.internal_cycle(3).await;
-            self.registers[PC] = self.registers[PC].wrapping_sub(2);
-            self.registers[WZ] = self.registers[PC].wrapping_add(1);
-            self.extend_machine_cycle(2).await;
-            // Per David Banks, bit flags are copied from the high byte of PC during this process,
-            // and the half-carry and parity flags are set according to the B register and flags out of OUTI.
-            self.set_bit_flags((self.registers[PC] >> 8) as u8);
-            let (parity, half_carry) = {
-                let b_low_nibble = self.registers[B] & 0b0000_1111;
-                let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
-                if self.registers.flag(Flag::CARRY) {
-                    if self.registers.flag(Flag::SUBTRACT) {
-                        (parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111, b_low_nibble == 0)
-                    } else {
-                        (
-                            parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
-                            b_low_nibble == 0b1111,
-                        )
-                    }
-                } else {
-                    (parity_mask ^ b_low_nibble & 0b0111, self.registers.flag(Flag::HALF_CARRY))
-                }
-            };
-            self.set_parity_flag(parity);
-            self.registers.set_flag(Flag::HALF_CARRY, half_carry);
+            self.repeat_block_io_instruction().await;
         }
     }
 
@@ -1222,49 +1161,14 @@ impl Z80 {
 
         self.registers[HL] = self.registers[HL].wrapping_add(1);
 
-        self.set_zero_flag(self.registers[B]);
-        self.set_sign_flag(self.registers[B]);
-        self.set_bit_flags(self.registers[B]);
-
-        // A temporary value often named "t" or "tmp", which affects carry and parity flags.
-        let (tmp, overflow) = self.registers[C].wrapping_add(1).overflowing_add(port_value);
-        self.registers.set_flag(Flag::SUBTRACT, port_value & 0b1000_0000 != 0);
-        self.registers.set_flag(Flag::CARRY, overflow);
-        self.registers.set_flag(Flag::HALF_CARRY, overflow);
-        self.set_parity_flag((tmp & 0b0000_0111) ^ self.registers[B]);
+        self.set_block_io_flags(port_value, self.registers[C].wrapping_add(1));
     }
 
     pub async fn inir(&mut self) {
         self.ini().await;
 
         if self.registers[B] != 0 {
-            // The instruction is repeated by reverting PC to the start of the instruction
-            // in a 5T internal machine cycle.
-            self.internal_cycle(3).await;
-            self.registers[PC] = self.registers[PC].wrapping_sub(2);
-            self.registers[WZ] = self.registers[PC].wrapping_add(1);
-            self.extend_machine_cycle(2).await;
-            // Per David Banks, bit flags are copied from the high byte of PC during this process,
-            // and the half-carry and parity flags are set according to the B register and flags out of INI.
-            self.set_bit_flags((self.registers[PC] >> 8) as u8);
-            let (parity, half_carry) = {
-                let b_low_nibble = self.registers[B] & 0b0000_1111;
-                let parity_mask = !self.registers.flag(Flag::PARITY) as u8;
-                if self.registers.flag(Flag::CARRY) {
-                    if self.registers.flag(Flag::SUBTRACT) {
-                        (parity_mask ^ b_low_nibble.wrapping_sub(1) & 0b0111, b_low_nibble == 0)
-                    } else {
-                        (
-                            parity_mask ^ b_low_nibble.wrapping_add(1) & 0b0111,
-                            b_low_nibble == 0b1111,
-                        )
-                    }
-                } else {
-                    (parity_mask ^ b_low_nibble & 0b0111, self.registers.flag(Flag::HALF_CARRY))
-                }
-            };
-            self.set_parity_flag(parity);
-            self.registers.set_flag(Flag::HALF_CARRY, half_carry);
+            self.repeat_block_io_instruction().await;
         }
     }
 
@@ -1299,15 +1203,7 @@ impl Z80 {
         self.cpd().await;
 
         if self.registers.flag(Flag::OVERFLOW) && !self.registers.flag(Flag::ZERO) {
-            // The instruction is repeated by reverting PC to the start of the instruction
-            // in a 5T internal machine cycle.
-            self.internal_cycle(3).await;
-            let pc_value = self.registers[PC];
-            self.registers[PC] = pc_value.wrapping_sub(2);
-            self.registers[WZ] = pc_value.wrapping_sub(1);
-            self.extend_machine_cycle(2).await;
-            // Per David Banks, bit flags are copied from the high byte of PC during this process.
-            self.set_bit_flags((self.registers[PC] >> 8) as u8);
+            self.repeat_block_instruction().await;
         }
     }
 
@@ -1334,14 +1230,7 @@ impl Z80 {
         self.ldd().await;
 
         if self.registers.flag(Flag::OVERFLOW) {
-            // The instruction is repeated by reverting PC to the start of the instruction
-            // in a 5T internal machine cycle.
-            self.internal_cycle(3).await;
-            self.registers[PC] = self.registers[PC].wrapping_sub(2);
-            self.registers[WZ] = self.registers[PC].wrapping_add(1);
-            self.extend_machine_cycle(2).await;
-            // Per David Banks, bit flags are copied from the high byte of PC during this process.
-            self.set_bit_flags((self.registers[PC] >> 8) as u8);
+            self.repeat_block_instruction().await;
         }
     }
 
@@ -1376,15 +1265,7 @@ impl Z80 {
         self.cpi().await;
 
         if self.registers.flag(Flag::OVERFLOW) && !self.registers.flag(Flag::ZERO) {
-            // The instruction is repeated by reverting PC to the start of the instruction
-            // in a 5T internal machine cycle.
-            self.internal_cycle(3).await;
-            let pc_value = self.registers[PC];
-            self.registers[PC] = pc_value.wrapping_sub(2);
-            self.registers[WZ] = pc_value.wrapping_sub(1);
-            self.extend_machine_cycle(2).await;
-            // Per David Banks, bit flags are copied from the high byte of PC during this process.
-            self.set_bit_flags((self.registers[PC] >> 8) as u8);
+            self.repeat_block_instruction().await;
         }
     }
 
@@ -1411,14 +1292,7 @@ impl Z80 {
         self.ldi().await;
 
         if self.registers.flag(Flag::OVERFLOW) {
-            // The instruction is repeated by reverting PC to the start of the instruction
-            // in a 5T internal machine cycle.
-            self.internal_cycle(3).await;
-            self.registers[PC] = self.registers[PC].wrapping_sub(2);
-            self.registers[WZ] = self.registers[PC].wrapping_add(1);
-            self.extend_machine_cycle(2).await;
-            // Per David Banks, bit flags are copied from the high byte of PC during this process.
-            self.set_bit_flags((self.registers[PC] >> 8) as u8);
+            self.repeat_block_instruction().await;
         }
     }
 }
