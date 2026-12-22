@@ -3,6 +3,7 @@
 mod display;
 mod n_basic;
 mod ports;
+mod snapshot;
 #[cfg(feature = "state")]
 mod state;
 mod timing;
