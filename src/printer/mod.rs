@@ -108,7 +108,7 @@ pub enum FormLength {
 /// as the firmware of the 8510S, a later model of the C.Itoh 8510, reads them then. It also reads them when INPUT PRIME
 /// resets the printer (p. 55), which the PC-8001 does not do, as it only pulls up the PRESET line of its printer
 /// connector (schematic, p. 4).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Configuration {
     pub model: Model,
@@ -117,6 +117,14 @@ pub struct Configuration {
     /// The length of the form until a format is loaded, and the greatest one that a format can have (p. 42): SW1-4
     /// (p. 34).
     pub form_length: FormLength,
+    /// Whether DC1 selects the printer and DC3 deselects it: SW1-5 (p. 34).
+    pub has_selection_codes: bool,
+}
+
+impl Default for Configuration {
+    fn default() -> Self {
+        Model::default().into()
+    }
 }
 
 impl From<Model> for Configuration {
@@ -126,7 +134,7 @@ impl From<Model> for Configuration {
             Model::Pc8023 => Country::Japan,
             Model::Pc8023A_C => Country::UnitedStates,
         };
-        Self { model, country, form_length: FormLength::Lines66 }
+        Self { model, country, form_length: FormLength::Lines66, has_selection_codes: true }
     }
 }
 
@@ -561,7 +569,8 @@ impl Pc8023 {
         if was_strobe_active == Some(false) && is_strobe_active {
             // A printer that is not selected only accepts the code that selects it (p. 56). A byte that is sent
             // although the printer is busy otherwise is lost.
-            if !self.is_selected && data == Self::SELECT {
+            let is_select = data == Self::SELECT && self.configuration.has_selection_codes;
+            if !self.is_selected && is_select {
                 self.press_select();
             } else if !self.is_busy_after_strobe() {
                 self.buffer.push_back(data);
@@ -678,7 +687,7 @@ impl Pc8023 {
             Self::SHIFT_OUT => self.is_enlarged = true,
             Self::SHIFT_IN => self.is_enlarged = false,
             // The printer first prints what it has, and its head stays at the end of it (p. 52).
-            Self::DESELECT => {
+            Self::DESELECT if self.configuration.has_selection_codes => {
                 self.print_line();
                 self.is_selected = false;
             }
@@ -1117,6 +1126,23 @@ mod tests {
         assert!(printer.is_busy());
         printer.press_select();
         assert!(!printer.is_busy());
+    }
+
+    /// The codes that select and deselect the printer do nothing if a switch says so.
+    #[test]
+    fn selection_codes() {
+        let configuration = Configuration { has_selection_codes: false, ..Default::default() };
+        let mut printer = printer_of(configuration);
+        let marks = print(&mut printer, b"A\x13B\r");
+        assert_eq!(vec![(b'A', 0, 0), (b'B', 1, 0)], characters(&marks));
+
+        printer.press_select();
+        printer.advance(PERIOD, Pc8023::SELECT, false);
+        printer.advance(PERIOD, Pc8023::SELECT, true);
+        printer.advance(PERIOD, 0, false);
+        assert!(!printer.is_selected() && printer.is_busy());
+        printer.press_select();
+        assert!(print(&mut printer, b"\r").is_empty());
     }
 
     /// Characters are only printed once a print command follows them, at 100 per second. The carriage return does
