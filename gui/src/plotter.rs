@@ -4,7 +4,7 @@ use crate::expansion::ExpansionUnit;
 use crate::settings::SettingsDraft;
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Ui, Vec2};
 use hacchi::pc8001::PlotterPort;
-use hacchi::plotter::{Point, Stroke, Wx4671};
+use hacchi::plotter::{Point, PositionKey, Stroke, Wx4671};
 use std::time::{Duration, Instant};
 
 /// The size of a sheet of A3 in millimeters, which is the largest that the plotter takes.
@@ -12,6 +12,9 @@ const SHEET_SIZE: Vec2 = vec2(420.0, 297.0);
 /// The width of a line in millimeters. The plotter takes any pen with a hard fiber tip (Interface Age, May 1981,
 /// p. 59), and this is the width of a fine one.
 const LINE_WIDTH: f32 = 0.4;
+
+/// The size of the keys that move the pen, together.
+const KEYS_SIZE: Vec2 = vec2(88.0, 44.0);
 
 /// Returns the position of a point in millimeters from the top left corner of the sheet, where the plotting area is in
 /// the middle.
@@ -54,12 +57,17 @@ pub struct PlotterWindow {
     strokes: Vec<Stroke>,
     /// When the plotter was last seen drawing.
     last_drawing: Option<Instant>,
+    /// The key of the panel that the user holds, if any.
+    key: Option<PositionKey>,
 }
 
 impl PlotterWindow {
-    /// Adds what the plotter has drawn since the last call to the sheet. The window opens when the plotter begins to
+    /// Passes the key of the panel that is held on to the plotter, and adds what the plotter has drawn since the last
+    /// call to the sheet. The window opens when the plotter begins to
     /// draw, or draws again after a pause, but stays closed if the user closes it in the meantime.
     pub fn update(&mut self, plotter: &mut Wx4671) {
+        // The window sets it again while it is held.
+        plotter.set_key(self.key.take());
         let strokes = plotter.take_output();
         if !strokes.is_empty() || plotter.current_stroke().is_some() {
             let now = Instant::now();
@@ -73,7 +81,9 @@ impl PlotterWindow {
     /// Shows the contents of the window. Returns the drawing as an SVG document if the user asks to save it.
     pub fn show(&mut self, ui: &mut Ui, plotter: &Wx4671) -> Option<String> {
         let mut document = None;
-        ui.horizontal(|ui| {
+        let row_size = vec2(ui.available_width(), KEYS_SIZE.y);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(row_size, layout, |ui| {
             let (lamp, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
             let color = if plotter.is_alarm_lit() {
                 Color32::from_rgb(250, 60, 50)
@@ -82,6 +92,30 @@ impl PlotterWindow {
             };
             ui.painter().circle_filled(lamp.center(), 4.0, color);
             ui.label("ALARM");
+            ui.separator();
+            // The keys have the same places and symbols as on the plotter.
+            let (keys, _) = ui.allocate_exact_size(KEYS_SIZE, egui::Sense::hover());
+            for (key, label, direction, start, end) in [
+                (PositionKey::Left, "Left", Vec2::LEFT, vec2(0.0, 0.0), vec2(0.25, 1.0)),
+                (PositionKey::Up, "Up", Vec2::UP, vec2(0.25, 0.0), vec2(0.75, 0.5)),
+                (PositionKey::Down, "Down", Vec2::DOWN, vec2(0.25, 0.5), vec2(0.75, 1.0)),
+                (PositionKey::Right, "Right", Vec2::RIGHT, vec2(0.75, 0.0), vec2(1.0, 1.0)),
+            ] {
+                let area = Rect::from_min_max(keys.lerp_inside(start), keys.lerp_inside(end));
+                let response = ui.put(area.shrink(1.0), egui::Button::new(""));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                if response.is_pointer_button_down_on() {
+                    self.key = Some(key);
+                }
+
+                let chevron =
+                    [(4.0, 0.0), (-0.5, 5.0), (-4.0, 5.0), (0.5, 0.0), (-4.0, -5.0), (-0.5, -5.0)];
+                let outline = chevron.map(|(forward, sideways)| {
+                    area.center() + forward * direction + sideways * direction.rot90()
+                });
+                let stroke = ui.style().interact(&response).fg_stroke;
+                ui.painter().add(egui::Shape::closed_line(outline.to_vec(), stroke));
+            }
             ui.separator();
             ui.add_enabled_ui(!self.strokes.is_empty(), |ui| {
                 if ui.button("Save…").clicked() {
@@ -93,12 +127,13 @@ impl PlotterWindow {
             });
         });
         ui.separator();
-        self.draw_sheet(ui, plotter.current_stroke());
+        self.draw_sheet(ui, plotter);
         document
     }
 
-    /// Draws the sheet as large as it can be in the available space, with what has been drawn of the current stroke.
-    fn draw_sheet(&self, ui: &mut Ui, current_stroke: Option<Stroke>) {
+    /// Draws the sheet as large as it can be in the available space, with what has been drawn of the current stroke
+    /// and a circle around the pen.
+    fn draw_sheet(&self, ui: &mut Ui, plotter: &Wx4671) {
         let (area, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let scale = (area.size() / SHEET_SIZE).min_elem();
         let sheet = Rect::from_center_size(area.center(), SHEET_SIZE * scale);
@@ -106,15 +141,17 @@ impl PlotterWindow {
 
         // A line that is thinner than a pixel would be faint.
         let pen = egui::Stroke::new((LINE_WIDTH * scale).max(1.0), Color32::from_gray(25));
-        for stroke in self.strokes.iter().copied().chain(current_stroke) {
-            let ends = [stroke.start, stroke.end]
-                .map(|point| sheet.min + position(point).to_vec2() * scale);
+        let locate = |point| sheet.min + position(point).to_vec2() * scale;
+        for stroke in self.strokes.iter().copied().chain(plotter.current_stroke()) {
+            let ends = [stroke.start, stroke.end].map(locate);
             if ends[0] == ends[1] {
                 ui.painter().circle_filled(ends[0], pen.width / 2.0, pen.color);
             } else {
                 ui.painter().line_segment(ends, pen);
             }
         }
+        let color = Color32::from_rgb(200, 40, 40);
+        ui.painter().circle_stroke(locate(plotter.pen_position()), 4.0, (1.5, color));
     }
 
     /// Returns the sheet as an SVG document, in millimeters.
@@ -178,6 +215,34 @@ mod tests {
         assert_eq!((false, Some(PlotterPort::Printer)), choose(pc8011, "Printer port"));
         window.run();
         assert_eq!(None, window.state().peripherals.plotter);
+    }
+
+    /// The keys of the panel move the pen while they are held.
+    #[test]
+    fn position_keys() {
+        let state = (PlotterWindow::default(), Wx4671::default());
+        let mut window = Harness::new_ui_state(
+            |ui, (window, plotter): &mut (PlotterWindow, Wx4671)| {
+                window.update(plotter);
+                plotter.advance(SECOND, 0, false);
+                window.show(ui, plotter);
+            },
+            state,
+        );
+        window.run_steps(3);
+        assert_eq!(Point::default(), window.state().1.pen_position());
+
+        let up = window.get_by_label("Up").rect().center();
+        window.hover_at(up);
+        window.drag_at(up);
+        window.run_steps(3);
+        let position = window.state().1.pen_position();
+        assert!(position.x == 0 && position.y > 0);
+        window.drop_at(up);
+        window.run_steps(3);
+        let position = window.state().1.pen_position();
+        window.run_steps(3);
+        assert_eq!(position, window.state().1.pen_position());
     }
 
     /// The sheet keeps what was drawn until the user changes it. The origin of the plotting area is 30 mm from the left
