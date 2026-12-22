@@ -4,7 +4,7 @@
 //! clocks come from (IC85 and IC86). PC-8001マシン語活用ハンドブック and PC-Techknow 8000 describe these bits in the
 //! same way as the schematic.
 
-use crate::serial::Link;
+use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};
 use crate::usart::{Variant, I8251};
 
 /// The outputs of the divider that are used here (IC87), by the position of their bit in its value.
@@ -46,47 +46,6 @@ pub enum SerialRate {
     Baud300,
 }
 
-/// The lines of the serial connector that the machine reads, as their levels on the connector. They are all high when
-/// nothing is connected: resistors pull up CTS, DSR and CD (R49, R45 and R73), and RxD is left floating.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub struct SerialInputs {
-    /// Received data. It is low for a 1, and when the line is idle.
-    pub rxd: bool,
-    /// Clear to send. It lets the machine send data when it is high.
-    pub cts: bool,
-    /// Data set ready. It is bit 7 of the status of the USART.
-    pub dsr: bool,
-    /// Carrier detect. It is bit 2 of port 40, while the serial connector is selected.
-    pub cd: bool,
-}
-
-impl Default for SerialInputs {
-    fn default() -> Self {
-        Self { rxd: true, cts: true, dsr: true, cd: true }
-    }
-}
-
-/// The lines of the serial connector that the machine drives, as their levels on the connector.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub struct SerialOutputs {
-    /// Transmitted data. It is low for a 1, and when the line is idle.
-    pub txd: bool,
-    /// Request to send. It is high while the output of the USART is active.
-    pub rts: bool,
-    /// Data terminal ready. It is high while the output of the USART is active.
-    pub dtr: bool,
-}
-
-impl From<&I8251> for SerialOutputs {
-    /// Returns the lines of a connector that a USART drives through inverters. Its RTS and DTR outputs are active low,
-    /// so their lines are high while they are active.
-    fn from(usart: &I8251) -> Self {
-        Self { txd: !usart.txd(), rts: usart.rts(), dtr: usart.dtr() }
-    }
-}
-
 /// The USART, and the circuits that connect it to a cassette recorder and to the serial connector.
 ///
 /// Data is recorded on tape as a tone of 2400 Hz for a 1, and of 1200 Hz for a 0. The lines of the connector go through
@@ -112,10 +71,8 @@ pub(super) struct SerialInterface {
     /// Whether the interval between the last two edges was short, which is the data that is received (IC83, pin 12).
     is_mark: bool,
 
-    connector: SerialInputs,
+    connector: Connector,
     connector_rate: SerialRate,
-    /// The link that is connected to the connector, if any, which then drives its inputs.
-    link: Option<Link>,
 }
 
 impl Default for SerialInterface {
@@ -138,9 +95,8 @@ impl Default for SerialInterface {
             interval: 0,
             is_interval_long: false,
             is_mark: true,
-            connector: SerialInputs::default(),
+            connector: Connector::default(),
             connector_rate: SerialRate::default(),
-            link: None,
         };
         interface.update_modem_inputs();
 
@@ -153,30 +109,25 @@ impl SerialInterface {
     /// also active whenever the cassette interface is selected, which bit 5 of port 30 tells (IC53 and IC62).
     fn update_modem_inputs(&mut self) {
         let is_cassette = matches!(self.channel, Channel::Cassette600 | Channel::Cassette300);
-        let inputs = self.connector_inputs();
+        let inputs = self.connector.inputs();
         self.usart.set_dsr(inputs.dsr);
         self.usart.set_cts(inputs.cts || is_cassette);
     }
 
-    /// Returns the lines of the serial connector that the machine reads, which come from the link if there is one.
-    fn connector_inputs(&self) -> SerialInputs {
-        self.link.as_ref().map_or(self.connector, Link::inputs)
-    }
-
     /// Sets the lines of the serial connector that the machine reads while no link is connected.
     pub fn set_connector(&mut self, inputs: SerialInputs) {
-        self.connector = inputs;
+        self.connector.lines = inputs;
         self.update_modem_inputs();
     }
 
     /// Connects a link to the serial connector, or disconnects it.
-    pub fn set_link(&mut self, link: Option<Link>) {
-        self.link = link;
+    pub fn set_link(&mut self, link: Option<Box<Link>>) {
+        self.connector.link = link;
         self.update_modem_inputs();
     }
 
     pub fn link(&mut self) -> Option<&mut Link> {
-        self.link.as_mut()
+        self.connector.link.as_deref_mut()
     }
 
     /// Returns the lines of the serial connector that the machine drives.
@@ -218,7 +169,7 @@ impl SerialInterface {
         // The modulator samples the data on the same edge as the USART changes it, at the end of a bit.
         let was_marking = self.usart.txd();
         let is_connector = self.channel == Channel::Connector;
-        match self.baud_rate().and_then(edge) {
+        match self.transmitter_clock().and_then(edge) {
             Some(true) => {
                 self.usart.txc_rising_edge();
                 if is_connector {
@@ -233,15 +184,9 @@ impl SerialInterface {
             }
             None => {}
         }
-        // The link has the rate of the connector, whatever the USART is connected to. It acts after the USART on the
-        // same edges, so that the data of each one is sampled before it changes.
-        if let Some(link) = &mut self.link {
-            let outputs = (&self.usart).into();
-            match edge(self.connector_rate as u32) {
-                Some(true) => link.rising_edge(outputs, self.usart.character_format()),
-                Some(false) => link.falling_edge(outputs, self.usart.character_format()),
-                None => {}
-            }
+        // The connector has its own clock, whatever the USART is connected to.
+        if let Some(is_rising) = edge(self.connector_rate as u32) {
+            self.connector.clock_edge(is_rising, &self.usart);
         }
         if let Some(is_rising) = edge(divider::TONE) {
             self.modulate(is_rising, was_marking);
@@ -288,7 +233,7 @@ impl SerialInterface {
     }
 
     /// Returns the output of the divider that clocks the transmitter, and the receiver of the serial connector.
-    fn baud_rate(&self) -> Option<u32> {
+    fn transmitter_clock(&self) -> Option<u32> {
         match self.channel {
             Channel::Cassette600 => Some(divider::BAUD_600),
             Channel::Cassette300 => Some(divider::BAUD_300),
@@ -303,6 +248,8 @@ impl SerialInterface {
     /// With the cassette interface, it is an output of the counter that the tape signal restarts, which changes every
     /// 4 or 8 periods of 76.8 kHz. This makes 16 periods per bit, in step with the signal and with the speed of
     /// the tape. The serial connector uses the clock of the transmitter instead, which [`Self::set_divider`] handles.
+    /// Its level is left out here, so selecting the connector while the clock of the cassette interface is low always
+    /// gives a rising edge, whereas a real machine only has one if the clock of the transmitter is high.
     fn receiver_clock(&self) -> bool {
         match self.channel {
             Channel::Cassette600 => self.interval & 1 << 2 != 0,
@@ -324,7 +271,7 @@ impl SerialInterface {
     fn received_data(&self) -> bool {
         match self.channel {
             Channel::Cassette600 | Channel::Cassette300 => self.is_mark,
-            Channel::Connector => !self.connector_inputs().rxd,
+            Channel::Connector => !self.connector.inputs().rxd,
             Channel::Unused => true,
         }
     }
@@ -336,7 +283,7 @@ impl SerialInterface {
     pub fn carrier(&self) -> bool {
         match self.channel {
             Channel::Cassette600 | Channel::Cassette300 => self.is_mark,
-            Channel::Connector => self.connector_inputs().cd,
+            Channel::Connector => self.connector.inputs().cd,
             Channel::Unused => true,
         }
     }
