@@ -1050,7 +1050,7 @@ impl Pc8023 {
 
         if self.is_incremental {
             // Once the line is whole, characters are printed over its last one until a carriage return (p. 47).
-            self.strike(mark);
+            self.strike(mark, false);
             if has_room {
                 self.x += mark.width();
             }
@@ -1074,18 +1074,23 @@ impl Pc8023 {
     fn print_line(&mut self) {
         let mut line = std::mem::take(&mut self.line);
         let (Some(first), Some(last)) = (line.first(), line.last()) else { return };
-        if self.head.abs_diff(last.x) < self.head.abs_diff(first.x) {
+        let (left, right) = (first.x, last.x + last.width());
+        let is_leftward = self.head.abs_diff(right) < self.head.abs_diff(left);
+        if is_leftward {
             line.reverse();
         }
         for mut mark in line {
             mark.y = self.y;
-            self.strike(mark);
+            self.strike(mark, is_leftward);
         }
     }
 
-    /// Moves the head to the given mark, then makes it.
-    fn strike(&mut self, mark: Mark) {
-        self.move_head(mark.x);
+    /// Moves the head over the given mark, to the left or to the right, which makes it.
+    fn strike(&mut self, mark: Mark, is_leftward: bool) {
+        let (left, right) = (mark.x, mark.x + mark.width());
+        let (start, end) = if is_leftward { (right, left) } else { (left, right) };
+        self.move_head(start);
+        self.move_head(end);
         let is_blank = mark.shape == Shape::Character(b' ') && !mark.is_underlined;
         if let Some(operation) = self.operations.back_mut().filter(|_| !is_blank) {
             operation.mark = Some(mark);
@@ -1094,8 +1099,9 @@ impl Pc8023 {
 
     /// Moves the head to the given position.
     fn move_head(&mut self, x: u32) {
-        let distance = u64::from(self.head.abs_diff(x));
-        let duration = distance * SECOND / Self::HEAD_SPEED;
+        // The difference between two rounded times makes a movement last as long in several parts as in one.
+        let time = |x: u32| u64::from(x) * SECOND / Self::HEAD_SPEED;
+        let duration = time(self.head).abs_diff(time(x));
         self.operations.push_back(Operation { duration, mark: None });
         self.head = x;
     }
@@ -1266,7 +1272,7 @@ mod tests {
 
         send(&mut printer, b'B');
         printer.advance(PERIOD, Pc8023::DESELECT, true);
-        (0..1000).for_each(|_| printer.advance(PERIOD, 0, false));
+        (0..RATE / 50).for_each(|_| printer.advance(PERIOD, 0, false));
         let marks = printer.take_output();
         assert_eq!(vec![(b'B', 0, 0)], characters(&marks));
         assert!(printer.is_busy());
@@ -1339,6 +1345,7 @@ mod tests {
         }
         // The space leaves no mark, but takes as long as a character.
         assert_eq!(4, times.len());
+        assert!(times[0].abs_diff(RATE / 100) <= 310, "{times:?}");
         assert!((times[2] - times[1]).abs_diff(RATE / 50) <= 1, "{times:?}");
         assert!((times[3] - times[2]).abs_diff(RATE / 100) <= 1, "{times:?}");
 
