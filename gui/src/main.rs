@@ -31,15 +31,39 @@ use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
-/// Intercepts keyboard events on their way to the interface.
+/// The application, which the interface and the event loop share. It exists once the window is open.
+#[derive(Default, Clone)]
+struct SharedApp(Rc<RefCell<Option<App>>>);
+
+impl eframe::App for SharedApp {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.0.borrow_mut().iter_mut().for_each(|app| app.logic(ctx, frame));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.0.borrow_mut().iter_mut().for_each(|app| app.ui(ui, frame));
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.0.borrow_mut().iter_mut().for_each(|app| app.save(storage));
+    }
+
+    fn on_exit(&mut self) {
+        self.0.borrow_mut().iter_mut().for_each(App::on_exit);
+    }
+}
+
+/// Handles the events of the interface, except for two things that it cannot be relied on for.
 ///
-/// The interface does not distinguish the numeric keypad from the other digits, nor both SHIFT keys from each other,
-/// so it cannot be relied on to emulate a keyboard.
+/// It does not distinguish the numeric keypad from the other digits, nor both SHIFT keys from each other, so the events
+/// of the keyboard are intercepted. It is also rarely updated while its window is minimized, during which the event
+/// loop runs the machine by itself.
 struct Window<'a> {
     interface: EframeWinitApplication<'a>,
+    app: SharedApp,
     keyboard: Rc<RefCell<HostKeyboard>>,
     /// The main window, once the interface has created it.
     main: Rc<OnceCell<Arc<winit::window::Window>>>,
@@ -87,6 +111,15 @@ impl ApplicationHandler<UserEvent> for Window<'_> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.interface.about_to_wait(event_loop);
+
+        let next_run = self.app.0.borrow_mut().as_mut().and_then(App::run_in_background);
+        if let Some(time) = next_run {
+            event_loop.set_control_flow(match event_loop.control_flow() {
+                ControlFlow::Poll => ControlFlow::Poll,
+                ControlFlow::Wait => ControlFlow::WaitUntil(time),
+                ControlFlow::WaitUntil(update) => ControlFlow::WaitUntil(update.min(time)),
+            });
+        }
     }
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
@@ -125,12 +158,13 @@ fn main() -> eframe::Result {
     };
     let event_loop = EventLoop::with_user_event().build()?;
     let keyboard = Rc::new(RefCell::new(HostKeyboard::default()));
+    let app = SharedApp::default();
     let main_window = Rc::new(OnceCell::new());
     let interface = eframe::create_native(
         NAME,
         options,
         Box::new({
-            let keyboard = keyboard.clone();
+            let (app, keyboard) = (app.clone(), keyboard.clone());
             let main_window = main_window.clone();
             // The paths are saved, and the program can be launched from another directory the next time.
             let files = std::env::args_os()
@@ -141,12 +175,14 @@ fn main() -> eframe::Result {
                 if let Some(window) = context.winit_window() {
                     let _ = main_window.set(window.clone());
                 }
-                Ok(Box::new(App::new(context, renderer, keyboard, audio::Audio::new(), files)))
+                let audio = audio::Audio::new();
+                app.0.replace(Some(App::new(context, renderer, keyboard, audio, files)));
+                Ok(Box::new(app))
             }
         }),
         &event_loop,
     );
-    event_loop.run_app(&mut Window { interface, keyboard, main: main_window.clone() })?;
+    event_loop.run_app(&mut Window { interface, app, keyboard, main: main_window.clone() })?;
 
     // The GUI library writes why it could not create the window to a log, which the program does not have.
     if main_window.get().is_none() {

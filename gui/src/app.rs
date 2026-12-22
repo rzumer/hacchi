@@ -101,6 +101,8 @@ impl Default for Printout {
 /// The state of the window.
 pub struct App {
     emulator: Emulator,
+    /// When the machine last ran, unless it is paused or missing.
+    last_run: Option<Instant>,
     keyboard: Rc<RefCell<HostKeyboard>>,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
@@ -157,6 +159,7 @@ impl App {
         crate::keycaps::load_badge_fonts(&context.egui_ctx);
         let mut app = Self {
             emulator: Emulator::new(&settings, audio),
+            last_run: None,
             keyboard,
             printouts: Default::default(),
             is_cassette_window_open: false,
@@ -225,6 +228,33 @@ impl App {
                 self.printouts[port as usize].is_window_open = true;
             }
         });
+    }
+
+    /// Runs the machine if the interface has not done so for a while, and returns when to call this again, unless the
+    /// machine is not running. The interface is only updated a few times per second while its window is minimized, and
+    /// the sound would run out in between.
+    pub fn run_in_background(&mut self) -> Option<Instant> {
+        /// The longest time between two runs, which is longer than a frame of most displays.
+        const INTERVAL: Duration = Duration::from_millis(25);
+
+        if self.last_run?.elapsed() >= INTERVAL {
+            self.run_machine();
+        }
+        Some(self.last_run? + INTERVAL)
+    }
+
+    /// Runs the machine until the present, and updates the picture and the paper of the printers.
+    fn run_machine(&mut self) {
+        let now = Instant::now();
+        let keys = self.keyboard.borrow().state(self.keycaps.pressed());
+        let is_updated = self.emulator.run(keys);
+        self.last_run = is_updated.map(|_| now);
+        if is_updated.is_some() {
+            self.update_printouts();
+        }
+        if is_updated == Some(true) {
+            self.update_texture();
+        }
     }
 
     /// Adds what the printers have printed since the last call to their paper. The window of a printer opens when it
@@ -1014,15 +1044,12 @@ impl eframe::App for App {
             self.emulator.error.is_some() || ctx.any_popup_open() || self.settings_draft.is_some();
         let mut keyboard = self.keyboard.borrow_mut();
         keyboard.set_connected(self.emulator.machine.is_some() && !is_interface_active);
-        let keys = keyboard.state(self.keycaps.pressed());
         drop(keyboard);
 
-        let Some(is_updated) = self.emulator.run(keys) else { return };
-        self.update_printouts();
-        if is_updated {
-            self.update_texture();
+        self.run_machine();
+        if self.last_run.is_some() {
+            ctx.request_repaint();
         }
-        ctx.request_repaint();
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -1493,6 +1520,25 @@ mod tests {
         assert_eq!("chosen.rom", draft.rom_paths[0]);
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
+    }
+
+    /// The machine also runs without updates of the interface, unless it is paused.
+    #[test]
+    fn run_in_background() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.run_steps(1);
+        let app = window.state_mut();
+        let start = app.emulator.machine.as_mut().unwrap().save_state();
+        app.last_run = Some(Instant::now() - Duration::from_secs(1));
+        // The machine runs by whole frames, so it can be ahead by almost one of them.
+        std::thread::sleep(Duration::from_millis(100));
+        let now = Instant::now();
+        assert!(app.run_in_background().unwrap() > now);
+        assert!(start != app.emulator.machine.as_mut().unwrap().save_state());
+
+        app.emulator.is_paused = true;
+        window.run_steps(1);
+        assert_eq!(None, window.state_mut().run_in_background());
     }
 
     #[test]
