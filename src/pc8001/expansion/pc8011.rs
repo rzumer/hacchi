@@ -340,13 +340,13 @@ impl Device for Pc8011 {
                 channel.usart.reset();
             }
         }
-        if let Some((port, data)) = bus.ended_io_write(previous) {
+        if let Some((port, data)) = bus.cpu.ended_io_write(&previous.cpu) {
             self.write_port(port, data);
         }
         // Ports are read at the beginning of a read cycle.
-        if bus.is_io_read() && !previous.is_io_read() {
-            self.read_value = self.read_port(bus.port());
-        } else if !bus.is_io_read() {
+        if bus.cpu.is_io_read() && !previous.cpu.is_io_read() {
+            self.read_value = self.read_port(bus.cpu.port());
+        } else if !bus.cpu.is_io_read() {
             self.read_value = None;
         }
 
@@ -358,18 +358,18 @@ impl Device for Pc8011 {
         }
 
         let mut data = self.disk_port.clock_edge(bus, previous).or(self.read_value);
-        let address = usize::from(bus.address);
-        if bus.mreq {
+        let address = usize::from(bus.cpu.address);
+        if bus.cpu.mreq {
             if let Some(byte) = self.ram.get_mut(address) {
-                if bus.wr {
-                    *byte = bus.data;
+                if bus.cpu.wr {
+                    *byte = bus.cpu.data;
                 }
-                if bus.rd && self.mode == MemoryMode::Mode2 {
+                if bus.cpu.rd && self.mode == MemoryMode::Mode2 {
                     data = Some(*byte);
                 }
             }
         }
-        if bus.mreq && bus.rd {
+        if bus.cpu.mreq && bus.cpu.rd {
             let offset = self.mode.prom_address().and_then(|start| address.checked_sub(start));
             if let Some(byte) = offset.and_then(|offset| self.proms.get(offset)) {
                 data = Some(*byte);

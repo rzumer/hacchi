@@ -20,6 +20,8 @@ mod pc8012;
 mod pc8033;
 mod ram_card;
 
+use crate::cpu::io::Outputs;
+
 pub use disk_port::DiskPort;
 pub use pc8011::{
     ParallelInputs, ParallelOutputs, Pc8011, ResetMode as Pc8011ResetMode,
@@ -62,45 +64,15 @@ pub enum Expansion {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct BusOutputs {
-    /// AB0-AB15.
-    pub address: u16,
-    /// DB0-DB7, which only hold data from the CPU during a write cycle.
-    pub data: u8,
-    pub m1: bool,
-    pub mreq: bool,
-    pub iorq: bool,
-    pub rd: bool,
-    pub wr: bool,
-    pub rfsh: bool,
+    /// The address on AB0-AB15, the data on DB0-DB7, which only comes from the CPU during a write cycle, and the
+    /// control signals. The connector has no pin for BUSACK.
+    pub cpu: Outputs,
     pub reset: bool,
     /// φ, the CPU clock (3.9936 MHz).
     pub clock: bool,
     /// SCLOCK, a clock of 76.8 kHz with a duty cycle of 50%, which NEC suggests for baud rates (PC-8011B manual,
     /// p. 6-5). Its expansion units divide it down to 600 Hz for interrupts (月刊マイコン, June 1981, p. 123).
     pub sclock: bool,
-}
-
-impl BusOutputs {
-    /// Returns whether the CPU reads an I/O port: IORQ and RD.
-    fn is_io_read(&self) -> bool {
-        self.iorq && self.rd
-    }
-
-    /// Returns whether the CPU writes an I/O port: IORQ and WR.
-    fn is_io_write(&self) -> bool {
-        self.iorq && self.wr
-    }
-
-    /// Returns the address of an I/O port, of which the expansion units only decode the lower byte.
-    fn port(&self) -> u8 {
-        self.address as u8
-    }
-
-    /// Returns the I/O port that was written and its data, if the write cycle has just ended, given the state of the
-    /// bus after the previous edge. This is when registers take their data.
-    fn ended_io_write(&self, previous: &Self) -> Option<(u8, u8)> {
-        (previous.is_io_write() && !self.is_io_write()).then_some((previous.port(), previous.data))
-    }
 }
 
 /// The signals that devices on the expansion bus drive, with active signals as `true` whatever their level.

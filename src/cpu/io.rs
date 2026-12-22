@@ -71,6 +71,7 @@ pub struct Outputs {
     pub iorq: bool,
     pub rd: bool,
     pub wr: bool,
+    pub rfsh: bool,
     pub busack: bool,
 }
 
@@ -84,6 +85,17 @@ impl Outputs {
     pub fn is_io_write(&self) -> bool {
         self.iorq && self.wr
     }
+
+    /// Returns the address of the I/O port that the CPU reads or writes, which is on A0-A7.
+    pub fn port(&self) -> u8 {
+        self.address as u8
+    }
+
+    /// Returns the I/O port that was written and its data, if the write cycle has just ended, given the outputs at the
+    /// previous edge. This is when registers take their data.
+    pub fn ended_io_write(&self, previous: &Self) -> Option<(u8, u8)> {
+        (previous.is_io_write() && !self.is_io_write()).then_some((previous.port(), previous.data))
+    }
 }
 
 impl From<&PinSet> for Outputs {
@@ -96,6 +108,7 @@ impl From<&PinSet> for Outputs {
             iorq: pins.iorq.get(),
             rd: pins.rd.get(),
             wr: pins.wr.get(),
+            rfsh: pins.rfsh.get(),
             busack: pins.busack.get(),
         }
     }

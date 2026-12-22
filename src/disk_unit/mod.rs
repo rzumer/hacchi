@@ -382,14 +382,13 @@ impl Pc8031 {
 
         let outputs = CpuOutputs::from(pins);
         let previous = mem::replace(&mut self.previous, outputs);
-        let port = outputs.address as u8;
         let (io_read, was_io_read) = (outputs.is_io_read(), previous.is_io_read());
         // The 8255 is selected at ports FC to FF.
         let ppi_access = |outputs: &CpuOutputs| Access {
-            address: outputs.address as u8,
+            address: outputs.port(),
             data: outputs.data,
-            is_read: outputs.is_io_read() && outputs.address as u8 >= port::PPI,
-            is_write: outputs.is_io_write() && outputs.address as u8 >= port::PPI,
+            is_read: outputs.is_io_read() && outputs.port() >= port::PPI,
+            is_write: outputs.is_io_write() && outputs.port() >= port::PPI,
         };
         self.ppi.follow_bus(ppi_access(&outputs), ppi_access(&previous));
 
@@ -398,14 +397,14 @@ impl Pc8031 {
         } else if outputs.mreq && outputs.wr {
             self.write_memory(outputs.address, outputs.data);
         } else if io_read {
-            if let Some(value) = self.read_port(port, !was_io_read) {
+            if let Some(value) = self.read_port(outputs.port(), !was_io_read) {
                 pins.data.set(value);
             }
         } else if outputs.iorq && outputs.m1 {
             pins.data.set(0x00);
         }
-        if previous.is_io_write() && !outputs.is_io_write() {
-            self.write_port(previous.address as u8, previous.data);
+        if let Some((port, data)) = outputs.ended_io_write(&previous) {
+            self.write_port(port, data);
         }
 
         if pins.reset.get() {

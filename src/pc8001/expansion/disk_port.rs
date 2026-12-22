@@ -8,6 +8,7 @@
 
 use super::BusOutputs;
 use crate::clock::Domain;
+use crate::cpu::io::Outputs;
 use crate::disk_unit::Pc8031;
 use crate::pc8001::clock::CPU_EDGE;
 use crate::ppi::{Access, Port, I8255};
@@ -46,7 +47,7 @@ impl DiskPort {
     /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after it
     /// and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
-        let is_accessed = bus.iorq || previous.iorq || self.ppi.has_handshake();
+        let is_accessed = bus.cpu.iorq || previous.cpu.iorq || self.ppi.has_handshake();
         if !is_accessed && !bus.reset && !previous.reset {
             self.elapse();
             return None;
@@ -58,17 +59,17 @@ impl DiskPort {
             self.ppi.reset();
         }
 
-        let access = |bus: &BusOutputs| {
-            let is_selected = bus.port() & 0xFC == PORTS;
+        let access = |cpu: &Outputs| {
+            let is_selected = cpu.port() & 0xFC == PORTS;
             Access {
-                address: bus.port(),
-                data: bus.data,
-                is_read: is_selected && bus.is_io_read(),
-                is_write: is_selected && bus.is_io_write(),
+                address: cpu.port(),
+                data: cpu.data,
+                is_read: is_selected && cpu.is_io_read(),
+                is_write: is_selected && cpu.is_io_write(),
             }
         };
-        let now = access(bus);
-        self.ppi.follow_bus(now, access(previous));
+        let now = access(&bus.cpu);
+        self.ppi.follow_bus(now, access(&previous.cpu));
 
         // The disk unit goes through the edges of its own clock up to this one before it sees the changes of the 8255.
         self.elapse();
@@ -155,14 +156,15 @@ mod tests {
             let delay = if access % 100 == 99 { 10_000 } else { access * 7 % 61 };
             for edge in 0..delay + 4 {
                 let is_active = edge >= delay;
-                let bus = BusOutputs {
+                let cpu = Outputs {
                     address,
                     data,
                     iorq: is_active,
                     rd: is_active && address == 0xFC,
                     wr: is_active && address != 0xFC,
-                    ..BusOutputs::default()
+                    ..Outputs::default()
                 };
+                let bus = BusOutputs { cpu, ..BusOutputs::default() };
                 let value = late.clock_edge(&bus, &previous);
                 assert_eq!(punctual.clock_edge(&bus, &previous), value, "{access}, {edge}");
                 punctual.disk_unit();
