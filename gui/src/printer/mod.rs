@@ -3,7 +3,7 @@
 mod pdf;
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Ui};
-use hacchi::printer::{CharacterSet, Mark, Model, Pc8023, Script, Strike};
+use hacchi::printer::{CharacterSet, FormLength, Mark, Model, Pc8023, Script, Strike};
 use std::collections::BTreeMap;
 
 /// Returns the character of Unicode that is nearest to that of a code in the given character set.
@@ -47,10 +47,8 @@ fn character(character_set: CharacterSet, code: u8) -> Option<char> {
     }
 }
 
-/// The width and the height of a sheet in inches. The printer takes paper of up to 10 inches, and prints lines of 8
-/// inches. A form of 66 lines of 1/6 inch is 11 inches long.
+/// The width of a sheet in inches. The printer takes paper of up to 10 inches, and prints lines of 8 inches.
 const SHEET_WIDTH: f32 = 8.5;
-const SHEET_HEIGHT: f32 = 11.0;
 /// The space drawn between two sheets, in inches, to show the perforations between them.
 const SHEET_GAP: f32 = 0.25;
 /// Where the printer begins to print on the first sheet, in inches from its left and top edges.
@@ -61,6 +59,11 @@ const PIN_SPACING: f32 = Strike::PIN_SPACING as f32 / Pc8023::FEED_UNITS_PER_INC
 /// The diameter of a dot in inches. The ink spreads beyond the pin: dots measure from 1/75 to 1/46 inch in scans of
 /// what these printers printed, and those of neighboring pins join in solid shapes.
 const DOT_SIZE: f32 = 1.25 * PIN_SPACING;
+
+/// Returns the height of a sheet in inches, which is that of a form with lines of 1/6 inch.
+fn sheet_height(form_length: FormLength) -> i32 {
+    form_length as i32 / 6
+}
 
 /// Returns the position of the center of each dot of a strike, in inches from the left and top edges of the first
 /// sheet.
@@ -152,15 +155,16 @@ impl Paper {
         }
     }
 
-    /// Draws the paper from its first sheet to the end of the last one that has marks, as large as a sheet fits in the
-    /// width of the given area and in the given height, and in the middle of the area.
-    pub fn show(&mut self, ui: &mut Ui, height: f32) {
-        let sheet_size = vec2(Self::WIDTH as f32, SHEET_HEIGHT * Self::RESOLUTION);
+    /// Draws the paper in sheets of the given length, from the first one to the end of the last one that has marks, as
+    /// large as a sheet fits in the width of the given area and in the given height, and in the middle of the area.
+    pub fn show(&mut self, ui: &mut Ui, height: f32, form_length: FormLength) {
+        // The number of bands of a sheet, as each one is 1 inch high.
+        let sheet = sheet_height(form_length);
+        let sheet_size = vec2(Self::WIDTH as f32, sheet as f32 * Self::RESOLUTION);
         let scale = (ui.available_width() / sheet_size.x).min(height / sheet_size.y);
         let band_height = Self::BAND_HEIGHT as f32 * scale;
         let gap = SHEET_GAP * Self::RESOLUTION * scale;
         // The sheets from the first one that has marks, or the one where the printer began, to the last one.
-        let sheet = SHEET_HEIGHT as i32;
         let first_band = self.bands.keys().next().copied().unwrap_or(0).min(0);
         let last_band = self.bands.keys().next_back().copied().unwrap_or(0);
         let (first, last) = (first_band.div_euclid(sheet), last_band.div_euclid(sheet));
@@ -283,7 +287,8 @@ mod tests {
         let mut paper = Paper::new();
         paper.extend((0..10).map(|column| mark(Shape::Character(b'A'), column, 0)));
         let context = egui::Context::default();
-        let mut output = context.run_ui(egui::RawInput::default(), |ui| paper.show(ui, 600.0));
+        let mut output = context
+            .run_ui(egui::RawInput::default(), |ui| paper.show(ui, 600.0, FormLength::Lines66));
         let textures = paper.bands[&0].textures.iter();
         let copies: Vec<_> = textures
             .map(|texture| {

@@ -12,6 +12,7 @@ use crate::serial::{Connection, SerialPort};
 use crate::settings::{Peripherals, SavedDisk, Settings, SettingsDraft};
 use hacchi::disk_unit::{Pc8031, MAX_DRIVES};
 use hacchi::pc8001::{Configuration, Keyboard, Ram, CHARACTER_ROM_SIZE};
+use hacchi::printer;
 use hacchi::serial::Link;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -467,6 +468,14 @@ impl Emulator {
         }
     }
 
+    /// Returns the configuration of the printer on a port, or the one that it has once it is connected.
+    pub fn printer_configuration(&self, port: PrinterPort) -> printer::Configuration {
+        match port {
+            PrinterPort::Machine => self.peripherals.printer,
+            PrinterPort::DiskUnit => self.peripherals.disk_unit_printer,
+        }
+    }
+
     /// Returns whether a cassette recorder is connected.
     pub fn has_cassette(&self) -> bool {
         self.peripherals.has_cassette
@@ -574,7 +583,7 @@ mod tests {
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::SerialRate;
-    use hacchi::printer::{self, Country};
+    use hacchi::printer::Country;
     use tempfile::{tempdir, TempDir};
 
     /// Writes a file, and returns its location.

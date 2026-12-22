@@ -752,6 +752,7 @@ impl App {
         let title = printer_title(port);
         let is_open =
             self.printouts[port as usize].is_window_open && self.emulator.has_printer(port);
+        let form_length = self.emulator.printer_configuration(port).form_length;
         // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
         const SIZE: Vec2 = vec2(440.0, 600.0);
         let min_size = vec2(300.0, 300.0);
@@ -794,7 +795,7 @@ impl App {
             // A whole sheet fits in the window, and the last one stays in view.
             let height = ui.available_height();
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
-                app.printouts[port as usize].paper.show(ui, height);
+                app.printouts[port as usize].paper.show(ui, height, form_length);
             });
         });
         self.printouts[port as usize].is_window_open = is_open;
@@ -994,7 +995,8 @@ impl App {
         let dialog = AsyncFileDialog::new().set_title("Save what was printed").set_parent(frame);
         let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
         self.file_dialog = Some(FileDialog::new(ctx, dialog.save_file(), move |app, path| {
-            app.write_file(&path, &app.printouts[port as usize].paper.pdf());
+            let form_length = app.emulator.printer_configuration(port).form_length;
+            app.write_file(&path, &app.printouts[port as usize].paper.pdf(form_length));
         }));
     }
 

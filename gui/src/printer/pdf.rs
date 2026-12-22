@@ -1,22 +1,23 @@
 //! The paper of the printer as a PDF document.
 
 use super::{
-    character, dots, Paper, DOT_SIZE, LEFT_MARGIN, PIN_SPACING, SHEET_HEIGHT, SHEET_WIDTH,
+    character, dots, sheet_height, Paper, DOT_SIZE, LEFT_MARGIN, PIN_SPACING, SHEET_WIDTH,
     TOP_MARGIN,
 };
-use hacchi::printer::{CharacterSet, Pc8023, Shape};
+use hacchi::printer::{CharacterSet, FormLength, Pc8023, Shape};
 use std::collections::BTreeMap;
 use std::io::Write;
 
 impl Paper {
-    /// Returns the paper as a PDF document, one page per sheet, with the dots as vector graphics and the characters in
-    /// an invisible text layer.
-    pub fn pdf(&self) -> Vec<u8> {
+    /// Returns the paper as a PDF document, one page per sheet of the given length, with the dots as vector graphics
+    /// and the characters in an invisible text layer.
+    pub fn pdf(&self, form_length: FormLength) -> Vec<u8> {
         const POINTS_PER_INCH: f32 = 72.0;
-        let sheet = |y: f32| (y / SHEET_HEIGHT).floor() as i32;
+        let sheet_height = sheet_height(form_length) as f32;
+        let sheet = |y: f32| (y / sheet_height).floor() as i32;
         // PDF measures from the bottom of the page.
         let point = |x: f32, y: f32| {
-            let y = SHEET_HEIGHT - y.rem_euclid(SHEET_HEIGHT);
+            let y = sheet_height - y.rem_euclid(sheet_height);
             (x * POINTS_PER_INCH, y * POINTS_PER_INCH)
         };
 
@@ -107,7 +108,7 @@ impl Paper {
                  /Resources << /Font << {fonts}>> >> \
                  /Contents {content} 0 R >>",
                 SHEET_WIDTH * POINTS_PER_INCH,
-                SHEET_HEIGHT * POINTS_PER_INCH,
+                sheet_height * POINTS_PER_INCH,
             ));
             kids.push_str(&format!("{page} 0 R "));
         }
@@ -224,7 +225,7 @@ mod tests {
             },
         ]);
 
-        let pdf = paper.pdf();
+        let pdf = paper.pdf(FormLength::Lines66);
         assert!(pdf.starts_with(b"%PDF-1.4\n"));
         assert!(pdf.ends_with(b"%%EOF\n"));
         let text = String::from_utf8_lossy(&pdf);
@@ -261,12 +262,28 @@ mod tests {
         assert!(!streams[5].contains("Tj"));
     }
 
+    /// A line that is 11 inches from the first one is on the second page with forms of 66 lines, but on the first one
+    /// with forms of 72 lines.
+    #[test]
+    fn form_lengths() {
+        let mut paper = Paper::new();
+        paper.extend([mark(Shape::Dots(1), 0, 0), mark(Shape::Dots(1), 0, 11 * 144)]);
+        for (form_length, height, pages) in
+            [(FormLength::Lines66, 792, 2), (FormLength::Lines72, 864, 1)]
+        {
+            let pdf = paper.pdf(form_length);
+            let text = String::from_utf8_lossy(&pdf);
+            assert!(text.contains(&format!("/Count {pages}")));
+            assert_eq!(pages, text.matches(&format!("/MediaBox [0 0 612 {height}]")).count());
+        }
+    }
+
     /// A sheet that the paper was fed past without a mark is a blank page between the others.
     #[test]
     fn blank_sheets() {
         let mut paper = Paper::new();
         paper.extend([mark(Shape::Dots(1), 0, 0), mark(Shape::Dots(1), 0, 22 * 144)]);
-        let pdf = paper.pdf();
+        let pdf = paper.pdf(FormLength::Lines66);
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
         let streams = streams(&pdf);
         let dots = streams[1..].iter().map(|page| page.matches(" l\n").count());
