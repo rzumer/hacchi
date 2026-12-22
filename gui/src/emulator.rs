@@ -41,6 +41,8 @@ pub struct Emulator {
     pub cassette: Cassette,
     /// The image of the disk in each drive of the disk unit.
     pub disk_images: [disks::Image; MAX_DRIVES],
+    /// How much light the lamp of each drive gave during the last frame, from 0 to 1.
+    pub lamp_levels: [f32; MAX_DRIVES],
     /// When the disks and the tape were last checked for changes to save.
     last_autosave_check: Instant,
     /// The connection of each serial port to another program, in the order of [`SerialPort::ALL`].
@@ -88,6 +90,7 @@ impl Emulator {
             is_muted: settings.is_muted,
             cassette: Cassette::default(),
             disk_images: Default::default(),
+            lamp_levels: [0.0; MAX_DRIVES],
             last_autosave_check: Instant::now(),
             serial_connections: settings.serial_connections.clone().map(Connection::new),
             error: (!errors.is_empty()).then(|| errors.join("\n")),
@@ -492,6 +495,10 @@ impl Emulator {
         } else {
             machine.run_until(now, recorder)
         };
+        if is_updated {
+            self.lamp_levels =
+                machine.disk_unit().map(Pc8031::take_lamp_levels).unwrap_or_default();
+        }
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
         let samples = machine.take_samples();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
