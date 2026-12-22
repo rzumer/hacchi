@@ -581,7 +581,7 @@ const HIRAGANA: [[u16; 8]; 56] = [
 /// Returns the columns of the character that a code prints in place of that of ASCII, with a fixed width and in the
 /// proportional mode, if there is one.
 fn national(character_set: CharacterSet, code: u8) -> Option<(&'static [u16; 8], &'static [u16])> {
-    let character = character_set.configuration.country.character(code)?;
+    let character = character_set.country.character(code)?;
     let (_, fixed, proportional) = NATIONAL.iter().find(|(other, ..)| *other == character)?;
     Some((fixed, proportional))
 }
@@ -592,7 +592,7 @@ pub(super) fn fixed(character_set: CharacterSet, code: u8) -> &'static [u16; 8] 
         return shape;
     }
     let from = |first: u8| usize::from(code - first);
-    match (character_set.configuration.model, character_set.script, code) {
+    match (character_set.model, character_set.script, code) {
         (Model::Pc8023A_C, _, 0xF1..=0xF7) => &DASHED_LINES[from(0xF1)],
         (_, Script::Greek, 0xA1..=0xDF) => &GREEK[from(0xA1)],
         (_, Script::Hiragana, _) if Pc8023::HIRAGANA.contains(&code) => {

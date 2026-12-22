@@ -29,11 +29,10 @@ fn character(character_set: CharacterSet, code: u8) -> Option<char> {
     const CHARACTERS: &str =
         "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ\
                               まみむめもやゆよらりるれろわん";
-    let configuration = character_set.configuration;
-    if let Some(character) = configuration.country.character(code) {
+    if let Some(character) = character_set.country.character(code) {
         return Some(character);
     }
-    match (configuration.model, character_set.script, code) {
+    match (character_set.model, character_set.script, code) {
         (_, _, 0x20..=0x7E) => Some(char::from(code)),
         (_, _, 0x80..=0x9F) => Some(BLOCKS[usize::from(code - 0x80)]),
         (_, Script::Hiragana, _) if Pc8023::HIRAGANA.contains(&code) => {
