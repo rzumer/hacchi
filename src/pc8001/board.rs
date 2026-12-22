@@ -36,7 +36,6 @@ const FLOATING_BUS: u8 = 0xFF;
 /// Each one occupies a block of 16 addresses as a result, where its registers are repeated. PC-Techknow 8000 (p. 246)
 /// and PC-8001活用研究 (p. 326) list these addresses as images of the documented ones.
 #[derive(Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Port {
     /// 00-0F: the rows of the keyboard, for reads.
     Keyboard,

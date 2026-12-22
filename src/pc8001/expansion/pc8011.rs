@@ -78,7 +78,6 @@ impl Default for ParallelInputs {
 
 /// The lines of the parallel connector that the unit drives, as their levels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct ParallelOutputs {
     /// DO0 to DO7, which port B1 writes.
     pub data: u8,
