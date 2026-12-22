@@ -136,6 +136,15 @@ impl Connection {
         matches!(self.state, State::Connected { .. })
     }
 
+    /// Returns the port that the connection listens on, which the host chooses if that of the settings is 0.
+    #[cfg(test)]
+    pub fn listening_port(&self) -> Option<u16> {
+        match &self.state {
+            State::Listening(listener) => Some(listener.local_addr().unwrap().port()),
+            _ => None,
+        }
+    }
+
     /// Describes the state of the connection.
     pub fn status(&self) -> String {
         match &self.state {
@@ -314,12 +323,11 @@ mod tests {
     /// A listening port takes a connection from another program, and waits for another one when it is over.
     #[test]
     fn listen() {
-        // A free port is found by binding to port 0, and then given to the connection.
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let settings = Settings { mode: Mode::Listen, address: format!("127.0.0.1:{port}") };
+        let settings = Settings { mode: Mode::Listen, address: "127.0.0.1:0".to_string() };
         let mut connection = Connection::new(settings);
         connection.open().unwrap();
-        assert_eq!(format!("Listening on 127.0.0.1:{port}"), connection.status());
+        assert_eq!("Listening on 127.0.0.1:0", connection.status());
+        let port = connection.listening_port().unwrap();
 
         for _ in 0..2 {
             let mut other = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -335,7 +343,8 @@ mod tests {
         }
 
         // Another program cannot listen on the same port.
-        let mut other = Connection::new(connection.settings.clone());
+        let settings = Settings { mode: Mode::Listen, address: port.to_string() };
+        let mut other = Connection::new(settings);
         assert!(other.open().unwrap_err().starts_with("Cannot listen on"));
         connection.close();
         assert!(!connection.is_open());
@@ -344,7 +353,11 @@ mod tests {
     /// A connection that cannot be made is reported.
     #[test]
     fn unreachable() {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // The port of a socket that is connected to another one takes no connections. No other test can listen on it
+        // either, whereas a port that is free could be given to one of them.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = stream.local_addr().unwrap().port();
         let mut connection =
             Connection::new(Settings { mode: Mode::Connect, address: port.to_string() });
         connection.open().unwrap();
