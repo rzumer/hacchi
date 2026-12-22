@@ -2464,18 +2464,20 @@ mod tests {
     #[test]
     fn serial_ports() {
         use std::io::Read;
-        use std::net::{TcpListener, TcpStream};
+        use std::net::TcpStream;
         use std::time::Duration;
 
-        // The program sends back what the serial connector receives, in 7 bits with even parity.
+        // The program sends back what the serial connector receives, in 7 bits with even parity. It leaves out the null
+        // characters that the USART receives while nothing is connected, since the line is spacing. A link that is
+        // connected while the machine sends one would take the rest of it for the beginning of another character.
         #[rustfmt::skip]
         let program = [
             0x3E, 0x20, 0xD3, 0x30,             // LD A, 0x20; OUT (0x30), A: select the serial connector
             0x3E, 0x7A, 0xD3, 0x21,             // LD A, 0x7A; OUT (0x21), A
             0x3E, 0x37, 0xD3, 0x21,             // LD A, 0x37; OUT (0x21), A
             0xDB, 0x21, 0xE6, 0x02, 0x28, 0xFA, // IN A, (0x21); AND 2; JR Z, -6
-            0xDB, 0x20, 0xD3, 0x20,             // IN A, (0x20); OUT (0x20), A
-            0x18, 0xF4,                         // JR -12
+            0xDB, 0x20, 0xB7, 0x28, 0xF5,       // IN A, (0x20); OR A; JR Z, -11
+            0xD3, 0x20, 0x18, 0xF1,             // OUT (0x20), A; JR -15
         ];
         let mut rom = vec![0; N_BASIC_SIZE];
         rom[..program.len()].copy_from_slice(&program);
@@ -2491,12 +2493,12 @@ mod tests {
         click(&mut window, "Show the serial ports…");
         window.get_by_label("PC-8001");
         assert!(window.query_by_label("PC-8011 channel 1").is_none());
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let settings = serial::Settings { mode: serial::Mode::Listen, address: port.to_string() };
+        let settings = serial::Settings { mode: serial::Mode::Listen, address: "0".to_string() };
         window.state_mut().serial_connections[0].settings = settings;
         window.run_steps(2);
         click(&mut window, "Listen");
-        window.get_by_label(&format!("Listening on 127.0.0.1:{port}"));
+        window.get_by_label("Listening on 127.0.0.1:0");
+        let port = window.state().serial_connections[0].listening_port().unwrap();
 
         let mut other = TcpStream::connect(("127.0.0.1", port)).unwrap();
         other.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
@@ -2504,8 +2506,7 @@ mod tests {
         window.state_mut().is_turbo = true;
         let start = Instant::now();
         let mut received = Vec::new();
-        // The USART takes the line, which was spacing until the connection was made, for characters, which the
-        // program sends back before the bytes of the connection.
+        // The character that the USART was receiving when the connection was made can come first.
         while !received.ends_with(b"OKA") {
             assert!(start.elapsed() < Duration::from_secs(30), "{received:02X?}");
             window.run_steps(1);
