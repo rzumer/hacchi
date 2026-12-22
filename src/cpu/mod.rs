@@ -158,10 +158,11 @@ impl Z80 {
         // What the next byte stands for
         let mut state = RootOpcode;
 
+        // The effective address of an indexed instruction, from the fetch of its displacement to the machine cycle that
+        // computes it
+        let mut effective_address = None;
+
         // Loop through opcode and operand fetch cycles until the instruction is decodable.
-        // TODO: unhackify this.
-        let mut displaced = false;
-        let mut displacement = None;
         loop {
             self.flag_state = match self.flag_state {
                 FlagState::Assigned => FlagState::Processing,
@@ -207,15 +208,6 @@ impl Z80 {
                             _ => unimplemented!("invalid interrupt mode {}", self.interrupt_mode),
                         }
                     }
-
-                    // Unfortunate hack: DJNZ has an extended M1 cycle prior to
-                    // an operand read, so we need to extend it mid-decode.
-                    // This is the only place where we definitely know that this
-                    // is a root opcode, and can match the fetched byte, so it needs
-                    // to be done here to avoid extending other prefixed instructions.
-                    if opcode == 0x10 {
-                        self.extend_machine_cycle(1).await;
-                    }
                     opcode
                 }
                 ExtendedOpcode | IndexedOpcode | BitwiseOpcode => {
@@ -229,27 +221,31 @@ impl Z80 {
                     if matches!(opcode, 0xDD | 0xFD) && state == IndexedOpcode {
                         length = 0;
                     }
-
-                    // DD and FD prefixes have no effect on DJNZ, so its M1 cycle is extended as usual.
-                    if opcode == 0x10 && state == IndexedOpcode {
-                        self.extend_machine_cycle(1).await;
-                    }
                     opcode
                 }
-                IndexedOperand | IndexedBitwiseOpcode if displaced => {
-                    // This is an internal 5T cycle for displacement computation with a parallel memory read.
-                    displaced = false;
-                    self.fetch_with_overlapped_displacement().await
-                }
                 IndexedDisplacement | IndexedBitwiseDisplacement => {
-                    // A displacement fetch is a regular operand read, but we track it to ensure
-                    // that the displacement computation machine cycle is inserted at the right time.
-                    // We exclude `RootDisplacement` here, because displaced instructions in that
-                    // table are conditional, so the displacement operand may be ignored entirely.
-                    displaced = true;
-                    let operand = self.fetch_operand().await;
-                    displacement = Some(operand);
-                    operand
+                    // `RootDisplacement` is excluded, because the relative jumps in that table are conditional, so
+                    // their target address may not be computed at all.
+                    let displacement = self.fetch_operand().await;
+                    let index = match bytes[0] {
+                        0xDD => RegisterPairType::IX,
+                        _ => RegisterPairType::IY,
+                    };
+                    effective_address = Some(
+                        self.registers[index].wrapping_add_signed((displacement as i8).into()),
+                    );
+                    displacement
+                }
+                IndexedOperand | IndexedBitwiseOpcode => {
+                    // If there is a displacement, the effective address is computed during this memory read, which is
+                    // extended to 5 clock cycles. This is the case for the opcode of indexed bitwise instructions, and
+                    // for the operand of the LD (IX/IY+d),n instructions.
+                    let byte = self.fetch_operand().await;
+                    if let Some(address) = effective_address.take() {
+                        self.extend_machine_cycle(2).await;
+                        self.registers[RegisterPairType::WZ] = address;
+                    }
+                    byte
                 }
                 _ => {
                     // Regular operand fetch.
@@ -259,15 +255,22 @@ impl Z80 {
             bytes[length] = byte;
             length += 1;
 
+            // The M1 cycle of DJNZ is extended before its operand is fetched, so it has to be recognized before the
+            // instruction is decoded. DD and FD prefixes have no effect on it.
+            if byte == 0x10 && matches!(state, RootOpcode | IndexedOpcode) {
+                self.extend_machine_cycle(1).await;
+            }
+
             // Attempt to decode the instruction, and progress according to the decoding state.
             match Instruction::decode_one(&mut &bytes[..length]) {
                 Ok(instruction) => {
                     self.instruction = instruction;
-                    // If the instruction has a displacement operand, there is 5T machine cycle following
-                    // the displacement fetch cycle that is used to compute the effective address.
-                    if displaced {
-                        // Add a 5T machine cycle to compute the displacement for indexed instructions.
+                    // The effective address of the other indexed instructions is computed in a 5T machine cycle.
+                    // In a simulation of the Visual 6502 project's netlist, Z is written on the second clock cycle and
+                    // W on the last one, but nothing uses WZ before then.
+                    if let Some(address) = effective_address {
                         self.internal_cycle(5).await;
+                        self.registers[RegisterPairType::WZ] = address;
                     }
                     break;
                 }
@@ -277,22 +280,6 @@ impl Z80 {
 
         // The interrupt response is complete once its instruction has been fetched.
         self.int_ack = false;
-
-        // Set the WZ register pair to the effective address for indexed instructions.
-        // The final result is set on the final clock of the displacement computation
-        // machine cycle, which always occurs last in the decoding loop.
-        // TODO: this does not handle the staggered timing of W/Z writes, and it would be
-        // cleaner to set this in fetch cycles, or within the decoding loop, but this is
-        // non-trivial due to the lack of contextual information before decoding is complete.
-        if let Some(idx) = displacement {
-            match self.instruction.opcode.prefix {
-                Some(OpcodePrefix::Indexed(reg)) | Some(OpcodePrefix::IndexedBitwise(reg)) => {
-                    self.registers[RegisterPairType::WZ] =
-                        self.registers[reg].wrapping_add_signed(idx as i8 as i16);
-                }
-                _ => unreachable!(),
-            }
-        }
     }
 
     /// Runs the instruction stored in the CPU's internal state.

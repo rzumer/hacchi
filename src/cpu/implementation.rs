@@ -282,16 +282,6 @@ impl Z80 {
         operand
     }
 
-    /// Fetches an opcode or operand in a 5T machine cycle that overlaps with the displacement computation.
-    /// It occurs in the final opcode fetch of indexed bitwise instructions, which is a memory read cycle
-    /// rather than an M1 cycle, and in the final operand fetch of the LD (IX/IY+d),n instructions.
-    pub(crate) async fn fetch_with_overlapped_displacement(&mut self) -> u8 {
-        let byte = self.fetch_operand().await;
-        self.extend_machine_cycle(2).await;
-
-        byte
-    }
-
     // Repetition of block instructions
 
     /// Repeats a block instruction by reverting PC to its start, in a 5T internal machine cycle.
