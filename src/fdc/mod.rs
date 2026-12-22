@@ -392,7 +392,7 @@ impl Upd765a {
     }
 
     /// Returns whether the head load output (HL) is active: while a command that reads or writes loads the head and
-    /// uses it, and afterwards until the head unload time runs out.
+    /// uses it, and afterwards until the head unload time runs out or a seek begins.
     pub fn head_load(&self) -> bool {
         matches!(self.phase, Phase::Execution(_)) || self.head_unload_countdown.is_some()
     }
@@ -586,6 +586,18 @@ impl Upd765a {
                 if target == Some(self.cylinders[unit_index]) {
                     self.seeks[unit_index] = None;
                     self.interrupt(unit, st0::SE | unit);
+                } else {
+                    // The head unloads during a seek, so that the next command that reads or writes waits for the head
+                    // load time again (NEC, Application Note 10, p. 7 and 8). This matches a PC-8801FH, where such a
+                    // command takes 48 ms longer after a seek of 1 or 2 cylinders (okuyam2y, pull request 213, who
+                    // attributes it to the drive), since its firmware sets a head load time of 12 units of 4 ms (pull
+                    // request 209).
+                    //
+                    // A seek without steps to make is taken to leave it loaded, since the reads that take no longer in
+                    // the same measurement seem to follow seeks of 0 cylinders. Two things are not documented and only
+                    // taken to be so: the head unloads as soon as the command starts, and Recalibrate unloads it even
+                    // if it is already at track 0.
+                    self.head_unload_countdown = None;
                 }
             }
             _ => self.start_execution(command, bytes, drives),
