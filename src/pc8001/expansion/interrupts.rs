@@ -29,9 +29,11 @@
 //!   the handler writes the current status again would be taken again. Disabling the interrupt clears the
 //!   flip-flop, and a reset disables it, as 月刊マイコン describes it as off until a program enables it.
 //!
-//! The PC-8012 and PC-8013 have jumpers that only Enri describes: CN1 puts the chip at port E4 or E5, CN3 gives level
-//! 0 to line 7 of the slots or to the real-time interrupt, and CN5 gives the vectors of the first or of the second
-//! chip of the PC-8011. They are taken to be at E4, the real-time interrupt, and the first.
+//! The PC-8012 and PC-8013 have jumpers. CN1 puts the chip at port E4 or E5 (月刊マイコン, pp. 122 and 127). According
+//! to Enri, CN3 gives level 0 to line 7 of the slots or to the real-time interrupt, and CN5 gives the vectors of the
+//! first or of the second chip of the PC-8011. They are taken to be at E4, the real-time interrupt, and the first.
+//! N-BASIC only writes to port E4, and the magazine asks for it to run its program on a PC-8012 (p. 124). CN3 and CN5
+//! are set that way on the board of a PC-8012A (see [`super::pc8012`]).
 
 use super::BusOutputs;
 use crate::pic::{Inputs, I8214};
