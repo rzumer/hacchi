@@ -15,7 +15,7 @@ const TEXT_ADDRESS: u16 = 0xF300;
 const ROWS: u16 = 25;
 
 /// Returns a machine that displays the prompt of N-BASIC.
-fn boot() -> Pc8001 {
+pub fn boot() -> Pc8001 {
     boot_with_characters(&[0; CHARACTER_ROM_SIZE])
 }
 
@@ -46,7 +46,7 @@ fn power_on(characters: &[u8; CHARACTER_ROM_SIZE], configuration: Configuration)
     Pc8001::with_configuration(roms, characters, configuration)
 }
 
-fn run_frames(machine: &mut Pc8001, frames: usize) {
+pub fn run_frames(machine: &mut Pc8001, frames: usize) {
     for _ in 0..frames {
         machine.run_frame();
     }
@@ -102,7 +102,7 @@ fn key(character: char) -> ((usize, usize), bool) {
 ///
 /// N-BASIC scans the keyboard once per frame, but it first displays the labels of the function keys again when the SHIFT
 /// key is pressed or released, which takes about 25 ms with 40 columns. Keys have to be pressed for longer than that.
-fn type_text(machine: &mut Pc8001, text: &str) {
+pub fn type_text(machine: &mut Pc8001, text: &str) {
     let (shift_row, shift_column) = Keyboard::SHIFT;
     for character in text.chars() {
         let (position, is_shifted) = key(character);

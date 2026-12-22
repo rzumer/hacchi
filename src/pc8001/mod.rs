@@ -19,6 +19,7 @@ mod clock;
 mod expansion;
 mod keyboard;
 mod memory;
+mod plotter;
 mod reset;
 mod serial;
 mod video;
@@ -38,6 +39,8 @@ pub use expansion::{
     PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
+pub use plotter::PlotterPort;
+use plotter::PrinterPortDevice;
 pub use serial::SerialRate;
 pub use video::{monochrome_level, CHARACTER_ROM_SIZE};
 
@@ -281,21 +284,28 @@ impl Pc8001 {
         self.board.disk_unit()
     }
 
-    /// Connects a printer to the machine. Without one, the BUSY signal reads as active, and N-BASIC
-    /// waits forever when it has something to print.
+    /// Connects a printer to the printer port. The BUSY signal reads as active while nothing is connected, and N-BASIC
+    /// then waits forever when it has something to print.
     pub fn connect_printer(&mut self, printer: Pc8023) {
-        self.board.printer = Some(printer);
+        self.board.printer_port = Some(PrinterPortDevice::Printer(Box::new(printer)));
     }
 
     /// Disconnects the printer, if any, and returns it with what it has yet to print. It can be connected to another
     /// machine, as when this one is turned off, since a printer has a power supply of its own.
     pub fn disconnect_printer(&mut self) -> Option<Pc8023> {
-        self.board.printer.take().map(Pc8023::unplugged)
+        self.printer()?;
+        match self.board.printer_port.take() {
+            Some(PrinterPortDevice::Printer(printer)) => Some(printer.unplugged()),
+            _ => None,
+        }
     }
 
     /// Returns the printer, if one is connected, in order to take what it has received.
     pub fn printer(&mut self) -> Option<&mut Pc8023> {
-        self.board.printer.as_mut()
+        match &mut self.board.printer_port {
+            Some(PrinterPortDevice::Printer(printer)) => Some(printer),
+            _ => None,
+        }
     }
 
     /// Sets the lines of the serial connector that the machine reads. They are all high until then, as when nothing is
