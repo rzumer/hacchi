@@ -1329,7 +1329,7 @@ mod tests {
         choose(&mut window, "US", "SW");
         click(&mut window, "OK");
         let expected =
-            printer::Configuration { model: printer::Model::Pc8023A_C, country: Country::Sweden };
+            printer::Configuration { country: Country::Sweden, ..printer::Model::Pc8023A_C.into() };
         assert_eq!(Some(expected), configuration(&mut window));
         let peripherals = window.state().emulator.settings_draft().peripherals;
         assert_eq!(expected, peripherals.printer);
