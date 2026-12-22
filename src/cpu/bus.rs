@@ -574,16 +574,48 @@ impl Z80 {
         self.run_machine_cycle(MachineCycle::MemoryWrite, 3).await;
     }
 
-    /// Runs an I/O read cycle, which includes an automatic WAIT state.
-    pub(crate) async fn io_read_cycle(&mut self, address: u16) -> u8 {
+    // While the CPU outputs an address, it computes the next or the previous one. In a simulation of the Visual 6502
+    // project's netlist, it writes the result to a register pair at the end of the second clock cycle, before any WAIT
+    // state. The functions below run a machine cycle in two parts, so that instructions can do the same in between.
+
+    /// Runs the first two clock cycles of a memory read cycle.
+    pub(crate) async fn begin_memory_read_cycle(&mut self, address: u16) {
         self.bus.address.set(address);
-        self.run_machine_cycle(MachineCycle::IoRead, 4).await
+        self.run_machine_cycle(MachineCycle::MemoryRead, 2).await;
     }
 
-    /// Runs an I/O write cycle, which includes an automatic WAIT state.
-    pub(crate) async fn io_write_cycle(&mut self, address: u16, value: u8) {
+    /// Runs the first two clock cycles of a memory write cycle.
+    pub(crate) async fn begin_memory_write_cycle(&mut self, address: u16, value: u8) {
         self.bus.address.set(address);
         self.bus.data.set(value);
-        self.run_machine_cycle(MachineCycle::IoWrite, 4).await;
+        self.run_machine_cycle(MachineCycle::MemoryWrite, 2).await;
+    }
+
+    /// Runs the rest of a memory read or write cycle. Returns the last value read from the data bus.
+    pub(crate) async fn finish_memory_cycle(&mut self) -> u8 {
+        self.bus.proceed(3);
+        suspend().await;
+        self.receive_inputs()
+    }
+
+    /// Runs the first two clock cycles of an I/O read cycle.
+    pub(crate) async fn begin_io_read_cycle(&mut self, address: u16) {
+        self.bus.address.set(address);
+        self.run_machine_cycle(MachineCycle::IoRead, 2).await;
+    }
+
+    /// Runs the first two clock cycles of an I/O write cycle.
+    pub(crate) async fn begin_io_write_cycle(&mut self, address: u16, value: u8) {
+        self.bus.address.set(address);
+        self.bus.data.set(value);
+        self.run_machine_cycle(MachineCycle::IoWrite, 2).await;
+    }
+
+    /// Runs the rest of an I/O read or write cycle, which includes an automatic WAIT state. Returns the last value read
+    /// from the data bus.
+    pub(crate) async fn finish_io_cycle(&mut self) -> u8 {
+        self.bus.proceed(4);
+        suspend().await;
+        self.receive_inputs()
     }
 }

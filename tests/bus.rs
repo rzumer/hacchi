@@ -8,7 +8,10 @@ mod common;
 use common::System;
 use hacchi::cpu::{
     io::PinSet,
-    register::{RegisterPairType, SingleRegisterType::*},
+    register::{
+        RegisterPairType::{self, *},
+        SingleRegisterType::*,
+    },
 };
 use std::cell::Cell;
 use test_case::test_case;
@@ -448,26 +451,63 @@ fn test_reset_state(reset_edge: usize, expected_write: bool) {
     assert!(!cpu.iff1 && !cpu.iff2);
 }
 
-/// The registers that an instruction would write on the clock edge that aborts it are left unchanged. The expected values
-/// come from the same simulation as the timing diagrams.
-#[test_case(5, 0x2240; "before L is written")]
-#[test_case(6, 0x2240; "when L is written")]
-#[test_case(7, 0x2247; "after L is written")]
-#[test_case(10, 0x2247; "when H is written")]
-#[test_case(11, 0x2447; "after H is written")]
-fn test_reset_register_writes(reset_cycle: usize, expected_value: u16) {
-    let mut edge = 0;
-    let mut cpu = system(&[0x09]); // ADD HL, BC
-    cpu.registers[RegisterPairType::HL] = 0x2240;
-    cpu.registers[RegisterPairType::BC] = 0x0207;
-    cpu.bus.device = Box::new(move |pins| {
-        edge += 1;
-        let first_edge = (reset_cycle - 1) * 2;
-        pins.reset.set((first_edge..first_edge + 6).contains(&edge));
-    });
-    cpu.step();
+/// When a reset aborts an instruction, the registers that it has not written yet are left unchanged, including those
+/// that it would write on the same clock edge. In each case, a register pair is written at the end of the given clock
+/// cycle, which comes from the same simulation as the timing diagrams.
+#[rustfmt::skip]
+#[test_case(&[0x2A, 0x00, 0x80],       HL, 13, 0x1234, 0x1244; "low octet in LD HL, (nn)")]
+#[test_case(&[0x32, 0x22, 0x11],       WZ, 10, 0xAAAA, 0x1122; "address in LD (nn), A")]
+#[test_case(&[0x32, 0x22, 0x11],       WZ, 12, 0x1122, 0x1123; "next address in LD (nn), A")]
+#[test_case(&[0x0A],                   WZ, 6,  0xAAAA, 0x0208; "next address in LD A, (BC)")]
+#[test_case(&[0xC5],                   SP, 7,  0x7FFF, 0x7FFE; "second decrement in PUSH BC")]
+#[test_case(&[0xC1],                   SP, 6,  0x8000, 0x8001; "first increment in POP BC")]
+#[test_case(&[0xC1],                   BC, 7,  0x0207, 0x0244; "low octet in POP BC")]
+#[test_case(&[0xC1],                   SP, 9,  0x8001, 0x8002; "second increment in POP BC")]
+#[test_case(&[0xE3],                   WZ, 7,  0x8001, 0x8044; "low octet in EX (SP), HL")]
+#[test_case(&[0xE3],                   SP, 13, 0x8001, 0x8000; "decrement in EX (SP), HL")]
+#[test_case(&[0x09],                   HL, 7,  0x1234, 0x123B; "low octet in ADD HL, BC")]
+#[test_case(&[0x09],                   HL, 11, 0x123B, 0x143B; "high octet in ADD HL, BC")]
+#[test_case(&[0xC9],                   WZ, 7,  0xAAAA, 0xAA44; "low octet in RET")]
+#[test_case(&[0xDB, 0x22],             WZ, 9,  0x9922, 0x9923; "next address in IN A, (n)")]
+#[test_case(&[0xD3, 0xFF],             WZ, 9,  0x99FF, 0x9900; "next address in OUT (n), A")]
+#[test_case(&[0xED, 0x40],             WZ, 10, 0xAAAA, 0x0208; "next address in IN B, (C)")]
+#[test_case(&[0xED, 0x6F],             WZ, 17, 0xAAAA, 0x1235; "next address in RLD")]
+#[test_case(&[0xED, 0xB0],             HL, 10, 0x1234, 0x1235; "source address in LDIR")]
+#[test_case(&[0xED, 0xB0],             DE, 13, 0x5678, 0x5679; "destination address in LDIR")]
+#[test_case(&[0xED, 0xB0],             WZ, 18, 0xAAAA, 0x0001; "repetition in LDIR")]
+#[test_case(&[0xED, 0xA1],             WZ, 13, 0xAAAA, 0xAAAB; "increment of WZ in CPI")]
+#[test_case(&[0xED, 0xA1],             BC, 15, 0x0207, 0x0206; "decrement of BC in CPI")]
+#[test_case(&[0xED, 0xA2],             WZ, 11, 0xAAAA, 0x0208; "next port address in INI")]
+#[test_case(&[0xED, 0xA2],             HL, 15, 0x1234, 0x1235; "destination address in INI")]
+#[test_case(&[0xED, 0xA3],             HL, 11, 0x1234, 0x1235; "source address in OUTI")]
+#[test_case(&[0xED, 0xA3],             WZ, 14, 0xAAAA, 0x0108; "next port address in OUTI")]
+fn test_reset_register_writes(
+    program: &[u8],
+    pair: RegisterPairType,
+    clock_cycle: usize,
+    previous_value: u16,
+    new_value: u16,
+) {
+    let cases = [(clock_cycle - 1, previous_value), (clock_cycle, new_value)];
+    for (reset_cycle, expected_value) in cases {
+        let mut cpu = system(program);
+        cpu.bus.memory[0x8000..0x8002].copy_from_slice(&[0x44, 0x33]);
+        cpu.registers[A] = 0x99;
+        cpu.registers[BC] = 0x0207;
+        cpu.registers[DE] = 0x5678;
+        cpu.registers[SP] = 0x8000;
+        cpu.registers[WZ] = 0xAAAA;
 
-    assert_eq!(expected_value, cpu.registers[RegisterPairType::HL]);
+        let mut edge = 0;
+        cpu.bus.device = Box::new(move |pins| {
+            edge += 1;
+            let first_edge = (reset_cycle - 1) * 2;
+            pins.reset.set((first_edge..first_edge + 6).contains(&edge));
+        });
+        cpu.step();
+
+        assert_eq!(expected_value, cpu.registers[pair]);
+    }
 }
 
 /// The CPU can be reset while it is in a WAIT state, unlike what would happen if it had to complete the bus cycle.

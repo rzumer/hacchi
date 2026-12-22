@@ -143,10 +143,7 @@ impl Z80 {
             RegisterImplied(reg) => self.registers[reg],
             RegisterImpliedBit(reg, bit) => self.registers[reg] & (1 << bit),
             RegisterPairImplied(reg) => self.registers[reg] as u8,
-            MemoryDirect(_)
-            | MemoryIndirect(_)
-            | MemoryIndexed(_, _)
-            | MemoryIndexedAndRegister(_, _, _) => {
+            MemoryIndirect(_) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
                 self.memory_read_cycle(self.memory_address(operand)).await
             }
             MemoryIndirectBit(_, bit)
@@ -157,8 +154,9 @@ impl Z80 {
                 self.extend_machine_cycle(1).await;
                 byte & (1 << bit)
             }
-            PortDirect(_) | PortIndirect(_) => self.io_read_cycle(self.port_address(operand)).await,
-            ProgramCounterRelative(_) => unimplemented!(),
+            MemoryDirect(_) | PortDirect(_) | PortIndirect(_) | ProgramCounterRelative(_) => {
+                unimplemented!()
+            }
         }
     }
 
@@ -171,19 +169,12 @@ impl Z80 {
         value
     }
 
-    async fn read_doublet(&mut self, operand: Operand) -> u16 {
+    fn read_doublet(&self, operand: Operand) -> u16 {
         match operand {
             DoubletImmediate(val) => val,
             RegisterPairImplied(reg) => self.registers[reg],
-            MemoryDirect(_) | MemoryIndirect(_) | MemoryIndexed(_, _) => {
-                let address = self.memory_address(operand);
-                u16::from_le_bytes([
-                    self.memory_read_cycle(address).await,
-                    self.memory_read_cycle(address.wrapping_add(1)).await,
-                ])
-            }
             ProgramCounterRelative(val) => self.registers[PC].wrapping_add(val as u16),
-            _ => self.read_octet(operand).await.into(),
+            _ => unimplemented!(),
         }
     }
 
@@ -198,7 +189,7 @@ impl Z80 {
                 }
             }
             RegisterPairImplied(reg) => self.registers[reg] = value.into(),
-            MemoryDirect(_) | MemoryIndirect(_) | MemoryIndexed(_, _) => {
+            MemoryIndirect(_) | MemoryIndexed(_, _) => {
                 self.memory_write_cycle(self.memory_address(operand), value).await;
             }
             MemoryIndexedAndRegister(_, _, reg) => {
@@ -220,28 +211,15 @@ impl Z80 {
                     self.registers[reg] = new_value;
                 }
             }
-            PortDirect(_) | PortIndirect(_) => {
-                self.io_write_cycle(self.port_address(operand), value).await;
-            }
-            OctetImmediate(_)
+            MemoryDirect(_)
+            | PortDirect(_)
+            | PortIndirect(_)
+            | OctetImmediate(_)
             | OctetImplied(_)
             | DoubletImmediate(_)
             | ProgramCounterRelative(_) => {
                 unimplemented!()
             }
-        }
-    }
-
-    async fn write_doublet(&mut self, operand: Operand, value: u16) {
-        match operand {
-            RegisterPairImplied(reg) => self.registers[reg] = value,
-            MemoryDirect(_) | MemoryIndirect(BC | DE | SP) => {
-                let address = self.memory_address(operand);
-                let [low, high] = value.to_le_bytes();
-                self.memory_write_cycle(address, low).await;
-                self.memory_write_cycle(address.wrapping_add(1), high).await;
-            }
-            _ => self.write_octet(operand, value as u8).await,
         }
     }
 
@@ -293,10 +271,10 @@ impl Z80 {
 
     /// Repeats a block instruction by reverting PC to its start, in a 5T internal machine cycle.
     async fn repeat_block_instruction(&mut self) {
-        self.internal_cycle(3).await;
+        self.internal_cycle(2).await;
         self.registers[PC] = self.registers[PC].wrapping_sub(2);
         self.registers[WZ] = self.registers[PC].wrapping_add(1);
-        self.extend_machine_cycle(2).await;
+        self.extend_machine_cycle(3).await;
         // Per David Banks, bit flags are copied from the high byte of PC during this process.
         self.set_bit_flags((self.registers[PC] >> 8) as u8);
     }
@@ -328,6 +306,12 @@ impl Z80 {
     pub fn nop(&self) {}
 
     pub async fn ld(&mut self, source: Operand, destination: Operand) {
+        // The address of a direct memory operand is loaded into WZ. As with an address in BC or DE, it is then replaced
+        // with the next one.
+        if let (MemoryDirect(address), _) | (_, MemoryDirect(address)) = (source, destination) {
+            self.registers[WZ] = address;
+        }
+
         match (source, destination) {
             (RegisterImplied(I | R), RegisterImplied(A)) => {
                 // Extend the machine cycle by 1 clock cycle.
@@ -373,6 +357,7 @@ impl Z80 {
                 // In this case, the write occurs prior to the cycle extension.
                 self.extend_machine_cycle(1).await;
             }
+            (DoubletImmediate(value), RegisterPairImplied(pair)) => self.registers[pair] = value,
             (RegisterPairImplied(source), RegisterPairImplied(destination)) => {
                 // Extend the machine cycle by 2 clock cycles.
                 // The write occurs with the falling edge of the first extension cycle.
@@ -380,28 +365,40 @@ impl Z80 {
                 self.registers[destination] = self.registers[source];
                 self.extend_machine_cycle(1).await;
             }
-            (RegisterPairImplied(_), _) | (_, RegisterPairImplied(_)) => {
-                let value = self.read_doublet(source).await;
-                self.write_doublet(destination, value).await;
+            (_, RegisterPairImplied(pair)) => {
+                let (high, low) = pair.to_single_register_types();
+                let address = self.memory_address(source);
+                self.begin_memory_read_cycle(address).await;
+                self.registers[WZ] = address.wrapping_add(1);
+                self.registers[low] = self.finish_memory_cycle().await;
+                self.registers[high] = self.memory_read_cycle(address.wrapping_add(1)).await;
+            }
+            (RegisterPairImplied(pair), _) => {
+                let [low, high] = self.registers[pair].to_le_bytes();
+                let address = self.memory_address(destination);
+                self.begin_memory_write_cycle(address, low).await;
+                self.registers[WZ] = address.wrapping_add(1);
+                self.finish_memory_cycle().await;
+                self.memory_write_cycle(address.wrapping_add(1), high).await;
+            }
+            (MemoryDirect(_) | MemoryIndirect(BC | DE), RegisterImplied(A)) => {
+                let address = self.memory_address(source);
+                self.begin_memory_read_cycle(address).await;
+                self.registers[WZ] = address.wrapping_add(1);
+                self.registers[A] = self.finish_memory_cycle().await;
+            }
+            (RegisterImplied(A), MemoryDirect(_) | MemoryIndirect(BC | DE)) => {
+                let address = self.memory_address(destination);
+                self.begin_memory_write_cycle(address, self.registers[A]).await;
+                self.registers[WZ] = address.wrapping_add(1);
+                self.finish_memory_cycle().await;
+                // The A register replaces the high octet of the address.
+                self.registers[W] = self.registers[A];
             }
             _ => {
                 let value = self.read_octet(source).await;
                 self.write_octet(destination, value).await;
             }
-        }
-
-        // Set WZ to the address that follows that of the operand in memory, if it is direct or in BC or DE.
-        match (source, destination) {
-            (RegisterImplied(_), MemoryDirect(_) | MemoryIndirect(BC | DE)) => {
-                // Writes of the A register put it in the high byte instead.
-                self.registers[Z] = self.memory_address(destination).wrapping_add(1) as u8;
-                self.registers[W] = self.registers[A];
-            }
-            (operand @ (MemoryDirect(_) | MemoryIndirect(BC | DE)), _)
-            | (_, operand @ MemoryDirect(_)) => {
-                self.registers[WZ] = self.memory_address(operand).wrapping_add(1);
-            }
-            _ => {}
         }
     }
 
@@ -560,30 +557,38 @@ impl Z80 {
     }
 
     pub async fn ex(&mut self, source: Operand, destination: Operand) {
-        let values = (self.read_doublet(source).await, self.read_doublet(destination).await);
+        let RegisterPairImplied(pair) = source else { unimplemented!() };
 
-        if destination == MemoryIndirect(SP) {
-            // Technically, Z is set with the low byte read cycle,
-            // and W is set here, but it is not externally-visible,
-            // and the read timing is handled properly by `read_doublet()`.
-            self.registers[WZ] = values.1;
-            // Extend the machine cycle by 1 clock cycle,
-            // during which SP is incremented to write the low byte.
-            self.extend_machine_cycle(1).await;
-            self.registers[SP] = self.registers[SP].wrapping_add(1);
-            self.write_octet(destination, (values.0 >> 8) as u8).await;
-            // SP is decremented back to its original value
-            // to write the high byte, technically with the falling edge of T2.
-            self.registers[SP] = self.registers[SP].wrapping_sub(1);
-            self.write_octet(destination, values.0 as u8).await;
-            // Extend the final machine cycle by 2 clock cycles,
-            // during which the source operand is set to the value read from memory.
-            self.extend_machine_cycle(1).await;
-            self.write_doublet(source, values.1).await;
-            self.extend_machine_cycle(1).await;
-        } else {
-            self.write_doublet(destination, values.0).await;
-            self.write_doublet(source, values.1).await;
+        match destination {
+            MemoryIndirect(SP) => {
+                let address = self.registers[SP];
+                let next_address = address.wrapping_add(1);
+                let [low, high] = self.registers[pair].to_le_bytes();
+
+                // The value read from memory goes through WZ.
+                self.begin_memory_read_cycle(address).await;
+                self.registers[WZ] = next_address;
+                self.registers[Z] = self.finish_memory_cycle().await;
+                self.registers[W] = self.memory_read_cycle(next_address).await;
+                // Extend the machine cycle by 1 clock cycle, during which SP is incremented to write the high byte.
+                self.extend_machine_cycle(1).await;
+                self.registers[SP] = next_address;
+                // SP is decremented back to its original value to write the low byte.
+                self.begin_memory_write_cycle(next_address, high).await;
+                self.registers[SP] = address;
+                self.finish_memory_cycle().await;
+                self.memory_write_cycle(address, low).await;
+                // Extend the final machine cycle by 2 clock cycles, during which the register pair is written.
+                self.extend_machine_cycle(1).await;
+                self.registers[pair] = self.registers[WZ];
+                self.extend_machine_cycle(1).await;
+            }
+            RegisterPairImplied(other) => {
+                let value = self.registers[pair];
+                self.registers[pair] = self.registers[other];
+                self.registers[other] = value;
+            }
+            _ => unimplemented!(),
         }
     }
 
@@ -595,7 +600,7 @@ impl Z80 {
 
     pub async fn add(&mut self, source: Operand, destination: Operand) {
         if let RegisterPairImplied(pair) = destination {
-            let (a, b) = (self.registers[pair], self.read_doublet(source).await);
+            let (a, b) = (self.registers[pair], self.read_doublet(source));
             let (sum, carry) = a.overflowing_add(b);
             let (high, low) = pair.to_single_register_types();
 
@@ -626,7 +631,7 @@ impl Z80 {
     pub async fn adc(&mut self, source: Operand, destination: Operand) {
         let carry = self.registers.flag(Flag::CARRY);
         if let RegisterPairImplied(pair) = destination {
-            let (a, b) = (self.registers[pair], self.read_doublet(source).await);
+            let (a, b) = (self.registers[pair], self.read_doublet(source));
             let (sum, carry) = a.carrying_add(b, carry);
 
             // The operation spans two internal machine cycles of 4 and 3 clock cycles, respectively. Unlike in ADD,
@@ -660,7 +665,7 @@ impl Z80 {
     pub async fn sbc(&mut self, source: Operand, destination: Operand) {
         let borrow = self.registers.flag(Flag::CARRY);
         if let RegisterPairImplied(pair) = destination {
-            let (a, b) = (self.registers[pair], self.read_doublet(source).await);
+            let (a, b) = (self.registers[pair], self.read_doublet(source));
             let (difference, borrow) = a.borrowing_sub(b, borrow);
 
             // The operation spans two internal machine cycles of 4 and 3 clock cycles, respectively. Unlike in ADD,
@@ -724,7 +729,7 @@ impl Z80 {
     }
 
     pub async fn jp(&mut self, source: Operand, condition: Option<Condition>) {
-        let value = self.read_doublet(source).await;
+        let value = self.read_doublet(source);
 
         // Per Stanislav Lomakin and Vladimir Kladov c. 2006, the target address of an absolute jump is set
         // in WZ whether or not the condition is met, and WZ is unaffected if the address is in a register.
@@ -819,26 +824,25 @@ impl Z80 {
         // Extend the machine cycle by 1 clock cycle, during which SP is decremented.
         self.extend_machine_cycle(1).await;
         self.registers[SP] = self.registers[SP].wrapping_sub(1);
-        let value = self.read_doublet(source).await;
+        let [low, high] = self.read_doublet(source).to_le_bytes();
 
         // Unlike most memory write operations, the high byte is written
         // first, as SP is decremented with each byte.
-        self.write_octet(MemoryIndirect(SP), (value >> 8) as u8).await;
-        // Technically, the second decrement operation is performed
-        // with the falling edge of T2 of the write cycle.
-        // Since `write_octet()` generates a full machine cycle and the
-        // timing is not outwardly visible, we can just do it at the end.
+        self.begin_memory_write_cycle(self.registers[SP], high).await;
         self.registers[SP] = self.registers[SP].wrapping_sub(1);
-        self.write_octet(MemoryIndirect(SP), value as u8).await;
+        self.finish_memory_cycle().await;
+        self.memory_write_cycle(self.registers[SP], low).await;
     }
 
     pub async fn pop(&mut self, destination: Operand) {
-        // Use octet operations to synchronize the stack pointer.
-        let low = self.read_octet(MemoryIndirect(SP)).await;
-        self.registers[SP] = self.registers[SP].wrapping_add(1);
-        let high = self.read_octet(MemoryIndirect(SP)).await;
-        self.registers[SP] = self.registers[SP].wrapping_add(1);
-        self.write_doublet(destination, (high as u16) << 8 | low as u16).await;
+        let RegisterPairImplied(pair) = destination else { unimplemented!() };
+        let (high, low) = pair.to_single_register_types();
+
+        for register in [low, high] {
+            self.begin_memory_read_cycle(self.registers[SP]).await;
+            self.registers[SP] = self.registers[SP].wrapping_add(1);
+            self.registers[register] = self.finish_memory_cycle().await;
+        }
     }
 
     pub async fn rst(&mut self, address: u8) {
@@ -846,7 +850,7 @@ impl Z80 {
     }
 
     pub async fn call(&mut self, source: Operand, condition: Option<Condition>) {
-        let new_value = self.read_doublet(source).await;
+        let new_value = self.read_doublet(source);
         self.registers[WZ] = new_value;
 
         if let Some(condition) = condition {
@@ -856,7 +860,7 @@ impl Z80 {
         }
 
         self.push(RegisterPairImplied(PC)).await;
-        self.write_doublet(RegisterPairImplied(PC), new_value).await;
+        self.registers[PC] = new_value;
     }
 
     pub async fn ret(&mut self, condition: Option<Condition>) {
@@ -870,21 +874,20 @@ impl Z80 {
             }
         }
 
-        self.pop(RegisterPairImplied(PC)).await;
-        self.registers[WZ] = self.registers[PC];
+        self.pop(RegisterPairImplied(WZ)).await;
+        self.registers[PC] = self.registers[WZ];
     }
 
     pub async fn r#in(&mut self, source: Operand, destination: Option<Operand>) {
-        self.registers[WZ] = match (source, destination) {
-            (PortDirect(port), Some(RegisterImplied(reg))) => {
-                // Per Manuel Sainz de Baranda y Goñi, the increment was confirmed to carry over to the high byte.
-                ((self.registers[reg] as u16) << 8 | port as u16).wrapping_add(1)
-            }
-            (PortIndirect(reg), _) => self.registers[reg.to_register_pair_type().0].wrapping_add(1),
-            _ => unimplemented!(),
-        };
+        let address = self.port_address(source);
+        if let PortDirect(_) = source {
+            self.registers[WZ] = address;
+        }
 
-        let port_value = self.read_octet(source).await;
+        // Per Manuel Sainz de Baranda y Goñi, the increment was confirmed to carry over to the high byte.
+        self.begin_io_read_cycle(address).await;
+        self.registers[WZ] = address.wrapping_add(1);
+        let port_value = self.finish_io_cycle().await;
         if let Some(destination) = destination {
             self.write_octet(destination, port_value).await;
         }
@@ -897,25 +900,24 @@ impl Z80 {
     }
 
     pub async fn out(&mut self, source: Operand, destination: Operand) {
-        self.registers[WZ] = match (source, destination) {
-            (RegisterImplied(reg), PortDirect(port)) => {
-                (self.registers[reg] as u16) << 8 | port.wrapping_add(1) as u16
-            }
-            (_, PortIndirect(reg)) => self.registers[reg.to_register_pair_type().0].wrapping_add(1),
-            _ => unimplemented!(),
-        };
-
-        if source == OctetImplied(0) {
+        let address = self.port_address(destination);
+        let value = match (source, self.variant) {
             // According to MAME documentation:
             // "OUT (C),0 outputs 0 on NMOS Z80, $FF on CMOS Z80".
-            match self.variant {
-                Z80Variant::CMOS | Z80Variant::ST => self.write_octet(destination, 0xFF).await,
-                Z80Variant::NMOS | Z80Variant::NEC => self.write_octet(destination, 0x00).await,
-            }
+            (OctetImplied(0), Z80Variant::CMOS | Z80Variant::ST) => 0xFF,
+            _ => self.read_octet(source).await,
+        };
+
+        if let PortDirect(port) = destination {
+            self.registers[WZ] = address;
+            self.begin_io_write_cycle(address, value).await;
+            // Unlike in IN A,(n), the increment does not carry over to the high byte.
+            self.registers[Z] = port.wrapping_add(1);
         } else {
-            let value = self.read_octet(source).await;
-            self.write_octet(destination, value).await;
+            self.begin_io_write_cycle(address, value).await;
+            self.registers[WZ] = address.wrapping_add(1);
         }
+        self.finish_io_cycle().await;
     }
 
     pub fn di(&mut self) {
@@ -981,18 +983,20 @@ impl Z80 {
     }
 
     pub async fn retn(&mut self) {
-        self.pop(RegisterPairImplied(PC)).await;
-        self.registers[WZ] = self.registers[PC];
+        self.pop(RegisterPairImplied(WZ)).await;
+        self.registers[PC] = self.registers[WZ];
         self.iff1 = self.iff2;
     }
 
     pub async fn rld(&mut self) {
-        let mem_value = self.read_octet(MemoryIndirect(HL)).await;
-        self.registers[WZ] = self.registers[HL].wrapping_add(1);
+        let address = self.registers[HL];
+        let mem_value = self.memory_read_cycle(address).await;
 
         // Computations are performed in a 4T internal machine cycle.
         self.internal_cycle(4).await;
-        self.write_octet(MemoryIndirect(HL), mem_value << 4 | self.registers[A] & 0x0F).await;
+        self.begin_memory_write_cycle(address, mem_value << 4 | self.registers[A] & 0x0F).await;
+        self.registers[WZ] = address.wrapping_add(1);
+        self.finish_memory_cycle().await;
 
         self.registers[A] = self.registers[A] & 0xF0 | mem_value >> 4;
 
@@ -1000,12 +1004,14 @@ impl Z80 {
     }
 
     pub async fn rrd(&mut self) {
-        let mem_value = self.read_octet(MemoryIndirect(HL)).await;
-        self.registers[WZ] = self.registers[HL].wrapping_add(1);
+        let address = self.registers[HL];
+        let mem_value = self.memory_read_cycle(address).await;
 
         // Computations are performed in a 4T internal machine cycle.
         self.internal_cycle(4).await;
-        self.write_octet(MemoryIndirect(HL), mem_value >> 4 | self.registers[A] << 4).await;
+        self.begin_memory_write_cycle(address, mem_value >> 4 | self.registers[A] << 4).await;
+        self.registers[WZ] = address.wrapping_add(1);
+        self.finish_memory_cycle().await;
 
         self.registers[A] = self.registers[A] & 0xF0 | mem_value & 0x0F;
 
@@ -1017,12 +1023,14 @@ impl Z80 {
         self.extend_machine_cycle(1).await;
 
         self.registers[B] = self.registers[B].wrapping_sub(1);
-        self.registers[WZ] = self.registers[BC].wrapping_sub(1);
 
-        let mem_value = self.read_octet(MemoryIndirect(HL)).await;
-        self.write_octet(PortIndirect(C), mem_value).await;
-
+        self.begin_memory_read_cycle(self.registers[HL]).await;
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
+        let mem_value = self.finish_memory_cycle().await;
+
+        self.begin_io_write_cycle(self.registers[BC], mem_value).await;
+        self.registers[WZ] = self.registers[BC].wrapping_sub(1);
+        self.finish_io_cycle().await;
 
         self.set_block_io_flags(mem_value, self.registers[L]);
     }
@@ -1039,14 +1047,17 @@ impl Z80 {
         // Extend the final opcode fetch cycle by 1 clock cycle.
         self.extend_machine_cycle(1).await;
 
-        self.registers[WZ] = self.registers[BC].wrapping_sub(1);
-
-        // B is decremented after being used in the port address, unlike in OUTI and OUTD.
-        let port_value = self.read_octet(PortIndirect(C)).await;
+        // The port address uses B before it is decremented, unlike in OUTI and OUTD.
+        let port_address = self.registers[BC];
         self.registers[B] = self.registers[B].wrapping_sub(1);
-        self.write_octet(MemoryIndirect(HL), port_value).await;
 
+        self.begin_io_read_cycle(port_address).await;
+        self.registers[WZ] = port_address.wrapping_sub(1);
+        let port_value = self.finish_io_cycle().await;
+
+        self.begin_memory_write_cycle(self.registers[HL], port_value).await;
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
+        self.finish_memory_cycle().await;
 
         self.set_block_io_flags(port_value, self.registers[C].wrapping_sub(1));
     }
@@ -1064,12 +1075,14 @@ impl Z80 {
         self.extend_machine_cycle(1).await;
 
         self.registers[B] = self.registers[B].wrapping_sub(1);
-        self.registers[WZ] = self.registers[BC].wrapping_add(1);
 
-        let mem_value = self.read_octet(MemoryIndirect(HL)).await;
-        self.write_octet(PortIndirect(C), mem_value).await;
-
+        self.begin_memory_read_cycle(self.registers[HL]).await;
         self.registers[HL] = self.registers[HL].wrapping_add(1);
+        let mem_value = self.finish_memory_cycle().await;
+
+        self.begin_io_write_cycle(self.registers[BC], mem_value).await;
+        self.registers[WZ] = self.registers[BC].wrapping_add(1);
+        self.finish_io_cycle().await;
 
         self.set_block_io_flags(mem_value, self.registers[L]);
     }
@@ -1086,14 +1099,17 @@ impl Z80 {
         // Extend the final opcode fetch cycle by 1 clock cycle.
         self.extend_machine_cycle(1).await;
 
-        self.registers[WZ] = self.registers[BC].wrapping_add(1);
-
-        // B is decremented after being used in the port address, unlike in OUTI and OUTD.
-        let port_value = self.read_octet(PortIndirect(C)).await;
+        // The port address uses B before it is decremented, unlike in OUTI and OUTD.
+        let port_address = self.registers[BC];
         self.registers[B] = self.registers[B].wrapping_sub(1);
-        self.write_octet(MemoryIndirect(HL), port_value).await;
 
+        self.begin_io_read_cycle(port_address).await;
+        self.registers[WZ] = port_address.wrapping_add(1);
+        let port_value = self.finish_io_cycle().await;
+
+        self.begin_memory_write_cycle(self.registers[HL], port_value).await;
         self.registers[HL] = self.registers[HL].wrapping_add(1);
+        self.finish_memory_cycle().await;
 
         self.set_block_io_flags(port_value, self.registers[C].wrapping_add(1));
     }
@@ -1107,15 +1123,16 @@ impl Z80 {
     }
 
     pub async fn cpd(&mut self) {
-        let mem_value = self.read_octet(MemoryIndirect(HL)).await;
+        self.begin_memory_read_cycle(self.registers[HL]).await;
+        self.registers[HL] = self.registers[HL].wrapping_sub(1);
+        let mem_value = self.finish_memory_cycle().await;
         let mut new_value = self.registers[A].wrapping_sub(mem_value);
 
+        self.internal_cycle(2).await;
         self.registers[WZ] = self.registers[WZ].wrapping_sub(1);
-        self.registers[HL] = self.registers[HL].wrapping_sub(1);
-
-        self.internal_cycle(3).await;
-        self.registers[BC] = self.registers[BC].wrapping_sub(1);
         self.extend_machine_cycle(2).await;
+        self.registers[BC] = self.registers[BC].wrapping_sub(1);
+        self.extend_machine_cycle(1).await;
 
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
@@ -1142,8 +1159,13 @@ impl Z80 {
     }
 
     pub async fn ldd(&mut self) {
-        let mem_value = self.read_octet(MemoryIndirect(HL)).await;
-        self.write_octet(MemoryIndirect(DE), mem_value).await;
+        self.begin_memory_read_cycle(self.registers[HL]).await;
+        self.registers[HL] = self.registers[HL].wrapping_sub(1);
+        let mem_value = self.finish_memory_cycle().await;
+
+        self.begin_memory_write_cycle(self.registers[DE], mem_value).await;
+        self.registers[DE] = self.registers[DE].wrapping_sub(1);
+        self.finish_memory_cycle().await;
 
         let sum = mem_value.wrapping_add(self.registers[A]);
         let bit_flags_mask = (sum << 4) & 0b0010_0000 | sum & 0b0000_1000;
@@ -1151,8 +1173,6 @@ impl Z80 {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        self.registers[HL] = self.registers[HL].wrapping_sub(1);
-        self.registers[DE] = self.registers[DE].wrapping_sub(1);
         self.extend_machine_cycle(1).await;
         self.registers[BC] = self.registers[BC].wrapping_sub(1);
         self.extend_machine_cycle(1).await;
@@ -1169,15 +1189,16 @@ impl Z80 {
     }
 
     pub async fn cpi(&mut self) {
-        let mem_value = self.read_octet(MemoryIndirect(HL)).await;
+        self.begin_memory_read_cycle(self.registers[HL]).await;
+        self.registers[HL] = self.registers[HL].wrapping_add(1);
+        let mem_value = self.finish_memory_cycle().await;
         let mut new_value = self.registers[A].wrapping_sub(mem_value);
 
+        self.internal_cycle(2).await;
         self.registers[WZ] = self.registers[WZ].wrapping_add(1);
-        self.registers[HL] = self.registers[HL].wrapping_add(1);
-
-        self.internal_cycle(3).await;
-        self.registers[BC] = self.registers[BC].wrapping_sub(1);
         self.extend_machine_cycle(2).await;
+        self.registers[BC] = self.registers[BC].wrapping_sub(1);
+        self.extend_machine_cycle(1).await;
 
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
@@ -1204,8 +1225,13 @@ impl Z80 {
     }
 
     pub async fn ldi(&mut self) {
-        let mem_value = self.read_octet(MemoryIndirect(HL)).await;
-        self.write_octet(MemoryIndirect(DE), mem_value).await;
+        self.begin_memory_read_cycle(self.registers[HL]).await;
+        self.registers[HL] = self.registers[HL].wrapping_add(1);
+        let mem_value = self.finish_memory_cycle().await;
+
+        self.begin_memory_write_cycle(self.registers[DE], mem_value).await;
+        self.registers[DE] = self.registers[DE].wrapping_add(1);
+        self.finish_memory_cycle().await;
 
         let sum = mem_value.wrapping_add(self.registers[A]);
         let bit_flags_mask = (sum << 4) & 0b0010_0000 | sum & 0b0000_1000;
@@ -1213,8 +1239,6 @@ impl Z80 {
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
 
-        self.registers[HL] = self.registers[HL].wrapping_add(1);
-        self.registers[DE] = self.registers[DE].wrapping_add(1);
         self.extend_machine_cycle(1).await;
         self.registers[BC] = self.registers[BC].wrapping_sub(1);
         self.extend_machine_cycle(1).await;
