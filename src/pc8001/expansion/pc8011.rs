@@ -53,11 +53,6 @@ pub const MAX_MEMORY_PACKS: usize = 2;
 /// The number of sockets for PROMs, and the size of the area that they fill.
 const PROM_SOCKETS: usize = 4;
 pub const PROM_AREA_SIZE: usize = PROM_SOCKETS * PROM_SIZE;
-/// The first of the ports that select the modes.
-const MODE_PORT: u8 = 0xE0;
-/// The ports of the serial channels, and of the parallel ports.
-const SERIAL_PORT: u8 = 0xC0;
-const PARALLEL_PORT: u8 = 0xB0;
 /// The number of serial channels.
 pub const SERIAL_CHANNELS: usize = 2;
 
@@ -202,8 +197,6 @@ enum MemoryMode {
 }
 
 impl MemoryMode {
-    const ALL: [Self; 4] = [Self::Mode0, Self::Mode1, Self::Mode2, Self::Mode3];
-
     /// Returns which ROM sockets of the PC-8001 the mode turns off.
     fn rom_disable(self) -> [bool; 4] {
         match self {
@@ -318,9 +311,9 @@ impl Pc8011 {
     /// Returns the value of a serial or parallel port, and applies the effects of reading it.
     fn read_port(&mut self, port: u8) -> Option<u8> {
         match port {
-            PARALLEL_PORT => Some(self.parallel_inputs.data),
+            0xB0 => Some(self.parallel_inputs.data),
             0xB2 => Some(self.parallel_inputs.inputs | 0xF0),
-            SERIAL_PORT..=0xC3 => Some(self.serial[usize::from(port >> 1 & 1)].usart.read(port)),
+            0xC0..=0xC3 => Some(self.serial[usize::from(port >> 1 & 1)].usart.read(port)),
             _ => None,
         }
     }
@@ -329,12 +322,12 @@ impl Pc8011 {
         match port {
             0xB1 => self.parallel_data = value,
             0xB3 => self.parallel_outputs = value & 0x0F,
-            SERIAL_PORT..=0xC3 => self.serial[usize::from(port >> 1 & 1)].usart.write(port, value),
-            _ => {
-                if let Some(mode) = MemoryMode::ALL.get(usize::from(port.wrapping_sub(MODE_PORT))) {
-                    self.mode = *mode;
-                }
-            }
+            0xC0..=0xC3 => self.serial[usize::from(port >> 1 & 1)].usart.write(port, value),
+            0xE0 => self.mode = MemoryMode::Mode0,
+            0xE1 => self.mode = MemoryMode::Mode1,
+            0xE2 => self.mode = MemoryMode::Mode2,
+            0xE3 => self.mode = MemoryMode::Mode3,
+            _ => {}
         }
     }
 }
