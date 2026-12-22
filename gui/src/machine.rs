@@ -176,6 +176,13 @@ impl Machine {
         Ok(())
     }
 
+    /// Loads a snapshot of the RAM. The machine runs as fast as the host allows until N-BASIC has started.
+    pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), String> {
+        self.pc8001.load_snapshot(snapshot).map_err(|error| error.to_string())?;
+        self.pause_until(Instant::now());
+        Ok(())
+    }
+
     /// Connects a printer of the given configuration to the machine, or disconnects it if there is none. A printer of
     /// another configuration is replaced, along with what it has yet to print.
     pub fn set_printer(&mut self, configuration: Option<printer::Configuration>) {

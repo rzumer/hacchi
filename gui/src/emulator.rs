@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 /// The extension of the files that hold a state of the machine.
 pub const STATE_EXTENSION: &str = "state";
+/// The extension of the files that hold a snapshot of the RAM.
+pub const SNAPSHOT_EXTENSION: &str = "n80";
 /// The number of bytes that a link holds for the machine at most. The others wait in its connection, which holds back
 /// the other program once it is full.
 const LINK_QUEUE: usize = 64;
@@ -220,8 +222,8 @@ impl Emulator {
 
     /// Opens ROM images, then starts the machine again with them. It is not affected if none of them are valid.
     /// Tape images among them go to the cassette recorder instead, disk images to the drives of the disk unit, from
-    /// the first one, and a state is restored once the machine has started. Returns whether a tape and a disk were
-    /// inserted.
+    /// the first one, and a state or a snapshot is loaded once the machine has started. Returns whether a tape and a
+    /// disk were inserted.
     pub fn open_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> (bool, bool) {
         let (mut has_tape, mut has_disk) = (false, false);
         let mut errors = Vec::new();
@@ -237,7 +239,9 @@ impl Emulator {
                 disks.push(path);
                 continue;
             }
-            if files::has_extension(&path, STATE_EXTENSION) {
+            if files::has_extension(&path, STATE_EXTENSION)
+                || files::has_extension(&path, SNAPSHOT_EXTENSION)
+            {
                 state = Some(path);
                 continue;
             }
@@ -258,7 +262,11 @@ impl Emulator {
             has_disk |= self.open_disk(drive, path);
         }
         if let Some(state) = state {
-            self.load_state(&state);
+            if files::has_extension(&state, SNAPSHOT_EXTENSION) {
+                self.load_snapshot(&state);
+            } else {
+                self.load_state(&state);
+            }
         }
         (has_tape, has_disk)
     }
@@ -446,6 +454,19 @@ impl Emulator {
         self.is_paused = false;
     }
 
+    /// Starts the machine again with a snapshot of its RAM from a file. The peripherals stay connected.
+    fn load_snapshot(&mut self, path: &Path) {
+        let Some(mut machine) = Machine::new(&self.roms, self.configuration, Instant::now()) else {
+            self.error =
+                Some("A snapshot can only be loaded once the ROM images are open.".to_string());
+            return;
+        };
+        match files::read(path, |snapshot| machine.load_snapshot(snapshot)) {
+            Ok(()) => self.replace_machine(Some(machine)),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     /// Powers the machine off for a short while, as when its switch is flipped off and on.
     pub fn power_off(&mut self) {
         /// How long the machine stays off.
@@ -460,11 +481,16 @@ impl Emulator {
         self.power_on_time.is_none()
     }
 
-    /// Starts the machine from its initial state. The disk unit and the printers have power supplies of their own, so
-    /// that they stay as they are, with their disks and their paper.
+    /// Starts the machine from its initial state.
     fn power_on(&mut self) {
-        let old = self.machine.take();
-        self.machine = Machine::new(&self.roms, self.configuration, Instant::now());
+        let machine = Machine::new(&self.roms, self.configuration, Instant::now());
+        self.replace_machine(machine);
+    }
+
+    /// Replaces the machine. The disk unit and the printers have power supplies of their own, so that they stay as they
+    /// are, with their disks and their paper.
+    fn replace_machine(&mut self, machine: Option<Machine>) {
+        let old = std::mem::replace(&mut self.machine, machine);
         if let (Some(machine), Some(old)) = (&mut self.machine, old) {
             machine.take_peripherals(old);
         }
@@ -768,6 +794,52 @@ mod tests {
         assert!(other.error.is_none());
         other.open_files([path]);
         assert!(other.error.is_some());
+    }
+
+    /// A snapshot starts the machine again with the same peripherals. The machine stays as it is if the snapshot cannot
+    /// be loaded.
+    #[test]
+    fn snapshots() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        // The ROM enables interrupts in mode 2, like N-BASIC once it has started: IM 2; EI; JR $
+        let mut rom = [0; N_BASIC_SIZE];
+        rom[..5].copy_from_slice(&[0xED, 0x5E, 0xFB, 0x18, 0xFE]);
+        let disk = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
+        emulator.open_files([file(&directory, "program.rom", &rom), disk]);
+        let mut draft = emulator.settings_draft();
+        draft.peripherals.has_printer = true;
+        assert!(emulator.apply_settings(&draft));
+
+        // The snapshot turns on the motor of the cassette recorder: LD A, 8; OUT (0x30), A; HALT
+        let mut snapshot = [0; 0x7F40];
+        snapshot[..5].copy_from_slice(&[0x3E, 0x08, 0xD3, 0x30, 0x76]);
+        snapshot[0x6000..0x6002].copy_from_slice(&[0x00, 0x80]); // Address of the program, on the stack
+        snapshot[0x7F3D..].copy_from_slice(&[0xC9, 0x00, 0xE0]); // RET, and the stack pointer
+        let path = file(&directory, "program.n80", &snapshot);
+        let short_path = file(&directory, "short.n80", &snapshot[1..]);
+
+        let refuse = |emulator: &mut Emulator, path: &Path, expected: &str| {
+            let state = emulator.machine.as_mut().unwrap().save_state();
+            emulator.open_files([path.into()]);
+            let error = emulator.error.take().unwrap();
+            assert!(error.ends_with(expected), "unexpected error: {error}");
+            assert!(state == emulator.machine.as_mut().unwrap().save_state());
+        };
+        refuse(&mut emulator, &path, "it requires 32 KB of RAM.");
+        draft.ram = Ram::Kb32;
+        assert!(emulator.apply_settings(&draft));
+        refuse(&mut emulator, &short_path, "a snapshot has between 32576 and 32768 bytes.");
+
+        emulator.open_files([path]);
+        assert!(emulator.error.is_none());
+        emulator.is_turbo = true;
+        assert_eq!(Some(true), emulator.run(Keyboard::default()));
+        let machine = emulator.machine.as_mut().unwrap();
+        assert!(machine.is_tape_motor_on());
+        assert!(machine.printer(PrinterPort::Machine).is_some());
+        assert!(drive(&mut emulator, 0).disk().is_some());
+        assert_eq!(draft, emulator.settings_draft());
     }
 
     /// Each serial port has its own rate, which changes without starting the machine again.
