@@ -1165,7 +1165,8 @@ fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
             ui.radio_value(&mut draft.expansion.unit, unit, unit.name());
             ui.weak(unit.description());
         });
-        if draft.expansion.unit == unit {
+        let has_settings = !matches!(unit, ExpansionUnit::None | ExpansionUnit::Pc8033);
+        if draft.expansion.unit == unit && has_settings {
             ui.indent("expansion unit", |ui| match unit {
                 ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
                 ExpansionUnit::Pc8011 => configure_pc8011(ui, draft),
