@@ -850,11 +850,8 @@ impl Z80 {
         self.write_doublet(destination, (high as u16) << 8 | low as u16).await;
     }
 
-    pub async fn rst(&mut self, source: u8) {
-        let new_value = source as u16;
-        self.registers[WZ] = new_value;
-        self.push(RegisterPairImplied(PC)).await;
-        self.write_doublet(RegisterPairImplied(PC), new_value).await;
+    pub async fn rst(&mut self, address: u8) {
+        self.call(DoubletImmediate(address.into()), None).await;
     }
 
     pub async fn call(&mut self, source: Operand, condition: Option<Condition>) {
@@ -1004,10 +1001,9 @@ impl Z80 {
     }
 
     pub async fn reti(&mut self) {
-        self.pop(RegisterPairImplied(PC)).await;
-        self.registers[WZ] = self.registers[PC];
-        self.iff1 = self.iff2;
-        // TODO: a device must be signalled (see MAME)
+        // The devices that keep track of the interrupts in service, such as Zilog's peripherals, recognize this
+        // instruction by themselves when it is fetched (UM008011-0816, p. 60). The CPU does the same as for RETN.
+        self.retn().await;
     }
 
     pub async fn retn(&mut self) {
