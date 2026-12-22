@@ -9,6 +9,7 @@ mod autosave;
 mod cassette;
 mod crt;
 mod disks;
+mod emulator;
 mod expansion;
 mod files;
 mod keyboard;

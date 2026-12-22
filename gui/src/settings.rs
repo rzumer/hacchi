@@ -111,6 +111,7 @@ pub struct Peripherals {
 }
 
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
     pub rom_paths: [String; 6],
