@@ -4,7 +4,7 @@ use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
 use crate::{crt, keyboard, serial};
 use hacchi::disk_unit::Model;
-use hacchi::pc8001::Ram;
+use hacchi::pc8001::{Ram, SerialRate};
 use hacchi::printer;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -48,7 +48,8 @@ pub struct Settings {
     pub disk_unit_printer: printer::Configuration,
     /// The disk in each drive of the disk unit, if it came from an image.
     pub disks: Vec<Option<SavedDisk>>,
-    /// The connection of each serial port, in the order of [`serial::SerialPort::ALL`].
+    /// The rate and the connection of each serial port, in the order of [`serial::SerialPort::ALL`].
+    pub serial_rates: [SerialRate; 3],
     pub serial_connections: [serial::Settings; 3],
     /// Whether the keyboard of the machine is shown under the picture.
     pub has_keycaps: bool,
@@ -89,6 +90,7 @@ impl Default for Settings {
             has_disk_unit_printer: false,
             disk_unit_printer: Default::default(),
             disks: Vec::new(),
+            serial_rates: Default::default(),
             serial_connections: Default::default(),
             has_keycaps: false,
             key_bindings: Vec::new(),
@@ -97,7 +99,8 @@ impl Default for Settings {
     }
 }
 
-/// The peripherals that are connected and their configuration, as in the fields of [`Settings`] with the same names.
+/// The peripherals that are connected and their configuration, and the rates of the serial ports, as in the fields of
+/// [`Settings`] with the same names. They can change while the machine runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Peripherals {
     pub has_printer: bool,
@@ -108,6 +111,7 @@ pub struct Peripherals {
     pub has_disk_unit_expansion: bool,
     pub has_disk_unit_printer: bool,
     pub disk_unit_printer: printer::Configuration,
+    pub serial_rates: [SerialRate; 3],
 }
 
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.

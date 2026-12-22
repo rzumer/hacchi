@@ -20,7 +20,7 @@ use eframe::egui::{
 };
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{monochrome_level, Ram, RAM_CARD_BANKS};
+use hacchi::pc8001::{monochrome_level, Ram, SerialRate, RAM_CARD_BANKS};
 use hacchi::printer::{self, Country};
 use hacchi::tape::Mode;
 use rfd::{AsyncFileDialog, FileHandle};
@@ -568,11 +568,21 @@ impl App {
                 }
 
                 ui.add_space(24.0);
-                ui.heading("Memory");
+                ui.heading("PC-8001");
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
-                    ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
+                egui::Grid::new("PC-8001").num_columns(2).show(ui, |ui| {
+                    ui.label("RAM");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
+                        ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
+                    });
+                    ui.end_row();
+                    configure_serial_rate(
+                        ui,
+                        "Serial port",
+                        SerialPort::Machine,
+                        &mut draft.peripherals.serial_rates,
+                    );
                 });
 
                 ui.add_space(24.0);
@@ -873,14 +883,7 @@ impl App {
                             (serial::Mode::Connect, "Connect to"),
                             (serial::Mode::Listen, "Listen on"),
                         ];
-                        let selected = modes.iter().find(|(mode, _)| *mode == settings.mode);
-                        egui::ComboBox::from_id_salt(("serial mode", port.index()))
-                            .selected_text(selected.map_or("", |(_, label)| label))
-                            .show_ui(ui, |ui| {
-                                for (mode, label) in modes {
-                                    ui.selectable_value(&mut settings.mode, mode, label);
-                                }
-                            });
+                        show_choice(ui, ("serial mode", port.index()), &mut settings.mode, &modes);
                     });
                     let hint = match settings.mode {
                         serial::Mode::Connect => "host:port",
@@ -1166,6 +1169,15 @@ fn configure_expansion(ui: &mut Ui, choice: &mut ExpansionChoice) {
     }
 }
 
+/// Shows the rate of a serial port with the given label, in a row of a grid.
+fn configure_serial_rate(ui: &mut Ui, label: &str, port: SerialPort, rates: &mut [SerialRate; 3]) {
+    let label = ui.label(label);
+    let index = port.index();
+    show_choice(ui, ("serial rate", index), &mut rates[index], &serial::RATES)
+        .labelled_by(label.id);
+    ui.end_row();
+}
+
 fn configure_pc8011(ui: &mut Ui, choice: &mut Pc8011Choice) {
     ui.horizontal(|ui| {
         ui.label("RAM");
@@ -1229,6 +1241,23 @@ fn show_drive_lamp(ui: &mut Ui, drive: usize, level: f32) {
         let name = format!("Lamp of drive {}", drive + 1);
         egui::WidgetInfo::labeled(egui::Role::Image, true, name)
     });
+}
+
+/// Shows a list to choose a value from, by the name of each one.
+fn show_choice<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id: impl egui::AsIdSalt,
+    value: &mut T,
+    choices: &[(T, &str)],
+) -> egui::Response {
+    let selected = choices.iter().find(|(choice, _)| choice == value);
+    let selected = selected.map_or("", |(_, name)| name);
+    let list = egui::ComboBox::from_id_salt(id).selected_text(selected).show_ui(ui, |ui| {
+        for (choice, name) in choices {
+            ui.selectable_value(value, *choice, *name);
+        }
+    });
+    list.response
 }
 
 /// Returns the drives of a model of disk unit (see [`Model`]).

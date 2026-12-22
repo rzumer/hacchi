@@ -3,7 +3,9 @@
 use crate::roms::Roms;
 use crate::serial::SerialPort;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
-use hacchi::pc8001::{Configuration, ExpansionUnit, Keyboard, Pc8001, CPU_FREQUENCY, ROM_SOCKETS};
+use hacchi::pc8001::{
+    Configuration, ExpansionUnit, Keyboard, Pc8001, SerialRate, CPU_FREQUENCY, ROM_SOCKETS,
+};
 use hacchi::printer::{self, Mark, Pc8023};
 use hacchi::serial::Link;
 use hacchi::tape::Recorder;
@@ -260,6 +262,28 @@ impl Machine {
             SerialPort::Pc8011(_) => {
                 matches!(self.pc8001.expansion(), Some(ExpansionUnit::Pc8011(_)))
             }
+        }
+    }
+
+    /// Returns the rate of a serial port, if the machine has it.
+    pub fn serial_rate(&mut self, port: SerialPort) -> Option<SerialRate> {
+        match (port, self.pc8001.expansion()) {
+            (SerialPort::Machine, _) => Some(self.pc8001.serial_rate()),
+            (SerialPort::Pc8011(channel), Some(ExpansionUnit::Pc8011(unit))) => {
+                Some(unit.serial_rate(channel))
+            }
+            _ => None,
+        }
+    }
+
+    /// Sets the rate of a serial port. This does nothing if the machine does not have it.
+    pub fn set_serial_rate(&mut self, port: SerialPort, rate: SerialRate) {
+        match (port, self.pc8001.expansion()) {
+            (SerialPort::Machine, _) => self.pc8001.set_serial_rate(rate),
+            (SerialPort::Pc8011(channel), Some(ExpansionUnit::Pc8011(unit))) => {
+                unit.set_serial_rate(channel, rate);
+            }
+            _ => {}
         }
     }
 
