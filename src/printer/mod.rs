@@ -11,8 +11,7 @@ use std::fmt;
 
 mod font;
 
-/// The models of the printer, which have the same mechanism and commands, and differ by their characters. The switches
-/// of both are set to print a slashed zero (p. 35; PC-Techknow 8000, p. 115).
+/// The models of the printer, which have the same mechanism and commands, and differ by their characters.
 #[allow(non_camel_case_types, reason = "these are NEC's part numbers")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -126,6 +125,8 @@ pub struct Configuration {
     pub are_feeds_print_commands: bool,
     /// Whether CR is followed by a line feed: SW1-8 (p. 35).
     pub has_return_feed: bool,
+    /// Whether the zero has a slash: SW2-1 (p. 35).
+    pub has_slashed_zero: bool,
 }
 
 impl Default for Configuration {
@@ -149,6 +150,7 @@ impl From<Model> for Configuration {
             has_full_line_feed: true,
             are_feeds_print_commands: false,
             has_return_feed: false,
+            has_slashed_zero: true,
         }
     }
 }
@@ -170,6 +172,7 @@ pub enum Script {
 pub struct CharacterSet {
     pub model: Model,
     pub country: Country,
+    pub has_slashed_zero: bool,
     pub script: Script,
 }
 
@@ -182,12 +185,13 @@ impl From<Configuration> for CharacterSet {
     /// model, prints the katakana as well.
     ///
     /// What the PC-8023 prints for another country is not documented. It is given the katakana.
-    fn from(Configuration { model, country, .. }: Configuration) -> Self {
+    fn from(configuration: Configuration) -> Self {
+        let Configuration { model, country, has_slashed_zero, .. } = configuration;
         let script = match (model, country) {
             (Model::Pc8023, _) | (_, Country::Japan) => Script::Katakana,
             (Model::Pc8023A_C, _) => Script::Greek,
         };
-        Self { model, country, script }
+        Self { model, country, has_slashed_zero, script }
     }
 }
 
@@ -1566,6 +1570,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The zero loses its slash in every pitch if a switch says so, and the other characters stay the same.
+    #[test]
+    fn plain_zero() {
+        let configuration = Configuration { has_slashed_zero: false, ..Default::default() };
+        let (mut slashed, mut plain) = (printer(), printer_of(configuration));
+        for pitch in *b"NP" {
+            let mut columns = |code| {
+                let bytes = [0x1B, pitch, code, b'\r'];
+                (print(&mut slashed, &bytes)[0].columns(), print(&mut plain, &bytes)[0].columns())
+            };
+            let (slashed, plain) = columns(b'0');
+            assert_eq!(slashed.len(), plain.len());
+            // Only dots inside the oval are missing.
+            assert!(slashed
+                .iter()
+                .zip(plain.iter())
+                .all(|(slashed, plain)| slashed & plain == *plain));
+            let is_same = |(slashed, plain)| slashed == plain;
+            assert!((0x21..=0x7E).all(|code| is_same(columns(code)) == (code != b'0')));
+        }
+
+        let expected = [
+            "..###...", ".#...#..", ".#...#..", ".#...#..", ".#...#..", ".#...#..", "..###...",
+            "........", "........",
+        ];
+        assert_eq!(expected.to_vec(), rows(font::fixed(configuration.into(), b'0')));
     }
 
     /// The PC-8023A-C prints katakana when it is set for Japan, and its Greek letters after ESC &.

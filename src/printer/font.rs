@@ -379,6 +379,19 @@ static NATIONAL: [(char, [u16; 8], &[u16]); 15] = [
         &[0x000, 0x000, 0x03C, 0x040, 0x041, 0x040, 0x040, 0x040, 0x041, 0x040, 0x03C, 0x040]),
 ];
 
+/// The plain zero, with a fixed width and in the proportional mode. It has the dots of the slashed one but for those
+/// inside.
+///
+/// PC-Techknow 8000 shows the first shape as a PC-8023 printed it (p. 115), but the middle dot of the top failed to
+/// print there. This dot is in the character generator of the 8510S. The second shape comes from that of the
+/// ImageWriter. A test page of the C.Itoh 8510A is too coarse to show single dots, but confirms the outlines of both
+/// (User's Manual, February 1982, next to last page).
+#[rustfmt::skip]
+const PLAIN_ZERO: ([u16; 8], [u16; 12]) = (
+    [0x000, 0x03E, 0x041, 0x041, 0x041, 0x03E, 0x000, 0x000],
+    [0x000, 0x01C, 0x022, 0x041, 0x041, 0x041, 0x041, 0x022, 0x01C, 0x000, 0x000, 0x000],
+);
+
 /// The dashed lines that codes F1h to F7h print on the PC-8023A-C, in place of 円年月日時分秒.
 #[rustfmt::skip]
 const DASHED_LINES: [[u16; 8]; 7] = [
@@ -578,9 +591,12 @@ const HIRAGANA: [[u16; 8]; 56] = [
     [0x0E0, 0x018, 0x016, 0x011, 0x060, 0x080, 0x040, 0x020], // DD ん (drawn)
 ];
 
-/// Returns the columns of the character that a code prints in place of that of ASCII, with a fixed width and in the
-/// proportional mode, if there is one.
-fn national(character_set: CharacterSet, code: u8) -> Option<(&'static [u16; 8], &'static [u16])> {
+/// Returns the columns of the character that the switches have a code print in place of its own, with a fixed width and
+/// in the proportional mode, if there is one.
+fn switched(character_set: CharacterSet, code: u8) -> Option<(&'static [u16; 8], &'static [u16])> {
+    if code == b'0' && !character_set.has_slashed_zero {
+        return Some((&PLAIN_ZERO.0, &PLAIN_ZERO.1));
+    }
     let character = character_set.country.character(code)?;
     let (_, fixed, proportional) = NATIONAL.iter().find(|(other, ..)| *other == character)?;
     Some((fixed, proportional))
@@ -588,7 +604,7 @@ fn national(character_set: CharacterSet, code: u8) -> Option<(&'static [u16; 8],
 
 /// Returns the columns of the given code in the pitches of a fixed width.
 pub(super) fn fixed(character_set: CharacterSet, code: u8) -> &'static [u16; 8] {
-    if let Some((shape, _)) = national(character_set, code) {
+    if let Some((shape, _)) = switched(character_set, code) {
         return shape;
     }
     let from = |first: u8| usize::from(code - first);
@@ -605,6 +621,6 @@ pub(super) fn fixed(character_set: CharacterSet, code: u8) -> &'static [u16; 8] 
 
 /// Returns the columns of the given code from [`FIRST`] to 7Eh in the proportional mode.
 pub(super) fn proportional(character_set: CharacterSet, code: u8) -> &'static [u16] {
-    let shape = national(character_set, code).map(|(_, shape)| shape);
+    let shape = switched(character_set, code).map(|(_, shape)| shape);
     shape.unwrap_or(PROPORTIONAL[usize::from(code - FIRST)])
 }
