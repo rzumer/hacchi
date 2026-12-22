@@ -11,8 +11,8 @@
 //! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well, and
 //! so does the device on its expansion bus, if any.
 //!
-//! The delays of the chips and the timing of dynamic memory are not emulated either: signals change on the edges of
-//! the CPU clock.
+//! The delays of the chips and the timing of dynamic memory are not emulated: signals change on the edges of the CPU
+//! clock.
 
 mod board;
 mod clock;
@@ -227,7 +227,8 @@ impl Pc8001 {
         &self.cpu
     }
 
-    /// Returns the value held in memory at the given address, as the CPU would read it.
+    /// Returns the value held in the memory of the board at the given address. Where an expansion unit disables the
+    /// ROM, the value is FF, whereas the CPU reads the memory of the unit.
     pub fn peek(&self, address: u16) -> u8 {
         self.board.read_memory(address)
     }

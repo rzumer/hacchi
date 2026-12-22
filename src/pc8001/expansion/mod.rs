@@ -127,9 +127,9 @@ pub struct BusInputs {
 
 /// A device on the expansion bus.
 pub(super) trait Device {
-    /// Updates the device after an edge of the CPU clock, given the state of the bus after it and after the previous one,
-    /// and returns the signals that it drives until the next one. The board takes those that select memory or provide data as soon as they change,
-    /// as their delays are shorter than a clock cycle.
+    /// Updates the device after an edge of the CPU clock, given the state of the bus after it and after the previous
+    /// one, and returns the signals that it drives until the next one. The board takes those that select memory or
+    /// provide data as soon as they change, as their delays are shorter than a clock cycle.
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs;
 }
 
@@ -199,8 +199,8 @@ impl Unit {
 
 impl Device for Unit {
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
-        // Each unit has its own type. Calling them directly rather than through a `dyn Device` is much faster, as the compiler
-        // can then return the signals in registers.
+        // Each unit has its own type. Calling them directly rather than through a `dyn Device` is much faster, as the
+        // compiler can then return the signals in registers.
         match self {
             Unit::Pc8033(unit) => unit.clock_edge(bus, previous),
             Unit::Pc8011(unit) => unit.clock_edge(bus, previous),
