@@ -1,7 +1,7 @@
 //! The choice of the unit on the expansion bus, and of what each unit contains.
 
 use crate::roms::{Kind, Roms};
-use hacchi::pc8001::{Expansion, Pc8011ResetMode, RamCard, RAM_CARD_BANKS};
+use hacchi::pc8001::{Expansion, Pc8011ResetMode, RamCardJumpers, RAM_CARD_BANKS};
 use serde::{Deserialize, Serialize};
 
 /// The units that can be connected to the expansion bus.
@@ -59,8 +59,8 @@ pub struct IoUnitChoice {
 
 impl IoUnitChoice {
     /// Returns the cards in the slots of the unit, each one in its own bank from the given one.
-    fn ram_cards<const SLOTS: usize>(self, first_bank: u8) -> [Option<RamCard>; SLOTS] {
-        let cards = (0..RAM_CARD_BANKS).map(RamCard::bank).take(self.ram_cards);
+    fn ram_cards<const SLOTS: usize>(self, first_bank: u8) -> [Option<RamCardJumpers>; SLOTS] {
+        let cards = (0..RAM_CARD_BANKS).map(RamCardJumpers::bank).take(self.ram_cards);
         let mut cards = cards.skip(first_bank.into());
         std::array::from_fn(|_| cards.next())
     }
@@ -106,7 +106,7 @@ impl ExpansionChoice {
                 Some(Expansion::Pc8012 { ram_cards: self.pc8012.ram_cards(0) })
             }
             ExpansionUnit::Pc8013 => Some(Expansion::Pc8013 {
-                ram_card: RamCard::bank(0),
+                ram_card: RamCardJumpers::bank(0),
                 ram_cards: self.pc8013.ram_cards(1),
             }),
         }
@@ -125,8 +125,8 @@ mod tests {
         let choice =
             ExpansionChoice { unit: ExpansionUnit::Pc8013, pc8013, ..ExpansionChoice::default() };
         let mut ram_cards = [None; PC8013_SLOTS];
-        ram_cards[0] = Some(RamCard::bank(1));
-        let expected = Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards };
+        ram_cards[0] = Some(RamCardJumpers::bank(1));
+        let expected = Expansion::Pc8013 { ram_card: RamCardJumpers::bank(0), ram_cards };
         assert_eq!(Some(expected), choice.expansion(&Roms::default()));
     }
 

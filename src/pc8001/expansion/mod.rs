@@ -28,7 +28,7 @@ pub use pc8011::{
 };
 pub use pc8012::Pc8012;
 pub use pc8033::Pc8033;
-pub use ram_card::{RamCard, BANKS as RAM_CARD_BANKS};
+pub use ram_card::{RamCardJumpers, BANKS as RAM_CARD_BANKS};
 
 /// The size of a 2716, the PROM that the sockets of the expansion units take.
 pub const PROM_SIZE: usize = 0x800;
@@ -46,9 +46,9 @@ pub enum Expansion {
     /// number of optional PC-8006 memory packs of 16 KB, up to [`PC8011_MAX_MEMORY_PACKS`].
     Pc8011 { reset_mode: Pc8011ResetMode, memory_packs: usize },
     /// An I/O unit with expansion card slots, which only support PC-8012-02 RAM cards of 32 KB for now.
-    Pc8012 { ram_cards: [Option<RamCard>; PC8012_SLOTS] },
+    Pc8012 { ram_cards: [Option<RamCardJumpers>; PC8012_SLOTS] },
     /// A PC-8012 that comes with a PC-8012-02 card, `ram_card`. More of them can be added in its other slots.
-    Pc8013 { ram_card: RamCard, ram_cards: [Option<RamCard>; PC8013_SLOTS] },
+    Pc8013 { ram_card: RamCardJumpers, ram_cards: [Option<RamCardJumpers>; PC8013_SLOTS] },
 }
 
 /// The signals that the PC-8001 drives on the expansion bus, with active signals as `true` whatever their level.
