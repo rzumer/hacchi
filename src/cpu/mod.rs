@@ -226,7 +226,7 @@ impl Z80 {
                 IndexedDisplacement | IndexedBitwiseDisplacement => {
                     // `RootDisplacement` is excluded, because the relative jumps in that table are conditional, so
                     // their target address may not be computed at all.
-                    let displacement = self.fetch_operand().await;
+                    let displacement = self.fetch_operand(None).await;
                     let index = match bytes[0] {
                         0xDD => RegisterPairType::IX,
                         _ => RegisterPairType::IY,
@@ -240,16 +240,11 @@ impl Z80 {
                     // If there is a displacement, the effective address is computed during this memory read, which is
                     // extended to 5 clock cycles. This is the case for the opcode of indexed bitwise instructions, and
                     // for the operand of the LD (IX/IY+d),n instructions.
-                    let byte = self.fetch_operand().await;
-                    if let Some(address) = effective_address.take() {
-                        self.extend_machine_cycle(2).await;
-                        self.registers[RegisterPairType::WZ] = address;
-                    }
-                    byte
+                    self.fetch_operand(effective_address.take()).await
                 }
                 _ => {
                     // Regular operand fetch.
-                    self.fetch_operand().await
+                    self.fetch_operand(None).await
                 }
             };
             bytes[length] = byte;
@@ -265,12 +260,9 @@ impl Z80 {
             match Instruction::decode_one(&mut &bytes[..length]) {
                 Ok(instruction) => {
                     self.instruction = instruction;
-                    // The effective address of the other indexed instructions is computed in a 5T machine cycle.
-                    // In a simulation of the Visual 6502 project's netlist, Z is written on the second clock cycle and
-                    // W on the last one, but nothing uses WZ before then.
+                    // The effective address of the other indexed instructions has a machine cycle of its own.
                     if let Some(address) = effective_address {
-                        self.internal_cycle(5).await;
-                        self.registers[RegisterPairType::WZ] = address;
+                        self.load_effective_address(address, None).await;
                     }
                     break;
                 }

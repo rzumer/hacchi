@@ -138,6 +138,12 @@ impl BusInterface {
         self.last_edge.set(clock_cycles * 2 - 1);
     }
 
+    /// Requests the rest of a machine cycle of the given duration, of which only the first clock cycles were requested.
+    fn proceed(&self, clock_cycles: u8) {
+        self.is_busy.set(true);
+        self.last_edge.set(clock_cycles * 2 - 1);
+    }
+
     /// Advances the CPU past the next clock edge. Returns whether the current operation must be resumed, which is when
     /// its machine cycle is complete, or when it has to be aborted.
     #[inline]
@@ -220,22 +226,22 @@ impl BusInterface {
                 pins.wr.set(true);
             }
             // T2 ↓
-            (OpcodeFetch | MemoryRead, 3) => next_edge = Self::after_wait(pins, edge),
+            (OpcodeFetch | MemoryRead, 3) => next_edge = self.after_wait(pins, edge),
             (MemoryWrite, 3) => {
                 pins.wr.set(true);
-                next_edge = Self::after_wait(pins, edge);
+                next_edge = self.after_wait(pins, edge);
             }
 
             // A WAIT state is automatically inserted in I/O cycles, at the end of which the WAIT line is first sampled.
             // Tw ↓
-            (IoRead | IoWrite, 5) => next_edge = Self::after_wait(pins, edge),
+            (IoRead | IoWrite, 5) => next_edge = self.after_wait(pins, edge),
 
             // Two WAIT states are automatically inserted in interrupt acknowledge cycles to leave enough time for
             // devices to resolve their priority. IORQ signals that the interrupting device can use the data bus.
             // Tw1 ↓
             (InterruptAcknowledge, 5) => pins.iorq.set(true),
             // Tw2 ↓
-            (InterruptAcknowledge, 7) => next_edge = Self::after_wait(pins, edge),
+            (InterruptAcknowledge, 7) => next_edge = self.after_wait(pins, edge),
 
             // T3 ↑ of M1 cycles, during the rest of which memory is refreshed
             (OpcodeFetch, 4) | (InterruptAcknowledge, 8) => {
@@ -318,8 +324,12 @@ impl BusInterface {
 
     /// Returns the edge that follows the falling edge on which the WAIT line is sampled.
     /// WAIT states repeat the clock cycle that precedes them, during which outputs do not change any further.
-    fn after_wait(pins: &PinSet, edge: u8) -> u8 {
+    fn after_wait(&self, pins: &PinSet, edge: u8) -> u8 {
         if pins.wait.get() {
+            if edge == self.last_edge.get() {
+                // Only the clock cycles before the WAIT state were requested, so the operation is resumed first.
+                self.last_edge.set(edge - 2);
+            }
             edge - 1
         } else {
             edge + 1
@@ -422,6 +432,12 @@ impl Z80 {
     async fn run_machine_cycle(&mut self, cycle: MachineCycle, clock_cycles: u8) -> u8 {
         self.bus.begin(cycle, clock_cycles);
         suspend().await;
+        self.receive_inputs()
+    }
+
+    /// Takes the interrupt requests that were sampled at the end of the machine cycle, and returns the last value read
+    /// from the data bus.
+    fn receive_inputs(&mut self) -> u8 {
         self.int = self.iff1 && self.bus.int.get();
         self.nmi = self.bus.nmi.get();
 
@@ -436,6 +452,34 @@ impl Z80 {
     /// Runs an internal machine cycle with the given number of clock cycles, during which the bus is not used.
     pub(crate) async fn internal_cycle(&mut self, clock_cycles: u8) {
         self.run_machine_cycle(MachineCycle::Internal, clock_cycles).await;
+    }
+
+    /// Loads the effective address of an indexed instruction into WZ, in a machine cycle of 5 clock cycles. The cycle
+    /// also reads the byte at `read_address`, if there is one, which is returned.
+    pub(crate) async fn load_effective_address(
+        &mut self,
+        effective_address: u16,
+        read_address: Option<u16>,
+    ) -> u8 {
+        let cycle = match read_address {
+            Some(address) => {
+                self.bus.address.set(address);
+                MachineCycle::MemoryRead
+            }
+            None => MachineCycle::Internal,
+        };
+        let [w, z] = effective_address.to_be_bytes();
+
+        // In a simulation of the Visual 6502 project's netlist, Z is written at the end of the second clock cycle,
+        // before any WAIT state, and W at the end of the last one.
+        self.run_machine_cycle(cycle, 2).await;
+        self.registers[SingleRegisterType::Z] = z;
+        self.bus.proceed(5);
+        suspend().await;
+        let byte = self.receive_inputs();
+        self.registers[SingleRegisterType::W] = w;
+
+        byte
     }
 
     /// Runs an opcode fetch (M1) cycle at the given address.
