@@ -519,7 +519,7 @@ impl Board {
     /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
     /// the ROMs that it was made with. It is an FNV-1a hash of the contents of each socket in turn.
     #[cfg(feature = "state")]
-    pub fn rom_checksum(&self) -> u64 {
+    pub fn rom_checksum(&mut self) -> u64 {
         let mut checksum = 0xCBF2_9CE4_8422_2325u64;
         let mut add =
             |byte: u8| checksum = (checksum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
@@ -533,7 +533,7 @@ impl Board {
         if let Some(expansion) = &self.expansion {
             expansion.proms().iter().for_each(|byte| add(*byte));
         }
-        if let Some(unit) = self.disk_unit_ref() {
+        if let Some(unit) = self.disk_unit() {
             unit.rom().iter().for_each(|byte| add(*byte));
         }
         checksum
@@ -569,11 +569,6 @@ impl Board {
 
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
         self.disk_port().and_then(DiskPort::disk_unit)
-    }
-
-    #[cfg(feature = "state")]
-    pub fn disk_unit_ref(&self) -> Option<&Pc8031> {
-        self.expansion.as_ref().and_then(Unit::disk_port_ref).and_then(DiskPort::disk_unit_ref)
     }
 
     pub fn speaker(&mut self) -> &mut Speaker {

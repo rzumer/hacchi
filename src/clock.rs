@@ -105,11 +105,6 @@ impl<T: Clocked> Domain<T> {
         self.sync();
         self.part
     }
-
-    /// Returns the part without bringing it up to date, for what does not depend on time.
-    pub fn part(&self) -> &T {
-        &self.part
-    }
 }
 
 #[cfg(test)]
@@ -142,10 +137,10 @@ mod tests {
             }
         }
         domain.elapse(5 * PERIOD);
-        assert_eq!(time / PERIOD, domain.part().0);
+        assert_eq!(time / PERIOD, domain.part.0);
         domain.elapse(SECOND);
         time += 5 * PERIOD + SECOND;
-        assert_eq!(time / PERIOD, domain.part().0);
+        assert_eq!(time / PERIOD, domain.part.0);
         assert_eq!(time / PERIOD, domain.into_part().0);
     }
 
