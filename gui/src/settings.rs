@@ -26,6 +26,8 @@ pub struct Settings {
     pub printer_volume: u8,
     /// The volume of the sounds of the disk drives in percent, which is 0 if they are left out.
     pub drive_volume: u8,
+    /// The volume of the sound of the tapes in percent, which is 0 if it is left out.
+    pub tape_volume: u8,
     /// Whether a printer is connected to the machine, and its configuration.
     pub has_printer: bool,
     pub printer: printer::Configuration,
@@ -81,6 +83,7 @@ impl Default for Settings {
             is_muted: false,
             printer_volume: 0,
             drive_volume: 100,
+            tape_volume: 0,
             has_printer: false,
             printer: Default::default(),
             has_cassette: false,

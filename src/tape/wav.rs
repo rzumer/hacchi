@@ -25,7 +25,7 @@ const INPUT_TIME_CONSTANT: f64 = 0.1e-6 * 4100.0;
 /// The time constant of the capacitor that rounds the signal sent to the recorder, in seconds: C97 (0.1 µF) with
 /// R48 (550 Ω) on one side, and R46 and R47 (5.1 kΩ and 33 Ω) on the other. It removes what is faster than about
 /// 3.2 kHz. The two resistors then divide the signal down to the level of a microphone, which a file does not keep.
-const OUTPUT_TIME_CONSTANT: f64 = 0.1e-6 * (550.0 * 5133.0 / (550.0 + 5133.0));
+pub const OUTPUT_TIME_CONSTANT: f64 = 0.1e-6 * (550.0 * 5133.0 / (550.0 + 5133.0));
 
 /// The share of the range of a file that a recording takes up when it is written.
 const AMPLITUDE: f64 = 0.5;

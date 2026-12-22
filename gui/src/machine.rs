@@ -2,12 +2,15 @@
 
 use crate::roms::Roms;
 use crate::serial::SerialPort;
+use hacchi::clock;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{
     Configuration, ExpansionUnit, Keyboard, Pc8001, SerialRate, CPU_FREQUENCY, ROM_SOCKETS,
+    SAMPLE_RATE,
 };
 use hacchi::printer::{self, Output, Pc8023};
 use hacchi::serial::Link;
+use hacchi::speaker::Speaker;
 use hacchi::tape::Recorder;
 use std::time::{Duration, Instant};
 
@@ -38,6 +41,9 @@ pub struct Machine {
     delay: f64,
     /// Whether each printer is another one than when its output was last taken, in the order of [`PrinterPort::ALL`].
     are_printers_new: [bool; 2],
+    /// The speaker of the cassette recorder. It also runs while there is no recorder, so that its samples always have
+    /// the same times as those of the machine.
+    recorder_speaker: Speaker,
 }
 
 impl Machine {
@@ -61,7 +67,17 @@ impl Machine {
 
         let mut pc8001 = Pc8001::with_configuration(sockets, characters, configuration);
         pc8001.set_expansion_proms(roms.expansion_proms(configuration.expansion));
-        Some(Self { pc8001, last_update: now, delay: 0.0, are_printers_new: [false; 2] })
+        Some(Self::from_pc8001(pc8001, now))
+    }
+
+    fn from_pc8001(pc8001: Pc8001, now: Instant) -> Self {
+        Self {
+            pc8001,
+            last_update: now,
+            delay: 0.0,
+            are_printers_new: [false; 2],
+            recorder_speaker: Speaker::new(SAMPLE_RATE),
+        }
     }
 
     /// Runs the machine up to the given time, and returns whether it has displayed a new frame. The cassette recorder
@@ -96,6 +112,8 @@ impl Machine {
     /// Runs the machine and its cassette recorder, if any, for one frame. Returns the emulated duration of the frame, in
     /// seconds.
     fn run_frame(&mut self, recorder: &mut Option<&mut Recorder>) -> f64 {
+        const CYCLE: clock::Duration = clock::period(CPU_FREQUENCY, 1);
+
         let start = self.pc8001.elapsed_cycles();
         match recorder {
             Some(recorder) => {
@@ -106,10 +124,15 @@ impl Machine {
                     let (motor, output) = (pc8001.is_tape_motor_on(), pc8001.tape_output());
                     let input = recorder.advance(cycles - last, motor, output);
                     pc8001.set_tape_input(input);
+                    self.recorder_speaker.drive(input, (cycles - last) * CYCLE);
                     last = cycles;
                 });
             }
-            None => self.pc8001.run_frame(),
+            None => {
+                self.pc8001.run_frame();
+                let cycles = self.pc8001.elapsed_cycles() - start;
+                self.recorder_speaker.drive(false, cycles * CYCLE);
+            }
         }
         (self.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64
     }
@@ -122,11 +145,18 @@ impl Machine {
     /// Sets the number of samples per second of the sound.
     pub fn set_sample_rate(&mut self, sample_rate: u32) {
         self.pc8001.speaker().set_sample_rate(sample_rate.into());
+        self.recorder_speaker.set_sample_rate(sample_rate.into());
     }
 
     /// Removes and returns the samples of the speaker since the last call.
     pub fn take_samples(&mut self) -> Vec<f32> {
         self.pc8001.speaker().take_samples()
+    }
+
+    /// Removes and returns the samples of the speaker of the cassette recorder since the last call, which have the same
+    /// times as those of the machine. The recorder is silent unless it plays a tape.
+    pub fn take_recorder_samples(&mut self) -> Vec<f32> {
+        self.recorder_speaker.take_samples()
     }
 
     /// Returns whether the machine lets the motor of the cassette recorder run.
@@ -375,7 +405,7 @@ mod tests {
     fn machine(now: Instant) -> Machine {
         let mut pc8001 = Pc8001::new([None; ROM_SOCKETS], &[0; hacchi::pc8001::CHARACTER_ROM_SIZE]);
         pc8001.run_frame();
-        Machine { pc8001, last_update: now, delay: 0.0, are_printers_new: [false; 2] }
+        Machine::from_pc8001(pc8001, now)
     }
 
     /// Returns the duration that the machine has gone through since it was returned by `machine`, in seconds.
@@ -459,7 +489,8 @@ mod tests {
         assert_eq!(time, elapsed_time(&machine));
     }
 
-    /// A cassette recorder that is connected to the machine plays its tape while the machine lets its motor run.
+    /// A cassette recorder that is connected to the machine plays its tape while the machine lets its motor run. The
+    /// tape is heard at the same time.
     #[test]
     fn recorder() {
         use hacchi::tape::{Mode, Tape};
@@ -472,16 +503,36 @@ mod tests {
             sockets[0] = Some(&rom);
             let pc8001 = Pc8001::new(sockets, &[0; hacchi::pc8001::CHARACTER_ROM_SIZE]);
             let start = Instant::now();
-            let mut machine =
-                Machine { pc8001, last_update: start, delay: 0.0, are_printers_new: [false; 2] };
+            let mut machine = Machine::from_pc8001(pc8001, start);
+            machine.set_sample_rate(44_100);
 
-            let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::RATE.into(); 4]));
+            // A tone of 1200 Hz for ten seconds.
+            let half_period = u64::from(Tape::RATE) / 2400;
+            let mut recorder = Recorder::new(Tape::from_intervals(vec![half_period; 24_000]));
             recorder.set_mode(Mode::Play);
             // The power-on reset of the machine takes most of the first tenth of a second.
             machine.run_until(start + Duration::from_millis(100), Some(&mut recorder));
-            machine.run_until(start + Duration::from_millis(200), Some(&mut recorder));
-            assert_eq!(expected_position, recorder.position() > u64::from(Tape::RATE / 20));
+            machine.take_samples();
+            machine.take_recorder_samples();
+            let position = recorder.position();
+            let mut periods = 0;
+            for time in (120..=200).step_by(20) {
+                machine.run_until(start + Duration::from_millis(time), Some(&mut recorder));
+                let samples = machine.take_recorder_samples();
+                assert_eq!(machine.take_samples().len(), samples.len());
+                periods +=
+                    samples.windows(2).filter(|pair| pair[0] < 0.5 && pair[1] >= 0.5).count();
+            }
+            let expected_periods = (recorder.position() - position) / (2 * half_period);
+            assert!(expected_periods.abs_diff(periods as u64) <= 5, "{periods}");
+            assert_eq!(expected_position, periods > 100);
             assert_eq!(expected_position, machine.is_tape_motor_on());
+
+            // The samples keep the same times without a recorder, which is then silent.
+            machine.run_until(start + Duration::from_millis(300), None);
+            let samples = machine.take_recorder_samples();
+            assert_eq!(machine.take_samples().len(), samples.len());
+            assert!(samples[1..].iter().all(|sample| *sample == 0.0));
         }
     }
 }
