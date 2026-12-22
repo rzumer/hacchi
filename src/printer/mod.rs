@@ -130,7 +130,8 @@ pub enum Script {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct CharacterSet {
-    pub configuration: Configuration,
+    pub model: Model,
+    pub country: Country,
     pub script: Script,
 }
 
@@ -143,12 +144,12 @@ impl From<Configuration> for CharacterSet {
     /// model, prints the katakana as well.
     ///
     /// What the PC-8023 prints for another country is not documented. It is given the katakana.
-    fn from(configuration: Configuration) -> Self {
-        let script = match (configuration.model, configuration.country) {
+    fn from(Configuration { model, country }: Configuration) -> Self {
+        let script = match (model, country) {
             (Model::Pc8023, _) | (_, Country::Japan) => Script::Katakana,
             (Model::Pc8023A_C, _) => Script::Greek,
         };
-        Self { configuration, script }
+        Self { model, country, script }
     }
 }
 
@@ -319,6 +320,7 @@ struct Operation {
 /// Characters and images go to the paper as [`Mark`]s, at the times when the head makes them.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8023 {
+    configuration: Configuration,
     /// The last state of DATA STROBE, which is unknown until the printer is first told about it.
     is_strobe_active: Option<bool>,
     /// The time until the end of the ACK pulse, which only begins once [`Self::ACK_DURATION`] remains.
@@ -440,6 +442,7 @@ impl Pc8023 {
     /// Returns a printer that was just turned on. It is not selected until its SEL switch is pressed (p. 37).
     pub fn new(configuration: Configuration) -> Self {
         Self {
+            configuration,
             is_strobe_active: None,
             ack_time_left: 0,
             full_time_left: 0,
@@ -527,7 +530,7 @@ impl Pc8023 {
     }
 
     pub fn configuration(&self) -> Configuration {
-        self.character_set.configuration
+        self.configuration
     }
 
     /// Returns whether the printer is selected, which its SELECT lamp shows.
@@ -703,9 +706,9 @@ impl Pc8023 {
             // 5Fh print when SW2-6 is set for 7-bit codes (C.Itoh 8510A User's Manual, 1982, p. 54), as the 8-bit codes
             // have the graphic characters and the Greek ones already. The firmware of the 8510S, a later model, does
             // the same. The hiragana are those of the Japanese model (PC-Techknow 8000, p. 113).
-            b'$' | b'#' => self.character_set = self.character_set.configuration.into(),
+            b'$' | b'#' => self.character_set = self.configuration.into(),
             b'&' => {
-                self.character_set.script = match self.character_set.configuration.model {
+                self.character_set.script = match self.configuration.model {
                     Model::Pc8023 => Script::Hiragana,
                     Model::Pc8023A_C => Script::Greek,
                 }

@@ -207,8 +207,8 @@ mod tests {
     fn document() {
         let hiragana = Mark {
             character_set: CharacterSet {
-                configuration: Configuration::default(),
                 script: Script::Hiragana,
+                ..Configuration::default().into()
             },
             ..mark(Shape::Character(0xB1), 3, 0)
         };
