@@ -56,9 +56,9 @@ enum Port {
     Expansion,
 }
 
-impl From<u16> for Port {
-    fn from(address: u16) -> Self {
-        match address >> 4 & 0x0F {
+impl From<u8> for Port {
+    fn from(address: u8) -> Self {
+        match address >> 4 {
             0x0 => Port::Keyboard,
             0x1 => Port::PrinterData,
             0x2 => Port::Usart,
@@ -115,13 +115,13 @@ pub(super) struct Board {
 
     video_clock: VideoClock,
     speaker: Speaker,
+    pub elapsed_edges: u64,
     /// The number of clock edges after which the serial interface is updated next, which is when the value of the
     /// divider changes.
-    serial_edges: u64,
+    next_serial_edge: u64,
     /// The input of the speaker, and the number of clock edges that had elapsed when the speaker last received it.
     is_speaker_on: bool,
-    speaker_edges: u64,
-    pub elapsed_edges: u64,
+    last_speaker_edge: u64,
 
     /// The outputs of the CPU after the last clock edge. IC39 gates IORQ with RD and WR into IOR and IOW.
     cpu: CpuOutputs,
@@ -143,7 +143,7 @@ pub(super) struct Board {
     /// The device on the expansion bus, the signals that the board sends it, and those that it drives.
     pub expansion: Option<Unit>,
     bus_outputs: BusOutputs,
-    bus: BusInputs,
+    bus_inputs: BusInputs,
 }
 
 impl Board {
@@ -169,10 +169,10 @@ impl Board {
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
             speaker: Speaker::new(super::SAMPLE_RATE),
-            serial_edges: 2 * (Divider::PERIOD - 1),
-            is_speaker_on: false,
-            speaker_edges: 0,
             elapsed_edges: 0,
+            next_serial_edge: 2 * (Divider::PERIOD - 1),
+            is_speaker_on: false,
+            last_speaker_edge: 0,
             cpu: CpuOutputs::default(),
             wait: false,
             dma_request: false,
@@ -184,7 +184,7 @@ impl Board {
             printer: None,
             expansion: configuration.expansion.map(Unit::new),
             bus_outputs: BusOutputs::default(),
-            bus: BusInputs::default(),
+            bus_inputs: BusInputs::default(),
         };
         board.update_printer();
         board.update_calendar();
@@ -299,13 +299,13 @@ impl Board {
             sclock: Divider::value(self.elapsed_edges / 2) & 1 != 0,
         };
         let inputs = expansion.clock_edge(&self.bus_outputs, &previous);
-        self.bus = inputs;
+        self.bus_inputs = inputs;
         inputs
     }
 
     /// Returns the value that the expansion bus puts on the data bus.
     fn bus_data(&self) -> u8 {
-        self.bus.data.unwrap_or(FLOATING_BUS)
+        self.bus_inputs.data.unwrap_or(FLOATING_BUS)
     }
 
     /// Updates synchronous circuits on a rising edge.
@@ -333,8 +333,8 @@ impl Board {
         self.dmac.falling_edge([false, false, self.dma_request, false], self.cpu.busack);
 
         // The divider of the serial interface changes at the end of each of its periods.
-        if self.elapsed_edges == self.serial_edges {
-            self.serial_edges += 2 * Divider::PERIOD;
+        if self.elapsed_edges == self.next_serial_edge {
+            self.next_serial_edge += 2 * Divider::PERIOD;
             self.serial.set_divider(Divider::value(self.elapsed_edges / 2));
         }
     }
@@ -397,7 +397,7 @@ impl Board {
     /// MSM82C51A-2).
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
         let address = self.cpu.address as u8;
-        let value = match Port::from(self.cpu.address) {
+        let value = match Port::from(address) {
             Port::Keyboard => self.keyboard.read(address),
             Port::Control => self.status(),
             Port::Usart if is_starting => self.serial.usart.read(address),
@@ -412,7 +412,7 @@ impl Board {
     /// Applies the effects of an I/O read cycle that has just ended, given the outputs that the CPU had during it.
     fn end_port_read(&mut self, previous: &CpuOutputs) {
         let address = previous.address as u8;
-        match Port::from(previous.address) {
+        match Port::from(address) {
             Port::Crtc => self.crtc.end_read(address),
             Port::Dmac => self.dmac.end_read(address),
             _ => {}
@@ -425,7 +425,7 @@ impl Board {
     /// follow the data bus for as long as it is active.
     fn write_port(&mut self, previous: &CpuOutputs) {
         if self.cpu.is_io_write() {
-            if Port::from(self.cpu.address) == Port::PrinterData {
+            if Port::from(self.cpu.address as u8) == Port::PrinterData {
                 self.printer_data = self.cpu.data;
                 self.update_calendar();
             }
@@ -435,9 +435,9 @@ impl Board {
             return;
         }
 
-        let &CpuOutputs { address, data, .. } = previous;
+        let (address, data) = (previous.address as u8, previous.data);
         match Port::from(address) {
-            Port::Usart => self.serial.usart.write(address as u8, data),
+            Port::Usart => self.serial.usart.write(address, data),
             Port::Settings => {
                 self.settings = data;
                 self.serial.set_settings(data);
@@ -449,8 +449,8 @@ impl Board {
                 self.update_calendar();
                 self.update_video();
             }
-            Port::Crtc => self.crtc.write(address as u8, data),
-            Port::Dmac => self.dmac.write(address as u8, data),
+            Port::Crtc => self.crtc.write(address, data),
+            Port::Dmac => self.dmac.write(address, data),
             Port::Keyboard | Port::PrinterData | Port::Expansion => {}
         }
     }
@@ -463,13 +463,15 @@ impl Board {
             (status::PRINTER_WAITING, self.is_printer_waiting),
             (status::CARRIER, self.serial.carrier()),
             // A resistor pulls the line up when there is no expansion unit (p. 2).
-            (status::EXPANSION, !self.bus.exton),
+            (status::EXPANSION, !self.bus_inputs.exton),
             (status::CALENDAR_DATA, self.calendar.sync().data_out()),
             (status::VERTICAL_RETRACE, self.is_vertical_retrace()),
-            (status::UNUSED, FLOATING_BUS != 0),
         ];
 
-        signals.iter().filter(|(_, is_set)| *is_set).fold(0, |status, (signal, _)| status | signal)
+        signals
+            .iter()
+            .filter(|(_, is_set)| *is_set)
+            .fold(FLOATING_BUS & status::UNUSED, |status, (signal, _)| status | signal)
     }
 
     /// Updates the inputs of the calendar, which shares the data lines of the printer (IC33, p. 4).
@@ -500,7 +502,7 @@ impl Board {
     /// A ROM socket is selected by A13 and A14 when A15 is low, unless the expansion bus disables it (IC8 and IC6, p. 4).
     pub fn read_memory(&self, address: u16) -> u8 {
         let socket = usize::from(address >> 13);
-        if self.bus.rom_disable.get(socket).copied().unwrap_or(false) {
+        if self.bus_inputs.rom_disable.get(socket).copied().unwrap_or(false) {
             return FLOATING_BUS;
         }
         self.memory.read(address).unwrap_or(FLOATING_BUS)
@@ -579,9 +581,9 @@ impl Board {
     /// Tells the speaker about its input since the last time. This is only done when the input changes, or when
     /// the speaker is accessed, since it changes far less often than the clock.
     fn update_speaker(&mut self) {
-        let edges = self.elapsed_edges - self.speaker_edges;
+        let edges = self.elapsed_edges - self.last_speaker_edge;
         self.speaker.drive(self.is_speaker_on, edges * CPU_EDGE);
-        self.speaker_edges = self.elapsed_edges;
+        self.last_speaker_edge = self.elapsed_edges;
     }
 }
 
