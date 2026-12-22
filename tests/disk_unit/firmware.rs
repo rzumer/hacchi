@@ -136,7 +136,7 @@ fn printer_from_the_host() {
     let mut shapes = Vec::new();
     for _ in 0..8_000_000 {
         host.unit.clock_edge();
-        let marks = host.unit.printer().unwrap().take_output();
+        let marks = host.unit.printer().unwrap().take_output().marks;
         shapes.extend(marks.iter().map(|mark| mark.shape));
     }
     assert_eq!(b"HACCHI".map(Shape::Character).to_vec(), shapes);

@@ -161,7 +161,7 @@ fn printer() {
     // The head takes 10 ms to go over the character, and the second frame is a whole one.
     (0..2).for_each(|_| machine.run_frame());
     let shapes: Vec<_> =
-        machine.printer().unwrap().take_output().iter().map(|mark| mark.shape).collect();
+        machine.printer().unwrap().take_output().marks.iter().map(|mark| mark.shape).collect();
     assert_eq!(vec![Shape::Character(b'A')], shapes);
 
     // The printer can be taken away.
@@ -189,7 +189,7 @@ fn printer_with_its_own_power() {
     machine.connect_printer(Pc8023::new(Default::default()));
     run(&mut machine);
     let mut printer = machine.disconnect_printer().unwrap();
-    assert!(printer.take_output().is_empty());
+    assert!(printer.take_output().marks.is_empty());
 
     let mut machine = self::machine(&send(b"!B\r"));
     machine.connect_printer(printer);
@@ -198,7 +198,7 @@ fn printer_with_its_own_power() {
     while machine.elapsed_cycles() < start + CPU_FREQUENCY {
         machine.step();
     }
-    let marks = machine.printer().unwrap().take_output();
+    let marks = machine.printer().unwrap().take_output().marks;
     let marks: Vec<_> = marks.iter().map(|mark| (mark.shape, mark.y, mark.is_enhanced)).collect();
     assert_eq!(
         vec![(Shape::Character(b'A'), 24, false), (Shape::Character(b'B'), 48, true)],
