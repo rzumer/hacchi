@@ -112,7 +112,7 @@ enum ControlWord {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct I8251 {
-    format: Format,
+    settings: Settings,
     next_control_word: ControlWord,
     command: u8,
     transmitter: Transmitter,
@@ -128,7 +128,7 @@ impl I8251 {
     /// as writing three zeros then 40h to the control register (Intel 1986; NEC).
     pub fn new(variant: Variant) -> Self {
         Self {
-            format: Format { variant, mode: Mode::RESET, sync_characters: [0; 2] },
+            settings: Settings { variant, mode: Mode::RESET, sync_characters: [0; 2] },
             next_control_word: ControlWord::Mode,
             command: 0,
             transmitter: Transmitter::default(),
@@ -146,7 +146,7 @@ impl I8251 {
         *self = Self {
             clear_to_send: self.clear_to_send,
             data_set_ready: self.data_set_ready,
-            ..Self::new(self.format.variant)
+            ..Self::new(self.settings.variant)
         };
     }
 
@@ -189,14 +189,14 @@ impl I8251 {
     /// Advances the transmitter clock (TxC) to its rising edge.
     pub fn txc_rising_edge(&mut self) {
         if self.is_programmed() {
-            self.transmitter.rising_edge(self.is_transmitter_enabled(), &self.format);
+            self.transmitter.rising_edge(self.is_transmitter_enabled(), &self.settings);
         }
     }
 
     /// Advances the transmitter clock (TxC) to its falling edge, which shifts data out.
     pub fn txc_falling_edge(&mut self) {
         if self.is_programmed() {
-            self.transmitter.falling_edge(self.is_transmitter_enabled(), &self.format);
+            self.transmitter.falling_edge(self.is_transmitter_enabled(), &self.settings);
         }
     }
 
@@ -204,7 +204,11 @@ impl I8251 {
     /// that edge.
     pub fn rxc_rising_edge(&mut self, rxd: bool) {
         if self.is_programmed() {
-            self.receiver.rising_edge(rxd, self.has_command(command::RECEIVE_ENABLE), &self.format);
+            self.receiver.rising_edge(
+                rxd,
+                self.has_command(command::RECEIVE_ENABLE),
+                &self.settings,
+            );
         }
     }
 
@@ -212,7 +216,7 @@ impl I8251 {
     /// before that edge. It is ignored unless the pin is programmed as an input.
     pub fn rxc_falling_edge(&mut self, syndet: bool) {
         if self.is_programmed() {
-            self.receiver.falling_edge(syndet, &self.format);
+            self.receiver.falling_edge(syndet, &self.settings);
         }
     }
 
@@ -220,7 +224,7 @@ impl I8251 {
     pub fn txd(&self) -> bool {
         // Sending a break takes effect immediately, whether or not the transmitter is enabled.
         !self.has_command(command::SEND_BREAK)
-            && self.transmitter.level(self.is_transmitter_enabled(), &self.format)
+            && self.transmitter.level(self.is_transmitter_enabled(), &self.settings)
     }
 
     /// Returns the state of the data terminal ready (DTR) output.
@@ -252,12 +256,13 @@ impl I8251 {
     /// Returns the state of the sync detect or, on the 8251A, break detect (SYNDET/BRKDET) output.
     /// It is inactive when the pin is programmed as an input.
     pub fn syndet(&self) -> bool {
-        !self.format.mode.is_externally_synchronized() && self.receiver.has_detected(&self.format)
+        !self.settings.mode.is_externally_synchronized()
+            && self.receiver.has_detected(&self.settings)
     }
 
     /// Returns the format of characters, if the chip is programmed for the asynchronous mode.
     pub fn character_format(&self) -> Option<CharacterFormat> {
-        let mode = self.format.mode;
+        let mode = self.settings.mode;
         if !self.is_programmed() || mode.is_synchronous() {
             return None;
         }
@@ -275,7 +280,7 @@ impl I8251 {
             (status::TRANSMITTER_READY, self.transmitter.is_ready()),
             (status::RECEIVER_READY, self.rxrdy()),
             (status::TRANSMITTER_EMPTY, self.txempty()),
-            (status::SYNC_OR_BREAK_DETECT, self.receiver.has_detected(&self.format)),
+            (status::SYNC_OR_BREAK_DETECT, self.receiver.has_detected(&self.settings)),
             (status::DATA_SET_READY, self.data_set_ready),
         ];
 
@@ -288,36 +293,38 @@ impl I8251 {
     /// Writes a control word, which is interpreted based on the preceding ones.
     fn write_control(&mut self, value: u8) {
         // Anything that the CPU writes goes through a single register on the 8251 (Smith, hint 1).
-        if self.format.variant == Variant::I8251 {
+        if self.settings.variant == Variant::I8251 {
             self.transmitter.overwrite(value);
         }
 
         self.next_control_word = match self.next_control_word {
             ControlWord::Mode => {
-                self.format.mode = Mode(value);
-                if self.format.mode.is_synchronous() {
+                self.settings.mode = Mode(value);
+                if self.settings.mode.is_synchronous() {
                     ControlWord::FirstSync
                 } else {
                     ControlWord::Command
                 }
             }
             ControlWord::FirstSync => {
-                self.format.sync_characters[0] = value;
-                if self.format.mode.has_double_sync() {
+                self.settings.sync_characters[0] = value;
+                if self.settings.mode.has_double_sync() {
                     ControlWord::SecondSync
                 } else {
                     ControlWord::Command
                 }
             }
             ControlWord::SecondSync => {
-                self.format.sync_characters[1] = value;
+                self.settings.sync_characters[1] = value;
                 ControlWord::Command
             }
             ControlWord::Command => return self.execute_command(value),
         };
 
-        if self.is_programmed() {
-            self.receiver.initialize(&self.format);
+        // The receiver hunts for SYNC characters from this point on in synchronous mode (Smith). Intel
+        // advises to include the enter hunt bit in the first command of the 8251A anyway.
+        if self.is_programmed() && self.settings.mode.is_synchronous() {
+            self.receiver.hunt(self.settings.variant);
         }
     }
 
@@ -328,7 +335,7 @@ impl I8251 {
         }
 
         self.command = value;
-        self.receiver.update(self.has_command(command::RECEIVE_ENABLE), self.format.variant);
+        self.receiver.update(self.has_command(command::RECEIVE_ENABLE), self.settings.variant);
 
         if self.has_command(command::ERROR_RESET) {
             self.receiver.reset_errors();
@@ -336,8 +343,8 @@ impl I8251 {
 
         // This has no effect in asynchronous mode. In synchronous mode, it is taken as a trigger, so
         // that further commands do not interrupt the hunt if they omit it, unlike in MAME.
-        if self.has_command(command::ENTER_HUNT) && self.format.mode.is_synchronous() {
-            self.receiver.hunt(self.format.variant);
+        if self.has_command(command::ENTER_HUNT) && self.settings.mode.is_synchronous() {
+            self.receiver.hunt(self.settings.variant);
         }
     }
 
@@ -358,6 +365,6 @@ impl I8251 {
 
     /// Updates the transmitter following a write, or a change to the CTS input.
     fn update(&mut self) {
-        self.transmitter.update(self.is_transmitter_enabled(), self.format.variant);
+        self.transmitter.update(self.is_transmitter_enabled(), self.settings.variant);
     }
 }

@@ -75,7 +75,7 @@ impl Mode {
 /// The properties of the chip that the transmitter and the receiver both depend on.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(crate) struct Format {
+pub(crate) struct Settings {
     pub variant: Variant,
     pub mode: Mode,
     pub sync_characters: [u8; 2],
