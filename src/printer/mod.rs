@@ -6,6 +6,7 @@
 //! (PC-Techknow 8000, System Soft, 1982, pp. 113-115).
 
 use crate::clock::{Duration, MICROSECOND, MILLISECOND, SECOND};
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -259,6 +260,15 @@ impl Strike {
     pub const PIN_SPACING: i32 = 2;
 }
 
+/// What moves in a printer, which only moves one thing at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Movement {
+    HeadLeft,
+    HeadRight,
+    Paper,
+}
+
 /// What a printer has made since its output was last taken.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -267,6 +277,9 @@ pub struct Output {
     pub duration: Duration,
     /// The strikes, from the first to the last, with the time of each one since the output was last taken.
     pub strikes: Vec<(Duration, Strike)>,
+    /// What moves from each given time on, or `None` where everything stops. A movement that had already begun when the
+    /// output was last taken is at time 0.
+    pub movements: Vec<(Duration, Option<Movement>)>,
     /// The marks that the head is done with, in the order in which it made them.
     pub marks: Vec<Mark>,
 }
@@ -393,6 +406,18 @@ struct Operation {
     mark: Option<Mark>,
 }
 
+impl Operation {
+    /// Returns what moves, which is nothing if the head is already where it has to strike.
+    fn movement(&self) -> Option<Movement> {
+        let ((start_x, start_y), (end_x, end_y)) = (self.start, self.end);
+        match end_x.cmp(&start_x) {
+            Ordering::Less => Some(Movement::HeadLeft),
+            Ordering::Greater => Some(Movement::HeadRight),
+            Ordering::Equal => (start_y != end_y).then_some(Movement::Paper),
+        }
+    }
+}
+
 /// A PC-8023 or a PC-8023A-C. The former prints the character set of the PC-8001 from 8-bit codes.
 ///
 /// It reads the data lines when DATA STROBE becomes active, then acknowledges the byte with a pulse on ACK. Its
@@ -482,9 +507,9 @@ impl Pc8023 {
     /// A magazine measured 81 characters per second over 50 lines of 80 characters (Antic, August 1982, pp. 8-9).
     /// With the switches as NEC sets them, the paper is fed when such a line is full, and again by its line feed, which
     /// makes 80 characters per second here. The article does not tell whether the paper was fed twice.
-    const HEAD_SPEED: u64 = 10 * Self::UNITS_PER_INCH as u64;
+    pub const HEAD_SPEED: u64 = 10 * Self::UNITS_PER_INCH as u64;
     /// The duration of a line feed of 1/6 inch, which the manual gives as 100 ms at most (p. 2).
-    const LINE_FEED_DURATION: Duration = 100 * MILLISECOND;
+    pub const LINE_FEED_DURATION: Duration = 100 * MILLISECOND;
 
     /// The number of tab stops that can be set (p. 49).
     const MAX_TABS: usize = 16;
@@ -700,9 +725,25 @@ impl Pc8023 {
         (x.round() as u32, y.round() as i32)
     }
 
+    /// Returns what the printer has made since its output was last taken.
+    pub fn output(&self) -> &Output {
+        &self.output
+    }
+
     /// Removes and returns what the printer has made since the last call.
     pub fn take_output(&mut self) -> Output {
-        std::mem::take(&mut self.output)
+        let output = std::mem::take(&mut self.output);
+        let movement = output.movements.last().filter(|(_, movement)| movement.is_some());
+        self.output.movements.extend(movement.map(|(_, movement)| (0, *movement)));
+        output
+    }
+
+    /// Notes what moves from the given time before the end of the output.
+    fn set_movement(&mut self, movement: Option<Movement>, time_left: Duration) {
+        let last_movement = self.output.movements.last().and_then(|(_, movement)| *movement);
+        if movement != last_movement {
+            self.output.movements.push((self.output.duration - time_left, movement));
+        }
     }
 
     /// Runs the mechanism for the given time. The printer reads its buffer whenever the mechanism has nothing left to do.
@@ -716,7 +757,11 @@ impl Pc8023 {
 
         self.output.duration += duration;
         loop {
-            while let Some(operation) = self.operations.front_mut() {
+            while let Some(movement) = self.operations.front().map(Operation::movement) {
+                if movement.is_some() {
+                    self.set_movement(movement, duration);
+                }
+                let operation = &mut self.operations[0];
                 if operation.time_left > duration {
                     operation.time_left -= duration;
                     return;
@@ -727,10 +772,8 @@ impl Pc8023 {
                 self.output.marks.extend(operation.mark);
                 self.operations.pop_front();
             }
-            if self.is_paused {
-                return;
-            }
-            let Some(byte) = self.buffer.pop_front() else { return };
+            let byte = if self.is_paused { None } else { self.buffer.pop_front() };
+            let Some(byte) = byte else { return self.set_movement(None, duration) };
             self.read(byte);
         }
     }
@@ -1432,6 +1475,35 @@ mod tests {
         assert_eq!(80 * LINES, output.marks.len());
         let speed = (80 * LINES) as f64 * SECOND as f64 / output.duration as f64;
         assert!((speed - 81.0).abs() < 2.0, "{speed}");
+    }
+
+    /// The printer tells when its head and its paper start and stop, and what was already moving when its output was last
+    /// taken.
+    #[test]
+    fn movements() {
+        let mut printer = printer();
+        b"AB\r\nC\r".iter().for_each(|byte| _ = send(&mut printer, *byte));
+        let mut movements = vec![];
+        let mut start = 0;
+        for _ in 0..20 {
+            printer.advance(10 * MILLISECOND, 0, false);
+            let output = printer.take_output();
+            for (time, movement) in output.movements {
+                movements.push((start + time, movement));
+            }
+            start += output.duration;
+        }
+        movements.dedup_by_key(|(_, movement)| *movement);
+
+        // A character takes 10 ms. The second line is printed from its right end, which is nearer.
+        let start = movements[0].0;
+        let expected = [
+            (start, Some(Movement::HeadRight)),
+            (start + 20 * MILLISECOND, Some(Movement::Paper)),
+            (start + 120 * MILLISECOND, Some(Movement::HeadLeft)),
+            (start + 140 * MILLISECOND, None),
+        ];
+        assert_eq!(expected.as_slice(), movements);
     }
 
     /// The head strikes each column when it reaches it, in both directions, and is done with the mark once it has gone
