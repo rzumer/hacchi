@@ -23,11 +23,12 @@
 //!   the interrupt acknowledge cycle reads. The firmware waits for each byte of the disk controller with EI and HALT,
 //!   so that byte must be an instruction without effect: a floating bus would give RST 38, into the middle of the
 //!   jumps at 0036. It is taken to be 00 (NOP), as MAME has it, without a schematic to confirm the value.
-//! - At power-on, it recalibrates each unit in turn and seeks it to cylinder 10 and back, until a unit fails to
-//!   recalibrate. The board makes every unit look ready, so that a unit without a drive only fails with Equipment
-//!   Check after 77 step pulses, which take 2 seconds at the step rate that the firmware specifies.
-//! - Reading port F8 pulses the TC input of the disk controller. The firmware reads that port twice, after the last
-//!   byte that it transfers, and never uses the value. Enri and MAME describe it so, without a schematic either.
+//! - When the host initializes the unit with command 00 (015D), it recalibrates each unit in turn and seeks it to
+//!   cylinder 10 and back, until a unit fails to recalibrate. The board makes every unit look ready, so that a unit
+//!   without a drive only fails with Equipment Check after 77 step pulses, which take 2 seconds at the step rate that
+//!   the firmware specifies.
+//! - Reading port F8 pulses the TC input of the disk controller. The firmware reads that port after the last byte of
+//!   each transfer (0332 and 03C2), and never uses the value. Enri and MAME describe it so, without a schematic either.
 //!
 //! Port F8 is a latch of 4 bits, a 74LS175 that reset clears, in the schematic of the PC-8801mkII that PC-Techknow
 //! 8801mkII traced (p. 324). Its first three bits turn on the motors of drives 0, 1 and 2, and the second also that of
@@ -35,8 +36,8 @@
 //! late so that they read back in place. The book's own table of ports gives the fourth bit to the motor of drive 3
 //! instead (p. 342), but the firmware rewrites that bit on every seek, of any drive: 0F from cylinder 30 on, and 07
 //! below. With one motor per bit, it would stop the motor of drive 3 whenever the firmware seeks to a lower cylinder,
-//! and so the PC-8031 family is taken to be wired as the PC-8801mkII is. At power-on, the firmware writes 05 before
-//! FF, so that the first drive of each unit starts before the second.
+//! and so the PC-8031 family is taken to be wired as the PC-8801mkII is. When a command finds the motors stopped, the
+//! firmware writes 05 before FF (00F7), so that the first drive of each unit starts before the second.
 //!
 //! A 74LS155 decodes the unit select outputs of the disk controller into the DRIVE SEL signal of each drive, whatever
 //! the state of the other outputs (PC-Techknow 8801mkII, p. 324), so that the polling of the drives selects each of
