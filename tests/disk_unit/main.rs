@@ -141,6 +141,42 @@ fn drive_control() {
     assert!(unit.is_precompensation_enabled());
 }
 
+/// In standby, the lamps of drives 1 to 3 give little light and that of drive 4 is on most of the time, since the disk
+/// controller polls the units for 120 clock periods each and unit 3 for the rest of 8192. During a command that reads,
+/// only the lamp of its drive is on.
+#[test]
+fn lamps() {
+    /// Returns the light of the lamps for 10 cycles of the polling, once the given program has run for as long.
+    fn levels(program: &[u8]) -> [f32; 4] {
+        let mut rom = [0xFF; ROM_SIZE];
+        rom[..program.len()].copy_from_slice(program);
+        let mut unit = Pc8031::new(&rom, Model::default(), true);
+        for _ in 0..2 {
+            unit.take_lamp_levels();
+            for _ in 0..10 * 8192 * 2 {
+                unit.clock_edge();
+            }
+        }
+        unit.take_lamp_levels()
+    }
+
+    let polling = 120.0 / 8192.0;
+    // JR -2
+    assert_eq!([polling, polling, polling, 1.0 - 3.0 * polling], levels(&[0x18, 0xFE]));
+    #[rustfmt::skip]
+    let read_id = [
+        0x3E, 0x4A, // LD A, 0x4A, which is Read ID
+        0xD3, 0xFB, // OUT (0xFB), A
+        0xDB, 0xFA, // IN A, (0xFA)
+        0x07,       // RLCA
+        0x30, 0xFB, // JR NC, -5
+        0x3E, 0x01, // LD A, 1, which is the unit
+        0xD3, 0xFB, // OUT (0xFB), A
+        0x18, 0xFE, // JR -2
+    ];
+    assert_eq!([0.0, 1.0, 0.0, 0.0], levels(&read_id));
+}
+
 /// The host's side of the cable, which talks to the firmware of a unit with the handshake of its 8255s, as the
 /// firmware of the PC-8031-2W receives bytes (06D9) and sends them (070F).
 struct Host {
