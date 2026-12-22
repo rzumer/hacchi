@@ -132,6 +132,8 @@ pub struct Configuration {
     pub device_number: Option<u8>,
     /// Whether the printer is in the proportional mode when it is turned on, instead of the pica pitch: SW2-5 (p. 37).
     pub is_initially_proportional: bool,
+    /// Whether codes have 7 bits instead of 8: SW2-6 (p. 37).
+    pub has_7_bit_codes: bool,
 }
 
 impl Default for Configuration {
@@ -158,6 +160,7 @@ impl From<Model> for Configuration {
             has_slashed_zero: true,
             device_number: None,
             is_initially_proportional: false,
+            has_7_bit_codes: false,
         }
     }
 }
@@ -323,6 +326,17 @@ impl Pitch {
     }
 }
 
+/// The characters that 7-bit codes print (pp. 64-65). 8-bit codes have them all, so this does not change what they
+/// print (C.Itoh 8510A User's Manual, 1982, p. 54).
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum CodeSet {
+    Ascii,
+    Graphics,
+    /// Those of the [`Script`].
+    Script,
+}
+
 /// What the printer expects after the bytes that begin a command of several bytes.
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -358,8 +372,7 @@ struct Operation {
     mark: Option<Mark>,
 }
 
-/// A PC-8023 or a PC-8023A-C with its switches as NEC sets them (pp. 33-37; PC-Techknow 8000, p. 115), in which it
-/// takes 8-bit codes. The PC-8023 prints the character set of the PC-8001 from them.
+/// A PC-8023 or a PC-8023A-C. The former prints the character set of the PC-8001 from 8-bit codes.
 ///
 /// It reads the data lines when DATA STROBE becomes active, then acknowledges the byte with a pulse on ACK. Its
 /// INPUT BUSY signal, which is the one on the pin that the PC-8001 reads (p. 54), is active in between, from the
@@ -393,6 +406,7 @@ pub struct Pc8023 {
     is_enhanced: bool,
     is_underlined: bool,
     character_set: CharacterSet,
+    code_set: CodeSet,
     is_incremental: bool,
     /// The distance that a line feed moves the paper by, in [`Self::FEED_UNITS_PER_INCH`], and whether it does so
     /// backwards.
@@ -473,7 +487,9 @@ impl Pc8023 {
     const SHIFT_OUT: u8 = 0x0E;
     const SHIFT_IN: u8 = 0x0F;
     const SELECT: u8 = 0x11;
+    const ENLARGE: u8 = 0x12;
     const DESELECT: u8 = 0x13;
+    const SHRINK: u8 = 0x14;
     const CANCEL: u8 = 0x18;
     const ESCAPE: u8 = 0x1B;
     const FORMAT_START: u8 = 0x1D;
@@ -510,6 +526,7 @@ impl Pc8023 {
             is_enhanced: false,
             is_underlined: false,
             character_set: configuration.into(),
+            code_set: CodeSet::Ascii,
             is_incremental: false,
             line_spacing: Self::LINE_SPACING,
             is_reverse: false,
@@ -602,7 +619,8 @@ impl Pc8023 {
         if was_strobe_active == Some(false) && is_strobe_active {
             // A printer that is not selected only accepts the code that selects it (p. 56). A byte that is sent
             // although the printer is busy otherwise is lost.
-            let is_select = data == Self::SELECT && self.configuration.has_selection_codes;
+            let is_select =
+                self.code(data) == Self::SELECT && self.configuration.has_selection_codes;
             if !self.is_selected && is_select {
                 self.press_select();
             } else if !self.is_busy_after_strobe() {
@@ -671,8 +689,22 @@ impl Pc8023 {
         }
     }
 
-    /// Reads a byte from the buffer.
+    /// Returns the code that a byte holds, without its eighth bit if codes have 7.
+    fn code(&self, byte: u8) -> u8 {
+        if self.configuration.has_7_bit_codes {
+            byte & 0x7F
+        } else {
+            byte
+        }
+    }
+
+    /// Reads a byte from the buffer. The eighth bit of the columns of an image counts even if codes have 7 (Apple
+    /// Users, p. 12).
     fn read(&mut self, byte: u8) {
+        let byte = match self.command {
+            Command::Image(_) => byte,
+            _ => self.code(byte),
+        };
         match std::mem::replace(&mut self.command, Command::None) {
             Command::None => self.read_code(byte),
             Command::Escape => self.read_escape(byte),
@@ -699,6 +731,8 @@ impl Pc8023 {
 
     /// Reads a byte that is not part of a command: a character or a function code (pp. 38-42).
     fn read_code(&mut self, byte: u8) {
+        let is_japanese_7_bit =
+            self.configuration.has_7_bit_codes && self.configuration.country == Country::Japan;
         match byte {
             _ if !self.is_addressed && !matches!(byte, Self::ESCAPE | Self::DESELECT) => {}
             // The carriage return is the print command.
@@ -725,6 +759,13 @@ impl Pc8023 {
                 self.line.clear();
                 self.x = self.margin;
             }
+            // In the 7-bit codes of Japan, SO and SI select the katakana and ASCII, and DC2 and DC4 take their place
+            // for enlarged characters. The manual has SO and SI change the width as well (pp. 39-40), but they don't in
+            // a page that a PC-8023A-C printed (Apple Users, p. 10), nor in the firmware of the C.Itoh 8510S.
+            Self::SHIFT_OUT if is_japanese_7_bit => self.select_characters(CodeSet::Script),
+            Self::SHIFT_IN if is_japanese_7_bit => self.select_characters(CodeSet::Ascii),
+            Self::ENLARGE if is_japanese_7_bit => self.is_enlarged = true,
+            Self::SHRINK if is_japanese_7_bit => self.is_enlarged = false,
             Self::SHIFT_OUT => self.is_enlarged = true,
             Self::SHIFT_IN => self.is_enlarged = false,
             // The printer first prints what it has, and its head stays at the end of it (p. 52).
@@ -747,9 +788,31 @@ impl Pc8023 {
             Self::ESCAPE => self.command = Command::Escape,
             Self::FORMAT_START => self.command = Command::Format(vec![]),
             Self::FEED => self.command = Command::Feed,
-            0x20.. => self.print(Shape::Character(byte)),
-            // The other codes do nothing. Among them are DC2 and DC4, which only have a function for 7-bit codes.
+            0x20.. => self.print(Shape::Character(self.character_code(byte))),
+            // The other codes do nothing.
             _ => {}
+        }
+    }
+
+    /// Selects the characters that the codes print: those of the configuration, of which 7-bit codes print the given
+    /// set.
+    fn select_characters(&mut self, code_set: CodeSet) {
+        self.character_set = self.configuration.into();
+        self.code_set = code_set;
+    }
+
+    /// Returns the 8-bit code of the character that a code prints.
+    ///
+    /// The tables of the manual only give what 7-bit codes from 20h to 5Fh print in each set (pp. 64-65). A page that a
+    /// PC-8023A-C printed shows the others, up to 7Eh: they still print ASCII with the graphic characters, but the last
+    /// graphic characters with the katakana and with the Greek letters (Apple Users, p. 10).
+    fn character_code(&self, code: u8) -> u8 {
+        match (self.code_set, code) {
+            _ if !self.configuration.has_7_bit_codes => code,
+            (CodeSet::Graphics, 0x20..=0x3F) => code - 0x20 + 0x80,
+            (CodeSet::Graphics, 0x40..=0x5F) => code - 0x40 + 0xE0,
+            (CodeSet::Script, _) => code + 0x80,
+            _ => code,
         }
     }
 
@@ -793,12 +856,12 @@ impl Pc8023 {
                 let width = u32::from(byte) * self.pitch.dot_width();
                 self.x = (self.x + width).min(Self::LINE_WIDTH);
             }
-            // The character sets, each of which ends the others (p. 46). ESC # and ESC & only change what codes 20h to
-            // 5Fh print when SW2-6 is set for 7-bit codes (C.Itoh 8510A User's Manual, 1982, p. 54), as the 8-bit codes
-            // have the graphic characters and the Greek ones already. The firmware of the 8510S, a later model, does
-            // the same. The hiragana are those of the Japanese model (PC-Techknow 8000, p. 113).
-            b'$' | b'#' => self.character_set = self.configuration.into(),
+            // The character sets, each of which ends the others (p. 46). The hiragana are those of the Japanese model
+            // (PC-Techknow 8000, p. 113).
+            b'$' => self.select_characters(CodeSet::Ascii),
+            b'#' => self.select_characters(CodeSet::Graphics),
             b'&' => {
+                self.select_characters(CodeSet::Script);
                 self.character_set.script = match self.configuration.model {
                     Model::Pc8023 => Script::Hiragana,
                     Model::Pc8023A_C => Script::Greek,
@@ -1670,6 +1733,56 @@ mod tests {
         assert_eq!(print(&mut japanese, b"\xB1\r")[0].columns(), katakana);
         let mut american = printer_of(Model::Pc8023A_C.into());
         assert_eq!(print(&mut american, b"\xB1\r")[0].columns(), greek);
+    }
+
+    /// 7-bit codes print the characters of the 8-bit ones from the set that ESC $, ESC #, ESC & or SO selects.
+    #[test]
+    fn seven_bit_codes() {
+        for model in Model::ALL {
+            let configuration = Configuration { country: Country::Japan, ..model.into() };
+            let mut eight = printer_of(configuration);
+            let mut seven = printer_of(Configuration { has_7_bit_codes: true, ..configuration });
+            // The first codes that print each column of 16 characters.
+            let sets = [
+                (b"\x1B$".as_slice(), b"\x1B$".as_slice(), [0x20, 0x30, 0x40, 0x50, 0x60, 0x70]),
+                (b"\x1B#", b"\x1B$", [0x80, 0x90, 0xE0, 0xF0, 0x60, 0x70]),
+                (b"\x0E", b"\x1B$", [0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0]),
+                (b"\x1B&", b"\x1B&", [0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0]),
+            ];
+            for (set, eight_bit_set, columns) in sets {
+                let codes = columns.iter().flat_map(|first| *first..=first + 0xF).skip(1);
+                for (code, eight_bit_code) in (0x21..=0x7E).zip(codes) {
+                    let strikes = |printer: &mut Pc8023, set: &[u8], code: u8| {
+                        let marks = print(printer, &[set, &[code, b'\r']].concat());
+                        marks[0].strikes().iter().map(|strike| strike.pins).collect::<Vec<_>>()
+                    };
+                    let expected = strikes(&mut eight, eight_bit_set, eight_bit_code);
+                    // The eighth bit does not count.
+                    for code in [code, code | 0x80] {
+                        assert_eq!(expected, strikes(&mut seven, set, code), "{set:?} {code:02X}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// With the 7-bit codes of Japan, SI goes back to ASCII, and DC2 and DC4 enlarge the characters instead of SO and
+    /// SI. Images keep their eighth bit.
+    #[test]
+    fn shift_codes() {
+        let sizes = |has_7_bit_codes, country| {
+            let configuration = Configuration { has_7_bit_codes, country, ..Default::default() };
+            let bytes = b"A\x0EA\x0FA\x12A\x14A\x1BS0001\xFF\r";
+            let marks = print(&mut printer_of(configuration), bytes);
+            assert_eq!(Shape::Dots(0xFF), marks[5].shape);
+            marks[..5].iter().map(|mark| (mark.shape, mark.is_enlarged)).collect::<Vec<_>>()
+        };
+        let (a, kana) = (Shape::Character(b'A'), Shape::Character(0xC1));
+        let japanese = [(a, false), (kana, false), (a, false), (a, true), (a, false)];
+        assert_eq!(japanese.to_vec(), sizes(true, Country::Japan));
+        let others = [(a, false), (a, true), (a, false), (a, false), (a, false)];
+        assert_eq!(others.to_vec(), sizes(true, Country::Sweden));
+        assert_eq!(others.to_vec(), sizes(false, Country::Japan));
     }
 
     /// The left margin and the tab stops are counted in characters, and a wrong list clears the stops.
