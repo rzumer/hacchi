@@ -622,36 +622,53 @@ fn pc8011_proms() {
     assert_eq!([0x5A, 0xC3, 0xFF], registers);
 }
 
+/// A program for the PROM of an expansion unit, which loads A5 into A.
+const PROM: [u8; 3] = [0x3E, 0xA5, HALT];
+
+/// Runs the machine with the given PROM in an expansion unit, and with a program that loads 5A into A in the first ROM
+/// of the PC-8001. Returns the value in A after a power-up, which has to be the same after a reset.
+fn run_after_reset(expansion: Expansion, prom: &[u8]) -> u8 {
+    let mut rom = [0; ROM_SIZE];
+    rom[..3].copy_from_slice(&[0x3E, 0x5A, HALT]);
+
+    let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
+    let roms = [Some(&rom), None, None, None];
+    let mut machine = Pc8001::with_configuration(roms, &[0; CHARACTER_ROM_SIZE], configuration);
+    machine.set_expansion_proms(prom);
+    run_until_halt(&mut machine);
+    let value = machine.cpu().registers[SingleRegisterType::A];
+
+    for is_pressed in [true, false] {
+        machine.set_reset_button(is_pressed);
+        machine.step();
+    }
+    run_until_halt(&mut machine);
+    assert_eq!(value, machine.cpu().registers[SingleRegisterType::A]);
+    value
+}
+
 /// A power-up and a reset give a PC-8011 the memory mode that it is set to.
 #[test]
 fn pc8011_reset_modes() {
-    // The PROM and the first ROM load different values.
-    let program = |value| [0x3E, value, HALT];
-    let mut prom = [0; 0x800];
-    prom[..3].copy_from_slice(&program(0xA5));
-    let mut rom = [0; ROM_SIZE];
-    rom[..3].copy_from_slice(&program(0x5A));
-
     let modes = [
         (Pc8011ResetMode::Mode0, 0x5A),
         (Pc8011ResetMode::Mode1, 0xA5),
         (Pc8011ResetMode::Mode3, 0x5A),
     ];
     for (reset_mode, expected) in modes {
-        let expansion = Some(Expansion::Pc8011 { reset_mode, memory_packs: 0 });
-        let configuration = Configuration { expansion, ..Configuration::default() };
-        let roms = [Some(&rom), None, None, None];
-        let mut machine = Pc8001::with_configuration(roms, &[0; CHARACTER_ROM_SIZE], configuration);
-        machine.set_expansion_proms(&prom);
-        run_until_halt(&mut machine);
-        assert_eq!(expected, machine.cpu().registers[SingleRegisterType::A]);
+        let expansion = Expansion::Pc8011 { reset_mode, memory_packs: 0 };
+        assert_eq!(expected, run_after_reset(expansion, &PROM));
+    }
+}
 
-        for is_pressed in [true, false] {
-            machine.set_reset_button(is_pressed);
-            machine.step();
-        }
-        run_until_halt(&mut machine);
-        assert_eq!(expected, machine.cpu().registers[SingleRegisterType::A]);
+/// A power-up and a reset enable the PROM of a PC-8012 or of a PC-8013 if it has one.
+#[test]
+fn pc8012_prom_after_reset() {
+    let pc8012 = Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] };
+    let pc8013 = Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards: [None; PC8013_SLOTS] };
+    for expansion in [pc8012, pc8013] {
+        assert_eq!(0xA5, run_after_reset(expansion, &PROM));
+        assert_eq!(0x5A, run_after_reset(expansion, &[]));
     }
 }
 
@@ -705,13 +722,16 @@ fn pc8012_prom() {
     ];
     let mut rom = [0x5A; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
+    // The machine starts with the PROM if there is one, so it has the same program.
+    let mut prom = [0xA5; PROM_SIZE];
+    prom[..program.len()].copy_from_slice(&program);
     // The PROM of the PC-8013 is the same, beside its card.
     let units = [
         Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] },
         Expansion::Pc8013 { ram_card: RamCard::bank(0), ram_cards: [None; PC8013_SLOTS] },
     ];
     for expansion in units {
-        for (prom, expected) in [(&[0xA5; PROM_SIZE][..], 0xA5), (&[], 0xFF)] {
+        for (prom, expected) in [(&prom[..], 0xA5), (&[], 0xFF)] {
             let configuration =
                 Configuration { expansion: Some(expansion), ..Configuration::default() };
             let mut machine = Pc8001::with_configuration(
