@@ -52,6 +52,13 @@
 //! display shows it at 13% of its scale. With the windows of the polling that Intel gives instead ([`crate::fdc`]),
 //! the lamp of drive 4 would only give twice as much light as the others.
 //!
+//! The cable to the PC-8001 has the 24 lines of ports A, B and C of the 8255, and RESET on pin 34 (electrelic.com, node
+//! 330, after 坂本, 玉川, 山内, フロッピディスク活用ハンドブック PC-80S31, 1983). RESET is taken to reset the whole board,
+//! since NEC's manual says that resetting the PC-8001 frees a unit that waits forever for a drive without a disk
+//! (PC-8031B/32B Mini Disk Unit Reference Manual, software section, 8.1). The firmware relies on it as well. The other
+//! lines float high while the PC-8001 is reset, which looks like the start of a command, and a unit that kept running
+//! could be left with its DAC line active. N-BASIC would then not find it.
+//!
 //! The board also has a printer port, which the PC-80S31 and the PC-8801mkII lack (p. 342). PC-8001マシン語活用ハンドブック
 //! describes it on the PC-8031 as the middle connector at the back, with the same pins as the printer connector of the
 //! PC-8001, which NEC's manual calls unused and for which NEC provided no software (p. 227):
@@ -348,6 +355,11 @@ impl Pc8031 {
         self.ppi.set_inputs(port, levels);
     }
 
+    /// Sets the state of the RESET line of the cable, which resets the unit for as long as it is active.
+    pub fn set_reset(&mut self, is_active: bool) {
+        self.processor.pins().reset.set(is_active);
+    }
+
     /// Advances the unit past an edge of its clock.
     pub fn clock_edge(&mut self) {
         self.run(1);
@@ -394,6 +406,12 @@ impl Pc8031 {
         }
         if previous.is_io_write() && !outputs.is_io_write() {
             self.write_port(previous.address as u8, previous.data);
+        }
+
+        if pins.reset.get() {
+            self.ppi.reset();
+            self.fdc.reset();
+            self.write_port(port::DRIVE_CONTROL, 0);
         }
 
         pins.int.set(self.fdc.int());
