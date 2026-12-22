@@ -23,9 +23,11 @@ mod settings;
 use app::App;
 use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
 use keyboard::HostKeyboard;
-use std::cell::{Cell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::WindowId;
@@ -37,10 +39,29 @@ use winit::window::WindowId;
 struct Window<'a> {
     interface: EframeWinitApplication<'a>,
     keyboard: Rc<RefCell<HostKeyboard>>,
+    /// The main window, once the interface has created it.
+    main: Rc<OnceCell<Arc<winit::window::Window>>>,
+}
+
+impl Window<'_> {
+    /// Makes the main window a pixel taller than the monitor when it becomes as large as it in full screen.
+    ///
+    /// Windows displays a window that covers a monitor exactly without composing it with the rest of the desktop, and
+    /// some monitors go black for about a second when this begins.
+    fn extend_full_screen(&self, id: WindowId, size: PhysicalSize<u32>) {
+        let Some(window) = self.main.get().filter(|window| window.id() == id) else { return };
+        let monitor = window.fullscreen().and_then(|_| window.current_monitor());
+        if monitor.is_some_and(|monitor| monitor.size() == size) {
+            let _ = window.request_inner_size(PhysicalSize::new(size.width, size.height + 1));
+        }
+    }
 }
 
 impl ApplicationHandler<UserEvent> for Window<'_> {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let (true, WindowEvent::Resized(size)) = (cfg!(windows), &event) {
+            self.extend_full_screen(id, *size);
+        }
         if !self.keyboard.borrow_mut().process_event(&event) {
             self.interface.window_event(event_loop, id, event);
         }
@@ -93,29 +114,31 @@ fn main() -> eframe::Result {
     };
     let event_loop = EventLoop::with_user_event().build()?;
     let keyboard = Rc::new(RefCell::new(HostKeyboard::default()));
-    let has_started = Rc::new(Cell::new(false));
+    let main_window = Rc::new(OnceCell::new());
     let interface = eframe::create_native(
         "Hacchi",
         options,
         Box::new({
             let keyboard = keyboard.clone();
-            let has_started = has_started.clone();
+            let main_window = main_window.clone();
             // The paths are saved, and the program can be launched from another directory the next time.
             let files = std::env::args_os()
                 .skip(1)
                 .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()))
                 .collect();
             move |context| {
-                has_started.set(true);
+                if let Some(window) = context.winit_window() {
+                    let _ = main_window.set(window.clone());
+                }
                 Ok(Box::new(App::new(context, keyboard, audio::Audio::new(), files)))
             }
         }),
         &event_loop,
     );
-    event_loop.run_app(&mut Window { interface, keyboard })?;
+    event_loop.run_app(&mut Window { interface, keyboard, main: main_window.clone() })?;
 
     // The GUI library writes why it could not create the window to a log, which the program does not have.
-    if !has_started.get() {
+    if main_window.get().is_none() {
         let message =
             "The window could not be created. The driver of the graphics card may be missing.";
         let dialog = rfd::MessageDialog::new().set_title("Hacchi").set_description(message);
