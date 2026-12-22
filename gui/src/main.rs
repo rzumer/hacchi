@@ -27,7 +27,7 @@ use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
 use keyboard::HostKeyboard;
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
@@ -41,8 +41,9 @@ use winit::window::WindowId;
 struct Window<'a> {
     interface: EframeWinitApplication<'a>,
     keyboard: Rc<RefCell<HostKeyboard>>,
-    /// The main window, once the interface has created it.
-    main: Rc<OnceCell<Arc<winit::window::Window>>>,
+    /// The main window, once the interface has created it. It is not owned here, since the program only quits once the
+    /// window is destroyed.
+    main: Rc<OnceCell<Weak<winit::window::Window>>>,
 }
 
 impl Window<'_> {
@@ -51,7 +52,8 @@ impl Window<'_> {
     /// Windows displays a window that covers a monitor exactly without composing it with the rest of the desktop, and
     /// some monitors go black for about a second when this begins.
     fn extend_full_screen(&self, id: WindowId, size: PhysicalSize<u32>) {
-        let Some(window) = self.main.get().filter(|window| window.id() == id) else { return };
+        let window = self.main.get().and_then(Weak::upgrade);
+        let Some(window) = window.filter(|window| window.id() == id) else { return };
         let monitor = window.fullscreen().and_then(|_| window.current_monitor());
         if monitor.is_some_and(|monitor| monitor.size() == size) {
             let _ = window.request_inner_size(PhysicalSize::new(size.width, size.height + 1));
@@ -139,7 +141,7 @@ fn main() -> eframe::Result {
                 .collect();
             move |context| {
                 if let Some(window) = context.winit_window() {
-                    let _ = main_window.set(window.clone());
+                    let _ = main_window.set(Arc::downgrade(window));
                 }
                 Ok(Box::new(App::new(context, renderer, keyboard, audio::Audio::new(), files)))
             }
