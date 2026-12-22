@@ -17,7 +17,7 @@ mod wav;
 
 use std::fmt;
 pub use t88::T88Error;
-pub use wav::WavError;
+pub use wav::{WavError, OUTPUT_TIME_CONSTANT};
 
 /// An error in a file whose format was found from its contents. CMT images do not have any.
 #[derive(Clone, Copy, Debug, PartialEq)]
