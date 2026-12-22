@@ -427,27 +427,12 @@ impl Z80 {
     }
 
     pub async fn rl(&mut self, destination: Operand) {
-        let current_value = self.read_octet(destination).await;
-        // If there is a memory read, extend the machine cycle by 1 clock cycle.
-        match destination {
-            RegisterImplied(_) => {}
-            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
-                self.extend_machine_cycle(1).await
-            }
-            _ => unimplemented!(),
-        };
+        let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value << 1 | self.registers.flag(Flag::CARRY) as u8;
         self.write_octet(destination, new_value).await;
 
+        self.set_logic_flags(new_value);
         self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-
-        self.set_bit_flags(new_value);
     }
 
     pub fn rlca(&mut self) {
@@ -462,27 +447,12 @@ impl Z80 {
     }
 
     pub async fn rlc(&mut self, destination: Operand) {
-        let current_value = self.read_octet(destination).await;
-        // If there is a memory read, extend the machine cycle by 1 clock cycle.
-        match destination {
-            RegisterImplied(_) => {}
-            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
-                self.extend_machine_cycle(1).await
-            }
-            _ => unimplemented!(),
-        };
+        let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value.rotate_left(1);
         self.write_octet(destination, new_value).await;
 
+        self.set_logic_flags(new_value);
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-
-        self.set_bit_flags(new_value);
     }
 
     pub fn rra(&mut self) {
@@ -498,26 +468,12 @@ impl Z80 {
     }
 
     pub async fn rr(&mut self, destination: Operand) {
-        let current_value = self.read_octet(destination).await;
-        // If there is a memory read, extend the machine cycle by 1 clock cycle.
-        match destination {
-            RegisterImplied(_) => {}
-            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
-                self.extend_machine_cycle(1).await
-            }
-            _ => unimplemented!(),
-        };
+        let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value >> 1 | (self.registers.flag(Flag::CARRY) as u8) << 7;
         self.write_octet(destination, new_value).await;
 
+        self.set_logic_flags(new_value);
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
     }
 
     pub fn rrca(&mut self) {
@@ -532,118 +488,52 @@ impl Z80 {
     }
 
     pub async fn rrc(&mut self, destination: Operand) {
-        let current_value = self.read_octet(destination).await;
-        // If there is a memory read, extend the machine cycle by 1 clock cycle.
-        match destination {
-            RegisterImplied(_) => {}
-            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
-                self.extend_machine_cycle(1).await
-            }
-            _ => unimplemented!(),
-        };
+        let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value.rotate_right(1);
         self.write_octet(destination, new_value).await;
 
+        self.set_logic_flags(new_value);
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
     }
 
     pub async fn sla(&mut self, destination: Operand) {
         // SLA: bit 0 is left unset after shifting
-        let current_value = self.read_octet(destination).await;
-        // If there is a memory read, extend the machine cycle by 1 clock cycle.
-        match destination {
-            RegisterImplied(_) => {}
-            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
-                self.extend_machine_cycle(1).await
-            }
-            _ => unimplemented!(),
-        };
+        let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value << 1;
         self.write_octet(destination, new_value).await;
 
+        self.set_logic_flags(new_value);
         self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
     }
 
     pub async fn sll(&mut self, destination: Operand) {
         // SLL: bit 0 is set after shifting
-        let current_value = self.read_octet(destination).await;
-        // If there is a memory read, extend the machine cycle by 1 clock cycle.
-        match destination {
-            RegisterImplied(_) => {}
-            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
-                self.extend_machine_cycle(1).await
-            }
-            _ => unimplemented!(),
-        };
+        let current_value = self.read_octet_to_modify(destination).await;
         let new_value = (current_value << 1) | 1;
         self.write_octet(destination, new_value).await;
 
+        self.set_logic_flags(new_value);
         self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
     }
 
     pub async fn sra(&mut self, destination: Operand) {
         // SRA: bit 7 is restored to its previous value after shifting
-        let current_value = self.read_octet(destination).await;
-        // If there is a memory read, extend the machine cycle by 1 clock cycle.
-        match destination {
-            RegisterImplied(_) => {}
-            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
-                self.extend_machine_cycle(1).await
-            }
-            _ => unimplemented!(),
-        };
+        let current_value = self.read_octet_to_modify(destination).await;
         let new_value = (current_value >> 1) | (current_value & 0b1000_0000);
         self.write_octet(destination, new_value).await;
 
+        self.set_logic_flags(new_value);
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
     }
 
     pub async fn srl(&mut self, destination: Operand) {
         // SRL: bit 7 is left unset after shifting
-        let current_value = self.read_octet(destination).await;
-        // If there is a memory read, extend the machine cycle by 1 clock cycle.
-        match destination {
-            RegisterImplied(_) => {}
-            MemoryIndirect(HL) | MemoryIndexed(_, _) | MemoryIndexedAndRegister(_, _, _) => {
-                self.extend_machine_cycle(1).await
-            }
-            _ => unimplemented!(),
-        };
+        let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value >> 1;
         self.write_octet(destination, new_value).await;
 
+        self.set_logic_flags(new_value);
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.set_sign_flag(new_value);
-        self.set_zero_flag(new_value);
-        self.set_parity_flag(new_value);
-        self.set_bit_flags(new_value);
     }
 
     pub async fn ex(&mut self, source: Operand, destination: Operand) {
@@ -1128,12 +1018,7 @@ impl Z80 {
 
         self.registers[A] = self.registers[A] & 0xF0 | mem_value >> 4;
 
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.set_zero_flag(self.registers[A]);
-        self.set_sign_flag(self.registers[A]);
-        self.set_parity_flag(self.registers[A]);
-        self.set_bit_flags(self.registers[A]);
+        self.set_logic_flags(self.registers[A]);
     }
 
     pub async fn rrd(&mut self) {
@@ -1146,12 +1031,7 @@ impl Z80 {
 
         self.registers[A] = self.registers[A] & 0xF0 | mem_value & 0x0F;
 
-        self.registers.set_flag(Flag::SUBTRACT, false);
-        self.registers.set_flag(Flag::HALF_CARRY, false);
-        self.set_zero_flag(self.registers[A]);
-        self.set_sign_flag(self.registers[A]);
-        self.set_parity_flag(self.registers[A]);
-        self.set_bit_flags(self.registers[A]);
+        self.set_logic_flags(self.registers[A]);
     }
 
     pub async fn outd(&mut self) {
