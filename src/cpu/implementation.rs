@@ -228,7 +228,7 @@ impl Z80 {
     /// Fetches an opcode from memory, or from the interrupting device during an interrupt response.
     pub(crate) async fn fetch_opcode(&mut self) -> u8 {
         if self.int_ack {
-            let opcode = self.interrupt_acknowledge_cycle().await;
+            let opcode = self.m1_cycle().await;
 
             return match self.interrupt_mode {
                 // This is the low byte of the interrupt vector rather than an opcode in mode 2.
@@ -240,7 +240,7 @@ impl Z80 {
 
         // A reset that begins during the fetch turns HALT off before it aborts the instruction.
         let is_halted = self.pins.halt.get();
-        let opcode = self.opcode_fetch_cycle(self.registers[PC]).await;
+        let opcode = self.m1_cycle().await;
 
         if is_halted || self.nmi_ack {
             // While the CPU is halted, and during an NMI response, opcodes are fetched but ignored.
