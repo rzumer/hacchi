@@ -360,6 +360,15 @@ impl App {
                         self.emulator.is_muted = !has_sound;
                     }
                 });
+                let has_sound = self.emulator.has_audio() && !self.emulator.is_muted;
+                ui.add_enabled_ui(has_sound, |ui| {
+                    ui.menu_button("Printer sound", |ui| {
+                        for (volume, label) in [(0, "Off"), (25, "25%"), (50, "50%"), (100, "100%")]
+                        {
+                            ui.radio_value(&mut self.emulator.printer_volume, volume, label);
+                        }
+                    });
+                });
                 ui.separator();
                 if ui.button("Quit").clicked() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);

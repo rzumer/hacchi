@@ -1,9 +1,12 @@
-//! The paper of the printer, which is drawn dot by dot under the print head and saved as a PDF document.
+//! The paper of the printer, which is drawn dot by dot under the print head and saved as a PDF document, and the sounds
+//! of the printer.
 
 mod pdf;
+mod sound;
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Ui};
 use hacchi::printer::{CharacterSet, FormLength, Mark, Model, Output, Pc8023, Script, Strike};
+pub use sound::Sound;
 use std::collections::BTreeMap;
 
 /// Returns the character of Unicode that is nearest to that of a code in the given character set.

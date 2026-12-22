@@ -22,6 +22,8 @@ pub struct Settings {
     pub monitor: Option<crt::Model>,
     /// Whether the sound of the machine is left out.
     pub is_muted: bool,
+    /// The volume of the sounds of the printers in percent, which is 0 if they are left out.
+    pub printer_volume: u8,
     /// Whether a printer is connected to the machine, and its configuration.
     pub has_printer: bool,
     pub printer: printer::Configuration,
@@ -75,6 +77,7 @@ impl Default for Settings {
             is_aspect_corrected: true,
             monitor: None,
             is_muted: false,
+            printer_volume: 0,
             has_printer: false,
             printer: Default::default(),
             has_cassette: false,
