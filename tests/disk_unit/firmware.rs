@@ -1,6 +1,7 @@
 //! Tests with the firmware of the unit, which must be given in the `DISK_UNIT_ROM` environment variable.
 
 use hacchi::cpu::register::RegisterPairType;
+use hacchi::disk::{Density, Disk, Id, Sector, Track};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::ppi::Port;
 use hacchi::printer::{self, Shape};
@@ -19,6 +20,28 @@ impl Host {
     const RFD: u8 = 1 << 1;
     const DAC: u8 = 1 << 2;
     const ATN: u8 = 1 << 3;
+
+    /// Connects the host to a PC-8031-2W, and runs the unit until it takes commands.
+    fn new() -> Self {
+        let path = std::env::var("DISK_UNIT_ROM").expect("DISK_UNIT_ROM must be set");
+        let rom = std::fs::read(path).unwrap();
+        let unit = Pc8031::new(&rom.try_into().unwrap(), Model::Pc8031_2W, false);
+        let mut host = Self { unit, data: 0xFF, signals: 0 };
+        host.set(0, false);
+        host.wait_until_idle();
+        host
+    }
+
+    /// Runs the unit until its firmware is in the loop that waits for commands, at 00CC, for at most 10 seconds.
+    fn wait_until_idle(&mut self) {
+        for _ in 0..80_000_000 {
+            self.unit.clock_edge();
+            if self.unit.cpu().is_some_and(|cpu| cpu.registers[RegisterPairType::PC] == 0x00CC) {
+                return;
+            }
+        }
+        panic!("the unit did not become idle");
+    }
 
     /// Sets one of the host's signals, and lets the unit see it.
     fn set(&mut self, signal: u8, is_high: bool) {
@@ -72,19 +95,8 @@ impl Host {
 #[test]
 #[ignore]
 fn printer_from_the_host() {
-    let path = std::env::var("DISK_UNIT_ROM").expect("DISK_UNIT_ROM must be set");
-    let rom = std::fs::read(path).unwrap();
-    let mut unit = Pc8031::new(&rom.try_into().unwrap(), Model::Pc8031_2W, false);
-    unit.connect_printer(printer::Configuration::default());
-    let mut host = Host { unit, data: 0xFF, signals: 0 };
-    host.set(0, false);
-    // The firmware takes commands once it has checked its drives, in its idle loop at 00CC.
-    for _ in 0..80_000_000 {
-        host.unit.clock_edge();
-        if host.unit.cpu().is_some_and(|cpu| cpu.registers[RegisterPairType::PC] == 0x00CC) {
-            break;
-        }
-    }
+    let mut host = Host::new();
+    host.unit.connect_printer(printer::Configuration::default());
 
     #[rustfmt::skip]
     let mut program = vec![
@@ -128,4 +140,38 @@ fn printer_from_the_host() {
         shapes.extend(marks.iter().map(|mark| mark.shape));
     }
     assert_eq!(b"HACCHI".map(Shape::Character).to_vec(), shapes);
+}
+
+/// Command 00 of the firmware sets up the disk controller and recalibrates the drives (015D), and command 01 writes
+/// sectors (045E), from their number, the drive, the track and the first sector. The firmware ends the transfer with TC
+/// before the controller records the last byte (03C2), which must still be written.
+#[test]
+#[ignore]
+fn write_from_the_host() {
+    let sectors: Vec<Sector> = (1..=16)
+        .map(|r| Sector {
+            id: Id { c: 0, h: 0, r, n: 1 },
+            density: Density::Mfm,
+            is_deleted: false,
+            has_id_error: false,
+            data: Some((vec![0xE5; 256], false)),
+        })
+        .collect();
+    let mut disk = Disk::unformatted(80);
+    disk.tracks[0] = Some(Track::new(Density::Mfm, &sectors));
+    let mut host = Host::new();
+    host.unit.drive(0).unwrap().insert(disk);
+
+    let data: Vec<u8> = (0..512).map(|index| (index % 255 + 1) as u8).collect();
+    host.send(0x00, true);
+    host.send(0x01, true);
+    for byte in [2, 0, 0, 3].into_iter().chain(data.iter().copied()) {
+        host.send(byte, false);
+    }
+    host.wait_until_idle();
+
+    let sectors = host.unit.drive(0).unwrap().disk().unwrap().track(0, 0).unwrap().sectors();
+    let written: Vec<u8> =
+        sectors[2..4].iter().flat_map(|sector| sector.data.clone().unwrap().0).collect();
+    assert_eq!(data, written);
 }

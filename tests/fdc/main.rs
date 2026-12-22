@@ -356,6 +356,33 @@ fn write_data() {
     assert_eq!([data(0, 0, 4), bytes, data(0, 0, 6)].concat(), read);
 }
 
+/// TC ends a write after the last byte that the processor gives. It may come before that byte, once the controller asks
+/// for it (Intel, AP-116, p. 2-148), or right after it, as the firmware of the PC-8031-2W has it (03C2). Zeros fill the
+/// rest of the sector.
+#[test]
+fn write_data_with_tc() {
+    for (length, is_tc_first) in [(256, false), (256, true), (100, false), (100, true)] {
+        let mut system = System::new();
+        system.ready();
+        let mut bytes = vec![0xA5; length];
+        system.command(&[0x45, 0x00, 0, 0, 5, 1, 16, 0x20, 0xFF]);
+        system.write_execution(&bytes[1..], false);
+        system.run_until(1.0, |system| system.fdc.status() & 0xE0 == 0xA0);
+        if is_tc_first {
+            system.fdc.terminal_count();
+            system.fdc.write_data(0xA5);
+        } else {
+            system.fdc.write_data(0xA5);
+            system.fdc.terminal_count();
+        }
+        assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 6, 1], system.result());
+
+        bytes.resize(256, 0);
+        let sectors = system.drives.0[0].track(0).unwrap().sectors();
+        assert_eq!(Some((bytes, false)), sectors[4].data, "{length} bytes, {is_tc_first}");
+    }
+}
+
 /// The head load output is active from a command that writes until the head unload time runs out, 320 ms at 4 MHz
 /// with the values of Specify of the PC-8031-2W, and the write enable output while the controller writes to the disk.
 #[test]
