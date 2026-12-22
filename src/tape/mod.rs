@@ -154,7 +154,7 @@ impl Tape {
     /// Splits the signal into areas, which are runs of bytes, of either tone, and of silence.
     ///
     /// The signal is read like the PC-8001 does: an interval of less than 1.5 ticks between two changes is a 1, and a
-    /// longer one is a 0, as long as it does not exceed 3 ticks.
+    /// longer one is a 0, as long as it is shorter than 2.5 ticks.
     fn areas(&self) -> Vec<Area> {
         // What each tick carries, as in `from_areas`.
         let mut ticks: Vec<Option<bool>> = vec![];
@@ -387,9 +387,7 @@ impl Recorder {
             }
         }
 
-        self.mode == Mode::Play
-            && self.interval < self.tape.intervals.len()
-            && self.interval % 2 == 1
+        self.mode == Mode::Play && self.interval % 2 == 1
     }
 }
 
