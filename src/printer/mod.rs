@@ -95,23 +95,38 @@ impl fmt::Display for Country {
     }
 }
 
+/// The number of lines between the tops of two forms. At 6 lines per inch, a form is 11 or 12 inches long.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum FormLength {
+    #[default]
+    Lines66 = 66,
+    Lines72 = 72,
+}
+
 /// What a printer is and how its switches are set. They are taken to have an effect only when the printer is turned on,
-/// as the firmware of the 8510S, a later model of the C.Itoh 8510, reads them then.
+/// as the firmware of the 8510S, a later model of the C.Itoh 8510, reads them then. It also reads them when INPUT PRIME
+/// resets the printer (p. 55), which the PC-8001 does not do, as it only pulls up the PRESET line of its printer
+/// connector (schematic, p. 4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Configuration {
     pub model: Model,
+    /// SW1-1 to SW1-3 (p. 33).
     pub country: Country,
+    /// The length of the form until a format is loaded, and the greatest one that a format can have (p. 42): SW1-4
+    /// (p. 34).
+    pub form_length: FormLength,
 }
 
 impl From<Model> for Configuration {
-    /// Returns the configuration of a new printer (p. 33; PC-Techknow 8000, p. 115).
+    /// Returns the configuration of a new printer (pp. 33-37; PC-Techknow 8000, p. 115).
     fn from(model: Model) -> Self {
         let country = match model {
             Model::Pc8023 => Country::Japan,
             Model::Pc8023A_C => Country::UnitedStates,
         };
-        Self { model, country }
+        Self { model, country, form_length: FormLength::Lines66 }
     }
 }
 
@@ -144,7 +159,7 @@ impl From<Configuration> for CharacterSet {
     /// model, prints the katakana as well.
     ///
     /// What the PC-8023 prints for another country is not documented. It is given the katakana.
-    fn from(Configuration { model, country }: Configuration) -> Self {
+    fn from(Configuration { model, country, .. }: Configuration) -> Self {
         let script = match (model, country) {
             (Model::Pc8023, _) | (_, Country::Japan) => Script::Katakana,
             (Model::Pc8023A_C, _) => Script::Greek,
@@ -373,9 +388,7 @@ impl Pc8023 {
     pub const FEED_UNITS_PER_INCH: u32 = 144;
     /// The length of a line, in [`Self::UNITS_PER_INCH`]: 80 characters at 10 per inch (p. 2).
     pub const LINE_WIDTH: u32 = 8 * Self::UNITS_PER_INCH;
-    /// The number of lines of a form unless a format is loaded (p. 34), and the default line spacing, 1/6 inch
-    /// (p. 48).
-    pub const FORM_LENGTH: usize = 66;
+    /// The default line spacing, 1/6 inch (p. 48).
     pub const LINE_SPACING: u32 = Self::FEED_UNITS_PER_INCH / 6;
 
     /// The delay between the beginning of the strobe and the ACK pulse. The manual gives it as 0.1 to 0.5 ms (p. 59),
@@ -461,7 +474,7 @@ impl Pc8023 {
             is_reverse: false,
             margin: 0,
             tabs: vec![],
-            format: Self::default_format(),
+            format: Self::default_format(configuration.form_length),
             line: vec![],
             x: 0,
             y: 0,
@@ -474,13 +487,13 @@ impl Pc8023 {
 
     /// Returns the format that the printer has until one is loaded: channel 2 every 6 lines from the top of the
     /// form (p. 42).
-    fn default_format() -> Vec<u8> {
+    fn default_format(length: FormLength) -> Vec<u8> {
         let line = |index| match index {
             0 => Self::TOP,
             _ if index % 6 == 0 => Self::VERTICAL_TAB,
             _ => 0,
         };
-        (0..Self::FORM_LENGTH).map(line).collect()
+        (0..length as usize).map(line).collect()
     }
 
     /// Presses the SEL switch, which selects the printer or deselects it (p. 57). The printer sends an ACK pulse
@@ -805,6 +818,7 @@ impl Pc8023 {
     fn read_format(&mut self, byte: u8, mut bytes: Vec<u8>) {
         const MARKER: u8 = 1 << 6;
         let is_top = |byte: u8| byte & Pc8023::CHANNELS == Pc8023::TOP;
+        let form_length = self.configuration.form_length;
         let is_first_valid = !bytes.is_empty() || (byte & MARKER != 0 && is_top(byte));
 
         if byte == Self::FORMAT_END {
@@ -812,10 +826,10 @@ impl Pc8023 {
             let is_complete = bytes.len() % 2 == 0 && lines.len() >= 2;
             let is_valid = is_complete
                 && lines.last().copied().is_some_and(is_top)
-                && lines.len() - 1 <= Self::FORM_LENGTH;
+                && lines.len() - 1 <= form_length as usize;
             self.format = match is_valid {
                 true => lines[..lines.len() - 1].to_vec(),
-                false => Self::default_format(),
+                false => Self::default_format(form_length),
             };
             self.form_line = 0;
         } else if byte & MARKER != 0 && is_first_valid {
@@ -823,7 +837,7 @@ impl Pc8023 {
             self.command = Command::Format(bytes);
         } else {
             // Any other byte cancels the command, and the printer goes back to its own format.
-            self.format = Self::default_format();
+            self.format = Self::default_format(form_length);
             self.form_line = 0;
         }
     }
@@ -1453,9 +1467,9 @@ mod tests {
                 .all(|character| character.is_none()));
 
             for model in Model::ALL {
-                let mut printer = printer_of(Configuration { model, country });
+                let mut printer = printer_of(Configuration { country, ..model.into() });
                 let mut american =
-                    printer_of(Configuration { model, country: Country::UnitedStates });
+                    printer_of(Configuration { country: Country::UnitedStates, ..model.into() });
                 for &pitch in b"NP" {
                     let columns = |printer: &mut Pc8023, code| {
                         print(printer, &[0x1B, pitch, code, b'\r'])[0].columns()
@@ -1473,7 +1487,7 @@ mod tests {
     /// The PC-8023A-C prints katakana when it is set for Japan, and its Greek letters after ESC &.
     #[test]
     fn western_model_in_japan() {
-        let configuration = Configuration { model: Model::Pc8023A_C, country: Country::Japan };
+        let configuration = Configuration { country: Country::Japan, ..Model::Pc8023A_C.into() };
         let mut western = printer_of(configuration);
         let mut columns = |bytes: &[u8]| print(&mut western, bytes)[0].columns();
         let (katakana, greek) = (columns(b"\xB1\r"), columns(b"\x1B&\xB1\r"));
@@ -1544,6 +1558,28 @@ mod tests {
         assert_eq!((0, 132 * 24), (printer.form_line, printer.y));
     }
 
+    /// The form is as long as its switch says, with a vertical tab every 6 lines, and a format can be as long.
+    #[test]
+    fn form_length() {
+        for (form_length, lines) in [(FormLength::Lines66, 66), (FormLength::Lines72, 72)] {
+            let mut printer = printer_of(Configuration { form_length, ..Default::default() });
+            print(&mut printer, b"\n\x0C");
+            assert_eq!((0, lines * 24), (printer.form_line, printer.y));
+            print(&mut printer, &vec![b'\x0B'; lines as usize / 6]);
+            assert_eq!((0, 2 * lines * 24), (printer.form_line, printer.y));
+
+            // The format has channel 3 on its last line, which comes after that of the default one if it is too long.
+            for count in [lines, lines + 1] {
+                let mut bytes = vec![Pc8023::FORMAT_START, 0x41, 0x40];
+                bytes.extend([0x40; 2].repeat(count as usize - 2));
+                bytes.extend([0x44, 0x40, 0x41, 0x40, Pc8023::FORMAT_END]);
+                print(&mut printer, &bytes);
+                print(&mut printer, b"\x1F\x03");
+                assert_eq!(if count == lines { lines as usize - 1 } else { 0 }, printer.form_line);
+            }
+        }
+    }
+
     /// A format gives the length of the form, its bottom, which line feeds skip, and the lines of each channel.
     #[test]
     fn format() {
@@ -1571,7 +1607,7 @@ mod tests {
 
         // A format that does not begin with the top of the form is refused.
         print(&mut printer, &[Pc8023::FORMAT_START, 0x42, 0x40, 0x41, 0x40, Pc8023::FORMAT_END]);
-        assert_eq!(Pc8023::default_format(), printer.format);
+        assert_eq!(Pc8023::default_format(FormLength::Lines66), printer.format);
     }
 
     /// The printer stays busy once its buffer is full, until its mechanism has caught up.

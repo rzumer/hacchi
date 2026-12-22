@@ -63,7 +63,7 @@ fn restored_machine() {
 fn printer() {
     use hacchi::printer::{Configuration, Country, Model};
 
-    let british = Configuration { model: Model::Pc8023A_C, country: Country::UnitedKingdom };
+    let british = Configuration { country: Country::UnitedKingdom, ..Model::Pc8023A_C.into() };
     for configuration in [Configuration::default(), british] {
         let mut machine = busy_machine();
         machine.connect_printer(configuration);
