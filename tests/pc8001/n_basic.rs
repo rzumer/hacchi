@@ -609,21 +609,44 @@ fn n_basic_single_sided_disk_basic() {
     start_disk_basic(disk_unit(Model::Pc8031, "SINGLE_SIDED_DISK_IMAGE"));
 }
 
-/// Starts DISK BASIC with a PC-8033 and the given disk unit, until it asks for the number of files.
+/// Starts DISK BASIC with a PC-8033 and the given disk unit, then again after a reset, and after the PC-8001 alone was
+/// powered off and on.
 fn start_disk_basic(unit: Pc8031) {
     let configuration =
         Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
     assert!(machine.connect_disk_unit(unit).is_ok());
-    while !read_screen(&machine).contains("How many files") {
+    wait_for_disk_basic(&mut machine);
+
+    for is_pressed in [true, false] {
+        machine.set_reset_button(is_pressed);
+    }
+    while read_screen(&machine).contains(DISK_BASIC_QUESTION) {
+        machine.run_frame();
+    }
+    wait_for_disk_basic(&mut machine);
+
+    let unit = machine.disconnect_disk_unit().unwrap();
+    machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
+    assert!(machine.connect_disk_unit(unit).is_ok());
+    wait_for_disk_basic(&mut machine);
+}
+
+/// The first question of DISK BASIC.
+const DISK_BASIC_QUESTION: &str = "How many files";
+
+/// Runs the machine until DISK BASIC asks for the number of files.
+fn wait_for_disk_basic(machine: &mut Pc8001) {
+    let start = machine.elapsed_cycles();
+    while !read_screen(machine).contains(DISK_BASIC_QUESTION) {
         assert!(
-            machine.elapsed_cycles() < 60 * CPU_FREQUENCY,
+            machine.elapsed_cycles() - start < 60 * CPU_FREQUENCY,
             "unexpected screen:\n{}",
-            read_screen(&machine)
+            read_screen(machine)
         );
         machine.run_frame();
     }
-    let seconds = machine.elapsed_cycles() as f64 / CPU_FREQUENCY as f64;
+    let seconds = (machine.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64;
     println!("DISK BASIC asks for the number of files after {seconds:.1} s");
 }
 

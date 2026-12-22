@@ -4,7 +4,7 @@
 //! and PC-8013).
 //!
 //! The disk unit has its own CPU, which exchanges commands and data with N-BASIC through the 8255, with a handshake on
-//! port C.
+//! port C. The cable also passes the RESET signal of the PC-8001 to it.
 
 use super::BusOutputs;
 use crate::clock::Domain;
@@ -18,7 +18,7 @@ const PORTS: u8 = 0xFC;
 /// The 8255 of the port, with the disk unit on its cable, if any.
 ///
 /// The disk unit runs on its own clock, and only affects the PC-8001 through this 8255. The reverse is also true, so it
-/// only has to catch up with the PC-8001 when the latter accesses the 8255.
+/// only has to catch up with the PC-8001 when the latter accesses the 8255 or is reset.
 #[derive(Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiskPort {
@@ -28,7 +28,8 @@ pub struct DiskPort {
 
 impl DiskPort {
     pub fn connect(&mut self, unit: Pc8031) {
-        self.disk_unit = Some(Domain::new(unit));
+        let unit = self.disk_unit.insert(Domain::new(unit));
+        unit.sync().set_reset(false);
         self.update_cable();
     }
 
@@ -50,8 +51,8 @@ impl DiskPort {
     /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after it
     /// and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
-        let is_accessed = bus.iorq || previous.iorq || bus.reset || self.ppi.has_handshake();
-        if !is_accessed {
+        let is_accessed = bus.iorq || previous.iorq || self.ppi.has_handshake();
+        if !is_accessed && !bus.reset && !previous.reset {
             self.elapse();
             return None;
         }
@@ -76,6 +77,9 @@ impl DiskPort {
 
         // The disk unit goes through the edges of its own clock up to this one before it sees the changes of the 8255.
         self.elapse();
+        if let Some(unit) = &mut self.disk_unit {
+            unit.sync().set_reset(bus.reset);
+        }
         self.update_cable();
 
         if now.is_read {
@@ -174,5 +178,42 @@ mod tests {
         values.sort_unstable();
         values.dedup();
         assert!(values.len() > 200, "the disk unit answers with changing values");
+    }
+
+    /// A reset of the PC-8001 starts the firmware of the disk unit again and turns its motors off, but keeps its RAM.
+    #[test]
+    fn reset() {
+        #[rustfmt::skip]
+        const FIRMWARE: [u8; 15] = [
+            0x3E, 0x91,       // LD A, 0x91: port B as an output
+            0xD3, 0xFF,       // OUT (0xFF), A
+            0x21, 0x00, 0x40, // LD HL, 0x4000
+            0x34,             // INC (HL)
+            0x7E,             // LD A, (HL)
+            0xD3, 0xFD,       // OUT (0xFD), A
+            0xD3, 0xF8,       // OUT (0xF8), A: the motor of the first drive for an odd value
+            0x18, 0xFE,       // JR -2
+        ];
+        let mut firmware = [0; ROM_SIZE];
+        firmware[..FIRMWARE.len()].copy_from_slice(&FIRMWARE);
+        let mut port = DiskPort::default();
+        port.connect(Pc8031::new(&firmware, Model::default(), false));
+
+        let mut previous = BusOutputs::default();
+        let mut run = |port: &mut DiskPort, reset| {
+            let bus = BusOutputs { reset, ..BusOutputs::default() };
+            for _ in 0..1000 {
+                port.clock_edge(&bus, &previous);
+                previous = bus;
+            }
+            let unit = port.disk_unit().unwrap();
+            (unit.cable_outputs(Port::B), unit.drive(0).unwrap().is_motor_on())
+        };
+        assert_eq!((1, true), run(&mut port, false));
+        assert_eq!((1, true), run(&mut port, false));
+        assert_eq!((0xFF, false), run(&mut port, true));
+        assert_eq!((2, false), run(&mut port, false));
+        run(&mut port, true);
+        assert_eq!((3, true), run(&mut port, false));
     }
 }
