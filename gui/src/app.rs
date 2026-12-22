@@ -10,6 +10,7 @@ use crate::graphics;
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
+use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
 use crate::roms::Kind;
 use crate::serial::{self, SerialPort};
@@ -102,6 +103,7 @@ pub struct App {
     keyboard: Rc<RefCell<HostKeyboard>>,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
+    plotter_window: PlotterWindow,
     is_cassette_window_open: bool,
     is_disk_window_open: bool,
     is_serial_window_open: bool,
@@ -158,6 +160,7 @@ impl App {
             last_run: None,
             keyboard,
             printouts: Default::default(),
+            plotter_window: Default::default(),
             is_cassette_window_open: false,
             is_disk_window_open: false,
             is_serial_window_open: false,
@@ -239,7 +242,7 @@ impl App {
         Some(self.last_run? + INTERVAL)
     }
 
-    /// Runs the machine until the present, and updates the picture and the paper of the printers.
+    /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter.
     fn run_machine(&mut self) {
         let now = Instant::now();
         let keys = self.keyboard.borrow().state(self.keycaps.pressed());
@@ -247,6 +250,9 @@ impl App {
         self.last_run = is_updated.map(|_| now);
         if is_updated.is_some() {
             self.update_printouts();
+            if let Some(plotter) = self.emulator.plotter() {
+                self.plotter_window.update(plotter);
+            }
         }
         if is_updated == Some(true) {
             self.update_texture();
@@ -422,6 +428,12 @@ impl App {
             ui.menu_button("Peripherals", |ui| {
                 // The windows are listed in the order of the peripherals in the settings.
                 self.show_printer_button(ui, PrinterPort::Machine);
+                ui.add_enabled_ui(self.emulator.plotter().is_some(), |ui| {
+                    if ui.button("Show the plotter…").clicked() {
+                        focus_window(ui.ctx(), "Plotter");
+                        self.plotter_window.is_open = true;
+                    }
+                });
                 ui.add_enabled_ui(self.emulator.has_cassette(), |ui| {
                     if ui.button("Show the cassette recorder…").clicked() {
                         focus_window(ui.ctx(), "Cassette recorder");
@@ -629,6 +641,8 @@ impl App {
                 });
                 let is_connected = peripherals.has_printer;
                 configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
+                plotter::show_setting(ui, &mut draft);
+                let peripherals = &mut draft.peripherals;
                 ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
                 ui.horizontal(|ui| match missing {
                     None => {
@@ -828,6 +842,24 @@ impl App {
             app.printouts[port as usize].paper.show(ui, form_length, position);
         });
         self.printouts[port as usize].is_window_open = is_open;
+    }
+
+    /// Shows the window of the plotter, and saves its drawing in a file that the user selects.
+    fn show_plotter_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        // The window has about the proportions of a sheet of A3 under the buttons.
+        const SIZE: Vec2 = vec2(660.0, 510.0);
+        let is_open = self.plotter_window.is_open && self.emulator.plotter().is_some();
+        let min_size = vec2(300.0, 250.0);
+        let is_open = self.show_window(ctx, "Plotter", SIZE, min_size, is_open, |app, ui| {
+            let Some(plotter) = app.emulator.plotter() else { return };
+            let Some(document) = app.plotter_window.show(ui, plotter) else { return };
+            let dialog = AsyncFileDialog::new().set_title("Save what was drawn").set_parent(frame);
+            let dialog = dialog.add_filter("SVG image", &["svg"]).set_file_name("plotter.svg");
+            let action =
+                move |app: &mut Self, path: PathBuf| app.write_file(&path, document.as_bytes());
+            app.file_dialog = Some(FileDialog::new(ui.ctx(), dialog.save_file(), action));
+        });
+        self.plotter_window.is_open = is_open;
     }
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
@@ -1129,6 +1161,7 @@ impl eframe::App for App {
         for port in PrinterPort::ALL {
             self.show_printer_window(ui.ctx(), frame, port);
         }
+        self.show_plotter_window(ui.ctx(), frame);
         self.show_cassette_window(ui.ctx(), frame);
         self.show_disk_window(ui.ctx());
         self.show_serial_window(ui.ctx());
@@ -1737,6 +1770,28 @@ mod tests {
         std::fs::write(&path, emulator.machine.as_mut().unwrap().save_state()).unwrap();
         emulator.load_state(&path);
         assert_eq!(6, print(&mut window));
+    }
+
+    /// The window of the plotter opens when it begins to draw.
+    #[test]
+    fn plotter() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().open_settings(&egui::Context::default());
+        window.run_steps(5);
+        window.get_by_label("Printer port").scroll_to_me();
+        window.run_steps(30);
+        click(&mut window, "Printer port");
+        click(&mut window, "OK");
+        assert!(window.query_by_label("ALARM").is_none());
+
+        let plotter = window.state_mut().emulator.plotter().unwrap();
+        for code in *b"D100,0\n" {
+            plotter.advance(hacchi::clock::MILLISECOND, code, false);
+            plotter.advance(hacchi::clock::MILLISECOND, code, true);
+        }
+        plotter.advance(hacchi::clock::SECOND, 0, true);
+        window.run_steps(5);
+        window.get_by_label("ALARM");
     }
 
     /// The Settings window only changes the machine once its settings are accepted, and stays open if a ROM image
