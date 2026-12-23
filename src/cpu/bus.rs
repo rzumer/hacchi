@@ -444,7 +444,7 @@ impl BusInterface {
     }
 }
 
-impl Z80 {
+impl Core {
     /// Runs an instruction until it completes, or is aborted by a reset. Returns whether it was completed.
     pub(super) async fn run_until_reset(
         bus: &BusInterface,

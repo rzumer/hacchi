@@ -36,7 +36,8 @@ impl Host {
     fn wait_until_idle(&mut self) {
         for _ in 0..80_000_000 {
             self.unit.clock_edge();
-            if self.unit.cpu().is_some_and(|cpu| cpu.registers[RegisterPairType::PC] == 0x00CC) {
+            let cpu = self.unit.cpu();
+            if !cpu.is_running() && cpu.registers[RegisterPairType::PC] == 0x00CC {
                 return;
             }
         }

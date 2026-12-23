@@ -1,20 +1,18 @@
 //! A clock-edge-precise Z80 CPU emulator.
 //!
 //! The CPU only interacts with the rest of the system through its pins. It is implemented with asynchronous functions
-//! that are suspended until the machine cycles that they request are complete. [`Z80::step`] runs an instruction to
-//! completion, along with the devices that surround the CPU, whereas an [`EdgeSteppedZ80`] is driven one edge at a
-//! time.
+//! that are suspended until the machine cycles that they request are complete. [`Z80`] resumes them as it goes through
+//! the edges of the clock.
 
 mod bus;
-mod edge_stepped;
 mod implementation;
 pub mod io;
 pub mod storage;
+mod z80;
 
 use bus::BusInterface;
 pub use dez80::*;
 use dez80::{instruction::*, register::*};
-pub use edge_stepped::EdgeSteppedZ80;
 use io::*;
 use std::{
     future::Future,
@@ -23,6 +21,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use storage::*;
+pub use z80::Z80;
 
 #[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -59,15 +58,19 @@ enum FlagState {
     Stable,
 }
 
-/// Represents a Z80 CPU.
+/// The registers of a [`Z80`], and the instructions that work on them.
+///
+/// To stop in the middle of an instruction, the [`Z80`] holds its future, which needs the registers. A struct cannot
+/// hold a future that borrows its own fields, so the registers are in this one, which the future owns until the
+/// instruction is complete.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub struct Z80 {
+pub struct Core {
     flag_state: FlagState,
     bus: Rc<BusInterface>,
     int: bool, // Last sampled state of the maskable interrupt line, if enabled
     nmi: bool, // Last sampled state of the non-maskable interrupt edge detection
     pub registers: RegisterSet,
-    pub pins: Rc<PinSet>, // Shared with other components of the system
+    pins: Rc<PinSet>,
     // It is decoded again whenever it is needed, so it is not part of a saved state.
     #[cfg_attr(feature = "state", serde(skip))]
     pub instruction: Instruction, // Last decoded instruction
@@ -79,9 +82,9 @@ pub struct Z80 {
     pub variant: Z80Variant,
 }
 
-impl Default for Z80 {
+impl Default for Core {
     fn default() -> Self {
-        Z80 {
+        Core {
             flag_state: FlagState::Stable,
             bus: Default::default(),
             int: false,
@@ -99,7 +102,7 @@ impl Default for Z80 {
     }
 }
 
-impl Z80 {
+impl Core {
     /// Sets the registers to their state after the CPU is powered on.
     ///
     /// According to tests described in The Undocumented Z80 Documented, AF and SP are set to 0xFFFF, and the other
@@ -432,22 +435,7 @@ impl Z80 {
         }
     }
 
-    /// Runs a single instruction or interrupt response to completion, or a reset from start to end if the RESET line is
-    /// activated.
-    ///
-    /// The given function is called after every clock edge, so that other devices can react to the outputs of the CPU and
-    /// drive its inputs, which are sampled on the following edges. At a minimum, it should respond to memory accesses.
-    pub fn step(&mut self, mut on_clock_edge: impl FnMut(&PinSet)) {
-        let (bus, pins) = (self.bus.clone(), self.pins.clone());
-        loop {
-            drive(&bus, &pins, pin!(self.run_operation()), &mut on_clock_edge);
-            if !bus.is_resetting() {
-                break;
-            }
-        }
-    }
-
-    /// Takes the state of another CPU, but for its pins and its bus interface.
+    /// Takes the state of another core, but for its pins and its bus interface.
     #[cfg(feature = "state")]
     fn copy_state(&mut self, other: &Self) {
         let Self {

@@ -13,10 +13,8 @@ fn run(program: &[u8]) -> Pc8031 {
     let mut unit = Pc8031::new(&rom, Model::default(), false);
     for _ in 0..10_000 {
         unit.clock_edge();
-        let has_ended = unit
-            .cpu()
-            .is_some_and(|cpu| usize::from(cpu.registers[RegisterPairType::PC]) == program.len());
-        if has_ended {
+        let cpu = unit.cpu();
+        if !cpu.is_running() && usize::from(cpu.registers[RegisterPairType::PC]) == program.len() {
             return unit;
         }
     }
@@ -39,8 +37,7 @@ fn memory_map() {
         0x3A, 0x00, 0x00, // LD A, (0x0000)
     ];
     let unit = run(&program);
-    let cpu = unit.cpu().unwrap();
-    let registers = &cpu.registers;
+    let registers = &unit.cpu().registers;
     assert_eq!(0x5A, registers[SingleRegisterType::B]);
     assert_eq!(0xFF, registers[SingleRegisterType::C]);
     assert_eq!(0x3E, registers[SingleRegisterType::A]);
@@ -51,7 +48,7 @@ fn memory_map() {
 fn disk_controller() {
     let program = [0xDB, 0xFA]; // IN A, (0xFA)
     let unit = run(&program);
-    assert_eq!(0x80, unit.cpu().unwrap().registers[SingleRegisterType::A]);
+    assert_eq!(0x80, unit.cpu().registers[SingleRegisterType::A]);
 }
 
 /// The 8255 starts with every port as an input, which the host pulls up without a cable, and port B follows the mode
@@ -68,7 +65,7 @@ fn ppi() {
     ];
     let unit = run(&program);
     assert_eq!(0xA5, unit.cable_outputs(Port::B));
-    assert_eq!(0xFF, unit.cpu().unwrap().registers[SingleRegisterType::A]);
+    assert_eq!(0xFF, unit.cpu().registers[SingleRegisterType::A]);
 }
 
 /// The unit prints through ports F6 and F7. Each write of port F6 gives /PSTB the level of BUSY, so a program that
