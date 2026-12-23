@@ -1,6 +1,7 @@
 //! Tests of the PC-8001 as a whole, through programs that run in place of N-BASIC.
 
 mod display;
+mod ieee488;
 mod n_basic;
 mod plotter;
 mod ports;
@@ -62,7 +63,7 @@ fn run_until_halt(machine: &mut Pc8001) {
 }
 
 /// Returns instructions that write the given value to a port, through register A.
-fn out(port: u8, value: u8) -> [u8; 4] {
+const fn out(port: u8, value: u8) -> [u8; 4] {
     [0x3E, value, 0xD3, port] // LD A, value; OUT (port), A
 }
 

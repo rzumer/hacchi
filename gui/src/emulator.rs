@@ -107,6 +107,7 @@ impl Emulator {
                 printer: settings.printer,
                 plotter: settings.plotter,
                 plotter_mode: settings.plotter_mode,
+                ieee488_switches: settings.ieee488_switches,
                 has_cassette: settings.has_cassette,
                 has_disk_unit: settings.has_disk_unit,
                 disk_unit_model: settings.disk_unit_model,
@@ -148,6 +149,7 @@ impl Emulator {
             printer: self.peripherals.printer,
             plotter: self.peripherals.plotter,
             plotter_mode: self.peripherals.plotter_mode,
+            ieee488_switches: self.peripherals.ieee488_switches,
             has_cassette: self.peripherals.has_cassette,
             has_32_kb: self.configuration.ram == Ram::Kb32,
             expansion: self.expansion,
@@ -442,6 +444,8 @@ impl Emulator {
         if let Some(plotter) = machine.plotter() {
             peripherals.plotter_mode = plotter.mode();
         }
+        let switches = machine.ieee488_switches();
+        peripherals.ieee488_switches = switches.unwrap_or(peripherals.ieee488_switches);
         peripherals.has_disk_unit = machine.disk_unit().is_some();
         if let Some(unit) = machine.disk_unit() {
             peripherals.disk_unit_model = unit.model();
@@ -509,8 +513,8 @@ impl Emulator {
         self.connect_peripherals();
     }
 
-    /// Connects the peripherals that the user has chosen to the machine, disconnects the others, and sets the rates of
-    /// the serial ports.
+    /// Connects the peripherals that the user has chosen to the machine, disconnects the others, and configures the
+    /// ports.
     fn connect_peripherals(&mut self) {
         self.save_changes(true);
         let peripherals = self.peripherals;
@@ -521,6 +525,7 @@ impl Emulator {
         // The plotter changes ports first, as the printer would take its place on the printer port.
         machine.set_plotter(peripherals.plotter, peripherals.plotter_mode);
         machine.set_printer(peripherals.has_printer.then_some(peripherals.printer));
+        machine.set_ieee488_switches(peripherals.ieee488_switches);
         machine.set_disk_unit(
             firmware,
             peripherals.disk_unit_model,
@@ -705,8 +710,8 @@ mod tests {
     use crate::roms::N_BASIC_SIZE;
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
-    use hacchi::pc8001::PlotterPort;
     use hacchi::pc8001::SerialRate;
+    use hacchi::pc8001::{Ieee488Switches, PlotterPort};
     use hacchi::plotter::Mode;
     use hacchi::printer::Country;
     use tempfile::{tempdir, TempDir};
@@ -761,6 +766,7 @@ mod tests {
             printer: printer::Model::Pc8023A_C.into(),
             plotter: Some(PlotterPort::Pc8011),
             plotter_mode: Mode::Printer,
+            ieee488_switches: Ieee488Switches { address: 12, is_slave: true },
             has_cassette: true,
             has_disk_unit: true,
             disk_unit_model: Model::Pc8031_1V,

@@ -864,7 +864,7 @@ pub fn machine_with_pc8011(program: &[u8]) -> Pc8001 {
 }
 
 /// Returns the PC-8011 on the expansion bus of a machine.
-fn pc8011(machine: &mut Pc8001) -> &mut Pc8011 {
+pub fn pc8011(machine: &mut Pc8001) -> &mut Pc8011 {
     match machine.expansion() {
         Some(ExpansionUnit::Pc8011(unit)) => unit,
         _ => panic!("the machine has no PC-8011"),

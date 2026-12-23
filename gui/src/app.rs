@@ -1285,6 +1285,18 @@ fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
         let rates = &mut draft.peripherals.serial_rates;
         configure_serial_rate(ui, "Serial channel 1", SerialPort::Pc8011(0), rates);
         configure_serial_rate(ui, "Serial channel 2", SerialPort::Pc8011(1), rates);
+
+        let switches = &mut draft.peripherals.ieee488_switches;
+        let label = ui.label("IEEE-488 address");
+        ui.add(egui::DragValue::new(&mut switches.address).range(0..=30)).labelled_by(label.id);
+        ui.end_row();
+
+        ui.label("IEEE-488 mode");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut switches.is_slave, false, "Master");
+            ui.radio_value(&mut switches.is_slave, true, "Slave");
+        });
+        ui.end_row();
     });
 }
 

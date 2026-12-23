@@ -37,10 +37,11 @@
 //!   reset sets them all high (pp. 4-2 to 4-4).
 //! - Lines 9 and 8 of the parallel connector ask for interrupts on levels 6 and 7 (table 7-1).
 //!
-//! Of the rest, the interrupt controller is emulated, with the real-time interrupt (see [`super::interrupts`]). The
-//! unit grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198). No schematic of
-//! it was found, so the 8255 of the disk port is taken to be selected as in the PC-8033.
+//! [`super::ieee488`] describes the IEEE-488 interface, and [`super::interrupts`] the interrupt controller with the
+//! real-time interrupt. The unit grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック,
+//! p. 198). No schematic of it was found, so the 8255 of the disk port is taken to be selected as in the PC-8033.
 
+use super::ieee488::{Ieee488, Ieee488Switches};
 use super::interrupts::InterruptController;
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 use crate::pc8001::clock::CPU_EDGE;
@@ -241,6 +242,7 @@ pub struct Pc8011 {
     /// The plotter on the parallel port, if any. It is boxed so that the unit does not take much more space when there
     /// is none.
     pub(in crate::pc8001) plotter: Option<Box<Wx4671>>,
+    ieee488: Ieee488,
     /// The value of the port that the read cycle under way reads, if it reads one of the serial or parallel ports.
     read_value: Option<u8>,
 }
@@ -263,6 +265,7 @@ impl Pc8011 {
             parallel_data: 0,
             parallel_outputs: 0,
             plotter: None,
+            ieee488: Ieee488::default(),
             read_value: None,
         }
     }
@@ -311,6 +314,16 @@ impl Pc8011 {
 
     pub fn parallel_outputs(&self) -> ParallelOutputs {
         ParallelOutputs { data: self.parallel_data, outputs: !self.parallel_outputs & 0x0F }
+    }
+
+    /// Returns the address and the mode of the IEEE-488 interface.
+    pub fn ieee488_switches(&self) -> Ieee488Switches {
+        self.ieee488.switches
+    }
+
+    /// Sets the address and the mode of the IEEE-488 interface, which switch SW3 chooses.
+    pub fn set_ieee488_switches(&mut self, switches: Ieee488Switches) {
+        self.ieee488.switches = switches;
     }
 
     /// Returns the value of a serial or parallel port, and applies the effects of reading it.
@@ -370,6 +383,7 @@ impl Device for Pc8011 {
         }
 
         let mut data = self.disk_port.clock_edge(bus, previous).or(self.read_value);
+        data = self.ieee488.clock_edge(bus, previous).or(data);
         let address = usize::from(bus.cpu.address);
         if bus.cpu.mreq {
             if let Some(byte) = self.ram.get_mut(address) {
@@ -387,11 +401,15 @@ impl Device for Pc8011 {
                 data = Some(*byte);
             }
         }
-        let levels = u8::from(self.serial[0].usart.rxrdy()) << 4
+        let levels = self.ieee488.requests()
+            | u8::from(self.serial[0].usart.rxrdy()) << 4
             | u8::from(self.serial[1].usart.rxrdy()) << 5
             | u8::from(self.parallel_inputs.int9) << 6
             | u8::from(self.parallel_inputs.int8) << 7;
         let (vector, int) = self.interrupts.clock_edge(bus, previous, levels);
+        if let Some(vector) = vector {
+            self.ieee488.acknowledge(vector);
+        }
         BusInputs {
             data: vector.or(data),
             int,

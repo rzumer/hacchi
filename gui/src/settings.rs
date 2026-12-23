@@ -4,7 +4,7 @@ use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
 use crate::{crt, keyboard, serial};
 use hacchi::disk_unit::Model;
-use hacchi::pc8001::{PlotterPort, Ram, SerialRate};
+use hacchi::pc8001::{Ieee488Switches, PlotterPort, Ram, SerialRate};
 use hacchi::{plotter, printer};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -34,6 +34,8 @@ pub struct Settings {
     /// The port that the plotter is connected to, if any.
     pub plotter: Option<PlotterPort>,
     pub plotter_mode: plotter::Mode,
+    /// The address and the mode of the IEEE-488 interface of a PC-8011.
+    pub ieee488_switches: Ieee488Switches,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
     /// Whether the machine has 32 KB of RAM, rather than 16 KB.
@@ -91,6 +93,7 @@ impl Default for Settings {
             printer: Default::default(),
             plotter: None,
             plotter_mode: Default::default(),
+            ieee488_switches: Default::default(),
             has_cassette: false,
             has_32_kb: false,
             expansion: Default::default(),
@@ -113,14 +116,15 @@ impl Default for Settings {
     }
 }
 
-/// The peripherals that are connected and their configuration, and the rates of the serial ports, as in the fields of
-/// [`Settings`] with the same names. They can change while the machine runs.
+/// The peripherals that are connected and their configuration, and that of the ports, as in the fields of [`Settings`]
+/// with the same names. They can change while the machine runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Peripherals {
     pub has_printer: bool,
     pub printer: printer::Configuration,
     pub plotter: Option<PlotterPort>,
     pub plotter_mode: plotter::Mode,
+    pub ieee488_switches: Ieee488Switches,
     pub has_cassette: bool,
     pub has_disk_unit: bool,
     pub disk_unit_model: Model,

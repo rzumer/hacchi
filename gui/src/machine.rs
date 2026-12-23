@@ -5,8 +5,8 @@ use crate::serial::SerialPort;
 use hacchi::clock;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{
-    Configuration, ExpansionUnit, Keyboard, Pc8001, PlotterPort, SerialRate, CPU_FREQUENCY,
-    ROM_SOCKETS, SAMPLE_RATE,
+    Configuration, ExpansionUnit, Ieee488Switches, Keyboard, Pc8001, PlotterPort, SerialRate,
+    CPU_FREQUENCY, ROM_SOCKETS, SAMPLE_RATE,
 };
 use hacchi::plotter::{Mode, Wx4671};
 use hacchi::printer::{self, Output, Pc8023};
@@ -343,6 +343,21 @@ impl Machine {
     /// Returns the plotter, if it is connected.
     pub fn plotter(&mut self) -> Option<&mut Wx4671> {
         self.pc8001.plotter()
+    }
+
+    /// Returns the address and the mode of the IEEE-488 interface, if the machine has a PC-8011.
+    pub fn ieee488_switches(&mut self) -> Option<Ieee488Switches> {
+        match self.pc8001.expansion() {
+            Some(ExpansionUnit::Pc8011(unit)) => Some(unit.ieee488_switches()),
+            _ => None,
+        }
+    }
+
+    /// Sets the address and the mode of the IEEE-488 interface. This does nothing without a PC-8011.
+    pub fn set_ieee488_switches(&mut self, switches: Ieee488Switches) {
+        if let Some(ExpansionUnit::Pc8011(unit)) = self.pc8001.expansion() {
+            unit.set_ieee488_switches(switches);
+        }
     }
 
     /// Returns whether the machine has a serial port.
