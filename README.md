@@ -44,6 +44,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `multimeter` | HP 3438A multimeter |
 | `pc8001` | PC-8001 main board and expansion units |
 | `pic` | µPB8214 interrupt controller |
+| `pit` | 8253 interval timer |
 | `plotter` | WX4671 pen plotter |
 | `ppi` | 8255 parallel interface |
 | `printer` | PC-8023 and PC-8023A-C printers |

@@ -12,6 +12,7 @@ pub mod monitor;
 pub mod multimeter;
 pub mod pc8001;
 pub mod pic;
+pub mod pit;
 pub mod plotter;
 pub mod ppi;
 pub mod printer;
