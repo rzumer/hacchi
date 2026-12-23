@@ -4,9 +4,9 @@
 //! the digital signal of the machine (schematic, p. 7, with the values of the parts list). Reading and writing
 //! recordings go through its input and output circuits.
 //!
-//! A WAV file does not tell the voltage of its samples, which depends on the volume of the recorder. Here, the largest
-//! sample that a file can hold stands for 0.6 V, the level at which the diodes of the input clip the signal (D4 and
-//! D5). A recording that is too quiet is thus not read, as with a recorder whose volume is too low.
+//! A WAV file does not tell the voltage of its samples, and recordings of tapes have very different levels. They are
+//! all brought to the same level. The diodes of the input (D4 and D5) clip the signal well below that level, so a
+//! recording is still read where it is quieter for a moment.
 
 use super::Tape;
 use crate::bytes;
@@ -14,8 +14,13 @@ use std::fmt;
 
 /// The supply voltage of the circuits.
 const SUPPLY: f64 = 5.0;
-/// The voltage that the largest sample of a file stands for, which is that of a silicon diode (D4 and D5).
-const FULL_SCALE: f64 = 0.6;
+/// The voltage that recordings are brought to. Those of real tapes are read best at about this voltage, as a lower one
+/// loses bits where the signal is weak, and a higher one turns noise into bits. A real recorder gives about as much at
+/// full volume, such as the 500 mW into 8 Ω of Tandy's CCR-81, which is a peak of 2.8 V (Service Manual, p. 3).
+const NORMAL_LEVEL: f64 = 3.5;
+/// The voltage at which the diodes of the input clip the signal in both directions (D4 and D5, which are 1S953 silicon
+/// diodes).
+const DIODE_VOLTAGE: f64 = 0.6;
 
 /// The time constant of the capacitor that brings the signal to the comparator, in seconds: C106 (0.1 µF) with the
 /// two resistors that set the input halfway between the supply and the ground (R57 and R58, 8.2 kΩ each). It removes
@@ -168,6 +173,26 @@ impl Tape {
         let find = |id: &[u8]| chunks.iter().find(|(other, _)| *other == id).map(|(_, data)| *data);
         let encoding = Encoding::new(find(b"fmt ").ok_or(WavError::Format)?)?;
         let data = find(b"data").ok_or(WavError::Format)?;
+        let frame_length = encoding.bytes * encoding.channels;
+        let mix = |frame: &[u8]| {
+            let samples = frame.chunks_exact(encoding.bytes).map(|bytes| encoding.sample(bytes));
+            samples.sum::<f64>() / encoding.channels as f64
+        };
+
+        // The level of the recording is the 99th percentile of its peaks over 10 ms. The highest peaks are not those of
+        // the tones, but clicks that can be over 10 times as loud. Digital silence is left out, as it can take up most
+        // of a tape.
+        let piece_length = encoding.rate.div_ceil(100) as usize * frame_length;
+        let mut peaks: Vec<_> = data
+            .chunks(piece_length)
+            .map(|piece| {
+                piece.chunks_exact(frame_length).fold(0.0, |peak, frame| mix(frame).abs().max(peak))
+            })
+            .filter(|peak| *peak > 0.0)
+            .collect();
+        peaks.sort_unstable_by(f64::total_cmp);
+        let level = peaks.get(peaks.len() * 99 / 100).copied().unwrap_or(1.0);
+        let gain = NORMAL_LEVEL / level;
 
         let (high_threshold, low_threshold) = thresholds();
         let period = 1.0 / f64::from(encoding.rate);
@@ -176,14 +201,14 @@ impl Tape {
         let mut intervals = vec![0];
         let mut last_edge = 0u64;
         // The capacitor has settled on the level that the recording begins with.
-        let (mut last_input, mut filtered) = (None, 0.0);
-        for (index, frame) in data.chunks_exact(encoding.bytes * encoding.channels).enumerate() {
-            let samples = frame.chunks_exact(encoding.bytes).map(|bytes| encoding.sample(bytes));
-            let input =
-                (samples.sum::<f64>() / encoding.channels as f64).clamp(-1.0, 1.0) * FULL_SCALE;
+        let (mut last_voltage, mut filtered) = (None, 0.0);
+        for (index, frame) in data.chunks_exact(frame_length).enumerate() {
+            let voltage = mix(frame) * gain;
+            let last = last_voltage.replace(voltage).unwrap_or(voltage);
+            let [input, last_input] =
+                [voltage, last].map(|voltage| voltage.clamp(-DIODE_VOLTAGE, DIODE_VOLTAGE));
             let last_filtered = filtered;
-            filtered = (filtered + input - last_input.unwrap_or(input)) * decay;
-            last_input = Some(input);
+            filtered = (filtered + input - last_input) * decay;
 
             // The output of the comparator is high after an even number of edges, as the tape begins low and the
             // comparator inverts.
@@ -191,8 +216,9 @@ impl Tape {
             let threshold = if is_output_high { high_threshold } else { low_threshold };
             let is_edge = if is_output_high { filtered > threshold } else { filtered < threshold };
             if is_edge {
-                // The edge is where the signal crosses the reference, between this sample and the last one.
-                let position = (threshold - last_filtered) / (filtered - last_filtered);
+                // The edge is where the signal crosses the reference, between this sample and the last one. The voltage
+                // of these samples is not clipped here, as it tells how fast the signal changes.
+                let position = (last_input + threshold - last_filtered - last) / (voltage - last);
                 let time = (index as f64 - 1.0 + position.clamp(0.0, 1.0)) * period;
                 let edge = (time * f64::from(Self::RATE)).round().max(0.0) as u64;
                 *intervals.last_mut().unwrap() = edge - last_edge;
@@ -200,7 +226,7 @@ impl Tape {
                 last_edge = edge;
             }
         }
-        let end = (data.len() / (encoding.bytes * encoding.channels)) as f64 * period;
+        let end = (data.len() / frame_length) as f64 * period;
         let end = (end * f64::from(Self::RATE)).round() as u64;
         *intervals.last_mut().unwrap() = end.saturating_sub(last_edge);
 
@@ -320,13 +346,10 @@ mod tests {
         // A square wave of 1000 Hz at 8000 samples per second, at half the range.
         let wave: Vec<f64> =
             (0..800).map(|index| if index / 4 % 2 == 0 { 0.5 } else { -0.5 }).collect();
-        let expected = Tape::from_wav(&file(
-            3,
-            1,
-            32,
-            &wave.iter().flat_map(|sample| (*sample as f32).to_le_bytes()).collect::<Vec<_>>(),
-        ))
-        .unwrap();
+        let floats: Vec<u8> =
+            wave.iter().flat_map(|sample| (*sample as f32).to_le_bytes()).collect();
+        let read = |file: &[u8]| Tape::from_wav(file).unwrap();
+        let expected = read(&file(3, 1, 32, &floats));
         assert_eq!(200, expected.intervals().len());
 
         let integers = |bytes: usize| -> Vec<u8> {
@@ -334,29 +357,39 @@ mod tests {
             samples.flat_map(|sample| sample.to_le_bytes()[4 - bytes..].to_vec()).collect()
         };
         for bytes in 2..=4 {
-            let read = Tape::from_wav(&file(1, 1, 8 * bytes as u16, &integers(bytes))).unwrap();
-            assert_eq!(expected, read, "{bytes} bytes");
+            let file = file(1, 1, 8 * bytes as u16, &integers(bytes));
+            assert_eq!(expected, read(&file), "{bytes} bytes");
         }
         let unsigned: Vec<u8> = wave.iter().map(|sample| (128.0 + sample * 128.0) as u8).collect();
-        assert_eq!(expected, Tape::from_wav(&file(1, 1, 8, &unsigned)).unwrap());
+        assert_eq!(expected, read(&file(1, 1, 8, &unsigned)));
 
         // Two channels with the same signal.
         let stereo: Vec<u8> =
             integers(2).chunks(2).flat_map(|sample| [sample, sample].concat()).collect();
-        assert_eq!(expected, Tape::from_wav(&file(1, 2, 16, &stereo)).unwrap());
+        assert_eq!(expected, read(&file(1, 2, 16, &stereo)));
     }
 
-    /// A recording that is too quiet for the comparator is silence.
+    /// Recordings of the same signal are read the same whatever their level. A click does not count as their level.
     #[test]
-    fn quiet_recording() {
-        let wave = |amplitude: f32| -> Vec<u8> {
-            let samples =
-                (0..800).map(|index| if index / 4 % 2 == 0 { amplitude } else { -amplitude });
-            samples.flat_map(|sample| sample.to_le_bytes()).collect()
+    fn level() {
+        let wave = |amplitude: f32| -> Vec<f32> {
+            (0..80_000)
+                .map(|index| if index / 4 % 2 == 0 { amplitude } else { -amplitude })
+                .collect()
         };
-        // The signal settles around 0 after the capacitor, so its swing is twice its amplitude at first.
-        assert_eq!(1, Tape::from_wav(&file(3, 1, 32, &wave(0.05))).unwrap().intervals().len());
-        assert!(Tape::from_wav(&file(3, 1, 32, &wave(0.2))).unwrap().intervals().len() > 190);
+        let read = |wave: Vec<f32>| {
+            let samples: Vec<u8> = wave.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+            Tape::from_wav(&file(3, 1, 32, &samples)).unwrap()
+        };
+        // The amplitudes are powers of 2, so that dividing them by the level gives exactly the same voltages.
+        let expected = read(wave(1.0));
+        assert_eq!(20_000, expected.intervals().len());
+        assert_eq!(expected, read(wave(1.0 / 128.0)));
+
+        // The edges around the click move, but there are as many of them.
+        let mut click = wave(1.0 / 128.0);
+        click[40_000..40_004].fill(1.0);
+        assert_eq!(20_000, read(click).intervals().len());
     }
 
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes, before and after an edge.
@@ -378,12 +411,13 @@ mod tests {
 
     #[test]
     fn errors() {
-        assert_eq!(Err(WavError::Format), Tape::from_wav(b"RIFF"));
-        assert_eq!(Err(WavError::Format), Tape::from_wav(b"RIFF\0\0\0\0AVI fmt "));
-        assert_eq!(Err(WavError::Format), Tape::from_wav(b"RIFF\0\0\0\0WAVEdata\0\0\0\0"));
+        let read = Tape::from_wav;
+        assert_eq!(Err(WavError::Format), read(b"RIFF"));
+        assert_eq!(Err(WavError::Format), read(b"RIFF\0\0\0\0AVI fmt "));
+        assert_eq!(Err(WavError::Format), read(b"RIFF\0\0\0\0WAVEdata\0\0\0\0"));
         // Compressed samples, and floating-point numbers of 64 bits.
-        assert_eq!(Err(WavError::Unsupported), Tape::from_wav(&file(2, 1, 4, &[])));
-        assert_eq!(Err(WavError::Unsupported), Tape::from_wav(&file(3, 1, 64, &[])));
-        assert_eq!(Ok(Tape::from_intervals(vec![0])), Tape::from_wav(&file(1, 1, 16, &[])));
+        assert_eq!(Err(WavError::Unsupported), read(&file(2, 1, 4, &[])));
+        assert_eq!(Err(WavError::Unsupported), read(&file(3, 1, 64, &[])));
+        assert_eq!(Ok(Tape::from_intervals(vec![0])), read(&file(1, 1, 16, &[])));
     }
 }
