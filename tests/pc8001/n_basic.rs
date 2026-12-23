@@ -26,7 +26,7 @@ fn boot_with_characters(characters: &[u8; CHARACTER_ROM_SIZE]) -> Pc8001 {
 }
 
 /// Returns a machine with the given configuration that displays the prompt of N-BASIC.
-fn boot_with_configuration(
+pub fn boot_with_configuration(
     characters: &[u8; CHARACTER_ROM_SIZE],
     configuration: Configuration,
 ) -> Pc8001 {
@@ -55,7 +55,7 @@ pub fn run_frames(machine: &mut Pc8001, frames: usize) {
 
 /// Returns the contents of the screen, where characters that are not in ASCII are replaced with dots.
 /// N-BASIC starts in the mode with 40 columns, which only displays every other character.
-fn read_screen(machine: &Pc8001) -> String {
+pub fn read_screen(machine: &Pc8001) -> String {
     let row = |row: u16| -> String {
         (0..80)
             .step_by(2)

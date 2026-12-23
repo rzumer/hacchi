@@ -40,6 +40,8 @@
 use super::BusOutputs;
 use crate::cpu::io::Outputs;
 use crate::ieee488::Lines;
+use crate::multimeter::Hp3438a;
+use crate::pc8001::clock::CPU_EDGE;
 use crate::ppi::{Access, Port, I8255};
 
 /// The bits of port DE, and of the requests for an interrupt.
@@ -56,7 +58,7 @@ pub struct Ieee488Switches {
     pub is_slave: bool,
 }
 
-/// The interface.
+/// The interface, with the device that is connected to it.
 #[derive(Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ieee488 {
@@ -69,6 +71,9 @@ pub struct Ieee488 {
     is_holding_nrfd: bool,
     /// The state of the bus after the previous edge.
     lines: Lines,
+    /// The multimeter on the bus, if any. It is boxed so that the unit does not take much more space when there is
+    /// none.
+    pub(in crate::pc8001) multimeter: Option<Box<Hp3438a>>,
 }
 
 impl Ieee488 {
@@ -76,7 +81,7 @@ impl Ieee488 {
     /// bus after it and after the previous one. Returns the value that the interface drives on the data bus, if any.
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
         let is_accessed = bus.cpu.iorq || previous.cpu.iorq || bus.reset;
-        if !is_accessed {
+        if !is_accessed && self.multimeter.is_none() {
             return None;
         }
 
@@ -106,6 +111,10 @@ impl Ieee488 {
         self.is_holding_nrfd &= self.enabled & ATN != 0;
 
         let mut lines = self.outputs();
+        if let Some(multimeter) = &mut self.multimeter {
+            multimeter.advance(CPU_EDGE, lines | multimeter.lines());
+            lines = lines | multimeter.lines();
+        }
         if lines.atn && !self.lines.atn && self.enabled & ATN != 0 {
             self.requests |= ATN;
             self.is_holding_nrfd = true;

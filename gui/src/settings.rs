@@ -4,6 +4,7 @@ use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
 use crate::{crt, keyboard, serial};
 use hacchi::disk_unit::Model;
+use hacchi::multimeter::Hp3438a;
 use hacchi::pc8001::{Ieee488Switches, PlotterPort, Ram, SerialRate};
 use hacchi::{plotter, printer};
 use serde::{Deserialize, Serialize};
@@ -34,7 +35,10 @@ pub struct Settings {
     /// The port that the plotter is connected to, if any.
     pub plotter: Option<PlotterPort>,
     pub plotter_mode: plotter::Mode,
-    /// The address and the mode of the IEEE-488 interface of a PC-8011.
+    /// Whether a multimeter is connected to the IEEE-488 interface of a PC-8011, and its address.
+    pub has_multimeter: bool,
+    pub multimeter_address: u8,
+    /// The address and the mode of the interface itself.
     pub ieee488_switches: Ieee488Switches,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
@@ -93,6 +97,8 @@ impl Default for Settings {
             printer: Default::default(),
             plotter: None,
             plotter_mode: Default::default(),
+            has_multimeter: false,
+            multimeter_address: Hp3438a::default().address(),
             ieee488_switches: Default::default(),
             has_cassette: false,
             has_32_kb: false,
@@ -124,6 +130,8 @@ pub struct Peripherals {
     pub printer: printer::Configuration,
     pub plotter: Option<PlotterPort>,
     pub plotter_mode: plotter::Mode,
+    pub has_multimeter: bool,
+    pub multimeter_address: u8,
     pub ieee488_switches: Ieee488Switches,
     pub has_cassette: bool,
     pub has_disk_unit: bool,

@@ -4,6 +4,7 @@ use crate::roms::Roms;
 use crate::serial::SerialPort;
 use hacchi::clock;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
+use hacchi::multimeter::Hp3438a;
 use hacchi::pc8001::{
     Configuration, ExpansionUnit, Ieee488Switches, Keyboard, Pc8001, PlotterPort, SerialRate,
     CPU_FREQUENCY, ROM_SOCKETS, SAMPLE_RATE,
@@ -244,6 +245,9 @@ impl Machine {
         if let (Some(port), Some(plotter)) = (port, other.pc8001.disconnect_plotter()) {
             self.pc8001.connect_plotter(port, plotter);
         }
+        if let Some(multimeter) = other.pc8001.disconnect_multimeter() {
+            self.pc8001.connect_multimeter(multimeter);
+        }
         self.are_printers_new = other.are_printers_new;
     }
 
@@ -343,6 +347,23 @@ impl Machine {
     /// Returns the plotter, if it is connected.
     pub fn plotter(&mut self) -> Option<&mut Wx4671> {
         self.pc8001.plotter()
+    }
+
+    /// Connects a multimeter with the given address, which only works if the machine has a PC-8011, or disconnects it if
+    /// there is none. A change of address replaces it with a new one.
+    pub fn set_multimeter(&mut self, address: Option<u8>) {
+        if self.multimeter().map(|multimeter| multimeter.address()) == address {
+            return;
+        }
+        self.pc8001.disconnect_multimeter();
+        if let Some(address) = address {
+            self.pc8001.connect_multimeter(Hp3438a::new(address));
+        }
+    }
+
+    /// Returns the multimeter, if it is connected.
+    pub fn multimeter(&mut self) -> Option<&mut Hp3438a> {
+        self.pc8001.multimeter()
     }
 
     /// Returns the address and the mode of the IEEE-488 interface, if the machine has a PC-8011.
