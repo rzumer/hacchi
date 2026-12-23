@@ -276,11 +276,6 @@ impl Machine {
         self.connect_disk_unit(unit);
     }
 
-    /// Returns whether a printer is connected to the disk unit.
-    pub fn has_disk_unit_printer(&mut self) -> bool {
-        self.printer(PrinterPort::DiskUnit).is_some()
-    }
-
     /// Connects a printer of the given configuration to the disk unit, or disconnects it if there is none, as
     /// [`Self::set_printer`] does. Without a disk unit, this does nothing.
     pub fn set_disk_unit_printer(&mut self, configuration: Option<printer::Configuration>) {

@@ -106,7 +106,7 @@ impl Cassette {
 
     /// Returns whether the tape has changes that are not saved.
     pub fn has_changes(&self) -> bool {
-        self.recorder.is_modified() || self.autosave.has_changes()
+        self.recorder.is_modified() || self.autosave.has_changes
     }
 
     /// Replaces the tape with a blank one, which has no length until something is recorded on it.

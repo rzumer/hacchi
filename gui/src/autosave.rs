@@ -4,7 +4,8 @@
 /// writes only makes one.
 #[derive(Clone, Copy, Default)]
 pub struct Autosave {
-    has_changes: bool,
+    /// Whether there are changes that are not saved.
+    pub has_changes: bool,
     /// Whether the last attempt to save has failed. Another one is only made after other changes, or if it is urgent.
     has_failed: bool,
 }
@@ -22,11 +23,6 @@ impl Autosave {
     pub fn set_saved(&mut self, is_saved: bool) {
         (self.has_changes, self.has_failed) = (!is_saved, !is_saved);
     }
-
-    /// Returns whether there are changes that are not saved.
-    pub fn has_changes(&self) -> bool {
-        self.has_changes
-    }
 }
 
 #[cfg(test)]
@@ -39,17 +35,17 @@ mod tests {
         let mut autosave = Autosave::default();
         assert!(!autosave.is_due(false, true));
         assert!(!autosave.is_due(true, false));
-        assert!(autosave.has_changes());
+        assert!(autosave.has_changes);
         assert!(autosave.is_due(true, true));
         assert!(autosave.is_due(false, false));
 
         autosave.set_saved(false);
-        assert!(autosave.has_changes());
+        assert!(autosave.has_changes);
         assert!(!autosave.is_due(false, false));
         assert!(autosave.is_due(false, true));
         assert!(!autosave.is_due(true, false));
         assert!(autosave.is_due(false, false));
         autosave.set_saved(true);
-        assert!(!autosave.has_changes() && !autosave.is_due(false, true));
+        assert!(!autosave.has_changes && !autosave.is_due(false, true));
     }
 }

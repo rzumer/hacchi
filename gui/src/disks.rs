@@ -48,7 +48,7 @@ impl Image {
 
     /// Returns whether the disk in the drive has changes that are not saved.
     pub fn has_changes(&self, drive: &Drive) -> bool {
-        drive.is_modified() || self.autosave.has_changes()
+        drive.is_modified() || self.autosave.has_changes
     }
 
     pub fn path(&self) -> Option<&Path> {
