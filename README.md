@@ -61,6 +61,8 @@ It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character ge
 
 Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the PC-8001 under the picture: its keys can be clicked, and those that are elsewhere on your keyboard, such as STOP, tell where when the pointer is over them.
 
+The `demos` directory has [programs](demos/README.md) that demonstrate some of its features.
+
 ## Testing
 
 Unit tests can be run simply via `cargo test`, along with `--workspace` to include those of the graphical interface.
