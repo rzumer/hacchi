@@ -82,9 +82,9 @@ fn display_then(
     rom[usize::from(SOLID) * 8..][..8].copy_from_slice(&[0xFF; 8]);
 
     let mut machine = machine_with_characters(&program, &rom);
-    // The program ends within a frame, and the display starts at the end of the next one. The monitor then takes up to
-    // 1500 lines to lock onto it.
-    for _ in 0..12 {
+    // The program ends within a frame, and the display starts at the end of the next one. The picture then rolls for up
+    // to 40 frames before the monitor locks onto it.
+    for _ in 0..45 {
         machine.run_frame();
     }
     machine
@@ -214,7 +214,7 @@ fn colors() {
 #[test]
 fn odd_horizontal_retrace() {
     let mut format = FORMAT_25_ROWS;
-    format[3] -= 1;
+    format[3] += 1;
     let machine = display(format, COLUMNS_40 | MONOCHROME, &[0, PATTERN, 0, SOLID, SOLID, 0], &[]);
 
     for (line, pattern) in PATTERN_LINES.into_iter().enumerate() {

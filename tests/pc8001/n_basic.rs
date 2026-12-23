@@ -234,6 +234,26 @@ fn left_edges(machine: &Pc8001) -> Vec<usize> {
     rows.filter_map(|row| row.iter().position(|color| *color != 0)).collect()
 }
 
+/// After the machine is turned on, the picture rolls until the vertical oscillator of the monitor locks. In a video,
+/// this takes about 0.4 s from when the function keys appear (<https://www.youtube.com/watch?v=i2L8GDUxxgg&t=835s>).
+#[ignore]
+#[test]
+fn n_basic_start_up_picture() {
+    let mut machine = power_on(&[0xFF; CHARACTER_ROM_SIZE], Configuration::default());
+    let bottoms: Vec<_> = (0..90)
+        .map(|_| {
+            machine.run_frame();
+            let mut rows = machine.monitor().picture().chunks(Monitor::WIDTH);
+            rows.rposition(|row| row.iter().any(|color| *color != 0))
+        })
+        .collect();
+
+    let first = bottoms.iter().position(Option::is_some).unwrap();
+    let last_change = bottoms.windows(2).rposition(|pair| pair[0] != pair[1]).unwrap();
+    let duration = (last_change - first) as f64 / 61.5;
+    assert!((0.3..0.5).contains(&duration), "{duration} s: {bottoms:?}");
+}
+
 /// "ムカデ・シミュレーション" by Takehiro Ichinose (ASCII, September 1982, p. 190) makes part of the picture sway from side
 /// to side by turning the synchronization of the character clock on and off, with spaces to set the pace. Its loop is
 /// reduced to what the j80 emulator comes with as a sample. Each line is a dot longer while the synchronization is on,

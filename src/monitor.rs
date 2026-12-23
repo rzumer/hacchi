@@ -97,9 +97,11 @@ impl Monitor {
     const FILTER_TIME: f64 = 1e-6 * (150e3 + 3.3e3);
     const FILTER_LEAD_TIME: f64 = 1e-6 * 3.3e3;
 
-    /// The period of the vertical oscillator when it is left to itself, in dots. It is set below the frequency of
-    /// the signal, which is nominally 60 Hz for NEC's monitors: 46 Hz for a signal of 50 Hz (Philips).
-    const VERTICAL_PERIOD: u32 = (Self::DOT_FREQUENCY / (60.0 * 46.0 / 50.0)) as u32;
+    /// The period of the vertical oscillator when it is left to itself, in dots. After a PC-8001 is turned on in a
+    /// video (<https://www.youtube.com/watch?v=i2L8GDUxxgg&t=835s>), the picture of a monochrome NEC monitor rolls up
+    /// by 5 to 6 lines per frame until it locks. The signal has 260 lines at 61.5 Hz, so the oscillator runs at about
+    /// 60.2 Hz.
+    const VERTICAL_PERIOD: u32 = (Self::DOT_FREQUENCY / 60.2) as u32;
     /// The earliest that VSYNC can start the vertical retrace, in dots. The oscillator follows frequencies that are up
     /// to 22% above its own (Philips), and ignores pulses that come any sooner.
     const VERTICAL_LOCK_PERIOD: u32 = (Self::VERTICAL_PERIOD as f64 / 1.22) as u32;
@@ -316,26 +318,44 @@ mod tests {
         assert!(marks.windows(2).any(|pair| pair[0] + 896 - 900 == pair[1]));
     }
 
+    /// Displays a frame with a white dot on a single line, and returns the row of the picture that shows it.
+    fn display_marked_frame(monitor: &mut Monitor, lines: usize) -> Option<usize> {
+        for line in 0..lines {
+            let mut colors = vec![0; LINE_DOTS];
+            colors[MARK] = if line == 40 { 7 } else { 0 };
+            monitor.display(&colors[..64], true, line < 8);
+            monitor.display(&colors[64..], false, line < 8);
+        }
+        marks(monitor).iter().position(|mark| mark.is_some())
+    }
+
     /// VSYNC only starts the vertical retrace if it comes late enough. Otherwise, the oscillator runs at its own
     /// frequency, and the picture rolls.
     #[test_case::test_case(256, true; "62 Hz")]
+    #[test_case::test_case(260, true; "61 Hz")]
+    #[test_case::test_case(270, false; "59 Hz")]
     #[test_case::test_case(300, false; "53 Hz")]
     #[test_case::test_case(200, false; "80 Hz")]
     fn vertical_lock(lines: usize, is_locked: bool) {
         let mut monitor = Monitor::default();
         display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
-        let mut tops = vec![];
-        for _ in 0..6 {
-            // Only the first line after VSYNC has a white dot.
-            for line in 0..lines {
-                let mut colors = vec![0; LINE_DOTS];
-                colors[MARK] = if line == 40 { 7 } else { 0 };
-                monitor.display(&colors[..64], true, line < 8);
-                monitor.display(&colors[64..], false, line < 8);
-            }
-            tops.push(marks(&monitor).iter().position(|mark| mark.is_some()));
-        }
-        let is_steady = tops[2..].windows(2).all(|pair| pair[0] == pair[1] && pair[0].is_some());
-        assert_eq!(is_locked, is_steady, "{tops:?}");
+        let rows: Vec<_> = (0..6).map(|_| display_marked_frame(&mut monitor, lines)).collect();
+        let is_steady = rows[2..].windows(2).all(|pair| pair[0] == pair[1] && pair[0].is_some());
+        assert_eq!(is_locked, is_steady, "{rows:?}");
+    }
+
+    /// When VSYNC comes in the middle of a period of the vertical oscillator, the picture rolls up by the difference
+    /// between both periods on each frame, until VSYNC comes late enough.
+    #[test]
+    fn roll() {
+        let mut monitor = Monitor::default();
+        display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
+        display_marked_frame(&mut monitor, 130);
+        let rows: Vec<_> =
+            (0..40).map(|_| display_marked_frame(&mut monitor, 260).unwrap() as i32).collect();
+        let steps: Vec<_> = rows.windows(2).map(|pair| pair[0] - pair[1]).collect();
+        let rolling = steps.iter().take_while(|step| (5..=6).contains(*step)).count();
+        assert!((20..=25).contains(&rolling), "{rows:?}");
+        assert!(steps[rolling + 1..].iter().all(|step| *step == 0), "{rows:?}");
     }
 }
