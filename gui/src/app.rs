@@ -1,4 +1,4 @@
-//! The window, which displays the picture of the machine under a menu.
+//! The contents of the windows: the picture of the machine under a menu, the settings, and the peripherals.
 
 use crate::audio::Audio;
 use crate::cassette;
@@ -17,33 +17,29 @@ use crate::printer::Paper;
 use crate::roms::Kind;
 use crate::serial::{self, SerialPort};
 use crate::settings::{Settings, SettingsDraft};
-use eframe::egui::collapsing_header::CollapsingState;
-use eframe::egui::{
-    self, vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
-    ViewportCommand,
+use egui::collapsing_header::CollapsingState;
+use egui::{
+    vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
+    ViewportCommand, ViewportId,
 };
+use egui_wgpu::RenderState;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{monochrome_level, Pc8011ResetMode, Ram, SerialRate, RAM_CARD_BANKS};
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::{Mode, MAX_LOAD_LEVEL};
 use rfd::{AsyncFileDialog, FileHandle};
-use std::cell::RefCell;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
+use winit::window::Window;
 
-/// The initial size of the window, which holds the picture at twice its size, and leaves enough space for the menu.
-/// The interface measures everything in fractional points, which are pixels unless the screen of the host is scaled.
-pub const DEFAULT_SIZE: Vec2 =
-    vec2(2.0 * PICTURE_SIZE.x, 2.0 * PICTURE_SIZE.y * STRETCH + MENU_SPACE);
-/// The smallest size that the window opens with, which holds the picture at its size, and the menu.
-pub const MIN_SIZE: Vec2 = vec2(PICTURE_SIZE.x, PICTURE_SIZE.y * STRETCH + MENU_SPACE);
-/// The space left for the menu above the picture.
-const MENU_SPACE: f32 = 32.0;
+/// The height that the main window leaves for the menu when it opens. The menu only has a height once it is drawn.
+pub const MENU_HEIGHT: f32 = 32.0;
 
 /// The size of the picture when each dot is made of 1x2 pixels.
 const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as f32);
@@ -66,13 +62,45 @@ const FULL_SCREEN_KEY: Key = Key::F11;
 /// How long the printer has to stop printing for what it prints next to open its window again.
 const PRINT_PAUSE: Duration = Duration::from_secs(1);
 
+/// A window that opens beside the main one.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum SecondaryWindow {
+    Settings,
+    KeyboardLayout,
+    Printer(PrinterPort),
+    Plotter,
+    Multimeter,
+    CassetteRecorder,
+    DiskUnit,
+    SerialPorts,
+}
+
+impl SecondaryWindow {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::KeyboardLayout => "Keyboard layout",
+            Self::Printer(PrinterPort::Machine) => "Printer",
+            Self::Printer(PrinterPort::DiskUnit) => "Disk unit printer",
+            Self::Plotter => "Plotter",
+            Self::Multimeter => "Multimeter",
+            Self::CassetteRecorder => "Cassette recorder",
+            Self::DiskUnit => "Disk unit",
+            Self::SerialPorts => "Serial ports",
+        }
+    }
+
+    /// Returns what egui identifies the window by.
+    pub fn id(self) -> ViewportId {
+        ViewportId::from_hash_of(self.title())
+    }
+}
+
 /// What to do with the file that the user chooses in a dialog.
 type FileAction = Box<dyn FnOnce(&mut App, PathBuf)>;
 
 /// A dialog in which the user is choosing a file. The machine keeps running in the meantime.
 struct FileDialog {
-    /// The window that the dialog was opened from.
-    window: egui::ViewportId,
     /// Gives the file once the dialog is closed, or `None` if the user has cancelled.
     choice: Pin<Box<dyn Future<Output = Option<FileHandle>>>>,
     action: FileAction,
@@ -80,36 +108,31 @@ struct FileDialog {
 
 impl FileDialog {
     fn new(
-        ctx: &Context,
         choice: impl Future<Output = Option<FileHandle>> + 'static,
         action: impl FnOnce(&mut App, PathBuf) + 'static,
     ) -> Self {
-        Self { window: ctx.viewport_id(), choice: Box::pin(choice), action: Box::new(action) }
+        Self { choice: Box::pin(choice), action: Box::new(action) }
     }
 }
 
-/// What a printer has printed since its paper was last torn off, and its window.
+/// What a printer has printed since its paper was last torn off.
 #[derive(Default)]
 struct Printout {
     paper: Paper,
-    is_window_open: bool,
     /// When the printer last printed something, which opens its window when it begins again after a pause.
     last_print: Option<Instant>,
 }
 
-/// The state of the window.
+/// The emulator, and the state of its interface.
 pub struct App {
-    emulator: Emulator,
-    /// When the machine last ran, unless it is paused or missing.
-    last_run: Option<Instant>,
-    keyboard: Rc<RefCell<HostKeyboard>>,
+    pub emulator: Emulator,
+    pub keyboard: HostKeyboard,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
     plotter_window: PlotterWindow,
-    is_multimeter_window_open: bool,
-    is_cassette_window_open: bool,
-    is_disk_window_open: bool,
-    is_serial_window_open: bool,
+    pub open_windows: BTreeSet<SecondaryWindow>,
+    /// The size that each secondary window had when it was last open, which it opens with again.
+    pub window_sizes: BTreeMap<SecondaryWindow, Vec2>,
 
     texture: TextureHandle,
     is_aspect_corrected: bool,
@@ -120,16 +143,10 @@ pub struct App {
     settings_draft: Option<SettingsDraft>,
     /// The file dialog that is open, if any. The windows cannot be used until it is closed.
     file_dialog: Option<FileDialog>,
-    /// Where each secondary window was opened, by its title, and for how many frames it has been open.
-    window_positions: std::collections::HashMap<&'static str, (egui::Pos2, u8, Vec2)>,
-    /// The size that each secondary window had when it was last open, by its title, which it opens with again.
-    window_sizes: std::collections::HashMap<String, Vec2>,
     has_keycaps: bool,
     keycaps: Keycaps,
-    /// The keyboard of the window in which the user changes the keys of the host that stand for those of the
-    /// machine, and whether that window is open.
+    /// The keyboard of [`SecondaryWindow::KeyboardLayout`].
     layout_keycaps: Keycaps,
-    is_layout_window_open: bool,
     /// A change of the proportions of the picture and of the presence of the keyboard that waits for the window to
     /// take its new size, so that the picture does not move in between. It comes with the size of the window when it
     /// was asked for, and the number of frames since.
@@ -142,53 +159,37 @@ impl App {
     /// Restores the previous state, and starts the machine if its ROM images are available.
     /// The files that are given replace the ones that were last open.
     pub fn new(
-        context: &eframe::CreationContext,
-        mut renderer: graphics::Choice,
-        keyboard: Rc<RefCell<HostKeyboard>>,
+        ctx: &Context,
+        state: Option<&RenderState>,
+        settings: Settings,
         audio: Option<Audio>,
         files: Vec<PathBuf>,
     ) -> Self {
-        let settings: Settings = context
-            .storage
-            .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
-            .unwrap_or_default();
         let black = ColorImage::filled([Monitor::WIDTH, Monitor::HEIGHT], Color32::BLACK);
-
-        if let Some(state) = &context.wgpu_render_state {
-            renderer.set_state(state);
-        }
-        crate::keycaps::load_badge_fonts(&context.egui_ctx);
+        crate::keycaps::load_badge_fonts(ctx);
         let mut app = Self {
             emulator: Emulator::new(&settings, audio),
-            last_run: None,
-            keyboard,
+            keyboard: HostKeyboard::default(),
             printouts: Default::default(),
             plotter_window: Default::default(),
-            is_multimeter_window_open: false,
-            is_cassette_window_open: false,
-            is_disk_window_open: false,
-            is_serial_window_open: false,
-            texture: context.egui_ctx.load_texture("picture", black, TextureOptions::NEAREST),
+            open_windows: BTreeSet::new(),
+            window_sizes: settings.window_sizes,
+            texture: ctx.load_texture("picture", black, TextureOptions::NEAREST),
             is_aspect_corrected: settings.is_aspect_corrected,
-            crt: crate::crt::Crt::new(context.wgpu_render_state.as_ref(), settings.monitor),
-            renderer,
+            crt: crate::crt::Crt::new(state, settings.monitor),
+            renderer: state
+                .map(|state| graphics::Choice::new(settings.renderer, state))
+                .unwrap_or_default(),
             picture_scale: 1.0,
             settings_draft: None,
             file_dialog: None,
-            window_positions: Default::default(),
-            window_sizes: settings
-                .window_sizes
-                .iter()
-                .map(|(title, [width, height])| (title.clone(), vec2(*width, *height)))
-                .collect(),
             has_keycaps: settings.has_keycaps,
             keycaps: Keycaps::new(),
             layout_keycaps: Keycaps::new(),
-            is_layout_window_open: false,
             pending_layout: None,
             menu_height: 0.0,
         };
-        app.keyboard.borrow_mut().set_bindings(settings.key_bindings);
+        app.keyboard.set_bindings(settings.key_bindings);
         app.open_files(settings.roms.into_iter().chain(files));
         app.emulator.restore_disks(settings.disks);
         app
@@ -197,8 +198,8 @@ impl App {
     /// Opens files, and shows the windows of the cassette recorder and of the disk unit if they take any of them.
     fn open_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         let (has_tape, has_disk) = self.emulator.open_files(paths);
-        self.is_cassette_window_open |= has_tape;
-        self.is_disk_window_open |= has_disk;
+        self.open_windows.extend(has_tape.then_some(SecondaryWindow::CassetteRecorder));
+        self.open_windows.extend(has_disk.then_some(SecondaryWindow::DiskUnit));
         self.update_keycaps();
     }
 
@@ -210,57 +211,89 @@ impl App {
         }
     }
 
-    /// Opens the Settings window with the current settings, or brings it to the front.
-    fn open_settings(&mut self, ctx: &Context) {
-        if self.settings_draft.is_some() {
-            focus_window(ctx, "Settings");
-            return;
+    /// Opens a secondary window, or brings it to the front if it is already open.
+    fn open_window(&mut self, ctx: &Context, window: SecondaryWindow) {
+        if !self.open_windows.insert(window) {
+            ctx.send_viewport_cmd_to(window.id(), ViewportCommand::Focus);
+        } else if window == SecondaryWindow::Settings {
+            self.settings_draft = Some(self.emulator.settings_draft());
         }
-        self.settings_draft = Some(self.emulator.settings_draft());
     }
 
-    /// Shows the button that opens the window of a printer, if it is connected.
-    fn show_printer_button(&mut self, ui: &mut Ui, port: PrinterPort) {
-        let label = match port {
-            PrinterPort::Machine => "Show the printer…",
-            PrinterPort::DiskUnit => "Show the disk unit printer…",
-        };
-        ui.add_enabled_ui(self.emulator.has_printer(port), |ui| {
-            if ui.button(label).clicked() {
-                focus_window(ui.ctx(), printer_title(port));
-                self.printouts[port as usize].is_window_open = true;
+    /// Closes a secondary window, and abandons what the user was doing in it.
+    pub fn close_window(&mut self, window: SecondaryWindow) {
+        self.open_windows.remove(&window);
+        match window {
+            SecondaryWindow::Settings => self.settings_draft = None,
+            SecondaryWindow::KeyboardLayout => self.keyboard.set_capturing(false),
+            _ => {}
+        }
+    }
+
+    /// Returns the size that a secondary window opens with, which is the one that it had when it was last open, and the
+    /// smallest one that its contents fit in.
+    pub fn window_size(&mut self, window: SecondaryWindow) -> (Vec2, Vec2) {
+        let (size, min_size) = match window {
+            SecondaryWindow::Settings => (vec2(560.0, 560.0), vec2(400.0, 160.0)),
+            SecondaryWindow::KeyboardLayout => (vec2(900.0, 420.0), vec2(600.0, 300.0)),
+            // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
+            SecondaryWindow::Printer(_) => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
+            // The window has about the proportions of a sheet of A3 under the buttons.
+            SecondaryWindow::Plotter => (vec2(660.0, 510.0), vec2(300.0, 250.0)),
+            SecondaryWindow::Multimeter => (vec2(586.0, 180.0), vec2(586.0, 180.0)),
+            SecondaryWindow::CassetteRecorder => (vec2(360.0, 135.0), vec2(360.0, 135.0)),
+            SecondaryWindow::DiskUnit => {
+                let drives = self.emulator.disk_unit().map_or(1, |unit| unit.drive_count());
+                let size = vec2(420.0, 75.0 * drives as f32);
+                (size, size)
             }
-        });
+            SecondaryWindow::SerialPorts => (vec2(760.0, 130.0), vec2(600.0, 100.0)),
+        };
+        (self.window_sizes.get(&window).copied().unwrap_or(size).max(min_size), min_size)
     }
 
-    /// Runs the machine if the interface has not done so for a while, and returns when to call this again, unless the
-    /// machine is not running. The interface is only updated a few times per second while its window is minimized, and
-    /// the sound would run out in between.
-    pub fn run_in_background(&mut self) -> Option<Instant> {
-        /// The longest time between two runs, which is longer than a frame of most displays.
+    /// Runs the machine until the present, and gives the file that the user has chosen to the action of its dialog.
+    /// Returns when to call this again, or `None` if nothing is under way.
+    pub fn update(&mut self, ctx: &Context) -> Option<Instant> {
+        /// The longest time between two calls, which is longer than a frame of most displays.
         const INTERVAL: Duration = Duration::from_millis(25);
 
-        if self.last_run?.elapsed() >= INTERVAL {
-            self.run_machine();
+        let next_update = Instant::now() + INTERVAL;
+        self.emulator.autosave();
+        self.update_file_dialog(ctx);
+        let is_running = self.run_machine();
+        if is_running {
+            ctx.request_repaint();
         }
-        Some(self.last_run? + INTERVAL)
+        // The window of what is not connected anymore closes.
+        self.open_windows.retain(|window| match window {
+            SecondaryWindow::Settings | SecondaryWindow::KeyboardLayout => true,
+            SecondaryWindow::Printer(port) => self.emulator.has_printer(*port),
+            SecondaryWindow::Plotter => self.emulator.plotter().is_some(),
+            SecondaryWindow::Multimeter => self.emulator.multimeter().is_some(),
+            SecondaryWindow::CassetteRecorder => self.emulator.peripherals.has_cassette,
+            SecondaryWindow::DiskUnit => self.emulator.disk_unit().is_some(),
+            SecondaryWindow::SerialPorts => self.emulator.machine.is_some(),
+        });
+        (is_running || self.file_dialog.is_some()).then_some(next_update)
     }
 
     /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter.
-    fn run_machine(&mut self) {
-        let now = Instant::now();
-        let keys = self.keyboard.borrow().state(self.keycaps.pressed());
-        let is_updated = self.emulator.run(keys);
-        self.last_run = is_updated.map(|_| now);
+    /// Returns whether the machine is running.
+    fn run_machine(&mut self) -> bool {
+        let is_updated = self.emulator.run(self.keyboard.state(self.keycaps.pressed()));
         if is_updated.is_some() {
             self.update_printouts();
             if let Some(plotter) = self.emulator.plotter() {
-                self.plotter_window.update(plotter);
+                if self.plotter_window.update(plotter) {
+                    self.open_windows.insert(SecondaryWindow::Plotter);
+                }
             }
         }
         if is_updated == Some(true) {
             self.update_texture();
         }
+        is_updated.is_some()
     }
 
     /// Adds what the printers have printed since the last call to their paper, on a new sheet for another printer than
@@ -280,8 +313,9 @@ impl App {
                 printout.paper.start_sheet(y, form_length);
             }
             if !output.strikes.is_empty() {
-                let is_beginning = printout.last_print.is_none_or(|time| now - time > PRINT_PAUSE);
-                printout.is_window_open |= is_beginning;
+                if printout.last_print.is_none_or(|time| now - time > PRINT_PAUSE) {
+                    self.open_windows.insert(SecondaryWindow::Printer(port));
+                }
                 printout.last_print = Some(now);
             }
             printout.paper.extend(output);
@@ -314,14 +348,14 @@ impl App {
         self.texture.set(image, options);
     }
 
-    fn show_menu(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+    fn show_menu(&mut self, ui: &mut Ui, parent: Option<&Window>) {
         egui::MenuBar::new().ui(ui, |ui| {
             if self.file_dialog.is_some() {
                 ui.disable();
             }
             ui.menu_button("Machine", |ui| {
                 if ui.button("Settings…").clicked() {
-                    self.open_settings(ui.ctx());
+                    self.open_window(ui.ctx(), SecondaryWindow::Settings);
                 }
                 ui.separator();
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
@@ -340,29 +374,24 @@ impl App {
                     }
                     ui.separator();
                     if ui.button("Save state…").clicked() {
-                        let dialog =
-                            AsyncFileDialog::new().set_title("Save the state of the machine");
-                        let dialog =
-                            dialog.add_filter("State", &[STATE_EXTENSION]).set_parent(frame);
+                        let dialog = attached_dialog("Save the state of the machine", parent);
+                        let dialog = dialog.add_filter("State", &[STATE_EXTENSION]);
                         let choice = dialog.set_file_name("machine.state").save_file();
                         // The machine keeps running while the user chooses the file, so its state is taken now.
                         if let Some(machine) = &mut self.emulator.machine {
                             let state = machine.pc8001.save_state();
-                            self.file_dialog =
-                                Some(FileDialog::new(ui.ctx(), choice, move |app, path| {
-                                    app.write_file(&path, &state);
-                                }));
+                            self.file_dialog = Some(FileDialog::new(choice, move |app, path| {
+                                app.write_file(&path, &state);
+                            }));
                         }
                     }
                     if ui.button("Load state…").clicked() {
-                        let dialog =
-                            AsyncFileDialog::new().set_title("Load a state of the machine");
+                        let dialog = attached_dialog("Load a state of the machine", parent);
                         let extensions = [STATE_EXTENSION, SNAPSHOT_EXTENSION];
-                        let dialog = dialog.add_filter("State", &extensions).set_parent(frame);
-                        self.file_dialog =
-                            Some(FileDialog::new(ui.ctx(), dialog.pick_file(), |app, path| {
-                                app.open_files([path]);
-                            }));
+                        let choice = dialog.add_filter("State", &extensions).pick_file();
+                        self.file_dialog = Some(FileDialog::new(choice, |app, path| {
+                            app.open_files([path]);
+                        }));
                     }
                 });
                 ui.add_enabled_ui(self.emulator.audio.is_some(), |ui| {
@@ -418,11 +447,7 @@ impl App {
                         self.update_texture();
                     }
                 });
-                ui.menu_button("Renderer", |ui| {
-                    if let Err(error) = self.renderer.show(ui) {
-                        self.emulator.error = Some(error);
-                    }
-                });
+                ui.menu_button("Renderer", |ui| self.renderer.show(ui));
                 let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
                     egui::Modifiers::NONE,
                     FULL_SCREEN_KEY,
@@ -434,17 +459,19 @@ impl App {
 
             ui.menu_button("Peripherals", |ui| {
                 // The windows are listed in the order of the peripherals in the settings.
-                self.show_printer_button(ui, PrinterPort::Machine);
+                ui.add_enabled_ui(self.emulator.has_printer(PrinterPort::Machine), |ui| {
+                    if ui.button("Show the printer…").clicked() {
+                        self.open_window(ui.ctx(), SecondaryWindow::Printer(PrinterPort::Machine));
+                    }
+                });
                 ui.add_enabled_ui(self.emulator.plotter().is_some(), |ui| {
                     if ui.button("Show the plotter…").clicked() {
-                        focus_window(ui.ctx(), "Plotter");
-                        self.plotter_window.is_open = true;
+                        self.open_window(ui.ctx(), SecondaryWindow::Plotter);
                     }
                 });
                 ui.add_enabled_ui(self.emulator.multimeter().is_some(), |ui| {
                     if ui.button("Show the multimeter…").clicked() {
-                        focus_window(ui.ctx(), "Multimeter");
-                        self.is_multimeter_window_open = true;
+                        self.open_window(ui.ctx(), SecondaryWindow::Multimeter);
                     }
                 });
                 ui.add_enabled_ui(self.emulator.configuration.pcg.is_some(), |ui| {
@@ -452,35 +479,35 @@ impl App {
                 });
                 ui.add_enabled_ui(self.emulator.peripherals.has_cassette, |ui| {
                     if ui.button("Show the cassette recorder…").clicked() {
-                        focus_window(ui.ctx(), "Cassette recorder");
-                        self.is_cassette_window_open = true;
+                        self.open_window(ui.ctx(), SecondaryWindow::CassetteRecorder);
                     }
                 });
                 ui.add_enabled_ui(self.emulator.disk_unit().is_some(), |ui| {
                     if ui.button("Show the disk unit…").clicked() {
-                        focus_window(ui.ctx(), "Disk unit");
-                        self.is_disk_window_open = true;
+                        self.open_window(ui.ctx(), SecondaryWindow::DiskUnit);
                     }
                 });
-                self.show_printer_button(ui, PrinterPort::DiskUnit);
+                ui.add_enabled_ui(self.emulator.has_printer(PrinterPort::DiskUnit), |ui| {
+                    if ui.button("Show the disk unit printer…").clicked() {
+                        self.open_window(ui.ctx(), SecondaryWindow::Printer(PrinterPort::DiskUnit));
+                    }
+                });
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
                     if ui.button("Show the serial ports…").clicked() {
-                        focus_window(ui.ctx(), "Serial ports");
-                        self.is_serial_window_open = true;
+                        self.open_window(ui.ctx(), SecondaryWindow::SerialPorts);
                     }
                 });
             });
 
             ui.menu_button("Keyboard", |ui| {
-                ui.checkbox(&mut self.keyboard.borrow_mut().is_kana_locked, "KANA");
+                ui.checkbox(&mut self.keyboard.is_kana_locked, "KANA");
                 let (is_aspect_corrected, mut has_keycaps) = self.next_layout();
                 if ui.checkbox(&mut has_keycaps, "Show the keyboard").changed() {
                     self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
                 }
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
                     if ui.button("Layout…").clicked() {
-                        focus_window(ui.ctx(), "Keyboard layout");
-                        self.is_layout_window_open = true;
+                        self.open_window(ui.ctx(), SecondaryWindow::KeyboardLayout);
                     }
                 });
             });
@@ -499,10 +526,9 @@ impl App {
     /// Resizes the window to fit the picture, whose size is multiplied by the given factor.
     fn resize_window(&self, ctx: &Context, scale: f32) {
         let (is_aspect_corrected, has_keycaps) = self.next_layout();
-        let width = PICTURE_SIZE.x * scale / ctx.pixels_per_point();
-        let height =
-            width * content_proportions(is_aspect_corrected, has_keycaps) + self.menu_height;
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(width, height)));
+        let scale = scale / ctx.pixels_per_point();
+        let size = main_window_size(scale, is_aspect_corrected, has_keycaps, self.menu_height);
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
     }
 
     /// Returns whether the picture is stretched and whether the keyboard is shown, once the change that is under way
@@ -561,523 +587,420 @@ impl App {
             ui.heading("The ROM images of the PC-8001 are not set");
             ui.add_space(12.0);
             if ui.button("Settings…").clicked() {
-                self.open_settings(ui.ctx());
+                self.open_window(ui.ctx(), SecondaryWindow::Settings);
             }
         });
+    }
+
+    /// Shows the contents of a secondary window, in the window that is given as the parent of its dialogs.
+    pub fn show_window(&mut self, ui: &mut Ui, window: SecondaryWindow, parent: Option<&Window>) {
+        if self.file_dialog.is_some() {
+            ui.disable();
+        }
+        match window {
+            SecondaryWindow::Settings => self.show_settings(ui, parent),
+            SecondaryWindow::KeyboardLayout => self.show_layout(ui),
+            SecondaryWindow::Printer(port) => self.show_printer(ui, port, parent),
+            SecondaryWindow::Plotter => self.show_plotter(ui, parent),
+            SecondaryWindow::Multimeter => {
+                if let Some(multimeter) = self.emulator.multimeter() {
+                    multimeter::show_panel(ui, multimeter);
+                }
+            }
+            SecondaryWindow::CassetteRecorder => self.show_cassette_recorder(ui, parent),
+            SecondaryWindow::DiskUnit => self.show_disk_unit(ui, parent),
+            SecondaryWindow::SerialPorts => self.show_serial_ports(ui),
+        }
     }
 
     /// Shows the settings of the machine, which are its ROM images and its peripherals. They apply once the user
     /// accepts them.
-    fn show_settings_window(&mut self, ctx: &Context) {
+    fn show_settings(&mut self, ui: &mut Ui, parent: Option<&Window>) {
         let Some(mut draft) = self.settings_draft.take() else { return };
         let (mut is_accepted, mut is_cancelled) = (false, false);
         let is_restarted = self.emulator.is_restarted_by(&draft);
-        let (size, min_size) = (vec2(560.0, 560.0), vec2(400.0, 160.0));
-        let mut is_open = self.show_window(ctx, "Settings", size, min_size, true, |app, ui| {
-            // The buttons stay in the bottom right corner, in the margins of the window, and the settings scroll
-            // above them when the window is too small for all of them.
-            let buttons =
-                egui::Panel::bottom("buttons").frame(egui::Frame::NONE).show_separator_line(false);
-            buttons.show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    is_cancelled = ui.button("Cancel").clicked();
-                    is_accepted = ui.button("OK").clicked();
-                    if is_restarted {
-                        ui.weak("Restarts the PC-8001");
+        // The buttons stay in the bottom right corner, in the margins of the window, and the settings scroll
+        // above them when the window is too small for all of them.
+        let buttons =
+            egui::Panel::bottom("buttons").frame(egui::Frame::NONE).show_separator_line(false);
+        buttons.show(ui, |ui| {
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                is_cancelled = ui.button("Cancel").clicked();
+                is_accepted = ui.button("OK").clicked();
+                if is_restarted {
+                    ui.weak("Restarts the PC-8001");
+                }
+            });
+        });
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading("ROM images");
+            for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
+                ui.add_space(12.0);
+                ui.label(kind.description());
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let width = ui.available_width() - 90.0;
+                    ui.add(egui::TextEdit::singleline(path).desired_width(width));
+                    if ui.button("Browse…").clicked() {
+                        let title = format!("Choose the {}", kind.description());
+                        let mut dialog = attached_dialog(title, parent);
+                        // The dialog starts where the current image is.
+                        let directory = std::path::Path::new(path.trim()).parent();
+                        if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
+                            dialog = dialog.set_directory(directory);
+                        }
+                        self.file_dialog =
+                            Some(FileDialog::new(dialog.pick_file(), move |app, path| {
+                                if let Some(draft) = &mut app.settings_draft {
+                                    draft.rom_paths[kind as usize] = path.display().to_string();
+                                }
+                            }));
                     }
+                });
+            }
+
+            ui.add_space(24.0);
+            ui.heading("PC-8001");
+            ui.add_space(8.0);
+            egui::Grid::new("PC-8001").num_columns(2).show(ui, |ui| {
+                ui.label("RAM");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
+                    ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
+                });
+                ui.end_row();
+                configure_serial_rate(
+                    ui,
+                    "Serial port",
+                    SerialPort::Machine,
+                    &mut draft.peripherals.serial_rates,
+                );
+            });
+
+            ui.add_space(24.0);
+            ui.heading("Expansion unit");
+            ui.add_space(8.0);
+            configure_expansion(ui, &mut draft);
+
+            ui.add_space(24.0);
+            ui.heading("Peripherals");
+            ui.add_space(8.0);
+            let missing = draft.missing_for_disk_unit();
+            let peripherals = &mut draft.peripherals;
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut peripherals.has_printer, "Printer");
+                ui.add_enabled_ui(peripherals.has_printer, |ui| {
+                    configure_printer(ui, "printer", &mut peripherals.printer);
                 });
             });
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.heading("ROM images");
-                for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
-                    ui.add_space(12.0);
-                    ui.label(kind.description());
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let width = ui.available_width() - 90.0;
-                        ui.add(egui::TextEdit::singleline(path).desired_width(width));
-                        if ui.button("Browse…").clicked() {
-                            let title = format!("Choose the {}", kind.description());
-                            // The dialog is not attached to the main window, which would come in front of this one.
-                            let mut dialog = AsyncFileDialog::new().set_title(title);
-                            // The dialog starts where the current image is.
-                            let directory = std::path::Path::new(path.trim()).parent();
-                            if let Some(directory) =
-                                directory.filter(|directory| directory.is_dir())
-                            {
-                                dialog = dialog.set_directory(directory);
-                            }
-                            app.file_dialog = Some(FileDialog::new(
-                                ui.ctx(),
-                                dialog.pick_file(),
-                                move |app, path| {
-                                    if let Some(draft) = &mut app.settings_draft {
-                                        draft.rom_paths[kind as usize] = path.display().to_string();
-                                    }
-                                },
-                            ));
-                        }
-                    });
+            let is_connected = peripherals.has_printer;
+            configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
+            plotter::show_setting(ui, &mut draft);
+            multimeter::show_setting(ui, &mut draft);
+            pcg::show_setting(ui, &mut draft);
+            let peripherals = &mut draft.peripherals;
+            ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
+            ui.horizontal(|ui| match missing {
+                None => {
+                    ui.checkbox(&mut peripherals.has_disk_unit, "Disk unit");
                 }
-
-                ui.add_space(24.0);
-                ui.heading("PC-8001");
-                ui.add_space(8.0);
-                egui::Grid::new("PC-8001").num_columns(2).show(ui, |ui| {
-                    ui.label("RAM");
+                // The disk unit is shown unchecked, but keeps its setting for when it can be connected.
+                Some(reason) => {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut false, "Disk unit"));
+                    ui.weak(reason);
+                }
+            });
+            ui.add_enabled_ui(missing.is_none() && peripherals.has_disk_unit, |ui| {
+                ui.indent("disk unit", |ui| {
+                    let model = peripherals.disk_unit_model;
                     ui.horizontal(|ui| {
-                        ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
-                        ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
-                    });
-                    ui.end_row();
-                    configure_serial_rate(
-                        ui,
-                        "Serial port",
-                        SerialPort::Machine,
-                        &mut draft.peripherals.serial_rates,
-                    );
-                });
-
-                ui.add_space(24.0);
-                ui.heading("Expansion unit");
-                ui.add_space(8.0);
-                configure_expansion(ui, &mut draft);
-
-                ui.add_space(24.0);
-                ui.heading("Peripherals");
-                ui.add_space(8.0);
-                let missing = draft.missing_for_disk_unit();
-                let peripherals = &mut draft.peripherals;
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut peripherals.has_printer, "Printer");
-                    ui.add_enabled_ui(peripherals.has_printer, |ui| {
-                        configure_printer(ui, "printer", &mut peripherals.printer);
-                    });
-                });
-                let is_connected = peripherals.has_printer;
-                configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
-                plotter::show_setting(ui, &mut draft);
-                multimeter::show_setting(ui, &mut draft);
-                pcg::show_setting(ui, &mut draft);
-                let peripherals = &mut draft.peripherals;
-                ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
-                ui.horizontal(|ui| match missing {
-                    None => {
-                        ui.checkbox(&mut peripherals.has_disk_unit, "Disk unit");
-                    }
-                    // The disk unit is shown unchecked, but keeps its setting for when it can be connected.
-                    Some(reason) => {
-                        ui.add_enabled(false, egui::Checkbox::new(&mut false, "Disk unit"));
-                        ui.weak(reason);
-                    }
-                });
-                ui.add_enabled_ui(missing.is_none() && peripherals.has_disk_unit, |ui| {
-                    ui.indent("disk unit", |ui| {
-                        let model = peripherals.disk_unit_model;
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("disk unit model")
-                                .selected_text(model.name())
-                                .show_ui(ui, |ui| {
-                                    for model in Model::ALL {
-                                        ui.selectable_value(
-                                            &mut peripherals.disk_unit_model,
-                                            model,
-                                            model.name(),
-                                        );
-                                    }
-                                });
-                            ui.weak(disk_unit_drives(model));
-                        });
-                        ui.horizontal(|ui| {
-                            let expansion = model.expansion_name();
-                            ui.checkbox(&mut peripherals.has_disk_unit_expansion, expansion);
-                            let added = model.drives(true) - model.drives(false);
-                            ui.weak(if added == 1 {
-                                "Adds a drive".into()
-                            } else {
-                                format!("Adds {added} drives")
+                        egui::ComboBox::from_id_salt("disk unit model")
+                            .selected_text(model.name())
+                            .show_ui(ui, |ui| {
+                                for model in Model::ALL {
+                                    ui.selectable_value(
+                                        &mut peripherals.disk_unit_model,
+                                        model,
+                                        model.name(),
+                                    );
+                                }
                             });
-                        });
-                        let printer = &mut peripherals.disk_unit_printer;
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut peripherals.has_disk_unit_printer, "Printer");
-                            ui.add_enabled_ui(peripherals.has_disk_unit_printer, |ui| {
-                                configure_printer(ui, "disk unit printer", printer);
-                            });
-                            ui.weak("On the disk unit's port");
-                        });
-                        let is_connected = peripherals.has_disk_unit_printer;
-                        configure_printer_options(ui, "disk unit printer", is_connected, printer);
+                        ui.weak(disk_unit_drives(model));
                     });
+                    ui.horizontal(|ui| {
+                        let expansion = model.expansion_name();
+                        ui.checkbox(&mut peripherals.has_disk_unit_expansion, expansion);
+                        let added = model.drives(true) - model.drives(false);
+                        ui.weak(if added == 1 {
+                            "Adds a drive".into()
+                        } else {
+                            format!("Adds {added} drives")
+                        });
+                    });
+                    let printer = &mut peripherals.disk_unit_printer;
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut peripherals.has_disk_unit_printer, "Printer");
+                        ui.add_enabled_ui(peripherals.has_disk_unit_printer, |ui| {
+                            configure_printer(ui, "disk unit printer", printer);
+                        });
+                        ui.weak("On the disk unit's port");
+                    });
+                    let is_connected = peripherals.has_disk_unit_printer;
+                    configure_printer_options(ui, "disk unit printer", is_connected, printer);
                 });
             });
         });
 
-        is_open &= !is_cancelled;
+        // The window stays open if a ROM image could not be used, so that the user can correct it.
+        let is_done = is_cancelled || is_accepted && self.emulator.apply_settings(&draft);
+        self.settings_draft = Some(draft);
         if is_accepted {
-            // The window stays open if a ROM image could not be used, so that the user can correct it.
-            is_open &= !self.emulator.apply_settings(&draft);
             self.update_keycaps();
+            // The disk unit may have more drives than before.
+            let window = SecondaryWindow::DiskUnit;
+            let (_, min_size) = self.window_size(window);
+            ui.ctx().send_viewport_cmd_to(window.id(), ViewportCommand::MinInnerSize(min_size));
         }
-        if is_open {
-            self.settings_draft = Some(draft);
-        } else {
-            self.window_positions.remove("Settings");
+        if is_done {
+            self.close_window(SecondaryWindow::Settings);
         }
     }
 
-    /// Returns the position and the size of a secondary window. It opens in the middle of the main window, at
-    /// the size that it had when it was last open or at the given one, and only becomes visible a few frames later,
-    /// once the host has placed it. The size stays the same while it is open, so that the host does not have to
-    /// resize it again as the user does. It cannot be smaller than the given minimum, which its contents need.
-    fn window_placement(
-        &mut self,
-        ctx: &Context,
-        title: &'static str,
-        size: Vec2,
-        min_size: Vec2,
-    ) -> Placement {
-        let size = self.window_sizes.get(title).copied().unwrap_or(size).max(min_size);
-        let Some(main_window) = ctx.input(|input| input.viewport().outer_rect) else {
-            return Placement { position: None, is_visible: true, size, min_size };
-        };
-        let center = main_window.center() - size / 2.0;
-        let (position, frames, size) =
-            self.window_positions.entry(title).or_insert((center, 0, size));
-        *frames = frames.saturating_add(1);
-        Placement { position: Some(*position), is_visible: *frames > 2, size: *size, min_size }
-    }
-
-    /// Shows a secondary window, such as that of the settings, if `is_open`. Returns whether it is still open, as the
-    /// user can close it.
-    ///
-    /// It has the given size when it first opens, and the size that the user last gave it afterwards. It cannot be
-    /// smaller than `min_size`.
-    fn show_window(
-        &mut self,
-        ctx: &Context,
-        title: &'static str,
-        size: Vec2,
-        min_size: Vec2,
-        mut is_open: bool,
-        add_contents: impl FnOnce(&mut Self, &mut Ui),
-    ) -> bool {
-        if is_open {
-            let placement = self.window_placement(ctx, title, size, min_size);
-            let size = show_viewport(ctx, title, &placement, &mut is_open, |ui| {
-                if self.file_dialog.is_some() {
-                    ui.disable();
+    /// Shows a keyboard to choose a key from, the keys of the host that stand for it, and a button to undo all changes.
+    fn show_layout(&mut self, ui: &mut Ui) {
+        egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
+            ui.add_space(8.0);
+            self.layout_keycaps.show_bindings(ui, &mut self.keyboard);
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                ui.add_space(8.0);
+                if ui.button("Reset to defaults").clicked() {
+                    self.keyboard.set_bindings([]);
                 }
-                add_contents(self, ui);
             });
-            if let Some(size) = size {
-                self.window_sizes.insert(title.to_string(), size);
-            }
-        }
-        if !is_open {
-            self.window_positions.remove(title);
-        }
-        is_open
-    }
-
-    /// Shows the window in which the user changes the keys of the host that stand for those of the machine: a
-    /// keyboard to choose a key from, the keys of the host that stand for it, and a button to undo all changes.
-    fn show_layout_window(&mut self, ctx: &Context) {
-        const SIZE: Vec2 = vec2(900.0, 420.0);
-
-        let is_open = self.is_layout_window_open;
-        let min_size = vec2(600.0, 300.0);
-        let is_open =
-            self.show_window(ctx, "Keyboard layout", SIZE, min_size, is_open, |app, ui| {
-                let mut keyboard = app.keyboard.borrow_mut();
-                egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
-                    ui.add_space(8.0);
-                    app.layout_keycaps.show_bindings(ui, &mut keyboard);
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
-                        ui.add_space(8.0);
-                        if ui.button("Reset to defaults").clicked() {
-                            keyboard.set_bindings([]);
-                        }
-                    });
-                });
-                app.layout_keycaps.show(ui, &mut keyboard, true);
-            });
-        if !is_open {
-            self.keyboard.borrow_mut().set_capturing(false);
-        }
-        self.is_layout_window_open = is_open;
+        });
+        self.layout_keycaps.show(ui, &mut self.keyboard, true);
     }
 
     /// Shows what a printer has printed, which can be saved or torn off.
-    fn show_printer_window(&mut self, ctx: &Context, frame: &eframe::Frame, port: PrinterPort) {
-        let title = printer_title(port);
-        let is_open =
-            self.printouts[port as usize].is_window_open && self.emulator.has_printer(port);
+    fn show_printer(&mut self, ui: &mut Ui, port: PrinterPort, parent: Option<&Window>) {
         let form_length = self.emulator.printer_configuration(port).form_length;
         let machine = self.emulator.machine.as_mut();
         let position =
             machine.and_then(|machine| machine.printer_position(port)).unwrap_or_default();
-        // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
-        const SIZE: Vec2 = vec2(440.0, 600.0);
-        let min_size = vec2(300.0, 300.0);
-        let is_open = self.show_window(ctx, title, SIZE, min_size, is_open, |app, ui| {
-            ui.horizontal(|ui| {
-                // The control panel: the SEL lamp, which is green while the printer is selected, and the switches.
-                if let Some(machine) = &mut app.emulator.machine {
-                    if let Some(is_selected) = machine.is_printer_selected(port) {
-                        let (lamp, _) =
-                            ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-                        let color = if is_selected {
-                            Color32::from_rgb(60, 220, 80)
-                        } else {
-                            Color32::from_rgb(20, 60, 25)
-                        };
-                        ui.painter().circle_filled(lamp.center(), 4.0, color);
-                        let switches = [
-                            ("SEL", PrinterSwitch::Select),
-                            ("LF", PrinterSwitch::LineFeed),
-                            ("TOF", PrinterSwitch::TopOfForm),
-                        ];
-                        for (label, switch) in switches {
-                            if ui.button(label).clicked() {
-                                machine.press_printer_switch(port, switch);
-                            }
+        ui.horizontal(|ui| {
+            // The control panel: the SEL lamp, which is green while the printer is selected, and the switches.
+            if let Some(machine) = &mut self.emulator.machine {
+                if let Some(is_selected) = machine.is_printer_selected(port) {
+                    let (lamp, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                    let color = if is_selected {
+                        Color32::from_rgb(60, 220, 80)
+                    } else {
+                        Color32::from_rgb(20, 60, 25)
+                    };
+                    ui.painter().circle_filled(lamp.center(), 4.0, color);
+                    let switches = [
+                        ("SEL", PrinterSwitch::Select),
+                        ("LF", PrinterSwitch::LineFeed),
+                        ("TOF", PrinterSwitch::TopOfForm),
+                    ];
+                    for (label, switch) in switches {
+                        if ui.button(label).clicked() {
+                            machine.press_printer_switch(port, switch);
                         }
-                        ui.separator();
                     }
+                    ui.separator();
                 }
-                ui.add_enabled_ui(!app.printouts[port as usize].paper.is_empty(), |ui| {
-                    if ui.button("Save…").clicked() {
-                        app.save_paper(ui.ctx(), frame, port);
-                    }
-                    if ui.button("Tear off").clicked() {
-                        app.printouts[port as usize].paper.tear_off(position.1, form_length);
-                    }
-                });
-            });
-            ui.separator();
-            app.printouts[port as usize].paper.show(ui, form_length, position);
-        });
-        self.printouts[port as usize].is_window_open = is_open;
-    }
-
-    /// Shows the window of the plotter, and saves its drawing in a file that the user selects.
-    fn show_plotter_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        // The window has about the proportions of a sheet of A3 under the buttons.
-        const SIZE: Vec2 = vec2(660.0, 510.0);
-        let is_open = self.plotter_window.is_open && self.emulator.plotter().is_some();
-        let min_size = vec2(300.0, 250.0);
-        let is_open = self.show_window(ctx, "Plotter", SIZE, min_size, is_open, |app, ui| {
-            let Some(plotter) = app.emulator.plotter() else { return };
-            let Some(document) = app.plotter_window.show(ui, plotter) else { return };
-            let dialog = AsyncFileDialog::new().set_title("Save what was drawn").set_parent(frame);
-            let dialog = dialog.add_filter("SVG image", &["svg"]).set_file_name("plotter.svg");
-            let action =
-                move |app: &mut Self, path: PathBuf| app.write_file(&path, document.as_bytes());
-            app.file_dialog = Some(FileDialog::new(ui.ctx(), dialog.save_file(), action));
-        });
-        self.plotter_window.is_open = is_open;
-    }
-
-    /// Shows the front panel of the multimeter.
-    fn show_multimeter_window(&mut self, ctx: &Context) {
-        const SIZE: Vec2 = vec2(586.0, 180.0);
-        let is_open = self.is_multimeter_window_open && self.emulator.multimeter().is_some();
-        let is_open = self.show_window(ctx, "Multimeter", SIZE, SIZE, is_open, |app, ui| {
-            if let Some(multimeter) = app.emulator.multimeter() {
-                multimeter::show_panel(ui, multimeter);
             }
+            ui.add_enabled_ui(!self.printouts[port as usize].paper.is_empty(), |ui| {
+                if ui.button("Save…").clicked() {
+                    self.save_paper(port, parent);
+                }
+                if ui.button("Tear off").clicked() {
+                    self.printouts[port as usize].paper.tear_off(position.1, form_length);
+                }
+            });
         });
-        self.is_multimeter_window_open = is_open;
+        ui.separator();
+        self.printouts[port as usize].paper.show(ui, form_length, position);
+    }
+
+    /// Shows the plotter, and saves its drawing in a file that the user selects.
+    fn show_plotter(&mut self, ui: &mut Ui, parent: Option<&Window>) {
+        let Some(plotter) = self.emulator.plotter() else { return };
+        let Some(document) = self.plotter_window.show(ui, plotter) else { return };
+        let dialog = attached_dialog("Save what was drawn", parent);
+        let dialog = dialog.add_filter("SVG image", &["svg"]).set_file_name("plotter.svg");
+        self.file_dialog = Some(FileDialog::new(dialog.save_file(), move |app, path| {
+            app.write_file(&path, document.as_bytes());
+        }));
     }
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
-    fn show_cassette_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let is_open = self.is_cassette_window_open && self.emulator.peripherals.has_cassette;
-        const SIZE: Vec2 = vec2(360.0, 135.0);
-        let is_open = self.show_window(ctx, "Cassette recorder", SIZE, SIZE, is_open, |app, ui| {
-            let emulator = &mut app.emulator;
-            ui.horizontal(|ui| {
-                let modified = if emulator.cassette.has_changes() { " *" } else { "" };
-                ui.strong(format!("{}{modified}", emulator.cassette.name()));
-                if ui.button("Open…").clicked() {
-                    let dialog = AsyncFileDialog::new().set_title("Open a tape");
-                    let dialog =
-                        dialog.add_filter("Tape images and recordings", &cassette::EXTENSIONS);
-                    let choice = dialog.set_parent(frame).pick_file();
-                    app.file_dialog = Some(FileDialog::new(ui.ctx(), choice, |app, path| {
-                        app.emulator.open_tape(&path);
-                    }));
-                }
-                if ui.button("Save as…").clicked() {
-                    let dialog = AsyncFileDialog::new().set_title("Save the tape");
-                    let dialog =
-                        dialog.add_filter("T88 image", &["t88"]).add_filter("CMT image", &["cmt"]);
-                    let dialog = dialog.add_filter("WAV recording", &["wav"]);
-                    let choice = dialog.set_file_name("tape.t88").set_parent(frame).save_file();
-                    app.file_dialog = Some(FileDialog::new(ui.ctx(), choice, |app, path| {
-                        app.emulator.error = app.emulator.cassette.save(&path).err();
-                    }));
-                }
-                if ui.button("New tape").clicked() {
-                    emulator.eject_tape();
-                }
-            });
-            ui.separator();
-
-            ui.horizontal(|ui| {
-                let recorder = &mut emulator.cassette.recorder;
-                if ui.button("Rewind").clicked() {
-                    recorder.rewind();
-                }
-                for (mode, label) in
-                    [(Mode::Play, "Play"), (Mode::Record, "Record"), (Mode::Stop, "Stop")]
-                {
-                    if ui.selectable_label(recorder.mode() == mode, label).clicked() {
-                        recorder.set_mode(mode);
-                    }
-                }
-            });
-            let is_adjustable = emulator.cassette.is_load_level_adjustable();
-            let level = &mut emulator.cassette.load_level;
-            let slider = egui::Slider::new(level, 0..=MAX_LOAD_LEVEL).text("Load level");
-            let slider = ui.add_enabled(is_adjustable, slider);
-            // A long recording takes about a second to read again, so this waits until the slider is released.
-            if slider.drag_stopped() || slider.changed() && !slider.dragged() {
-                emulator.error = emulator.cassette.apply_load_level().err();
+    fn show_cassette_recorder(&mut self, ui: &mut Ui, parent: Option<&Window>) {
+        let emulator = &mut self.emulator;
+        ui.horizontal(|ui| {
+            let modified = if emulator.cassette.has_changes() { " *" } else { "" };
+            ui.strong(format!("{}{modified}", emulator.cassette.name()));
+            if ui.button("Open…").clicked() {
+                let dialog = attached_dialog("Open a tape", parent);
+                let dialog = dialog.add_filter("Tape images and recordings", &cassette::EXTENSIONS);
+                self.file_dialog = Some(FileDialog::new(dialog.pick_file(), |app, path| {
+                    app.emulator.open_tape(&path);
+                }));
             }
-            let (position, duration) = emulator.cassette.times();
-            let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
-            // The tape only moves while the machine lets the motor run, which N-BASIC does from the start until its
-            // first cassette command ends, and then during each command.
-            let is_motor_on =
-                emulator.machine.as_ref().is_some_and(|machine| machine.pc8001.is_tape_motor_on());
-            ui.horizontal(|ui| {
-                ui.monospace(format!("{} / {}", time(position), time(duration)));
-                ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
-            });
+            if ui.button("Save as…").clicked() {
+                let dialog = attached_dialog("Save the tape", parent);
+                let dialog =
+                    dialog.add_filter("T88 image", &["t88"]).add_filter("CMT image", &["cmt"]);
+                let dialog = dialog.add_filter("WAV recording", &["wav"]);
+                let choice = dialog.set_file_name("tape.t88").save_file();
+                self.file_dialog = Some(FileDialog::new(choice, |app, path| {
+                    app.emulator.error = app.emulator.cassette.save(&path).err();
+                }));
+            }
+            if ui.button("New tape").clicked() {
+                emulator.eject_tape();
+            }
         });
-        self.is_cassette_window_open = is_open;
+        ui.separator();
+
+        ui.horizontal(|ui| {
+            let recorder = &mut emulator.cassette.recorder;
+            if ui.button("Rewind").clicked() {
+                recorder.rewind();
+            }
+            for (mode, label) in
+                [(Mode::Play, "Play"), (Mode::Record, "Record"), (Mode::Stop, "Stop")]
+            {
+                if ui.selectable_label(recorder.mode() == mode, label).clicked() {
+                    recorder.set_mode(mode);
+                }
+            }
+        });
+        let is_adjustable = emulator.cassette.is_load_level_adjustable();
+        let level = &mut emulator.cassette.load_level;
+        let slider = egui::Slider::new(level, 0..=MAX_LOAD_LEVEL).text("Load level");
+        let slider = ui.add_enabled(is_adjustable, slider);
+        // A long recording takes about a second to read again, so this waits until the slider is released.
+        if slider.drag_stopped() || slider.changed() && !slider.dragged() {
+            emulator.error = emulator.cassette.apply_load_level().err();
+        }
+        let (position, duration) = emulator.cassette.times();
+        let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
+        // The tape only moves while the machine lets the motor run, which N-BASIC does from the start until its
+        // first cassette command ends, and then during each command.
+        let is_motor_on =
+            emulator.machine.as_ref().is_some_and(|machine| machine.pc8001.is_tape_motor_on());
+        ui.horizontal(|ui| {
+            ui.monospace(format!("{} / {}", time(position), time(duration)));
+            ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+        });
     }
 
     /// Shows the serial ports of the machine, each with its connection to another program and the buttons to make it
     /// and to close it.
-    fn show_serial_window(&mut self, ctx: &Context) {
-        const SIZE: Vec2 = vec2(760.0, 130.0);
-        let is_open = self.is_serial_window_open;
-        let min_size = vec2(600.0, 100.0);
-        let is_open = self.show_window(ctx, "Serial ports", SIZE, min_size, is_open, |app, ui| {
-            egui::Grid::new("serial ports").num_columns(5).spacing([8.0, 8.0]).show(ui, |ui| {
-                for port in SerialPort::ALL {
-                    let emulator = &mut app.emulator;
-                    let machine = emulator.machine.as_mut();
-                    if !machine.is_some_and(|machine| machine.has_serial_port(port)) {
-                        continue;
-                    }
-                    let connection = &mut emulator.serial_connections[port.index()];
-                    let is_open = connection.is_open();
-                    let settings = &mut connection.settings;
-                    ui.label(port.to_string());
-                    ui.add_enabled_ui(!is_open, |ui| {
-                        let modes = [
-                            (serial::Mode::Connect, "Connect to"),
-                            (serial::Mode::Listen, "Listen on"),
-                        ];
-                        show_choice(ui, ("serial mode", port.index()), &mut settings.mode, &modes);
-                    });
-                    let hint = match settings.mode {
-                        serial::Mode::Connect => "host:port",
-                        serial::Mode::Listen => "port",
-                    };
-                    let address = egui::TextEdit::singleline(&mut settings.address).hint_text(hint);
-                    ui.add_enabled_ui(!is_open, |ui| ui.add_sized([200.0, 20.0], address));
-                    let label = match (is_open, settings.mode) {
-                        (true, _) => "Disconnect",
-                        (false, serial::Mode::Connect) => "Connect",
-                        (false, serial::Mode::Listen) => "Listen",
-                    };
-                    if ui.button(label).clicked() {
-                        emulator.toggle_serial_connection(port);
-                    }
-                    ui.weak(emulator.serial_connections[port.index()].status());
-                    ui.end_row();
+    fn show_serial_ports(&mut self, ui: &mut Ui) {
+        egui::Grid::new("serial ports").num_columns(5).spacing([8.0, 8.0]).show(ui, |ui| {
+            for port in SerialPort::ALL {
+                let emulator = &mut self.emulator;
+                let machine = emulator.machine.as_mut();
+                if !machine.is_some_and(|machine| machine.has_serial_port(port)) {
+                    continue;
                 }
-            });
+                let connection = &mut emulator.serial_connections[port.index()];
+                let is_open = connection.is_open();
+                let settings = &mut connection.settings;
+                ui.label(port.to_string());
+                ui.add_enabled_ui(!is_open, |ui| {
+                    let modes = [
+                        (serial::Mode::Connect, "Connect to"),
+                        (serial::Mode::Listen, "Listen on"),
+                    ];
+                    show_choice(ui, ("serial mode", port.index()), &mut settings.mode, &modes);
+                });
+                let hint = match settings.mode {
+                    serial::Mode::Connect => "host:port",
+                    serial::Mode::Listen => "port",
+                };
+                let address = egui::TextEdit::singleline(&mut settings.address).hint_text(hint);
+                ui.add_enabled_ui(!is_open, |ui| ui.add_sized([200.0, 20.0], address));
+                let label = match (is_open, settings.mode) {
+                    (true, _) => "Disconnect",
+                    (false, serial::Mode::Connect) => "Connect",
+                    (false, serial::Mode::Listen) => "Listen",
+                };
+                if ui.button(label).clicked() {
+                    emulator.toggle_serial_connection(port);
+                }
+                ui.weak(emulator.serial_connections[port.index()].status());
+                ui.end_row();
+            }
         });
-        self.is_serial_window_open = is_open;
     }
 
     /// Shows the drives of the disk unit: the disk in each one, with the buttons to open, save and eject it.
-    fn show_disk_window(&mut self, ctx: &Context) {
+    fn show_disk_unit(&mut self, ui: &mut Ui, parent: Option<&Window>) {
         let drives = self.emulator.disk_unit().map_or(0, |unit| unit.drive_count());
-        // The window is at least as high as its drives need.
-        let min_size = vec2(420.0, 75.0 * drives.max(1) as f32);
-
-        let is_open = self.is_disk_window_open;
-        let is_open = self.show_window(ctx, "Disk unit", min_size, min_size, is_open, |app, ui| {
-            for drive in 0..drives {
-                if drive > 0 {
-                    ui.separator();
-                }
-                let emulator = &mut app.emulator;
-                let unit = emulator.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
-                let Some(drive_state) = unit.and_then(|unit| unit.drive(drive)) else { return };
-                let image = &emulator.disk_images[drive];
-                let name = image.name(drive_state);
-                let modified = if image.has_changes(drive_state) { " *" } else { "" };
-                let has_disk = drive_state.disk().is_some();
-                let mut is_protected = drive_state.is_write_protected();
-                let is_motor_on = drive_state.is_motor_on();
-
-                let mut action = None;
-                ui.horizontal(|ui| {
-                    show_drive_lamp(ui, drive, app.emulator.lamp_levels[drive]);
-                    ui.label(format!("Drive {}", drive + 1));
-                    ui.strong(format!("{name}{modified}"));
-                    ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Open…").clicked() {
-                        action = Some(DiskAction::Open);
-                    }
-                    ui.add_enabled_ui(has_disk, |ui| {
-                        if ui.button("Save as…").clicked() {
-                            action = Some(DiskAction::Save);
-                        }
-                        if ui.button("Eject").clicked() {
-                            action = Some(DiskAction::Eject);
-                        }
-                        if ui.checkbox(&mut is_protected, "Write-protected").changed() {
-                            action = Some(DiskAction::Protect(is_protected));
-                        }
-                    });
-                });
-                if let Some(action) = action {
-                    app.apply_disk_action(ui.ctx(), drive, action);
-                }
+        for drive in 0..drives {
+            if drive > 0 {
+                ui.separator();
             }
-        });
-        self.is_disk_window_open = is_open;
+            let emulator = &mut self.emulator;
+            let unit = emulator.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
+            let Some(drive_state) = unit.and_then(|unit| unit.drive(drive)) else { return };
+            let image = &emulator.disk_images[drive];
+            let name = image.name(drive_state);
+            let modified = if image.has_changes(drive_state) { " *" } else { "" };
+            let has_disk = drive_state.disk().is_some();
+            let mut is_protected = drive_state.is_write_protected();
+            let is_motor_on = drive_state.is_motor_on();
+
+            let mut action = None;
+            ui.horizontal(|ui| {
+                show_drive_lamp(ui, drive, self.emulator.lamp_levels[drive]);
+                ui.label(format!("Drive {}", drive + 1));
+                ui.strong(format!("{name}{modified}"));
+                ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Open…").clicked() {
+                    action = Some(DiskAction::Open);
+                }
+                ui.add_enabled_ui(has_disk, |ui| {
+                    if ui.button("Save as…").clicked() {
+                        action = Some(DiskAction::Save);
+                    }
+                    if ui.button("Eject").clicked() {
+                        action = Some(DiskAction::Eject);
+                    }
+                    if ui.checkbox(&mut is_protected, "Write-protected").changed() {
+                        action = Some(DiskAction::Protect(is_protected));
+                    }
+                });
+            });
+            if let Some(action) = action {
+                self.apply_disk_action(drive, action, parent);
+            }
+        }
     }
 
-    /// Carries out what the user asked of a drive. The dialogs are not attached to the main window, which would come
-    /// in front of the window of the disk unit.
-    fn apply_disk_action(&mut self, ctx: &Context, drive: usize, action: DiskAction) {
+    /// Carries out what the user asked of a drive.
+    fn apply_disk_action(&mut self, drive: usize, action: DiskAction, parent: Option<&Window>) {
         match action {
             DiskAction::Open => {
-                let dialog = AsyncFileDialog::new().set_title("Open a disk image");
+                let dialog = attached_dialog("Open a disk image", parent);
                 let choice = dialog.add_filter("Disk images", &disks::EXTENSIONS).pick_file();
-                self.file_dialog = Some(FileDialog::new(ctx, choice, move |app, path| {
+                self.file_dialog = Some(FileDialog::new(choice, move |app, path| {
                     app.emulator.open_disk(drive, &path);
                 }));
             }
             DiskAction::Save => {
                 let name = self.emulator.disk_images[drive].saved_name();
-                let dialog = AsyncFileDialog::new().set_title("Save the disk as an image");
+                let dialog = attached_dialog("Save the disk as an image", parent);
                 let dialog = dialog.add_filter("D88 image", &[disks::SAVED_EXTENSION]);
                 let choice = dialog.set_file_name(name.to_string_lossy()).save_file();
-                self.file_dialog = Some(FileDialog::new(ctx, choice, move |app, path| {
+                self.file_dialog = Some(FileDialog::new(choice, move |app, path| {
                     app.emulator.save_disk(drive, &path);
                 }));
             }
@@ -1091,10 +1014,10 @@ impl App {
     }
 
     /// Saves what a printer has printed as a PDF document that the user selects.
-    fn save_paper(&mut self, ctx: &Context, frame: &eframe::Frame, port: PrinterPort) {
-        let dialog = AsyncFileDialog::new().set_title("Save what was printed").set_parent(frame);
+    fn save_paper(&mut self, port: PrinterPort, parent: Option<&Window>) {
+        let dialog = attached_dialog("Save what was printed", parent);
         let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
-        self.file_dialog = Some(FileDialog::new(ctx, dialog.save_file(), move |app, path| {
+        self.file_dialog = Some(FileDialog::new(dialog.save_file(), move |app, path| {
             let form_length = app.emulator.printer_configuration(port).form_length;
             app.write_file(&path, &app.printouts[port as usize].paper.pdf(form_length));
         }));
@@ -1111,16 +1034,13 @@ impl App {
     fn update_file_dialog(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.file_dialog.take() else { return };
         match dialog.choice.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())) {
-            Poll::Pending => {
-                self.file_dialog = Some(dialog);
-                // Nothing else updates the window while the machine is paused.
-                ctx.request_repaint_after(Duration::from_millis(50));
-            }
+            Poll::Pending => self.file_dialog = Some(dialog),
             Poll::Ready(file) => {
-                ctx.send_viewport_cmd_to(dialog.window, ViewportCommand::Focus);
                 if let Some(file) = file {
                     (dialog.action)(self, file.into());
                 }
+                // The windows can be used again.
+                ctx.request_repaint();
             }
         }
     }
@@ -1136,29 +1056,9 @@ impl App {
             self.emulator.error = None;
         }
     }
-}
 
-impl eframe::App for App {
-    /// Runs the machine. This is also called while the window is hidden.
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.emulator.autosave();
-        self.update_file_dialog(ctx);
-
-        // The machine only has the keyboard while the main window has the focus, so that the others can be typed in.
-        let is_interface_active = self.emulator.error.is_some()
-            || ctx.any_popup_open()
-            || !ctx.input(|input| input.focused);
-        let mut keyboard = self.keyboard.borrow_mut();
-        keyboard.set_connected(self.emulator.machine.is_some() && !is_interface_active);
-        drop(keyboard);
-
-        self.run_machine();
-        if self.last_run.is_some() {
-            ctx.request_repaint();
-        }
-    }
-
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    /// Shows the contents of the main window, which is given as the parent of its dialogs.
+    pub fn show(&mut self, ui: &mut Ui, parent: Option<&Window>) {
         let dropped_files = ui.input(|input| input.raw.dropped_files.clone());
         if !dropped_files.is_empty() {
             self.open_files(dropped_files.into_iter().map(|file| file.path().into()));
@@ -1169,7 +1069,7 @@ impl eframe::App for App {
 
         self.update_layout(ui.ctx());
         if !is_full_screen(ui.ctx()) {
-            let menu = egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui, frame));
+            let menu = egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui, parent));
             self.menu_height = menu.response.rect.height();
         }
         if self.has_keycaps && self.emulator.machine.is_some() && !is_full_screen(ui.ctx()) {
@@ -1180,9 +1080,8 @@ impl eframe::App for App {
             let height = width * Keycaps::PROPORTIONS;
             let frame = egui::Frame::new();
             egui::Panel::bottom("keyboard").exact_size(height).frame(frame).show(ui, |ui| {
-                let mut keyboard = self.keyboard.borrow_mut();
                 self.keycaps.is_powered = self.emulator.is_powered();
-                self.keycaps.show(ui, &mut keyboard, false);
+                self.keycaps.show(ui, &mut self.keyboard, false);
             });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(
@@ -1195,47 +1094,27 @@ impl eframe::App for App {
                 }
             },
         );
-        self.show_settings_window(ui.ctx());
-        self.show_layout_window(ui.ctx());
-        for port in PrinterPort::ALL {
-            self.show_printer_window(ui.ctx(), frame, port);
-        }
-        self.show_plotter_window(ui.ctx(), frame);
-        self.show_multimeter_window(ui.ctx());
-        self.show_cassette_window(ui.ctx(), frame);
-        self.show_disk_window(ui.ctx());
-        self.show_serial_window(ui.ctx());
         self.show_error(ui.ctx());
+
+        // The machine has the keyboard while this window has the focus, unless a menu or an error is open.
+        let is_interface_active = self.emulator.error.is_some()
+            || ui.ctx().any_popup_open()
+            || !ui.input(|input| input.focused);
+        self.keyboard.set_connected(self.emulator.machine.is_some() && !is_interface_active);
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        let settings = Settings {
+    /// Returns the settings to be saved, except those of the main window.
+    pub fn settings(&mut self) -> Settings {
+        Settings {
+            window_sizes: self.window_sizes.clone(),
+            renderer: self.renderer.api,
             is_aspect_corrected: self.is_aspect_corrected,
             monitor: self.crt.monitor,
             has_keycaps: self.has_keycaps,
-            key_bindings: self.keyboard.borrow().bindings(),
-            window_sizes: self
-                .window_sizes
-                .iter()
-                .map(|(title, size)| (title.clone(), [size.x, size.y]))
-                .collect(),
+            key_bindings: self.keyboard.bindings(),
             ..self.emulator.settings()
-        };
-        eframe::set_value(storage, eframe::APP_KEY, &settings);
+        }
     }
-
-    fn on_exit(&mut self) {
-        self.emulator.save_changes(true);
-    }
-}
-
-/// The position and the size of a secondary window.
-struct Placement {
-    position: Option<egui::Pos2>,
-    /// Whether it is shown yet.
-    is_visible: bool,
-    size: Vec2,
-    min_size: Vec2,
 }
 
 /// What the user asks of a drive of the disk unit.
@@ -1247,11 +1126,12 @@ enum DiskAction {
     Protect(bool),
 }
 
-/// Returns the title of the window of a printer.
-fn printer_title(port: PrinterPort) -> &'static str {
-    match port {
-        PrinterPort::Machine => "Printer",
-        PrinterPort::DiskUnit => "Disk unit printer",
+/// Returns a dialog in which the user chooses a file, attached to the window that it is opened from.
+fn attached_dialog(title: impl Into<String>, parent: Option<&Window>) -> AsyncFileDialog {
+    let dialog = AsyncFileDialog::new().set_title(title);
+    match parent {
+        Some(window) => dialog.set_parent(window),
+        None => dialog,
     }
 }
 
@@ -1484,41 +1364,6 @@ fn disk_unit_drives(model: Model) -> &'static str {
     }
 }
 
-/// Shows a window of its own beside the main one, until the user closes it. Where the host cannot open one, it is
-/// shown inside the main window instead. Returns the size that the window has, if the host tells it.
-fn show_viewport(
-    ctx: &Context,
-    title: &str,
-    placement: &Placement,
-    is_open: &mut bool,
-    add_contents: impl FnOnce(&mut Ui),
-) -> Option<Vec2> {
-    let id = egui::ViewportId::from_hash_of(title);
-    let builder = egui::ViewportBuilder::default()
-        .with_title(title)
-        .with_inner_size(placement.size)
-        .with_min_inner_size(placement.min_size);
-    let mut builder = builder.with_visible(placement.is_visible);
-    if let Some(position) = placement.position {
-        builder = builder.with_position(position);
-    }
-    let mut add_contents = Some(add_contents);
-    ctx.show_viewport_immediate(id, builder, |ui, _| {
-        *is_open &= !ui.input(|input| input.viewport().close_requested());
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(add_contents) = add_contents.take() {
-                add_contents(ui);
-            }
-        });
-        ui.input(|input| input.viewport().inner_rect).map(|rect| rect.size())
-    })
-}
-
-/// Brings a secondary window to the front, if it is open.
-fn focus_window(ctx: &Context, title: &str) {
-    ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(title), ViewportCommand::Focus);
-}
-
 fn is_full_screen(ctx: &Context) -> bool {
     ctx.input(|input| input.viewport().fullscreen.unwrap_or_default())
 }
@@ -1530,6 +1375,18 @@ fn toggle_full_screen(ctx: &Context) {
 /// Returns the size of the window, if the host tells it.
 fn window_size(ctx: &Context) -> Option<Vec2> {
     ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.size()))
+}
+
+/// Returns the size that the main window needs to show the picture at the given scale, below the menu. It is in points,
+/// which are pixels unless the screen of the host is scaled.
+pub fn main_window_size(
+    scale: f32,
+    is_aspect_corrected: bool,
+    has_keycaps: bool,
+    menu_height: f32,
+) -> Vec2 {
+    let width = PICTURE_SIZE.x * scale;
+    vec2(width, width * content_proportions(is_aspect_corrected, has_keycaps) + menu_height)
 }
 
 /// Returns the height of the picture, and of the keyboard if it is shown, for a width of 1.
@@ -1564,13 +1421,33 @@ mod tests {
         file
     }
 
+    /// Returns a test harness that runs the application with the given files open. It only has one window, so the
+    /// secondary windows are shown inside the main one.
+    fn harness(files: Vec<PathBuf>) -> Harness<'static, App> {
+        let show = |ui: &mut Ui, app: &mut App| {
+            app.update(ui.ctx());
+            app.show(ui, None);
+            for window in app.open_windows.clone() {
+                let (size, min_size) = app.window_size(window);
+                // They leave the menu uncovered.
+                egui::Window::new(window.title())
+                    .default_pos(egui::pos2(0.0, 2.0 * MENU_HEIGHT))
+                    .default_size(size)
+                    .min_size(min_size)
+                    .show(ui.ctx(), |ui| app.show_window(ui, window, None));
+            }
+        };
+        let app = App::new(&Context::default(), None, Settings::default(), None, files);
+        // The harness has a context of its own, which needs the same fonts, and adds a margin of 8 points.
+        let builder = Harness::builder().with_context_setup(crate::keycaps::load_badge_fonts);
+        let size = main_window_size(2.0, true, false, MENU_HEIGHT);
+        builder.with_size(size + Vec2::splat(16.0)).build_ui_state(show, app)
+    }
+
     /// Returns a window that opens ROM images of the given sizes.
     fn window(rom_sizes: &[usize]) -> Harness<'static, App> {
         let roms: Vec<_> = rom_sizes.iter().map(|size| rom_image(*size)).collect();
-        let paths = roms.iter().map(|rom| rom.path().into()).collect();
-        Harness::builder().with_size(DEFAULT_SIZE).build_eframe(|context| {
-            App::new(context, Default::default(), Rc::default(), None, paths)
-        })
+        harness(roms.iter().map(|rom| rom.path().into()).collect())
     }
 
     /// Opens a ROM image of the given size in an existing window.
@@ -1600,24 +1477,13 @@ mod tests {
     /// than its minimum.
     #[test]
     fn window_sizes() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        let ctx = egui::Context::default();
-        let placement =
-            window.state_mut().window_placement(&ctx, "Printer", vec2(440.0, 600.0), Vec2::ZERO);
-        assert_eq!(vec2(440.0, 600.0), placement.size);
-        window.state_mut().window_sizes.insert("Printer".to_string(), vec2(300.0, 400.0));
-        let placement =
-            window.state_mut().window_placement(&ctx, "Printer", vec2(440.0, 600.0), Vec2::ZERO);
-        assert_eq!(vec2(300.0, 400.0), placement.size);
-        // A size smaller than what its contents need, such as one kept before they grew, is not used.
-        window.state_mut().window_positions.clear();
-        let placement = window.state_mut().window_placement(
-            &ctx,
-            "Printer",
-            vec2(440.0, 600.0),
-            vec2(350.0, 350.0),
-        );
-        assert_eq!(vec2(350.0, 400.0), placement.size);
+        let mut window = window(&[]);
+        let app = window.state_mut();
+        let printer = SecondaryWindow::Printer(PrinterPort::Machine);
+        assert_eq!((vec2(440.0, 600.0), vec2(300.0, 300.0)), app.window_size(printer));
+        app.window_sizes.insert(printer, vec2(200.0, 400.0));
+        assert_eq!((vec2(300.0, 400.0), vec2(300.0, 300.0)), app.window_size(printer));
+        assert_eq!(app.settings().window_sizes, app.window_sizes);
     }
 
     /// The picture is displayed at twice its size unless the menu is too high.
@@ -1625,7 +1491,7 @@ mod tests {
     fn default_size() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         window.run_steps(5);
-        assert!(window.state().menu_height <= DEFAULT_SIZE.y - 2.0 * PICTURE_SIZE.y * STRETCH);
+        assert!(window.state().menu_height <= MENU_HEIGHT);
         assert_eq!(2.0, window.state().picture_scale);
     }
 
@@ -1671,14 +1537,14 @@ mod tests {
                 .unwrap()
                 .printer_configuration(PrinterPort::Machine)
         };
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
         window.run_steps(5);
         click(&mut window, "OK");
         assert_eq!(Some(printer::Configuration::default()), configuration(&mut window));
 
         // Another model comes with its own country. The printer of the disk unit has choices of its own.
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
         choose(&mut window, "PC-8023", "PC-8023A-C");
         assert_eq!(1, window.query_all_by_value("US").count());
@@ -1698,8 +1564,8 @@ mod tests {
     #[test]
     fn printer_options() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        window.state_mut().window_sizes.insert("Settings".into(), Vec2::ZERO);
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().window_sizes.insert(SecondaryWindow::Settings, Vec2::ZERO);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
         window.run_steps(5);
         assert!(window.query_by_label("Page length").is_none());
@@ -1829,7 +1695,7 @@ mod tests {
     #[test]
     fn plotter() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
         window.get_by_label("Printer port").scroll_to_me();
         window.run_steps(30);
@@ -1851,7 +1717,7 @@ mod tests {
     #[test]
     fn multimeter() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
         for label in ["PC-8011", "Multimeter"] {
             window.get_by_label(label).scroll_to_me();
@@ -1876,7 +1742,7 @@ mod tests {
             if is_connected {
                 break;
             }
-            window.state_mut().open_settings(&egui::Context::default());
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
             window.run_steps(5);
             window.get_by_label("PCG-8100").scroll_to_me();
             window.run_steps(30);
@@ -1895,7 +1761,7 @@ mod tests {
         let (program, font) = (rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE));
         let path = |file: &NamedTempFile| file.path().display().to_string();
 
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
         (draft.rom_paths[0], draft.rom_paths[1]) = (path(&program), path(&font));
         draft.peripherals.has_printer = true;
@@ -1904,7 +1770,7 @@ mod tests {
         assert!(window.state().emulator.machine.is_none());
         assert!(!window.state_mut().emulator.has_printer(PrinterPort::Machine));
 
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
         (draft.rom_paths[0], draft.rom_paths[1]) = (path(&font), path(&font));
         draft.peripherals.has_printer = true;
@@ -1930,7 +1796,7 @@ mod tests {
             window.query_by_label("Restarts the PC-8001").is_some()
         };
         window.state_mut().emulator.is_paused = true;
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         assert!(!restarts(&mut window, &|draft| draft.peripherals.has_printer = false));
         assert!(restarts(&mut window, &|draft| draft.rom_paths[1].clear()));
         assert!(!restarts(&mut window, &|draft| draft.rom_paths[1] = path(&font)));
@@ -1945,12 +1811,11 @@ mod tests {
     #[test]
     fn file_dialog() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        let context = egui::Context::default();
-        window.state_mut().open_settings(&context);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let action = |app: &mut App, path: PathBuf| {
             app.settings_draft.as_mut().unwrap().rom_paths[0] = path.display().to_string();
         };
-        let dialog = FileDialog::new(&context, std::future::pending(), action);
+        let dialog = FileDialog::new(std::future::pending(), action);
         window.state_mut().file_dialog = Some(dialog);
         window.state_mut().emulator.is_turbo = true;
         let state = |window: &mut Harness<App>| {
@@ -1963,7 +1828,7 @@ mod tests {
         assert!(window.state().settings_draft.is_some());
 
         let choice = std::future::ready(Some(PathBuf::from("chosen.rom").into()));
-        let dialog = FileDialog::new(&context, choice, action);
+        let dialog = FileDialog::new(choice, action);
         window.state_mut().file_dialog = Some(dialog);
         window.run_steps(5);
         assert!(window.state().file_dialog.is_none());
@@ -1973,23 +1838,34 @@ mod tests {
         assert!(window.state().settings_draft.is_none());
     }
 
-    /// The machine also runs without updates of the interface, unless it is paused.
+    /// The machine also runs when no window is drawn, unless it is paused.
     #[test]
     fn run_in_background() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        window.run_steps(1);
+        let context = Context::default();
         let app = window.state_mut();
         let start = app.emulator.machine.as_mut().unwrap().pc8001.save_state();
-        app.last_run = Some(Instant::now() - Duration::from_secs(1));
         // The machine runs by whole frames, so it can be ahead by almost one of them.
         std::thread::sleep(Duration::from_millis(100));
         let now = Instant::now();
-        assert!(app.run_in_background().unwrap() > now);
+        assert!(app.update(&context).unwrap() > now);
         assert!(start != app.emulator.machine.as_mut().unwrap().pc8001.save_state());
 
         app.emulator.is_paused = true;
-        window.run_steps(1);
-        assert_eq!(None, window.state_mut().run_in_background());
+        assert_eq!(None, app.update(&context));
+    }
+
+    /// The machine has the keyboard, except while a menu is open.
+    #[test]
+    fn keyboard_focus() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.run_steps(5);
+        assert!(window.state().keyboard.is_connected);
+        click(&mut window, "Machine");
+        assert!(!window.state().keyboard.is_connected);
+        window.key_press(Key::Escape);
+        window.run_steps(5);
+        assert!(window.state().keyboard.is_connected);
     }
 
     #[test]
@@ -2041,7 +1917,7 @@ mod tests {
         assert_eq!(Some(crate::crt::Model::Pc8041), window.state().crt.monitor);
 
         // The peripherals are connected in the settings, and their windows are shown from the menu.
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
         (draft.peripherals.has_printer, draft.peripherals.has_cassette) = (true, true);
         window.run_steps(5);
@@ -2075,7 +1951,7 @@ mod tests {
         window.run_steps(5);
         click(&mut window, "Tear off");
         assert!(window.state().printouts[PrinterPort::Machine as usize].paper.is_empty());
-        window.state_mut().printouts[PrinterPort::Machine as usize].is_window_open = false;
+        window.state_mut().close_window(SecondaryWindow::Printer(PrinterPort::Machine));
         window.run_steps(5);
 
         // The cassette recorder has its buttons.
@@ -2091,7 +1967,7 @@ mod tests {
 
         click(&mut window, "Keyboard");
         click(&mut window, "KANA");
-        assert!(window.state().keyboard.borrow().is_kana_locked);
+        assert!(window.state().keyboard.is_kana_locked);
         if window.query_by_label("Show the keyboard").is_none() {
             click(&mut window, "Keyboard");
         }
@@ -2101,7 +1977,7 @@ mod tests {
             click(&mut window, "Keyboard");
         }
         click(&mut window, "Layout…");
-        assert!(window.state().is_layout_window_open);
+        assert!(window.state().open_windows.contains(&SecondaryWindow::KeyboardLayout));
         window.get_by_label_contains("Click a key to view and edit");
         click(&mut window, "Reset to defaults");
     }
@@ -2111,7 +1987,7 @@ mod tests {
     fn expansion_units() {
         // The units are below the part of the settings that is in view.
         let choose = |window: &mut Harness<App>, unit| {
-            window.state_mut().open_settings(&egui::Context::default());
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
             window.state_mut().emulator.is_paused = true;
             window.run_steps(5);
             window.get_by_label(unit).scroll_to_me();
@@ -2152,7 +2028,7 @@ mod tests {
 
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
         draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
         draft.expansion.unit = ExpansionUnit::Pc8033;
@@ -2178,7 +2054,7 @@ mod tests {
         std::fs::write(&path, d88::write(&Disk::unformatted(84))).unwrap();
         window.state_mut().open_files([path]);
         window.run_steps(5);
-        assert!(window.state().is_disk_window_open);
+        assert!(window.state().open_windows.contains(&SecondaryWindow::DiskUnit));
         window.get_by_label("system.d88");
         window.get_by_label("No disk");
 
@@ -2196,7 +2072,7 @@ mod tests {
         assert_eq!(2, window.query_all_by_label("No disk").count());
 
         // A PC-8032-2W adds two drives, which the window shows, and a printer can be connected to the unit.
-        window.state_mut().open_settings(&egui::Context::default());
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
         draft.peripherals.has_disk_unit_expansion = true;
         draft.peripherals.has_disk_unit_printer = true;
@@ -2235,9 +2111,7 @@ mod tests {
         n_basic.write_all(&rom).unwrap();
         let font = rom_image(CHARACTER_ROM_SIZE);
         let paths = vec![n_basic.path().into(), font.path().into()];
-        let mut window = Harness::builder().with_size(DEFAULT_SIZE).build_eframe(|context| {
-            App::new(context, Default::default(), Rc::default(), None, paths)
-        });
+        let mut window = harness(paths);
 
         click(&mut window, "Peripherals");
         click(&mut window, "Show the serial ports…");

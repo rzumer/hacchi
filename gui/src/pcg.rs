@@ -1,7 +1,7 @@
 //! The setting of the PCG-8100.
 
 use crate::settings::SettingsDraft;
-use eframe::egui::Ui;
+use egui::Ui;
 use hacchi::pcg::Voices;
 
 /// Shows whether a PCG-8100 is connected, and the number of its voices.

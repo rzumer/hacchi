@@ -24,179 +24,151 @@ mod printer;
 mod roms;
 mod serial;
 mod settings;
+mod window_manager;
 
-use app::App;
-use eframe::egui_wgpu::WgpuSetup;
-use eframe::{egui, EframeWinitApplication, NativeOptions, UserEvent};
-use keyboard::HostKeyboard;
-use std::cell::{OnceCell, RefCell};
-use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use egui_winit::accesskit_winit;
+use settings::Settings;
+use std::env;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use window_manager::WindowManager;
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
-use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::error::EventLoopError;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
-/// The application, which the interface and the event loop share. It exists once the window is open.
-#[derive(Default, Clone)]
-struct SharedApp(Rc<RefCell<Option<App>>>);
+/// The name of the program, which is also the title of its main window and the name of its settings folder.
+const NAME: &str = "Hacchi";
 
-impl eframe::App for SharedApp {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.0.borrow_mut().iter_mut().for_each(|app| app.logic(ctx, frame));
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.0.borrow_mut().iter_mut().for_each(|app| app.ui(ui, frame));
-    }
-
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.0.borrow_mut().iter_mut().for_each(|app| app.save(storage));
-    }
-
-    fn on_exit(&mut self) {
-        self.0.borrow_mut().iter_mut().for_each(App::on_exit);
-    }
+/// The program, which opens its main window once the event loop starts.
+struct Program {
+    /// The file that holds the settings, if the host has a directory for it.
+    settings_path: Option<PathBuf>,
+    /// The files that are open at launch.
+    files: Vec<PathBuf>,
+    proxy: EventLoopProxy<accesskit_winit::Event>,
+    window_manager: Option<WindowManager>,
+    /// Why the main window could not be opened, if it could not.
+    error: Option<String>,
+    last_save: Instant,
 }
 
-/// Handles the events of the interface, except for two things that it cannot be relied on for.
-///
-/// It does not distinguish the numeric keypad from the other digits, nor both SHIFT keys from each other, so the events
-/// of the keyboard are intercepted. It is also rarely updated while its window is minimized, during which the event
-/// loop runs the machine by itself.
-struct Window<'a> {
-    interface: EframeWinitApplication<'a>,
-    app: SharedApp,
-    keyboard: Rc<RefCell<HostKeyboard>>,
-    /// The main window, once the interface has created it. It is not owned here, since the program only quits once the
-    /// window is destroyed.
-    main: Rc<OnceCell<Weak<winit::window::Window>>>,
-}
+impl Program {
+    /// Asks for the next frame, and saves the settings regularly, in case the program does not exit normally.
+    fn update(&mut self, event_loop: &ActiveEventLoop) {
+        const SAVE_INTERVAL: Duration = Duration::from_secs(30);
 
-impl Window<'_> {
-    /// Makes the main window a pixel taller than the monitor when it becomes as large as it in full screen.
-    ///
-    /// Windows displays a window that covers a monitor exactly without composing it with the rest of the desktop, and
-    /// some monitors go black for about a second when this begins.
-    fn extend_full_screen(&self, id: WindowId, size: PhysicalSize<u32>) {
-        let window = self.main.get().and_then(Weak::upgrade);
-        let Some(window) = window.filter(|window| window.id() == id) else { return };
-        let monitor = window.fullscreen().and_then(|_| window.current_monitor());
-        if monitor.is_some_and(|monitor| monitor.size() == size) {
-            let _ = window.request_inner_size(PhysicalSize::new(size.width, size.height + 1));
+        let Some(manager) = &mut self.window_manager else { return };
+        event_loop.set_control_flow(match manager.update() {
+            Some(time) => ControlFlow::WaitUntil(time),
+            None => ControlFlow::Wait,
+        });
+        if self.last_save.elapsed() >= SAVE_INTERVAL {
+            self.save_settings();
+        }
+    }
+
+    fn save_settings(&mut self) {
+        self.last_save = Instant::now();
+        if let (Some(manager), Some(path)) = (&mut self.window_manager, &self.settings_path) {
+            // Nothing depends on it until the next launch, which then has the previous settings.
+            let _ = manager.settings().save(path);
         }
     }
 }
 
-impl ApplicationHandler<UserEvent> for Window<'_> {
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if let (true, WindowEvent::Resized(size)) = (cfg!(windows), &event) {
-            self.extend_full_screen(id, *size);
-        }
-        if !self.keyboard.borrow_mut().process_event(&event) {
-            self.interface.window_event(event_loop, id, event);
-        }
-    }
-
-    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
-        self.interface.new_events(event_loop, cause);
-    }
-
+impl ApplicationHandler<accesskit_winit::Event> for Program {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        self.interface.resumed(event_loop);
+        if self.window_manager.is_some() {
+            return;
+        }
+        let settings = self.settings_path.as_deref().map(Settings::load).unwrap_or_default();
+        let files = std::mem::take(&mut self.files);
+        match WindowManager::new(event_loop, self.proxy.clone(), settings, files) {
+            Ok(manager) => self.window_manager = Some(manager),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                event_loop.exit();
+            }
+        }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        self.interface.user_event(event_loop, event);
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(manager) = &mut self.window_manager {
+            manager.process_event(event_loop, id, event);
+        }
+        // `about_to_wait` is not called while the user moves or resizes a window on Windows.
+        self.update(event_loop);
     }
 
-    fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
-        self.interface.device_event(event_loop, id, event);
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: accesskit_winit::Event) {
+        if let Some(manager) = &mut self.window_manager {
+            manager.process_accessibility_event(event);
+        }
+        self.update(event_loop);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.interface.about_to_wait(event_loop);
+        self.update(event_loop);
+    }
 
-        let next_run = self.app.0.borrow_mut().as_mut().and_then(App::run_in_background);
-        if let Some(time) = next_run {
-            event_loop.set_control_flow(match event_loop.control_flow() {
-                ControlFlow::Poll => ControlFlow::Poll,
-                ControlFlow::Wait => ControlFlow::WaitUntil(time),
-                ControlFlow::WaitUntil(update) => ControlFlow::WaitUntil(update.min(time)),
-            });
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.save_settings();
+        // The windows have to be closed before the event loop ends.
+        if let Some(mut manager) = self.window_manager.take() {
+            manager.app.emulator.save_changes(true);
         }
     }
+}
 
-    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
-        self.interface.suspended(event_loop);
-    }
-
-    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
-        self.interface.exiting(event_loop);
-    }
+/// Returns the file that holds the settings, in the directory that the host has for those of the user.
+fn settings_path() -> Option<PathBuf> {
+    let home = env::home_dir();
+    let directory = if cfg!(windows) {
+        env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        home.map(|home| home.join("Library/Application Support"))
+    } else {
+        let directory = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        directory.filter(|path| path.is_absolute()).or(home.map(|home| home.join(".config")))
+    };
+    let directory = directory?.join(NAME);
+    std::fs::create_dir_all(&directory).ok()?;
+    Some(directory.join("settings.ron"))
 }
 
 /// Runs the emulator. ROM images, tapes, disks and a state can be given as arguments, and replace those that were last
 /// open.
-fn main() -> eframe::Result {
-    const NAME: &str = "Hacchi";
-
-    let renderer_path = eframe::storage_dir(NAME).map(|directory| directory.join("renderer"));
-    let renderer = graphics::Choice::load(renderer_path.clone());
-    let mut options = NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(NAME)
-            .with_inner_size(app::DEFAULT_SIZE)
-            // The default icon is that of the GUI library.
-            .with_icon(egui::IconData::default()),
-        // The window opens with the size that it had when the program last closed, which may be too small.
-        window_builder: Some(Box::new(|builder| {
-            let size = builder.inner_size.unwrap_or(app::DEFAULT_SIZE).max(app::MIN_SIZE);
-            builder.with_inner_size(size)
-        })),
-        ..NativeOptions::default()
-    };
-    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-        setup.native_adapter_selector = renderer.adapter_selector();
-    }
+fn main() -> Result<(), EventLoopError> {
+    let settings_path = settings_path();
+    // The paths are saved, and the program can be launched from another directory the next time.
+    let files = env::args_os()
+        .skip(1)
+        .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()))
+        .collect();
     let event_loop = EventLoop::with_user_event().build()?;
-    let keyboard = Rc::new(RefCell::new(HostKeyboard::default()));
-    let app = SharedApp::default();
-    let main_window = Rc::new(OnceCell::new());
-    let interface = eframe::create_native(
-        NAME,
-        options,
-        Box::new({
-            let (app, keyboard) = (app.clone(), keyboard.clone());
-            let main_window = main_window.clone();
-            // The paths are saved, and the program can be launched from another directory the next time.
-            let files = std::env::args_os()
-                .skip(1)
-                .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()))
-                .collect();
-            move |context| {
-                if let Some(window) = context.winit_window() {
-                    let _ = main_window.set(Arc::downgrade(window));
-                }
-                let audio = audio::Audio::new();
-                app.0.replace(Some(App::new(context, renderer, keyboard, audio, files)));
-                Ok(Box::new(app))
-            }
-        }),
-        &event_loop,
-    );
-    event_loop.run_app(&mut Window { interface, app, keyboard, main: main_window.clone() })?;
+    let mut program = Program {
+        settings_path,
+        files,
+        proxy: event_loop.create_proxy(),
+        window_manager: None,
+        error: None,
+        last_save: Instant::now(),
+    };
+    event_loop.run_app(&mut program)?;
 
-    // The GUI library writes why it could not create the window to a log, which the program does not have.
-    if main_window.get().is_none() {
+    if let Some(error) = program.error {
         // Without this, a renderer that does not work could never be changed.
-        let _ = graphics::Choice::load(renderer_path).set(None);
-        let message =
-            "The window could not be created. The driver of the graphics card may be missing.";
+        if let Some(path) = &program.settings_path {
+            let _ = Settings { renderer: None, ..Settings::load(path) }.save(path);
+        }
+        let message = format!(
+            "The window could not be created: {error}.\nThe driver of the graphics card may be missing."
+        );
         let dialog = rfd::MessageDialog::new().set_title(NAME).set_description(message);
         dialog.set_level(rfd::MessageLevel::Error).show();
-        return Err(eframe::Error::AppCreation(message.into()));
+        std::process::exit(1);
     }
     Ok(())
 }

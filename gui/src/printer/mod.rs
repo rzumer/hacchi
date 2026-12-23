@@ -4,7 +4,7 @@
 mod pdf;
 mod sound;
 
-use eframe::egui::{self, pos2, vec2, Color32, Rect, Ui};
+use egui::{pos2, vec2, Color32, Rect, Ui};
 use hacchi::printer::{CharacterSet, FormLength, Mark, Model, Output, Pc8023, Script, Strike};
 pub use sound::Sound;
 use std::collections::BTreeMap;

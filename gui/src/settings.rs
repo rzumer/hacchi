@@ -1,21 +1,34 @@
-//! The settings, which are saved when the program exits, and those that the user changes in the Settings window.
+//! The settings, which are saved in a file, and those that the user changes in the Settings window.
 
+use crate::app::SecondaryWindow;
 use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
-use crate::{crt, keyboard, serial};
+use crate::{crt, files, keyboard, serial};
+use egui::Vec2;
+use egui_winit::WindowSettings;
 use hacchi::disk_unit::Model;
 use hacchi::multimeter::Hp3438a;
 use hacchi::pc8001::{Ieee488Switches, PlotterPort, Ram, SerialRate};
 use hacchi::pcg::Voices;
 use hacchi::{plotter, printer};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use wgpu::Backend;
 use winit::keyboard::KeyCode;
 
-/// The state that is saved when the program exits.
+/// The state of the program that is restored at the next launch.
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The position and the size of the main window.
+    pub placement: Option<WindowSettings>,
+    /// The size that each secondary window had when it was last open.
+    pub window_sizes: BTreeMap<SecondaryWindow, Vec2>,
+    /// The scale of the interface, on top of that of the host.
+    pub zoom: f32,
+    /// The graphics API that draws the windows, or none if the program chooses it.
+    pub renderer: Option<Backend>,
     /// The location of the ROM images.
     pub roms: Vec<PathBuf>,
     /// Whether the pixel aspect ratio of the picture is corrected to that of a monitor, rather than 1:2.
@@ -77,8 +90,20 @@ pub struct Settings {
     pub has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
     pub key_bindings: Vec<(KeyCode, Option<keyboard::Binding>)>,
-    /// The size that each secondary window had when it was last open, by its title.
-    pub window_sizes: Vec<(String, [f32; 2])>,
+}
+
+impl Settings {
+    /// Reads the settings from a file. They are the default ones if there is none, or if it cannot be read.
+    pub fn load(path: &Path) -> Self {
+        let contents = std::fs::read_to_string(path).unwrap_or_default();
+        ron::from_str(&contents).unwrap_or_default()
+    }
+
+    /// Writes the settings in a file. Returns a message for the user if it fails.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let contents = ron::ser::to_string_pretty(self, Default::default());
+        files::write(path, contents.map_err(|error| files::unusable(path, error))?.as_bytes())
+    }
 }
 
 /// A disk that was in a drive when the program exited.
@@ -93,6 +118,10 @@ pub struct SavedDisk {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            placement: None,
+            window_sizes: BTreeMap::new(),
+            zoom: 1.0,
+            renderer: None,
             roms: Vec::new(),
             is_aspect_corrected: true,
             monitor: None,
@@ -128,7 +157,6 @@ impl Default for Settings {
             serial_connections: Default::default(),
             has_keycaps: false,
             key_bindings: Vec::new(),
-            window_sizes: Vec::new(),
         }
     }
 }
@@ -174,5 +202,39 @@ impl SettingsDraft {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::PrinterPort;
+
+    /// The settings are the same once saved and read again, and the default ones without a file or with an invalid one.
+    #[test]
+    fn saved_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.ron");
+        assert_eq!(None, Settings::load(&path).renderer);
+        let settings = Settings {
+            window_sizes: [
+                (SecondaryWindow::Settings, Vec2::new(560.0, 420.5)),
+                (SecondaryWindow::Printer(PrinterPort::DiskUnit), Vec2::new(300.0, 400.0)),
+            ]
+            .into(),
+            zoom: 1.25,
+            renderer: Some(Backend::Dx12),
+            roms: vec!["C:\\ROM\\漢字.rom".into()],
+            key_bindings: vec![(KeyCode::KeyA, Some(((1, 2), true))), (KeyCode::KeyB, None)],
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(settings.window_sizes, loaded.window_sizes);
+        assert_eq!((1.25, Some(Backend::Dx12)), (loaded.zoom, loaded.renderer));
+        assert_eq!((settings.roms, settings.key_bindings), (loaded.roms, loaded.key_bindings));
+
+        std::fs::write(&path, "(zoom: 2.0").unwrap();
+        assert_eq!(1.0, Settings::load(&path).zoom);
     }
 }

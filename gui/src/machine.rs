@@ -14,10 +14,11 @@ use hacchi::printer::{self, Output, Pc8023};
 use hacchi::serial::Link;
 use hacchi::speaker::Speaker;
 use hacchi::tape::Recorder;
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 /// The printer ports that a printer can be connected to.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum PrinterPort {
     Machine,
     DiskUnit,

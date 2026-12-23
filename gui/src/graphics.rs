@@ -1,15 +1,9 @@
 //! The graphics API that draws the windows, which the user calls the renderer.
-//!
-//! The interface needs it before it reads the settings, so the choice of the user is saved in a file of its own, and
-//! takes effect when the program is launched again.
 
-use crate::files;
-use eframe::egui::Ui;
-use eframe::egui_wgpu::{NativeAdapterSelectorMethod, RenderState};
-use eframe::wgpu::{Adapter, Backend, DeviceType, Surface};
-use std::fs;
-use std::path::PathBuf;
+use egui::Ui;
+use egui_wgpu::{NativeAdapterSelectorMethod, RenderState};
 use std::sync::Arc;
+use wgpu::{Adapter, Backend, DeviceType, Surface};
 
 /// The name that a graphics API has in the menu.
 fn name(api: Backend) -> &'static str {
@@ -22,13 +16,11 @@ fn name(api: Backend) -> &'static str {
     }
 }
 
-/// The graphics API that the user has chosen.
+/// The graphics API that the user has chosen, which draws the windows from the next launch.
 #[derive(Default)]
 pub struct Choice {
-    /// The file that holds the choice, if the host has a directory for it.
-    path: Option<PathBuf>,
     /// The API, or none if the program chooses it.
-    api: Option<Backend>,
+    pub api: Option<Backend>,
     /// The choice that the program was launched with.
     launch_api: Option<Backend>,
     /// The APIs that can draw on this host.
@@ -38,52 +30,33 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// Reads the choice from a file, if it was made.
-    pub fn load(path: Option<PathBuf>) -> Self {
-        let saved = path.as_ref().and_then(|path| fs::read_to_string(path).ok());
-        let api = Backend::ALL.into_iter().find(|api| saved.as_deref() == Some(api.to_str()));
-        Self { path, api, launch_api: api, ..Self::default() }
-    }
-
-    /// Changes the choice, and saves it.
-    pub fn set(&mut self, api: Option<Backend>) -> Result<(), String> {
-        self.api = api;
-        let Some(path) = &self.path else { return Ok(()) };
-        files::write(path, api.map_or("", Backend::to_str).as_bytes())
-    }
-
-    /// Returns what selects the graphics card for the interface, unless it is left to the interface.
-    pub fn adapter_selector(&self) -> Option<NativeAdapterSelectorMethod> {
-        let api = self.api?;
-        Some(Arc::new(move |adapters, surface| select_adapter(api, adapters, surface)))
-    }
-
-    /// Takes note of what draws the windows, and of what could.
-    pub fn set_state(&mut self, state: &RenderState) {
+    /// Takes note of the API that the program was launched with, of what draws the windows, and of what could.
+    pub fn new(api: Option<Backend>, state: &RenderState) -> Self {
         let apis: Vec<_> =
             state.available_adapters.iter().map(|adapter| adapter.get_info().backend).collect();
-        self.available = Backend::ALL.into_iter().filter(|api| apis.contains(api)).collect();
+        let available = Backend::ALL.into_iter().filter(|api| apis.contains(api)).collect();
         let info = state.adapter.get_info();
-        self.current = format!("{} on {}", name(info.backend), info.name);
+        let current = format!("{} on {}", name(info.backend), info.name);
+        Self { api, launch_api: api, available, current }
     }
 
-    /// Shows the choices, and saves the one that the user makes.
-    pub fn show(&mut self, ui: &mut Ui) -> Result<(), String> {
-        let mut api = self.api;
-        ui.radio_value(&mut api, None, "Automatic");
+    /// Shows the choices.
+    pub fn show(&mut self, ui: &mut Ui) {
+        ui.radio_value(&mut self.api, None, "Automatic");
         for available in &self.available {
-            ui.radio_value(&mut api, Some(*available), name(*available));
+            ui.radio_value(&mut self.api, Some(*available), name(*available));
         }
         ui.separator();
         ui.weak(format!("In use: {}", self.current));
-        if api != self.launch_api {
+        if self.api != self.launch_api {
             ui.weak("The change takes effect at the next launch.");
         }
-        if api == self.api {
-            return Ok(());
-        }
-        self.set(api)
     }
+}
+
+/// Returns what selects the graphics card that draws through the given API.
+pub fn adapter_selector(api: Backend) -> NativeAdapterSelectorMethod {
+    Arc::new(move |adapters, surface| select_adapter(api, adapters, surface))
 }
 
 /// Returns the fastest graphics card that can draw through the given API, or through another one if none can.
@@ -112,28 +85,14 @@ fn select_adapter(
 mod tests {
     use super::*;
 
-    /// The choice is still there when the program is launched again, until it is left to the program.
-    #[test]
-    fn saved_choice() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("renderer");
-        let load = || Choice::load(Some(path.clone()));
-        assert_eq!(None, load().api);
-        load().set(Some(Backend::Dx12)).unwrap();
-        assert_eq!(Some(Backend::Dx12), load().api);
-        load().set(None).unwrap();
-        assert_eq!(None, load().api);
-    }
-
     /// An API that no graphics card supports does not keep the program from starting.
     #[test]
     fn unavailable_api() {
-        let mut descriptor = eframe::wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = eframe::wgpu::Backends::NOOP;
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::NOOP;
         descriptor.backend_options.noop.enable = true;
-        let instance = eframe::wgpu::Instance::new(descriptor);
-        let adapters =
-            pollster::block_on(instance.enumerate_adapters(eframe::wgpu::Backends::all()));
+        let instance = wgpu::Instance::new(descriptor);
+        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         let adapter = select_adapter(Backend::Vulkan, &adapters, None).unwrap();
         assert_eq!(Backend::Noop, adapter.get_info().backend);
         assert!(select_adapter(Backend::Vulkan, &[], None).is_err());

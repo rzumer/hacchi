@@ -15,24 +15,31 @@ doc = false
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }
 cpal = "0.18.2"
+egui = { version = "0.38", default-features = false, features = ["default_fonts", "serde"] }
+egui-wgpu = { version = "0.38", features = ["wayland", "winit", "x11"] }
 flate2 = "1.1"
 hacchi = { path = "..", features = ["state"] }
 hound = "3.5"
 pollster = "1.0"
 rfd = "0.18"
+ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
-# This must be the version that eframe depends on.
+# These must be the versions that egui depends on.
+wgpu = { version = "30.0", features = ["serde"] }
 winit = { version = "0.30", default-features = false, features = ["serde"] }
 
-[dependencies.eframe]
+[dependencies.egui-winit]
 version = "0.38"
 default-features = false
-features = ["accesskit", "default_fonts", "persistence", "wayland", "wgpu", "x11"]
+features = ["accesskit", "serde", "wayland", "x11"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-egui_kittest = { version = "0.38", features = ["eframe"] }
+egui_kittest = "0.38"
 tempfile = "3"
-# The version that eframe depends on, whose noop backend checks what it is told to draw without a graphics card.
+# The noop backend checks what it is told to draw without a graphics card.
 wgpu = { version = "30.0", default-features = false, features = ["noop"] }
 
 [lints]
