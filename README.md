@@ -40,6 +40,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `fdc` | µPD765A floppy disk controller |
 | `ieee488` | Lines of the IEEE-488 bus |
 | `monitor` | Color monitor |
+| `multimeter` | HP 3438A multimeter |
 | `pc8001` | PC-8001 main board and expansion units |
 | `pic` | µPB8214 interrupt controller |
 | `plotter` | WX4671 pen plotter |
