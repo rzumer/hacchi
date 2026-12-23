@@ -6,8 +6,8 @@ use hacchi::clock;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::multimeter::Hp3438a;
 use hacchi::pc8001::{
-    Configuration, ExpansionUnit, Ieee488Switches, Keyboard, Pc8001, PlotterPort, SerialRate,
-    CPU_FREQUENCY, ROM_SOCKETS, SAMPLE_RATE,
+    Configuration, ExpansionUnit, Ieee488Switches, Pc8001, PlotterPort, SerialRate, CPU_FREQUENCY,
+    ROM_SOCKETS, SAMPLE_RATE,
 };
 use hacchi::plotter::{Mode, Wx4671};
 use hacchi::printer::{self, Output, Pc8023};
@@ -37,7 +37,7 @@ pub enum PrinterSwitch {
 
 /// A machine that runs at its original speed.
 pub struct Machine {
-    pc8001: Pc8001,
+    pub pc8001: Pc8001,
     last_update: Instant,
     /// The duration by which the machine is late. It can be negative, since the machine runs for whole frames.
     delay: f64,
@@ -150,25 +150,10 @@ impl Machine {
         self.recorder_speaker.set_sample_rate(sample_rate.into());
     }
 
-    /// Removes and returns the samples of the speaker since the last call.
-    pub fn take_samples(&mut self) -> Vec<f32> {
-        self.pc8001.speaker().take_samples()
-    }
-
     /// Removes and returns the samples of the speaker of the cassette recorder since the last call, which have the same
     /// times as those of the machine. The recorder is silent unless it plays a tape.
     pub fn take_recorder_samples(&mut self) -> Vec<f32> {
         self.recorder_speaker.take_samples()
-    }
-
-    /// Returns whether the machine lets the motor of the cassette recorder run.
-    pub fn is_tape_motor_on(&self) -> bool {
-        self.pc8001.is_tape_motor_on()
-    }
-
-    /// Returns the state of the machine, which does not include the contents of its ROMs.
-    pub fn save_state(&mut self) -> Vec<u8> {
-        self.pc8001.save_state()
     }
 
     /// Restores a state that was saved with the same ROMs. Its printers take the place of those that are connected.
@@ -227,11 +212,6 @@ impl Machine {
         }
     }
 
-    /// Returns the disk unit, if one is connected to the expansion unit of the machine.
-    pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
-        self.pc8001.disk_unit()
-    }
-
     /// Takes the peripherals that have a power supply of their own from the machine that this one takes the place of.
     /// They stay turned on in the meantime. The disk unit is only kept if this machine has an expansion unit.
     pub fn take_peripherals(&mut self, mut other: Self) {
@@ -274,7 +254,7 @@ impl Machine {
                 && unit.model() == model
                 && unit.has_expansion() == has_expansion
         };
-        if self.disk_unit().is_some_and(is_same) {
+        if self.pc8001.disk_unit().is_some_and(is_same) {
             return;
         }
         let mut unit = Pc8031::new(firmware, model, has_expansion);
@@ -304,7 +284,7 @@ impl Machine {
         if self.printer_configuration(PrinterPort::DiskUnit) == configuration {
             return;
         }
-        let Some(unit) = self.disk_unit() else { return };
+        let Some(unit) = self.pc8001.disk_unit() else { return };
         unit.disconnect_printer();
         if let Some(configuration) = configuration {
             unit.connect_printer(Pc8023::new(configuration));
@@ -328,7 +308,7 @@ impl Machine {
     /// Connects the plotter to a port, or disconnects it if there is none. It stays turned on when it goes from one
     /// port to the other, but is turned off and on to change its mode.
     pub fn set_plotter(&mut self, port: Option<PlotterPort>, mode: Mode) {
-        let is_same_mode = self.plotter().is_none_or(|plotter| plotter.mode() == mode);
+        let is_same_mode = self.pc8001.plotter().is_none_or(|plotter| plotter.mode() == mode);
         if self.pc8001.plotter_port() == port && is_same_mode {
             return;
         }
@@ -339,31 +319,16 @@ impl Machine {
         }
     }
 
-    /// Returns the port that the plotter is connected to, if any.
-    pub fn plotter_port(&self) -> Option<PlotterPort> {
-        self.pc8001.plotter_port()
-    }
-
-    /// Returns the plotter, if it is connected.
-    pub fn plotter(&mut self) -> Option<&mut Wx4671> {
-        self.pc8001.plotter()
-    }
-
     /// Connects a multimeter with the given address, which only works if the machine has a PC-8011, or disconnects it if
     /// there is none. A change of address replaces it with a new one.
     pub fn set_multimeter(&mut self, address: Option<u8>) {
-        if self.multimeter().map(|multimeter| multimeter.address()) == address {
+        if self.pc8001.multimeter().map(|multimeter| multimeter.address()) == address {
             return;
         }
         self.pc8001.disconnect_multimeter();
         if let Some(address) = address {
             self.pc8001.connect_multimeter(Hp3438a::new(address));
         }
-    }
-
-    /// Returns the multimeter, if it is connected.
-    pub fn multimeter(&mut self) -> Option<&mut Hp3438a> {
-        self.pc8001.multimeter()
     }
 
     /// Returns the address and the mode of the IEEE-488 interface, if the machine has a PC-8011.
@@ -442,16 +407,6 @@ impl Machine {
                 }
             }
         }
-    }
-
-    /// Returns the color of each dot of the picture.
-    pub fn picture(&self) -> &[u8] {
-        self.pc8001.monitor().picture()
-    }
-
-    /// Changes the state of all the keys.
-    pub fn set_keyboard(&mut self, keyboard: Keyboard) {
-        *self.pc8001.keyboard() = keyboard;
     }
 
     /// Presses the reset button, then releases it.
@@ -584,26 +539,26 @@ mod tests {
             recorder.set_mode(Mode::Play);
             // The power-on reset of the machine takes most of the first tenth of a second.
             machine.run_until(start + Duration::from_millis(100), Some(&mut recorder));
-            machine.take_samples();
+            machine.pc8001.speaker().take_samples();
             machine.take_recorder_samples();
             let position = recorder.position();
             let mut periods = 0;
             for time in (120..=200).step_by(20) {
                 machine.run_until(start + Duration::from_millis(time), Some(&mut recorder));
                 let samples = machine.take_recorder_samples();
-                assert_eq!(machine.take_samples().len(), samples.len());
+                assert_eq!(machine.pc8001.speaker().take_samples().len(), samples.len());
                 periods +=
                     samples.windows(2).filter(|pair| pair[0] < 0.5 && pair[1] >= 0.5).count();
             }
             let expected_periods = (recorder.position() - position) / (2 * half_period);
             assert!(expected_periods.abs_diff(periods as u64) <= 5, "{periods}");
             assert_eq!(expected_position, periods > 100);
-            assert_eq!(expected_position, machine.is_tape_motor_on());
+            assert_eq!(expected_position, machine.pc8001.is_tape_motor_on());
 
             // The samples keep the same times without a recorder, which is then silent.
             machine.run_until(start + Duration::from_millis(300), None);
             let samples = machine.take_recorder_samples();
-            assert_eq!(machine.take_samples().len(), samples.len());
+            assert_eq!(machine.pc8001.speaker().take_samples().len(), samples.len());
             assert!(samples[1..].iter().all(|sample| *sample == 0.0));
         }
     }
