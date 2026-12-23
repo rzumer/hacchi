@@ -14,6 +14,7 @@
 //! The lines that devices drive have pull-up resistors (IC5, p. 2), so they are inactive when nothing is connected.
 
 mod disk_port;
+mod ieee488;
 mod interrupts;
 mod pc8011;
 mod pc8012;
@@ -23,6 +24,7 @@ mod ram_card;
 use crate::cpu::io::Outputs;
 
 pub use disk_port::DiskPort;
+pub use ieee488::Ieee488Switches;
 pub use pc8011::{
     ParallelInputs, ParallelOutputs, Pc8011, ResetMode as Pc8011ResetMode,
     MAX_MEMORY_PACKS as PC8011_MAX_MEMORY_PACKS, PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE,

@@ -7,6 +7,7 @@ pub mod disk;
 pub mod disk_unit;
 pub mod dma;
 pub mod fdc;
+pub mod ieee488;
 pub mod monitor;
 pub mod pc8001;
 pub mod pic;
