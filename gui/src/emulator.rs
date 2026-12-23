@@ -36,7 +36,7 @@ pub struct Emulator {
     /// The machine, once its ROM images are open.
     pub machine: Option<Machine>,
     /// The hardware of the machine that stays the same while it runs.
-    configuration: Configuration,
+    pub configuration: Configuration,
     /// The unit on the expansion bus that the user has chosen, and what each of the other ones contains if it is
     /// chosen again.
     expansion: ExpansionChoice,
@@ -60,7 +60,11 @@ pub struct Emulator {
     /// The volume of the sound of the tapes in percent, and its last sample, for the filter that rounds it.
     pub tape_volume: u8,
     last_tape_sample: f32,
+    /// The volume of the PCG-8100 in percent.
+    pub pcg_volume: u8,
     pub cassette: Cassette,
+    /// Whether the switch on the front of the PCG-8100 is on. It keeps its position while the unit is not connected.
+    pub is_pcg_switch_on: bool,
     /// The image of the disk in each drive of the disk unit.
     pub disk_images: [disks::Image; MAX_DRIVES],
     /// How much light the lamp of each drive gave during the last frame, from 0 to 1.
@@ -91,7 +95,7 @@ impl Emulator {
         let configuration = Configuration {
             ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
             expansion: settings.expansion.expansion(&roms),
-            pcg: None,
+            pcg: settings.pcg,
         };
         let printer_sounds =
             audio.as_ref().map(|audio| [(); 2].map(|()| Sound::new(audio.sample_rate())));
@@ -131,7 +135,9 @@ impl Emulator {
             drive_sounds,
             tape_volume: settings.tape_volume,
             last_tape_sample: 0.0,
+            pcg_volume: settings.pcg_volume,
             cassette: Cassette::default(),
+            is_pcg_switch_on: settings.is_pcg_switch_on,
             disk_images: Default::default(),
             lamp_levels: [0.0; MAX_DRIVES],
             last_autosave_check: Instant::now(),
@@ -149,6 +155,7 @@ impl Emulator {
             printer_volume: self.printer_volume,
             drive_volume: self.drive_volume,
             tape_volume: self.tape_volume,
+            pcg_volume: self.pcg_volume,
             has_printer: self.peripherals.has_printer,
             printer: self.peripherals.printer,
             plotter: self.peripherals.plotter,
@@ -156,6 +163,8 @@ impl Emulator {
             has_multimeter: self.peripherals.has_multimeter,
             multimeter_address: self.peripherals.multimeter_address,
             ieee488_switches: self.peripherals.ieee488_switches,
+            pcg: self.configuration.pcg,
+            is_pcg_switch_on: self.is_pcg_switch_on,
             has_cassette: self.peripherals.has_cassette,
             has_32_kb: self.configuration.ram == Ram::Kb32,
             expansion: self.expansion,
@@ -185,6 +194,7 @@ impl Emulator {
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
             ram: self.configuration.ram,
             expansion: self.expansion,
+            pcg: self.configuration.pcg,
             peripherals: self.peripherals,
         }
     }
@@ -420,7 +430,7 @@ impl Emulator {
         Configuration {
             ram: draft.ram,
             expansion: draft.expansion.expansion(&self.roms),
-            pcg: None,
+            pcg: draft.pcg,
         }
     }
 
@@ -462,6 +472,8 @@ impl Emulator {
         }
         let switches = machine.ieee488_switches();
         peripherals.ieee488_switches = switches.unwrap_or(peripherals.ieee488_switches);
+        self.is_pcg_switch_on =
+            machine.pc8001.pcg().map_or(self.is_pcg_switch_on, |pcg| pcg.is_switch_on());
         peripherals.has_disk_unit = machine.pc8001.disk_unit().is_some();
         if let Some(unit) = machine.pc8001.disk_unit() {
             peripherals.disk_unit_model = unit.model();
@@ -626,6 +638,9 @@ impl Emulator {
 
         let machine = self.machine.as_mut()?;
         *machine.pc8001.keyboard() = keyboard;
+        if let Some(pcg) = machine.pc8001.pcg() {
+            pcg.set_switch(self.is_pcg_switch_on);
+        }
         let now = Instant::now();
         if self.is_paused {
             machine.pause_until(now);
@@ -644,10 +659,17 @@ impl Emulator {
         }
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
         let mut samples = machine.pc8001.speaker().take_samples();
-        // The same goes for the speaker of the cassette recorder, and for the disk unit and its step pulses.
+        // The same goes for the speakers of the PCG-8100 and of the cassette recorder, and for the disk unit and its
+        // step pulses.
+        let pcg_samples =
+            machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
         let tape_samples = machine.take_recorder_samples();
         let pulses = machine.pc8001.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
+            let pcg_volume = f32::from(self.pcg_volume) / 100.0;
+            for (sample, pcg_sample) in samples.iter_mut().zip(pcg_samples) {
+                *sample += pcg_volume * pcg_sample;
+            }
             if self.printer_volume > 0 {
                 let volume = f32::from(self.printer_volume) / 100.0;
                 for (port, sound) in
@@ -737,6 +759,7 @@ mod tests {
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::SerialRate;
     use hacchi::pc8001::{Ieee488Switches, PlotterPort};
+    use hacchi::pcg::Voices;
     use hacchi::plotter::Mode;
     use hacchi::printer::Country;
     use tempfile::{tempdir, TempDir};
@@ -786,6 +809,7 @@ mod tests {
         draft.expansion.unit = ExpansionUnit::Pc8013;
         draft.expansion.pc8013 = IoUnitChoice { ram_cards: 3 };
         draft.expansion.pc8011.memory_packs = 2;
+        draft.pcg = Some(Voices::Three);
         draft.peripherals = Peripherals {
             has_printer: true,
             printer: printer::Model::Pc8023A_C.into(),
@@ -808,13 +832,16 @@ mod tests {
         assert!(emulator.apply_settings(&draft));
         emulator.drive_volume = 50;
         emulator.tape_volume = 25;
+        emulator.pcg_volume = 100;
+        emulator.is_pcg_switch_on = true;
 
         let settings = emulator.settings();
         let mut other = Emulator::new(&settings, None);
         other.open_files(settings.roms);
         assert!(other.machine.is_some() && other.error.is_none());
         assert_eq!(draft, other.settings_draft());
-        assert_eq!((50, 25), (other.drive_volume, other.tape_volume));
+        assert_eq!((50, 25, 100), (other.drive_volume, other.tape_volume, other.pcg_volume));
+        assert!(other.is_pcg_switch_on);
     }
 
     /// A state restores the machine in another emulator, with its printer, the configuration of the printer, and the
@@ -1051,6 +1078,33 @@ mod tests {
         emulator.load_state(&path);
         assert_eq!(1.5, emulator.multimeter().unwrap().input);
         assert_eq!(draft, emulator.settings_draft());
+    }
+
+    /// The machine starts again when a PCG-8100 is connected. Its switch stays as it is when the machine is powered on
+    /// again, and is part of the state.
+    #[test]
+    fn pcg() {
+        let directory = tempdir().unwrap();
+        let mut emulator = self::emulator(&directory);
+        emulator.is_turbo = true;
+        let mut draft = emulator.settings_draft();
+        draft.pcg = Some(Voices::One);
+        assert!(emulator.is_restarted_by(&draft) && emulator.configuration.pcg.is_none());
+        assert!(emulator.apply_settings(&draft));
+        assert!(emulator.configuration.pcg.is_some());
+
+        emulator.is_pcg_switch_on = true;
+        for _ in 0..2 {
+            assert_eq!(Some(true), emulator.run(Keyboard::default()));
+            assert!(emulator.machine.as_mut().unwrap().pc8001.pcg().unwrap().is_switch_on());
+            emulator.power_on();
+        }
+        emulator.run(Keyboard::default());
+        let path = directory.path().join("machine.state");
+        std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
+        emulator.is_pcg_switch_on = false;
+        emulator.load_state(&path);
+        assert!(emulator.error.is_none() && emulator.is_pcg_switch_on);
     }
 
     /// A disk unit is connected to the expansion unit once its firmware is chosen, and stays as it is when the machine

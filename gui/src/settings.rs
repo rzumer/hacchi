@@ -6,6 +6,7 @@ use crate::{crt, keyboard, serial};
 use hacchi::disk_unit::Model;
 use hacchi::multimeter::Hp3438a;
 use hacchi::pc8001::{Ieee488Switches, PlotterPort, Ram, SerialRate};
+use hacchi::pcg::Voices;
 use hacchi::{plotter, printer};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -29,6 +30,9 @@ pub struct Settings {
     pub drive_volume: u8,
     /// The volume of the sound of the tapes in percent, which is 0 if it is left out.
     pub tape_volume: u8,
+    /// The volume of the PCG-8100 in percent, which has its own amplifier and volume control. A voice is as loud as the
+    /// speaker of the machine at 100%.
+    pub pcg_volume: u8,
     /// Whether a printer is connected to the machine, and its configuration.
     pub has_printer: bool,
     pub printer: printer::Configuration,
@@ -40,6 +44,9 @@ pub struct Settings {
     pub multimeter_address: u8,
     /// The address and the mode of the interface itself.
     pub ieee488_switches: Ieee488Switches,
+    /// The number of voices of the PCG-8100, if one is connected, and whether the switch on its front is on.
+    pub pcg: Option<Voices>,
+    pub is_pcg_switch_on: bool,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
     /// Whether the machine has 32 KB of RAM, rather than 16 KB.
@@ -93,6 +100,8 @@ impl Default for Settings {
             printer_volume: 0,
             drive_volume: 100,
             tape_volume: 0,
+            // The three voices together do not reach the highest level of the output device at this volume.
+            pcg_volume: 50,
             has_printer: false,
             printer: Default::default(),
             plotter: None,
@@ -100,6 +109,8 @@ impl Default for Settings {
             has_multimeter: false,
             multimeter_address: Hp3438a::default().address(),
             ieee488_switches: Default::default(),
+            pcg: None,
+            is_pcg_switch_on: false,
             has_cassette: false,
             has_32_kb: false,
             expansion: Default::default(),
@@ -149,6 +160,7 @@ pub struct SettingsDraft {
     pub rom_paths: [String; 6],
     pub ram: Ram,
     pub expansion: ExpansionChoice,
+    pub pcg: Option<Voices>,
     pub peripherals: Peripherals,
 }
 

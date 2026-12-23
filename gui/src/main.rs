@@ -18,6 +18,7 @@ mod keyboard;
 mod keycaps;
 mod machine;
 mod multimeter;
+mod pcg;
 mod plotter;
 mod printer;
 mod roms;

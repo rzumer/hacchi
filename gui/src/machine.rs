@@ -147,6 +147,9 @@ impl Machine {
     /// Sets the number of samples per second of the sound.
     pub fn set_sample_rate(&mut self, sample_rate: u32) {
         self.pc8001.speaker().set_sample_rate(sample_rate.into());
+        if let Some(pcg) = self.pc8001.pcg() {
+            pcg.speaker().set_sample_rate(sample_rate.into());
+        }
         self.recorder_speaker.set_sample_rate(sample_rate.into());
     }
 

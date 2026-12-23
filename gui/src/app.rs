@@ -11,6 +11,7 @@ use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
 use crate::multimeter;
+use crate::pcg;
 use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
 use crate::roms::Kind;
@@ -372,10 +373,12 @@ impl App {
                 });
                 let has_sound = self.emulator.has_audio() && !self.emulator.is_muted;
                 let has_drive_sound = has_sound && self.emulator.has_drive_sounds();
+                let has_pcg_sound = has_sound && self.emulator.configuration.pcg.is_some();
                 let sounds = [
                     ("Printer sound", has_sound, &mut self.emulator.printer_volume),
                     ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
                     ("Tape sound", has_sound, &mut self.emulator.tape_volume),
+                    ("PCG-8100 sound", has_pcg_sound, &mut self.emulator.pcg_volume),
                 ];
                 for (name, is_enabled, volume) in sounds {
                     ui.add_enabled_ui(is_enabled, |ui| {
@@ -443,6 +446,9 @@ impl App {
                         focus_window(ui.ctx(), "Multimeter");
                         self.is_multimeter_window_open = true;
                     }
+                });
+                ui.add_enabled_ui(self.emulator.configuration.pcg.is_some(), |ui| {
+                    ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
                 });
                 ui.add_enabled_ui(self.emulator.has_cassette(), |ui| {
                     if ui.button("Show the cassette recorder…").clicked() {
@@ -653,6 +659,7 @@ impl App {
                 configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
                 plotter::show_setting(ui, &mut draft);
                 multimeter::show_setting(ui, &mut draft);
+                pcg::show_setting(ui, &mut draft);
                 let peripherals = &mut draft.peripherals;
                 ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
                 ui.horizontal(|ui| match missing {
@@ -1546,6 +1553,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
+    use hacchi::pcg::Voices;
     use std::io::{Seek, Write};
     use tempfile::NamedTempFile;
 
@@ -1855,6 +1863,28 @@ mod tests {
         click(&mut window, "Peripherals");
         click(&mut window, "Show the multimeter…");
         window.get_by_label("LISTEN");
+    }
+
+    /// The switch of the PCG-8100 can be used from the menu once the unit is connected.
+    #[test]
+    fn pcg() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        for is_connected in [false, true] {
+            click(&mut window, "Peripherals");
+            click(&mut window, "PCG-8100 switch");
+            assert_eq!(is_connected, window.state().emulator.is_pcg_switch_on);
+            if is_connected {
+                break;
+            }
+            window.state_mut().open_settings(&egui::Context::default());
+            window.run_steps(5);
+            window.get_by_label("PCG-8100").scroll_to_me();
+            window.run_steps(30);
+            click(&mut window, "PCG-8100");
+            click(&mut window, "1 voice");
+            click(&mut window, "OK");
+            assert_eq!(Some(Voices::One), window.state().emulator.settings_draft().pcg);
+        }
     }
 
     /// The Settings window only changes the machine once its settings are accepted, and stays open if a ROM image
