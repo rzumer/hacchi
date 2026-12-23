@@ -440,7 +440,7 @@ fn n_basic_tape_image() {
 #[ignore]
 #[test]
 fn n_basic_tape_recording() {
-    use hacchi::tape::{Mode, Recorder, Tape};
+    use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 
     let mut machine = boot();
     type_text(&mut machine, "10 print 6*7\n");
@@ -451,7 +451,7 @@ fn n_basic_tape_recording() {
 
     for sample_rate in [44100, 11025] {
         let recording = recorder.tape().to_wav(sample_rate);
-        let mut recorder = Recorder::new(Tape::from_wav(&recording).unwrap());
+        let mut recorder = Recorder::new(Tape::from_wav(&recording, NORMAL_LOAD_LEVEL).unwrap());
         recorder.set_mode(Mode::Play);
         let mut machine = boot();
         type_text(&mut machine, "cload \"abc\"");

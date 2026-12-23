@@ -24,7 +24,7 @@ use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{monochrome_level, Pc8011ResetMode, Ram, SerialRate, RAM_CARD_BANKS};
 use hacchi::printer::{self, Country, FormLength};
-use hacchi::tape::Mode;
+use hacchi::tape::{Mode, MAX_LOAD_LEVEL};
 use rfd::{AsyncFileDialog, FileHandle};
 use std::cell::RefCell;
 use std::future::Future;
@@ -865,7 +865,7 @@ impl App {
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let is_open = self.is_cassette_window_open && self.emulator.has_cassette();
-        const SIZE: Vec2 = vec2(360.0, 110.0);
+        const SIZE: Vec2 = vec2(360.0, 135.0);
         let is_open = self.show_window(ctx, "Cassette recorder", SIZE, SIZE, is_open, |app, ui| {
             let emulator = &mut app.emulator;
             ui.horizontal(|ui| {
@@ -909,6 +909,14 @@ impl App {
                     }
                 }
             });
+            let is_adjustable = emulator.cassette.is_load_level_adjustable();
+            let level = &mut emulator.cassette.load_level;
+            let slider = egui::Slider::new(level, 0..=MAX_LOAD_LEVEL).text("Load level");
+            let slider = ui.add_enabled(is_adjustable, slider);
+            // A long recording takes about a second to read again, so this waits until the slider is released.
+            if slider.drag_stopped() || slider.changed() && !slider.dragged() {
+                emulator.error = emulator.cassette.apply_load_level().err();
+            }
             let (position, duration) = emulator.cassette.times();
             let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
             // The tape only moves while the machine lets the motor run, which N-BASIC does from the start until its
