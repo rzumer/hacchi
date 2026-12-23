@@ -44,7 +44,7 @@ harness = false
 workspace = true
 
 [workspace]
-members = ["gui"]
+members = ["gui", "tools/8tx"]
 
 [workspace.lints.clippy]
 # This is reported for fields that are set through `Deref`, which an initializer cannot do.

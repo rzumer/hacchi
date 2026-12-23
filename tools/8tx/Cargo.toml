@@ -1,0 +1,18 @@
+[package]
+# The name of a package cannot start with a digit.
+name = "hacchi-8tx"
+version = "0.1.0"
+authors = ["Raphaël Zumer <rzumer@tebako.net>"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.91"
+
+[[bin]]
+name = "8tx"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
