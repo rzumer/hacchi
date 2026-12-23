@@ -153,60 +153,72 @@ impl Tape {
 
     /// Splits the signal into areas, which are runs of bytes, of either tone, and of silence.
     ///
-    /// The signal is read like the PC-8001 does: an interval of less than 1.5 ticks between two changes is a 1, and a
-    /// longer one is a 0, as long as it is shorter than 2.5 ticks.
+    /// The signal is read like the PC-8001 does. It measures the interval between two changes with a counter that has 16
+    /// periods per tick. An interval of less than 24 periods is a 1, and a longer one is a 0. The receive clock of the
+    /// 8251 is derived from this counter, with a cycle every 8 periods, so it follows the speed of the tape. An interval
+    /// of 64 periods or more is silence.
     fn areas(&self) -> Vec<Area> {
-        // What each tick carries, as in `from_areas`.
-        let mut ticks: Vec<Option<bool>> = vec![];
+        const COUNTER_PERIOD: u64 = Tape::TICK / 16;
+        const BIT_CLOCKS: usize = 2 * Tape::BIT_TICKS;
+
+        // The tone during each cycle of the receive clock, if there is one, and whether the 8251 receives a 1 then. The
+        // length of an interval is only known at its end, so the 8251 receives its data during the next one.
+        let (mut tones, mut data) = (vec![], vec![]);
+        let mut time = 0;
+        let mut is_last_mark = true;
         for interval in &self.intervals {
-            let length = ((interval + Self::TICK / 2) / Self::TICK) as usize;
-            let tick = match length {
-                0 | 1 => Some(true),
-                2 => Some(false),
+            let start = time / COUNTER_PERIOD;
+            time += interval;
+            let count = time / COUNTER_PERIOD - start;
+            let tone = match count {
+                0..24 => Some(true),
+                24..64 => Some(false),
                 _ => None,
             };
-            ticks.extend(std::iter::repeat_n(tick, length));
+            // The clock rises in the middle of its cycles.
+            let cycles = (count as usize + 4) / 8;
+            tones.extend(std::iter::repeat_n(tone, cycles));
+            data.extend(std::iter::repeat_n(is_last_mark, cycles));
+            is_last_mark = tone == Some(true);
         }
 
         let mut areas = vec![];
         let mut position = 0;
-        while position < ticks.len() {
-            let tick = ticks[position];
-            // A byte begins with a start bit after a 1, and ends with stop bits.
-            let is_start = tick == Some(false) && position > 0 && ticks[position - 1] == Some(true);
-            let byte = is_start.then(|| Self::byte_at(&ticks[position..])).flatten();
-            if let Some(byte) = byte {
+        while position < tones.len() {
+            let tone = tones[position];
+            // A byte begins with a start bit after a 1. Each bit is read in its middle, and the first stop bit must be
+            // a 1.
+            let is_start = tone == Some(false) && position > 0 && tones[position - 1] == Some(true);
+            let delay = data[position..].iter().take_while(|is_mark| **is_mark).count();
+            let middle = |bit: usize| position + delay + bit * BIT_CLOCKS + BIT_CLOCKS / 2;
+            let is_mark = |bit: usize| data.get(middle(bit)) == Some(&true);
+            if is_start && !is_mark(0) && is_mark(9) {
+                let byte = (0..8).fold(0, |byte, bit| byte | u8::from(is_mark(bit + 1)) << bit);
                 match areas.last_mut() {
                     Some(Area::Data(bytes)) => bytes.push(byte),
                     _ => areas.push(Area::Data(vec![byte])),
                 }
-                position += Self::BYTE_TICKS;
+                // The next start bit can come a little before or after the end of the second stop bit.
+                let mut stop_bits = tones.iter().skip(middle(9)).take(2 * BIT_CLOCKS);
+                position = match stop_bits.position(|tone| *tone != Some(true)) {
+                    Some(length) => middle(9) + length,
+                    None => position + 11 * BIT_CLOCKS,
+                };
                 continue;
             }
 
             // Anything else is a tone or silence, which lasts for as long as it does not change.
-            let length = ticks[position..].iter().take_while(|other| **other == tick).count();
-            areas.push(match tick {
-                None => Area::Blank(length as u32),
-                Some(false) => Area::Space(length as u32),
-                Some(true) => Area::Mark(length as u32),
+            let length = tones[position..].iter().take_while(|other| **other == tone).count();
+            let ticks = length.div_ceil(2) as u32;
+            areas.push(match tone {
+                None => Area::Blank(ticks),
+                Some(false) => Area::Space(ticks),
+                Some(true) => Area::Mark(ticks),
             });
             position += length;
         }
 
         areas
-    }
-
-    /// Returns the byte that begins with the given ticks, if they make a start bit, 8 data bits and 2 stop bits. Each
-    /// bit is read in its middle.
-    fn byte_at(ticks: &[Option<bool>]) -> Option<u8> {
-        let bit = |index: usize| {
-            ticks.get(index * Self::BIT_TICKS + Self::BIT_TICKS / 2).copied().flatten()
-        };
-        let is_framed = !bit(0)? && bit(9)? && bit(10)?;
-        let byte =
-            (0..8).try_fold(0, |byte, index| Some(byte | u8::from(bit(index + 1)?) << index))?;
-        is_framed.then_some(byte)
     }
 }
 
@@ -446,6 +458,35 @@ mod tests {
     fn areas_from_signal() {
         let tape = Tape::from_areas(&areas());
         assert_same_areas(&areas(), &tape.areas());
+    }
+
+    /// Bytes are also found if every change of tone is spread over two intervals of 1.5 ticks, which is common in
+    /// recordings of real tapes.
+    #[test]
+    fn bytes_from_recorded_signal() {
+        let tape = Tape::from_areas(&areas());
+        let mut recording = tape.clone();
+        for index in 1..recording.intervals.len() {
+            let pair = &mut recording.intervals[index - 1..=index];
+            if pair[0] + pair[1] == 3 * Tape::TICK {
+                pair.fill(3 * Tape::TICK / 2);
+            }
+        }
+        assert_eq!(tape.to_cmt(), recording.to_cmt());
+
+        // The last change before a start bit can also be lost, along with the one that follows it. This makes a single
+        // interval out of three.
+        let mut recording = tape.clone();
+        let mut index = 2;
+        while index < recording.intervals.len() {
+            let intervals = &mut recording.intervals;
+            if intervals[index - 2..=index] == [Tape::TICK, Tape::TICK, 2 * Tape::TICK] {
+                intervals.splice(index - 2..=index, [7 * Tape::TICK / 2]);
+            }
+            index += 1;
+        }
+        assert!(recording.intervals.len() < tape.intervals.len());
+        assert_eq!(tape.to_cmt(), recording.to_cmt());
     }
 
     /// The format of a file is found from its header. One that begins like a T88 image or a WAV file is not taken for a
