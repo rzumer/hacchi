@@ -71,8 +71,8 @@ impl Queue {
 
     /// Returns the next sample to play, which is silence if there is none.
     fn pop(&mut self) -> f32 {
-        let sample = self.samples.pop_front().filter(|_| self.is_playing);
-        self.is_playing &= sample.is_some();
+        let sample = if self.is_playing { self.samples.pop_front() } else { None };
+        self.is_playing = sample.is_some();
         sample.unwrap_or(0.0)
     }
 }
@@ -174,12 +174,24 @@ mod tests {
         let mut queue = Queue::default();
         queue.push(&[1.0; 90], 1000);
         assert_eq!(0.0, queue.pop());
-        queue.push(&[1.0; 11], 1000);
+        queue.push(&[1.0; 10], 1000);
         let played: Vec<_> = (0..110).map(|_| queue.pop()).collect();
         assert_eq!([vec![1.0; 100], vec![0.0; 10]].concat(), played);
 
         queue.push(&[1.0; 10], 1000);
         assert_eq!(0.0, queue.pop());
+    }
+
+    /// The queue fills up even if the host takes samples as fast as the machine makes them.
+    #[test]
+    fn steady_rate() {
+        let mut queue = Queue::default();
+        let mut played = Vec::new();
+        for _ in 0..20 {
+            queue.push(&[1.0; 17], 1000);
+            played.extend((0..17).map(|_| queue.pop()));
+        }
+        assert_eq!([vec![0.0; 85], vec![1.0; 255]].concat(), played);
     }
 
     /// The oldest samples are dropped when too many are waiting.
