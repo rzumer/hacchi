@@ -614,7 +614,7 @@ impl Emulator {
             let now = Instant::now();
             if now < time {
                 // Time goes by without the machine while it is off.
-                self.machine.iter_mut().for_each(|machine| machine.pause_until(now));
+                self.machine.iter_mut().for_each(Machine::pause);
                 return Some(false);
             }
             self.power_on_time = None;
@@ -626,9 +626,8 @@ impl Emulator {
         if let Some(pcg) = machine.pc8001.pcg() {
             pcg.set_switch(self.is_pcg_switch_on);
         }
-        let now = Instant::now();
         if self.is_paused {
-            machine.pause_until(now);
+            machine.pause();
             return None;
         }
         let recorder = self.peripherals.has_cassette.then_some(&mut self.cassette.recorder);
@@ -636,7 +635,7 @@ impl Emulator {
             machine.run_turbo(recorder);
             true
         } else {
-            machine.run_until(now, recorder)
+            machine.run_until(Instant::now(), recorder)
         };
         if is_updated {
             self.lamp_levels =
@@ -689,6 +688,15 @@ impl Emulator {
         }
         self.update_serial_ports();
         Some(is_updated)
+    }
+
+    /// Returns when the machine has to run again, or `None` if there is none or if it is paused.
+    pub fn next_run(&self) -> Option<Instant> {
+        if self.power_on_time.is_some() {
+            return self.power_on_time;
+        }
+        let machine = self.machine.as_ref().filter(|_| !self.is_paused)?;
+        Some(if self.is_turbo { Instant::now() } else { machine.next_frame() })
     }
 
     /// Makes the connection of a serial port to another program, or closes it if it is open.

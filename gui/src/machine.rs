@@ -39,7 +39,8 @@ pub enum PrinterSwitch {
 /// A machine that runs at its original speed.
 pub struct Machine {
     pub pc8001: Pc8001,
-    last_update: Instant,
+    /// When the machine was last updated, unless it has been paused since.
+    last_update: Option<Instant>,
     /// The duration by which the machine is late. It can be negative, since the machine runs for whole frames.
     delay: f64,
     /// Whether each printer is another one than when its output was last taken, in the order of [`PrinterPort::ALL`].
@@ -76,7 +77,7 @@ impl Machine {
     fn from_pc8001(pc8001: Pc8001, now: Instant) -> Self {
         Self {
             pc8001,
-            last_update: now,
+            last_update: Some(now),
             delay: 0.0,
             are_printers_new: [false; 2],
             recorder_speaker: Speaker::new(SAMPLE_RATE, 1),
@@ -86,7 +87,8 @@ impl Machine {
     /// Runs the machine up to the given time, and returns whether it has displayed a new frame. The cassette recorder
     /// that is connected to it, if any, runs along with it.
     pub fn run_until(&mut self, now: Instant, mut recorder: Option<&mut Recorder>) -> bool {
-        self.delay += self.elapse(now).as_secs_f64();
+        let last_update = self.last_update.replace(now).unwrap_or(now);
+        self.delay += now.saturating_duration_since(last_update).as_secs_f64();
         self.delay = self.delay.min(Self::MAX_DELAY);
 
         let is_late = self.delay > 0.0;
@@ -95,6 +97,12 @@ impl Machine {
         }
 
         is_late
+    }
+
+    /// Returns when the next frame of the machine begins.
+    pub fn next_frame(&self) -> Instant {
+        let last_update = self.last_update.unwrap_or_else(Instant::now);
+        last_update + Duration::from_secs_f64((-self.delay).max(0.0))
     }
 
     /// Runs the machine without limiting its speed, until [`Self::TURBO_SLICE`] has passed on the host. It runs for at
@@ -108,7 +116,7 @@ impl Machine {
             }
         }
         // There is no delay to make up for when the machine goes back to its normal speed.
-        self.pause_until(Instant::now());
+        self.last_update = Some(Instant::now());
         self.delay = 0.0;
     }
 
@@ -140,9 +148,9 @@ impl Machine {
         (self.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64
     }
 
-    /// Lets time pass without running the machine.
-    pub fn pause_until(&mut self, now: Instant) {
-        self.elapse(now);
+    /// Pauses the machine until the next update, which does not catch up with the time in between.
+    pub fn pause(&mut self) {
+        self.last_update = None;
     }
 
     /// Sets the number of samples per second of the sound.
@@ -170,7 +178,7 @@ impl Machine {
     /// Loads a snapshot of the RAM. The machine runs as fast as the host allows until N-BASIC has started.
     pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), String> {
         self.pc8001.load_snapshot(snapshot).map_err(|error| error.to_string())?;
-        self.pause_until(Instant::now());
+        self.pause();
         Ok(())
     }
 
@@ -414,13 +422,6 @@ impl Machine {
             self.pc8001.set_reset_button(is_pressed);
         }
     }
-
-    /// Returns the time elapsed since the last update.
-    fn elapse(&mut self, now: Instant) -> Duration {
-        let elapsed = now.saturating_duration_since(self.last_update);
-        self.last_update = now;
-        elapsed
-    }
 }
 
 #[cfg(test)]
@@ -497,7 +498,7 @@ mod tests {
         let time = elapsed_time(&machine);
         assert!(time > 0.0);
 
-        machine.run_until(machine.last_update, None);
+        machine.run_until(machine.last_update.unwrap(), None);
         assert_eq!(time, elapsed_time(&machine));
     }
 
@@ -510,7 +511,7 @@ mod tests {
         assert!((0.1..0.12).contains(&elapsed_time(&machine)));
 
         let time = elapsed_time(&machine);
-        machine.pause_until(start + Duration::from_secs(20));
+        machine.pause();
         machine.run_until(start + Duration::from_secs(20), None);
         assert_eq!(time, elapsed_time(&machine));
     }

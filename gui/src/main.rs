@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod app_thread;
 mod audio;
 mod autosave;
 mod cassette;
@@ -26,7 +27,6 @@ mod serial;
 mod settings;
 mod window_manager;
 
-use egui_winit::accesskit_winit;
 use settings::Settings;
 use std::env;
 use std::path::PathBuf;
@@ -47,7 +47,7 @@ struct Program {
     settings_path: Option<PathBuf>,
     /// The files that are open at launch.
     files: Vec<PathBuf>,
-    proxy: EventLoopProxy<accesskit_winit::Event>,
+    proxy: EventLoopProxy<window_manager::Event>,
     window_manager: Option<WindowManager>,
     /// Why the main window could not be opened, if it could not.
     error: Option<String>,
@@ -78,7 +78,7 @@ impl Program {
     }
 }
 
-impl ApplicationHandler<accesskit_winit::Event> for Program {
+impl ApplicationHandler<window_manager::Event> for Program {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window_manager.is_some() {
             return;
@@ -102,9 +102,9 @@ impl ApplicationHandler<accesskit_winit::Event> for Program {
         self.update(event_loop);
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: accesskit_winit::Event) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: window_manager::Event) {
         if let Some(manager) = &mut self.window_manager {
-            manager.process_accessibility_event(event);
+            manager.process_user_event(event);
         }
         self.update(event_loop);
     }
@@ -116,8 +116,12 @@ impl ApplicationHandler<accesskit_winit::Event> for Program {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.save_settings();
         // The windows have to be closed before the event loop ends.
-        if let Some(mut manager) = self.window_manager.take() {
-            manager.app.emulator.save_changes(true);
+        if let Some(manager) = self.window_manager.take() {
+            manager.app.call(|app| {
+                // The machine must not write to its disks anymore once they are saved.
+                app.emulator.is_paused = true;
+                app.emulator.save_changes(true);
+            });
         }
     }
 }

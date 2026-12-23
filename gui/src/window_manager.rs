@@ -1,16 +1,20 @@
 //! The windows of the program, which winit opens and egui draws through wgpu, and their events.
 
 use crate::app::{main_window_size, App, SecondaryWindow, MENU_HEIGHT};
+use crate::app_thread::AppThread;
 use crate::audio::Audio;
 use crate::graphics;
 use crate::settings::Settings;
 use crate::NAME;
 use egui::epaint::textures::TexturesDelta;
-use egui::{Context, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo};
+use egui::{
+    Context, FullOutput, RawInput, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo,
+};
 use egui_wgpu::winit::Painter;
 use egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetupCreateNew};
 use egui_winit::accesskit_winit::{self, WindowEvent as AccessibilityEvent};
 use egui_winit::WindowSettings;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -20,6 +24,20 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
+
+/// What the event loop receives apart from the events of the host.
+pub enum Event {
+    /// The windows have to be drawn at the given time.
+    Redraw(Instant),
+    /// A screen reader has made a request.
+    Accessibility(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for Event {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Accessibility(event)
+    }
+}
 
 /// What all windows draw their contents with.
 struct Graphics {
@@ -44,7 +62,7 @@ impl AppWindow {
     /// Prepares a window for its contents, which stays hidden for now.
     fn new(
         event_loop: &ActiveEventLoop,
-        proxy: &EventLoopProxy<accesskit_winit::Event>,
+        proxy: &EventLoopProxy<Event>,
         graphics: &mut Graphics,
         kind: Option<SecondaryWindow>,
         window: Window,
@@ -71,20 +89,23 @@ impl AppWindow {
         self.window.is_minimized() != Some(true) && self.info.occluded != Some(true)
     }
 
-    /// Draws the window, and returns what its contents ask of this window and of the others.
-    fn draw(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        graphics: &mut Graphics,
-        show_contents: impl FnMut(&mut Ui),
-    ) -> Vec<(ViewportId, Vec<ViewportCommand>)> {
-        let Graphics { context, painter, textures } = graphics;
+    /// Returns the input that egui needs for the contents of the window.
+    fn take_input(&mut self, context: &Context) -> RawInput {
         egui_winit::update_viewport_info(&mut self.info, context, &self.window, false);
         let mut input = self.state.take_egui_input(&self.window);
         input.viewports = [(self.id, self.info.clone())].into_iter().collect();
         self.info.events.clear();
+        input
+    }
 
-        let output = context.run_ui(input, show_contents);
+    /// Draws the contents of the window, and returns what they ask of this window and of the others.
+    fn draw(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        graphics: &mut Graphics,
+        output: FullOutput,
+    ) -> Vec<(ViewportId, Vec<ViewportCommand>)> {
+        let Graphics { context, painter, textures } = graphics;
         self.state.handle_platform_output_with_event_loop(
             &self.window,
             event_loop,
@@ -106,16 +127,14 @@ impl AppWindow {
 
 /// The windows that are open, and the application that they show.
 pub struct WindowManager {
-    pub app: App,
+    pub app: AppThread,
     graphics: Graphics,
     /// The main window, then the others.
     windows: Vec<AppWindow>,
-    /// Sends the requests of screen readers to the event loop.
-    proxy: EventLoopProxy<accesskit_winit::Event>,
+    /// Wakes the event loop up.
+    proxy: EventLoopProxy<Event>,
     /// When the windows have to be drawn again, if they do.
-    next_frame: Arc<Mutex<Option<Instant>>>,
-    /// When the application has to be updated even if no frame is drawn, as when the main window is minimized.
-    next_update: Option<Instant>,
+    next_frame: Option<Instant>,
     /// The position and the size that the main window was last saved with.
     placement: Option<WindowSettings>,
 }
@@ -124,20 +143,21 @@ impl WindowManager {
     /// Opens the main window with the size and the position that it last had, and the files that are given.
     pub fn new(
         event_loop: &ActiveEventLoop,
-        proxy: EventLoopProxy<accesskit_winit::Event>,
+        proxy: EventLoopProxy<Event>,
         settings: Settings,
         files: Vec<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
         let context = Context::default();
         context.set_zoom_factor(settings.zoom);
         context.set_embed_viewports(false);
-        let next_frame = Arc::new(Mutex::new(None));
         context.set_request_repaint_callback({
-            let next_frame = next_frame.clone();
+            // Not all proxies can be used by several threads at once.
+            let proxy = Mutex::new(proxy.clone());
             move |request| {
-                let time = Instant::now().checked_add(request.delay);
-                let mut next_frame = next_frame.lock().unwrap();
-                *next_frame = [*next_frame, time].into_iter().flatten().min();
+                if let Some(time) = Instant::now().checked_add(request.delay) {
+                    // The event loop does not draw anything anymore once it has ended.
+                    let _ = proxy.lock().unwrap().send_event(Event::Redraw(time));
+                }
             }
         });
 
@@ -180,16 +200,12 @@ impl WindowManager {
         let main = AppWindow::new(event_loop, &proxy, &mut graphics, None, window)?;
 
         let state = graphics.painter.render_state();
-        let app = App::new(&graphics.context, state.as_ref(), settings, Audio::new(), files);
-        let mut manager = Self {
-            app,
-            graphics,
-            windows: vec![main],
-            proxy,
-            next_frame,
-            next_update: None,
-            placement,
-        };
+        let app = AppThread::new({
+            let context = graphics.context.clone();
+            move || App::new(&context, state.as_ref(), settings, Audio::new(), files)
+        });
+        let mut manager =
+            Self { app, graphics, windows: vec![main], proxy, next_frame: None, placement };
         manager.draw(event_loop);
         let main = &manager.windows[0].window;
         if let Some(placement) = &placement {
@@ -213,8 +229,11 @@ impl WindowManager {
             return;
         };
         // egui does not distinguish the numeric keypad from the other digits, nor both SHIFT keys from each other.
-        if self.app.keyboard.process_event(&event) {
-            return;
+        if matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_)) {
+            let event = event.clone();
+            if self.app.call(move |app| app.keyboard.process_event(&event)) {
+                return;
+            }
         }
         // The frames that are drawn while a window of macOS is resized have to follow its animation.
         let is_resizing = matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_));
@@ -231,7 +250,7 @@ impl WindowManager {
                 return;
             }
             WindowEvent::CloseRequested => match window.kind {
-                Some(kind) => self.app.close_window(kind),
+                Some(kind) => self.app.call(move |app| app.close_window(kind)),
                 None => event_loop.exit(),
             },
             WindowEvent::Occluded(is_occluded) => window.info.occluded = Some(*is_occluded),
@@ -252,7 +271,7 @@ impl WindowManager {
                                 &window.window,
                             );
                             let size = Vec2::new(size.width as f32, size.height as f32) / scale;
-                            self.app.window_sizes.insert(kind, size);
+                            self.app.call(move |app| app.window_sizes.insert(kind, size));
                         }
                         None => extend_full_screen(&window.window, size),
                     }
@@ -263,15 +282,22 @@ impl WindowManager {
             _ => {}
         }
         if window.state.on_window_event(&window.window, &event).repaint {
-            *self.next_frame.lock().unwrap() = Some(Instant::now());
+            self.next_frame = Some(Instant::now());
         }
         if is_urgent {
             self.draw(event_loop);
         }
     }
 
-    /// Processes a request of a screen reader.
-    pub fn process_accessibility_event(&mut self, event: accesskit_winit::Event) {
+    /// Processes an event that does not come from a window.
+    pub fn process_user_event(&mut self, event: Event) {
+        let event = match event {
+            Event::Redraw(time) => {
+                self.next_frame = Some(self.next_frame.map_or(time, |next| next.min(time)));
+                return;
+            }
+            Event::Accessibility(event) => event,
+        };
         let mut windows = self.windows.iter_mut();
         let Some(window) = windows.find(|window| window.window.id() == event.window_id) else {
             return;
@@ -285,84 +311,110 @@ impl WindowManager {
                 self.graphics.context.disable_accesskit();
             }
         }
-        *self.next_frame.lock().unwrap() = Some(Instant::now());
+        self.next_frame = Some(Instant::now());
     }
 
-    /// Asks the host for the next frame once it is due, and updates the application if no frame has done so for a while.
-    /// Returns when to call this again, unless there is nothing to wait for but events.
+    /// Asks the host for the next frame once it is due. Returns when to call this again, unless there is nothing to
+    /// wait for but events.
     pub fn update(&mut self) -> Option<Instant> {
-        let now = Instant::now();
-        if self.next_update.is_some_and(|time| time <= now) {
-            self.next_update = self.app.update(&self.graphics.context);
-        }
-        let mut next_frame = self.next_frame.lock().unwrap();
-        if next_frame.is_some_and(|time| time <= now) {
-            *next_frame = None;
+        if self.next_frame.is_some_and(|time| time <= Instant::now()) {
+            self.next_frame = None;
             // All windows are drawn at once.
             if let Some(window) = self.windows.iter().find(|window| window.is_visible()) {
                 window.window.request_redraw();
             }
         }
-        [*next_frame, self.next_update].into_iter().flatten().min()
+        self.next_frame
     }
 
-    /// Updates the application, then draws all windows that can be seen.
+    /// Draws all windows that can be seen, then closes and opens the secondary windows that the application has closed
+    /// and opened.
     fn draw(&mut self, event_loop: &ActiveEventLoop) {
-        self.next_update = self.app.update(&self.graphics.context);
-        for index in 0..self.windows.len() {
-            if self.windows[index].is_visible() {
-                self.draw_window(event_loop, index);
-            }
-        }
-
-        // Closes and opens the secondary windows that the application has closed and opened.
-        let app = &self.app;
-        self.windows
-            .retain(|window| window.kind.is_none_or(|kind| app.open_windows.contains(&kind)));
+        let visible = (0..self.windows.len()).filter(|index| self.windows[*index].is_visible());
+        let open_windows = self.draw_windows(event_loop, visible.collect());
+        self.windows.retain(|window| window.kind.is_none_or(|kind| open_windows.contains(&kind)));
         self.graphics.painter.gc_viewports(&self.windows.iter().map(|window| window.id).collect());
-        for kind in self.app.open_windows.clone() {
+        for kind in open_windows {
             if self.windows.iter().any(|window| window.kind == Some(kind)) {
                 continue;
             }
             if let Err(error) = self.open_window(event_loop, kind) {
-                self.app.close_window(kind);
-                self.app.emulator.error = Some(format!("The window cannot be opened: {error}."));
+                let error = format!("The window cannot be opened: {error}.");
+                self.app.call(move |app| {
+                    app.close_window(kind);
+                    app.emulator.error = Some(error);
+                });
             }
         }
     }
 
-    /// Draws one of the windows, and carries out what its contents ask for.
-    fn draw_window(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+    /// Draws the windows with the given indices, and carries out what their contents ask for. Returns the secondary
+    /// windows that the application then has open.
+    fn draw_windows(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        indices: Vec<usize>,
+    ) -> BTreeSet<SecondaryWindow> {
+        let context = self.graphics.context.clone();
         let ids: Vec<_> = self.windows[1..].iter().map(|window| window.id).collect();
-        let window = &mut self.windows[index];
-        let (kind, parent) = (window.kind, window.window.clone());
-        let commands = window.draw(event_loop, &mut self.graphics, |ui| match kind {
-            Some(kind) => {
-                egui::CentralPanel::default()
-                    .show(ui, |ui| self.app.show_window(ui, kind, Some(&parent)));
-            }
-            None => {
-                // egui forgets the state of a window that is not declared each time that the main one is drawn.
-                for id in &ids {
-                    ui.ctx().show_viewport_deferred(*id, Default::default(), |_, _| ());
+        let take_input = |index: &usize| {
+            let window = &mut self.windows[*index];
+            (window.kind, window.take_input(&context))
+        };
+        let inputs: Vec<_> = indices.iter().map(take_input).collect();
+        // A single call prepares the contents of all windows, since any call can have to wait for a frame of the
+        // machine.
+        let make_contents = {
+            let context = context.clone();
+            move |app: &mut App| {
+                let mut contents = Vec::new();
+                for (kind, input) in inputs {
+                    let output = context.run_ui(input, |ui| match kind {
+                        Some(kind) => {
+                            egui::CentralPanel::default().show(ui, |ui| app.show_window(ui, kind));
+                        }
+                        None => {
+                            // egui forgets the state of a window that is not declared each time that the main one is
+                            // drawn.
+                            for id in &ids {
+                                ui.ctx().show_viewport_deferred(*id, Default::default(), |_, _| ());
+                            }
+                            app.show(ui);
+                        }
+                    });
+                    contents.push((output, app.take_file_request()));
                 }
-                self.app.show(ui, Some(&parent));
+                (contents, app.open_windows.clone())
             }
-        });
-        for (id, commands) in commands {
-            if let Some(window) = self.windows.iter_mut().find(|window| window.id == id) {
-                egui_winit::process_viewport_commands(
-                    &self.graphics.context,
-                    &mut window.info,
-                    commands,
-                    &window.window,
-                    &mut Vec::new(),
-                );
+        };
+        let (contents, open_windows) = self.app.call(make_contents);
+
+        for (index, (output, file_request)) in indices.into_iter().zip(contents) {
+            let window = &mut self.windows[index];
+            if let Some(request) = file_request {
+                let choice = request.open(&window.window);
+                let (app, context) = (self.app.clone(), context.clone());
+                std::thread::spawn(move || {
+                    let file = pollster::block_on(choice).map(PathBuf::from);
+                    app.call(move |app| app.close_file_dialog(&context, file));
+                });
+            }
+            for (id, commands) in window.draw(event_loop, &mut self.graphics, output) {
+                if let Some(window) = self.windows.iter_mut().find(|window| window.id == id) {
+                    egui_winit::process_viewport_commands(
+                        &context,
+                        &mut window.info,
+                        commands,
+                        &window.window,
+                        &mut Vec::new(),
+                    );
+                }
             }
         }
         if self.windows[0].info.close_requested() {
             event_loop.exit();
         }
+        open_windows
     }
 
     /// Opens a secondary window in the middle of the main one, which it stays above on Windows.
@@ -373,7 +425,7 @@ impl WindowManager {
     ) -> Result<(), Box<dyn Error>> {
         let context = &self.graphics.context;
         let main = &self.windows[0].window;
-        let (size, min_size) = self.app.window_size(kind);
+        let (size, min_size) = self.app.call(move |app| app.window_size(kind));
         let builder = ViewportBuilder::default().with_title(kind.title()).with_visible(false);
         let builder = builder.with_inner_size(size).with_min_inner_size(min_size);
         let attributes = egui_winit::create_winit_window_attributes(context, builder.clone());
@@ -402,7 +454,7 @@ impl WindowManager {
         let window =
             AppWindow::new(event_loop, &self.proxy, &mut self.graphics, Some(kind), window)?;
         self.windows.push(window);
-        self.draw_window(event_loop, self.windows.len() - 1);
+        self.draw_windows(event_loop, vec![self.windows.len() - 1]);
         self.windows[self.windows.len() - 1].window.set_visible(true);
         Ok(())
     }
@@ -416,7 +468,7 @@ impl WindowManager {
             let geometry = self.placement.map(|placement| placement.normal_geometry());
             self.placement = Some(WindowSettings::from_window(zoom, main, geometry));
         }
-        Settings { placement: self.placement, zoom, ..self.app.settings() }
+        Settings { placement: self.placement, zoom, ..self.app.call(|app| app.settings()) }
     }
 }
 
