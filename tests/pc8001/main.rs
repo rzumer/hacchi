@@ -3,6 +3,7 @@
 mod display;
 mod ieee488;
 mod n_basic;
+mod pcg;
 mod plotter;
 mod ports;
 mod snapshot;

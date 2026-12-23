@@ -2,6 +2,7 @@
 
 use super::*;
 use hacchi::pc8001::StateError;
+use hacchi::pcg::Voices;
 
 /// A program that keeps the machine busy: it turns the display on, then keeps changing the text and sounds the
 /// speaker.
@@ -72,6 +73,45 @@ fn printer() {
         assert_eq!(Ok(()), other.load_state(&machine.save_state()));
         assert_eq!(Some(configuration), other.printer().map(|printer| printer.configuration()));
     }
+}
+
+/// The characters and the sound of a PCG-8100 are part of the state. A machine without the unit refuses it.
+#[test]
+fn pcg() {
+    let configuration = Configuration { pcg: Some(Voices::Three), ..Configuration::default() };
+    #[rustfmt::skip]
+    let program = [
+        &out(0x0F, 0x36)[..], // Counter 0, both bytes, mode 3
+        &out(0x02, 0x08),
+        &[0x21, 0x00, 0xF3], // LD HL, 0xF300
+        // loop: INC HL; LD A, L; OUT (0x0C), A; OUT (0x01), A; OUT (0x00), A; LD (HL), A
+        &[0x23, 0x7D, 0xD3, 0x0C, 0xD3, 0x01, 0xD3, 0x00, 0x77],
+        &[0x3E, 0x18, 0xD3, 0x02, 0x3E, 0x08, 0xD3, 0x02], // LD A, 0x18; OUT (0x02), A; LD A, 8; OUT (0x02), A
+        &[0x18, 0xED], // JR loop
+    ].concat();
+    let program = [display_program(FORMAT_25_ROWS), program].concat();
+    let new_machine =
+        || machine_with_configuration(&program, &[0xAA; CHARACTER_ROM_SIZE], configuration);
+    let mut machine = new_machine();
+    machine.pcg().unwrap().set_switch(true);
+    for steps in [1, 777, 54_321] {
+        run(&mut machine, steps);
+        let state = machine.save_state();
+        let mut other = new_machine();
+        assert_eq!(Ok(()), other.load_state(&state));
+        assert!(other.pcg().unwrap().is_switch_on());
+        for _ in 0..3 {
+            machine.run_frame();
+            other.run_frame();
+        }
+        assert_eq!(machine.monitor().picture(), other.monitor().picture(), "after {steps} steps");
+        let samples = [&mut machine, &mut other].map(|m| m.pcg().unwrap().speaker().take_samples());
+        assert_eq!(samples[0], samples[1]);
+        assert!(machine.save_state() == other.save_state(), "after {steps} steps");
+    }
+
+    let mut other = machine_with_characters(&program, &[0xAA; CHARACTER_ROM_SIZE]);
+    assert_eq!(Err(StateError::Configuration), other.load_state(&machine.save_state()));
 }
 
 /// A state is refused by a machine with other ROMs, and anything else than a state is refused as well. The machine

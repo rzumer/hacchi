@@ -1,0 +1,282 @@
+//! Tests of a PCG-8100, through programs that use its ports.
+
+use super::*;
+use hacchi::cpu::register::SingleRegisterType;
+use hacchi::pcg::Voices;
+use test_case::test_case;
+
+const DATA: u8 = 0x00;
+const ADDRESS: u8 = 0x01;
+const CONTROL: u8 = 0x02;
+const TIMER: u8 = 0x0C;
+const TIMER_CONTROL: u8 = 0x0F;
+
+/// Bits of port 02.
+const WRITE: u8 = 1 << 4;
+const COPY: u8 = 1 << 5;
+const UNUSED: u8 = 1 << 2;
+
+/// The characters that the tests display: the last one of the first half, the first two of the second half, and the
+/// last one.
+const TEXT: [u8; 4] = [0x7F, 0x80, 0x81, 0xFF];
+const SHAPE: [u8; 8] = [0x81, 0x42, 0x24, 0x18, 0x0F, 0xF0, 0x33, 0x01];
+
+/// Returns the contents of a character generator whose bytes are all different from the next ones.
+fn characters() -> [u8; CHARACTER_ROM_SIZE] {
+    std::array::from_fn(|address| (address as u8).wrapping_mul(29) ^ (address >> 8) as u8)
+}
+
+fn machine_with_pcg(program: &[u8], voices: Voices) -> Pc8001 {
+    let configuration = Configuration { pcg: Some(voices), ..Configuration::default() };
+    machine_with_configuration(program, &characters(), configuration)
+}
+
+/// Returns instructions that write a byte at an address of the RAM, from the ROM if there is none.
+fn write_byte(address: usize, byte: Option<u8>) -> Vec<u8> {
+    let [high, low] = (address as u16).to_be_bytes();
+    let source = if byte.is_none() { COPY } else { 0 };
+    let writes = [
+        (DATA, byte.unwrap_or(0x55)),
+        (ADDRESS, low),
+        (CONTROL, high | source | WRITE | UNUSED),
+        (CONTROL, high | UNUSED),
+    ];
+    writes.into_iter().flat_map(|(port, value)| out(port, value)).collect()
+}
+
+/// Runs a program that ends with the given instructions and displays [`TEXT`]. Returns the picture.
+fn picture(
+    instructions: &[u8],
+    characters: &[u8; CHARACTER_ROM_SIZE],
+    switch: Option<bool>,
+) -> Vec<u8> {
+    let mut program = display_program(FORMAT_25_ROWS);
+    program.extend(out(0x30, 0x03)); // 80 columns, monochrome
+    for (address, character) in TEXT.into_iter().enumerate() {
+        program.extend([0x3E, character, 0x32, address as u8, 0xF3]); // LD A, character; LD (0xF300 + address), A
+    }
+    program.extend(instructions);
+    program.push(HALT);
+
+    let pcg = switch.map(|_| Voices::default());
+    let configuration = Configuration { pcg, ..Configuration::default() };
+    let mut machine = machine_with_configuration(&program, characters, configuration);
+    if let Some(pcg) = machine.pcg() {
+        assert!(!pcg.is_switch_on());
+        pcg.set_switch(switch.unwrap());
+    }
+    for _ in 0..12 {
+        machine.run_frame();
+    }
+    machine.monitor().picture().to_vec()
+}
+
+/// The switch replaces the second half of the characters by those of the RAM, which software writes or copies from the
+/// ROM. The RAM starts out blank, and can be written while the switch is off.
+#[test]
+fn character_ram() {
+    let mut program = Vec::new();
+    for (line, byte) in SHAPE.into_iter().enumerate() {
+        program.extend(write_byte(line, None));
+        program.extend(write_byte(8 + line, Some(byte)));
+    }
+    // The address has 10 bits.
+    program.extend(write_byte(0x3FF, Some(0x99)));
+
+    let rom = characters();
+    let mut expected = rom;
+    expected[0x400..].fill(0);
+    expected[0x400..0x408].copy_from_slice(&rom[0x400..0x408]);
+    expected[0x408..0x410].copy_from_slice(&SHAPE);
+    expected[0x7FF] = 0x99;
+    assert_ne!(picture(&program, &rom, None), picture(&program, &expected, None));
+    assert!(picture(&program, &rom, None) == picture(&program, &rom, Some(false)));
+    assert!(picture(&program, &expected, None) == picture(&program, &rom, Some(true)));
+}
+
+/// Every character is displayed with the byte that is being written for as long as the pulse lasts, whether or not the
+/// switch is on. The ROM is displayed while it is selected, but not written.
+#[test]
+fn display_during_write() {
+    let rom = characters();
+    for switch in [false, true] {
+        let write = [out(DATA, 0xA5), out(ADDRESS, 0x13), out(CONTROL, WRITE | 0b10)].concat();
+        let uniform = |byte| picture(&write, &[byte; CHARACTER_ROM_SIZE], None);
+        assert!(uniform(0xA5) == picture(&write, &rom, Some(switch)));
+
+        let copy =
+            [out(DATA, 0xA5), out(ADDRESS, 0x13), out(CONTROL, WRITE | COPY | 0b10)].concat();
+        assert!(uniform(rom[0x613]) == picture(&copy, &rom, Some(switch)));
+
+        let selected = [out(DATA, 0xA5), out(ADDRESS, 0x13), out(CONTROL, COPY)].concat();
+        assert!(picture(&selected, &rom, None) == picture(&selected, &rom, Some(switch)));
+    }
+}
+
+/// The RAM takes the data that is there at the end of the pulse, at the address that was selected during it.
+#[test]
+fn end_of_write() {
+    let mut program = Vec::new();
+    for (address, byte) in (8..).zip(SHAPE) {
+        program.extend(out(ADDRESS, address));
+        program.extend(out(CONTROL, WRITE));
+        program.extend(out(DATA, byte));
+        // The next address does not matter anymore.
+        program.extend(out(CONTROL, 0b11));
+    }
+    let mut expected = characters();
+    expected[0x400..].fill(0);
+    expected[0x408..0x410].copy_from_slice(&SHAPE);
+    let picture_of_ram = picture(&program, &characters(), Some(true));
+    assert!(picture(&program, &expected, None) == picture_of_ram);
+}
+
+/// The keyboard is read from the same ports as without the unit, whatever is written to them.
+#[test]
+fn keyboard() {
+    let mut program = Vec::new();
+    for port in 0x00..=0x0B {
+        program.extend(out(port, 0x00));
+        program.extend([0xDB, port, 0x32, port, 0xC0]); // IN A, (port); LD (0xC000 + port), A
+    }
+    program.push(HALT);
+    let mut machine = machine_with_pcg(&program, Voices::default());
+    for row in 0..10 {
+        machine.keyboard().set_key(row, row % 8, true);
+    }
+    run_until_halt(&mut machine);
+    for row in 0..10 {
+        // A key also connects its row to the other one that has a key in the same column.
+        assert_eq!(!(1 << (row % 8)), machine.peek(0xC000 + row), "row {row}");
+    }
+    assert_eq!([0xFF; 2], [0xC00A, 0xC00B].map(|address| machine.peek(address)));
+}
+
+/// Software reads the counts of the 8253. The machine does not see these cycles, and does not add a WAIT state to them
+/// as it does for its own ports below 80.
+#[test]
+fn timer_reads() {
+    #[rustfmt::skip]
+    let program = [
+        &out(TIMER_CONTROL, 0x30)[..], // Counter 0, both bytes, mode 0
+        &out(CONTROL, 0x08),
+        &out(TIMER, 0x00),
+        &out(TIMER, 0x10),
+        &[0xAF, 0xD3, TIMER_CONTROL], // XOR A; OUT (0x0F), A
+        &[0xDB, TIMER, 0x32, 0x00, 0xC0], // IN A, (0x0C); LD (0xC000), A
+        &[0xDB, TIMER, 0x32, 0x01, 0xC0], // IN A, (0x0C); LD (0xC001), A
+        &[HALT],
+    ].concat();
+    let mut machine = machine_with_pcg(&program, Voices::default());
+    (0..8).for_each(|_| machine.step());
+    let start = machine.elapsed_cycles();
+    (0..2).for_each(|_| machine.step());
+    let elapsed = (machine.elapsed_cycles() - start) as u16;
+    run_until_halt(&mut machine);
+    // The first cycle loads the count.
+    let count = u16::from_le_bytes([machine.peek(0xC000), machine.peek(0xC001)]);
+    assert_eq!(0x1000 - (elapsed - 1), count);
+
+    for (port, expected) in [(TIMER_CONTROL, 11), (0x0B, 12)] {
+        let mut machine = machine_with_pcg(&[0xAF, 0xDB, port, HALT], Voices::default()); // XOR A; IN A, (port)
+        machine.step();
+        let start = machine.elapsed_cycles();
+        machine.step();
+        // The two fetches from the ROM take a WAIT state each.
+        assert_eq!(expected + 2, machine.elapsed_cycles() - start);
+        assert_eq!(0xFF, machine.cpu().registers[SingleRegisterType::A]);
+    }
+}
+
+/// On the first units, the output of counter 1 is the clock of counter 2, and their gates are always high.
+#[test_case(Voices::One, 0x00, 10; "chained counters")]
+#[test_case(Voices::Three, 0xC8, 1; "separate counters")]
+fn counter_clocks(voices: Voices, gates: u8, divider: u64) {
+    #[rustfmt::skip]
+    let program = [
+        &out(CONTROL, gates)[..],
+        &out(TIMER_CONTROL, 0x56), // Counter 1, low byte, mode 3
+        &out(TIMER + 1, 10),
+        &out(TIMER_CONTROL, 0x90), // Counter 2, low byte, mode 0
+        &out(TIMER + 2, 0),
+        &[0x06, 0x05, 0x10, 0xFE], // LD B, 5; DJNZ $
+        &out(TIMER_CONTROL, 0x80),
+        &[0xDB, TIMER + 2, 0x32, 0x00, 0xC0], // IN A, (0x0E); LD (0xC000), A
+        &[HALT],
+    ].concat();
+    let mut machine = machine_with_pcg(&program, voices);
+    (0..10).for_each(|_| machine.step());
+    let start = machine.elapsed_cycles();
+    (0..8).for_each(|_| machine.step());
+    let cycles = machine.elapsed_cycles() - start;
+    run_until_halt(&mut machine);
+    let count = 0x100 - u64::from(machine.peek(0xC000));
+    assert!((cycles / divider - 2..=cycles / divider + 1).contains(&count), "{count}, {cycles}");
+}
+
+/// Each voice has the frequency of its counter while its switch is on. The first units only have one voice.
+#[test_case(Voices::One, 0, 0x08, true; "single voice")]
+#[test_case(Voices::One, 1, 0xC8, false; "missing second voice")]
+#[test_case(Voices::One, 0, 0xC0, false; "single voice turned off")]
+#[test_case(Voices::Three, 0, 0x08, true; "first voice")]
+#[test_case(Voices::Three, 1, 0x40, true; "second voice")]
+#[test_case(Voices::Three, 2, 0x80, true; "third voice")]
+#[test_case(Voices::Three, 2, 0x48, false; "third voice turned off")]
+fn voices(voices: Voices, counter: u8, switches: u8, is_heard: bool) {
+    let program = [
+        &out(TIMER_CONTROL, counter << 6 | 0x36)[..], // Both bytes, mode 3
+        &out(TIMER + counter, 0x10),
+        &out(TIMER + counter, 0x27), // 10000
+        &out(CONTROL, switches),
+        &[HALT],
+    ]
+    .concat();
+    let mut machine = machine_with_pcg(&program, voices);
+    run_until_halt(&mut machine);
+    machine.speaker().take_samples();
+    machine.pcg().unwrap().speaker().take_samples();
+    for _ in 0..30 {
+        machine.run_frame();
+    }
+
+    let samples = machine.pcg().unwrap().speaker().take_samples();
+    assert_eq!(machine.speaker().take_samples().len(), samples.len());
+    let highest = samples.iter().copied().fold(0.0, f32::max);
+    let lowest = samples.iter().copied().fold(1.0, f32::min);
+    assert_eq!(is_heard, highest - lowest > 0.9);
+    if is_heard {
+        let middle = (highest + lowest) / 2.0;
+        let periods = samples.windows(2).filter(|pair| pair[0] < middle && pair[1] >= middle);
+        let duration = samples.len() as f64 / hacchi::pc8001::SAMPLE_RATE as f64;
+        let frequency = periods.count() as f64 / duration;
+        assert!((frequency - CPU_FREQUENCY as f64 / 10_000.0).abs() < 3.0, "{frequency} Hz");
+    }
+}
+
+/// The reset button turns the sound off.
+#[test]
+fn reset() {
+    #[rustfmt::skip]
+    let program = [
+        &[0x3A, 0x00, 0xC0, 0xB7, 0x20, 0x15][..], // LD A, (0xC000); OR A; JR NZ, end
+        &out(TIMER_CONTROL, 0x16), // Counter 0, low byte, mode 3
+        &out(TIMER, 0),
+        &out(TIMER, 200),
+        &out(CONTROL, 0x08),
+        &[0x3E, 0x01, 0x32, 0x00, 0xC0], // LD A, 1; LD (0xC000), A
+        &[HALT], // end
+    ].concat();
+    let mut machine = machine_with_pcg(&program, Voices::default());
+    let has_sound = |machine: &mut Pc8001| {
+        machine.pcg().unwrap().speaker().take_samples();
+        machine.run_frame();
+        let samples = machine.pcg().unwrap().speaker().take_samples();
+        samples[1..].iter().any(|sample| *sample != samples[0])
+    };
+    run_until_halt(&mut machine);
+    assert!(has_sound(&mut machine));
+    machine.set_reset_button(true);
+    machine.set_reset_button(false);
+    machine.run_frame();
+    assert!(!has_sound(&mut machine));
+}

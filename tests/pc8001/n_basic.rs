@@ -721,8 +721,11 @@ fn read_screen_80(machine: &Pc8001) -> String {
 fn cp_m() {
     let mut ram_cards = [None; PC8012_SLOTS];
     ram_cards[0] = Some(RamCardJumpers::bank(0));
-    let configuration =
-        Configuration { ram: Ram::Kb32, expansion: Some(Expansion::Pc8012 { ram_cards }) };
+    let configuration = Configuration {
+        ram: Ram::Kb32,
+        expansion: Some(Expansion::Pc8012 { ram_cards }),
+        ..Configuration::default()
+    };
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
     assert!(machine.connect_disk_unit(disk_unit(Model::Pc8031, "CP_M_IMAGE")).is_ok());
     while !read_screen_80(&machine).contains("Enter DATE") {
