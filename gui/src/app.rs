@@ -365,14 +365,14 @@ impl App {
                             }));
                     }
                 });
-                ui.add_enabled_ui(self.emulator.has_audio(), |ui| {
-                    let mut has_sound = self.emulator.has_audio() && !self.emulator.is_muted;
+                ui.add_enabled_ui(self.emulator.audio.is_some(), |ui| {
+                    let mut has_sound = self.emulator.audio.is_some() && !self.emulator.is_muted;
                     if ui.checkbox(&mut has_sound, "Sound").changed() {
                         self.emulator.is_muted = !has_sound;
                     }
                 });
-                let has_sound = self.emulator.has_audio() && !self.emulator.is_muted;
-                let has_drive_sound = has_sound && self.emulator.has_drive_sounds();
+                let has_sound = self.emulator.audio.is_some() && !self.emulator.is_muted;
+                let has_drive_sound = has_sound && self.emulator.drive_sounds.is_some();
                 let has_pcg_sound = has_sound && self.emulator.configuration.pcg.is_some();
                 let sounds = [
                     ("Printer sound", has_sound, &mut self.emulator.printer_volume),
@@ -450,7 +450,7 @@ impl App {
                 ui.add_enabled_ui(self.emulator.configuration.pcg.is_some(), |ui| {
                     ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
                 });
-                ui.add_enabled_ui(self.emulator.has_cassette(), |ui| {
+                ui.add_enabled_ui(self.emulator.peripherals.has_cassette, |ui| {
                     if ui.button("Show the cassette recorder…").clicked() {
                         focus_window(ui.ctx(), "Cassette recorder");
                         self.is_cassette_window_open = true;
@@ -894,7 +894,7 @@ impl App {
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_window(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let is_open = self.is_cassette_window_open && self.emulator.has_cassette();
+        let is_open = self.is_cassette_window_open && self.emulator.peripherals.has_cassette;
         const SIZE: Vec2 = vec2(360.0, 135.0);
         let is_open = self.show_window(ctx, "Cassette recorder", SIZE, SIZE, is_open, |app, ui| {
             let emulator = &mut app.emulator;
@@ -1284,7 +1284,7 @@ fn configure_serial_rate(ui: &mut Ui, label: &str, port: SerialPort, rates: &mut
 }
 
 fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
-    let has_proms = draft.has_rom(Kind::Pc8011Proms);
+    let has_proms = !draft.rom_paths[Kind::Pc8011Proms as usize].trim().is_empty();
     let choice = &mut draft.expansion.pc8011;
     egui::Grid::new("PC-8011").num_columns(2).show(ui, |ui| {
         ui.label("RAM");
@@ -2047,7 +2047,7 @@ mod tests {
         window.run_steps(5);
         click(&mut window, "OK");
         assert!(window.state_mut().emulator.has_printer(PrinterPort::Machine));
-        assert!(window.state().emulator.has_cassette());
+        assert!(window.state().emulator.peripherals.has_cassette);
 
         // The printer shows its paper.
         assert!(window.query_by_label("Tear off").is_none());

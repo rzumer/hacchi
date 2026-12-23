@@ -40,14 +40,14 @@ pub struct Emulator {
     /// The unit on the expansion bus that the user has chosen, and what each of the other ones contains if it is
     /// chosen again.
     expansion: ExpansionChoice,
-    peripherals: Peripherals,
+    pub peripherals: Peripherals,
     pub is_paused: bool,
     /// Whether the machine is in turbo mode, which runs it as fast as the host allows.
     pub is_turbo: bool,
     /// When the machine is powered on again, while a hard reset has it powered off.
     power_on_time: Option<Instant>,
     /// The output device for the sound, if the host has one.
-    audio: Option<Audio>,
+    pub audio: Option<Audio>,
     pub is_muted: bool,
     /// The volume of the sounds of the printers in percent, and those of the printer on each port, in the order of
     /// [`PrinterPort::ALL`], if there is an output device.
@@ -56,7 +56,7 @@ pub struct Emulator {
     /// The volume of the sounds of the disk drives in percent, and these sounds, if there are an output device and the
     /// recordings that they are played from.
     pub drive_volume: u8,
-    drive_sounds: Option<DriveSounds>,
+    pub drive_sounds: Option<DriveSounds>,
     /// The volume of the sound of the tapes in percent, and its last sample, for the filter that rounds it.
     pub tape_volume: u8,
     last_tape_sample: f32,
@@ -578,7 +578,7 @@ impl Emulator {
         match port {
             PrinterPort::Machine => self.peripherals.has_printer,
             PrinterPort::DiskUnit => {
-                self.machine.as_mut().is_some_and(Machine::has_disk_unit_printer)
+                self.machine.as_mut().is_some_and(|machine| machine.printer(port).is_some())
             }
         }
     }
@@ -599,21 +599,6 @@ impl Emulator {
     /// Returns the plotter, if it is connected.
     pub fn plotter(&mut self) -> Option<&mut Wx4671> {
         self.machine.as_mut().and_then(|machine| machine.pc8001.plotter())
-    }
-
-    /// Returns whether a cassette recorder is connected.
-    pub fn has_cassette(&self) -> bool {
-        self.peripherals.has_cassette
-    }
-
-    /// Returns whether the host has an output device for the sound.
-    pub fn has_audio(&self) -> bool {
-        self.audio.is_some()
-    }
-
-    /// Returns whether the disk drives can be heard, which takes an output device and their recordings.
-    pub fn has_drive_sounds(&self) -> bool {
-        self.drive_sounds.is_some()
     }
 
     /// Returns the contents of the character generator, if the machine has its ROM images.
