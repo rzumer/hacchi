@@ -303,13 +303,14 @@ impl Emulator {
 
     /// Returns the disk unit, if one is connected.
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
-        self.machine.as_mut().and_then(Machine::disk_unit)
+        self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit())
     }
 
     /// Inserts the disk of an image in a drive of the disk unit. Returns whether it could.
     pub fn open_disk(&mut self, drive: usize, path: &Path) -> bool {
         self.save_changes(true);
-        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else {
+        let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
+        let Some(unit) = unit else {
             self.error =
                 Some("A disk can only be inserted once the disk unit is connected.".to_string());
             return false;
@@ -333,7 +334,8 @@ impl Emulator {
 
     /// Saves the disk in a drive of the disk unit as an image.
     pub fn save_disk(&mut self, drive: usize, path: &Path) {
-        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
+        let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
+        let Some(unit) = unit else { return };
         let Some(drive_state) = unit.drive(drive) else { return };
         if let Err(error) = self.disk_images[drive].save(path, drive_state) {
             self.error = Some(error);
@@ -353,7 +355,8 @@ impl Emulator {
     /// already have one from the files that were given at launch. A disk whose image cannot be read anymore is ejected,
     /// and the user is told.
     pub fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
-        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else { return };
+        let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
+        let Some(unit) = unit else { return };
         let mut errors: Vec<_> = self.error.take().into_iter().collect();
         for (index, saved) in saved.into_iter().enumerate() {
             let (Some(saved), Some(drive)) = (saved, unit.drive(index)) else { continue };
@@ -376,9 +379,8 @@ impl Emulator {
 
     /// Returns the disk in each drive of the disk unit, if it came from an image, to be restored at launch.
     fn saved_disks(&mut self) -> Vec<Option<SavedDisk>> {
-        let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) else {
-            return Vec::new();
-        };
+        let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
+        let Some(unit) = unit else { return Vec::new() };
         (0..unit.drive_count())
             .map(|drive| {
                 let path = self.disk_images[drive].path()?.into();
@@ -392,7 +394,7 @@ impl Emulator {
     pub fn save_changes(&mut self, is_urgent: bool) {
         self.last_autosave_check = Instant::now();
         let mut errors: Vec<_> = self.cassette.save_changes(is_urgent).err().into_iter().collect();
-        if let Some(unit) = self.machine.as_mut().and_then(Machine::disk_unit) {
+        if let Some(unit) = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit()) {
             for (index, image) in self.disk_images.iter_mut().enumerate() {
                 let Some(drive) = unit.drive(index) else { break };
                 errors.extend(image.save_changes(drive, is_urgent).err());
@@ -450,18 +452,18 @@ impl Emulator {
         let configuration = machine.printer_configuration(PrinterPort::Machine);
         peripherals.has_printer = configuration.is_some();
         peripherals.printer = configuration.unwrap_or(peripherals.printer);
-        peripherals.plotter = machine.plotter_port();
-        if let Some(plotter) = machine.plotter() {
+        peripherals.plotter = machine.pc8001.plotter_port();
+        if let Some(plotter) = machine.pc8001.plotter() {
             peripherals.plotter_mode = plotter.mode();
         }
-        peripherals.has_multimeter = machine.multimeter().is_some();
-        if let Some(multimeter) = machine.multimeter() {
+        peripherals.has_multimeter = machine.pc8001.multimeter().is_some();
+        if let Some(multimeter) = machine.pc8001.multimeter() {
             peripherals.multimeter_address = multimeter.address();
         }
         let switches = machine.ieee488_switches();
         peripherals.ieee488_switches = switches.unwrap_or(peripherals.ieee488_switches);
-        peripherals.has_disk_unit = machine.disk_unit().is_some();
-        if let Some(unit) = machine.disk_unit() {
+        peripherals.has_disk_unit = machine.pc8001.disk_unit().is_some();
+        if let Some(unit) = machine.pc8001.disk_unit() {
             peripherals.disk_unit_model = unit.model();
             peripherals.has_disk_unit_expansion = unit.has_expansion();
         }
@@ -550,7 +552,7 @@ impl Emulator {
         machine.set_disk_unit_printer(
             peripherals.has_disk_unit_printer.then_some(peripherals.disk_unit_printer),
         );
-        if machine.disk_unit().is_none() {
+        if machine.pc8001.disk_unit().is_none() {
             self.disk_images = Default::default();
         }
         for port in SerialPort::ALL {
@@ -579,12 +581,12 @@ impl Emulator {
 
     /// Returns the multimeter, if it is connected.
     pub fn multimeter(&mut self) -> Option<&mut Hp3438a> {
-        self.machine.as_mut().and_then(Machine::multimeter)
+        self.machine.as_mut().and_then(|machine| machine.pc8001.multimeter())
     }
 
     /// Returns the plotter, if it is connected.
     pub fn plotter(&mut self) -> Option<&mut Wx4671> {
-        self.machine.as_mut().and_then(Machine::plotter)
+        self.machine.as_mut().and_then(|machine| machine.pc8001.plotter())
     }
 
     /// Returns whether a cassette recorder is connected.
@@ -623,7 +625,7 @@ impl Emulator {
         }
 
         let machine = self.machine.as_mut()?;
-        machine.set_keyboard(keyboard);
+        *machine.pc8001.keyboard() = keyboard;
         let now = Instant::now();
         if self.is_paused {
             machine.pause_until(now);
@@ -638,13 +640,13 @@ impl Emulator {
         };
         if is_updated {
             self.lamp_levels =
-                machine.disk_unit().map(Pc8031::take_lamp_levels).unwrap_or_default();
+                machine.pc8001.disk_unit().map(Pc8031::take_lamp_levels).unwrap_or_default();
         }
         // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
-        let mut samples = machine.take_samples();
+        let mut samples = machine.pc8001.speaker().take_samples();
         // The same goes for the speaker of the cassette recorder, and for the disk unit and its step pulses.
         let tape_samples = machine.take_recorder_samples();
-        let pulses = machine.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
+        let pulses = machine.pc8001.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             if self.printer_volume > 0 {
                 let volume = f32::from(self.printer_volume) / 100.0;
@@ -658,7 +660,9 @@ impl Emulator {
             }
             if self.drive_volume > 0 {
                 let volume = f32::from(self.drive_volume) / 100.0;
-                if let (Some(sounds), Some(unit)) = (&mut self.drive_sounds, machine.disk_unit()) {
+                if let (Some(sounds), Some(unit)) =
+                    (&mut self.drive_sounds, machine.pc8001.disk_unit())
+                {
                     sounds.add(unit, &pulses, volume, &mut samples);
                 }
             }
@@ -827,7 +831,7 @@ mod tests {
         emulator.is_turbo = true;
         assert_eq!(Some(true), emulator.run(Keyboard::default()));
         let path = directory.path().join("machine.state");
-        let state = emulator.machine.as_mut().unwrap().save_state();
+        let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
         std::fs::write(&path, &state).unwrap();
 
         let mut other = self::emulator(&directory);
@@ -835,7 +839,7 @@ mod tests {
         other.open_files([path.clone()]);
         assert!(other.error.is_none() && !other.is_paused);
         assert_eq!(draft, other.settings_draft());
-        assert!(state == other.machine.as_mut().unwrap().save_state());
+        assert!(state == other.machine.as_mut().unwrap().pc8001.save_state());
 
         // A state that was saved with other ROMs is refused.
         let mut other = self::emulator(&directory);
@@ -869,11 +873,11 @@ mod tests {
         let short_path = file(&directory, "short.n80", &snapshot[1..]);
 
         let refuse = |emulator: &mut Emulator, path: &Path, expected: &str| {
-            let state = emulator.machine.as_mut().unwrap().save_state();
+            let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
             emulator.open_files([path.into()]);
             let error = emulator.error.take().unwrap();
             assert!(error.ends_with(expected), "unexpected error: {error}");
-            assert!(state == emulator.machine.as_mut().unwrap().save_state());
+            assert!(state == emulator.machine.as_mut().unwrap().pc8001.save_state());
         };
         refuse(&mut emulator, &path, "it requires 32 KB of RAM.");
         draft.ram = Ram::Kb32;
@@ -885,7 +889,7 @@ mod tests {
         emulator.is_turbo = true;
         assert_eq!(Some(true), emulator.run(Keyboard::default()));
         let machine = emulator.machine.as_mut().unwrap();
-        assert!(machine.is_tape_motor_on());
+        assert!(machine.pc8001.is_tape_motor_on());
         assert!(machine.printer(PrinterPort::Machine).is_some());
         assert!(drive(&mut emulator, 0).disk().is_some());
         assert_eq!(draft, emulator.settings_draft());
@@ -910,12 +914,12 @@ mod tests {
 
         emulator.is_turbo = true;
         assert_eq!(Some(true), emulator.run(Keyboard::default()));
-        let state = emulator.machine.as_mut().unwrap().save_state();
+        let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
         let mut other = draft.clone();
         other.peripherals.serial_rates[1] = SerialRate::Baud2400;
         apply(&mut emulator, &other);
         apply(&mut emulator, &draft);
-        assert!(state == emulator.machine.as_mut().unwrap().save_state());
+        assert!(state == emulator.machine.as_mut().unwrap().pc8001.save_state());
     }
 
     /// The printers stay turned on when the machine is turned off, and when another disk unit takes the place of the
@@ -971,7 +975,7 @@ mod tests {
             let machine = emulator.machine.as_mut().unwrap();
             let printer = machine.printer_configuration(PrinterPort::Machine);
             assert_eq!(draft.peripherals.has_printer, printer.is_some());
-            let plotter = machine.plotter()?;
+            let plotter = machine.pc8001.plotter()?;
             let was_on = plotter.is_alarm_lit();
             for code in *b"?\n" {
                 plotter.advance(MILLISECOND, code, false);
@@ -995,7 +999,7 @@ mod tests {
 
         // A state has the plotter with its port.
         let path = directory.path().join("machine.state");
-        std::fs::write(&path, emulator.machine.as_mut().unwrap().save_state()).unwrap();
+        std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
         let mut draft = emulator.settings_draft();
         draft.peripherals.plotter = None;
         emulator.apply_settings(&draft);
@@ -1034,7 +1038,7 @@ mod tests {
         emulator.power_on();
         assert_eq!(1.5, emulator.multimeter().unwrap().input);
         let path = directory.path().join("machine.state");
-        std::fs::write(&path, emulator.machine.as_mut().unwrap().save_state()).unwrap();
+        std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
 
         let mut other = draft.clone();
         other.peripherals.multimeter_address = 6;
@@ -1089,7 +1093,7 @@ mod tests {
         let disk = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
         emulator.open_files([file(&directory, "program.rom", &rom), disk]);
         let is_motor_on =
-            |emulator: &Emulator| emulator.machine.as_ref().unwrap().is_tape_motor_on();
+            |emulator: &Emulator| emulator.machine.as_ref().unwrap().pc8001.is_tape_motor_on();
         emulator.is_turbo = true;
         while !is_motor_on(&emulator) {
             emulator.run(Keyboard::default());
@@ -1147,7 +1151,7 @@ mod tests {
         emulator.open_disk(0, &first);
         emulator.open_disk(1, &second);
         let state = directory.path().join("machine.state");
-        std::fs::write(&state, emulator.machine.as_mut().unwrap().save_state()).unwrap();
+        std::fs::write(&state, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
         let mut launch = |given: &Path| {
             let settings = emulator.settings();
             let mut emulator = Emulator::new(&settings, None);

@@ -302,7 +302,8 @@ impl App {
                 Color32::from_rgb(level(1), level(2), level(0))
             }
         });
-        let pixels = machine.picture().iter().map(|color| colors[usize::from(color & 0b111)]);
+        let picture = machine.pc8001.monitor().picture();
+        let pixels = picture.iter().map(|color| colors[usize::from(color & 0b111)]);
         let image = ColorImage::new([Monitor::WIDTH, Monitor::HEIGHT], pixels.collect());
         // Dots cannot all have the same size unless they take up a whole number of pixels, so they are blended with
         // each other otherwise.
@@ -345,7 +346,7 @@ impl App {
                         let choice = dialog.set_file_name("machine.state").save_file();
                         // The machine keeps running while the user chooses the file, so its state is taken now.
                         if let Some(machine) = &mut self.emulator.machine {
-                            let state = machine.save_state();
+                            let state = machine.pc8001.save_state();
                             self.file_dialog =
                                 Some(FileDialog::new(ui.ctx(), choice, move |app, path| {
                                     app.write_file(&path, &state);
@@ -943,7 +944,8 @@ impl App {
             let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
             // The tape only moves while the machine lets the motor run, which N-BASIC does from the start until its
             // first cassette command ends, and then during each command.
-            let is_motor_on = emulator.machine.as_ref().is_some_and(Machine::is_tape_motor_on);
+            let is_motor_on =
+                emulator.machine.as_ref().is_some_and(|machine| machine.pc8001.is_tape_motor_on());
             ui.horizontal(|ui| {
                 ui.monospace(format!("{} / {}", time(position), time(duration)));
                 ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
@@ -1012,7 +1014,7 @@ impl App {
                     ui.separator();
                 }
                 let emulator = &mut app.emulator;
-                let unit = emulator.machine.as_mut().and_then(Machine::disk_unit);
+                let unit = emulator.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
                 let Some(drive_state) = unit.and_then(|unit| unit.drive(drive)) else { return };
                 let image = &emulator.disk_images[drive];
                 let name = image.name(drive_state);
@@ -1810,7 +1812,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("printer.state");
         let emulator = &mut window.state_mut().emulator;
-        std::fs::write(&path, emulator.machine.as_mut().unwrap().save_state()).unwrap();
+        std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
         emulator.load_state(&path);
         assert_eq!(6, print(&mut window));
     }
@@ -1922,7 +1924,7 @@ mod tests {
         window.state_mut().file_dialog = Some(dialog);
         window.state_mut().emulator.is_turbo = true;
         let state = |window: &mut Harness<App>| {
-            window.state_mut().emulator.machine.as_mut().unwrap().save_state()
+            window.state_mut().emulator.machine.as_mut().unwrap().pc8001.save_state()
         };
         let start = state(&mut window);
         window.run_steps(5);
@@ -1947,13 +1949,13 @@ mod tests {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         window.run_steps(1);
         let app = window.state_mut();
-        let start = app.emulator.machine.as_mut().unwrap().save_state();
+        let start = app.emulator.machine.as_mut().unwrap().pc8001.save_state();
         app.last_run = Some(Instant::now() - Duration::from_secs(1));
         // The machine runs by whole frames, so it can be ahead by almost one of them.
         std::thread::sleep(Duration::from_millis(100));
         let now = Instant::now();
         assert!(app.run_in_background().unwrap() > now);
-        assert!(start != app.emulator.machine.as_mut().unwrap().save_state());
+        assert!(start != app.emulator.machine.as_mut().unwrap().pc8001.save_state());
 
         app.emulator.is_paused = true;
         window.run_steps(1);
