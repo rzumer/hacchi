@@ -75,12 +75,11 @@
 
 use crate::clock::{self, Clocked, Duration};
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
-use crate::cpu::{EdgeSteppedZ80, Z80Variant, Z80};
+use crate::cpu::{Z80Variant, Z80};
 use crate::disk::{Density, Drive, TrackByte};
 use crate::fdc::{DriveSet, Upd765a};
 use crate::ppi::{Access, Port, I8255};
 use crate::printer::Pc8023;
-use std::cell::Ref;
 use std::collections::VecDeque;
 use std::mem;
 
@@ -255,7 +254,7 @@ pub struct Pc8031 {
     model: Model,
     /// Whether the unit has the drives of its expansion.
     has_expansion: bool,
-    processor: EdgeSteppedZ80,
+    cpu: Z80,
     /// The firmware.
     #[cfg_attr(feature = "state", serde(skip))]
     rom: Vec<u8>,
@@ -288,7 +287,7 @@ impl Pc8031 {
         Self {
             model,
             has_expansion,
-            processor: EdgeSteppedZ80::new(cpu),
+            cpu,
             rom: rom.to_vec(),
             ram: vec![0; RAM_SIZE],
             ppi: I8255::default(),
@@ -362,9 +361,9 @@ impl Pc8031 {
         self.printer.as_ref().is_none_or(Pc8023::is_busy)
     }
 
-    /// Returns the processor if it is between two instructions, or none while it runs one.
-    pub fn cpu(&self) -> Option<Ref<'_, Z80>> {
-        self.processor.cpu()
+    /// Returns the processor.
+    pub fn cpu(&self) -> &Z80 {
+        &self.cpu
     }
 
     /// Returns the firmware.
@@ -390,7 +389,7 @@ impl Pc8031 {
 
     /// Sets the state of the RESET line of the cable, which resets the unit for as long as it is active.
     pub fn set_reset(&mut self, is_active: bool) {
-        self.processor.pins().reset.set(is_active);
+        self.cpu.pins.reset.set(is_active);
     }
 
     /// Advances the unit past an edge of its clock.
@@ -506,9 +505,9 @@ impl Clocked for Pc8031 {
 
     /// Goes through a number of edges of the clock.
     fn run(&mut self, edges: u64) {
-        let pins = self.processor.pins().clone();
+        let pins = self.cpu.pins.clone();
         for _ in 0..edges {
-            self.processor.clock_edge();
+            self.cpu.clock_edge();
             self.board_edge(&pins);
         }
     }

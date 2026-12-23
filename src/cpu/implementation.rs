@@ -21,7 +21,7 @@ impl ConditionExt for Condition {
     }
 }
 
-impl Z80 {
+impl Core {
     // Flags
 
     fn set_sign_flag(&mut self, value: u8) {

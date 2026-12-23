@@ -159,7 +159,7 @@ fn disk_unit() {
         let state = machine.save_state();
         assert_eq!(expected.elapsed_cycles(), machine.elapsed_cycles());
         assert!(expected.save_state() == state, "after {steps} rounds");
-        unfinished_instructions += u32::from(machine.disk_unit().unwrap().cpu().is_none());
+        unfinished_instructions += u32::from(machine.disk_unit().unwrap().cpu().is_running());
 
         machine = new_machine(0x00);
         assert_eq!(Ok(()), machine.load_state(&state));
