@@ -2214,7 +2214,7 @@ mod tests {
     #[test]
     fn serial_ports() {
         use std::io::Read;
-        use std::net::TcpStream;
+        use std::net::{Shutdown, TcpStream};
         use std::time::Duration;
 
         // The program sends back what the serial connector receives, in 7 bits with even parity. It leaves out the null
@@ -2282,7 +2282,8 @@ mod tests {
         };
         window.state_mut().emulator.is_turbo = false;
         other.write_all(b"The connection is over.").unwrap();
-        drop(other);
+        // Closing it entirely would abort the connection if the machine has sent bytes that were not read.
+        other.shutdown(Shutdown::Write).unwrap();
         while window.state().emulator.serial_connections[0].is_connected() {
             assert!(start.elapsed() < Duration::from_secs(30));
             window.run_steps(1);
