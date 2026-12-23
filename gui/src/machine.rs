@@ -78,7 +78,7 @@ impl Machine {
             last_update: now,
             delay: 0.0,
             are_printers_new: [false; 2],
-            recorder_speaker: Speaker::new(SAMPLE_RATE),
+            recorder_speaker: Speaker::new(SAMPLE_RATE, 1),
         }
     }
 
@@ -126,14 +126,14 @@ impl Machine {
                     let (motor, output) = (pc8001.is_tape_motor_on(), pc8001.tape_output());
                     let input = recorder.advance(cycles - last, motor, output);
                     pc8001.set_tape_input(input);
-                    self.recorder_speaker.drive(input, (cycles - last) * CYCLE);
+                    self.recorder_speaker.drive(0, input, (cycles - last) * CYCLE);
                     last = cycles;
                 });
             }
             None => {
                 self.pc8001.run_frame();
                 let cycles = self.pc8001.elapsed_cycles() - start;
-                self.recorder_speaker.drive(false, cycles * CYCLE);
+                self.recorder_speaker.drive(0, false, cycles * CYCLE);
             }
         }
         (self.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64

@@ -167,7 +167,7 @@ impl Board {
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
-            speaker: Speaker::new(super::SAMPLE_RATE),
+            speaker: Speaker::new(super::SAMPLE_RATE, 1),
             elapsed_edges: 0,
             next_serial_edge: 2 * (Divider::PERIOD - 1),
             is_speaker_on: false,
@@ -572,7 +572,7 @@ impl Board {
     /// the speaker is accessed, since it changes far less often than the clock.
     fn update_speaker(&mut self) {
         let edges = self.elapsed_edges - self.last_speaker_edge;
-        self.speaker.drive(self.is_speaker_on, edges * CPU_EDGE);
+        self.speaker.drive(0, self.is_speaker_on, edges * CPU_EDGE);
         self.last_speaker_edge = self.elapsed_edges;
     }
 }
