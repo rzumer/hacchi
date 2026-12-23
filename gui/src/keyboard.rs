@@ -139,8 +139,9 @@ fn default_position(key: KeyCode) -> Option<(Position, bool)> {
 /// The state of the keyboard of the host.
 #[derive(Default)]
 pub struct HostKeyboard {
-    /// Whether the keyboard is connected to the machine, as opposed to the interface.
-    is_connected: bool,
+    /// Whether the keyboard is connected to the machine, as opposed to the interface. [`Self::set_connected`] changes
+    /// it.
+    pub is_connected: bool,
     /// The keys of the PC-8001 that are pressed.
     pressed: Vec<KeyCode>,
     /// Whether the KANA key is down. It stays in this position until it is pressed again.
@@ -242,7 +243,7 @@ impl HostKeyboard {
             }
             // The release of keys is not notified without the focus.
             WindowEvent::Focused(false) => {
-                self.pressed.clear();
+                self.set_connected(false);
                 false
             }
             _ => false,

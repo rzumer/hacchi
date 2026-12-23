@@ -2,7 +2,7 @@
 
 use crate::expansion::ExpansionUnit;
 use crate::settings::SettingsDraft;
-use eframe::egui::{self, vec2, Color32, RichText, Ui};
+use egui::{vec2, Color32, RichText, Ui};
 use hacchi::multimeter::{Function, Hp3438a, RangeSwitch};
 
 /// Shows whether the multimeter is connected, and its address.

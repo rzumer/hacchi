@@ -10,9 +10,9 @@
 //! legends while GRPH is down.
 
 use crate::keyboard::{HostKeyboard, Position};
-use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+use egui::{
+    pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind,
+    Ui, Vec2,
 };
 use hacchi::pc8001::Keyboard;
 use winit::keyboard::KeyCode;

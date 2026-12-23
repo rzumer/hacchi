@@ -2,7 +2,7 @@
 
 use crate::expansion::ExpansionUnit;
 use crate::settings::SettingsDraft;
-use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Ui, Vec2};
+use egui::{pos2, vec2, Color32, Pos2, Rect, Ui, Vec2};
 use hacchi::pc8001::PlotterPort;
 use hacchi::plotter::{Mode, Point, PositionKey, Stroke, Wx4671};
 use std::time::{Duration, Instant};
@@ -57,7 +57,6 @@ pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
 /// The window of the plotter.
 #[derive(Default)]
 pub struct PlotterWindow {
-    pub is_open: bool,
     /// What the plotter has drawn since its sheet was last changed.
     strokes: Vec<Stroke>,
     /// When the plotter was last seen drawing.
@@ -68,19 +67,20 @@ pub struct PlotterWindow {
 
 impl PlotterWindow {
     /// Passes the key of the panel that is held on to the plotter, and adds what the plotter has drawn since the last
-    /// call to the sheet. The window opens when the plotter begins to
-    /// draw, or draws again after a pause, but stays closed if the user closes it in the meantime.
-    pub fn update(&mut self, plotter: &mut Wx4671) {
+    /// call to the sheet. Returns whether the plotter begins to draw, or draws again after a pause, which opens the
+    /// window. It stays closed if the user closes it in the meantime.
+    pub fn update(&mut self, plotter: &mut Wx4671) -> bool {
         // The window sets it again while it is held.
         plotter.set_key(self.key.take());
         let strokes = plotter.take_output();
+        let mut is_beginning = false;
         if !strokes.is_empty() || plotter.current_stroke().is_some() {
             let now = Instant::now();
-            self.is_open |=
-                self.last_drawing.is_none_or(|time| now - time > Duration::from_secs(1));
+            is_beginning = self.last_drawing.is_none_or(|time| now - time > Duration::from_secs(1));
             self.last_drawing = Some(now);
         }
         self.strokes.extend(strokes);
+        is_beginning
     }
 
     /// Shows the contents of the window. Returns the drawing as an SVG document if the user asks to save it.
@@ -295,10 +295,8 @@ mod tests {
     fn sheet() {
         let mut plotter = plotter(b"D3600,2600\nD\nD\n?\n");
         let mut sheet = PlotterWindow::default();
-        sheet.update(&mut Wx4671::default());
-        assert!(!sheet.is_open);
-        sheet.update(&mut plotter);
-        assert!(sheet.is_open);
+        assert!(!sheet.update(&mut Wx4671::default()));
+        assert!(sheet.update(&mut plotter));
 
         let state = (sheet, None);
         let mut window = Harness::new_ui_state(

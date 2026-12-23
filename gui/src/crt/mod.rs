@@ -32,8 +32,8 @@
 mod renderer;
 mod signal;
 
-use eframe::egui::{self, ColorImage, Rect};
-use eframe::egui_wgpu::{self, wgpu, CallbackResources, RenderState, ScreenDescriptor};
+use egui::{ColorImage, Rect};
+use egui_wgpu::{wgpu, CallbackResources, RenderState, ScreenDescriptor};
 use hacchi::monitor::Monitor;
 use renderer::{AfterglowUniforms, Renderer, ScreenUniforms, SignalUniforms, SpotUniforms};
 use serde::{Deserialize, Serialize};

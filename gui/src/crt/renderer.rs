@@ -15,10 +15,10 @@
 
 use super::{Faceplate, Uniforms};
 use bytemuck::{Pod, Zeroable};
-use eframe::egui::{ColorImage, Rect};
-use eframe::egui_wgpu::{RenderState, ScreenDescriptor};
-use eframe::wgpu::{self, BindingResource, TextureFormat, TextureUsages, TextureView};
+use egui::{ColorImage, Rect};
+use egui_wgpu::{RenderState, ScreenDescriptor};
 use std::time::Instant;
+use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
 
 /// The number of samples of each line of the signal per dot.
 pub const SAMPLES: usize = 4;
