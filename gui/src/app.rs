@@ -624,7 +624,6 @@ impl App {
     fn show_settings(&mut self, ui: &mut Ui) {
         let Some(mut draft) = self.settings_draft.take() else { return };
         let (mut is_accepted, mut is_cancelled) = (false, false);
-        let is_restarted = self.emulator.is_restarted_by(&draft);
         // The buttons stay in the bottom right corner, in the margins of the window, and the settings scroll
         // above them when the window is too small for all of them.
         let buttons =
@@ -634,9 +633,6 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 is_cancelled = ui.button("Cancel").clicked();
                 is_accepted = ui.button("OK").clicked();
-                if is_restarted {
-                    ui.weak("Restarts the PC-8001");
-                }
             });
         });
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1789,19 +1785,11 @@ mod tests {
         assert!(window.state().settings_draft.is_none() && window.state().emulator.error.is_none());
         assert!(window.state().emulator.machine.is_some());
 
-        // A change of the memory or of a ROM image starts the machine again, which the window says, and takes it out of
-        // a pause. A change of the peripherals does not.
-        let restarts = |window: &mut Harness<App>, change: &dyn Fn(&mut SettingsDraft)| {
-            change(window.state_mut().settings_draft.as_mut().unwrap());
-            window.run_steps(5);
-            window.query_by_label("Restarts the PC-8001").is_some()
-        };
+        // The machine is taken out of a pause when settings are accepted.
         window.state_mut().emulator.is_paused = true;
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-        assert!(!restarts(&mut window, &|draft| draft.peripherals.has_printer = false));
-        assert!(restarts(&mut window, &|draft| draft.rom_paths[1].clear()));
-        assert!(!restarts(&mut window, &|draft| draft.rom_paths[1] = path(&font)));
-        assert!(restarts(&mut window, &|draft| draft.ram = Ram::Kb32));
+        window.state_mut().settings_draft.as_mut().unwrap().ram = Ram::Kb32;
+        window.run_steps(5);
         click(&mut window, "OK");
         assert_eq!(Ram::Kb32, window.state().emulator.settings_draft().ram);
         assert!(!window.state().emulator.is_paused);

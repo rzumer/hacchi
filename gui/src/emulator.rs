@@ -220,7 +220,11 @@ impl Emulator {
                 Err(error) => errors.push(error),
             }
         }
-        let configuration = self.configuration_of(draft);
+        let configuration = Configuration {
+            ram: draft.ram,
+            expansion: draft.expansion.expansion(&self.roms),
+            pcg: draft.pcg,
+        };
         is_changed |= configuration != self.configuration;
         self.configuration = configuration;
         self.expansion = draft.expansion;
@@ -423,25 +427,6 @@ impl Emulator {
         if self.last_autosave_check.elapsed() >= PAUSE {
             self.save_changes(self.is_paused);
         }
-    }
-
-    /// Returns the hardware of the machine with the given settings and the current ROM images.
-    fn configuration_of(&self, draft: &SettingsDraft) -> Configuration {
-        Configuration {
-            ram: draft.ram,
-            expansion: draft.expansion.expansion(&self.roms),
-            pcg: draft.pcg,
-        }
-    }
-
-    /// Returns whether the given settings would start the running machine again, as those that change its ROM images or
-    /// its hardware do. The others apply while it runs.
-    pub fn is_restarted_by(&self, draft: &SettingsDraft) -> bool {
-        let is_rom_changed = Kind::ALL.into_iter().zip(&draft.rom_paths).any(|(kind, path)| {
-            self.roms.path(kind).unwrap_or(Path::new("")) != Path::new(path.trim())
-        });
-        let is_changed = is_rom_changed || self.configuration_of(draft) != self.configuration;
-        self.machine.is_some() && is_changed
     }
 
     /// Restores the state of the machine from a file. The peripherals that the state has are connected, and the serial
@@ -1082,7 +1067,7 @@ mod tests {
         emulator.is_turbo = true;
         let mut draft = emulator.settings_draft();
         draft.pcg = Some(Voices::One);
-        assert!(emulator.is_restarted_by(&draft) && emulator.configuration.pcg.is_none());
+        assert!(emulator.configuration.pcg.is_none());
         assert!(emulator.apply_settings(&draft));
         assert!(emulator.configuration.pcg.is_some());
 
