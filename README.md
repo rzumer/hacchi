@@ -69,6 +69,8 @@ Keys are at the same position as on a Japanese keyboard, regardless of the layou
 
 The `demos` directory has [programs](demos/README.md) that demonstrate some of its features.
 
+The `tools` directory has [8Transfer](tools/8tx/README.md), an application that connects to a serial port of the machine to copy files between a folder of the host and the disks of the machine.
+
 ## Testing
 
 Unit tests can be run simply via `cargo test`, along with `--workspace` to include those of the graphical interface.
