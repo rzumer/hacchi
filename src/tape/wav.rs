@@ -5,19 +5,25 @@
 //! recordings go through its input and output circuits.
 //!
 //! A WAV file does not tell the voltage of its samples, and recordings of tapes have very different levels. They are
-//! all brought to the same level. The diodes of the input (D4 and D5) clip the signal well below that level, so a
-//! recording is still read where it is quieter for a moment.
+//! all brought to the same level, which is set by the load level, as on a data recorder. The diodes of the input (D4
+//! and D5) clip the signal well below the normal level, so a recording is still read where it is quieter for a moment.
 
 use super::Tape;
 use crate::bytes;
 use std::fmt;
 
+/// The highest load level. The load level is the volume of the signal that is sent to the computer, which the PC-DR330
+/// and other data recorders of NEC have a control for (データレコーダ PC-DR330、PC-DR311).
+pub const MAX_LOAD_LEVEL: u8 = 10;
+/// The load level at which recordings of real tapes are read best. A lower one loses bits where the signal is weak, and
+/// a higher one turns noise into bits.
+pub const NORMAL_LOAD_LEVEL: u8 = 7;
+/// The voltage that each load level adds to the signal. At full volume, a real recorder gives a few volts, such as the
+/// 500 mW into 8 Ω of Tandy's CCR-81, which is a peak of 2.8 V (Service Manual, p. 3).
+const LOAD_LEVEL_VOLTAGE: f64 = 0.5;
+
 /// The supply voltage of the circuits.
 const SUPPLY: f64 = 5.0;
-/// The voltage that recordings are brought to. Those of real tapes are read best at about this voltage, as a lower one
-/// loses bits where the signal is weak, and a higher one turns noise into bits. A real recorder gives about as much at
-/// full volume, such as the 500 mW into 8 Ω of Tandy's CCR-81, which is a peak of 2.8 V (Service Manual, p. 3).
-const NORMAL_LEVEL: f64 = 3.5;
 /// The voltage at which the diodes of the input clip the signal in both directions (D4 and D5, which are 1S953 silicon
 /// diodes).
 const DIODE_VOLTAGE: f64 = 0.6;
@@ -163,12 +169,13 @@ fn chunks(file: &[u8]) -> Result<Vec<Chunk<'_>>, WavError> {
 }
 
 impl Tape {
-    /// Reads a tape from a recording, the way the PC-8001 gets its signal from a cassette recorder.
+    /// Reads a tape from a recording, the way the PC-8001 gets its signal from a cassette recorder with the given load
+    /// level, up to [`MAX_LOAD_LEVEL`].
     ///
     /// The channels of the recording are mixed. The signal is clipped by the diodes, and a capacitor brings it to a
     /// comparator, which tells whether it is above or below a reference that depends on its own output. The signal of
     /// the tape is the output of that comparator, which is high while the recording is low.
-    pub fn from_wav(file: &[u8]) -> Result<Self, WavError> {
+    pub fn from_wav(file: &[u8], load_level: u8) -> Result<Self, WavError> {
         let chunks = chunks(file)?;
         let find = |id: &[u8]| chunks.iter().find(|(other, _)| *other == id).map(|(_, data)| *data);
         let encoding = Encoding::new(find(b"fmt ").ok_or(WavError::Format)?)?;
@@ -192,7 +199,7 @@ impl Tape {
             .collect();
         peaks.sort_unstable_by(f64::total_cmp);
         let level = peaks.get(peaks.len() * 99 / 100).copied().unwrap_or(1.0);
-        let gain = NORMAL_LEVEL / level;
+        let gain = f64::from(load_level) * LOAD_LEVEL_VOLTAGE / level;
 
         let (high_threshold, low_threshold) = thresholds();
         let period = 1.0 / f64::from(encoding.rate);
@@ -324,7 +331,7 @@ mod tests {
     fn round_trip() {
         let tape = tape();
         for rate in [48000, 44100, 22050, 11025] {
-            let read = Tape::from_wav(&tape.to_wav(rate)).unwrap();
+            let read = Tape::from_wav(&tape.to_wav(rate), NORMAL_LOAD_LEVEL).unwrap();
             assert_eq!(tape.to_cmt(), read.to_cmt(), "{rate} Hz");
             // The comparator inverts the signal, so the tape that is read begins with what was the first high level.
             let expected = &tape.intervals()[1..];
@@ -348,7 +355,7 @@ mod tests {
             (0..800).map(|index| if index / 4 % 2 == 0 { 0.5 } else { -0.5 }).collect();
         let floats: Vec<u8> =
             wave.iter().flat_map(|sample| (*sample as f32).to_le_bytes()).collect();
-        let read = |file: &[u8]| Tape::from_wav(file).unwrap();
+        let read = |file: &[u8]| Tape::from_wav(file, NORMAL_LOAD_LEVEL).unwrap();
         let expected = read(&file(3, 1, 32, &floats));
         assert_eq!(200, expected.intervals().len());
 
@@ -369,7 +376,8 @@ mod tests {
         assert_eq!(expected, read(&file(1, 2, 16, &stereo)));
     }
 
-    /// Recordings of the same signal are read the same whatever their level. A click does not count as their level.
+    /// Recordings of the same signal are read the same whatever their level, unless the load level is 0. A click does
+    /// not count as their level.
     #[test]
     fn level() {
         let wave = |amplitude: f32| -> Vec<f32> {
@@ -377,19 +385,21 @@ mod tests {
                 .map(|index| if index / 4 % 2 == 0 { amplitude } else { -amplitude })
                 .collect()
         };
-        let read = |wave: Vec<f32>| {
+        let read = |wave: Vec<f32>, load_level| {
             let samples: Vec<u8> = wave.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-            Tape::from_wav(&file(3, 1, 32, &samples)).unwrap()
+            Tape::from_wav(&file(3, 1, 32, &samples), load_level).unwrap()
         };
         // The amplitudes are powers of 2, so that dividing them by the level gives exactly the same voltages.
-        let expected = read(wave(1.0));
+        let expected = read(wave(1.0), NORMAL_LOAD_LEVEL);
         assert_eq!(20_000, expected.intervals().len());
-        assert_eq!(expected, read(wave(1.0 / 128.0)));
+        assert_eq!(expected, read(wave(1.0 / 128.0), NORMAL_LOAD_LEVEL));
+        assert_eq!(20_000, read(wave(1.0), MAX_LOAD_LEVEL).intervals().len());
+        assert_eq!(1, read(wave(1.0), 0).intervals().len());
 
         // The edges around the click move, but there are as many of them.
         let mut click = wave(1.0 / 128.0);
         click[40_000..40_004].fill(1.0);
-        assert_eq!(20_000, read(click).intervals().len());
+        assert_eq!(20_000, read(click, NORMAL_LOAD_LEVEL).intervals().len());
     }
 
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes, before and after an edge.
@@ -401,7 +411,7 @@ mod tests {
         let length = (RATE * SECONDS) as usize;
         let mut recording = file(1, 1, 8, &[vec![0x80; length], vec![0x00; length]].concat());
         recording[24..28].copy_from_slice(&RATE.to_le_bytes());
-        let tape = Tape::from_wav(&recording).unwrap();
+        let tape = Tape::from_wav(&recording, NORMAL_LOAD_LEVEL).unwrap();
         let duration = u64::from(SECONDS) * u64::from(Tape::RATE);
         assert_eq!(2 * duration, tape.duration());
         assert_eq!(2, tape.intervals().len());
@@ -411,7 +421,7 @@ mod tests {
 
     #[test]
     fn errors() {
-        let read = Tape::from_wav;
+        let read = |file: &[u8]| Tape::from_wav(file, NORMAL_LOAD_LEVEL);
         assert_eq!(Err(WavError::Format), read(b"RIFF"));
         assert_eq!(Err(WavError::Format), read(b"RIFF\0\0\0\0AVI fmt "));
         assert_eq!(Err(WavError::Format), read(b"RIFF\0\0\0\0WAVEdata\0\0\0\0"));

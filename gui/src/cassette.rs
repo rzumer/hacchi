@@ -2,7 +2,7 @@
 
 use crate::autosave::Autosave;
 use crate::files;
-use hacchi::tape::{Recorder, Tape};
+use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 use std::path::{Path, PathBuf};
 
 /// The extensions of the tape images and recordings that can be opened.
@@ -11,12 +11,24 @@ pub const EXTENSIONS: [&str; 3] = ["t88", "cmt", "wav"];
 const SAMPLE_RATE: u32 = 44_100;
 
 /// A cassette recorder and the name of its tape.
-#[derive(Default)]
 pub struct Cassette {
     pub recorder: Recorder,
+    /// The load level, up to [`hacchi::tape::MAX_LOAD_LEVEL`]. [`Self::apply_load_level`] makes a change take effect.
+    pub load_level: u8,
     /// The image that the tape was read from or last saved to, if any.
     path: Option<PathBuf>,
     autosave: Autosave,
+}
+
+impl Default for Cassette {
+    fn default() -> Self {
+        Self {
+            recorder: Recorder::default(),
+            load_level: NORMAL_LOAD_LEVEL,
+            path: None,
+            autosave: Autosave::default(),
+        }
+    }
 }
 
 impl Cassette {
@@ -29,9 +41,31 @@ impl Cassette {
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
         let tape =
             files::read(path, |image| Tape::from_file(image).map_err(|error| error.to_string()))?;
+        *self = Self { recorder: Recorder::new(tape), path: Some(path.into()), ..Self::default() };
+
+        Ok(())
+    }
+
+    /// Returns whether the load level can be changed. Only WAV files hold the analog signal of the tape, and reading one
+    /// again would undo what was recorded over it.
+    pub fn is_load_level_adjustable(&self) -> bool {
+        let is_recording = self.path.as_ref().is_some_and(|path| files::has_extension(path, "wav"));
+        is_recording && !self.has_changes()
+    }
+
+    /// Reads the WAV recording again at the current load level. The tape stays at its position.
+    pub fn apply_load_level(&mut self) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let tape = files::read(path, |file| {
+            Tape::from_wav(file, self.load_level).map_err(|error| error.to_string())
+        })?;
+        let (mode, position) = (self.recorder.mode(), self.recorder.position());
         self.recorder = Recorder::new(tape);
-        self.path = Some(path.into());
-        self.autosave = Autosave::default();
+        self.recorder.set_mode(Mode::Play);
+        self.recorder.advance(position, true, false);
+        self.recorder.set_mode(mode);
 
         Ok(())
     }
@@ -96,7 +130,7 @@ impl Cassette {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hacchi::tape::Mode;
+    use hacchi::tape::MAX_LOAD_LEVEL;
 
     /// A tape that is recorded and saved in either format is found again when the image is opened.
     #[test]
@@ -126,6 +160,34 @@ mod tests {
 
         cassette.eject();
         assert_eq!(0.0, cassette.times().1);
+    }
+
+    /// The load level of a recording can be changed while it plays, until something is recorded over it.
+    #[test]
+    fn load_level() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cassette = Cassette::default();
+        cassette.recorder = Recorder::new(Tape::from_cmt(&[0xD3; 10]));
+        cassette.save(&directory.path().join("tape.cmt")).unwrap();
+        assert!(!cassette.is_load_level_adjustable());
+        let path = directory.path().join("tape.wav");
+        cassette.save(&path).unwrap();
+
+        cassette.open(&path).unwrap();
+        assert!(cassette.is_load_level_adjustable());
+        cassette.recorder.set_mode(Mode::Play);
+        cassette.recorder.advance(u64::from(Tape::RATE), true, false);
+        for (level, bytes) in [(0, 0), (MAX_LOAD_LEVEL, 10), (NORMAL_LOAD_LEVEL, 10)] {
+            cassette.load_level = level;
+            cassette.apply_load_level().unwrap();
+            assert_eq!(bytes, cassette.recorder.tape().to_cmt().len());
+            assert_eq!(Mode::Play, cassette.recorder.mode());
+            assert_eq!(u64::from(Tape::RATE), cassette.recorder.position());
+        }
+
+        cassette.recorder.set_mode(Mode::Record);
+        cassette.recorder.advance(u64::from(Tape::RATE), true, false);
+        assert!(!cassette.is_load_level_adjustable());
     }
 
     /// Changes made to a tape are saved to its image, except to that of a WAV recording.

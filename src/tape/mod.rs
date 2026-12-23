@@ -17,7 +17,7 @@ mod wav;
 
 use std::fmt;
 pub use t88::T88Error;
-pub use wav::{WavError, OUTPUT_TIME_CONSTANT};
+pub use wav::{WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
 
 /// An error in a file whose format was found from its contents. CMT images do not have any.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,7 +80,7 @@ impl Tape {
         if t88::is_t88(file) {
             Self::from_t88(file).map_err(FileError::T88)
         } else if wav::is_wav(file) {
-            Self::from_wav(file).map_err(FileError::Wav)
+            Self::from_wav(file, NORMAL_LOAD_LEVEL).map_err(FileError::Wav)
         } else {
             Ok(Self::from_cmt(file))
         }
@@ -500,7 +500,10 @@ mod tests {
             Tape::from_file(&tape.to_t88()).unwrap()
         );
         let recording = tape.to_wav(44_100);
-        assert_eq!(Tape::from_wav(&recording).unwrap(), Tape::from_file(&recording).unwrap());
+        assert_eq!(
+            Tape::from_wav(&recording, NORMAL_LOAD_LEVEL).unwrap(),
+            Tape::from_file(&recording).unwrap()
+        );
         let header = Tape::from_file(b"PC-8801 Tape Image(T88)");
         assert_eq!(Err(FileError::T88(T88Error::Header)), header);
         assert_eq!(Err(FileError::Wav(WavError::Format)), Tape::from_file(b"RIFF"));
