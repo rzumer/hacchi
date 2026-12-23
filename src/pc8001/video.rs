@@ -9,6 +9,7 @@
 
 use crate::crtc;
 use crate::monitor::Monitor;
+use crate::pcg::Pcg8100;
 
 /// The size of the character generator ROM (IC72), which holds 256 characters of 8 lines of 8 dots.
 pub const CHARACTER_ROM_SIZE: usize = 0x800;
@@ -134,7 +135,7 @@ pub(super) struct Video {
 }
 
 impl Video {
-    #[cfg(feature = "state")]
+    /// Returns the contents of the character generator.
     pub fn characters(&self) -> &[u8; CHARACTER_ROM_SIZE] {
         &self.characters
     }
@@ -174,9 +175,10 @@ impl Video {
         &mut self,
         settings: Settings,
         crtc: &crtc::Upd3301,
+        pcg: Option<&Pcg8100>,
         monitor: &mut Monitor,
     ) {
-        self.display_dots(self.elapsed_dots, crtc.outputs(), monitor);
+        self.display_dots(self.elapsed_dots, crtc.outputs(), pcg, monitor);
         self.settings = settings;
         self.is_synchronized &= settings.is_synchronizing;
     }
@@ -184,8 +186,14 @@ impl Video {
     /// Advances by a number of dots, along with the CRT controller at the end of each character.
     ///
     /// The oscillator sets the frequency of dots in the mode with 80 columns. They last twice as long with 40 columns,
-    /// but always count as narrow ones here.
-    pub fn advance(&mut self, dots: u8, crtc: &mut crtc::Upd3301, monitor: &mut Monitor) {
+    /// but always count as narrow ones here. The PCG-8100, if there is one, takes the place of the character generator.
+    pub fn advance(
+        &mut self,
+        dots: u8,
+        crtc: &mut crtc::Upd3301,
+        pcg: Option<&Pcg8100>,
+        monitor: &mut Monitor,
+    ) {
         // The monitor still receives the dots that the counter misses, which are part of the horizontal retrace.
         let missed_dots = self.missed_dots.min(dots);
         self.missed_dots -= missed_dots;
@@ -195,20 +203,26 @@ impl Video {
 
         self.elapsed_dots += dots - missed_dots;
         if self.elapsed_dots >= 8 {
-            self.display_dots(8, crtc.outputs(), monitor);
+            self.display_dots(8, crtc.outputs(), pcg, monitor);
             self.elapsed_dots -= 8;
             self.displayed_dots = 0;
-            self.end_character(crtc);
+            self.end_character(crtc, pcg);
         }
     }
 
     /// Displays dots up to the given position from the last edge of the character clock.
-    fn display_dots(&mut self, end: u8, crtc: &crtc::Outputs, monitor: &mut Monitor) {
+    fn display_dots(
+        &mut self,
+        end: u8,
+        crtc: &crtc::Outputs,
+        pcg: Option<&Pcg8100>,
+        monitor: &mut Monitor,
+    ) {
         // Narrow characters are loaded on the edge of the character clock itself, but wide ones are loaded one dot early.
         const WIDE_END: u8 = 7;
         if !self.settings.has_80_columns && self.is_second_half && end > WIDE_END {
             self.shift_dots(WIDE_END, monitor);
-            self.load(crtc);
+            self.load(crtc, pcg);
         }
         self.shift_dots(end, monitor);
     }
@@ -241,11 +255,11 @@ impl Video {
     }
 
     /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
-    fn end_character(&mut self, crtc: &mut crtc::Upd3301) {
+    fn end_character(&mut self, crtc: &mut crtc::Upd3301, pcg: Option<&Pcg8100>) {
         // The counter comes first because the latches reach it after its clock when they change on the same edge.
         self.count_retrace_character(crtc.outputs());
         if self.settings.has_80_columns {
-            self.load(crtc.outputs());
+            self.load(crtc.outputs(), pcg);
         }
         self.is_retrace_counted = self.latches.hrtc;
 
@@ -270,7 +284,7 @@ impl Video {
     }
 
     /// Begins to display the character that the CRT controller outputs, with its attributes.
-    fn load(&mut self, crtc: &crtc::Outputs) {
+    fn load(&mut self, crtc: &crtc::Outputs, pcg: Option<&Pcg8100>) {
         let is_semigraphic =
             if self.settings.has_color { crtc.color().general_purpose } else { crtc.gpa };
         self.shifter = if self.line >= 8 {
@@ -282,7 +296,11 @@ impl Video {
             let block = |column: u8| crtc.cc >> (4 * column + self.line / 2) & 1;
             u16::from((0xF0 * block(0)) | (0x0F * block(1)))
         } else {
-            self.characters[usize::from(crtc.cc) << 3 | usize::from(self.line)].into()
+            let address = usize::from(crtc.cc) << 3 | usize::from(self.line);
+            match pcg {
+                Some(pcg) => pcg.read_character(address, &self.characters).into(),
+                None => self.characters[address].into(),
+            }
         };
 
         if !crtc.vrtc {

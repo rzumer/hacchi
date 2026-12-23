@@ -16,6 +16,7 @@ use crate::crtc;
 use crate::disk_unit::Pc8031;
 use crate::dma;
 use crate::monitor::Monitor;
+use crate::pcg::Pcg8100;
 use crate::speaker::Speaker;
 
 /// The value read when nothing drives the data bus.
@@ -105,6 +106,8 @@ pub(super) struct Board {
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
     pub video: Video,
+    /// The PCG-8100, if any. It is between the CPU and the board, and takes the place of the character generator.
+    pub pcg: Option<Box<Pcg8100>>,
     pub monitor: Monitor,
     pub serial: SerialInterface,
     /// The calendar, whose oscillator has its own crystal (X3).
@@ -161,6 +164,7 @@ impl Board {
             dmac: dma::I8257::default(),
             crtc: crtc::Upd3301::default(),
             video: Video::new(characters),
+            pcg: configuration.pcg.map(|voices| Box::new(Pcg8100::new(voices))),
             monitor: Monitor::default(),
             serial: SerialInterface::default(),
             calendar: Domain::new(calendar::Upd1990::default()),
@@ -209,10 +213,14 @@ impl Board {
             self.transfer_byte();
         }
         let dots = self.video_clock.advance(CPU_EDGE) as u8;
-        self.video.advance(dots, &mut self.crtc, &mut self.monitor);
+        self.video.advance(dots, &mut self.crtc, self.pcg.as_deref(), &mut self.monitor);
         self.calendar.elapse(CPU_EDGE);
 
         let previous = std::mem::replace(&mut self.cpu, pins.into());
+        if let Some(pcg) = &mut self.pcg {
+            // The PCG-8100 answers some read cycles itself.
+            self.cpu.rd &= !pcg.clock_edge(pins, self.video.characters());
+        }
         self.update_reset(!previous.m1 && self.cpu.m1);
         self.update_dma();
         // The flip-flop that requests WAIT states is held in reset outside of read cycles.
@@ -281,7 +289,7 @@ impl Board {
         };
         let previous = self.bus_outputs;
         self.bus_outputs = BusOutputs {
-            cpu: pins.into(),
+            cpu: self.cpu,
             reset: self.reset.is_active(),
             clock: pins.clk.get(),
             // SCLOCK is the first output of IC87 (p. 7).
@@ -484,7 +492,7 @@ impl Board {
             has_color: self.settings & settings::COLOR == 0,
             is_synchronizing: self.control & control::CHARACTER_CLOCK_SYNC != 0,
         };
-        self.video.set_settings(settings, &self.crtc, &mut self.monitor);
+        self.video.set_settings(settings, &self.crtc, self.pcg.as_deref(), &mut self.monitor);
     }
 
     /// Returns the value that the memory of the board outputs at the given address.

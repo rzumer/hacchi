@@ -20,6 +20,7 @@ mod expansion;
 mod keyboard;
 mod memory;
 mod multimeter;
+mod pcg;
 mod plotter;
 mod reset;
 mod serial;
@@ -29,10 +30,12 @@ mod video;
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::monitor::Monitor;
+use crate::pcg::Voices;
 use crate::printer::Pc8023;
 use crate::serial::{Link, SerialInputs, SerialOutputs};
 use crate::speaker::Speaker;
 use board::Board;
+pub(crate) use clock::CPU_EDGE;
 pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
 pub use expansion::{
@@ -106,6 +109,8 @@ pub struct Configuration {
     pub ram: Ram,
     /// The unit on the expansion bus, if any.
     pub expansion: Option<Expansion>,
+    /// The number of voices of the PCG-8100 that takes the place of the CPU and of the character generator, if any.
+    pub pcg: Option<Voices>,
 }
 
 /// A NEC PC-8001.

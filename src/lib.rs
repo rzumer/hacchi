@@ -11,6 +11,7 @@ pub mod ieee488;
 pub mod monitor;
 pub mod multimeter;
 pub mod pc8001;
+pub mod pcg;
 pub mod pic;
 pub mod pit;
 pub mod plotter;

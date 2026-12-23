@@ -91,6 +91,7 @@ impl Emulator {
         let configuration = Configuration {
             ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
             expansion: settings.expansion.expansion(&roms),
+            pcg: None,
         };
         let printer_sounds =
             audio.as_ref().map(|audio| [(); 2].map(|()| Sound::new(audio.sample_rate())));
@@ -414,7 +415,11 @@ impl Emulator {
 
     /// Returns the hardware of the machine with the given settings and the current ROM images.
     fn configuration_of(&self, draft: &SettingsDraft) -> Configuration {
-        Configuration { ram: draft.ram, expansion: draft.expansion.expansion(&self.roms) }
+        Configuration {
+            ram: draft.ram,
+            expansion: draft.expansion.expansion(&self.roms),
+            pcg: None,
+        }
     }
 
     /// Returns whether the given settings would start the running machine again, as those that change its ROM images or
