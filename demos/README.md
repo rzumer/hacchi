@@ -5,3 +5,4 @@ BASIC programs as tape images and source files. To load one, open the tape image
 | File | Program | Description |
 |---|---|---|
 | `plotter.t88` | `PLOT` | Watanabe WX4671 X-Y plotter demo over parallel cable. Requires the plotter connected to the printer port. In plotter mode, `RUN` draws a demo page. In printer mode, `LLIST -50` writes the first five lines of the program. |
+| `multimeter.t88` | `METER` | HP 3438A multimeter demo over IEEE-488. Requires the PC-8011, and the multimeter at address 23. `RUN` displays the readings and a chart of them until STOP is pressed. |
