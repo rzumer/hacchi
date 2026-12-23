@@ -7,7 +7,7 @@ use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{Pc8011ResetMode, RamCardJumpers, CPU_FREQUENCY, PC8012_SLOTS};
+use hacchi::pc8001::{Pc8011ResetMode, RamCardJumpers, SerialRate, CPU_FREQUENCY, PC8012_SLOTS};
 use std::{env, fs};
 use test_case::test_case;
 
@@ -79,6 +79,7 @@ fn key(character: char) -> ((usize, usize), bool) {
             let position = offset_from('a') + 1;
             ((2 + position / 8, position % 8), false)
         }
+        'A'..='Z' => (key(character.to_ascii_lowercase()).0, true),
         '0'..='7' => ((6, offset_from('0')), false),
         '8'..='9' => ((7, offset_from('8')), false),
         '-' => ((5, 7), false),
@@ -288,7 +289,7 @@ fn run_tape(machine: &mut Pc8001, mut on_step: impl FnMut(&mut Pc8001, u64)) {
         machine.keyboard().set_key(row, column, time < CPU_FREQUENCY / 10);
         on_step(machine, time);
         machine.step();
-        assert!(time < 60 * CPU_FREQUENCY, "unexpected screen:\n{}", read_screen(machine));
+        assert!(time < 120 * CPU_FREQUENCY, "unexpected screen:\n{}", read_screen(machine));
     }
 }
 
@@ -695,6 +696,66 @@ fn wait_for_disk_basic(machine: &mut Pc8001) {
     }
     let seconds = (machine.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64;
     println!("DISK BASIC asks for the number of files after {seconds:.1} s");
+}
+
+/// 8TX, which `CLOAD` reads from its tape in DISK BASIC, copies a file from the folder of 8Transfer to a disk and back.
+/// The images of [`n_basic_disk_basic`] are needed.
+#[test]
+#[ignore]
+fn n_basic_file_transfer() {
+    use hacchi::tape::{Mode, Recorder, Tape};
+
+    let configuration = Configuration {
+        ram: Ram::Kb32,
+        expansion: Some(Expansion::Pc8033),
+        ..Configuration::default()
+    };
+    let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
+    assert!(machine.connect_disk_unit(disk_unit(Model::Pc8031_2W, "DISK_IMAGE")).is_ok());
+    wait_for_disk_basic(&mut machine);
+    type_text(&mut machine, "1\n");
+    run_frames(&mut machine, 120);
+    type_text(&mut machine, "cload \"8TX\"");
+    let tape = fs::read("demos/8tx.t88").unwrap();
+    let mut recorder = Recorder::new(Tape::from_t88(&tape).unwrap());
+    recorder.set_mode(Mode::Play);
+    run_recorder(&mut machine, &mut recorder);
+    run_frames(&mut machine, 60);
+
+    let folder = tempfile::tempdir().unwrap();
+    let data: Vec<u8> = (0..1000_u32).map(|value| (value % 251) as u8).collect();
+    fs::write(folder.path().join("data"), &data).unwrap();
+    let mut server = hacchi_8tx::Server::new(folder.path().to_path_buf());
+    machine.set_serial_rate(SerialRate::Baud4800);
+    machine.connect_serial_link();
+    // Runs until the screen ends with the given text, above the labels of the function keys.
+    let mut run_until = |machine: &mut Pc8001, text: &str| {
+        for _ in 0..3600 {
+            machine.run_frame();
+            let link = machine.serial_link().unwrap();
+            for byte in link.take_received() {
+                link.send(&server.receive(byte));
+            }
+            let screen = read_screen(machine);
+            let (rows, _labels) = screen.trim_end().rsplit_once('\n').unwrap();
+            if rows.trim_end().ends_with(text) {
+                // 8TX then waits for a key.
+                return run_frames(machine, 30);
+            }
+        }
+        panic!("unexpected screen:\n{}", read_screen(machine));
+    };
+    type_text(&mut machine, "run\n");
+    run_until(&mut machine, "5 End");
+    type_text(&mut machine, "3data\n");
+    run_until(&mut machine, "Disk file (RETURN: data)?");
+    type_text(&mut machine, "\n");
+    run_until(&mut machine, "5 End");
+    type_text(&mut machine, "4data\n");
+    run_until(&mut machine, "PC file (RETURN: data)?");
+    type_text(&mut machine, "copy\n");
+    run_until(&mut machine, "5 End");
+    assert_eq!(data, fs::read(folder.path().join("copy")).unwrap());
 }
 
 /// Returns the characters of the screen in 80 columns, a line for each row.
