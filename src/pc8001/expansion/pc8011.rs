@@ -242,7 +242,7 @@ pub struct Pc8011 {
     /// The plotter on the parallel port, if any. It is boxed so that the unit does not take much more space when there
     /// is none.
     pub(in crate::pc8001) plotter: Option<Box<Wx4671>>,
-    ieee488: Ieee488,
+    pub(in crate::pc8001) ieee488: Ieee488,
     /// The value of the port that the read cycle under way reads, if it reads one of the serial or parallel ports.
     read_value: Option<u8>,
 }

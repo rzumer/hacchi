@@ -10,6 +10,7 @@ use crate::graphics;
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
+use crate::multimeter;
 use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
 use crate::roms::Kind;
@@ -104,6 +105,7 @@ pub struct App {
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
     plotter_window: PlotterWindow,
+    is_multimeter_window_open: bool,
     is_cassette_window_open: bool,
     is_disk_window_open: bool,
     is_serial_window_open: bool,
@@ -161,6 +163,7 @@ impl App {
             keyboard,
             printouts: Default::default(),
             plotter_window: Default::default(),
+            is_multimeter_window_open: false,
             is_cassette_window_open: false,
             is_disk_window_open: false,
             is_serial_window_open: false,
@@ -434,6 +437,12 @@ impl App {
                         self.plotter_window.is_open = true;
                     }
                 });
+                ui.add_enabled_ui(self.emulator.multimeter().is_some(), |ui| {
+                    if ui.button("Show the multimeter…").clicked() {
+                        focus_window(ui.ctx(), "Multimeter");
+                        self.is_multimeter_window_open = true;
+                    }
+                });
                 ui.add_enabled_ui(self.emulator.has_cassette(), |ui| {
                     if ui.button("Show the cassette recorder…").clicked() {
                         focus_window(ui.ctx(), "Cassette recorder");
@@ -642,6 +651,7 @@ impl App {
                 let is_connected = peripherals.has_printer;
                 configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
                 plotter::show_setting(ui, &mut draft);
+                multimeter::show_setting(ui, &mut draft);
                 let peripherals = &mut draft.peripherals;
                 ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
                 ui.horizontal(|ui| match missing {
@@ -860,6 +870,18 @@ impl App {
             app.file_dialog = Some(FileDialog::new(ui.ctx(), dialog.save_file(), action));
         });
         self.plotter_window.is_open = is_open;
+    }
+
+    /// Shows the front panel of the multimeter.
+    fn show_multimeter_window(&mut self, ctx: &Context) {
+        const SIZE: Vec2 = vec2(586.0, 180.0);
+        let is_open = self.is_multimeter_window_open && self.emulator.multimeter().is_some();
+        let is_open = self.show_window(ctx, "Multimeter", SIZE, SIZE, is_open, |app, ui| {
+            if let Some(multimeter) = app.emulator.multimeter() {
+                multimeter::show_panel(ui, multimeter);
+            }
+        });
+        self.is_multimeter_window_open = is_open;
     }
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
@@ -1170,6 +1192,7 @@ impl eframe::App for App {
             self.show_printer_window(ui.ctx(), frame, port);
         }
         self.show_plotter_window(ui.ctx(), frame);
+        self.show_multimeter_window(ui.ctx());
         self.show_cassette_window(ui.ctx(), frame);
         self.show_disk_window(ui.ctx());
         self.show_serial_window(ui.ctx());
@@ -1812,6 +1835,24 @@ mod tests {
         plotter.advance(hacchi::clock::SECOND, 0, true);
         window.run_steps(5);
         window.get_by_label("ALARM");
+    }
+
+    /// The window of the multimeter opens from the menu once it is connected to a PC-8011.
+    #[test]
+    fn multimeter() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().open_settings(&egui::Context::default());
+        window.run_steps(5);
+        for label in ["PC-8011", "Multimeter"] {
+            window.get_by_label(label).scroll_to_me();
+            window.run_steps(30);
+            click(&mut window, label);
+        }
+        click(&mut window, "OK");
+        assert!(window.query_by_label("LISTEN").is_none());
+        click(&mut window, "Peripherals");
+        click(&mut window, "Show the multimeter…");
+        window.get_by_label("LISTEN");
     }
 
     /// The Settings window only changes the machine once its settings are accepted, and stays open if a ROM image

@@ -19,6 +19,7 @@ mod clock;
 mod expansion;
 mod keyboard;
 mod memory;
+mod multimeter;
 mod plotter;
 mod reset;
 mod serial;

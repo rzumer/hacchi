@@ -12,6 +12,7 @@ NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-
 | Disk units | PC-8031, PC-8031-1V, PC-8031-1W and PC-8031-2W, with up to 4 drives |
 | Printers | PC-8023 and PC-8023A-C, connected to the computer or to the disk unit |
 | Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |
+| Multimeter | HP 3438A, connected to the IEEE-488 interface of the PC-8011 |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
 Disks are read from D88 and IMD images and written to D88 images. Tapes are read and written as T88 images, CMT images and WAV recordings.

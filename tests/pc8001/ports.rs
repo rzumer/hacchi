@@ -828,7 +828,8 @@ fn interrupt_counter(vector: u8, status: u8) -> (Vec<u8>, u16) {
 }
 
 /// A PC-8011 without RAM.
-const PC8011: Expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::Mode0, memory_packs: 0 };
+pub const PC8011: Expansion =
+    Expansion::Pc8011 { reset_mode: Pc8011ResetMode::Mode0, memory_packs: 0 };
 
 /// The real-time interrupt of the PC-8011 comes 600 times a second on level 2 of its first interrupt controller, whose
 /// vector is 04. That of the PC-8012 is on level 0, with vector 00. A handler that writes the level of the interrupt

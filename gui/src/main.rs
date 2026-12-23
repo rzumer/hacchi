@@ -17,6 +17,7 @@ mod graphics;
 mod keyboard;
 mod keycaps;
 mod machine;
+mod multimeter;
 mod plotter;
 mod printer;
 mod roms;
