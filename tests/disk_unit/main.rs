@@ -44,6 +44,34 @@ fn memory_map() {
     assert_eq!(0x3E, registers[SingleRegisterType::A]);
 }
 
+/// Every M1 cycle has a WAIT state, so an instruction lasts a clock cycle more for each of its opcode fetches.
+#[test]
+fn wait_states() {
+    for (instruction, duration) in [
+        (&[0x00][..], 4 + 1),                // NOP
+        (&[0xCB, 0x5F], 8 + 2),              // BIT 3, A
+        (&[0xDB, 0xFE], 11 + 1),             // IN A, (0xFE)
+        (&[0x32, 0x00, 0x40], 13 + 1),       // LD (0x4000), A
+        (&[0xDD, 0xCB, 0x00, 0x46], 20 + 2), // BIT 0, (IX + 0), of which the last byte is not fetched in an M1 cycle
+    ] {
+        // The instruction follows a NOP, at the end of which the time is first read.
+        let mut rom = [0x00; ROM_SIZE];
+        rom[1..=instruction.len()].copy_from_slice(instruction);
+        let mut unit = Pc8031::new(&rom, Model::default(), false);
+        let mut run_to = |address: usize| {
+            (1..1000)
+                .find(|_| {
+                    unit.clock_edge();
+                    let cpu = unit.cpu();
+                    !cpu.is_running() && usize::from(cpu.registers[RegisterPairType::PC]) == address
+                })
+                .expect("the program does not reach the address")
+        };
+        run_to(1);
+        assert_eq!(2 * duration, run_to(1 + instruction.len()), "{instruction:02X?}");
+    }
+}
+
 /// Port FA is the main status register of the disk controller, which is ready for a command once it is reset.
 #[test]
 fn disk_controller() {
