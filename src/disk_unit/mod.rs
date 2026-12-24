@@ -5,8 +5,9 @@
 //! (I/O, September 1985, p. 194), but the firmware of the single-sided models differs from its own by at least a byte
 //! (PC-Techknow 8801mkII, p. 403), and no dump of it is known. The board of the PC-8031-2W has a µPD780C-1, a µPD765AC,
 //! a µPD8255AC-5, its firmware in a 2716 of 2 KB at IC25, and a crystal of 16 MHz (photograph of a PC-8031-2W on
-//! the Internet Archive, item `pc-8031-2w-bios`). No schematic of it was found. The built-in disk subsystem of the
-//! PC-8801mkII is "the same system" (平松, 八木, PC-Techknow 8801mkII, 1985, p. 163), and that book describes it:
+//! the Internet Archive, item `pc-8031-2w-bios`). Its schematic was traced for 山内, PC-8801ディスクN88-BASIC解析マニュアル
+//! (1983, pp. 264-267). The built-in disk subsystem of the PC-8801mkII is "the same system" (平松, 八木, PC-Techknow
+//! 8801mkII, 1985, p. 163), and that book describes it:
 //! - The firmware is at 0000-07FF, and 16 KB of RAM at 4000-7FFF (p. 164).
 //! - Ports F7 and F8 control the drives, FA and FB are the status and data registers of the µPD765A, and FC to FF
 //!   are the 8255 that talks to the host (p. 342).
@@ -22,13 +23,13 @@
 //! - The firmware never selects an interrupt mode, so the processor stays in mode 0, where it executes the byte that
 //!   the interrupt acknowledge cycle reads. The firmware waits for each byte of the disk controller with EI and HALT,
 //!   so that byte must be an instruction without effect: a floating bus would give RST 38, into the middle of the
-//!   jumps at 0036. It is taken to be 00 (NOP), as MAME has it, without a schematic to confirm the value.
+//!   jumps at 0036. It is taken to be 00 (NOP), as MAME has it.
 //! - When the host initializes the unit with command 00 (015D), it recalibrates each unit in turn and seeks it to
 //!   cylinder 10 and back, until a unit fails to recalibrate. The board makes every unit look ready, so that a unit
 //!   without a drive only fails with Equipment Check after 77 step pulses, which take 2 seconds at the step rate that
 //!   the firmware specifies.
 //! - Reading port F8 pulses the TC input of the disk controller. The firmware reads that port after the last byte of
-//!   each transfer (0332 and 03C2), and never uses the value. Enri and MAME describe it so, without a schematic either.
+//!   each transfer (0332 and 03C2), and never uses the value. Enri and MAME describe it so.
 //!
 //! Port F8 is a latch of 4 bits, a 74LS175 that reset clears, in the schematic of the PC-8801mkII that PC-Techknow
 //! 8801mkII traced (p. 324). Its first three bits turn on the motors of drives 0, 1 and 2, and the second also that of
@@ -88,7 +89,7 @@ pub const ROM_SIZE: usize = 0x800;
 /// The size and the address of the RAM.
 const RAM_SIZE: usize = 0x4000;
 const RAM_ADDRESS: u16 = 0x4000;
-/// The value read when nothing drives the data bus. No schematic shows what the board does then.
+/// The value read when nothing drives the data bus. This is an assumption.
 const FLOATING_BUS: u8 = 0xFF;
 /// The frequency of the clock of the processor and of the disk controller.
 pub const CLOCK_FREQUENCY: u64 = 4_000_000;
@@ -206,8 +207,8 @@ impl UnitDrives {
 
 impl DriveSet for UnitDrives {
     /// The READY input of the disk controller is tied high, with its DACK input, so that every drive looks ready, and
-    /// the READY outputs of the drives are not connected to it (PC-Techknow 8801mkII, p. 324). A drive without a disk
-    /// gives no index pulses, so that a command that reads from it waits until one is inserted.
+    /// the READY outputs of the drives are not connected to it (山内, p. 267; PC-Techknow 8801mkII, p. 324). A drive
+    /// without a disk gives no index pulses, so that a command that reads from it waits until one is inserted.
     fn is_ready(&self, _unit: u8) -> bool {
         true
     }
@@ -220,10 +221,10 @@ impl DriveSet for UnitDrives {
     fn is_write_protected(&self, unit: u8) -> bool {
         self.get(unit).is_some_and(Drive::is_write_protected)
     }
-    /// Drives with two heads say so on pin 34 of their connector. The board passes it to the two-sided input of the
-    /// disk controller (PC-Techknow 8801mkII, p. 324), and Sense Drive Status reports it (p. 197).
-    fn is_two_sided(&self, unit: u8) -> bool {
-        self.get(unit).is_some_and(|drive| drive.heads() == 2)
+    /// The two-sided input of the disk controller is not connected to the drives. Jumper JP2 activates it for all of
+    /// them, and is shown open on the PC-8031-2W (山内, p. 267). The single-sided models have the same board.
+    fn is_two_sided(&self, _unit: u8) -> bool {
+        false
     }
     fn step(&mut self, unit: u8, is_inward: bool) {
         let index = usize::from(unit);
