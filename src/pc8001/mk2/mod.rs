@@ -1,5 +1,6 @@
 //! The circuits that the PC-8001mkII has in addition to those of the PC-8001: 32 KB of RAM at 0000-7FFF, bitmap
-//! graphics (see [`graphics`]), an interrupt controller, the port for a mini disk unit and two slots for cards.
+//! graphics (see [`graphics`]), an interrupt controller, the port for a mini disk unit, two slots for cards and
+//! a connector for a kanji ROM (see [`kanji_rom`]).
 //!
 //! The rest of the board is that of the PC-8001. A photograph of a real one
 //! (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals, 15.9744 MHz for the CPU
@@ -57,10 +58,13 @@
 //!   the PC-8801mkII (TK2 p. 103).
 
 mod graphics;
+mod kanji_rom;
 
 use super::board::FLOATING_BUS;
 use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, RamCard, RamCards};
 pub use graphics::Graphics;
+use kanji_rom::KanjiRom;
+pub use kanji_rom::SIZE as KANJI_ROM_SIZE;
 
 /// The number of slots.
 pub const SLOTS: usize = 2;
@@ -149,6 +153,7 @@ pub(super) struct Mk2 {
     is_retrace_requesting: bool,
     pub disk_port: DiskPort,
     ram_cards: RamCards,
+    pub kanji_rom: KanjiRom,
 }
 
 impl Mk2 {
@@ -168,6 +173,7 @@ impl Mk2 {
             is_retrace_requesting: false,
             disk_port: DiskPort::default(),
             ram_cards: RamCards::new(configuration.ram_cards.into_iter().flatten()),
+            kanji_rom: KanjiRom::default(),
         }
     }
 
@@ -182,7 +188,7 @@ impl Mk2 {
             port::MAIN_RAM => self.is_graphics_ram_selected = false,
             port::LOWER_RAM => self.lower_ram_access = data,
             port::INTERRUPT_MASK => self.interrupt_mask = data,
-            _ => {}
+            _ => self.kanji_rom.write_port(address, data),
         }
     }
 
@@ -261,7 +267,7 @@ impl Mk2 {
             port::LOWER_RAM => {
                 Some(!(self.lower_ram_access & (lower_ram::READ | lower_ram::WRITE)))
             }
-            _ => None,
+            address => self.kanji_rom.read_port(address),
         };
         let card_data = self.ram_cards.clock_edge(bus, previous);
         // The machine and the cards both answer reads of port E2, where a low output wins.

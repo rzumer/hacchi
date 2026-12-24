@@ -8,6 +8,7 @@ use crate::display::{
 use crate::n_basic::{boot_with_configuration, run_frames, type_text};
 use crate::*;
 use hacchi::cpu::register::RegisterPairType;
+use std::{env, fs};
 use test_case::test_case;
 
 /// The port that controls the graphics, and its bits.
@@ -195,4 +196,30 @@ fn n80_basic_circle() {
     }
     let is_magenta = |color: &&u8| **color == 0b011;
     assert_eq!(25701, machine.monitor().picture().iter().filter(is_magenta).count());
+}
+
+/// N80-BASIC draws 愛 in the middle of the screen with NEC's example for the kanji ROM (PC-8001mkII User's Manual,
+/// p. 15-1), in cyan on blue. The image of this ROM must be given in the `KANJI_ROM` environment variable.
+#[test]
+#[ignore]
+fn n80_basic_kanji() {
+    let path = env::var("KANJI_ROM").expect("KANJI_ROM must be set to the path of a ROM image");
+    let contents = fs::read(path).unwrap().try_into().expect("unexpected size");
+    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], MK2);
+    machine.connect_kanji_rom(&contents);
+    for command in
+        ["cmd screen 3", "console ,,0,1", "cmd cls 3", "cmd put(152,92),kanji(&h3026),pset,2,0"]
+    {
+        type_text(&mut machine, &format!("{command}\n"));
+        run_frames(&mut machine, 120);
+    }
+    // The picture is 4 lines lower with the 20 rows that N80-BASIC starts with. The address of the character follows
+    // from its code (PC-8001mkII 解析マニュアル II, p. 210).
+    for line in 0..16 {
+        let word = 2 * (0x6060 + line);
+        let bits = u16::from_be_bytes([contents[word], contents[word + 1]]);
+        let expected: String =
+            (0..16).rev().map(|bit| if bits >> bit & 1 != 0 { "55" } else { "11" }).collect();
+        assert_eq!(expected, dots(&machine, LEFT_80_COLUMNS + 2 * 152, TOP + 4 + 92 + line, 32));
+    }
 }

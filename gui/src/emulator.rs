@@ -95,6 +95,7 @@ impl Emulator {
         let images = [
             (Kind::DiskUnit, &settings.disk_unit_rom),
             (Kind::ExpansionRom, &settings.expansion_rom),
+            (Kind::KanjiRom, &settings.kanji_rom),
             (Kind::Pc8011Proms, &settings.pc8011_proms),
             (Kind::Pc8012Prom, &settings.pc8012_prom),
         ];
@@ -184,6 +185,7 @@ impl Emulator {
             has_disk_unit: self.peripherals.has_disk_unit,
             disk_unit_rom: path(Kind::DiskUnit),
             expansion_rom: path(Kind::ExpansionRom),
+            kanji_rom: path(Kind::KanjiRom),
             pc8011_proms: path(Kind::Pc8011Proms),
             pc8012_prom: path(Kind::Pc8012Prom),
             disk_unit_model: self.peripherals.disk_unit_model,

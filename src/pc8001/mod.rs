@@ -45,7 +45,7 @@ pub use expansion::{
     PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
-pub use mk2::{Basic, Configuration as Mk2Configuration, SLOTS as MK2_SLOTS};
+pub use mk2::{Basic, Configuration as Mk2Configuration, KANJI_ROM_SIZE, SLOTS as MK2_SLOTS};
 pub use plotter::PlotterPort;
 use plotter::PrinterPortDevice;
 pub use serial::SerialRate;
@@ -304,6 +304,14 @@ impl Pc8001 {
         } else if let Some(mk2) = &mut self.board.mk2 {
             assert!(contents.len() <= ROM_SIZE, "the contents of the ROM are too large");
             mk2.expansion_rom = contents.to_vec();
+        }
+    }
+
+    /// Connects a kanji ROM board to a PC-8001mkII, with the upper byte of each word first in the contents of the ROM.
+    /// Nothing changes on a PC-8001, which has no connector for it.
+    pub fn connect_kanji_rom(&mut self, contents: &[u8; KANJI_ROM_SIZE]) {
+        if let Some(mk2) = &mut self.board.mk2 {
+            mk2.kanji_rom.contents = contents.to_vec();
         }
     }
 

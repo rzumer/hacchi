@@ -97,6 +97,9 @@ impl Machine {
         pc8001.set_expansion_proms(proms);
         if let pc8001::Model::Pc8001Mk2(_) = model {
             pc8001.calendar().set_time(calendar_time(ZonedDateTime::now().datetime()));
+            if let Some(kanji_rom) = roms.kanji_rom() {
+                pc8001.connect_kanji_rom(kanji_rom);
+            }
         }
         Some(Self::from_pc8001(pc8001, now))
     }
@@ -460,11 +463,13 @@ mod tests {
     }
 
     /// The expansion ROM is in the last socket of the PC-8001, after N-BASIC. That of the PC-8001mkII shares its
-    /// addresses with N80-BASIC, which bit 0 of port 31 selects.
+    /// addresses with N80-BASIC, which bit 0 of port 31 selects. The CPU reads the kanji ROM through ports.
     #[test]
-    fn expansion_rom() {
+    fn optional_roms() {
         use crate::roms::{Kind, N80_BASIC_SIZE, N_BASIC_SIZE};
-        use hacchi::pc8001::{Configuration, Mk2Configuration, CHARACTER_ROM_SIZE, ROM_SIZE};
+        use hacchi::pc8001::{
+            Configuration, Mk2Configuration, CHARACTER_ROM_SIZE, KANJI_ROM_SIZE, ROM_SIZE,
+        };
 
         let directory = tempfile::tempdir().unwrap();
         let mut roms = Roms::default();
@@ -474,12 +479,15 @@ mod tests {
             roms.open(&path, Some(kind)).unwrap();
         };
         open("n-basic", vec![1; N_BASIC_SIZE], Kind::NBasic);
-        // LD A, 1; OUT (0x31), A; HALT
+        // LD A, 1; OUT (0x31), A; OUT (0xEA), A; IN A, (0xE8); LD (0xC000), A; HALT
         let mut n80_basic = vec![3; N80_BASIC_SIZE];
-        n80_basic[..5].copy_from_slice(&[0x3E, 0x01, 0xD3, 0x31, 0x76]);
+        n80_basic[..12].copy_from_slice(&[
+            0x3E, 0x01, 0xD3, 0x31, 0xD3, 0xEA, 0xDB, 0xE8, 0x32, 0x00, 0xC0, 0x76,
+        ]);
         open("n80-basic", n80_basic, Kind::N80Basic);
         open("font", vec![0; CHARACTER_ROM_SIZE], Kind::Characters);
         open("expansion", vec![2; ROM_SIZE], Kind::ExpansionRom);
+        open("kanji", vec![4; KANJI_ROM_SIZE], Kind::KanjiRom);
 
         let new = |roms: &Roms, model| Machine::new(roms, model, Instant::now()).unwrap();
         let bytes = |machine: &Machine| {
@@ -493,6 +501,7 @@ mod tests {
         machine.run_turbo(None);
         machine.run_frame(&mut None);
         assert_eq!([3, 3, 3], bytes(&machine));
+        assert_eq!(4, machine.pc8001.peek(0xC000));
 
         roms.close(Kind::ExpansionRom);
         assert_eq!([1, 0xFF, 0xFF], bytes(&new(&roms, pc8001)));

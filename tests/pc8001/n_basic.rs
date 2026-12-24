@@ -100,6 +100,7 @@ fn key(character: char) -> ((usize, usize), bool) {
         '-' => ((5, 7), false),
         '"' => ((6, 2), true),
         '$' => ((6, 4), true),
+        '&' => ((6, 6), true),
         '(' => ((7, 0), true),
         ')' => ((7, 1), true),
         ':' => ((7, 2), false),

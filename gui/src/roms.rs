@@ -2,7 +2,8 @@
 
 use hacchi::disk_unit;
 use hacchi::pc8001::{
-    self, Expansion, CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE, ROM_SIZE, ROM_SOCKETS,
+    self, Expansion, CHARACTER_ROM_SIZE, KANJI_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE,
+    ROM_SIZE, ROM_SOCKETS,
 };
 use std::path::{Path, PathBuf};
 
@@ -55,26 +56,28 @@ fn size(bytes: usize) -> String {
 }
 
 /// The kinds of images: the BASIC of the PC-8001 and that of the PC-8001mkII, the character generator, the ROM in the
-/// free socket of the machine, the firmware of the disk unit, and the contents of the PROMs of a PC-8011 and of that of
-/// a PC-8012 or a PC-8013. The last four can have the same size as another kind, and are only recognized when they are
-/// chosen as such.
+/// free socket of the machine, the kanji ROM of the PC-8001mkII, the firmware of the disk unit, and the contents of the
+/// PROMs of a PC-8011 and of that of a PC-8012 or a PC-8013. All but the first three can have the same size as another
+/// image, and are only recognized when they are chosen as such.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     NBasic,
     N80Basic,
     Characters,
     ExpansionRom,
+    KanjiRom,
     DiskUnit,
     Pc8011Proms,
     Pc8012Prom,
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::NBasic,
         Self::N80Basic,
         Self::Characters,
         Self::ExpansionRom,
+        Self::KanjiRom,
         Self::DiskUnit,
         Self::Pc8011Proms,
         Self::Pc8012Prom,
@@ -87,6 +90,7 @@ impl Kind {
             Self::N80Basic => "N80-BASIC ROM",
             Self::Characters => "Character generator ROM",
             Self::ExpansionRom => "Expansion ROM",
+            Self::KanjiRom => "Kanji ROM",
             Self::DiskUnit => "Disk unit ROM",
             Self::Pc8011Proms => "PC-8011 PROMs",
             Self::Pc8012Prom => "PC-8012/PC-8013 PROM",
@@ -100,6 +104,7 @@ impl Kind {
             Self::N80Basic => "N80-BASIC ROM",
             Self::Characters => "character generator ROM",
             Self::ExpansionRom => "expansion ROM",
+            Self::KanjiRom => "kanji ROM",
             Self::DiskUnit => "disk unit ROM",
             Self::Pc8011Proms => "image of the PC-8011 PROMs",
             Self::Pc8012Prom => "image of the PC-8012 or PC-8013 PROM",
@@ -113,6 +118,7 @@ impl Kind {
             Self::N80Basic => "32 KB",
             Self::Characters | Self::DiskUnit | Self::Pc8012Prom => "2 KB",
             Self::ExpansionRom => "8 KB",
+            Self::KanjiRom => "128 KB",
             Self::Pc8011Proms => "2, 4, 6 or 8 KB",
         }
     }
@@ -120,7 +126,7 @@ impl Kind {
     /// Returns whether the PC-8001mkII or the PC-8001 can use an image of this kind.
     pub fn is_for(self, is_mk2: bool) -> bool {
         match self {
-            Self::N80Basic => is_mk2,
+            Self::N80Basic | Self::KanjiRom => is_mk2,
             Self::NBasic | Self::Pc8011Proms | Self::Pc8012Prom => !is_mk2,
             Self::Characters | Self::ExpansionRom | Self::DiskUnit => true,
         }
@@ -134,6 +140,7 @@ pub struct Roms {
     n80_basic: Option<(PathBuf, Box<[u8; N80_BASIC_SIZE]>)>,
     characters: Option<(PathBuf, Box<[u8; CHARACTER_ROM_SIZE]>)>,
     expansion_rom: Option<(PathBuf, Box<[u8; ROM_SIZE]>)>,
+    kanji_rom: Option<(PathBuf, Box<[u8; KANJI_ROM_SIZE]>)>,
     disk_unit: Option<(PathBuf, Box<[u8; disk_unit::ROM_SIZE]>)>,
     pc8011_proms: Option<(PathBuf, Vec<u8>)>,
     pc8012_prom: Option<(PathBuf, Vec<u8>)>,
@@ -161,6 +168,10 @@ impl Roms {
                 self.expansion_rom = Some((path.into(), Box::new(rom)));
                 return Ok(Kind::ExpansionRom);
             }
+        }
+        if expected == Some(Kind::KanjiRom) && contents.len() == KANJI_ROM_SIZE {
+            self.kanji_rom = contents.try_into().ok().map(|rom| (path.into(), rom));
+            return Ok(Kind::KanjiRom);
         }
         let image = Image::new(&contents)
             .filter(|image| expected.is_none_or(|kind| image.is_kind(kind)))
@@ -205,6 +216,7 @@ impl Roms {
             Kind::N80Basic => self.n80_basic = None,
             Kind::Characters => self.characters = None,
             Kind::ExpansionRom => self.expansion_rom = None,
+            Kind::KanjiRom => self.kanji_rom = None,
             Kind::DiskUnit => self.disk_unit = None,
             Kind::Pc8011Proms => self.pc8011_proms = None,
             Kind::Pc8012Prom => self.pc8012_prom = None,
@@ -218,6 +230,7 @@ impl Roms {
             Kind::N80Basic => self.n80_basic.as_ref().map(|(path, _)| path.as_path()),
             Kind::Characters => self.characters.as_ref().map(|(path, _)| path.as_path()),
             Kind::ExpansionRom => self.expansion_rom.as_ref().map(|(path, _)| path.as_path()),
+            Kind::KanjiRom => self.kanji_rom.as_ref().map(|(path, _)| path.as_path()),
             Kind::DiskUnit => self.disk_unit.as_ref().map(|(path, _)| path.as_path()),
             Kind::Pc8011Proms => self.pc8011_proms.as_ref().map(|(path, _)| path.as_path()),
             Kind::Pc8012Prom => self.pc8012_prom.as_ref().map(|(path, _)| path.as_path()),
@@ -227,6 +240,11 @@ impl Roms {
     /// Returns the ROM in the free socket of the machine, if it is open.
     pub fn expansion_rom(&self) -> Option<&[u8; ROM_SIZE]> {
         self.expansion_rom.as_ref().map(|(_, contents)| &**contents)
+    }
+
+    /// Returns the kanji ROM, if it is open.
+    pub fn kanji_rom(&self) -> Option<&[u8; KANJI_ROM_SIZE]> {
+        self.kanji_rom.as_ref().map(|(_, contents)| &**contents)
     }
 
     /// Returns the firmware of the disk unit, if it is open.
@@ -336,6 +354,20 @@ mod tests {
             assert_eq!(is_valid, roms.open(file.path(), Some(Kind::ExpansionRom)).is_ok());
             assert_eq!(is_valid, roms.expansion_rom().is_some());
             assert_eq!(None, roms.path(Kind::NBasic));
+        }
+    }
+
+    /// Only an image of 128 KB is taken as a kanji ROM.
+    #[test]
+    fn kanji_rom() {
+        use std::io::Write;
+        for (size, is_valid) in [(0x1_0000, false), (0x2_0000, true), (0x4_0000, false)] {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(&vec![0x5A; size]).unwrap();
+            let mut roms = Roms::default();
+            assert_eq!(is_valid, roms.open(file.path(), Some(Kind::KanjiRom)).is_ok());
+            assert_eq!(is_valid, roms.kanji_rom().is_some());
+            assert_eq!(is_valid.then_some(file.path()), roms.path(Kind::KanjiRom));
         }
     }
 
