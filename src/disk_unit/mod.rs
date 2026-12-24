@@ -14,9 +14,14 @@
 //!   are the 8255 that talks to the host (p. 342).
 //!
 //! The rest follows from the firmware, which takes the clocks and the way it waits for the disk controller for granted:
-//! - The processor runs at 4 MHz, a quarter of the crystal. Its idle loop at 00CC, of 2^24 iterations of 42 clock
-//!   cycles, then lasts 176 seconds, which is the 3 minutes after which the book says that the motors stop (p. 396).
-//!   This also means that the processor has no WAIT states, or very few.
+//! - The processor runs at 4 MHz, a quarter of the crystal. A flip-flop adds a WAIT state to each of its M1 cycles on
+//!   the PC-8031-2W (山内, p. 265). On the PC-8801mkII, the gate array GF-4 (B6101) is connected to WAIT and to M1
+//!   (PC-Techknow 8801mkII, p. 322), and the PC-80S31K has the same gate array (electrelic.com, nodes 312 and 324).
+//!   Neither source shows how many WAIT states it adds, but okuyam2y measured one per opcode fetch on the disk
+//!   subsystem of a PC-8801FH. All the models are therefore taken to have one, although that of a PC-8801MA was
+//!   measured to have none (MiSTer-devel/PC88_MiSTer, pull requests 207, 212 and 245). The idle loop of the firmware at
+//!   00CC, of 2^24 iterations of 48 clock cycles, then lasts 201 seconds, which agrees with the book: the motors stop
+//!   if no command comes for 3 minutes or more (p. 396).
 //! - The disk controller runs at 4 MHz as well, which is what NEC's data sheet requires for drives of 5¼ inch (1982
 //!   Microcomputer Catalog, p. 462). The firmware sends Specify with the same values as the disk subsystem of the
 //!   PC-8801FH, where okuyam2y measured the timing of a controller at 4 MHz (MiSTer-devel/PC88_MiSTer, pull request
@@ -448,6 +453,10 @@ impl Pc8031 {
                 drive.tick();
             }
             self.drives.time += 2 * Self::PERIOD;
+        } else {
+            // The flip-flop that drives WAIT (IC31; 山内, p. 265) is set by M1 on a falling edge, and clears itself on
+            // the next one. The processor samples WAIT on the same edges, before it changes.
+            pins.wait.set(pins.m1.get() && !pins.wait.get());
         }
 
         if let Some(printer) = &mut self.printer {
@@ -482,6 +491,7 @@ impl Pc8031 {
         }
 
         if pins.reset.get() {
+            pins.wait.set(false);
             self.ppi.reset();
             self.fdc.reset();
             self.write_port(port::DRIVE_CONTROL, 0);
