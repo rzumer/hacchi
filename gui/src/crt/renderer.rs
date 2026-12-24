@@ -8,11 +8,13 @@
 //! 3. `cells` averages the light of the lines over cells of the screen, and `halation` spreads it by the kernel of the
 //!    faceplate, which gives the light that the glass returns to the screen around each cell (see [`Faceplate`]).
 //! 4. `screen` spreads it vertically, between lines, and draws it on the screen through the glass and the mask, with
-//!    the light that the glass returns.
+//!    the light that the glass returns. It draws in the window in SDR, and in a [`PictureTarget`] in HDR.
 
 use super::{Faceplate, Uniforms};
-use crate::gpu::{create_target, create_texture, write_texture, Program, LIGHT_FORMAT};
+use crate::gpu::{begin_pass, create_target, create_texture, write_texture, Program, LIGHT_FORMAT};
+use crate::hdr::PictureTarget;
 use bytemuck::{Pod, Zeroable};
+use egui::epaint::ViewportInPixels;
 use egui::{ColorImage, Rect};
 use egui_wgpu::{RenderState, ScreenDescriptor};
 use std::time::Instant;
@@ -25,7 +27,17 @@ const SIGNAL_SHADER: &str = concat!(include_str!("common.wgsl"), include_str!("s
 const SPOT_SHADER: &str = concat!(include_str!("common.wgsl"), include_str!("spot.wgsl"));
 const CELLS_SHADER: &str = include_str!("cells.wgsl");
 const HALATION_SHADER: &str = include_str!("halation.wgsl");
-const SCREEN_SHADER: &str = concat!(include_str!("common.wgsl"), include_str!("screen.wgsl"));
+const SCREEN_SHADER: &str = concat!(
+    include_str!("common.wgsl"),
+    include_str!("../noise.wgsl"),
+    include_str!("screen.wgsl"),
+    include_str!("sdr_screen.wgsl")
+);
+const HDR_SCREEN_SHADER: &str = concat!(
+    include_str!("common.wgsl"),
+    include_str!("screen.wgsl"),
+    include_str!("hdr_screen.wgsl")
+);
 
 /// The programs and the textures of the passes.
 pub struct Renderer {
@@ -34,6 +46,8 @@ pub struct Renderer {
     cells: Program,
     halation: Program,
     screen: Program,
+    /// The program of the screen in HDR, if it has been needed.
+    hdr_screen: Option<Program>,
     /// The voltage of each gun for each dot.
     picture: TextureView,
     /// The light of the phosphors when they were last struck, and the time since, in the targets of the last frame and
@@ -74,6 +88,7 @@ impl Renderer {
             cells: Program::new::<[f32; 2]>(device, CELLS_SHADER, &[LIGHT_FORMAT]),
             halation: Program::new::<[i32; 2]>(device, HALATION_SHADER, &[LIGHT_FORMAT]),
             screen: Program::new::<ScreenUniforms>(device, SCREEN_SHADER, &[state.target_format]),
+            hdr_screen: None,
             picture: create_texture(
                 device,
                 [width, height],
@@ -108,13 +123,15 @@ impl Renderer {
         write_texture(&self.queue, &self.picture, picture.as_raw());
     }
 
-    /// Draws the light of the next frame, which [`Self::paint`] shows in the given area of the interface.
+    /// Prepares the next frame of the screen, which covers the given area of the window. In SDR, [`Self::paint`] then
+    /// draws it in the interface. In HDR, this function draws it itself, in the given target.
     pub fn prepare(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         window: &ScreenDescriptor,
         area: Rect,
         uniforms: &Uniforms,
+        target: Option<&PictureTarget>,
     ) {
         let now = Instant::now();
         // A frame that has never been drawn was struck long ago.
@@ -170,18 +187,39 @@ impl Renderer {
         );
         self.halation.draw(encoder, &bindings, &[&halation.returned]);
 
-        let area = area * window.pixels_per_point;
+        let program = match target {
+            Some(_) => self.hdr_screen.get_or_insert_with(|| {
+                Program::new::<ScreenUniforms>(&self.device, HDR_SCREEN_SHADER, &[LIGHT_FORMAT])
+            }),
+            None => &self.screen,
+        };
+        let pixels = area * window.pixels_per_point;
         let height = window.size_in_pixels[1] as f32;
-        self.screen_bindings = Some(self.screen.bind(
+        let bindings = program.bind(
             &self.device,
             &self.queue,
-            &uniforms.screen(area, height, halation.total),
+            &uniforms.screen(pixels, height, halation.total),
             &[
                 BindingResource::TextureView(&self.lines),
                 BindingResource::TextureView(&halation.returned),
                 BindingResource::Sampler(&self.linear),
             ],
-        ));
+        );
+        if let Some(PictureTarget(target)) = target {
+            let mut pass = begin_pass(encoder, &[target]);
+            // This is the viewport that egui sets for the picture in SDR.
+            let viewport = ViewportInPixels::from_points(
+                &area,
+                window.pixels_per_point,
+                window.size_in_pixels,
+            );
+            let [x, y, width, height] =
+                [viewport.left_px, viewport.top_px, viewport.width_px, viewport.height_px]
+                    .map(|value| value as f32);
+            pass.set_viewport(x, y, width, height, 0.0, 1.0);
+            program.draw_in(&mut pass, &bindings);
+        }
+        self.screen_bindings = Some(bindings);
     }
 
     /// Draws the screen in the viewport of the interface, over what is already there.
@@ -302,6 +340,6 @@ pub struct ScreenUniforms {
     pub slot_height: f32,
     pub penumbra: f32,
     pub halation_total: f32,
-    pub phosphors_padding: u32,
+    pub white: f32,
     pub phosphors: [[f32; 4]; 3],
 }

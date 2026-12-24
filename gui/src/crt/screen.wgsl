@@ -1,5 +1,6 @@
-// Draws the screen of the tube as it is seen from the front: the light of the lines, spread vertically between them by
-// the beam spot, on the glass of the tube, through the mask.
+// Computes the light of the screen of the tube as it is seen from the front: the light of the lines, spread vertically
+// between them by the beam spot, on the glass of the tube, through the mask. `sdr_screen.wgsl` and `hdr_screen.wgsl`
+// turn it into the colors of the window.
 //
 // Positions on the screen are in millimeters from its center, with y upward. Those on the glass are measured along
 // its surface. Positions in the picture are in dots from its left edge and in lines from its top edge.
@@ -42,6 +43,9 @@ struct Uniforms {
 
     // The fraction of the light of a large area that the glass adds to it (see `Faceplate`).
     halation_total: f32,
+
+    // The light of white areas, which is more than 1, as the reflection adds to the signal (see `Reflection`).
+    white: f32,
 
     // The color that each phosphor emits, in the linear sRGB space.
     phosphors: mat3x3f,
@@ -237,26 +241,14 @@ fn smooth_halation(position: vec2f) -> vec3f {
             + g1.x * textureSampleLevel(u_halation, u_linear, vec2f(h1.x, h1.y), 0.0).rgb);
 }
 
-// Returns a number from 0 to 1 that looks random, for a pixel (C. Wellons, "Prospecting for Hash Functions", 2018,
-// lowbias32).
-fn hash(pixel: vec2u) -> f32 {
-    var h = (pixel.x * 0x9E3779B9u) ^ pixel.y;
-    h ^= h >> 16u;
-    h *= 0x7FEB352Du;
-    h ^= h >> 15u;
-    h *= 0x846CA68Bu;
-    h ^= h >> 16u;
-    return f32(h) / 4294967295.0;
-}
-
 // Returns the position in the picture, in dots and lines, of the raster at a position on the glass.
 fn picture_position(on_glass: vec2f) -> vec2f {
     let size = vec2f(textureDimensions(u_lines)) / vec2f(f32(u.samples), 1.0);
     return (on_glass / u.glass * vec2f(1.0, -1.0) + 0.5) * size;
 }
 
-@fragment
-fn main(@builtin(position) fragment: vec4f) -> @location(0) vec4f {
+// Returns the light of a pixel, in the linear sRGB space. The colors that sRGB does not have have negative components.
+fn screen_light(fragment: vec4f) -> vec3f {
     // The rows of pixels are counted from the top of the window.
     let position = vec2f(fragment.x, u.height - fragment.y);
     let point = ((position - u.origin) / u.size - 0.5) * 2.0 * u.edges;
@@ -284,13 +276,5 @@ fn main(@builtin(position) fragment: vec4f) -> @location(0) vec4f {
     // the mask. The light of a large area already includes what the glass adds to it.
     let size = vec2f(textureDimensions(u_lines)) / vec2f(f32(u.samples), 1.0);
     light = (light + smooth_halation(center / size)) / (1.0 + u.halation_total);
-    let color = clamp(u.phosphors * light, vec3f(0.0), vec3f(1.0));
-    // The interface draws in the sRGB space without converting colors (IEC 61966-2-1).
-    let encoded = mix(12.92 * color, 1.055 * pow(color, vec3f(1.0 / 2.4)) - 0.055, step(vec3f(0.0031308), color));
-    // The interface keeps 8 bits per channel, whose steps show in the faint gradients of the light that the glass
-    // returns and of the light that the phosphors keep. Noise of one step, whose distribution is triangular, hides them
-    // without changing the average color.
-    let pixel = vec2u(position);
-    let noise = hash(pixel) + hash(pixel + vec2u(7919u, 104729u)) - 1.0;
-    return vec4f(encoded + noise / 255.0, 1.0);
+    return u.phosphors * light;
 }
