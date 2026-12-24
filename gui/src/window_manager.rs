@@ -4,6 +4,7 @@ use crate::app::{main_window_size, App, SecondaryWindow, MENU_HEIGHT};
 use crate::app_thread::AppThread;
 use crate::audio::Audio;
 use crate::graphics;
+use crate::hdr::{display, HdrSurface};
 use crate::settings::Settings;
 use crate::NAME;
 use egui::epaint::textures::TexturesDelta;
@@ -19,7 +20,7 @@ use std::error::Error;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -53,6 +54,9 @@ struct AppWindow {
     kind: Option<SecondaryWindow>,
     id: ViewportId,
     window: Arc<Window>,
+    /// The surface that the main window is drawn on while its display is in HDR, instead of that of
+    /// [`Graphics::painter`].
+    hdr_surface: Option<HdrSurface>,
     /// Translates the events of the window for egui, and carries out what egui asks of the host.
     state: egui_winit::State,
     info: ViewportInfo,
@@ -91,7 +95,7 @@ impl AppWindow {
         state.init_accesskit(event_loop, &window, proxy.clone());
         let mut info = ViewportInfo::default();
         egui_winit::update_viewport_info(&mut info, context, &window, true);
-        Ok(Self { kind, id, window, state, info })
+        Ok(Self { kind, id, window, hdr_surface: None, state, info })
     }
 
     fn is_visible(&self) -> bool {
@@ -121,15 +125,24 @@ impl AppWindow {
             output.platform_output,
         );
         textures.append(output.textures_delta);
-        painter.paint_and_update_textures(
-            self.id,
-            output.pixels_per_point,
-            [0.0, 0.0, 0.0, 1.0],
-            &context.tessellate(output.shapes, output.pixels_per_point),
-            textures,
-            Vec::new(),
-            &self.window,
-        );
+        let scale = output.pixels_per_point;
+        let primitives = context.tessellate(output.shapes, scale);
+        if let Some(surface) = &mut self.hdr_surface {
+            if !surface.paint(&self.window, scale, primitives, textures) {
+                // The next check of the display creates it again.
+                self.hdr_surface = None;
+            }
+        } else {
+            painter.paint_and_update_textures(
+                self.id,
+                scale,
+                [0.0, 0.0, 0.0, 1.0],
+                &primitives,
+                textures,
+                Vec::new(),
+                &self.window,
+            );
+        }
         output.viewport_output.into_iter().map(|(id, output)| (id, output.commands)).collect()
     }
 }
@@ -146,9 +159,16 @@ pub struct WindowManager {
     next_frame: Option<Instant>,
     /// The position and the size that the main window was last saved with.
     placement: Option<WindowSettings>,
+    /// When to check the display of the main window again, or `None` if the graphics card cannot draw in HDR.
+    next_display_check: Option<Instant>,
 }
 
 impl WindowManager {
+    /// The time between two checks of the display of the main window, on which the user can turn HDR on and off or change
+    /// the brightness of the windows in SDR at any time. Windows only reports this to programs that use the Windows
+    /// Runtime (`DisplayInformation.AdvancedColorInfoChanged`), and a check takes less than 0.1 ms on average.
+    const DISPLAY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+
     /// Opens the main window with the size and the position that it last had, and the files that are given.
     pub fn new(
         event_loop: &ActiveEventLoop,
@@ -209,12 +229,26 @@ impl WindowManager {
         let main = AppWindow::new(event_loop, &proxy, &mut graphics, None, window)?;
 
         let state = graphics.painter.render_state();
+        let supports_hdr = cfg!(windows)
+            && state
+                .as_ref()
+                .is_some_and(|state| HdrSurface::is_supported(state, main.window.clone()));
         let app = AppThread::new({
             let context = graphics.context.clone();
             move || App::new(&context, state.as_ref(), settings, Audio::new(), files)
         });
-        let mut manager =
-            Self { app, graphics, windows: vec![main], proxy, next_frame: None, placement };
+        let mut manager = Self {
+            app,
+            graphics,
+            windows: vec![main],
+            proxy,
+            next_frame: None,
+            placement,
+            next_display_check: supports_hdr.then(Instant::now),
+        };
+        if supports_hdr {
+            manager.check_display();
+        }
         manager.draw(event_loop);
         let main = &manager.windows[0].window;
         if let Some(placement) = &placement {
@@ -272,7 +306,10 @@ impl WindowManager {
                     if cfg!(target_os = "macos") {
                         painter.on_window_resize_state_change(window.id, true);
                     }
-                    painter.on_window_resized(window.id, width, height);
+                    match &mut window.hdr_surface {
+                        Some(surface) => surface.resize(width, height),
+                        None => painter.on_window_resized(window.id, width, height),
+                    }
                     match window.kind {
                         Some(kind) => {
                             let scale = egui_winit::pixels_per_point(
@@ -323,17 +360,46 @@ impl WindowManager {
         self.next_frame = Some(Instant::now());
     }
 
-    /// Asks the host for the next frame once it is due. Returns when to call this again, unless there is nothing to
-    /// wait for but events.
+    /// Asks the host for the next frame once it is due, and checks the display of the main window regularly. Returns
+    /// when to call this again, unless there is nothing to wait for but events.
     pub fn update(&mut self) -> Option<Instant> {
-        if self.next_frame.is_some_and(|time| time <= Instant::now()) {
+        let now = Instant::now();
+        if self.next_display_check.is_some_and(|time| time <= now) {
+            self.next_display_check = Some(now + Self::DISPLAY_CHECK_INTERVAL);
+            self.check_display();
+        }
+        if self.next_frame.is_some_and(|time| time <= now) {
             self.next_frame = None;
             // All windows are drawn at once.
             if let Some(window) = self.windows.iter().find(|window| window.is_visible()) {
                 window.window.request_redraw();
             }
         }
-        self.next_frame
+        [self.next_frame, self.next_display_check].into_iter().flatten().min()
+    }
+
+    /// Gives the main window a surface in HDR while its display is in HDR, and one in SDR otherwise.
+    fn check_display(&mut self) {
+        let (main, others) = self.windows.split_first_mut().expect("the main window is open");
+        let painter = &mut self.graphics.painter;
+        match (display::sdr_white(&main.window), &mut main.hdr_surface) {
+            (None, None) => return,
+            (Some(white), Some(surface)) if surface.white == white => return,
+            (Some(white), Some(surface)) => surface.white = white,
+            (Some(white), None) => {
+                // A window can only have one surface.
+                painter.gc_viewports(&others.iter().map(|window| window.id).collect());
+                let state = painter.render_state().expect("the window has been drawn");
+                let surface = HdrSurface::new(state, main.window.clone(), white);
+                main.hdr_surface = Some(surface);
+            }
+            (None, Some(_)) => {
+                main.hdr_surface = None;
+                let surface = painter.set_window(main.id, Some(main.window.clone()));
+                pollster::block_on(surface).expect("the window had this surface before");
+            }
+        }
+        self.next_frame = Some(Instant::now());
     }
 
     /// Draws all windows that can be seen, then closes and opens the secondary windows that the application has closed
@@ -477,7 +543,8 @@ impl WindowManager {
             let geometry = self.placement.map(|placement| placement.normal_geometry());
             self.placement = Some(WindowSettings::from_window(zoom, main, geometry));
         }
-        Settings { placement: self.placement, zoom, ..self.app.call(|app| app.settings()) }
+        let placement = self.placement;
+        Settings { placement, zoom, ..self.app.call(|app| app.settings()) }
     }
 }
 

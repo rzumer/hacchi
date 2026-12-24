@@ -565,14 +565,13 @@ fn multiply(matrix: &[[f32; 3]; 3], vector: [f32; 3]) -> [f32; 3] {
 /// Returns the color that the light of each phosphor has on the host, in linear sRGB values, as the columns of a
 /// matrix. The guns of a color tube are balanced so that they make white together, which is that of sRGB, D65. That
 /// of NEC's monitors is not known, and Japanese studio monitors had one of 9300 K (ITU-R BT.470-6, annex 2). A single
-/// phosphor has its color, as bright as the host can display it.
+/// phosphor has its color, as bright as the host can display it in SDR.
 fn phosphor_colors(phosphors: &[Phosphor; 3]) -> [[f32; 3]; 3] {
     let columns = phosphors.map(|phosphor| multiply(&SRGB_FROM_XYZ, xyz(phosphor.chromaticity)));
     if phosphors.iter().all(|phosphor| phosphor.chromaticity == phosphors[0].chromaticity) {
         // The three channels of a monochrome picture carry the same light, which each one brings a third of.
-        let color = columns[0].map(|value| value.max(0.0));
-        let peak = color.iter().copied().fold(0.0, f32::max);
-        return [color.map(|value| value / peak / 3.0); 3];
+        let peak = columns[0].into_iter().fold(0.0, f32::max);
+        return [columns[0].map(|value| value / peak / 3.0); 3];
     }
 
     // The intensity of each phosphor in white solves columns × intensities = (1, 1, 1), by Cramer's rule.
@@ -729,7 +728,7 @@ impl Uniforms {
             slot_height: Mask::SLOT_HEIGHT,
             penumbra: self.mask.3,
             halation_total,
-            phosphors_padding: 0,
+            white: (1.0 + self.reflection.level).powf(self.gamma),
             phosphors: self.phosphors.map(|[red, green, blue]| [red, green, blue, 0.0]),
         }
     }
@@ -790,10 +789,10 @@ impl egui_wgpu::CallbackTrait for Callback {
         _queue: &wgpu::Queue,
         window: &ScreenDescriptor,
         encoder: &mut wgpu::CommandEncoder,
-        _resources: &mut CallbackResources,
+        resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let mut renderer = self.renderer.lock().unwrap();
-        renderer.prepare(encoder, window, self.rect, &self.uniforms);
+        renderer.prepare(encoder, window, self.rect, &self.uniforms, resources.get());
         vec![]
     }
 
@@ -810,6 +809,7 @@ impl egui_wgpu::CallbackTrait for Callback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::tests::create_state;
 
     fn assert_close(expected: f32, actual: f32, tolerance: f32) {
         assert!((expected - actual).abs() <= tolerance, "expected {expected}, got {actual}");
@@ -932,19 +932,10 @@ mod tests {
         assert_eq!([[[0.0; 2]; 3]; 2], uniforms.offsets);
     }
 
-    /// The shaders compile, and take the uniforms and the textures that they are given. The backend checks all that a
-    /// graphics card would be told to do, but draws nothing.
+    /// The shaders compile, and take the uniforms and the textures that they are given.
     #[test]
     fn shaders() {
-        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-        setup.instance_descriptor.backends = wgpu::Backends::NOOP;
-        setup.instance_descriptor.backend_options.noop.enable = true;
-        let wgpu_setup = egui_wgpu::WgpuSetup::CreateNew(setup);
-        let instance = pollster::block_on(wgpu_setup.new_instance());
-        let configuration = egui_wgpu::WgpuConfiguration { wgpu_setup, ..Default::default() };
-        let state = RenderState::create(&configuration, &instance, None, Default::default());
-        let state = pollster::block_on(state).unwrap();
-
+        let state = create_state();
         let mut renderer = Renderer::new(&state, Monitor::WIDTH, Monitor::HEIGHT).unwrap();
         renderer.set_picture(&ColorImage::filled(
             [Monitor::WIDTH, Monitor::HEIGHT],
@@ -954,7 +945,8 @@ mod tests {
         let area = Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(720.0, 540.0));
         for model in Model::ALL {
             let mut encoder = state.device.create_command_encoder(&Default::default());
-            renderer.prepare(&mut encoder, &window, area, &Uniforms::new(&Tube::new(model)));
+            let uniforms = Uniforms::new(&Tube::new(model));
+            renderer.prepare(&mut encoder, &window, area, &uniforms, None);
             state.queue.submit([encoder.finish()]);
         }
     }

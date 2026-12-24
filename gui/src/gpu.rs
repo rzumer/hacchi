@@ -90,24 +90,7 @@ impl Program {
         bindings: &wgpu::BindGroup,
         targets: &[&TextureView],
     ) {
-        let attachments: Vec<_> = targets
-            .iter()
-            .map(|view| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Default::default(),
-                })
-            })
-            .collect();
-        self.draw_in(
-            &mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &attachments,
-                ..Default::default()
-            }),
-            bindings,
-        );
+        self.draw_in(&mut begin_pass(encoder, targets), bindings);
     }
 
     /// Draws in the viewport of a pass that has begun.
@@ -116,6 +99,28 @@ impl Program {
         pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// Begins a pass that draws in the given textures, which it clears first.
+pub fn begin_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    targets: &[&TextureView],
+) -> wgpu::RenderPass<'a> {
+    let attachments: Vec<_> = targets
+        .iter()
+        .map(|view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Default::default(),
+            })
+        })
+        .collect();
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &attachments,
+        ..Default::default()
+    })
 }
 
 /// Creates a black texture that the shaders can read, and that can be used as given besides.
@@ -152,4 +157,21 @@ pub fn write_texture(queue: &wgpu::Queue, texture: &TextureView, texels: &[u8]) 
         rows_per_image: None,
     };
     queue.write_texture(texture.as_image_copy(), texels, layout, texture.size());
+}
+
+#[cfg(test)]
+pub mod tests {
+    use egui_wgpu::RenderState;
+
+    /// Returns the state of a backend that checks all that a graphics card would be told to do, but draws nothing.
+    pub fn create_state() -> RenderState {
+        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        setup.instance_descriptor.backends = wgpu::Backends::NOOP;
+        setup.instance_descriptor.backend_options.noop.enable = true;
+        let wgpu_setup = egui_wgpu::WgpuSetup::CreateNew(setup);
+        let instance = pollster::block_on(wgpu_setup.new_instance());
+        let configuration = egui_wgpu::WgpuConfiguration { wgpu_setup, ..Default::default() };
+        let state = RenderState::create(&configuration, &instance, None, Default::default());
+        pollster::block_on(state).unwrap()
+    }
 }

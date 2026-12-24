@@ -16,6 +16,7 @@ mod expansion;
 mod files;
 mod gpu;
 mod graphics;
+mod hdr;
 mod keyboard;
 mod keycaps;
 mod machine;
