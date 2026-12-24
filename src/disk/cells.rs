@@ -26,6 +26,11 @@ fn marks(density: Density) -> &'static [(u8, u16)] {
     }
 }
 
+/// Returns the even bits of a number, which are the data bits of the cells of a byte.
+pub fn even_bits(bits: u16) -> u8 {
+    (0..8).fold(0, |even_bits, bit| even_bits | (bits >> bit) as u8 & 1 << bit)
+}
+
 /// Decodes the cells of a revolution of the given length, which are followed by those of the next one. They are the
 /// bits of each byte, from the most significant one. Returns `None` if there is no address mark.
 pub fn decode(density: Density, cells: &[u8], revolution: usize) -> Option<Track> {
@@ -57,8 +62,7 @@ pub fn decode(density: Density, cells: &[u8], revolution: usize) -> Option<Track
             let bits = u32::from_be_bytes([0, byte(0), byte(1), byte(2)]);
             let cells = (bits >> (8 - position % 8)) as u16;
             TrackByte {
-                // The data bits are every other cell.
-                value: (0..8).fold(0, |value, bit| value | (cells >> bit) as u8 & 1 << bit),
+                value: even_bits(cells),
                 is_mark: marks(density).iter().any(|(_, mark)| *mark == cells),
             }
         })

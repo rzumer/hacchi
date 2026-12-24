@@ -1,4 +1,4 @@
-use hacchi::disk::{crc, d88, imd, scp, Density, Disk, Drive, Id, Sector, Track, TrackByte};
+use hacchi::disk::{crc, d88, hfe, imd, scp, Density, Disk, Drive, Id, Sector, Track, TrackByte};
 
 /// Returns the sectors of a track of the PC-8031-2W: 16 sectors of 256 bytes, numbered from 1.
 fn sectors(cylinder: u8, head: u8) -> Vec<Sector> {
@@ -277,11 +277,9 @@ fn imd_errors() {
     assert_eq!(Err(imd::Error::Record(9)), imd::read(&imd_image(&[&[5, 0, 0, 1, 1, 1, 9]])));
 }
 
-/// Returns the intervals of a revolution of a track in an SCP image, with cells of the given duration. Transitions are
-/// late and early in turn, by a fifth of a cell. The first interval begins before the index hole.
-fn intervals(track: &Track, cell: f64) -> Vec<u8> {
-    let mut transitions = Vec::new();
-    let mut time = 0.0;
+/// Returns the cells of a track over one revolution.
+fn cells(track: &Track) -> Vec<bool> {
+    let mut cells = Vec::new();
     let mut last_bit = 0;
     for byte in &track.bytes {
         for bit in (0..8).rev() {
@@ -295,16 +293,22 @@ fn intervals(track: &Track, cell: f64) -> Vec<u8> {
                 Density::Fm => u8::from(!byte.is_mark || !matches!(bit, 3 | 5)),
             };
             last_bit = data;
-            for value in [clock, data] {
-                time += cell;
-                if value == 1 {
-                    let shift = if transitions.len() % 2 == 0 { 0.2 } else { -0.2 };
-                    transitions.push(f64::round(time + shift * cell));
-                }
-            }
+            cells.extend([clock == 1, data == 1]);
         }
     }
-    let last = transitions.last().unwrap() - time.round();
+    cells
+}
+
+/// Returns the intervals of a revolution of a track in an SCP image, with cells of the given duration. Transitions are
+/// late and early in turn, by a fifth of a cell. The first interval begins before the index hole.
+fn intervals(track: &Track, cell: f64) -> Vec<u8> {
+    let cells = cells(track);
+    let mut transitions = Vec::new();
+    for index in (0..cells.len()).filter(|&index| cells[index]) {
+        let shift = if transitions.len() % 2 == 0 { 0.2 } else { -0.2 };
+        transitions.push(f64::round(((index + 1) as f64 + shift) * cell));
+    }
+    let last = transitions.last().unwrap() - (cells.len() as f64 * cell).round();
     let previous = std::iter::once(last).chain(transitions.iter().copied());
     let intervals = transitions.iter().zip(previous).map(|(time, previous)| time - previous);
     intervals.flat_map(|interval| (interval as u16).to_be_bytes()).collect()
@@ -410,4 +414,117 @@ fn scp_errors() {
     let flux = [flux.clone(), flux].concat();
     let image = scp_image(&[vec![flux; 3], vec![Vec::new(); 3]]);
     assert_eq!(Err(scp::Error::NoSectors), scp::read(&image));
+}
+
+/// Returns 8 sectors of 256 bytes in FM, numbered from 1.
+fn fm_sectors(cylinder: u8, head: u8) -> Vec<Sector> {
+    let mut sectors = sectors(cylinder, head);
+    sectors.truncate(8);
+    sectors.iter_mut().for_each(|sector| sector.density = Density::Fm);
+    sectors
+}
+
+/// Returns an HFE image with the bits of both sides of each cylinder, which have the same length.
+fn hfe_image(cylinders: &[[Vec<bool>; 2]]) -> Vec<u8> {
+    let mut image = vec![0xFF; 0x400];
+    image[..8].copy_from_slice(b"HXCPICFE");
+    let count = cylinders.len() as u8;
+    image[8..0x15].copy_from_slice(&[0, count, 2, 0, 250, 0, 0, 0, 7, 1, 1, 0, 0xFF]);
+    for (cylinder, sides) in cylinders.iter().enumerate() {
+        let entry = [image.len() / 512, sides[0].len() / 8 * 2];
+        let entry: Vec<u8> = entry.iter().flat_map(|&n| (n as u16).to_le_bytes()).collect();
+        image[0x200 + cylinder * 4..][..4].copy_from_slice(&entry);
+        for (blocks_0, blocks_1) in sides[0].chunks(256 * 8).zip(sides[1].chunks(256 * 8)) {
+            for bits in [blocks_0, blocks_1] {
+                let end = image.len() + 256;
+                image.extend(
+                    bits.chunks(8)
+                        .map(|bits| (0..8).fold(0, |byte, bit| byte | u8::from(bits[bit]) << bit)),
+                );
+                image.resize(end, 0);
+            }
+        }
+    }
+    image
+}
+
+/// Returns the bits of an FM track in an HFE image, which has two for each cell.
+fn fm_bits(track: &Track) -> Vec<bool> {
+    cells(track).into_iter().flat_map(|cell| [false, cell]).collect()
+}
+
+/// An HFE image gives the bytes of its tracks, at both densities and whatever their length.
+#[test]
+fn hfe_tracks() {
+    let mfm = Track::new(Density::Mfm, &sectors(0, 0));
+    let fm = Track::new(Density::Fm, &fm_sectors(0, 1));
+    let mut long = Track::new(Density::Mfm, &sectors(1, 0));
+    long.bytes.extend([TrackByte { value: 0x4E, is_mark: false }; 57]);
+    let blank = vec![false; long.bytes.len() * 16];
+    let image = hfe_image(&[[cells(&mfm), fm_bits(&fm)], [cells(&long), blank]]);
+    let mut disk = Disk::unformatted(4);
+    disk.tracks[..3].clone_from_slice(&[Some(mfm), Some(fm), Some(long)]);
+    assert_eq!(Ok(&disk), hfe::read(&image).as_ref());
+
+    // The image is write-protected, and has a single side.
+    let mut protected = image.clone();
+    (protected[0x14], protected[0x0A]) = (0x00, 1);
+    disk.is_write_protected = true;
+    disk.tracks[1] = None;
+    assert_eq!(Ok(&disk), hfe::read(&protected).as_ref());
+}
+
+/// The index hole can be anywhere, such as in the middle of an address mark.
+#[test]
+fn hfe_index_hole() {
+    let track = Track::new(Density::Mfm, &sectors(0, 0));
+    // The bytes from the index address mark on.
+    let from_mark = |track: &Track| {
+        let mut bytes = track.bytes.clone();
+        let mark = bytes.iter().position(|byte| byte.value == 0xC2 && byte.is_mark);
+        bytes.rotate_left(mark.unwrap());
+        bytes
+    };
+    let id = track.bytes.iter().position(|byte| byte.value == 0xA1 && byte.is_mark).unwrap();
+    for offset in 0..100 {
+        let mut cells = cells(&track);
+        cells.rotate_left(id * 16 - 20 + offset);
+        let disk = hfe::read(&hfe_image(&[[cells.clone(), cells]])).unwrap();
+        assert_eq!(from_mark(&track), from_mark(disk.track(0, 0).unwrap()));
+    }
+}
+
+/// FM tracks have one bit for each cell in images at 125 kbit/s.
+#[test]
+fn hfe_single_density() {
+    let fm = Track::new(Density::Fm, &fm_sectors(0, 0));
+    let mut image = hfe_image(&[[cells(&fm), cells(&fm)]]);
+    image[0x0C] = 125;
+    assert_eq!(vec![Some(fm); 2], hfe::read(&image).unwrap().tracks);
+}
+
+/// Images that are not HFE, that are in another version of the format, that are cut short, or that are of high density
+/// are refused.
+#[test]
+fn hfe_errors() {
+    let track = cells(&Track::new(Density::Mfm, &sectors(0, 0)));
+    let image = hfe_image(&[[track.clone(), track]]);
+    let changed = |offset: usize, bytes: &[u8]| {
+        let mut image = image.clone();
+        image[offset..][..bytes.len()].copy_from_slice(bytes);
+        hfe::read(&image)
+    };
+    assert_eq!(Err(hfe::Error::Header), hfe::read(b"D88"));
+    assert_eq!(Err(hfe::Error::Version(3)), changed(0, b"HXCHFEV3"));
+    assert_eq!(Err(hfe::Error::Version(2)), changed(8, &[1]));
+    assert_eq!(Err(hfe::Error::BitRate(500)), changed(0x0C, &500u16.to_le_bytes()));
+    // The header, the track list or a track ends too early, or a track is after the end.
+    for length in [10, 0x202, image.len() - 512] {
+        assert_eq!(Err(hfe::Error::Truncated), hfe::read(&image[..length]));
+    }
+    assert_eq!(Err(hfe::Error::Truncated), changed(0x200, &[0xFF, 0xFF]));
+
+    // The last block of side 1 can be cut short, which only leaves out the end of the last gap here.
+    let disk = hfe::read(&image[..0x400 + 25000]).unwrap();
+    assert_eq!(sectors(0, 0), disk.track(0, 1).unwrap().sectors());
 }
