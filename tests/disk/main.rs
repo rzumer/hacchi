@@ -1,4 +1,4 @@
-use hacchi::disk::{crc, d88, imd, Density, Disk, Drive, Id, Sector, Track, TrackByte};
+use hacchi::disk::{crc, d88, imd, scp, Density, Disk, Drive, Id, Sector, Track, TrackByte};
 
 /// Returns the sectors of a track of the PC-8031-2W: 16 sectors of 256 bytes, numbered from 1.
 fn sectors(cylinder: u8, head: u8) -> Vec<Sector> {
@@ -275,4 +275,142 @@ fn imd_errors() {
     assert_eq!(Err(imd::Error::Mode(3)), imd::read(&imd_image(&[&[3, 0, 0, 1, 1, 1, 2, 0]])));
     assert_eq!(Err(imd::Error::SectorSize(7)), imd::read(&imd_image(&[&[5, 0, 0, 1, 7, 1, 2, 0]])));
     assert_eq!(Err(imd::Error::Record(9)), imd::read(&imd_image(&[&[5, 0, 0, 1, 1, 1, 9]])));
+}
+
+/// Returns the intervals of a revolution of a track in an SCP image, with cells of the given duration. Transitions are
+/// late and early in turn, by a fifth of a cell. The first interval begins before the index hole.
+fn intervals(track: &Track, cell: f64) -> Vec<u8> {
+    let mut transitions = Vec::new();
+    let mut time = 0.0;
+    let mut last_bit = 0;
+    for byte in &track.bytes {
+        for bit in (0..8).rev() {
+            let data = byte.value >> bit & 1;
+            // An address mark lacks the clock bit of bit 2 in A1 and of bit 3 in C2, or those of bits 5 to 3 in FM.
+            let clock = match track.density {
+                Density::Mfm if byte.is_mark && bit == if byte.value == 0xA1 { 2 } else { 3 } => 0,
+                Density::Mfm => 1 & !(data | last_bit),
+                Density::Fm => u8::from(!byte.is_mark || !(3..=5).contains(&bit)),
+            };
+            last_bit = data;
+            for value in [clock, data] {
+                time += cell;
+                if value == 1 {
+                    let shift = if transitions.len() % 2 == 0 { 0.2 } else { -0.2 };
+                    transitions.push(f64::round(time + shift * cell));
+                }
+            }
+        }
+    }
+    let last = transitions.last().unwrap() - time.round();
+    let previous = std::iter::once(last).chain(transitions.iter().copied());
+    let intervals = transitions.iter().zip(previous).map(|(time, previous)| time - previous);
+    intervals.flat_map(|interval| (interval as u16).to_be_bytes()).collect()
+}
+
+/// Returns an SCP image of a side of a disk, with the intervals of three revolutions of each track.
+fn scp_image(tracks: &[Vec<Vec<u8>>]) -> Vec<u8> {
+    let last = tracks.len() as u8 * 2 - 2;
+    let mut image = vec![0; 0x2B0];
+    image[..8].copy_from_slice(&[b'S', b'C', b'P', 0x25, 0x80, 3, 0, last]);
+    for (cylinder, revolutions) in tracks.iter().enumerate() {
+        let offset = image.len() as u32;
+        image[0x10 + cylinder * 8..][..4].copy_from_slice(&offset.to_le_bytes());
+        image.extend([b'T', b'R', b'K', cylinder as u8 * 2]);
+        let mut offset = 4 + 3 * 12;
+        for intervals in revolutions {
+            let entry = [8_000_000, intervals.len() / 2, offset];
+            image.extend(entry.iter().flat_map(|&number| (number as u32).to_le_bytes()));
+            offset += intervals.len();
+        }
+        image.extend(revolutions.concat());
+    }
+    image
+}
+
+/// An SCP image gives the bytes of its tracks, at both densities and whatever the speed of the drive that read them.
+#[test]
+fn scp_tracks() {
+    let mut mfm = sectors(0, 0);
+    mfm[1].data.as_mut().unwrap().1 = true;
+    mfm[2].is_deleted = true;
+    mfm[3].data = None;
+    mfm[4].has_id_error = true;
+    let mfm = Track::new(Density::Mfm, &mfm);
+    let mut fm = sectors(1, 0);
+    fm.truncate(8);
+    fm.iter_mut().for_each(|sector| sector.density = Density::Fm);
+    let fm = Track::new(Density::Fm, &fm);
+
+    // Cells of 2 µs at 300 revolutions per minute, and of 4 µs at 360, in units of 25 ns.
+    let flux = [intervals(&mfm, 80.0), intervals(&fm, 160.0 * 300.0 / 360.0)];
+    let disk = scp::read(&scp_image(&flux.map(|flux| vec![flux; 3]))).unwrap();
+    // The index address mark is not flagged, as controllers do not use it.
+    for (cylinder, track, start) in [(0, mfm, 95), (1, fm, 47)] {
+        let read = disk.track(cylinder, 0).unwrap();
+        assert_eq!(track.density, read.density);
+        assert_eq!(track.bytes.len(), read.bytes.len());
+        assert_eq!(track.bytes[start..], read.bytes[start..]);
+    }
+    assert!(disk.track(0, 1).is_none());
+}
+
+/// The revolution with the most sectors without errors is kept.
+#[test]
+fn scp_revolutions() {
+    let flux = |errors: &[usize]| {
+        let mut sectors = sectors(0, 0);
+        errors.iter().for_each(|&sector| sectors[sector].data.as_mut().unwrap().1 = true);
+        intervals(&Track::new(Density::Mfm, &sectors), 80.0)
+    };
+    let image = scp_image(&[
+        vec![flux(&[3, 4]), flux(&[]), flux(&[5])],
+        // Images can have fewer revolutions than their header gives.
+        vec![flux(&[3, 4]), flux(&[5]), Vec::new()],
+    ]);
+    let disk = scp::read(&image).unwrap();
+    assert_eq!(sectors(0, 0), disk.track(0, 0).unwrap().sectors());
+    let read = disk.track(1, 0).unwrap().sectors();
+    let errors = (0..16).filter(|&sector| read[sector].data.as_ref().unwrap().1);
+    assert_eq!(vec![5], errors.collect::<Vec<_>>());
+}
+
+/// A sector can go past the index hole.
+#[test]
+fn scp_index_hole() {
+    let mut track = Track::new(Density::Mfm, &sectors(0, 0));
+    track.bytes.rotate_left(300);
+    let flux = intervals(&track, 80.0);
+    let disk = scp::read(&scp_image(&[vec![flux; 3]])).unwrap();
+    assert_eq!(track.sectors(), disk.track(0, 0).unwrap().sectors());
+}
+
+/// A track that is longer than at 300 revolutions per minute keeps its length.
+#[test]
+fn scp_long_track() {
+    let mut flux = intervals(&Track::new(Density::Mfm, &sectors(0, 0)), 80.0);
+    // 73728 units without a transition, which take 57.6 bytes.
+    flux.extend([0x00, 0x00, 0x20, 0x00]);
+    let disk = scp::read(&scp_image(&[vec![flux; 3]])).unwrap();
+    let track = disk.track(0, 0).unwrap();
+    assert_eq!(sectors(0, 0), track.sectors());
+    assert_eq!(6307, track.bytes.len());
+}
+
+/// Images that are not SCP, that are cut short, or that have no sector are refused.
+#[test]
+fn scp_errors() {
+    let flux = intervals(&Track::new(Density::Mfm, &sectors(0, 0)), 80.0);
+    let image = scp_image(&[vec![flux.clone(); 3]]);
+    assert_eq!(Err(scp::Error::Header), scp::read(b"D88"));
+    assert_eq!(Err(scp::Error::Truncated), scp::read(&image[..10]));
+    assert_eq!(Err(scp::Error::Truncated), scp::read(&image[..image.len() - 1]));
+    let mut invalid = image.clone();
+    invalid[0x2B0] = b'D';
+    assert_eq!(Err(scp::Error::Header), scp::read(&invalid));
+
+    // Cells of 1 µs, as at high density, and a track without a transition.
+    let flux = [flux.clone(), flux].concat();
+    let image = scp_image(&[vec![flux; 3], vec![Vec::new(); 3]]);
+    assert_eq!(Err(scp::Error::NoSectors), scp::read(&image));
 }

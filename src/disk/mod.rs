@@ -12,6 +12,7 @@
 pub mod d88;
 mod drive;
 pub mod imd;
+pub mod scp;
 
 pub use drive::Drive;
 
