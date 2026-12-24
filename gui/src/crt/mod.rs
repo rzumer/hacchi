@@ -307,15 +307,20 @@ pub struct Convergence {
     periphery: f32,
 }
 
-/// The faceplate of a tube. Its glass traps the light that the phosphors emit into it beyond the critical angle, by
-/// total internal reflection, and returns it to the screen in rings around where it was emitted, which the screen
-/// sends back to the viewer. This is halation, whose model is that of Law (pp. 516-519).
+/// The faceplate of a tube. Its front surface reflects part of the light that the phosphors emit into the glass, which
+/// falls on the screen around where it was emitted, and which the screen sends back to the viewer. This is halation,
+/// whose model is that of Law (pp. 516-520).
 ///
 /// The phosphors emit light into the glass where they touch it, in all directions, and through the vacuum elsewhere,
 /// within the critical angle (eqs. 4-9). Light that the glass returns at a distance `r` from where it was emitted
-/// crossed it at an angle `θ` from its normal, where `r = 2ns tan θ` for `n` reflections and a thickness `s`, so it
-/// starts beyond `2ns tan θc` (eq. 12). Where it returns, the phosphors that touch the glass take it in and send part
-/// of it back, and the rest is reflected again, further away (eqs. 13-15). The glass absorbs light along its path.
+/// crossed it at an angle `θ` from its normal, where `r = 2ns tan θ` for `n` reflections and a thickness `s`. Beyond
+/// the critical angle `θc`, all of the light is reflected, which makes rings that start at `2ns tan θc` (eq. 12). Where
+/// it returns, the phosphors that touch the glass take it in and send part of it back, and the rest is reflected again,
+/// further away (eqs. 13-15). The glass absorbs light along its path.
+///
+/// Law leaves the light that is reflected within the critical angle out of these equations, and only estimates its effect
+/// on contrast (p. 520). It is included here with Fresnel's equations, as it is all of the halation that is nearer than
+/// the first ring.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Faceplate {
     /// The thickness of the glass at the center of the screen, in millimeters. Compton gives 8.3 mm for the standard
@@ -337,13 +342,18 @@ impl Faceplate {
     /// The fraction of the glass that the phosphors touch, which Law gives for the screens of his time (p. 519). No
     /// document gives that of later ones.
     const CONTACT: f32 = 0.3;
+    /// The fraction of the light that the surface of the glass reflects when it comes from all directions in the
+    /// vacuum, which is the mean of [`Self::surface_reflectance`] for them.
+    const DIFFUSE_REFLECTANCE: f32 = 0.092;
     /// The reflectance of the phosphors.
     const SCREEN_REFLECTANCE: f32 = 0.8;
     /// The distance from a point of the screen within which the light that it returns is counted, in millimeters,
     /// which covers 98% of that of the color tubes.
     const REACH: f32 = 128.0;
-    /// The size of the cells over which the light of the screen is averaged to draw halation, in millimeters. The
-    /// first ring starts at 15 mm, and the light of each cell is integrated over its area.
+    /// The size of the cells over which the light of the screen is averaged to draw halation, in millimeters. Around the
+    /// function keys of N-BASIC, the halation is within 6% of that of cells of 1 mm on 90% of the area with the color
+    /// tubes, and within 15% with the green one, whose halation is fainter. Smaller cells take much longer to draw, as
+    /// each one adds up the light of all the others.
     pub const CELL: f32 = 4.0;
 
     /// Returns the faceplate of a tube whose glass transmits the given fraction of light, behind which the phosphors
@@ -353,30 +363,55 @@ impl Faceplate {
         Self { thickness: 8.3, transmission, reflectance: Self::SCREEN_REFLECTANCE * phosphors }
     }
 
+    /// Returns the fraction of the light in the glass that its surface reflects, from the tangent of the angle of the
+    /// light to its normal (Fresnel's equations, for light that is not polarized).
+    fn surface_reflectance(tangent: f32) -> f32 {
+        let cosine = (1.0 + tangent * tangent).sqrt().recip();
+        let refracted_sine = Self::INDEX * tangent * cosine;
+        if refracted_sine >= 1.0 {
+            return 1.0;
+        }
+        let refracted_cosine = (1.0 - refracted_sine * refracted_sine).sqrt();
+        let perpendicular =
+            (Self::INDEX * cosine - refracted_cosine) / (Self::INDEX * cosine + refracted_cosine);
+        let parallel =
+            (cosine - Self::INDEX * refracted_cosine) / (cosine + Self::INDEX * refracted_cosine);
+        (perpendicular * perpendicular + parallel * parallel) / 2.0
+    }
+
     /// Returns the light that the screen sends back to the viewer at a distance from a point that emits light, per
     /// square millimeter, relative to the light of that point that reaches the viewer directly.
     fn halation(&self, distance: f32) -> f32 {
         let squared_index = Self::INDEX * Self::INDEX;
-        // The fraction of the light that the phosphors emit into the glass that they emit where they touch it, which
-        // spreads in all directions there, while the rest only spreads within the critical angle (eqs. 4-9). The
-        // viewer sees a fraction of all of it, whether emitted or sent back, so this is relative to what they see.
-        let contact = Self::CONTACT * squared_index / (1.0 + Self::CONTACT * (squared_index - 1.0));
+        // The light that the phosphors emit into the glass, relative to what they would emit if they touched all of it.
+        // The viewer sees a fraction of it, whether emitted or sent back, so the halation is relative to it.
+        let emitted = Self::CONTACT
+            + (1.0 - Self::CONTACT) * (1.0 - Self::DIFFUSE_REFLECTANCE) / squared_index;
         let absorption = -self.transmission.ln() / self.thickness;
         let tan_critical = (squared_index - 1.0).sqrt().recip();
-        // The rings of all the reflections that reach that distance.
-        let orders = (distance / (2.0 * self.thickness * tan_critical)) as i32;
+        // The reflections whose rings reach that distance, and the next one, whose light is within the critical angle.
+        // The light of the ones after it is negligible.
+        let orders = (distance / (2.0 * self.thickness * tan_critical)) as i32 + 1;
         let rings: f32 = (1..=orders)
             .map(|order| {
                 // A ray returns at a distance `m tan θ`, after a path of `m / cos θ` in the glass. The light of an
                 // emitter that follows Lambert's law falls on the screen there with an irradiance of
                 // `cos⁴ θ / (π m²)` per unit of light.
                 let m = 2.0 * order as f32 * self.thickness;
-                let secant = (1.0 + (distance / m).powi(2)).sqrt();
-                (1.0 - Self::CONTACT).powi(order - 1) * (-absorption * m * secant).exp()
+                let tangent = distance / m;
+                let secant = (1.0 + tangent * tangent).sqrt();
+                let front = Self::surface_reflectance(tangent);
+                // Where the phosphors do not touch the glass, its back surface reflects light as well. The rest of the
+                // light goes from the glass to the phosphors, and as much of it from the phosphors to the glass.
+                let back = (1.0 - Self::CONTACT) * front;
+                (1.0 - back).powi(2)
+                    * front.powi(order)
+                    * back.powi(order - 1)
+                    * (-absorption * m * secant).exp()
                     / (std::f32::consts::PI * m * m * secant.powi(4))
             })
             .sum();
-        contact * rings * Self::CONTACT * self.reflectance
+        rings * self.reflectance / emitted
     }
 
     /// Returns the light that each cell of a grid sends back to the viewer at the cell at the center of the grid,
@@ -392,7 +427,7 @@ impl Faceplate {
                 let center: [f32; 2] = std::array::from_fn(|axis| {
                     (offset[axis] as f32 - radius[axis] as f32) * cell[axis]
                 });
-                // The light is integrated over the area of the cell, as the first ring starts sharply.
+                // The light is integrated over the area of the cell, as it changes sharply where the rings start.
                 (0..SUBDIVISIONS * SUBDIVISIONS)
                     .map(|sample| {
                         let fraction = [sample % SUBDIVISIONS, sample / SUBDIVISIONS]
@@ -970,27 +1005,61 @@ mod tests {
             .sum()
     }
 
-    /// Law computes a contrast of about 6 between a large bright field and a small dark spot in it, for a screen of
-    /// willemite on clear glass whose phosphors touch 30% of the glass and transmit 30% of their light (p. 519), and
-    /// measures about 5 or 6 (p. 516).
+    /// The reflectance is 4% at normal incidence for an index of 1.5, and complete beyond the critical angle of 41.8°.
+    #[test]
+    fn surface_reflectance() {
+        let reflectance = |angle: f32| Faceplate::surface_reflectance(angle.to_radians().tan());
+        assert_close(0.04, reflectance(0.0), 1e-4);
+        assert!(reflectance(41.7) < 1.0);
+        assert_eq!(1.0, reflectance(41.9));
+
+        // Light from all directions in the vacuum fills the cone within the critical angle once it is in the glass, in
+        // proportion to the square of the sine of the angle.
+        const STEPS: usize = 100_000;
+        let mean: f32 = (0..STEPS)
+            .map(|step| {
+                let squared_sine = (step as f32 + 0.5) / STEPS as f32 / Faceplate::INDEX.powi(2);
+                Faceplate::surface_reflectance((squared_sine / (1.0 - squared_sine)).sqrt())
+            })
+            .sum::<f32>()
+            / STEPS as f32;
+        assert_close(Faceplate::DIFFUSE_REFLECTANCE, mean, 1e-3);
+    }
+
+    /// Law measures the light next to a bright area of 11 by 17 cm on a screen that is 1 cm thick, absorbs 2% of the
+    /// light, touches 30% of the glass and transmits 30% of its light (figs. 13 and 14).
     #[test]
     fn law() {
-        let faceplate = Faceplate { thickness: 10.0, transmission: 1.0, reflectance: 0.7 };
-        let contrast = 1.0 / halation_total(&faceplate, 3000.0, 0.1);
-        assert!((5.0..6.0).contains(&contrast), "{contrast}");
+        // The distances in centimeters from the edge of the area, and the light there relative to that of the area.
+        const MEASUREMENTS: [(f32, f32); 12] = [
+            (0.0, 0.074),
+            (0.55, 0.057),
+            (1.1, 0.048),
+            (1.55, 0.041),
+            (1.75, 0.0335),
+            (2.35, 0.027),
+            (3.25, 0.020),
+            (3.75, 0.0155),
+            (4.7, 0.012),
+            (5.25, 0.0105),
+            (6.7, 0.008),
+            (7.3, 0.0075),
+        ];
+        let faceplate = Faceplate { thickness: 10.0, transmission: 0.98, reflectance: 0.7 };
+        for (distance, measured) in MEASUREMENTS {
+            let light: f32 = (0..110)
+                .flat_map(|y| (0..170).map(move |x| [x, y]))
+                .map(|[x, y]| {
+                    let x = x as f32 + 0.5 + 10.0 * distance;
+                    let y = y as f32 + 0.5 - 55.0;
+                    faceplate.halation(x.hypot(y))
+                })
+                .sum();
+            assert!((0.75..1.25).contains(&(light / measured)), "{distance} cm: {light}");
+        }
     }
 
-    /// The glass returns no light within the critical angle, which is 41.8° for an index of 1.5, so the first ring
-    /// starts at 2 × 8.3 mm × tan 41.8°.
-    #[test]
-    fn rings() {
-        let faceplate = Tube::pc8043().faceplate;
-        let start = 2.0 * 8.3 / 1.25f32.sqrt();
-        assert_eq!(0.0, faceplate.halation(start - 0.01));
-        assert!(faceplate.halation(start + 0.01) > 0.0);
-    }
-
-    /// The kernel of a color tube gives about 3% of the light of a large area to the areas around it, most of what the
+    /// The kernel of a color tube gives about 5% of the light of a large area to the areas around it, most of what the
     /// faceplate returns, and the green tube, whose glass absorbs more, returns much less.
     #[test]
     fn kernel() {
@@ -999,10 +1068,10 @@ mod tests {
         assert_eq!((2 * x + 1) * (2 * y + 1), weights.len());
         let total: f32 = weights.iter().sum();
         let returned = halation_total(&faceplate, 1500.0, 0.05);
-        assert_close(0.030, returned, 1e-3);
+        assert_close(0.048, returned, 1e-3);
         assert!(total < returned && total > 0.97 * returned, "{total} {returned}");
 
         let green = halation_total(&Tube::pc8041().faceplate, 1500.0, 0.05);
-        assert!(green < returned / 4.0, "{green}");
+        assert!(green < returned / 3.0, "{green}");
     }
 }
