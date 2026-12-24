@@ -45,7 +45,7 @@ pub use expansion::{
     PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
-pub use mk2::{Basic, Configuration as Mk2Configuration};
+pub use mk2::{Basic, Configuration as Mk2Configuration, SLOTS as MK2_SLOTS};
 pub use plotter::PlotterPort;
 use plotter::PrinterPortDevice;
 pub use serial::SerialRate;

@@ -4,16 +4,17 @@ mod graphics;
 
 use super::display::{dots, COLOR, COLUMNS_80, LEFT_80_COLUMNS, TOP};
 use super::n_basic::{boot_with_configuration, read_screen, type_text};
-use super::ports::{interrupt_counter, run};
+use super::ports::{interrupt_counter, read_ram_banks, run, BANK_SELECTIONS};
 use super::*;
 use hacchi::calendar::Time;
-use hacchi::cpu::register::RegisterPairType;
+use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{self, Pc8031};
-use hacchi::pc8001::{Basic, Mk2Configuration};
+use hacchi::pc8001::{Basic, Mk2Configuration, RamCard, RamCardJumpers, MK2_SLOTS};
 use hacchi::serial::SerialInputs;
 use test_case::test_case;
 
-pub const MK2: Mk2Configuration = Mk2Configuration { basic: Basic::N80, has_memory_wait: false };
+pub const MK2: Mk2Configuration =
+    Mk2Configuration { basic: Basic::N80, has_memory_wait: false, ram_cards: [None; MK2_SLOTS] };
 
 fn mk2(program: &[u8]) -> Pc8001 {
     machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], MK2)
@@ -122,6 +123,50 @@ fn reset() {
     machine.set_reset_button(true);
     machine.set_reset_button(false);
     assert_eq!(([0x00, 0xEF, 0xFF, 0x00], "........".into()), results(&mut machine));
+}
+
+/// A PC-8801-02 replaces the RAM at 0000-7FFF while port E3 selects it, and a PC-8012-02 in bank 1 is apart from both.
+/// Port E2 gives the state of all of them. The cards are written while they cannot be read, so the RAM of the machine
+/// receives all of these writes as well.
+#[test_case(0; "card 0")]
+#[test_case(1; "card 1")]
+fn ram_cards(number: u8) {
+    let ram_cards =
+        [Some(RamCard::Pc8801_02 { number }), Some(RamCard::Pc8012_02(RamCardJumpers::bank(1)))];
+    let results = read_ram_banks(Mk2Configuration { ram_cards, ..MK2 });
+    // A reset selects card 0.
+    assert_eq!([0xEF, if number == 0 { 0xF0 } else { 0xFF }], results[..2]);
+    let last = BANK_SELECTIONS[BANK_SELECTIONS.len() - 1];
+    let expected = BANK_SELECTIONS.map(|selection| {
+        if selection / 4 == number {
+            [selection, 0xF0 | selection]
+        } else {
+            [last, 0xFF]
+        }
+    });
+    assert_eq!(expected.as_flattened(), &results[2..20]);
+    assert_eq!([0xFE, 0xED, 0x5A], results[20..]);
+}
+
+/// A card that can be read replaces the RAM of the machine for reads and writes, even while port 31 selects the latter.
+#[test]
+fn ram_card_priority() {
+    let mut program = [0x21, 0x40, 0x00, 0x11, 0x00, 0xC0, 0xD5].to_vec(); // LD HL, 0x40; LD DE, 0xC000; PUSH DE
+    program.extend([0x01, 0x40, 0x00, 0xED, 0xB0, 0xC9]); // LD BC, 0x40; LDIR; RET
+    program.resize(0x40, 0);
+    program.extend(out(0x31, 0x02));
+    program.extend([0x3E, 0x34, 0x32, 0x00, 0x10]); // LD A, 0x34; LD (0x1000), A
+    program.extend(out(0xE2, 0x22));
+    program.extend([0x3E, 0x5A, 0x32, 0x00, 0x10]); // LD A, 0x5A; LD (0x1000), A
+    program.extend([0xAF, 0x3A, 0x00, 0x10, 0x47]); // XOR A; LD A, (0x1000); LD B, A
+    program.extend(out(0xE2, 0x00));
+    program.extend([0x3A, 0x00, 0x10, HALT]); // LD A, (0x1000)
+
+    let ram_cards = [Some(RamCard::Pc8012_02(RamCardJumpers::bank(1))), None];
+    let configuration = Mk2Configuration { ram_cards, ..MK2 };
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    assert_eq!(0x34, run(&mut machine));
+    assert_eq!(0x5A, machine.cpu().registers[SingleRegisterType::B]);
 }
 
 /// Ports 5C and 5F choose the RAM at 8000-BFFF, and do not reach the CRT controller, whose ports they are on the

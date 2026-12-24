@@ -5,7 +5,7 @@ use crate::audio::Audio;
 use crate::cassette::Cassette;
 use crate::disks;
 use crate::drive_sounds::DriveSounds;
-use crate::expansion::ExpansionChoice;
+use crate::expansion::{ExpansionChoice, RamCardChoice};
 use crate::files;
 use crate::machine::{Machine, PrinterPort};
 use crate::printer::Sound;
@@ -40,6 +40,8 @@ pub struct Emulator {
     mk2: Option<Basic>,
     /// Whether the memory wait of the PC-8001mkII is on.
     has_memory_wait: bool,
+    /// The cards in the slots of the PC-8001mkII.
+    mk2_ram_cards: RamCardChoice,
     /// The hardware of the PC-8001 that stays the same while it runs.
     pc8001_configuration: Configuration,
     /// The unit on the expansion bus that the user has chosen, and what each of the other ones contains if it is
@@ -117,6 +119,7 @@ impl Emulator {
             machine: None,
             mk2: settings.mk2,
             has_memory_wait: settings.has_memory_wait,
+            mk2_ram_cards: settings.mk2_ram_cards,
             pc8001_configuration,
             expansion: settings.expansion,
             peripherals: Peripherals {
@@ -175,6 +178,7 @@ impl Emulator {
             has_cassette: self.peripherals.has_cassette,
             mk2: self.mk2,
             has_memory_wait: self.has_memory_wait,
+            mk2_ram_cards: self.mk2_ram_cards,
             has_32_kb: self.pc8001_configuration.ram == Ram::Kb32,
             expansion: self.expansion,
             has_disk_unit: self.peripherals.has_disk_unit,
@@ -203,6 +207,7 @@ impl Emulator {
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
             mk2: self.mk2,
             has_memory_wait: self.has_memory_wait,
+            mk2_ram_cards: self.mk2_ram_cards,
             ram: self.pc8001_configuration.ram,
             expansion: self.expansion,
             pcg: self.pc8001_configuration.pcg,
@@ -216,6 +221,7 @@ impl Emulator {
             Some(basic) => pc8001::Model::Pc8001Mk2(Mk2Configuration {
                 basic,
                 has_memory_wait: self.has_memory_wait,
+                ram_cards: self.mk2_ram_cards.mk2_cards(),
             }),
             None => pc8001::Model::Pc8001(self.pc8001_configuration),
         }
@@ -250,6 +256,7 @@ impl Emulator {
         let model = self.model();
         self.mk2 = draft.mk2;
         self.has_memory_wait = draft.has_memory_wait;
+        self.mk2_ram_cards = draft.mk2_ram_cards;
         self.pc8001_configuration = Configuration {
             ram: draft.ram,
             expansion: draft.expansion.expansion(&self.roms),
@@ -771,7 +778,7 @@ mod tests {
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::SerialRate;
-    use hacchi::pc8001::{Ieee488Switches, PlotterPort};
+    use hacchi::pc8001::{Ieee488Switches, PlotterPort, RamCard};
     use hacchi::pcg::Voices;
     use hacchi::plotter::Mode;
     use hacchi::printer::Country;
@@ -877,6 +884,7 @@ mod tests {
         let mut draft = emulator.settings_draft();
         draft.mk2 = Some(Basic::N);
         draft.has_memory_wait = true;
+        draft.mk2_ram_cards.pc8801_02 = 1;
         draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud9600;
         assert!(emulator.apply_settings(&draft));
         let settings = emulator.settings();
@@ -884,7 +892,8 @@ mod tests {
         other.open_files([]);
         assert!(other.error.is_none());
         assert_eq!(draft, other.settings_draft());
-        let mk2 = Mk2Configuration { basic: Basic::N, has_memory_wait: true };
+        let ram_cards = [Some(RamCard::Pc8801_02 { number: 0 }), None];
+        let mk2 = Mk2Configuration { basic: Basic::N, has_memory_wait: true, ram_cards };
         assert_eq!(pc8001::Model::Pc8001Mk2(mk2), model(&other));
         let serial_rate = |emulator: &mut Emulator| {
             emulator.machine.as_mut().unwrap().serial_rate(SerialPort::Machine)

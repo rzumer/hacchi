@@ -1,7 +1,8 @@
 //! Tests of saved states.
 
+use super::mk2::MK2;
 use super::*;
-use hacchi::pc8001::{Mk2Configuration, StateError};
+use hacchi::pc8001::StateError;
 use hacchi::pcg::Voices;
 
 /// A program that keeps the machine busy: it turns the display on, then keeps changing the text and sounds the
@@ -166,9 +167,7 @@ fn refused_states() {
 #[test]
 fn mk2() {
     let new_machine = |program: &[u8], expansion_rom: &[u8]| {
-        let configuration = Mk2Configuration::default();
-        let mut machine =
-            machine_with_configuration(program, &[0xAA; CHARACTER_ROM_SIZE], configuration);
+        let mut machine = machine_with_configuration(program, &[0xAA; CHARACTER_ROM_SIZE], MK2);
         machine.set_expansion_proms(expansion_rom);
         machine
     };
