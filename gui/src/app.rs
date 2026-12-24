@@ -238,12 +238,12 @@ impl App {
     /// smallest one that its contents fit in.
     pub fn window_size(&mut self, window: SecondaryWindow) -> (Vec2, Vec2) {
         let (size, min_size) = match window {
-            SecondaryWindow::Settings => (vec2(560.0, 560.0), vec2(400.0, 160.0)),
+            SecondaryWindow::Settings => (vec2(560.0, 560.0), vec2(560.0, 160.0)),
             SecondaryWindow::KeyboardLayout => (vec2(900.0, 420.0), vec2(600.0, 300.0)),
             // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
             SecondaryWindow::Printer(_) => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
             // The window has about the proportions of a sheet of A3 under the buttons.
-            SecondaryWindow::Plotter => (vec2(660.0, 510.0), vec2(300.0, 250.0)),
+            SecondaryWindow::Plotter => (vec2(660.0, 510.0), vec2(350.0, 250.0)),
             SecondaryWindow::Multimeter => (vec2(586.0, 180.0), vec2(586.0, 180.0)),
             SecondaryWindow::CassetteRecorder => (vec2(360.0, 135.0), vec2(360.0, 135.0)),
             SecondaryWindow::DiskUnit => {
@@ -251,7 +251,7 @@ impl App {
                 let size = vec2(420.0, 75.0 * drives as f32);
                 (size, size)
             }
-            SecondaryWindow::SerialPorts => (vec2(760.0, 130.0), vec2(600.0, 100.0)),
+            SecondaryWindow::SerialPorts => (vec2(760.0, 130.0), vec2(760.0, 100.0)),
         };
         (self.window_sizes.get(&window).copied().unwrap_or(size).max(min_size), min_size)
     }
