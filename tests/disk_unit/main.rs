@@ -2,7 +2,7 @@ mod firmware;
 
 use hacchi::clock::SECOND;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
-use hacchi::disk::Disk;
+use hacchi::disk::{Density, Disk, Id, Sector, Track};
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
 use hacchi::ppi::Port;
 use hacchi::printer::{Pc8023, Shape};
@@ -199,6 +199,72 @@ fn drive_status() {
         assert_eq!(READY | TRACK_0 | drive_ready, status_after(&mut unit, 250));
         unit.drive(0).unwrap().eject();
         assert_eq!(READY | TRACK_0, status_after(&mut unit, 1));
+    }
+}
+
+/// The lower 4 bits of port F7 set how early and how late a pulse from the disk can come. With 0 and 1, it cannot come
+/// early at all, and Read ID ends without an address mark after two revolutions. The upper 4 bits do not matter.
+#[test]
+fn data_separator() {
+    let sector = Sector {
+        id: Id { c: 0, h: 0, r: 1, n: 1 },
+        density: Density::Mfm,
+        is_deleted: false,
+        has_id_error: false,
+        data: Some((vec![0; 256], false)),
+    };
+    let track = Track::new(Density::Mfm, &[sector]);
+    for (value, is_readable) in
+        [(0x00, false), (0x01, false), (0xF1, false), (0x02, true), (0x08, true), (0x0F, true)]
+    {
+        let wait_for_controller = [
+            0xDB, 0xFA, // IN A, (0xFA)
+            0x07, // RLCA
+            0x30, 0xFB, // JR NC, -5
+        ];
+        #[rustfmt::skip]
+        let program = [
+            &[
+                0x3E, 0x01,  // LD A, 1
+                0xD3, 0xF8,  // OUT (0xF8), A
+                0x3E, value, // LD A, value
+                0xD3, 0xF7,  // OUT (0xF7), A
+            ][..],
+            &wait_for_controller,
+            &[
+                0x3E, 0x4A,  // LD A, 0x4A, which is Read ID
+                0xD3, 0xFB,  // OUT (0xFB), A
+            ],
+            &wait_for_controller,
+            &[
+                0xAF,        // XOR A
+                0xD3, 0xFB,  // OUT (0xFB), A
+            ],
+            &wait_for_controller,
+            &[0xDB, 0xFB],   // IN A, (0xFB), which is ST0
+            &[0x47],         // LD B, A
+            &wait_for_controller,
+            &[0xDB, 0xFB],   // IN A, (0xFB), which is ST1
+            &[0x18, 0xFE],   // JR -2
+        ]
+        .concat();
+        let mut rom = [0xFF; ROM_SIZE];
+        rom[..program.len()].copy_from_slice(&program);
+        let mut unit = Pc8031::new(&rom, Model::default(), false);
+        let mut disk = Disk::unformatted(1);
+        disk.tracks[0] = Some(track.clone());
+        unit.drive(0).unwrap().insert(disk);
+        // The head takes 512 ms to load without Specify, and the command then lasts at most two revolutions of 200 ms.
+        for _ in 0..5 * 200 * 8000 {
+            unit.clock_edge();
+        }
+        while unit.cpu().is_running() {
+            unit.clock_edge();
+        }
+        let registers = &unit.cpu().registers;
+        let status = [registers[SingleRegisterType::B], registers[SingleRegisterType::A]];
+        // The command ends abnormally, with Missing Address Mark, if it finds none.
+        assert_eq!(if is_readable { [0x00, 0x00] } else { [0x40, 0x01] }, status, "{value:02X}");
     }
 }
 
