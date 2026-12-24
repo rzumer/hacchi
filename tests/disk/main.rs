@@ -481,6 +481,44 @@ fn scp_revolutions() {
     assert_eq!(vec![5], errors.collect::<Vec<_>>());
 }
 
+/// Cells that change from one revolution to the next are weak, in the fields that are read with errors.
+#[test]
+fn scp_weak_cells() {
+    let mut sectors = sectors(0, 0);
+    // The first sector goes on over the next ones, and the third one has a wrong CRC.
+    sectors[0].id.n = 3;
+    sectors[2].data.as_mut().unwrap().1 = true;
+    let track = Track::new(Density::Mfm, &sectors);
+    // A sector takes 369 bytes from its sync bytes, and the first one follows 146 bytes.
+    let data = |sector: usize| (146 + (sector - 1) * 369 + 60) * 16;
+    let noise = data(3) + 100 * 16..data(3) + 140 * 16;
+    let revolution = |seed: usize| {
+        let mut cells = cells(&track);
+        // The number of cells of the weak area changes too.
+        let noise_cells = (0..noise.len() - 8 + 8 * seed)
+            .map(|cell| cell % 2 == 1 && (cell * cell * (seed + 3) / 7) % 5 < 3);
+        cells.splice(noise.clone(), noise_cells);
+        // Two revolutions have a wrong bit in the fourth sector, and another one in a gap.
+        if seed > 0 {
+            for position in [data(4) + 50 * 16, data(4) + 280 * 16] {
+                let cell = cells[position..].iter().position(|&cell| cell).unwrap();
+                cells[position + cell] = false;
+            }
+        }
+        let cells = Track::from_cells(Density::Mfm, &cells);
+        intervals(&cells, 80.0)
+    };
+    let disk = scp::read(&scp_image(&[(0..3).map(revolution).collect()])).unwrap();
+    let read = disk.track(0, 0).unwrap();
+    let weak_cells: Vec<bool> = read.weak_cells().collect();
+    // The track starts a few cells late, after the last transition before the index hole.
+    assert!(!weak_cells[..noise.start - 4].contains(&true));
+    assert!(!weak_cells[noise.end + 4..].contains(&true));
+    let count = weak_cells.iter().filter(|&&is_weak| is_weak).count();
+    assert!((noise.len() - 32..noise.len() + 8).contains(&count));
+    assert_eq!(sectors[3..], read.sectors()[3..]);
+}
+
 /// A sector can go past the index hole, which the drive does not always see at the same cell.
 #[test]
 fn scp_index_hole() {

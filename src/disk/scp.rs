@@ -27,10 +27,10 @@
 //! separator of the PC-8031 family. The period of the cells is relative to the duration of the revolution, so neither
 //! the speed of the drive that read the disk nor the unit of the intervals matters.
 //!
-//! A [`Track`] is the same at every revolution, while weak bits are not. The revolution with the most sectors without
-//! errors is kept, as programs try again after an error. A track on which no ID field can be read is unformatted.
+//! The revolution with the most sectors without errors is kept, as programs try again after an error. The others tell
+//! which of its cells are weak (see `weak.rs`). A track on which no ID field can be read is unformatted.
 
-use super::{Density, Disk, Track, BYTE_CELLS};
+use super::{weak, Density, Disk, Track, BYTE_CELLS};
 use crate::bytes;
 
 /// How much of the distance between a transition and the center of its cell the phase-locked loop adds to its phase and
@@ -106,21 +106,24 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
 /// Returns the track from the revolution with the most sectors without errors, then with the most ID fields without
 /// errors, or nothing if there are none.
 fn read_track(density: Density, revolutions: &[&[[u8; 2]]]) -> Option<Track> {
-    let mut best = None;
-    let mut best_counts = (0, 0);
-    for (index, revolution) in revolutions.iter().enumerate() {
-        let next = revolutions[(index + 1) % revolutions.len()];
-        let Some(track) = decode(density, revolution, next) else { continue };
+    let next = revolutions.iter().cycle().skip(1);
+    let decoded = revolutions.iter().zip(next).map(|(flux, next)| decode(density, flux, next));
+    let mut tracks: Vec<Track> = decoded.flatten().collect();
+    let counts = |track: &Track| {
         let mut sectors = track.sectors();
         sectors.retain(|sector| !sector.has_id_error);
         let ids = sectors.len();
         sectors.retain(|sector| matches!(sector.data, Some((_, false))));
-        let counts = (sectors.len(), ids);
-        if counts > best_counts {
-            (best, best_counts) = (Some(track), counts);
-        }
+        (sectors.len(), ids)
+    };
+    let counts: Vec<_> = tracks.iter().map(counts).collect();
+    let best = (0..tracks.len()).rev().max_by_key(|&index| counts[index])?;
+    if counts[best] == (0, 0) {
+        return None;
     }
-    best
+    let mut track = tracks.swap_remove(best);
+    weak::mark_weak_cells(&mut track, &tracks);
+    Some(track)
 }
 
 /// Decodes the intervals of a revolution, which is followed by another one. Returns `None` if it has no address mark.
