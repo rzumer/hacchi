@@ -80,8 +80,8 @@
 //!
 //! The window of the data separator decides when a pulse from the drive counts as a bit. The firmware starts every
 //! drive at 8, and moves the window around it to retry a sector that it failed to read, with the values of the table
-//! at 07F0. Disk images only hold the bytes that the data separator would give, so the window has no effect, and only
-//! its value is kept.
+//! at 07F0. Disks only hold the cells that the data separator would give, so the window has no effect, and only its
+//! value is kept.
 
 use crate::clock::{self, Clocked, Duration};
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
@@ -258,7 +258,7 @@ impl DriveSet for UnitDrives {
         self.get(unit).and_then(|drive| drive.position(head, density))
     }
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
-        self.get(unit).and_then(|drive| drive.read(head, density)).map(|(_, byte)| byte)
+        self.get(unit).and_then(|drive| drive.read(head, density))
     }
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte) {
         if let Some(drive) = self.units.get_mut(usize::from(unit)) {

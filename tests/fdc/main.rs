@@ -38,7 +38,7 @@ impl DriveSet for TestDrives {
         self.drive(unit).and_then(|drive| drive.position(head, density))
     }
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
-        self.drive(unit).and_then(|drive| drive.read(head, density)).map(|(_, byte)| byte)
+        self.drive(unit).and_then(|drive| drive.read(head, density))
     }
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte) {
         if let Some(drive) = self.0.get_mut(usize::from(unit)) {
@@ -360,11 +360,13 @@ fn write_data() {
 /// like others.
 #[test]
 fn track_lengths() {
-    for length in [6150, 6400] {
+    for length in [98_400, 102_405] {
         let mut system = System::new();
         let mut disk = disk();
-        let track = &mut disk.tracks[0].as_mut().unwrap().bytes;
-        track.resize(length, TrackByte { value: 0x4E, is_mark: false });
+        let mut cells: Vec<bool> = disk.track(0, 0).unwrap().cells().collect();
+        let gap = cells[..16].repeat(length / 16);
+        cells.extend(gap);
+        disk.tracks[0] = Some(Track::from_cells(Density::Mfm, &cells[..length]));
         system.drives.0[0].insert(disk);
         system.ready();
         let bytes: Vec<u8> = (0..=255).rev().collect();
@@ -375,8 +377,46 @@ fn track_lengths() {
         system.command(&[0x46, 0x00, 0, 0, 4, 1, 6, 0x20, 0xFF]);
         let read = system.read_execution(None);
         assert_eq!([data(0, 0, 4), bytes, data(0, 0, 6)].concat(), read);
-        assert_eq!(length, system.drives.0[0].track(0).unwrap().bytes.len());
+        assert_eq!(length, system.drives.0[0].track(0).unwrap().length());
     }
+}
+
+/// The controller finds address marks at any cell, and keeps the alignment of a sector until its end.
+#[test]
+fn alignment() {
+    let mut system = System::new();
+    let mut disk = disk();
+    // The first sector has 1024 bytes, up to the fourth one, and the third sector starts 3 cells late. A sector takes
+    // 369 bytes from its sync bytes, and the first one follows 146 bytes.
+    let mut sectors = disk.track(0, 0).unwrap().sectors();
+    sectors[0].id.n = 3;
+    let mut cells: Vec<bool> = Track::new(Density::Mfm, &sectors).cells().collect();
+    let third = (146 + 2 * 369) * 16;
+    cells.splice(third..third, [true, false, false]);
+    let first = Track::from_cells(Density::Mfm, &cells).sectors().remove(0);
+    disk.tracks[0] = Some(Track::from_cells(Density::Mfm, &cells));
+    system.drives.0[0].insert(disk);
+    system.ready();
+
+    system.command(&[0x46, 0x00, 0, 0, 1, 3, 1, 0x20, 0xFF]);
+    assert_eq!(first.data.unwrap().0, system.read_execution(None));
+    assert_eq!(vec![0x40, 0x20, 0x20, 0, 0, 1, 3], system.result());
+
+    // A write to the third sector leaves the others as they are.
+    let bytes: Vec<u8> = (0..=255).rev().collect();
+    system.command(&[0x45, 0x00, 0, 0, 3, 1, 16, 0x20, 0xFF]);
+    system.write_execution(&bytes, true);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 4, 1], system.result());
+    sectors[2].data = Some((bytes, false));
+    assert_eq!(sectors[1..], system.drives.0[0].track(0).unwrap().sectors()[1..]);
+    let written: Vec<bool> = system.drives.0[0].track(0).unwrap().cells().collect();
+    let field = third + 44 * 16 + 3..third + 318 * 16 + 3;
+    assert_eq!(cells[..field.start], written[..field.start]);
+    assert_eq!(cells[field.end..], written[field.end..]);
+
+    system.command(&[0x46, 0x00, 0, 0, 2, 1, 4, 0x20, 0xFF]);
+    let data = sectors[1..4].iter().flat_map(|sector| sector.data.clone().unwrap().0);
+    assert_eq!(data.collect::<Vec<_>>(), system.read_execution(None));
 }
 
 /// TC ends a write after the last byte that the processor gives. It may come before that byte, once the controller asks
@@ -530,7 +570,9 @@ fn format() {
     let result = system.result();
     assert_eq!(&[0x00, 0x00, 0x00], &result[..3]);
 
+    // The first byte is at the index hole, and the index address mark comes after 92 bytes.
     let track = system.drives.0[0].track(0).unwrap();
+    assert_eq!(TrackByte { value: 0xC2, is_mark: true }, track.read(92 * 16));
     let sectors = track.sectors();
     assert_eq!(16, sectors.len());
     assert!(sectors.iter().all(|sector| sector.data == Some((vec![0xE5; 256], false))));

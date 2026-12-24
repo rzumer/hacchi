@@ -1,7 +1,7 @@
 //! The commands that read and write tracks, in their execution phase.
 
 use super::{delay, msr, st0, st1, st2, Command, DriveSet, Phase, Upd765a};
-use crate::disk::{crc, mark, Density, TrackByte};
+use crate::disk::{crc, mark, Density, TrackByte, BYTE_CELLS};
 
 /// The longest a data address mark can come after an ID field, in bytes: Gap 2 and the sync bytes, with a margin for
 /// the jitter of a write splice. No document gives it.
@@ -37,7 +37,7 @@ pub(super) enum Output {
     Byte(TrackByte),
     /// A byte from the processor, which the field that is being written goes on with.
     Processor,
-    /// A byte cell that is left as it is.
+    /// The time of a byte, in which the track is left as it is.
     Skip,
     /// The beginning of the bytes that the CRC covers.
     CrcStart,
@@ -66,8 +66,10 @@ pub(super) struct Execution {
     /// The index pulses seen since the search for the current sector began, and the last level of the pulse.
     pub(super) index_pulses: u8,
     pub(super) was_index: bool,
-    /// The position of the last byte cell that was processed.
+    /// The position of the last cell that was processed on the track, and within a byte. The latter gives the alignment
+    /// of the bytes.
     pub(super) position: Option<usize>,
+    pub(super) cell: usize,
     /// The bytes of the field that is being read or written, for its CRC.
     pub(super) field: Vec<u8>,
     /// Whether the last byte that the controller gave or asked for is still waiting for the processor.
@@ -127,6 +129,7 @@ impl Upd765a {
             index_pulses: 0,
             was_index: drives.index(unit),
             position: None,
+            cell: 0,
             field: Vec::new(),
             is_waiting: false,
             has_ended: false,
@@ -225,9 +228,9 @@ impl Upd765a {
         execution.was_index = index;
 
         let position = drives.position(execution.unit, execution.head, execution.density);
-        if position != execution.position {
+        if position.is_some() && position != execution.position {
             execution.position = position;
-            if position.is_some() && !self.on_byte(&mut execution, drives) {
+            if !self.on_cell(&mut execution, drives) {
                 return;
             }
         }
@@ -239,6 +242,8 @@ impl Upd765a {
         match execution.stage {
             Stage::Index if execution.command == Command::Format => {
                 execution.stage = Stage::Writing { bytes: self.format_outputs(execution), done: 0 };
+                // The first byte starts at the next cell.
+                execution.cell = BYTE_CELLS - 1;
                 true
             }
             Stage::Index => {
@@ -269,7 +274,24 @@ impl Upd765a {
         }
     }
 
-    /// Handles a byte cell that passes under the head. Returns whether the command goes on.
+    /// Handles a cell that passes under the head. Returns whether the command goes on.
+    fn on_cell(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) -> bool {
+        execution.cell = (execution.cell + 1) % BYTE_CELLS;
+        // An address mark can start at any cell, and the bytes that follow keep its alignment. The cells of the bytes
+        // C2 of the index address mark do not count, as they also occur across two bytes of data.
+        if let Stage::IdMark(syncs) | Stage::DataMark { syncs, .. } = &mut execution.stage {
+            let byte = drives.read(execution.unit, execution.head, execution.density);
+            let is_mark =
+                byte.is_some_and(|byte| byte.is_mark && byte.value != mark::MFM_INDEX_SYNC);
+            if is_mark && execution.cell != 0 {
+                execution.cell = 0;
+                *syncs = 0;
+            }
+        }
+        execution.cell != 0 || self.on_byte(execution, drives)
+    }
+
+    /// Handles a byte whose first cell passes under the head. Returns whether the command goes on.
     fn on_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) -> bool {
         let (unit, head, density) = (execution.unit, execution.head, execution.density);
         if let Stage::Writing { bytes, done } = &mut execution.stage {

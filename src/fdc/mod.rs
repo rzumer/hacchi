@@ -18,8 +18,11 @@
 //! can come up to a cycle early (AP-116, p. 2-161), and the spread of 2 to 4 ms that roudoudou measured for a head
 //! load time of 4 ms.
 //!
-//! The drives are seen through [`DriveSet`], which delivers the bytes that pass under the head as the data separator
-//! decodes them ([`crate::disk`]).
+//! The drives are seen through [`DriveSet`], which delivers the bytes that pass under the head, from any cell
+//! ([`crate::disk`]). The controller aligns them with an address mark, then takes a byte every 16 cells until the end
+//! of the field, as NEC's earlier µPD372 does (µPD372 User's Manual, p. 28). A read that runs past the end of a sector
+//! thus gets the next ones out of phase if they were recorded by other writes. Flux images of two protected disks of
+//! the PC-8801 give the same bytes in this way as older D88 images of these disks.
 //!
 //! Transfers go through the processor. NEC's disk subsystems leave the DRQ output of the controller unconnected and
 //! hold its DACK input inactive (PC-Techknow 8801mkII, p. 324), so that in DMA mode, which the controller starts in,
@@ -28,11 +31,11 @@
 //!
 //! The unit select, head load and write enable outputs are given, though they only time the drives. The following parts
 //! are left out:
-//! - The other outputs that only time the drives: precompensation and the VCO of the data separator.
+//! - The other outputs that only time the drives: precompensation, and VCO Sync, which is inactive for a few bytes
+//!   after each field (Application Note 8, fig. 7). Address marks in these bytes are found here, while a real
+//!   controller may miss them.
 //! - The unit select outputs during Sense Drive Status, which selects its drive for a few µs (NEC, Application Note 8,
 //!   fig. 11).
-//! - Bytes that the data separator reads out of phase, such as the following address marks in a read that runs past a
-//!   sector. They are read as recorded.
 
 use crate::disk::{Density, TrackByte};
 use execution::{Execution, Stage};
@@ -48,10 +51,11 @@ pub trait DriveSet {
     fn is_two_sided(&self, unit: u8) -> bool;
     /// Sends a step pulse to a drive, towards the center of the disk if `is_inward`.
     fn step(&mut self, unit: u8, is_inward: bool);
-    /// Returns the position of the byte cell under a head, at the given density, while the disk turns.
+    /// Returns the position of the cell under a head, at the given density, while the disk turns.
     fn position(&self, unit: u8, head: u8, density: Density) -> Option<usize>;
-    /// Returns the byte under a head, if its track is formatted with the given density.
+    /// Returns the byte whose first cell is under a head, if its track is formatted with the given density.
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte>;
+    /// Records a byte from the cell under a head on.
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte);
 }
 

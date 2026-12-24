@@ -202,7 +202,7 @@ mod tests {
 
         drive.set_motor(true);
         drive.write(1, Density::Mfm, TrackByte { value: 0xE5, is_mark: false });
-        disk.tracks[1].as_mut().unwrap().bytes[0].value = 0xE5;
+        disk.tracks[1].as_mut().unwrap().write(0, TrackByte { value: 0xE5, is_mark: false });
         image.save_changes(&mut drive, true).unwrap();
         assert_eq!(Ok((disk.clone(), true)), read(&path));
 

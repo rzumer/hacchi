@@ -1,9 +1,8 @@
 //! Floppy disks and the drives that turn them.
 //!
-//! A disk holds the tracks as the data separator of a drive delivers them to the disk controller: a byte at a time,
-//! each with a flag for the address marks, which are recorded with clock bits missing so that the controller can find
-//! them. This keeps what controllers see of a disk (the bytes, their marks and their positions on the track) and leaves
-//! out the encoding of the bits.
+//! A disk holds the cells of its tracks (see `cells.rs`), from which a disk controller reads bytes. The bytes can start
+//! at any cell, as each write to a track starts wherever the disk is, so that a controller aligns them with the address
+//! marks, which it finds because they are recorded with clock bits missing.
 //!
 //! Disk images in the D88 format ([`d88`]) only hold the fields that a controller reads from each sector. Their tracks
 //! are laid out again here with the format of IBM's System 34, which NEC's µPD765A writes in MFM (1984 Microcomputer
@@ -16,6 +15,7 @@ pub mod hfe;
 pub mod imd;
 pub mod scp;
 
+pub use cells::BYTE_CELLS;
 pub use drive::Drive;
 
 /// The number of revolutions of a disk per minute, in the drives of the PC-8031 family, as in other drives of 5¼ inch.
@@ -41,7 +41,7 @@ impl Density {
     }
 }
 
-/// A byte of a track, as the data separator delivers it.
+/// A byte that is read from the cells of a track, or recorded in them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrackByte {
@@ -61,13 +61,16 @@ impl TrackByte {
     }
 }
 
-/// A track over one revolution, from the index hole. Its number of bytes depends on the speed of the drive that
-/// recorded it, and is [`Density::track_length`] at 300 revolutions per minute.
+/// A track over one revolution, from the index hole. Its number of cells depends on the speed of the drive that
+/// recorded it, and is that of [`Density::track_length`] bytes at 300 revolutions per minute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Track {
     pub density: Density,
-    pub bytes: Vec<TrackByte>,
+    /// The cells, as the bits of each byte from the most significant one.
+    cells: Vec<u8>,
+    /// The number of cells.
+    length: usize,
 }
 
 /// The number of a track among those of a disk, which is twice its cylinder plus its side.
@@ -197,15 +200,15 @@ impl Track {
             gaps.data = gaps.data.saturating_sub(excess.div_ceil(sectors.len()));
         }
 
-        let mut track = Track { density, bytes: Vec::with_capacity(length) };
+        let mut track = Track { density, cells: Vec::with_capacity(length * 2), length: 0 };
         track.gap(gaps.index, gaps.filler);
         track.sync(&gaps);
         match density {
             Density::Mfm => {
-                track.bytes.extend([TrackByte::mark(mark::MFM_INDEX_SYNC); 3]);
-                track.bytes.push(TrackByte::data(mark::INDEX));
+                track.extend([TrackByte::mark(mark::MFM_INDEX_SYNC); 3]);
+                track.extend([TrackByte::data(mark::INDEX)]);
             }
-            Density::Fm => track.bytes.push(TrackByte::mark(mark::INDEX)),
+            Density::Fm => track.extend([TrackByte::mark(mark::INDEX)]),
         }
         track.gap(gaps.first, gaps.filler);
         for sector in sectors {
@@ -220,7 +223,9 @@ impl Track {
             }
             track.gap(gaps.data, gaps.filler);
         }
-        track.bytes.resize(length, TrackByte::data(gaps.filler));
+        track.gap(length.saturating_sub(track.length / BYTE_CELLS), gaps.filler);
+        track.cells.truncate(length * BYTE_CELLS / 8);
+        track.length = length * BYTE_CELLS;
         track
     }
 
@@ -229,8 +234,74 @@ impl Track {
         Self::new(density, &[])
     }
 
+    /// Returns a track with the given cells, each of which is whether it has a transition.
+    pub fn from_cells(density: Density, cells: &[bool]) -> Self {
+        let bits = |cells: &[bool]| {
+            cells
+                .iter()
+                .enumerate()
+                .fold(0, |bits, (cell, &bit)| bits | u8::from(bit) << (7 - cell))
+        };
+        Self { density, cells: cells.chunks(8).map(bits).collect(), length: cells.len() }
+    }
+
+    /// Returns whether each cell of the track has a transition.
+    pub fn cells(&self) -> impl Iterator<Item = bool> + '_ {
+        (0..self.length).map(|position| self.cell(position))
+    }
+
+    /// Returns the number of cells of the track.
+    pub fn length(&self) -> usize {
+        self.length
+    }
+
+    /// Reads the byte whose first cell is at the given position, as the track turns.
+    pub fn read(&self, position: usize) -> TrackByte {
+        let position = position % self.length;
+        let index = position / 8;
+        let cells = match self.cells.get(index..index + 3) {
+            Some(cells) if position + BYTE_CELLS <= self.length => {
+                let cells = u32::from_be_bytes([0, cells[0], cells[1], cells[2]]);
+                (cells >> (8 - position % 8)) as u16
+            }
+            _ => (position..position + BYTE_CELLS)
+                .fold(0, |cells, position| cells << 1 | u16::from(self.cell(position))),
+        };
+        cells::decode(self.density, cells)
+    }
+
+    /// Records a byte from the given position on, as the track turns.
+    pub fn write(&mut self, position: usize, byte: TrackByte) {
+        let last_bit = self.cell(position + self.length - 1);
+        let cells = cells::encode(self.density, byte, last_bit);
+        for offset in 0..BYTE_CELLS {
+            let position = (position + offset) % self.length;
+            let bit = 0x80 >> (position % 8);
+            if cells & 0x8000 >> offset != 0 {
+                self.cells[position / 8] |= bit;
+            } else {
+                self.cells[position / 8] &= !bit;
+            }
+        }
+    }
+
+    /// Returns whether a cell has a transition, as the track turns.
+    fn cell(&self, position: usize) -> bool {
+        let position = position % self.length;
+        self.cells[position / 8] & 0x80 >> (position % 8) != 0
+    }
+
+    /// Adds bytes at the end of the track.
+    fn extend(&mut self, bytes: impl IntoIterator<Item = TrackByte>) {
+        for byte in bytes {
+            let last_bit = self.cells.last().is_some_and(|cells| cells & 1 != 0);
+            self.cells.extend(cells::encode(self.density, byte, last_bit).to_be_bytes());
+            self.length += BYTE_CELLS;
+        }
+    }
+
     fn gap(&mut self, length: usize, filler: u8) {
-        self.bytes.extend((0..length).map(|_| TrackByte::data(filler)));
+        self.extend((0..length).map(|_| TrackByte::data(filler)));
     }
 
     /// Records the bytes of zeros that let the data separator synchronize before an address mark, in both densities.
@@ -242,85 +313,74 @@ impl Track {
     fn field(&mut self, address_mark: u8, bytes: &[u8], has_error: bool) {
         let prefix: &[u8] = match self.density {
             Density::Mfm => {
-                self.bytes.extend([TrackByte::mark(mark::MFM_SYNC); 3]);
-                self.bytes.push(TrackByte::data(address_mark));
+                self.extend([TrackByte::mark(mark::MFM_SYNC); 3]);
+                self.extend([TrackByte::data(address_mark)]);
                 &[mark::MFM_SYNC, mark::MFM_SYNC, mark::MFM_SYNC]
             }
             Density::Fm => {
-                self.bytes.push(TrackByte::mark(address_mark));
+                self.extend([TrackByte::mark(address_mark)]);
                 &[]
             }
         };
-        self.bytes.extend(bytes.iter().map(|&byte| TrackByte::data(byte)));
+        self.extend(bytes.iter().map(|&byte| TrackByte::data(byte)));
         let crc = crc(prefix.iter().copied().chain([address_mark]).chain(bytes.iter().copied()));
         let crc = if has_error { !crc } else { crc };
-        self.bytes.extend(crc.to_be_bytes().map(TrackByte::data));
+        self.extend(crc.to_be_bytes().map(TrackByte::data));
     }
 
     /// Returns the sectors that a controller can find on the track, in their order from the index. The data field of
     /// a sector is the one that follows its ID field before the next ID field, and it is read with the size that the ID
     /// field gives, from the track as it turns.
     pub fn sectors(&self) -> Vec<Sector> {
-        let marks = self.address_marks();
+        // Reads a field of the given length, whose address mark starts at the given position, and returns whether its
+        // CRC is wrong.
+        let mark_length = if self.density == Density::Mfm { 4 } else { 1 };
+        let field = |position: usize, length: usize| {
+            let bytes = (0..mark_length + length + 2)
+                .map(|index| self.read(position + index * BYTE_CELLS).value);
+            let bytes: Vec<u8> = bytes.collect();
+            let has_error = crc(bytes.iter().copied()) != 0;
+            (bytes[mark_length..][..length].to_vec(), has_error)
+        };
+        let marks: Vec<_> = self.address_marks().collect();
         let mut sectors = Vec::new();
         for (index, &(position, mark)) in marks.iter().enumerate() {
             if mark != mark::ID {
                 continue;
             }
-            let field = self.read(position, 6);
-            let id = Id { c: field[0], h: field[1], r: field[2], n: field[3] };
-            let has_id_error = self.crc_at(position, 4) != u16::from_be_bytes([field[4], field[5]]);
-            let size = 128usize << id.n.min(7);
+            let (id, has_id_error) = field(position, 4);
+            let id = Id { c: id[0], h: id[1], r: id[2], n: id[3] };
             // The data field can be after the index hole.
-            let data = marks
-                .get((index + 1) % marks.len())
-                .filter(|(_, next)| *next == mark::DATA || *next == mark::DELETED_DATA)
-                .map(|&(position, next)| {
-                    let field = self.read(position, size + 2);
-                    let crc = u16::from_be_bytes([field[size], field[size + 1]]);
-                    let has_error = self.crc_at(position, size) != crc;
-                    (next == mark::DELETED_DATA, field[..size].to_vec(), has_error)
-                });
+            let (position, next) = marks[(index + 1) % marks.len()];
+            let data = matches!(next, mark::DATA | mark::DELETED_DATA)
+                .then(|| field(position, 128 << id.n.min(7)));
             sectors.push(Sector {
                 id,
                 density: self.density,
-                is_deleted: data.as_ref().is_some_and(|(is_deleted, ..)| *is_deleted),
+                is_deleted: next == mark::DELETED_DATA,
                 has_id_error,
-                data: data.map(|(_, data, has_error)| (data, has_error)),
+                data,
             });
         }
         sectors
     }
 
-    /// Returns the positions of the bytes that follow each address mark, with the mark.
-    fn address_marks(&self) -> Vec<(usize, u8)> {
-        let length = self.bytes.len();
-        let byte = |position: usize| self.bytes[position % length];
-        (0..length)
-            .filter_map(|position| match self.density {
-                Density::Mfm => {
-                    let is_mark = (0..3)
-                        .all(|offset| byte(position + offset) == TrackByte::mark(mark::MFM_SYNC))
-                        && (position == 0 || byte(position - 1) != TrackByte::mark(mark::MFM_SYNC));
-                    is_mark.then(|| (position + 4, byte(position + 3).value))
-                }
-                Density::Fm => byte(position).is_mark.then(|| (position + 1, byte(position).value)),
+    /// Returns the position and the value of each address mark. In MFM, it starts with three bytes A1.
+    fn address_marks(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
+        let sync = cells::encode(Density::Mfm, TrackByte::mark(mark::MFM_SYNC), false);
+        let mut last_cells: u64 = 0;
+        (0..self.length + 63)
+            .filter_map(move |position| {
+                last_cells = last_cells << 1 | u64::from(self.cell(position));
+                let position = position.checked_sub(63)?;
+                // The cells of 4 bytes, which are those of an address mark in MFM.
+                let bytes = [48, 32, 16, 0].map(|shift| (last_cells >> shift) as u16);
+                let (is_mark, cells) = match self.density {
+                    Density::Mfm => (bytes[..3] == [sync; 3], bytes[3]),
+                    Density::Fm => (cells::decode(Density::Fm, bytes[0]).is_mark, bytes[0]),
+                };
+                is_mark.then(|| (position, cells::decode(self.density, cells).value))
             })
-            .filter(|(_, mark)| [mark::ID, mark::DATA, mark::DELETED_DATA].contains(mark))
-            .collect()
-    }
-
-    /// Reads bytes from the given position, as the track turns.
-    fn read(&self, position: usize, count: usize) -> Vec<u8> {
-        (position..position + count)
-            .map(|position| self.bytes[position % self.bytes.len()].value)
-            .collect()
-    }
-
-    /// Computes the CRC of the field of the given length that follows an address mark, from the bytes of the mark.
-    fn crc_at(&self, position: usize, count: usize) -> u16 {
-        let mark_length = if self.density == Density::Mfm { 4 } else { 1 };
-        let start = position + self.bytes.len() - mark_length;
-        crc(self.read(start, mark_length + count))
+            .filter(|(_, mark)| matches!(*mark, mark::ID | mark::DATA | mark::DELETED_DATA))
     }
 }
