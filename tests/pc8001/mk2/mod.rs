@@ -9,7 +9,7 @@ use super::*;
 use hacchi::calendar::Time;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{self, Pc8031};
-use hacchi::pc8001::{Basic, Mk2Configuration, RamCard, RamCardJumpers, MK2_SLOTS};
+use hacchi::pc8001::{Basic, Mk2Configuration, RamCard, RamCardJumpers, KANJI_ROM_SIZE, MK2_SLOTS};
 use hacchi::serial::SerialInputs;
 use test_case::test_case;
 
@@ -167,6 +167,35 @@ fn ram_card_priority() {
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     assert_eq!(0x34, run(&mut machine));
     assert_eq!(0x5A, machine.cpu().registers[SingleRegisterType::B]);
+}
+
+/// The kanji ROM gives the two bytes of a word through ports E9 and E8 between the writes to ports EA and EB. Nothing
+/// answers on these ports otherwise, nor without the board.
+#[test]
+fn kanji_rom() {
+    let mut program = [out(0xEB, 0x00), out(0xE8, 0x34), out(0xE9, 0x92)].concat();
+    // LD HL, 0xC000
+    program.extend([0x21, 0x00, 0xC0]);
+    // IN A, (0xE9); LD (HL), A; INC HL; IN A, (0xE8); LD (HL), A; INC HL
+    let read = [0xDB, 0xE9, 0x77, 0x23, 0xDB, 0xE8, 0x77, 0x23];
+    program.extend(read);
+    program.extend(out(0xEA, 0x00));
+    program.extend(read);
+    program.extend(out(0xEB, 0x00));
+    program.extend(read);
+    program.push(HALT);
+
+    let mut contents = Box::new([0; KANJI_ROM_SIZE]);
+    contents[2 * 0x9234..][..2].copy_from_slice(&[0x5A, 0x3C]);
+    for (has_board, word) in [(true, [0x5A, 0x3C]), (false, [0xFF, 0xFF])] {
+        let mut machine = mk2(&program);
+        if has_board {
+            machine.connect_kanji_rom(&contents);
+        }
+        run_until_halt(&mut machine);
+        let values: [u8; 6] = std::array::from_fn(|i| machine.peek(0xC000 + i as u16));
+        assert_eq!([0xFF, 0xFF, word[0], word[1], 0xFF, 0xFF], values);
+    }
 }
 
 /// Ports 5C and 5F choose the RAM at 8000-BFFF, and do not reach the CRT controller, whose ports they are on the

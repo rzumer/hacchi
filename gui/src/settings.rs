@@ -73,6 +73,8 @@ pub struct Settings {
     pub disk_unit_rom: Option<PathBuf>,
     /// The location of the ROM in the free socket of the machine.
     pub expansion_rom: Option<PathBuf>,
+    /// The location of the kanji ROM of the PC-8001mkII.
+    pub kanji_rom: Option<PathBuf>,
     /// The location of the contents of the PROMs of a PC-8011.
     pub pc8011_proms: Option<PathBuf>,
     /// The location of the contents of the PROM of a PC-8012 or a PC-8013.
@@ -149,6 +151,7 @@ impl Default for Settings {
             has_disk_unit: false,
             disk_unit_rom: None,
             expansion_rom: None,
+            kanji_rom: None,
             pc8011_proms: None,
             pc8012_prom: None,
             disk_unit_model: Default::default(),
@@ -186,7 +189,7 @@ pub struct Peripherals {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
-    pub rom_paths: [String; 7],
+    pub rom_paths: [String; Kind::ALL.len()],
     /// The BASIC that the PC-8001mkII starts with, if this is the machine. The RAM, the expansion unit and the PCG-8100
     /// are those of the PC-8001.
     pub mk2: Option<Basic>,

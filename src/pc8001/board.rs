@@ -599,7 +599,7 @@ impl Board {
             expansion.proms().iter().for_each(|byte| add(*byte));
         }
         if let Some(mk2) = &self.mk2 {
-            mk2.expansion_rom.iter().for_each(|byte| add(*byte));
+            mk2.expansion_rom.iter().chain(&mk2.kanji_rom.contents).for_each(|byte| add(*byte));
         }
         if let Some(unit) = self.disk_unit() {
             unit.rom().iter().for_each(|byte| add(*byte));
@@ -626,6 +626,7 @@ impl Board {
         }
         if let (Some(mk2), Some(own)) = (&mut state.mk2, &mut self.mk2) {
             std::mem::swap(&mut mk2.expansion_rom, &mut own.expansion_rom);
+            std::mem::swap(&mut mk2.kanji_rom.contents, &mut own.kanji_rom.contents);
         }
         if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
             unit.restore(own);

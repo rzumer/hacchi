@@ -2,7 +2,7 @@
 
 use super::mk2::MK2;
 use super::*;
-use hacchi::pc8001::StateError;
+use hacchi::pc8001::{StateError, KANJI_ROM_SIZE};
 use hacchi::pcg::Voices;
 
 /// A program that keeps the machine busy: it turns the display on, then keeps changing the text and sounds the
@@ -163,27 +163,32 @@ fn refused_states() {
     assert!(!state.windows(rom.len()).any(|bytes| bytes == rom));
 }
 
-/// The state of a PC-8001mkII holds its additional RAM, but not its expansion ROM.
+/// The state of a PC-8001mkII holds its additional RAM, but neither its expansion ROM nor its kanji ROM.
 #[test]
 fn mk2() {
-    let new_machine = |program: &[u8], expansion_rom: &[u8]| {
+    let new_machine = |program: &[u8], expansion_rom: &[u8], kanji: u8| {
         let mut machine = machine_with_configuration(program, &[0xAA; CHARACTER_ROM_SIZE], MK2);
         machine.set_expansion_proms(expansion_rom);
+        machine.connect_kanji_rom(&[kanji; KANJI_ROM_SIZE]);
         machine
     };
     let mut program = [out(0x5C, 0x00), out(0xE2, 0x10)].concat();
     // LD A, 0x5A; LD (0x1234), A; LD (0x9234), A; HALT
     program.extend([0x3E, 0x5A, 0x32, 0x34, 0x12, 0x32, 0x34, 0x92, HALT]);
     let expansion_rom = &[0x3C; ROM_SIZE];
-    let mut machine = new_machine(&program, expansion_rom);
+    let mut machine = new_machine(&program, expansion_rom, 0x5A);
     run_until_halt(&mut machine);
     let state = machine.save_state();
 
-    let mut other = new_machine(&program, expansion_rom);
+    let mut other = new_machine(&program, expansion_rom, 0x5A);
     assert_eq!(Ok(()), other.load_state(&state));
     assert_eq!((0x5A, 0x3C), (other.peek(0x9234), other.peek(0x6000)));
     assert!(state == other.save_state());
-    assert_eq!(Err(StateError::Roms), new_machine(&program, &[]).load_state(&state));
+    // The machine keeps its own ROMs.
+    assert_eq!(Ok(()), other.load_state(&state));
+    for mut machine in [new_machine(&program, &[], 0x5A), new_machine(&program, expansion_rom, 0)] {
+        assert_eq!(Err(StateError::Roms), machine.load_state(&state));
+    }
 }
 
 /// A state saved with a disk unit holds it, without its firmware, and is refused without the same firmware. It can be
