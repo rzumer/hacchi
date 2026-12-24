@@ -52,7 +52,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `printer` | PC-8023 and PC-8023A-C printers |
 | `serial` | Link that connects a serial port to the host |
 | `speaker` | Speaker |
-| `tape` | Cassette recorder, and tapes in the T88, CMT and WAV formats |
+| `tape` | Cassette recorder, and tapes in the T88, CSW, CMT and WAV formats |
 | `usart` | 8251 serial interface |
 
 ## Usage
