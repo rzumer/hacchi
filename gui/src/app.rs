@@ -886,7 +886,7 @@ impl App {
         let slider = ui.add_enabled(is_adjustable, slider);
         // A long recording takes about a second to read again, so this waits until the slider is released.
         if slider.drag_stopped() || slider.changed() && !slider.dragged() {
-            emulator.error = emulator.cassette.apply_load_level().err();
+            emulator.cassette.apply_load_level();
         }
         let (position, duration) = emulator.cassette.times();
         let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);

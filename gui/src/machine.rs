@@ -13,7 +13,7 @@ use hacchi::plotter::{Mode, Wx4671};
 use hacchi::printer::{self, Output, Pc8023};
 use hacchi::serial::Link;
 use hacchi::speaker::Speaker;
-use hacchi::tape::Recorder;
+use hacchi::tape::{self, Recorder};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,9 @@ pub struct Machine {
     /// The speaker of the cassette recorder. It also runs while there is no recorder, so that its samples always have
     /// the same times as those of the machine.
     recorder_speaker: Speaker,
+    /// Averages whether the tape is played over the duration of each sample of the recorder, as a speaker does with its
+    /// input.
+    tape_motion: Speaker,
 }
 
 impl Machine {
@@ -81,6 +84,7 @@ impl Machine {
             delay: 0.0,
             are_printers_new: [false; 2],
             recorder_speaker: Speaker::new(SAMPLE_RATE, 1),
+            tape_motion: Speaker::new(SAMPLE_RATE, 1),
         }
     }
 
@@ -136,6 +140,8 @@ impl Machine {
                     let input = recorder.advance(cycles - last, motor, output);
                     pc8001.set_tape_input(input);
                     self.recorder_speaker.drive(0, input, (cycles - last) * CYCLE);
+                    let is_moving = motor && recorder.mode() == tape::Mode::Play;
+                    self.tape_motion.drive(0, is_moving, (cycles - last) * CYCLE);
                     last = cycles;
                 });
             }
@@ -143,6 +149,7 @@ impl Machine {
                 self.pc8001.run_frame();
                 let cycles = self.pc8001.elapsed_cycles() - start;
                 self.recorder_speaker.drive(0, false, cycles * CYCLE);
+                self.tape_motion.drive(0, false, cycles * CYCLE);
             }
         }
         (self.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64
@@ -160,12 +167,19 @@ impl Machine {
             pcg.speaker().set_sample_rate(sample_rate.into());
         }
         self.recorder_speaker.set_sample_rate(sample_rate.into());
+        self.tape_motion.set_sample_rate(sample_rate.into());
     }
 
     /// Removes and returns the samples of the speaker of the cassette recorder since the last call, which have the same
     /// times as those of the machine. The recorder is silent unless it plays a tape.
     pub fn take_recorder_samples(&mut self) -> Vec<f32> {
         self.recorder_speaker.take_samples()
+    }
+
+    /// Removes and returns the part of the duration of each of these samples during which the tape was played, from 0 to
+    /// 1.
+    pub fn take_tape_motion(&mut self) -> Vec<f32> {
+        self.tape_motion.take_samples()
     }
 
     /// Restores a state that was saved with the same ROMs. Its printers take the place of those that are connected.
@@ -541,16 +555,24 @@ mod tests {
             machine.run_until(start + Duration::from_millis(100), Some(&mut recorder));
             machine.pc8001.speaker().take_samples();
             machine.take_recorder_samples();
+            machine.take_tape_motion();
             let position = recorder.position();
-            let mut periods = 0;
+            let (mut periods, mut motion) = (0, 0.0);
             for time in (120..=200).step_by(20) {
                 machine.run_until(start + Duration::from_millis(time), Some(&mut recorder));
                 let samples = machine.take_recorder_samples();
                 assert_eq!(machine.pc8001.speaker().take_samples().len(), samples.len());
+                let moved = machine.take_tape_motion();
+                assert_eq!(moved.len(), samples.len());
+                motion += moved.iter().sum::<f32>();
                 periods +=
                     samples.windows(2).filter(|pair| pair[0] < 0.5 && pair[1] >= 0.5).count();
             }
-            let expected_periods = (recorder.position() - position) / (2 * half_period);
+            let distance = recorder.position() - position;
+            assert!(
+                (distance as f32 / Tape::RATE as f32 - motion / 44_100.0).abs() < 2.0 / 44_100.0
+            );
+            let expected_periods = distance / (2 * half_period);
             assert!(expected_periods.abs_diff(periods as u64) <= 5, "{periods}");
             assert_eq!(expected_position, periods > 100);
             assert_eq!(expected_position, machine.pc8001.is_tape_motor_on());

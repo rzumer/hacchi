@@ -615,6 +615,7 @@ impl Emulator {
             machine.pause();
             return None;
         }
+        let tape_position = self.cassette.recorder.position();
         let recorder = self.peripherals.has_cassette.then_some(&mut self.cassette.recorder);
         let is_updated = if self.is_turbo {
             machine.run_turbo(recorder);
@@ -632,7 +633,8 @@ impl Emulator {
         // step pulses.
         let pcg_samples =
             machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
-        let tape_samples = machine.take_recorder_samples();
+        let mut tape_samples = machine.take_recorder_samples();
+        let tape_motion = machine.take_tape_motion();
         let pulses = machine.pc8001.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             let pcg_volume = f32::from(self.pcg_volume) / 100.0;
@@ -659,14 +661,25 @@ impl Emulator {
             }
             if self.tape_volume > 0 {
                 // An ordinary recorder is silent while its earphone output is connected to the machine, but the data
-                // recorders of NEC play the tape at the same time (PC-8001mkII User's Manual, p. 2-5). Its signal was
-                // rounded by the output circuit of the machine when it was recorded.
+                // recorders of NEC play the tape at the same time (PC-8001mkII User's Manual, p. 2-5). Their volume does
+                // not depend on the load level: the PC-DR330 has a control for each (データレコーダ PC-DR330、PC-DR311).
+                let sample_rate = audio.sample_rate();
+                if let Some(recording) =
+                    self.cassette.play_recording(tape_position, &tape_motion, sample_rate)
+                {
+                    tape_samples = recording;
+                } else {
+                    // The signal was rounded by the output circuit of the machine when it was recorded.
+                    let period = 1.0 / f64::from(sample_rate);
+                    let share = 1.0 - (-period / OUTPUT_TIME_CONSTANT).exp() as f32;
+                    for sample in &mut tape_samples {
+                        self.last_tape_sample += share * (*sample - self.last_tape_sample);
+                        *sample = self.last_tape_sample;
+                    }
+                }
                 let volume = f32::from(self.tape_volume) / 100.0;
-                let period = 1.0 / f64::from(audio.sample_rate());
-                let share = 1.0 - (-period / OUTPUT_TIME_CONSTANT).exp() as f32;
                 for (sample, tape_sample) in samples.iter_mut().zip(tape_samples) {
-                    self.last_tape_sample += share * (tape_sample - self.last_tape_sample);
-                    *sample += volume * self.last_tape_sample;
+                    *sample += volume * tape_sample;
                 }
             }
             audio.play(&samples, self.is_turbo);
