@@ -618,6 +618,9 @@ fn hfe_tracks() {
     disk.is_write_protected = true;
     disk.tracks[1] = None;
     assert_eq!(Ok(&disk), hfe::read(&protected).as_ref());
+
+    // The tracks do not have any cells.
+    assert_eq!(Ok(Disk::unformatted(2)), hfe::read(&hfe_image(&[[vec![], vec![]]])));
 }
 
 /// The index hole can be anywhere, such as in the middle of an address mark.
@@ -644,7 +647,7 @@ fn hfe_single_density() {
     assert_eq!(vec![Some(fm); 2], hfe::read(&image).unwrap().tracks);
 }
 
-/// Images in version 3 have commands between the cells, and are only read.
+/// Images in version 3 have commands between the cells. The changes to a disk are not written to them.
 #[test]
 fn hfe_version_3() {
     let mut mfm = Track::new(Density::Mfm, &sectors(0, 0));
@@ -735,22 +738,76 @@ fn hfe_round_trip() {
     disk.tracks[1] = Some(Track::new(Density::Fm, &fm_sectors(0, 1)));
     disk.tracks[0] = Some(Track::new(Density::Mfm, &sectors(0, 0)));
     disk.tracks[4] = None;
+    // Every ID field of a track has an error.
+    let with_id_errors = |mut sectors: Vec<Sector>| {
+        sectors.iter_mut().for_each(|sector| sector.has_id_error = true);
+        sectors
+    };
+    let track = Track::new(Density::Mfm, &with_id_errors(sectors(2, 1)));
+    disk.tracks[5] = Some(resized(track, 6229));
     disk.is_write_protected = true;
     let image = hfe::write(&disk);
+    assert_eq!(Some(3), hfe::version(&image));
     assert_eq!(Ok(&disk), hfe::read(&image).as_ref());
 
     // 40 cylinders at 250 kbit/s, in MFM apart from side 1 of cylinder 0.
     assert_eq!([0, 40, 2, 0x00, 250, 0], image[0x08..0x0E]);
     assert_eq!([0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x02], image[0x14..0x1A]);
-    // The gaps begin with 4E in MFM, whose cells are 1001 0010 0101 0100, and with FF in FM.
-    assert_eq!([0x49, 0x2A], image[0x400..0x402]);
-    assert_eq!([0xAA; 4], image[0x500..0x504]);
+    // Cells of 2 µs and the index pulse, then the gaps, which begin with 4E in MFM, whose cells are
+    // 1001 0010 0101 0100, and with FF in FM.
+    let bytes = |offset: usize| [0, 1, 2, 3, 4].map(|index| image[offset + index].reverse_bits());
+    assert_eq!([0xF2, 72, 0xF1, 0x92, 0x54], bytes(0x400));
+    assert_eq!([0xF2, 72, 0xF1, 0x55, 0x55], bytes(0x500));
+
+    // The disk that is read gives the same image. A track without sectors, or in FM without a valid ID field, is
+    // written as the unformatted one that it is read as.
+    assert_eq!(image, hfe::write(&hfe::read(&image).unwrap()));
+    let invalid = Track::new(Density::Fm, &with_id_errors(fm_sectors(2, 0)));
+    for track in [Track::empty(Density::Mfm), Track::empty(Density::Fm), invalid] {
+        disk.tracks[4] = Some(track);
+        assert_eq!(image, hfe::write(&disk));
+    }
 
     // A disk that was never formatted stays so.
     let blank = hfe::write(&Disk::unformatted(0));
     assert_eq!(Ok(Disk::unformatted(80)), hfe::read(&blank));
     // Greaseweazle needs transitions on every track.
     assert!(blank[0x400..].iter().all(|&byte| byte != 0x00));
+}
+
+/// Weak cells are written to an image, with both sides at the same cell in the whole image.
+#[test]
+fn hfe_weak_cells() {
+    let mut mfm = Track::new(Density::Mfm, &sectors(0, 0));
+    // Cells that look like a command.
+    let mut cells: Vec<bool> = mfm.cells().collect();
+    cells[4000..4008].copy_from_slice(&[true, true, true, true, false, true, false, false]);
+    mfm = Track::from_cells(Density::Mfm, &cells);
+    [48_003..48_100, 48_102..48_104, 99_999..100_000]
+        .into_iter()
+        .flatten()
+        .for_each(|position| mfm.set_weak(position));
+    let mut fm = Track::new(Density::Fm, &fm_sectors(0, 1));
+    (30_001..30_020).for_each(|position| fm.set_weak(position));
+    let mut disk = Disk::unformatted(80);
+    disk.tracks[..2].clone_from_slice(&[Some(mfm), Some(fm)]);
+    disk.tracks[2] = Some(Track::new(Density::Mfm, &sectors(1, 0)));
+    let image = hfe::write(&disk);
+    assert_eq!(Ok(&disk), hfe::read(&image).as_ref());
+
+    let side = |head: usize| -> Vec<u8> {
+        let length = usize::from(u16::from_le_bytes([image[0x202], image[0x203]])) / 2;
+        let blocks = image[0x400..].chunks(256).skip(head).step_by(2).flatten();
+        blocks.take(length).map(|byte| byte.reverse_bits()).collect()
+    };
+    let sides = [side(0), side(1)];
+    // The first 3 bytes are commands.
+    let command = sides[0].windows(6).position(|bytes| bytes == [0xF3, 4, 0x0F, 0xF3, 4, 0x04]);
+    assert_eq!(Some(3 + 500), command);
+    assert_eq!([0xF0; 5], sides[1][3 + 501..][..5]);
+
+    // An image in version 1 cannot have them.
+    assert_eq!(Err(hfe::Error::Version(1)), hfe::update(&hfe_image(&[]), &disk));
 }
 
 /// The sides of a cylinder have the same length in an HFE image, so the gap of the shorter one goes on.
@@ -760,13 +817,15 @@ fn hfe_unequal_sides() {
     let tracks = [0, 1].map(|head| Some(Track::new(Density::Mfm, &sectors(0, head))));
     disk.tracks[0].clone_from(&tracks[0]);
     disk.tracks[1] = tracks[1].clone().map(|track| resized(track, 6200));
-    let image = hfe::write(&disk);
+    assert_eq!(tracks, hfe::read(&hfe::write(&disk)).unwrap().tracks[..2]);
+    // The same in version 1.
+    let image = hfe::update(&hfe_image(&[]), &disk).unwrap();
     assert_eq!(tracks, hfe::read(&image).unwrap().tracks[..2]);
     assert_eq!(Ok(&image), hfe::update(&image, &disk).as_ref());
 }
 
-/// Only the tracks that changed are replaced in an HFE image. The other fields of its header and the other tracks stay
-/// as they are, including what is not decoded.
+/// Only the tracks that changed are replaced in an HFE image in version 1. The other fields of its header and the other
+/// tracks stay as they are, including what is not decoded.
 #[test]
 fn hfe_update() {
     let track = |cylinder, head| Track::new(Density::Mfm, &sectors(cylinder, head));
