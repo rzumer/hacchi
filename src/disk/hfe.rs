@@ -33,8 +33,7 @@
 //!
 //! As in SCP images, a track on which no ID field can be read is unformatted.
 
-use super::cells::{decode, encode, even_bits, spread_bits};
-use super::{Density, Disk, Track};
+use super::{Density, Disk, Track, BYTE_CELLS};
 use crate::bytes;
 
 const SIGNATURE: &[u8; 8] = b"HXCPICFE";
@@ -111,20 +110,14 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     for (index, track) in disk.tracks.iter_mut().enumerate() {
         let side = read_side(image, track_list + index / 2 * 4, index % 2)?;
         if index % 2 < usize::from(header[0x0A]) {
-            let mut cells: Vec<u8> = side.iter().map(|byte| byte.reverse_bits()).collect();
-            let mut revolution = cells.len() * 8;
-            if version == 3 {
-                (cells, revolution) = run_commands(&cells);
+            let cells = if version == 3 {
+                run_commands(&side)
             } else {
-                cells = cells.repeat(2);
-            }
-            *track = read_track(Density::Mfm, &cells, revolution).or_else(|| {
-                if fm_cell_length == 1 {
-                    return read_track(Density::Fm, &cells, revolution);
-                }
-                let pairs = cells.as_chunks().0.iter().map(|&cells| u16::from_be_bytes(cells));
-                let cells: Vec<u8> = pairs.map(|cells| even_bits(cells | cells >> 1)).collect();
-                read_track(Density::Fm, &cells, revolution / 2)
+                side.iter().flat_map(|byte| (0..8).map(move |cell| byte & 1 << cell != 0)).collect()
+            };
+            *track = read_track(Density::Mfm, &cells).or_else(|| {
+                let cells = cells.chunks(fm_cell_length).map(|cells| cells.contains(&true));
+                read_track(Density::Fm, &cells.collect::<Vec<_>>())
             });
         }
     }
@@ -143,11 +136,11 @@ fn read_side(image: &[u8], entry: usize, head: usize) -> Result<Vec<u8>, Error> 
     Ok(side)
 }
 
-/// Returns the cells of two revolutions of a side of version 3, and the number of those of a revolution. The commands
-/// are the bytes from F0, which cells cannot give, since no two cells in a row have a transition.
-fn run_commands(side: &[u8]) -> (Vec<u8>, usize) {
-    let mut cells: Vec<bool> = Vec::new();
-    let mut bytes = side.iter().copied();
+/// Returns the cells of a side of version 3. The commands are the bytes from F0 with their bits reversed, which cells
+/// cannot give, since no two cells in a row have a transition.
+fn run_commands(side: &[u8]) -> Vec<bool> {
+    let mut cells = Vec::new();
+    let mut bytes = side.iter().map(|byte| byte.reverse_bits());
     while let Some(byte) = bytes.next() {
         let (skipped_cells, byte) = match byte {
             // The bit rate of the next cells.
@@ -166,18 +159,13 @@ fn run_commands(side: &[u8]) -> (Vec<u8>, usize) {
             byte => cells.extend((skipped_cells..8).map(|cell| byte & 0x80 >> cell != 0)),
         }
     }
-    let bytes = cells.repeat(2);
-    let bytes = bytes.chunks(8).map(|cells| {
-        cells.iter().enumerate().fold(0, |byte, (cell, &bit)| byte | u8::from(bit) << (7 - cell))
-    });
-    (bytes.collect(), cells.len())
+    cells
 }
 
-/// Returns the track that has the given cells, as [`decode`] takes them, or nothing if it has no ID field without
-/// errors.
-fn read_track(density: Density, cells: &[u8], revolution: usize) -> Option<Track> {
-    decode(density, cells, revolution)
-        .filter(|track| track.sectors().iter().any(|sector| !sector.has_id_error))
+/// Returns the track that has the given cells, or nothing if it has no ID field without errors.
+fn read_track(density: Density, cells: &[bool]) -> Option<Track> {
+    let track = Track::from_cells(density, cells);
+    track.sectors().iter().any(|sector| !sector.has_id_error).then_some(track)
 }
 
 /// Writes a disk as an image.
@@ -296,9 +284,18 @@ fn encodings(disk: &Disk) -> [u8; 5] {
 
 /// Returns the bytes of a side that has the given track.
 fn track_bytes(track: &Track, fm_cell_length: usize) -> Vec<u8> {
-    let mut cells = encode(track);
-    if track.density == Density::Fm && fm_cell_length == 2 {
-        cells = cells.iter().flat_map(|&cells| spread_bits(cells).to_be_bytes()).collect();
+    let mut cells: Vec<bool> = if track.density == Density::Fm && fm_cell_length == 2 {
+        track.cells().flat_map(|cell| [false, cell]).collect()
+    } else {
+        track.cells().collect()
+    };
+    // The last byte is filled with the cells of the gap.
+    while !cells.len().is_multiple_of(8) {
+        cells.push(cells[cells.len() - BYTE_CELLS]);
     }
-    cells.iter().map(|byte| byte.reverse_bits()).collect()
+    let cells = cells.as_chunks::<8>().0;
+    cells
+        .iter()
+        .map(|cells| (0..8).fold(0, |byte, cell| byte | u8::from(cells[cell]) << cell))
+        .collect()
 }

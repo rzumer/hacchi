@@ -22,7 +22,7 @@
 //!   until it stops short of the edge of the window of the disk (FD-55 Maintenance Manual, 1983, p. 306), taken here
 //!   as two.
 
-use super::{Density, Disk, Track, TrackByte, ROTATION_SPEED};
+use super::{Density, Disk, Track, TrackByte, BYTE_CELLS, ROTATION_SPEED};
 
 /// The duration of the index pulse in milliseconds.
 const INDEX_PULSE_MS: u64 = 2;
@@ -173,7 +173,7 @@ impl Drive {
         self.revolution
     }
 
-    /// Returns the position of the byte cell under the given head, at the given density, while the disk turns.
+    /// Returns the position of the cell under the given head, at the given density, while the disk turns.
     pub fn position(&self, head: u8, density: Density) -> Option<usize> {
         (self.is_motor_on && self.disk.is_some())
             .then(|| self.position_in(self.track_length(head, density)))
@@ -185,19 +185,19 @@ impl Drive {
         disk.track(self.cylinder, head)
     }
 
-    /// Returns the byte under the given head, with its position on the track, if the track is formatted with the given
-    /// density. A controller that reads the other density finds no data there.
-    pub fn read(&self, head: u8, density: Density) -> Option<(usize, TrackByte)> {
+    /// Returns the byte whose first cell is under the given head, if the track is formatted with the given density. A
+    /// controller that reads the other density finds no data there.
+    pub fn read(&self, head: u8, density: Density) -> Option<TrackByte> {
         let track = self.track(head).filter(|track| track.density == density)?;
-        let position = self.position_in(track.bytes.len());
-        Some((position, track.bytes[position]))
+        Some(track.read(self.position_in(track.length())))
     }
 
-    /// Records a byte under the given head with the given density, which formats the track again if it had another one.
-    /// Otherwise, the track keeps its length, although formatting it again would give it the nominal one.
+    /// Records a byte with the given density from the cell under the given head on, which formats the track again if it
+    /// had another density. Otherwise, the track keeps its length, although formatting it again would give it the
+    /// nominal one.
     pub fn write(&mut self, head: u8, density: Density, byte: TrackByte) {
         let position = self.position_in(self.track_length(head, density));
-        let (cylinder, length) = (self.cylinder, density.track_length());
+        let cylinder = self.cylinder;
         let Some(disk) =
             self.disk.as_mut().filter(|disk| !disk.is_write_protected && head < self.heads)
         else {
@@ -207,22 +207,23 @@ impl Drive {
         if index >= disk.tracks.len() {
             disk.tracks.resize(index + 1, None);
         }
-        let track = disk.tracks[index]
-            .get_or_insert_with(|| Track { density, bytes: vec![TrackByte::default(); length] });
-        if track.density != density {
-            *track = Track { density, bytes: vec![TrackByte::default(); length] };
+        let track = &mut disk.tracks[index];
+        if track.as_ref().is_none_or(|track| track.density != density) {
+            // The rest of the new track has bytes 00.
+            let cells = [true, false].repeat(density.track_length() * BYTE_CELLS / 2);
+            *track = Some(Track::from_cells(density, &cells));
         }
-        track.bytes[position] = byte;
+        track.as_mut().unwrap().write(position, byte);
         self.is_modified = true;
     }
 
-    /// Returns the length of the track under the given head, or that of a new one if it has another density.
+    /// Returns the number of cells of the track under the given head, or that of a new one if it has another density.
     fn track_length(&self, head: u8, density: Density) -> usize {
         let track = self.track(head).filter(|track| track.density == density);
-        track.map_or(density.track_length(), |track| track.bytes.len())
+        track.map_or(density.track_length() * BYTE_CELLS, Track::length)
     }
 
-    /// Returns the position of the byte under the head on a track of the given length.
+    /// Returns the position of the cell under the head on a track with the given number of cells.
     fn position_in(&self, length: usize) -> usize {
         (self.angle * length as u64 / self.revolution) as usize
     }

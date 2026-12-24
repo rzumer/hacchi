@@ -13,6 +13,19 @@ fn sectors(cylinder: u8, head: u8) -> Vec<Sector> {
         .collect()
 }
 
+/// Returns the bytes of a track, from the first cell on.
+fn bytes(track: &Track) -> Vec<TrackByte> {
+    (0..track.length()).step_by(16).map(|position| track.read(position)).collect()
+}
+
+/// Returns a track with another number of bytes, whose last gap is cut short or goes on.
+fn resized(track: Track, length: usize) -> Track {
+    let mut cells = cells(&track);
+    let gap = cells[..16].repeat(length.saturating_sub(cells.len() / 16));
+    cells.extend(gap);
+    Track::from_cells(track.density, &cells[..length * 16])
+}
+
 /// The CRC that disk controllers use is CRC-16/IBM-3740, whose check value is 29B1.
 #[test]
 fn crc_check_value() {
@@ -25,15 +38,16 @@ fn crc_check_value() {
 fn track_layout() {
     let sectors = sectors(3, 1);
     let track = Track::new(Density::Mfm, &sectors);
-    assert_eq!(6250, track.bytes.len());
+    let bytes = bytes(&track);
+    assert_eq!(6250, bytes.len());
     assert_eq!(sectors, track.sectors());
 
     // The index address mark follows Gap 4a and the sync bytes, and the first ID address mark follows Gap 1.
-    assert_eq!(TrackByte { value: 0xC2, is_mark: true }, track.bytes[92]);
-    assert_eq!(0xFC, track.bytes[95].value);
-    assert_eq!(TrackByte { value: 0xA1, is_mark: true }, track.bytes[158]);
-    assert_eq!(0xFE, track.bytes[161].value);
-    assert!(track.bytes[6050..].iter().all(|byte| byte.value == 0x4E));
+    assert_eq!(TrackByte { value: 0xC2, is_mark: true }, bytes[92]);
+    assert_eq!(0xFC, bytes[95].value);
+    assert_eq!(TrackByte { value: 0xA1, is_mark: true }, bytes[158]);
+    assert_eq!(0xFE, bytes[161].value);
+    assert!(bytes[6050..].iter().all(|byte| byte.value == 0x4E));
 }
 
 #[test]
@@ -60,19 +74,41 @@ fn fm_track() {
         })
         .collect();
     let track = Track::new(Density::Fm, &sectors);
-    assert_eq!(3125, track.bytes.len());
+    assert_eq!(3125 * 16, track.length());
     assert_eq!(sectors, track.sectors());
+}
+
+/// The fields of a track can start at any cell. A sector that contains others is read with its own alignment.
+#[test]
+fn alignment() {
+    // The first sector has 1024 bytes, up to the fourth one. A sector takes 369 bytes from its sync bytes, and the
+    // first one follows 146 bytes.
+    let mut sectors = sectors(0, 0);
+    sectors[0].id.n = 3;
+    let mut cells = cells(&Track::new(Density::Mfm, &sectors));
+    // The third sector is a bit late, and the data field of the last one is 5 cells early.
+    cells.splice((146 + 15 * 369 + 30) * 16..(146 + 15 * 369 + 30) * 16 + 5, []);
+    cells.splice((146 + 2 * 369) * 16..(146 + 2 * 369) * 16, [true, false]);
+    let read = Track::from_cells(Density::Mfm, &cells).sectors();
+    assert_eq!(sectors[1..], read[1..]);
+
+    let data = &read[0].data.as_ref().unwrap().0;
+    let data_of = |sector: usize| &sectors[sector].data.as_ref().unwrap().0;
+    assert_eq!(data_of(0)[..], data[..256]);
+    assert_eq!(data_of(1)[..], data[369..][..256]);
+    let shifted = data_of(2).windows(2).map(|bytes| bytes[0] << 7 | bytes[1] >> 1);
+    assert_eq!(shifted.collect::<Vec<_>>(), data[2 * 369 + 1..][..255]);
 }
 
 /// A D88 image has the whole data of a sector that goes past the index hole.
 #[test]
 fn d88_index_hole() {
-    let mut track = Track::new(Density::Mfm, &sectors(0, 0));
+    let mut cells = cells(&Track::new(Density::Mfm, &sectors(0, 0)));
     // The index hole is between the fields of the first sector, then in its data field.
     for bytes in [175, 125] {
-        track.bytes.rotate_left(bytes);
+        cells.rotate_left(bytes * 16);
         let mut disk = Disk::unformatted(84);
-        disk.tracks[0] = Some(track.clone());
+        disk.tracks[0] = Some(Track::from_cells(Density::Mfm, &cells));
         let read = d88::read(&d88::write(&disk)).unwrap();
         let mut read = read.track(0, 0).unwrap().sectors();
         read.sort_by_key(|sector| sector.id.r);
@@ -93,7 +129,7 @@ fn long_track() {
         })
         .collect();
     let track = Track::new(Density::Mfm, &sectors);
-    assert_eq!(6250, track.bytes.len());
+    assert_eq!(6250 * 16, track.length());
     assert_eq!(sectors, track.sectors());
 }
 
@@ -182,8 +218,7 @@ fn drive_rotation() {
     drive.set_motor(false);
     assert!(!drive.is_ready());
 
-    // The byte under the head moves by one every 32 µs in MFM.
-    assert_eq!(Some(0x4E), drive.read(0, Density::Mfm).map(|(_, byte)| byte.value));
+    assert_eq!(Some(0x4E), drive.read(0, Density::Mfm).map(|byte| byte.value));
     assert_eq!(None, drive.read(0, Density::Fm));
     assert_eq!(None, drive.read(1, Density::Mfm));
 }
@@ -217,8 +252,8 @@ fn drive_write() {
     drive.write(1, Density::Mfm, TrackByte { value: 0xA1, is_mark: true });
     assert!(drive.is_modified());
     let track = drive.track(1).unwrap();
-    assert_eq!(6250, track.bytes.len());
-    assert_eq!(TrackByte { value: 0xA1, is_mark: true }, track.bytes[0]);
+    assert_eq!(6250 * 16, track.length());
+    assert_eq!(TrackByte { value: 0xA1, is_mark: true }, track.read(0));
 
     // A write-protected disk is left alone.
     let mut disk = Disk::unformatted(84);
@@ -297,7 +332,7 @@ fn imd_errors() {
 fn cells(track: &Track) -> Vec<bool> {
     let mut cells = Vec::new();
     let mut last_bit = 0;
-    for byte in &track.bytes {
+    for byte in bytes(track) {
         for bit in (0..8).rev() {
             let data = byte.value >> bit & 1;
             // An address mark lacks the clock bit of bit 2 in A1 and of bit 3 in C2, or those of bits 5 to 3 in FM, of
@@ -350,7 +385,7 @@ fn scp_image(tracks: &[Vec<Vec<u8>>]) -> Vec<u8> {
     image
 }
 
-/// An SCP image gives the bytes of its tracks, at both densities and whatever the speed of the drive that read them.
+/// An SCP image gives the cells of its tracks, at both densities and whatever the speed of the drive that read them.
 #[test]
 fn scp_tracks() {
     let mut mfm = sectors(0, 0);
@@ -367,8 +402,14 @@ fn scp_tracks() {
     // Cells of 2 µs at 300 revolutions per minute, and of 4 µs at 360, in units of 25 ns.
     let flux = [intervals(&mfm, 80.0), intervals(&fm, 160.0 * 300.0 / 360.0)];
     let disk = scp::read(&scp_image(&flux.map(|flux| vec![flux; 3]))).unwrap();
-    assert_eq!(Some(&mfm), disk.track(0, 0));
-    assert_eq!(Some(&fm), disk.track(1, 0));
+    for (cylinder, track) in [mfm, fm].iter().enumerate() {
+        // The track starts after the last transition before the index hole.
+        let mut cells = cells(track);
+        let last = cells.iter().rposition(|&cell| cell).unwrap();
+        cells.rotate_left(last + 1);
+        let expected = Track::from_cells(track.density, &cells);
+        assert_eq!(Some(&expected), disk.track(cylinder as u8, 0));
+    }
     assert!(disk.track(0, 1).is_none());
 }
 
@@ -392,13 +433,17 @@ fn scp_revolutions() {
     assert_eq!(vec![5], errors.collect::<Vec<_>>());
 }
 
-/// A sector can go past the index hole.
+/// A sector can go past the index hole, which the drive does not always see at the same cell.
 #[test]
 fn scp_index_hole() {
-    let mut track = Track::new(Density::Mfm, &sectors(0, 0));
-    track.bytes.rotate_left(300);
+    let mut cells = cells(&Track::new(Density::Mfm, &sectors(0, 0)));
+    cells.rotate_left(300 * 16);
+    let track = Track::from_cells(Density::Mfm, &cells);
     let flux = intervals(&track, 80.0);
-    let disk = scp::read(&scp_image(&[vec![flux; 3]])).unwrap();
+    let (length, flux) = (flux.len(), flux.repeat(3));
+    let index_holes = [0, length + 6, 2 * length + 2, 3 * length];
+    let revolutions = index_holes.windows(2).map(|ends| flux[ends[0]..ends[1]].to_vec());
+    let disk = scp::read(&scp_image(&[revolutions.collect()])).unwrap();
     assert_eq!(track.sectors(), disk.track(0, 0).unwrap().sectors());
 }
 
@@ -411,7 +456,7 @@ fn scp_long_track() {
     let disk = scp::read(&scp_image(&[vec![flux; 3]])).unwrap();
     let track = disk.track(0, 0).unwrap();
     assert_eq!(sectors(0, 0), track.sectors());
-    assert_eq!(6307, track.bytes.len());
+    assert_eq!(6307, track.length() / 16);
 }
 
 /// Images that are not SCP, that are cut short, or that have no sector are refused.
@@ -474,9 +519,8 @@ fn fm_bits(track: &Track) -> Vec<bool> {
 fn hfe_tracks() {
     let mfm = Track::new(Density::Mfm, &sectors(0, 0));
     let fm = Track::new(Density::Fm, &fm_sectors(0, 1));
-    let mut long = Track::new(Density::Mfm, &sectors(1, 0));
-    long.bytes.extend([TrackByte { value: 0x4E, is_mark: false }; 57]);
-    let blank = vec![false; long.bytes.len() * 16];
+    let long = resized(Track::new(Density::Mfm, &sectors(1, 0)), 6307);
+    let blank = vec![false; long.length()];
     let image = hfe_image(&[[cells(&mfm), fm_bits(&fm)], [cells(&long), blank]]);
     let mut disk = Disk::unformatted(4);
     disk.tracks[..3].clone_from_slice(&[Some(mfm), Some(fm), Some(long)]);
@@ -494,19 +538,14 @@ fn hfe_tracks() {
 #[test]
 fn hfe_index_hole() {
     let track = Track::new(Density::Mfm, &sectors(0, 0));
-    // The bytes from the index address mark on.
-    let from_mark = |track: &Track| {
-        let mut bytes = track.bytes.clone();
-        let mark = bytes.iter().position(|byte| byte.value == 0xC2 && byte.is_mark);
-        bytes.rotate_left(mark.unwrap());
-        bytes
-    };
-    let id = track.bytes.iter().position(|byte| byte.value == 0xA1 && byte.is_mark).unwrap();
+    let id = bytes(&track).iter().position(|byte| byte.value == 0xA1 && byte.is_mark).unwrap();
     for offset in 0..100 {
         let mut cells = cells(&track);
         cells.rotate_left(id * 16 - 20 + offset);
         let disk = hfe::read(&hfe_image(&[[cells.clone(), cells]])).unwrap();
-        assert_eq!(from_mark(&track), from_mark(disk.track(0, 0).unwrap()));
+        let mut read = disk.track(0, 0).unwrap().sectors();
+        read.sort_by_key(|sector| sector.id.r);
+        assert_eq!(sectors(0, 0), read);
     }
 }
 
@@ -555,7 +594,7 @@ fn hfe_version_3() {
     let disk = hfe::read(&image).unwrap();
     let mut read = disk.track(0, 0).unwrap().sectors();
     read.sort_by_key(|sector| sector.id.r);
-    mfm.bytes[3000].value = 0x00;
+    mfm.write(3000 * 16, TrackByte::default());
     assert_eq!(mfm.sectors(), read);
     assert_eq!(fm_sectors(0, 1), disk.track(0, 1).unwrap().sectors());
     assert_eq!(Err(hfe::Error::Version(3)), hfe::update(&image, &disk));
@@ -598,9 +637,9 @@ fn hfe_round_trip() {
             sectors[2].is_deleted = true;
             sectors[3].data = None;
             sectors[4].has_id_error = true;
-            let mut track = Track::new(Density::Mfm, &sectors);
+            let track = Track::new(Density::Mfm, &sectors);
             // The lengths of the tracks of a disk that was recorded in other drives.
-            track.bytes.resize(6223 + usize::from(cylinder) * 3, track.bytes[0]);
+            let track = resized(track, 6223 + usize::from(cylinder) * 3);
             disk.tracks[usize::from(cylinder * 2 + head)] = Some(track);
         }
     }
@@ -629,12 +668,11 @@ fn hfe_round_trip() {
 #[test]
 fn hfe_unequal_sides() {
     let mut disk = Disk::unformatted(80);
-    let mut tracks = [0, 1].map(|head| Track::new(Density::Mfm, &sectors(0, head)));
-    tracks[1].bytes.truncate(6200);
-    disk.tracks[..2].clone_from_slice(&tracks.clone().map(Some));
+    let tracks = [0, 1].map(|head| Some(Track::new(Density::Mfm, &sectors(0, head))));
+    disk.tracks[0].clone_from(&tracks[0]);
+    disk.tracks[1] = tracks[1].clone().map(|track| resized(track, 6200));
     let image = hfe::write(&disk);
-    tracks[1].bytes.resize(6250, TrackByte { value: 0x4E, is_mark: false });
-    assert_eq!(tracks.map(Some), hfe::read(&image).unwrap().tracks[..2]);
+    assert_eq!(tracks, hfe::read(&image).unwrap().tracks[..2]);
     assert_eq!(Ok(&image), hfe::update(&image, &disk).as_ref());
 }
 
@@ -673,9 +711,7 @@ fn hfe_update() {
     assert_eq!(side_0(&image), side_0(&updated));
 
     // A longer track does not fit in the place of the old one, and new cylinders are added.
-    let mut long = track(1, 0);
-    long.bytes.resize(6500, long.bytes[0]);
-    disk.tracks[2] = Some(long);
+    disk.tracks[2] = Some(resized(track(1, 0), 6500));
     disk.tracks[3] = None;
     disk.tracks.resize(10, None);
     disk.tracks[9] = Some(Track::new(Density::Fm, &fm_sectors(4, 1)));

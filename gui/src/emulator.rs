@@ -777,7 +777,7 @@ mod tests {
     use crate::expansion::{ExpansionUnit, RamCardChoice};
     use crate::machine::PrinterSwitch;
     use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
-    use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
+    use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track, BYTE_CELLS};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::SerialRate;
     use hacchi::pc8001::{Ieee488Switches, PlotterPort, RamCard};
@@ -1331,7 +1331,9 @@ mod tests {
             drive.set_motor(true);
             for _ in 0..drive.revolution() {
                 let position = drive.position(0, Density::Mfm).unwrap();
-                drive.write(0, Density::Mfm, track.bytes[position]);
+                if position.is_multiple_of(BYTE_CELLS) {
+                    drive.write(0, Density::Mfm, track.read(position));
+                }
                 drive.tick();
             }
         };

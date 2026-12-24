@@ -30,8 +30,7 @@
 //! A [`Track`] is the same at every revolution, while weak bits are not. The revolution with the most sectors without
 //! errors is kept, as programs try again after an error. A track on which no ID field can be read is unformatted.
 
-use super::cells::{self, BYTE_CELLS};
-use super::{Density, Disk, Track};
+use super::{Density, Disk, Track, BYTE_CELLS};
 use crate::bytes;
 
 /// How much of the distance between a transition and the center of its cell the phase-locked loop adds to its phase and
@@ -124,8 +123,7 @@ fn read_track(density: Density, revolutions: &[&[[u8; 2]]]) -> Option<Track> {
     best
 }
 
-/// Decodes the intervals of a revolution, which is followed by another one. Returns `None` if it has no address
-/// mark.
+/// Decodes the intervals of a revolution, which is followed by another one. Returns `None` if it has no address mark.
 fn decode(density: Density, revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<Track> {
     let duration = |&interval: &[u8; 2]| match u16::from_be_bytes(interval) {
         0 => 65536.0,
@@ -136,10 +134,9 @@ fn decode(density: Density, revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<
     let min_period = nominal_period * (1.0 - PERIOD_RANGE);
     let max_period = nominal_period * (1.0 + PERIOD_RANGE);
 
-    // The cells, as the bits of each byte, their number, and that of the cells of the revolution.
-    let mut cells: Vec<u8> = Vec::new();
-    let mut cell_count = 0;
-    let mut revolution_cells = 0;
+    let mut cells = Vec::new();
+    // The number of cells of the first revolution.
+    let mut length = 0;
     let (mut time, mut center, mut period) = (0.0, 0.0, nominal_period);
     for interval in revolution.iter().chain(next) {
         time += duration(interval);
@@ -150,16 +147,23 @@ fn decode(density: Density, revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<
             continue;
         }
         let count = ((time - center) / period).round().max(1.0);
-        cell_count += count as usize;
-        cells.resize(cell_count.div_ceil(8), 0x00);
-        cells[(cell_count - 1) / 8] |= 0x80 >> ((cell_count - 1) % 8);
+        cells.resize(cells.len() + count as usize, false);
+        *cells.last_mut().unwrap() = true;
         center += count * period;
         let error = time - center;
         center += error * PHASE_GAIN;
         period = (period + error * PERIOD_GAIN).clamp(min_period, max_period);
         if time <= revolution_duration {
-            revolution_cells = cell_count;
+            length = cells.len();
         }
     }
-    cells::decode(density, &cells, revolution_cells)
+
+    // The duration of a revolution varies by a few cells, so that its last cell does not always precede its first one.
+    // The cells up to the first address mark are taken from the next revolution, since a sector can go past the index
+    // hole.
+    let (first_mark, _) = Track::from_cells(density, &cells).address_marks().next()?;
+    cells.resize(length + first_mark, false);
+    cells.copy_within(length.., 0);
+    cells.truncate(length);
+    Some(Track::from_cells(density, &cells))
 }
