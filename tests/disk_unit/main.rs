@@ -103,8 +103,8 @@ fn printer() {
     assert_eq!(vec![Shape::Character(b'A')], shapes);
 }
 
-/// The models have one or two drives of their own, with one head except the PC-8031-2W, and their expansions add a
-/// drive to the PC-8031-1V and two to the others.
+/// The models have one or two drives of their own, with one head except the PC-8031-2W and the PC-80S31, and their
+/// expansions add a drive to the PC-8031-1V and two to the others.
 #[test]
 fn models() {
     let rom = [0xFF; ROM_SIZE];
@@ -113,6 +113,7 @@ fn models() {
         (Model::Pc8031_1V, [1, 2], 1),
         (Model::Pc8031_1W, [2, 4], 1),
         (Model::Pc8031_2W, [2, 4], 2),
+        (Model::Pc80S31, [2, 4], 2),
     ] {
         assert_eq!(heads, model.heads());
         for (has_expansion, drives) in [false, true].into_iter().zip(drives) {
@@ -142,8 +143,8 @@ fn drive_control() {
     assert!(unit.is_precompensation_enabled());
 }
 
-/// The ready bit of Sense Drive Status is always set and the two-sided bit never is, whatever the number of heads of
-/// the drive.
+/// The ready bit of Sense Drive Status is always set. The two-sided bit is only set on the PC-80S31, once the drive is
+/// ready.
 #[test]
 fn drive_status() {
     let mut program = vec![
@@ -174,7 +175,12 @@ fn drive_status() {
     let mut rom = [0xFF; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
 
-    for model in [Model::Pc8031, Model::Pc8031_2W] {
+    const TWO_SIDED: u8 = 1 << 3;
+    const TRACK_0: u8 = 1 << 4;
+    const READY: u8 = 1 << 5;
+    for (model, drive_ready) in
+        [(Model::Pc8031, 0), (Model::Pc8031_2W, 0), (Model::Pc80S31, TWO_SIDED)]
+    {
         let mut unit = Pc8031::new(&rom, model, false);
         // Returns the status after a number of milliseconds.
         let status_after = |unit: &mut Pc8031, milliseconds: usize| {
@@ -186,12 +192,13 @@ fn drive_status() {
             }
             unit.cpu().registers[SingleRegisterType::B]
         };
-        const TRACK_0: u8 = 1 << 4;
-        const READY: u8 = 1 << 5;
         assert_eq!(READY | TRACK_0, status_after(&mut unit, 1));
         unit.drive(0).unwrap().insert(Disk::unformatted(84));
-        // The drive is ready after two revolutions of the disk, of 200 ms each.
-        assert_eq!(READY | TRACK_0, status_after(&mut unit, 450));
+        // The drive is ready at the second index pulse, and a revolution of the disk takes 200 ms.
+        assert_eq!(READY | TRACK_0, status_after(&mut unit, 190));
+        assert_eq!(READY | TRACK_0 | drive_ready, status_after(&mut unit, 250));
+        unit.drive(0).unwrap().eject();
+        assert_eq!(READY | TRACK_0, status_after(&mut unit, 1));
     }
 }
 

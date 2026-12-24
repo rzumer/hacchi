@@ -5,11 +5,14 @@
 //! catalogues of the PC-8031-1V, December 1981, and of the PC-8031-1W, June 1982), at 300 revolutions per minute.
 //! Users replaced them with YE Data YD-274, Matsushita JK-875 or TEAC FB-50B drives (I/O, September 1985, p. 195).
 //! Their signals behave here as follows, which is what drives of that era commonly do, without a source for those of
-//! the PC-8031-2W:
+//! the PC-8031-2W. The PC-80S31 has TEAC FD-55B drives (g-shoes.net; electrelic.com, node 312), whose specification of
+//! 1983 is cited below:
 //! - The disk turns while the motor is on, and is at full speed at once. NEC gives about 2 seconds for the motor to
-//!   start (PC-8031B/32B Mini Disk Unit Reference Manual, section 4), and the firmware waits that long.
+//!   start (PC-8031B/32B Mini Disk Unit Reference Manual, section 4), and TEAC at most 400 ms (p. 107). The firmware
+//!   waits for 1.7 seconds after it starts the first drive of a unit, and for 0.85 seconds after the second (00F7).
 //! - READY is active once the disk has turned past the index hole twice since the motor started, and as long as the
-//!   motor is on.
+//!   motor is on. The FD-55B counts the two pulses from half its full speed, and is ready within 800 ms (p. 120), which
+//!   is before the firmware uses it.
 //! - The index pulse lasts 2 ms, from the edge of the hole.
 //! - The head stops at cylinder 0. Inward, the head of a drive with one side stops at track 34, the last of the 35
 //!   that NEC gives and that DISK BASIC allocates (PC-8001mkII User's Manual, table 8.5), as a drive of the time
