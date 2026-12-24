@@ -31,6 +31,11 @@ pub fn even_bits(bits: u16) -> u8 {
     (0..8).fold(0, |even_bits, bit| even_bits | (bits >> bit) as u8 & 1 << bit)
 }
 
+/// Returns a number with the given even bits, and whose odd bits are 0.
+pub fn spread_bits(even_bits: u8) -> u16 {
+    (0..8).fold(0, |bits, bit| bits | u16::from(even_bits & 1 << bit) << bit)
+}
+
 /// Decodes the cells of a revolution of the given length, which are followed by those of the next one. They are the
 /// bits of each byte, from the most significant one. Returns `None` if there is no address mark.
 pub fn decode(density: Density, cells: &[u8], revolution: usize) -> Option<Track> {
@@ -71,4 +76,23 @@ pub fn decode(density: Density, cells: &[u8], revolution: usize) -> Option<Track
     let distance = (first / BYTE_CELLS).min(bytes.len());
     bytes.rotate_right(distance);
     Some(Track { density, bytes })
+}
+
+/// Encodes a track in cells, over one revolution, as [`decode`] takes them.
+pub fn encode(track: &Track) -> Vec<u8> {
+    let mut last_bit = track.bytes.last().map_or(0, |byte| u16::from(byte.value & 1));
+    let mut cells = Vec::with_capacity(track.bytes.len() * BYTE_CELLS / 8);
+    for byte in &track.bytes {
+        let data = spread_bits(byte.value);
+        let clock = match track.density {
+            Density::Fm => 0x5555,
+            // The clock bits are those between two bits 0.
+            Density::Mfm => !(data | data >> 2 | last_bit << 14) & 0x5555,
+        };
+        last_bit = data & 1;
+        let mark =
+            marks(track.density).iter().find(|(value, _)| byte.is_mark && *value == byte.value);
+        cells.extend(mark.map_or(clock << 1 | data, |(_, cells)| *cells).to_be_bytes());
+    }
+    cells
 }
