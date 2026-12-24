@@ -43,6 +43,9 @@ pub struct Machine {
     last_update: Option<Instant>,
     /// The duration by which the machine is late. It can be negative, since the machine runs for whole frames.
     delay: f64,
+    /// The speed of the machine, as a factor of its original speed. It follows the clock that the host plays the sound
+    /// with.
+    pub speed: f64,
     /// Whether each printer is another one than when its output was last taken, in the order of [`PrinterPort::ALL`].
     are_printers_new: [bool; 2],
     /// The speaker of the cassette recorder. It also runs while there is no recorder, so that its samples always have
@@ -79,6 +82,7 @@ impl Machine {
             pc8001,
             last_update: Some(now),
             delay: 0.0,
+            speed: 1.0,
             are_printers_new: [false; 2],
             recorder_speaker: Speaker::new(SAMPLE_RATE, 1),
         }
@@ -88,7 +92,7 @@ impl Machine {
     /// that is connected to it, if any, runs along with it.
     pub fn run_until(&mut self, now: Instant, mut recorder: Option<&mut Recorder>) -> bool {
         let last_update = self.last_update.replace(now).unwrap_or(now);
-        self.delay += now.saturating_duration_since(last_update).as_secs_f64();
+        self.delay += now.saturating_duration_since(last_update).as_secs_f64() * self.speed;
         self.delay = self.delay.min(Self::MAX_DELAY);
 
         let is_late = self.delay > 0.0;
@@ -102,7 +106,7 @@ impl Machine {
     /// Returns when the next frame of the machine begins.
     pub fn next_frame(&self) -> Instant {
         let last_update = self.last_update.unwrap_or_else(Instant::now);
-        last_update + Duration::from_secs_f64((-self.delay).max(0.0))
+        last_update + Duration::from_secs_f64((-self.delay).max(0.0) / self.speed)
     }
 
     /// Runs the machine without limiting its speed, until [`Self::TURBO_SLICE`] has passed on the host. It runs for at

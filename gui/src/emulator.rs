@@ -634,6 +634,7 @@ impl Emulator {
             machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
         let tape_samples = machine.take_recorder_samples();
         let pulses = machine.pc8001.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
+        machine.speed = 1.0;
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             let pcg_volume = f32::from(self.pcg_volume) / 100.0;
             for (sample, pcg_sample) in samples.iter_mut().zip(pcg_samples) {
@@ -669,7 +670,7 @@ impl Emulator {
                     *sample += volume * self.last_tape_sample;
                 }
             }
-            audio.play(&samples, self.is_turbo);
+            machine.speed = audio.play(&samples, self.is_turbo);
         }
         self.update_serial_ports();
         Some(is_updated)
