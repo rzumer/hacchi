@@ -1,20 +1,23 @@
 //! Cassette tapes, and a recorder that plays and records them for the cassette interface of a computer such as the NEC
 //! PC-8001.
 //!
-//! A [`Tape`] holds the signal of a cassette. It can be read from and written to three kinds of files:
+//! A [`Tape`] holds the signal of a cassette. It can be read from and written to four kinds of files:
 //! - T88 images describe a tape as a sequence of data, of tones and of silence, with the time that each one takes.
 //!   See [`Tape::from_t88`] and [`Tape::to_t88`].
 //! - CMT images only hold the bytes of a tape. Reading one means putting the tones back where N-BASIC records them,
 //!   and writing one leaves them out. See [`Tape::from_cmt`] and [`Tape::to_cmt`].
+//! - CSW images hold the time between the edges of the signal, in samples. See [`Tape::from_csw`] and [`Tape::to_csw`].
 //! - WAV files are audio recordings of a tape. Reading and writing one goes through the circuits that connect the
 //!   PC-8001 to a cassette recorder. See [`Tape::from_wav`] and [`Tape::to_wav`].
 //!
 //! [`Tape::from_file`] tells them apart by their contents.
 
 mod cmt;
+mod csw;
 mod t88;
 mod wav;
 
+pub use csw::CswError;
 use std::fmt;
 pub use t88::T88Error;
 pub use wav::{WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
@@ -23,6 +26,7 @@ pub use wav::{WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FileError {
     T88(T88Error),
+    Csw(CswError),
     Wav(WavError),
 }
 
@@ -30,6 +34,7 @@ impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             FileError::T88(error) => error.fmt(f),
+            FileError::Csw(error) => error.fmt(f),
             FileError::Wav(error) => error.fmt(f),
         }
     }
@@ -79,11 +84,13 @@ impl Tape {
     const FAST_BIT_TICKS: usize = 4;
     const FAST_BYTE_TICKS: usize = 11 * Self::FAST_BIT_TICKS;
 
-    /// Reads a file of any of the supported formats. T88 images and WAV files have a header, and any other file is
-    /// taken for a CMT image, which does not.
+    /// Reads a file of any of the supported formats. T88 images, CSW images and WAV files have a header, and any
+    /// other file is taken for a CMT image, which does not.
     pub fn from_file(file: &[u8]) -> Result<Self, FileError> {
         if t88::is_t88(file) {
             Self::from_t88(file).map_err(FileError::T88)
+        } else if csw::is_csw(file) {
+            Self::from_csw(file).map_err(FileError::Csw)
         } else if wav::is_wav(file) {
             Self::from_wav(file, NORMAL_LOAD_LEVEL).map_err(FileError::Wav)
         } else {
@@ -593,8 +600,8 @@ mod tests {
         assert_eq!(tape.to_cmt(), recording.to_cmt());
     }
 
-    /// The format of a file is found from its header. One that begins like a T88 image or a WAV file is not taken for a
-    /// CMT image, even if it cannot be read.
+    /// The format of a file is found from its header. One that begins like that of another format is not taken for
+    /// a CMT image, even if it cannot be read.
     #[test]
     fn file_formats() {
         let tape = Tape::from_areas(&areas());
@@ -603,6 +610,7 @@ mod tests {
             Tape::from_t88(&tape.to_t88()).unwrap(),
             Tape::from_file(&tape.to_t88()).unwrap()
         );
+        assert_eq!(Ok(tape.clone()), Tape::from_file(&tape.to_csw()));
         let recording = tape.to_wav(44_100);
         assert_eq!(
             Tape::from_wav(&recording, NORMAL_LOAD_LEVEL).unwrap(),
@@ -610,6 +618,8 @@ mod tests {
         );
         let header = Tape::from_file(b"PC-8801 Tape Image(T88)");
         assert_eq!(Err(FileError::T88(T88Error::Header)), header);
+        let header = Tape::from_file(b"Compressed Square Wave");
+        assert_eq!(Err(FileError::Csw(CswError::Header)), header);
         assert_eq!(Err(FileError::Wav(WavError::Format)), Tape::from_file(b"RIFF"));
     }
 
