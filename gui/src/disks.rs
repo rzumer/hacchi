@@ -1,14 +1,14 @@
-//! The disk images that the drives of the disk unit open and save: D88 images, which are also saved, and IMD and SCP
-//! images, which are only read.
+//! The disk images that the drives of the disk unit open and save: D88 and HFE images, which are also saved, and IMD
+//! and SCP images, which are only read.
 
 use crate::autosave::Autosave;
 use crate::files;
-use hacchi::disk::{d88, imd, scp, Disk, Drive};
+use hacchi::disk::{d88, hfe, imd, scp, Disk, Drive};
 use std::path::{Path, PathBuf};
 
-/// The extensions of the disk images that can be opened, and that of those that are saved.
-pub const EXTENSIONS: [&str; 3] = ["d88", "imd", "scp"];
-pub const SAVED_EXTENSION: &str = "d88";
+/// The extensions of the disk images that can be opened, and those of the ones that are saved.
+pub const EXTENSIONS: [&str; 4] = ["d88", "hfe", "imd", "scp"];
+pub const SAVED_EXTENSIONS: [&str; 2] = ["d88", "hfe"];
 
 /// The image that the disk in a drive was read from or last saved to, if any.
 #[derive(Default)]
@@ -66,11 +66,16 @@ impl Image {
         }
     }
 
-    /// Returns the name under which the disk is offered to be saved, which has the extension of the images that are
-    /// saved.
+    /// Returns the name under which the disk is offered to be saved, as a D88 image unless it has an image in another
+    /// format that is saved.
     pub fn saved_name(&self) -> PathBuf {
         let name = self.path.as_deref().and_then(Path::file_name);
-        name.map_or("disk".into(), PathBuf::from).with_extension(SAVED_EXTENSION)
+        let name = name.map_or("disk".into(), PathBuf::from);
+        if can_save(&name) {
+            name
+        } else {
+            name.with_extension("d88")
+        }
     }
 }
 
@@ -81,14 +86,16 @@ pub fn is_image(path: &Path) -> bool {
 
 /// Returns whether the changes to a disk can be saved to its image.
 fn can_save(path: &Path) -> bool {
-    files::has_extension(path, SAVED_EXTENSION)
+    SAVED_EXTENSIONS.iter().any(|extension| files::has_extension(path, extension))
 }
 
 /// Reads the disk of an image, in the format that its extension gives. The disk is protected from writes if its image
 /// cannot be written. The error does not name the image.
 fn read(path: &Path) -> Result<Disk, String> {
     let image = std::fs::read(path).map_err(|error| error.to_string())?;
-    let mut disk = if files::has_extension(path, "imd") {
+    let mut disk = if files::has_extension(path, "hfe") {
+        hfe::read(&image).map_err(|error| error.to_string())?
+    } else if files::has_extension(path, "imd") {
         imd::read(&image).map_err(|error| error.to_string())?
     } else if files::has_extension(path, "scp") {
         scp::read(&image).map_err(|error| error.to_string())?
@@ -100,16 +107,24 @@ fn read(path: &Path) -> Result<Disk, String> {
     Ok(disk)
 }
 
-/// Saves a disk as an image. If the file already is one, only the tracks that differ are written again.
+/// Saves a disk as an image, in the format that its extension gives. If the file already is one, only the tracks that
+/// differ are written again.
 fn write(path: &Path, disk: &Disk) -> Result<(), String> {
-    let image = std::fs::read(path).ok().and_then(|image| d88::update(&image, disk).ok());
-    files::write(path, &image.unwrap_or_else(|| d88::write(disk)))
+    let image = std::fs::read(path).ok();
+    let image = if files::has_extension(path, "hfe") {
+        let updated = image.and_then(|image| hfe::update(&image, disk).ok());
+        updated.unwrap_or_else(|| hfe::write(disk))
+    } else {
+        let updated = image.and_then(|image| d88::update(&image, disk).ok());
+        updated.unwrap_or_else(|| d88::write(disk))
+    };
+    files::write(path, &image)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hacchi::disk::{Density, Id, Sector, Track};
+    use hacchi::disk::{Density, Id, Sector, Track, TrackByte};
 
     /// A disk that is saved is read back from its image.
     #[test]
@@ -152,6 +167,43 @@ mod tests {
         let image = Image { path: Some(path), ..Image::default() };
         assert_eq!(PathBuf::from("disk.d88"), image.saved_name());
         assert_eq!(PathBuf::from("disk.d88"), Image::default().saved_name());
+    }
+
+    /// Changes to a disk are saved to its HFE image, which can be write-protected.
+    #[test]
+    fn hfe_images() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk.HFE");
+        assert!(is_image(&path));
+        let mut disk = Disk::unformatted(80);
+        disk.tracks[0] = Some(Track::empty(Density::Mfm));
+        let sector = Sector {
+            id: Id { c: 0, h: 1, r: 1, n: 1 },
+            density: Density::Mfm,
+            is_deleted: false,
+            has_id_error: false,
+            data: Some((vec![0x5A; 256], false)),
+        };
+        disk.tracks[1] = Some(Track::new(Density::Mfm, &[sector]));
+        write(&path, &disk).unwrap();
+        // A track without sectors is read as an unformatted one.
+        disk.tracks[0] = None;
+
+        let mut drive = Drive::new(1_000_000, 2);
+        let mut image = Image::default();
+        image.open(&path, &mut drive).unwrap();
+        assert_eq!(Some(&disk), drive.disk());
+        assert_eq!(PathBuf::from("disk.HFE"), image.saved_name());
+
+        drive.set_motor(true);
+        drive.write(1, Density::Mfm, TrackByte { value: 0xE5, is_mark: false });
+        disk.tracks[1].as_mut().unwrap().bytes[0].value = 0xE5;
+        image.save_changes(&mut drive, true).unwrap();
+        assert_eq!(Ok(&disk), read(&path).as_ref());
+
+        disk.is_write_protected = true;
+        std::fs::write(&path, hfe::write(&disk)).unwrap();
+        assert!(read(&path).unwrap().is_write_protected);
     }
 
     /// SCP images are only read.

@@ -993,8 +993,14 @@ impl App {
             }
             DiskAction::Save => {
                 let name = self.emulator.disk_images[drive].saved_name();
-                let dialog = AsyncFileDialog::new().set_title("Save the disk as an image");
-                let dialog = dialog.add_filter("D88 image", &[disks::SAVED_EXTENSION]);
+                let mut dialog = AsyncFileDialog::new().set_title("Save the disk as an image");
+                // The first filter gives the default format.
+                let mut extensions = disks::SAVED_EXTENSIONS;
+                extensions.sort_by_key(|extension| !files::has_extension(&name, extension));
+                for extension in extensions {
+                    let format = format!("{} image", extension.to_uppercase());
+                    dialog = dialog.add_filter(format, &[extension]);
+                }
                 let request = FileRequest::Save(dialog.set_file_name(name.to_string_lossy()));
                 self.file_dialog = Some(FileDialog::new(request, move |app, path| {
                     app.emulator.save_disk(drive, &path);
