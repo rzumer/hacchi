@@ -4,6 +4,7 @@
 //! the emulator, or a server that does not negotiate options. Telnet servers usually start with such negotiations,
 //! which the machine then receives as characters, since the Telnet protocol is not implemented.
 
+use crate::error::Error;
 use crate::texts::Texts;
 use hacchi::pc8001::SerialRate;
 use serde::{Deserialize, Serialize};
@@ -99,7 +100,7 @@ impl Connection {
     }
 
     /// Connects to the address of the settings, or listens on it.
-    pub fn open(&mut self) -> Result<(), String> {
+    pub fn open(&mut self) -> Result<(), Error> {
         self.close();
         let address = self.settings.socket_address();
         match self.settings.mode {
@@ -114,7 +115,7 @@ impl Connection {
             Mode::Listen => {
                 let listener = TcpListener::bind(&address)
                     .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
-                    .map_err(|error| format!("Cannot listen on {address}: {error}."))?;
+                    .map_err(|error| Error::Listen(address, error))?;
                 self.state = State::Listening(listener);
             }
         }
@@ -157,8 +158,8 @@ impl Connection {
 
     /// Sends the bytes that the machine has sent to the other program, and returns those that it has sent, up to
     /// the given number. The connection is made when it is ready, and a listening one waits for another program once
-    /// the current one has gone. Returns a message for the user if the connection fails or breaks.
-    pub fn update(&mut self, sent: &[u8], max_received: usize) -> Result<Vec<u8>, String> {
+    /// the current one has gone.
+    pub fn update(&mut self, sent: &[u8], max_received: usize) -> Result<Vec<u8>, Error> {
         self.accept()?;
         let State::Connected { stream, peer, unsent, .. } = &mut self.state else {
             return Ok(Vec::new());
@@ -178,22 +179,21 @@ impl Connection {
                 Ok(Vec::new())
             }
             Err(error) => {
-                let message = format!("The connection to {peer} was lost: {error}.");
+                let error = Error::LostConnection(peer.clone(), error);
                 self.end();
-                Err(message)
+                Err(error)
             }
         }
     }
 
     /// Takes the connection that is ready, if any.
-    fn accept(&mut self) -> Result<(), String> {
+    fn accept(&mut self) -> Result<(), Error> {
         let (stream, is_listening) = match &mut self.state {
             State::Connecting(receiver) => match receiver.try_recv() {
                 Ok(Ok(stream)) => (stream, false),
                 Ok(Err(error)) => {
                     self.close();
-                    let address = self.settings.socket_address();
-                    return Err(format!("Cannot connect to {address}: {error}."));
+                    return Err(Error::Connect(self.settings.socket_address(), error));
                 }
                 Err(TryRecvError::Empty) => return Ok(()),
                 Err(TryRecvError::Disconnected) => {
@@ -206,8 +206,7 @@ impl Connection {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
                 Err(error) => {
                     self.close();
-                    let address = self.settings.socket_address();
-                    return Err(format!("Cannot listen on {address}: {error}."));
+                    return Err(Error::Listen(self.settings.socket_address(), error));
                 }
             },
             State::Closed | State::Connected { .. } => return Ok(()),
@@ -222,7 +221,7 @@ impl Connection {
         let result = stream.set_nonblocking(true).and_then(|()| stream.set_nodelay(true));
         if let Err(error) = result {
             self.close();
-            return Err(format!("The connection to {peer} cannot be used: {error}."));
+            return Err(Error::Connection(peer, error));
         }
         self.state = State::Connected { stream, peer, unsent: Vec::new(), listener };
         Ok(())
@@ -346,7 +345,7 @@ mod tests {
         // Another program cannot listen on the same port.
         let settings = Settings { mode: Mode::Listen, address: port.to_string() };
         let mut other = Connection::new(settings);
-        assert!(other.open().unwrap_err().starts_with("Cannot listen on"));
+        assert!(matches!(other.open(), Err(Error::Listen(..))));
         connection.close();
         assert!(!connection.is_open());
     }
@@ -369,6 +368,7 @@ mod tests {
                 Err(error) => break error,
             }
         };
+        let error = (ENGLISH.error)(&error);
         assert!(error.starts_with(&format!("Cannot connect to 127.0.0.1:{port}: ")), "{error}");
         assert!(!connection.is_open());
     }

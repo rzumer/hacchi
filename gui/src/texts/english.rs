@@ -3,6 +3,7 @@
 use super::Texts;
 use crate::app::SecondaryWindow;
 use crate::crt;
+use crate::error::{Error, FileError};
 use crate::expansion::ExpansionUnit;
 use crate::machine::PrinterPort;
 use crate::roms::Kind;
@@ -94,6 +95,57 @@ pub static ENGLISH: Texts = Texts {
         )
     },
     missing_graphics_card: "No graphics card can draw the window.",
+    error: |error| match error {
+        Error::File(path, error) => {
+            format!("{} cannot be used: {}.", path.display(), file_error(error))
+        }
+        Error::Write(path, error) => format!("{} cannot be written: {error}.", path.display()),
+        Error::Rom(path, error) => format!("{} cannot be read: {error}.", path.display()),
+        Error::RomSize { path, size, kind } => {
+            let (name, sizes) = match kind {
+                Some(Kind::Program) => ("N-BASIC ROM", "24 KB"),
+                Some(Kind::Characters) => ("character generator ROM", "2 KB"),
+                Some(Kind::ExpansionRom) => ("expansion ROM", "8 KB"),
+                Some(Kind::DiskUnit) => ("disk unit ROM", "2 KB"),
+                Some(Kind::Pc8011Proms) => ("image of the PC-8011 PROMs", "2, 4, 6 or 8 KB"),
+                Some(Kind::Pc8012Prom) => ("image of the PC-8012 or PC-8013 PROM", "2 KB"),
+                None => ("ROM", "24 KB for N-BASIC, or 2 KB for the character generator"),
+            };
+            let size = match size {
+                1.. if size % 1024 == 0 => format!("{} KB", size / 1024),
+                _ => format!("{size} bytes"),
+            };
+            format!("Invalid {name}: {} has {size}, expected {sizes}.", path.display())
+        }
+        Error::StateWithoutRoms => {
+            "A state can only be loaded once the ROM images are open.".to_string()
+        }
+        Error::SnapshotWithoutRoms => {
+            "A snapshot can only be loaded once the ROM images are open.".to_string()
+        }
+        Error::MissingDiskUnit => {
+            "A disk can only be inserted once the disk unit is connected.".to_string()
+        }
+        Error::MissingDrive(drive) => format!("The disk unit has no drive {}.", drive + 1),
+        Error::DiskInDrive(path, drive) => {
+            format!("{} is in drive {}.", path.display(), drive + 1)
+        }
+        Error::LostDisk { drive, path, error } => format!(
+            "Disk {} could not be loaded from {}: {}.",
+            drive + 1,
+            path.display(),
+            file_error(error)
+        ),
+        Error::Connect(address, error) => format!("Cannot connect to {address}: {error}."),
+        Error::Listen(address, error) => format!("Cannot listen on {address}: {error}."),
+        Error::Connection(address, error) => {
+            format!("The connection to {address} cannot be used: {error}.")
+        }
+        Error::LostConnection(address, error) => {
+            format!("The connection to {address} was lost: {error}.")
+        }
+        Error::Window(error) => format!("The window cannot be opened: {error}."),
+    },
 
     rom_images: "ROM images",
     rom,
@@ -242,6 +294,21 @@ pub static ENGLISH: Texts = Texts {
     listening: |address| format!("Listening on {address}"),
     connected: |address| format!("Connected to {address}"),
 };
+
+/// Words the reason why a file cannot be used, to which the library has its own words in English.
+fn file_error(error: &FileError) -> String {
+    match error {
+        FileError::Io(error) => error.to_string(),
+        FileError::Tape(error) => error.to_string(),
+        FileError::D88(error) => error.to_string(),
+        FileError::Imd(error) => error.to_string(),
+        FileError::State(error) => error.to_string(),
+        FileError::Snapshot(error) => error.to_string(),
+        FileError::Sound(error) => error.to_string(),
+        FileError::ShortSound => "it is too short".to_string(),
+        FileError::EmptySound => "it has no sound".to_string(),
+    }
+}
 
 fn rom(kind: Kind) -> &'static str {
     match kind {

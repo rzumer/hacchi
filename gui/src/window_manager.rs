@@ -3,6 +3,7 @@
 use crate::app::{main_window_size, App, SecondaryWindow, MENU_HEIGHT};
 use crate::app_thread::AppThread;
 use crate::audio::Audio;
+use crate::error;
 use crate::graphics;
 use crate::settings::Settings;
 use crate::texts::ENGLISH;
@@ -350,10 +351,10 @@ impl WindowManager {
                 continue;
             }
             if let Err(error) = self.open_window(event_loop, kind) {
-                let error = format!("The window cannot be opened: {error}.");
+                let error = error::Error::Window(error.to_string());
                 self.app.call(move |app| {
                     app.close_window(kind);
-                    app.emulator.error = Some(error);
+                    app.emulator.errors = vec![error];
                 });
             }
         }

@@ -7,6 +7,7 @@ mod english;
 
 use crate::app::SecondaryWindow;
 use crate::crt;
+use crate::error::Error;
 use crate::expansion::ExpansionUnit;
 use crate::roms::Kind;
 use crate::serial::SerialPort;
@@ -80,6 +81,7 @@ pub struct Texts {
     /// Why the program cannot start.
     pub launch_error: fn(&str) -> String,
     pub missing_graphics_card: &'static str,
+    pub error: fn(&Error) -> String,
 
     // The settings of the machine and of its expansion unit.
     pub rom_images: &'static str,

@@ -1,6 +1,7 @@
 //! The settings, which are saved in a file, and those that the user changes in the Settings window.
 
 use crate::app::SecondaryWindow;
+use crate::error::Error;
 use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
 use crate::texts::Texts;
@@ -14,6 +15,7 @@ use hacchi::pcg::Voices;
 use hacchi::{plotter, printer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use wgpu::Backend;
 use winit::keyboard::KeyCode;
@@ -100,10 +102,11 @@ impl Settings {
         ron::from_str(&contents).unwrap_or_default()
     }
 
-    /// Writes the settings in a file. Returns a message for the user if it fails.
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        let contents = ron::ser::to_string_pretty(self, Default::default());
-        files::write(path, contents.map_err(|error| files::unusable(path, error))?.as_bytes())
+    /// Writes the settings in a file.
+    pub fn save(&self, path: &Path) -> Result<(), Error> {
+        let contents = ron::ser::to_string_pretty(self, Default::default())
+            .map_err(|error| Error::Write(path.into(), io::Error::other(error)))?;
+        files::write(path, contents.as_bytes())
     }
 }
 

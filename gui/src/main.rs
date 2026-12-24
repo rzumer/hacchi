@@ -12,6 +12,7 @@ mod crt;
 mod disks;
 mod drive_sounds;
 mod emulator;
+mod error;
 mod expansion;
 mod files;
 mod graphics;
