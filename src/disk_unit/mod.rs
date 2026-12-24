@@ -30,16 +30,19 @@
 //!   without a drive only fails with Equipment Check after 77 step pulses, which take 2 seconds at the step rate that
 //!   the firmware specifies.
 //! - Reading port F8 pulses the TC input of the disk controller. The firmware reads that port after the last byte of
-//!   each transfer (0332 and 03C2), and never uses the value. Enri and MAME describe it so.
+//!   each transfer (0332 and 03C2), and never uses the value (山内, p. 267).
 //!
 //! Port F8 is a latch of 4 bits, a 74LS175 that reset clears, in the schematic of the PC-8801mkII that PC-Techknow
 //! 8801mkII traced (p. 324). Its first three bits turn on the motors of drives 0, 1 and 2, and the second also that of
-//! drive 3. The fourth enables write precompensation, which writes the bits of the inner cylinders slightly early or
-//! late so that they read back in place. The book's own table of ports gives the fourth bit to the motor of drive 3
-//! instead (p. 342), but the firmware rewrites that bit on every seek, of any drive: 0F from cylinder 30 on, and 07
-//! below. With one motor per bit, it would stop the motor of drive 3 whenever the firmware seeks to a lower cylinder,
-//! and so the PC-8031 family is taken to be wired as the PC-8801mkII is. When a command finds the motors stopped, the
-//! firmware writes 05 before FF (00F7), so that the first drive of each unit starts before the second.
+//! drive 3. The fourth enables write precompensation, which writes some of the pulses of the inner cylinders 250 ns
+//! early or late, a period of a clock of 4 MHz (山内, p. 267), so that they read back in place. The book's own table of
+//! ports gives the fourth bit to the motor of drive 3 instead (p. 342), and so does the schematic of the PC-8031-2W, on
+//! which nothing disables precompensation. But the firmware rewrites that bit on every seek, of any drive: 0F from
+//! cylinder 30 on, and 07 below. With one motor per bit, it would stop the motor of drive 3 whenever the firmware seeks
+//! to a lower cylinder, and so the PC-8031 family is taken to be wired as the PC-8801mkII is. Flux dumps of disks of
+//! the PC-8801 agree: on 19 of 51, pulses are shifted from cylinder 30 on, by about 250 ns, and not below. When a
+//! command finds the motors stopped, the firmware writes 05 before FF (00F7), so that the first drive of each unit
+//! starts before the second.
 //!
 //! A 74LS155 decodes the unit select outputs of the disk controller into the DRIVE SEL signal of each drive, whatever
 //! the state of the other outputs (PC-Techknow 8801mkII, p. 324), so that the polling of the drives selects each of
@@ -176,7 +179,8 @@ impl Model {
 mod drive_control {
     /// The bit that turns on the motor of each drive. The second and the fourth drive share one.
     pub const MOTORS: [u8; super::MAX_DRIVES] = [0x01, 0x02, 0x04, 0x02];
-    /// Write precompensation, for the inner cylinders, which has no effect on disk images.
+    /// Write precompensation, for the inner cylinders, which has no effect on disk images: they hold cells without the
+    /// exact times of their pulses.
     pub const PRECOMPENSATION: u8 = 0x08;
 }
 
