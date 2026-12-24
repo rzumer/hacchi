@@ -101,22 +101,21 @@ fn printer_from_the_host() {
 
     #[rustfmt::skip]
     let mut program = vec![
-        0x21, 0x21, 0x60, // LD HL, 0x6021
+        0x21, 0x1F, 0x60, // LD HL, 0x601F
         0x7E,             // LD A, (HL)
         0xB7,             // OR A
-        0x28, 0x14,       // JR Z, 0x601B
+        0x28, 0x12,       // JR Z, 0x6019
         0xDB, 0xF7,       // IN A, (0xF7)
-        0x0F,             // RRCA
-        0x38, 0xFB,       // JR C, 0x6007: wait until the printer is not busy
+        0xE6, 0x03,       // AND 3
+        0x20, 0xFA,       // JR NZ, 0x6007: wait until the printer has acknowledged the last byte, and is not busy
         0x7E,             // LD A, (HL)
         0xD3, 0xF7,       // OUT (0xF7), A
+        0xAF,             // XOR A
         0xD3, 0xF6,       // OUT (0xF6), A: strobe
-        0xDB, 0xF7,       // IN A, (0xF7)
-        0x0F,             // RRCA
-        0x30, 0xFB,       // JR NC, 0x6011: wait until it takes the byte
+        0x3C,             // INC A
         0xD3, 0xF6,       // OUT (0xF6), A: end of the strobe
         0x23,             // INC HL
-        0x18, 0xE8,       // JR 0x6003
+        0x18, 0xEA,       // JR 0x6003
         0x3E, 0x5A,       // LD A, 0x5A
         0xDF,             // RST 0x18: send A to the host
         0xC3, 0xC1, 0x00, // JP 0x00C1: back to the firmware

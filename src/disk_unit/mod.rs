@@ -80,12 +80,17 @@
 //!
 //! The board also has a printer port, which the PC-80S31 and the PC-8801mkII lack (p. 342). PC-8001マシン語活用ハンドブック
 //! describes it on the PC-8031 as the middle connector at the back, with the same pins as the printer connector of the
-//! PC-8001, which NEC's manual calls unused and for which NEC provided no software (p. 227):
+//! PC-8001, which NEC's manual calls unused and for which NEC provided no software (p. 227). Its circuit is that of the
+//! PC-8001 as well (山内, p. 267; PC-8001 schematics, p. 4):
 //! - Writing port F7 sets the data lines of the printer. Its lower 4 bits also set the window of the data separator.
-//! - Writing port F6 sets /PSTB, the strobe signal, to the level of BUSY at that time, whatever the data. A program
-//!   that waits for BUSY to be low before it writes the port therefore makes /PSTB active, and the next write after
-//!   the printer becomes busy makes it inactive again.
-//! - Reading port F7 gives BUSY on bit 0. What the other bits give is not described.
+//! - Writing port F6 sets /PSTB, the strobe signal, to the level of bit 0. PC-Techknow 8801mkII says that it takes the
+//!   level of BUSY instead, whatever the data (p. 342). On the schematic, the input of the flip-flop is on the output
+//!   side of the buffer of BUSY, which is bit 0 of the data bus, and only has the level of BUSY while port F7 is read.
+//! - Reading port F7 gives BUSY on bit 0. Bit 1 is a flip-flop that /PSTB sets and that ACK clears, so that it is set
+//!   until the printer acknowledges the data. Nothing drives the other bits. The PC-80S31 is taken to drive none.
+//! - A reset makes /PSTB inactive. It is taken to clear the other flip-flop too, as on the PC-8001. The schematic
+//!   connects both the preset and the clear input of that flip-flop to /PSTB, which must be an error, since its state
+//!   would be undefined after each strobe.
 //!
 //! # Data separator
 //!
@@ -321,6 +326,8 @@ pub struct Pc8031 {
     printer_data: u8,
     /// The flip-flop that drives /PSTB, set when the signal is active.
     is_printer_strobe_active: bool,
+    /// Whether data was sent to the printer, and it has yet to acknowledge it.
+    is_printer_waiting: bool,
     printer: Option<Pc8023>,
     previous: CpuOutputs,
 }
@@ -346,6 +353,7 @@ impl Pc8031 {
             drive_control: 0,
             printer_data: 0,
             is_printer_strobe_active: false,
+            is_printer_waiting: false,
             printer: None,
             previous: CpuOutputs::default(),
         }
@@ -463,8 +471,14 @@ impl Pc8031 {
         }
 
         if let Some(printer) = &mut self.printer {
+            let was_acknowledging = printer.is_acknowledging();
             printer.advance(Self::PERIOD, self.printer_data, self.is_printer_strobe_active);
+            if printer.is_acknowledging() && !was_acknowledging {
+                self.is_printer_waiting = false;
+            }
         }
+        // The strobe is connected to the preset input of the flip-flop, which has priority over its clock.
+        self.is_printer_waiting |= self.is_printer_strobe_active;
 
         let outputs = CpuOutputs::from(pins);
         let previous = mem::replace(&mut self.previous, outputs);
@@ -498,6 +512,8 @@ impl Pc8031 {
             self.ppi.reset();
             self.fdc.reset();
             self.write_port(port::DRIVE_CONTROL, 0);
+            self.is_printer_strobe_active = false;
+            self.is_printer_waiting = false;
         }
 
         pins.int.set(self.fdc.int());
@@ -527,7 +543,11 @@ impl Pc8031 {
                 }
                 Some(FLOATING_BUS)
             }
-            port::PRINTER => Some(FLOATING_BUS & !1 | u8::from(self.is_printer_busy())),
+            port::PRINTER if self.model() != Model::Pc80S31 => {
+                let signals =
+                    u8::from(self.is_printer_waiting) << 1 | u8::from(self.is_printer_busy());
+                Some(FLOATING_BUS & !0b11 | signals)
+            }
             port::FDC_STATUS => Some(self.fdc.status()),
             port::FDC_DATA if is_starting => Some(self.fdc.read_data()),
             port::FDC_DATA => None,
@@ -538,8 +558,7 @@ impl Pc8031 {
 
     fn write_port(&mut self, port: u8, value: u8) {
         match port {
-            // The flip-flop takes the level of BUSY, which is active high, and drives /PSTB, which is active low.
-            port::PRINTER_STROBE => self.is_printer_strobe_active = !self.is_printer_busy(),
+            port::PRINTER_STROBE => self.is_printer_strobe_active = value & 1 == 0,
             port::PRINTER => {
                 self.printer_data = value;
                 self.drives.window = value & 0x0F;

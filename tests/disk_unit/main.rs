@@ -9,9 +9,14 @@ use hacchi::printer::{Pc8023, Shape};
 
 /// Returns a unit that runs the given program from address 0, until it reaches the end of it.
 fn run(program: &[u8]) -> Pc8031 {
+    run_on(Model::default(), program)
+}
+
+/// Does the same as [`run`] on a unit of the given model.
+fn run_on(model: Model, program: &[u8]) -> Pc8031 {
     let mut rom = [0xFF; ROM_SIZE];
     rom[..program.len()].copy_from_slice(program);
-    let mut unit = Pc8031::new(&rom, Model::default(), false);
+    let mut unit = Pc8031::new(&rom, model, false);
     for _ in 0..10_000 {
         unit.clock_edge();
         let cpu = unit.cpu();
@@ -146,8 +151,8 @@ fn ppi() {
     assert_eq!(0xFF, unit.cpu().registers[SingleRegisterType::A]);
 }
 
-/// The unit prints through ports F6 and F7. Each write of port F6 gives /PSTB the level of BUSY, so a program that
-/// waits for the printer to be ready, then for it to be busy, sends a byte with two writes.
+/// The unit prints through ports F6 and F7. Bit 0 of port F6 is the level of /PSTB, and bit 1 of port F7 is set from
+/// the strobe until the printer acknowledges the byte.
 #[test]
 fn printer() {
     let mut program = Vec::new();
@@ -155,14 +160,13 @@ fn printer() {
         #[rustfmt::skip]
         program.extend_from_slice(&[
             0xDB, 0xF7,       // IN A, (0xF7)
-            0x0F,             // RRCA
-            0x38, 0xFB,       // JR C, -5
+            0xE6, 0x03,       // AND 3
+            0x20, 0xFA,       // JR NZ, -6
             0x3E, byte,       // LD A, byte
             0xD3, 0xF7,       // OUT (0xF7), A
+            0xAF,             // XOR A
             0xD3, 0xF6,       // OUT (0xF6), A
-            0xDB, 0xF7,       // IN A, (0xF7)
-            0x0F,             // RRCA
-            0x30, 0xFB,       // JR NC, -5
+            0x3C,             // INC A
             0xD3, 0xF6,       // OUT (0xF6), A
         ]);
     }
@@ -178,6 +182,57 @@ fn printer() {
         shapes.extend(unit.printer().unwrap().take_output().marks.iter().map(|mark| mark.shape));
     }
     assert_eq!(vec![Shape::Character(b'A')], shapes);
+}
+
+/// Port F7 gives BUSY on bit 0, which floats high without a printer. Bit 1 is set by a strobe, for which bit 0 of port F6
+/// is low, and nothing drives the other bits.
+#[test]
+fn printer_signals() {
+    for (strobe, expected) in [
+        (&[][..], 0xFD),
+        (&[0xFF], 0xFD),
+        (&[0xFE], 0xFF),
+        // Without a printer, nothing acknowledges the strobe.
+        (&[0x00, 0x01], 0xFF),
+    ] {
+        // LD A, byte; OUT (0xF6), A
+        let mut program: Vec<_> =
+            strobe.iter().flat_map(|&byte| [0x3E, byte, 0xD3, 0xF6]).collect();
+        program.extend([0xDB, 0xF7]); // IN A, (0xF7)
+        assert_eq!(expected, run(&program).cpu().registers[SingleRegisterType::A], "{strobe:02X?}");
+    }
+}
+
+/// The PC-80S31 has no printer port, so nothing answers at port F7.
+#[test]
+fn no_printer_port() {
+    let unit = run_on(Model::Pc80S31, &[0xDB, 0xF7]); // IN A, (0xF7)
+    assert_eq!(0xFF, unit.cpu().registers[SingleRegisterType::A]);
+}
+
+/// A reset ends the strobe and clears the flip-flop that waits for the printer to acknowledge it.
+#[test]
+fn printer_reset() {
+    #[rustfmt::skip]
+    let program = [
+        0xDB, 0xF7, // IN A, (0xF7)
+        0x47,       // LD B, A
+        0xAF,       // XOR A
+        0xD3, 0xF6, // OUT (0xF6), A
+        0xDB, 0xF7, // IN A, (0xF7)
+    ];
+    let mut unit = run(&program);
+    for is_resetting in [true, false] {
+        unit.set_reset(is_resetting);
+        for _ in 0..100 {
+            unit.clock_edge();
+        }
+    }
+    while unit.cpu().is_running() {
+        unit.clock_edge();
+    }
+    let registers = &unit.cpu().registers;
+    assert_eq!(0xFD, registers[SingleRegisterType::B]);
 }
 
 /// The models have one or two drives of their own, with one head except the PC-8031-2W and the PC-80S31, and their
