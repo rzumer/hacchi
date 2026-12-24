@@ -4,7 +4,7 @@ use crate::app::SecondaryWindow;
 use crate::error::Error;
 use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
-use crate::texts::Texts;
+use crate::texts::{Language, Texts};
 use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
@@ -30,6 +30,8 @@ pub struct Settings {
     pub window_sizes: BTreeMap<SecondaryWindow, Vec2>,
     /// The scale of the interface, on top of that of the host.
     pub zoom: f32,
+    /// The language of the interface, or none if it is that of the system.
+    pub language: Option<Language>,
     /// The graphics API that draws the windows, or none if the program chooses it.
     pub renderer: Option<Backend>,
     /// The location of the ROM images.
@@ -125,6 +127,7 @@ impl Default for Settings {
             placement: None,
             window_sizes: BTreeMap::new(),
             zoom: 1.0,
+            language: None,
             renderer: None,
             roms: Vec::new(),
             is_aspect_corrected: true,
@@ -188,6 +191,7 @@ pub struct Peripherals {
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDraft {
+    pub language: Option<Language>,
     /// The location of each ROM image, in the order of [`Kind::ALL`].
     pub rom_paths: [String; 6],
     pub ram: Ram,

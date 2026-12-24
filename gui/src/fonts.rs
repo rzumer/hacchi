@@ -25,20 +25,20 @@ mod tests {
     use super::*;
     use egui::FontId;
 
-    /// Japanese file names can be displayed on a system without Japanese fonts.
+    /// Japanese file names and the Japanese texts of the interface can be displayed without a font of the system.
     #[test]
     fn included_characters() {
         let name = "日本語のファイル名（１）、ﾃｰﾌﾟ・纊.d88";
-        for has_font in [false, true] {
-            let context = Context::default();
-            if has_font {
-                context.add_font_provider(Arc::new(included_font));
+        let texts = include_str!("texts/japanese.rs");
+        let context = Context::default();
+        context.add_font_provider(Arc::new(included_font));
+        let mut output = context.run_ui(Default::default(), |ui| {
+            for character in name.chars().chain(texts.chars()).filter(|c| !c.is_ascii()) {
+                let has_glyph =
+                    ui.fonts_mut(|fonts| fonts.has_glyph(&FontId::default(), character));
+                assert!(has_glyph, "{character}");
             }
-            let mut output = context.run_ui(Default::default(), |ui| {
-                let has_glyphs = ui.fonts_mut(|fonts| fonts.has_glyphs(&FontId::default(), name));
-                assert_eq!(has_font, has_glyphs);
-            });
-            output.textures_delta.clear();
-        }
+        });
+        output.textures_delta.clear();
     }
 }

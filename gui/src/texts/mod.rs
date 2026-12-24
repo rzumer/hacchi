@@ -4,6 +4,7 @@
 //! measurement, and what is written on the front panels.
 
 mod english;
+mod japanese;
 
 use crate::app::SecondaryWindow;
 use crate::crt;
@@ -15,6 +16,15 @@ pub use english::ENGLISH;
 use hacchi::disk_unit::Model;
 use hacchi::pc8001::{Pc8011ResetMode, SerialRate};
 use hacchi::pcg::Voices;
+pub use japanese::JAPANESE;
+use serde::{Deserialize, Serialize};
+
+/// A language of the interface.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Language {
+    English,
+    Japanese,
+}
 
 /// The texts of the interface in a language. Those that depend on a value are functions. The numbers of drives and
 /// channels are given to them from 1.
@@ -83,7 +93,9 @@ pub struct Texts {
     pub missing_graphics_card: &'static str,
     pub error: fn(&Error) -> String,
 
-    // The settings of the machine and of its expansion unit.
+    // The settings of the program, of the machine and of its expansion unit.
+    pub language: &'static str,
+    pub system_language: &'static str,
     pub rom_images: &'static str,
     pub rom: fn(Kind) -> &'static str,
     pub browse: &'static str,
@@ -211,4 +223,22 @@ pub struct Texts {
     pub connecting: fn(&str) -> String,
     pub listening: fn(&str) -> String,
     pub connected: fn(&str) -> String,
+}
+
+impl Texts {
+    /// Returns the texts in a language, or in that of the system if none is given. This is English if the interface is
+    /// not translated.
+    pub fn in_language(language: Option<Language>) -> &'static Self {
+        let language = language.unwrap_or_else(|| {
+            let locale = sys_locale::get_locale().unwrap_or_default();
+            match locale.split('-').next() {
+                Some("ja") => Language::Japanese,
+                _ => Language::English,
+            }
+        });
+        match language {
+            Language::English => &ENGLISH,
+            Language::Japanese => &JAPANESE,
+        }
+    }
 }

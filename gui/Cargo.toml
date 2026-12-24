@@ -25,6 +25,7 @@ pollster = "1.0"
 rfd = "0.18"
 ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
+sys-locale = "0.3"
 # These must be the versions that egui depends on.
 wgpu = { version = "30.0", features = ["serde"] }
 winit = { version = "0.30", default-features = false, features = ["serde"] }

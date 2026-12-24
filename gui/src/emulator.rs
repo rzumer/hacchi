@@ -188,10 +188,11 @@ impl Emulator {
         }
     }
 
-    /// Returns the current settings, for the user to change.
+    /// Returns the current settings, for the user to change. The interface has the language.
     pub fn settings_draft(&self) -> SettingsDraft {
         let path = |kind| self.roms.path(kind).map(|path| path.display().to_string());
         SettingsDraft {
+            language: None,
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
             ram: self.configuration.ram,
             expansion: self.expansion,

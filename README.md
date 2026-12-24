@@ -67,6 +67,8 @@ cargo run --release -p hacchi-gui
 
 It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character generator (2 KB), which can be dropped on the window or chosen in the settings. Disks also need the firmware of the disk unit (2 KB), which is chosen in the settings.
 
+The interface is in English or Japanese, depending on the language of the system, unless one is chosen in the settings.
+
 Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the PC-8001 under the picture: its keys can be clicked, and those that are elsewhere on your keyboard, such as STOP, tell where when the pointer is over them.
 
 The `demos` directory has [programs](demos/README.md) that demonstrate some of its features.

@@ -7,7 +7,7 @@ use crate::error;
 use crate::fonts;
 use crate::graphics;
 use crate::settings::Settings;
-use crate::texts::ENGLISH;
+use crate::texts::Texts;
 use crate::NAME;
 use egui::epaint::textures::TexturesDelta;
 use egui::{
@@ -200,8 +200,9 @@ impl WindowManager {
         }
 
         let mut setup = WgpuSetupCreateNew::from_display_handle(event_loop.owned_display_handle());
+        let texts = Texts::in_language(settings.language);
         setup.native_adapter_selector =
-            settings.renderer.map(|api| graphics::adapter_selector(api, &ENGLISH));
+            settings.renderer.map(|api| graphics::adapter_selector(api, texts));
         let configuration = WgpuConfiguration {
             // A second frame in the queue can delay the picture by a refresh of the display.
             surface: SurfaceConfig::LOW_LATENCY,

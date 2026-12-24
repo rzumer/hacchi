@@ -147,6 +147,8 @@ pub static ENGLISH: Texts = Texts {
         Error::Window(error) => format!("The window cannot be opened: {error}."),
     },
 
+    language: "Language",
+    system_language: "System",
     rom_images: "ROM images",
     rom,
     browse: "Browse…",

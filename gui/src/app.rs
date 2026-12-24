@@ -17,7 +17,7 @@ use crate::printer::Paper;
 use crate::roms::Kind;
 use crate::serial::{self, SerialPort};
 use crate::settings::{Settings, SettingsDraft};
-use crate::texts::{Texts, ENGLISH};
+use crate::texts::{Language, Texts};
 use egui::collapsing_header::CollapsingState;
 use egui::{
     vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
@@ -129,6 +129,8 @@ struct Printout {
 pub struct App {
     pub emulator: Emulator,
     pub keyboard: HostKeyboard,
+    /// The language that the user has chosen, or none if it is that of the system.
+    language: Option<Language>,
     pub texts: &'static Texts,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
@@ -173,7 +175,8 @@ impl App {
         let mut app = Self {
             emulator: Emulator::new(&settings, audio),
             keyboard: HostKeyboard::default(),
-            texts: &ENGLISH,
+            language: settings.language,
+            texts: Texts::in_language(settings.language),
             printouts: Default::default(),
             plotter_window: Default::default(),
             open_windows: BTreeSet::new(),
@@ -220,7 +223,8 @@ impl App {
         if !self.open_windows.insert(window) {
             ctx.send_viewport_cmd_to(window.id(), ViewportCommand::Focus);
         } else if window == SecondaryWindow::Settings {
-            self.settings_draft = Some(self.emulator.settings_draft());
+            let draft = self.emulator.settings_draft();
+            self.settings_draft = Some(SettingsDraft { language: self.language, ..draft });
         }
     }
 
@@ -244,8 +248,8 @@ impl App {
             SecondaryWindow::Printer(_) => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
             // The window has about the proportions of a sheet of A3 under the buttons.
             SecondaryWindow::Plotter => (vec2(660.0, 510.0), vec2(350.0, 250.0)),
-            SecondaryWindow::Multimeter => (vec2(586.0, 180.0), vec2(586.0, 180.0)),
-            SecondaryWindow::CassetteRecorder => (vec2(360.0, 135.0), vec2(360.0, 135.0)),
+            SecondaryWindow::Multimeter => (vec2(620.0, 180.0), vec2(620.0, 180.0)),
+            SecondaryWindow::CassetteRecorder => (vec2(420.0, 135.0), vec2(420.0, 135.0)),
             SecondaryWindow::DiskUnit => {
                 let drives = self.emulator.disk_unit().map_or(1, |unit| unit.drive_count());
                 let size = vec2(420.0, 75.0 * drives as f32);
@@ -614,6 +618,16 @@ impl App {
             });
         });
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading(texts.language);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut draft.language, None, texts.system_language);
+                // The languages have their own names, for users who cannot read the current one.
+                ui.radio_value(&mut draft.language, Some(Language::English), "English");
+                ui.radio_value(&mut draft.language, Some(Language::Japanese), "日本語");
+            });
+
+            ui.add_space(24.0);
             ui.heading(texts.rom_images);
             for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
                 ui.add_space(12.0);
@@ -727,14 +741,20 @@ impl App {
 
         // The window stays open if a ROM image could not be used, so that the user can correct it.
         let is_done = is_cancelled || is_accepted && self.emulator.apply_settings(&draft);
-        self.settings_draft = Some(draft);
         if is_accepted {
+            self.language = draft.language;
+            self.texts = Texts::in_language(draft.language);
+            for window in &self.open_windows {
+                let title = (self.texts.window_title)(*window).to_string();
+                ui.ctx().send_viewport_cmd_to(window.id(), ViewportCommand::Title(title));
+            }
             self.update_keycaps();
             // The disk unit may have more drives than before.
             let window = SecondaryWindow::DiskUnit;
             let (_, min_size) = self.window_size(window);
             ui.ctx().send_viewport_cmd_to(window.id(), ViewportCommand::MinInnerSize(min_size));
         }
+        self.settings_draft = Some(draft);
         if is_done {
             self.close_window(SecondaryWindow::Settings);
         }
@@ -1093,6 +1113,7 @@ impl App {
     pub fn settings(&mut self) -> Settings {
         Settings {
             window_sizes: self.window_sizes.clone(),
+            language: self.language,
             renderer: self.renderer.api,
             is_aspect_corrected: self.is_aspect_corrected,
             monitor: self.crt.monitor,
@@ -1392,13 +1413,16 @@ fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expansion::Pc8011Choice;
+    use crate::expansion::{ExpansionChoice, Pc8011Choice};
+    use crate::fonts::included_font;
     use crate::roms::N_BASIC_SIZE;
+    use crate::texts::ENGLISH;
     use egui_kittest::kittest::Queryable;
-    use egui_kittest::Harness;
-    use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
+    use egui_kittest::{Harness, HarnessBuilder};
+    use hacchi::pc8001::{PlotterPort, CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
     use hacchi::pcg::Voices;
     use std::io::{Seek, Write};
+    use std::sync::Arc;
     use tempfile::NamedTempFile;
 
     /// Returns a temporary ROM image of the given size, whose contents are blank.
@@ -1424,11 +1448,18 @@ mod tests {
                     .show(ui.ctx(), |ui| app.show_window(ui, window));
             }
         };
-        let app = App::new(&Context::default(), None, Settings::default(), None, files);
-        // The harness has a context of its own, which needs the same fonts, and adds a margin of 8 points.
-        let builder = Harness::builder().with_context_setup(crate::keycaps::load_badge_fonts);
+        let settings = Settings { language: Some(Language::English), ..Settings::default() };
+        let app = App::new(&Context::default(), None, settings, None, files);
         let size = main_window_size(2.0, true, false, MENU_HEIGHT);
-        builder.with_size(size + Vec2::splat(16.0)).build_ui_state(show, app)
+        harness_builder().with_size(size + Vec2::splat(16.0)).build_ui_state(show, app)
+    }
+
+    /// Returns the builder of a harness, which has the fonts of the interface and adds a margin of 8 points.
+    fn harness_builder<State>() -> HarnessBuilder<State> {
+        Harness::builder().with_context_setup(|ctx| {
+            crate::keycaps::load_badge_fonts(ctx);
+            ctx.add_font_provider(Arc::new(included_font));
+        })
     }
 
     /// Returns a window that opens ROM images of the given sizes.
@@ -1471,6 +1502,83 @@ mod tests {
         app.window_sizes.insert(printer, vec2(200.0, 400.0));
         assert_eq!((vec2(300.0, 400.0), vec2(300.0, 300.0)), app.window_size(printer));
         assert_eq!(app.settings().window_sizes, app.window_sizes);
+    }
+
+    /// The language changes once the settings are accepted, and is saved.
+    #[test]
+    fn language() {
+        let mut window = window(&[]);
+        click(&mut window, "Settings…");
+        click(&mut window, "日本語");
+        window.get_by_label("ROM images");
+        click(&mut window, "OK");
+        window.get_by_label("周辺機器");
+        assert!(window.query_by_label("Peripherals").is_none());
+        assert_eq!(Some(Language::Japanese), window.state_mut().settings().language);
+
+        click(&mut window, "設定...");
+        let draft = window.state().settings_draft.as_ref().unwrap();
+        assert_eq!(Some(Language::Japanese), draft.language);
+        click(&mut window, "English");
+        click(&mut window, "キャンセル");
+        window.get_by_label("周辺機器");
+    }
+
+    /// The contents of the secondary windows fit in them at their smallest size in both languages, except those of the
+    /// settings, which scroll vertically. The font that comes with the program is wider than those of most systems.
+    #[test]
+    fn window_contents() {
+        let roms = [N_BASIC_SIZE, CHARACTER_ROM_SIZE, hacchi::disk_unit::ROM_SIZE].map(rom_image);
+        let [program, characters, disk_unit] = roms.each_ref().map(|rom| rom.path().to_path_buf());
+        let kinds = [
+            SecondaryWindow::Settings,
+            SecondaryWindow::KeyboardLayout,
+            SecondaryWindow::Printer(PrinterPort::Machine),
+            SecondaryWindow::Plotter,
+            SecondaryWindow::Multimeter,
+            SecondaryWindow::CassetteRecorder,
+            SecondaryWindow::DiskUnit,
+            SecondaryWindow::SerialPorts,
+        ];
+        for language in [Language::English, Language::Japanese] {
+            for kind in kinds {
+                let settings = Settings {
+                    language: Some(language),
+                    roms: vec![program.clone(), characters.clone()],
+                    disk_unit_rom: Some(disk_unit.clone()),
+                    expansion: ExpansionChoice {
+                        unit: ExpansionUnit::Pc8011,
+                        ..ExpansionChoice::default()
+                    },
+                    has_printer: true,
+                    plotter: Some(PlotterPort::Pc8011),
+                    has_multimeter: true,
+                    has_cassette: true,
+                    has_disk_unit: true,
+                    has_disk_unit_printer: true,
+                    ..Settings::default()
+                };
+                let context = Context::default();
+                let mut app = App::new(&context, None, settings, None, Vec::new());
+                app.open_window(&context, kind);
+                let (_, size) = app.window_size(kind);
+                let show = move |ui: &mut Ui, app: &mut App| {
+                    egui::CentralPanel::default().show(ui, |ui| app.show_window(ui, kind));
+                };
+                let builder = harness_builder().with_size(size + Vec2::splat(16.0));
+                // Some fields have no name for screen readers.
+                let builder = builder.with_accessibility_check(false);
+                let mut window = builder.build_ui_state(show, app);
+                window.run_steps(5);
+
+                let is_settings = kind == SecondaryWindow::Settings;
+                let height = if is_settings { f32::INFINITY } else { size.y };
+                let area = Rect::from_min_size(egui::pos2(8.0, 8.0), vec2(size.x, height));
+                for node in window.query_all_by(|node| node.raw_bounds().is_some()) {
+                    assert!(area.contains_rect(node.rect()), "{language:?}, {kind:?}: {node:?}");
+                }
+            }
+        }
     }
 
     /// The picture is displayed at twice its size unless the menu is too high.
