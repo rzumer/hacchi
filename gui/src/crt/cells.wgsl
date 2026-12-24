@@ -13,16 +13,18 @@ struct Uniforms {
 @fragment
 fn main(@builtin(position) fragment: vec4f) -> @location(0) vec4f {
     let cell = vec2i(fragment.xy);
-    // The samples and lines whose centers are in the cell.
+    // The area of the cell, in samples and lines. Those on its edges count for the part of them that is in it, so that
+    // the cells have the same light as the lines in total.
     let size = vec2f(textureDimensions(u_lines)) / u.cells;
-    let first = vec2i(ceil(vec2f(cell) * size - 0.5));
-    let last = vec2i(ceil(vec2f(cell + 1) * size - 0.5)) - 1;
+    let low = vec2f(cell) * size;
+    let high = low + size;
     var light = vec3f(0.0);
-    for (var y = first.y; y <= last.y; y++) {
-        for (var x = first.x; x <= last.x; x++) {
-            light += textureLoad(u_lines, vec2i(x, y), 0).rgb;
+    for (var y = floor(low.y); y < high.y; y += 1.0) {
+        for (var x = floor(low.x); x < high.x; x += 1.0) {
+            let position = vec2f(x, y);
+            let overlap = min(position + 1.0, high) - max(position, low);
+            light += overlap.x * overlap.y * textureLoad(u_lines, vec2i(position), 0).rgb;
         }
     }
-    let count = last - first + 1;
-    return vec4f(light / f32(count.x * count.y), 1.0);
+    return vec4f(light / (size.x * size.y), 1.0);
 }
