@@ -25,6 +25,7 @@ use crate::cpu::io::Outputs;
 
 pub use disk_port::DiskPort;
 pub use ieee488::Ieee488Switches;
+pub(super) use interrupts::InterruptController;
 pub use pc8011::{
     ParallelInputs, ParallelOutputs, Pc8011, ResetMode as Pc8011ResetMode,
     MAX_MEMORY_PACKS as PC8011_MAX_MEMORY_PACKS, PROM_AREA_SIZE as PC8011_PROM_AREA_SIZE,

@@ -1,5 +1,6 @@
 //! Tests of the memory map, of the I/O ports, and of the reset button.
 
+use super::mk2::MK2;
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::{
@@ -70,16 +71,18 @@ fn status(port: u8) {
 }
 
 /// Bit 1 remains set after the strobe signal of the printer, until the printer acknowledges it or the machine is reset.
-#[test]
-fn printer_strobe() {
+/// It is always set on the PC-8001mkII.
+#[test_case(Configuration::default(), 0b1100_1101; "PC-8001")]
+#[test_case(MK2, 0b1100_1111; "PC-8001mkII")]
+fn printer_strobe(configuration: impl Into<Model>, expected: u8) {
     let program = [&out(0x40, 0x01)[..], &[0xDB, 0x40, HALT]].concat();
-    let mut machine = machine(&program);
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     assert_eq!(0b1100_1111, run(&mut machine));
 
     machine.set_reset_button(true);
     machine.set_reset_button(false);
     machine.step();
-    assert_eq!(0b1100_1101, run(&mut machine));
+    assert_eq!(expected, run(&mut machine));
 }
 
 /// The DSR input of the USART is active when nothing is connected to the serial interface, and its transmitter is empty.
@@ -790,14 +793,16 @@ fn pc8012_prom() {
     }
 }
 
-/// Returns a program that counts the interrupts of an expansion unit at C100, in mode 2 with its vector table at C000,
-/// after writing FF to port E4 and enabling the real-time interrupt, and the address of the loop in which it then
-/// waits. The handler writes the given status to port E4, as N-BASIC's handlers restore the level that they interrupted.
-fn interrupt_counter(vector: u8, status: u8) -> (Vec<u8>, u16) {
-    const HANDLER: u16 = 0x0040;
+/// Returns a program that counts the interrupts of a controller at C100, in mode 2 with its vector table at C000, after
+/// the given setup and after writing FF to port E4 and the given mask to port E6, and the address of the loop in which
+/// it then waits. The handler writes the given status to port E4, as N-BASIC's handlers restore the level that they
+/// interrupted.
+pub fn interrupt_counter(setup: &[u8], vector: u8, mask: u8, status: u8) -> (Vec<u8>, u16) {
+    const HANDLER: u16 = 0x0080;
+    let mut program = vec![0xF3]; // DI
+    program.extend(setup);
     #[rustfmt::skip]
-    let mut program = vec![
-        0xF3,                   // DI
+    program.extend([
         0x31, 0x00, 0xFF,       // LD SP, 0xFF00
         0x3E, 0xC0,             // LD A, 0xC0
         0xED, 0x47,             // LD I, A
@@ -806,9 +811,9 @@ fn interrupt_counter(vector: u8, status: u8) -> (Vec<u8>, u16) {
         0x22, vector, 0xC0,     // LD (0xC000 + vector), HL
         0xAF,                   // XOR A
         0x32, 0x00, 0xC1,       // LD (0xC100), A
-    ];
+    ]);
     program.extend(out(0xE4, 0xFF));
-    program.extend(out(0xE6, 0x01));
+    program.extend(out(0xE6, mask));
     let idle = program.len() as u16 + 1;
     program.extend([0xFB, 0x18, 0xFE]); // EI; JR -2
     program.resize(usize::from(HANDLER), 0);
@@ -842,7 +847,7 @@ fn real_time_interrupt(
     status: u8,
     expected: std::ops::RangeInclusive<u8>,
 ) {
-    let (program, idle) = interrupt_counter(vector, status);
+    let (program, idle) = interrupt_counter(&[], vector, 0x01, status);
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     // A tenth of a second, from the end of the reset at power-on and of the setup.

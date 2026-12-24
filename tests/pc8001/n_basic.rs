@@ -1,4 +1,5 @@
-//! Tests that run N-BASIC. The path to an image of its ROM must be set in the `N_BASIC_ROM` environment variable.
+//! Tests that run N-BASIC. The path to an image of its ROM must be set in the `N_BASIC_ROM` environment variable, and
+//! that of the ROM of a PC-8001mkII, which also holds N80-BASIC, in `N80_BASIC_ROM`.
 //!
 //! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
 
@@ -8,8 +9,10 @@ use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
+use hacchi::pc8001;
 use hacchi::pc8001::{
-    Pc8011ResetMode, RamCardJumpers, SerialRate, CPU_FREQUENCY, PC8012_SLOTS, SERIAL_CHANNELS,
+    Basic, Mk2Configuration, Pc8011ResetMode, RamCardJumpers, SerialRate, CPU_FREQUENCY,
+    PC8012_SLOTS, SERIAL_CHANNELS,
 };
 use std::{env, fs};
 use test_case::test_case;
@@ -28,10 +31,10 @@ fn boot_with_characters(characters: &[u8; CHARACTER_ROM_SIZE]) -> Pc8001 {
     boot_with_configuration(characters, Configuration::default())
 }
 
-/// Returns a machine with the given configuration that displays the prompt of N-BASIC.
-fn boot_with_configuration(
+/// Returns a machine with the given configuration that displays the prompt of BASIC.
+pub fn boot_with_configuration(
     characters: &[u8; CHARACTER_ROM_SIZE],
-    configuration: Configuration,
+    configuration: impl Into<pc8001::Model>,
 ) -> Pc8001 {
     let mut machine = power_on(characters, configuration);
     run_frames(&mut machine, 120);
@@ -39,15 +42,24 @@ fn boot_with_configuration(
     machine
 }
 
-/// Returns a machine with N-BASIC and the given configuration, which was just powered on.
-fn power_on(characters: &[u8; CHARACTER_ROM_SIZE], configuration: Configuration) -> Pc8001 {
-    let path = env::var("N_BASIC_ROM").expect("N_BASIC_ROM must be set to the path of a ROM image");
+/// Returns a machine with BASIC and the given configuration, which was just powered on.
+fn power_on(
+    characters: &[u8; CHARACTER_ROM_SIZE],
+    configuration: impl Into<pc8001::Model>,
+) -> Pc8001 {
+    let model = configuration.into();
+    let variable = match model {
+        pc8001::Model::Pc8001(_) => "N_BASIC_ROM",
+        pc8001::Model::Pc8001Mk2(_) => "N80_BASIC_ROM",
+    };
+    let path = env::var(variable)
+        .unwrap_or_else(|_| panic!("{variable} must be set to the path of a ROM image"));
     let image = fs::read(path).unwrap();
     let mut roms = [None; ROM_SOCKETS];
     for (socket, rom) in roms.iter_mut().zip(image.chunks(ROM_SIZE)) {
         *socket = Some(rom.try_into().unwrap());
     }
-    Pc8001::with_configuration(roms, characters, configuration)
+    Pc8001::with_configuration(roms, characters, model)
 }
 
 pub fn run_frames(machine: &mut Pc8001, frames: usize) {
@@ -58,7 +70,7 @@ pub fn run_frames(machine: &mut Pc8001, frames: usize) {
 
 /// Returns the contents of the screen, where characters that are not in ASCII are replaced with dots.
 /// N-BASIC starts in the mode with 40 columns, which only displays every other character.
-fn read_screen(machine: &Pc8001) -> String {
+pub fn read_screen(machine: &Pc8001) -> String {
     let row = |row: u16| -> String {
         (0..80)
             .step_by(2)
@@ -650,7 +662,7 @@ fn disk_unit(model: Model, image: &str) -> Pc8031 {
 #[test]
 #[ignore]
 fn n_basic_disk_basic() {
-    start_disk_basic(disk_unit(Model::Pc8031_2W, "DISK_IMAGE"));
+    start_disk_basic(WITH_PC8033, disk_unit(Model::Pc8031_2W, "DISK_IMAGE"));
 }
 
 /// The same with a PC-80S31, whose firmware must be given in the `PC_80S31_ROM` environment variable. Its drives step
@@ -658,7 +670,19 @@ fn n_basic_disk_basic() {
 #[test]
 #[ignore]
 fn n_basic_pc_80s31() {
-    start_disk_basic(disk_unit(Model::Pc80S31, "DISK_IMAGE"));
+    start_disk_basic(WITH_PC8033, disk_unit(Model::Pc80S31, "DISK_IMAGE"));
+}
+
+/// Each BASIC of the PC-8001mkII does the same without an expansion unit. N-80 DISK BASIC has its own system disk,
+/// whose image must be given in the `N80_DISK_IMAGE` environment variable.
+#[test_case(Basic::N, "DISK_IMAGE"; "N-BASIC")]
+#[test_case(Basic::N80, "N80_DISK_IMAGE"; "N80-BASIC")]
+#[ignore]
+fn mk2_disk_basic(basic: Basic, image: &str) {
+    start_disk_basic(
+        Mk2Configuration { basic, ..Mk2Configuration::default() },
+        disk_unit(Model::Pc8031_2W, image),
+    );
 }
 
 /// The same with a single-sided PC-8031 and a single-sided system disk, whose image must be given in the
@@ -667,14 +691,16 @@ fn n_basic_pc_80s31() {
 #[test]
 #[ignore]
 fn n_basic_single_sided_disk_basic() {
-    start_disk_basic(disk_unit(Model::Pc8031, "SINGLE_SIDED_DISK_IMAGE"));
+    start_disk_basic(WITH_PC8033, disk_unit(Model::Pc8031, "SINGLE_SIDED_DISK_IMAGE"));
 }
 
-/// Starts DISK BASIC with a PC-8033 and the given disk unit, then again after a reset, and after the PC-8001 alone was
-/// powered off and on.
-fn start_disk_basic(unit: Pc8031) {
-    let configuration =
-        Configuration { expansion: Some(Expansion::Pc8033), ..Configuration::default() };
+/// A PC-8001 with a PC-8033.
+const WITH_PC8033: Configuration =
+    Configuration { ram: Ram::Kb16, expansion: Some(Expansion::Pc8033), pcg: None };
+
+/// Starts DISK BASIC with the given disk unit, then again after a reset, and after the machine alone was powered off
+/// and on.
+fn start_disk_basic(configuration: impl Into<pc8001::Model> + Copy, unit: Pc8031) {
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
     assert!(machine.connect_disk_unit(unit).is_ok());
     wait_for_disk_basic(&mut machine);
@@ -801,20 +827,30 @@ fn read_screen_80(machine: &Pc8001) -> String {
 
 /// N-BASIC starts NEC's CP/M 2.2 for the PC-8001A from a single-sided disk, with a PC-8012 that has a PC-8012-02 card
 /// and 32 KB of RAM in the PC-8001, which make the 64 KB that CP/M fills.
-/// Its loader keeps N-BASIC's ROM readable and the card writable while it copies CP/M into it (port E2 = 10), then
-/// replaces the ROM with the card (11). CP/M asks for the date and the time, then lists the files of the disk. The
-/// image of the disk must be given in the `CP_M_IMAGE` environment variable, and the firmware of the disk unit in
-/// `DISK_UNIT_ROM`.
 #[test]
 #[ignore]
 fn cp_m() {
     let mut ram_cards = [None; PC8012_SLOTS];
     ram_cards[0] = Some(RamCardJumpers::bank(0));
-    let configuration = Configuration {
+    start_cp_m(Configuration {
         ram: Ram::Kb32,
         expansion: Some(Expansion::Pc8012 { ram_cards }),
         ..Configuration::default()
-    };
+    });
+}
+
+/// The same with a PC-8001mkII, whose own RAM is used like that of the card.
+#[test]
+#[ignore]
+fn mk2_cp_m() {
+    start_cp_m(Mk2Configuration { basic: Basic::N, ..Mk2Configuration::default() });
+}
+
+/// Starts CP/M. Its loader keeps N-BASIC's ROM readable and the RAM below it writable while it copies CP/M there (port
+/// E2 = 10), then replaces the ROM with this RAM (11). CP/M asks for the date and the time, then lists the files of the
+/// disk. The image of the disk must be given in the `CP_M_IMAGE` environment variable, and the firmware of the disk
+/// unit in `DISK_UNIT_ROM`.
+fn start_cp_m(configuration: impl Into<pc8001::Model>) {
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
     assert!(machine.connect_disk_unit(disk_unit(Model::Pc8031, "CP_M_IMAGE")).is_ok());
     while !read_screen_80(&machine).contains("Enter DATE") {

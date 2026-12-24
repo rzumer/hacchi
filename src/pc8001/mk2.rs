@@ -1,0 +1,258 @@
+//! The circuits that the PC-8001mkII has in addition to those of the PC-8001: 32 KB of RAM at 0000-7FFF, 16 KB of
+//! graphics RAM, an interrupt controller and the port for a mini disk unit.
+//!
+//! The rest of the board is that of the PC-8001. A photograph of a real one
+//! (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals, 15.9744 MHz for the CPU
+//! and 14.31818 MHz for the display, and the same chips: a µPD780C-1, a µPD8257C-5, a µPD8251C, a µPD1990AC and
+//! a µPD3301AC-2, which is a later version of the CRT controller. The other circuits are in four gate arrays, whose
+//! contents are not documented. Their behavior comes from these sources:
+//! - UM: PC-8001mkII User's Manual (NEC, 1983).
+//! - K2: PC-8001mkII 解析マニュアル II (川村清, 1984), which describes each port.
+//! - TK2: PC-Techknow 8801mkII (Systemsoft), on the machine of the same year that has the same interrupts.
+//! - PS: an incomplete schematic, traced from a real board by pedroskw
+//!   (<https://github.com/pedroskw/NEC-PC8001mkII-Schematic>), with some of the connections of the gate arrays.
+//!
+//! The memory map has these additions (UM pp. 12-1 to 12-7):
+//! - The ROM fills 0000-7FFF. Its last 8 KB, which hold the extensions of N80-BASIC, share their addresses with the
+//!   expansion ROM, which is optional (IC3). Bit 0 of port 31 selects the ROM of the machine (K2 pp. 180-181). A reset
+//!   clears this port (PS, IC42), and the ROM sets it as it starts.
+//! - Bits 0 and 4 of port E2 let the RAM at 0000-7FFF be read and written. Bit 1 of port 31 allows both, whatever
+//!   port E2 says (K2 pp. 198-199).
+//! - Writing any value to port 5C selects the graphics RAM at 8000-BFFF, and port 5F the main RAM (K2 pp. 187 and 190).
+//!
+//! The interrupt controller has 8 levels: the serial interface (0), the vertical retrace (1), the real-time interrupt
+//! (2) and the slots (3 to 7). The vector is twice the level (UM p. 14-3). Bits 2, 1 and 0 of port E6 enable the first
+//! three (K2 p. 203).
+//!
+//! The ports of the PC-8001 are repeated at the same other addresses, except that the CRT controller is only at 50-57,
+//! and port 30 only at the even addresses of 30-3F for writes (PS, IC19 and IC25 to IC27). Reads from any of 30-3F give
+//! the state of the DIP switches.
+//!
+//! The sources leave out the following, which is assumed:
+//! - A reset selects the ROM in place of the RAM (K2 p. 199), and the main RAM, where the ROM puts its stack without
+//!   writing to port 5F first. It also disables the interrupts of port E6. The RAM at 0000-7FFF can be written after
+//!   it, as NEC describes this RAM as bank 0 of a PC-8012-02 (UM p. 12-3), which has that state (see
+//!   [`super::expansion`]).
+//! - Reading port E2 gives the bits inverted, as with a PC-8012-02, and as measured on a PC-8801MA
+//!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/173>). K2 gives them as they are written (p. 198), but has no
+//!   program that reads them. Neither does the ROM.
+//! - The interrupt controller works like the µPB8214 of the PC-8012, which TK2 also describes for the PC-8801mkII
+//!   (pp. 270-271 and 340), although the board has no such chip.
+//! - The interrupt of the vertical retrace comes at its start, as on the PC-8801mkII, where it comes each time that the
+//!   display of a screen ends (TK2 p. 274). K2 disagrees, as it has the interrupt at the falling edge of VRTC (p. 203).
+//!   The gate array of the interrupts receives the same signal as port 40 (PS, IC17 and IC23), which is high during the
+//!   retrace, so this would be its end.
+//! - This interrupt is only requested if port E6 enables it when the retrace begins, and disabling it withdraws the
+//!   request, as measured on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/148>). The serial interface
+//!   requests its own as long as RxRDY is active.
+//! - Ports 31, 5C and 5F are not repeated, and writes to 5D and 5E have no effect. These select other graphics RAMs on
+//!   the PC-8801mkII (TK2 p. 103).
+
+use super::board::FLOATING_BUS;
+use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController};
+
+/// The size of the RAM at 0000-7FFF.
+const LOWER_RAM_SIZE: usize = 0x8000;
+/// The size of the graphics RAM, which starts at 8000.
+const GRAPHICS_RAM_SIZE: usize = 0x4000;
+/// The address of the expansion ROM.
+const EXPANSION_ROM: u16 = 0x6000;
+
+/// The ports of the circuits.
+mod port {
+    /// The DIP switches, for reads, up to 3F. Writes go to the settings of the display and of the cassette interface.
+    pub const SWITCHES: u8 = 0x30;
+    pub const MODE: u8 = 0x31;
+    pub const GRAPHICS_RAM: u8 = 0x5C;
+    pub const MAIN_RAM: u8 = 0x5F;
+    pub const LOWER_RAM: u8 = 0xE2;
+    pub const INTERRUPT_MASK: u8 = 0xE6;
+}
+
+/// The signals controlled by port 31. The others belong to the graphics.
+mod mode {
+    pub const N80_BASIC_ROM: u8 = 1 << 0;
+    pub const LOWER_RAM: u8 = 1 << 1;
+}
+
+/// The signals controlled by port E2.
+mod lower_ram {
+    pub const READ: u8 = 1 << 0;
+    pub const WRITE: u8 = 1 << 4;
+}
+
+/// The bits of port E6. Bit 0 belongs to the interrupt controller.
+mod interrupt_mask {
+    pub const VERTICAL_RETRACE: u8 = 1 << 1;
+    pub const SERIAL: u8 = 1 << 2;
+}
+
+/// The levels of the interrupts, 0 for the highest.
+mod level {
+    pub const SERIAL: u8 = 0;
+    pub const VERTICAL_RETRACE: u8 = 1;
+}
+
+/// The version of BASIC that the machine starts with, which DIP switch 8 selects (UM appendix 3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Basic {
+    /// N80-BASIC, with the switch off.
+    #[default]
+    N80,
+    /// N-BASIC, with the switch on.
+    N,
+}
+
+/// The hardware of a PC-8001mkII that stays the same while it runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Configuration {
+    pub basic: Basic,
+    /// Whether all reads from memory have a WAIT state, for slow ROMs, instead of opcode fetches only. This is DIP
+    /// switch 2.
+    pub has_memory_wait: bool,
+}
+
+/// The circuits that the PC-8001mkII adds to those of the PC-8001.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub(super) struct Mk2 {
+    basic: Basic,
+    pub has_memory_wait: bool,
+    /// The contents of the expansion ROM, which are empty without one.
+    #[cfg_attr(feature = "state", serde(skip))]
+    pub expansion_rom: Vec<u8>,
+    lower_ram: Vec<u8>,
+    graphics_ram: Vec<u8>,
+    /// The last values written to ports 31, E2 and E6.
+    mode: u8,
+    lower_ram_access: u8,
+    interrupt_mask: u8,
+    is_graphics_ram_selected: bool,
+    interrupts: InterruptController,
+    was_vertical_retrace: bool,
+    /// The flip-flop that holds the interrupt of the vertical retrace until it is acknowledged.
+    is_retrace_requesting: bool,
+    pub disk_port: DiskPort,
+}
+
+impl Mk2 {
+    pub fn new(configuration: Configuration) -> Self {
+        Self {
+            basic: configuration.basic,
+            has_memory_wait: configuration.has_memory_wait,
+            expansion_rom: Vec::new(),
+            lower_ram: vec![0; LOWER_RAM_SIZE],
+            graphics_ram: vec![0; GRAPHICS_RAM_SIZE],
+            mode: 0,
+            lower_ram_access: lower_ram::WRITE,
+            interrupt_mask: 0,
+            is_graphics_ram_selected: false,
+            interrupts: InterruptController::new(1, 2),
+            was_vertical_retrace: false,
+            is_retrace_requesting: false,
+            disk_port: DiskPort::default(),
+        }
+    }
+
+    /// Returns the value of a byte if these circuits hold the memory at its address, or `None` if the rest of the board
+    /// does.
+    ///
+    /// Like [`Self::write`], it is not inlined, as this slows down the PC-8001 by 1 to 2%.
+    #[inline(never)]
+    pub fn read(&self, address: u16) -> Option<u8> {
+        let offset = usize::from(address);
+        if offset < LOWER_RAM_SIZE {
+            if self.lower_ram_access & lower_ram::READ != 0 || self.mode & mode::LOWER_RAM != 0 {
+                return Some(self.lower_ram[offset]);
+            }
+            if address >= EXPANSION_ROM && self.mode & mode::N80_BASIC_ROM == 0 {
+                let offset = usize::from(address - EXPANSION_ROM);
+                return Some(self.expansion_rom.get(offset).copied().unwrap_or(FLOATING_BUS));
+            }
+            return None;
+        }
+        if self.is_graphics_ram_selected {
+            self.graphics_ram.get(offset - LOWER_RAM_SIZE).copied()
+        } else {
+            None
+        }
+    }
+
+    /// Writes a byte if these circuits hold the memory at its address, and returns whether they do.
+    #[inline(never)]
+    pub fn write(&mut self, address: u16, value: u8) -> bool {
+        let offset = usize::from(address);
+        if offset < LOWER_RAM_SIZE {
+            if self.lower_ram_access & lower_ram::WRITE != 0 || self.mode & mode::LOWER_RAM != 0 {
+                self.lower_ram[offset] = value;
+            }
+            return true;
+        }
+        match self.graphics_ram.get_mut(offset - LOWER_RAM_SIZE) {
+            Some(byte) if self.is_graphics_ram_selected => {
+                *byte = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Updates the circuits after an edge of the CPU clock, given the state of the bus after it and after the previous
+    /// one, and the outputs of the CRT controller and of the USART that request interrupts. Returns the signals that
+    /// they drive.
+    pub fn clock_edge(
+        &mut self,
+        bus: &BusOutputs,
+        previous: &BusOutputs,
+        is_vertical_retrace: bool,
+        rxrdy: bool,
+    ) -> BusInputs {
+        if bus.reset {
+            self.mode = 0;
+            self.lower_ram_access = lower_ram::WRITE;
+            self.interrupt_mask = 0;
+            self.is_graphics_ram_selected = false;
+        }
+        match bus.cpu.ended_io_write(&previous.cpu) {
+            Some((port::MODE, data)) => self.mode = data,
+            Some((port::GRAPHICS_RAM, _)) => self.is_graphics_ram_selected = true,
+            Some((port::MAIN_RAM, _)) => self.is_graphics_ram_selected = false,
+            Some((port::LOWER_RAM, data)) => self.lower_ram_access = data,
+            Some((port::INTERRUPT_MASK, data)) => self.interrupt_mask = data,
+            _ => {}
+        }
+
+        let data = match bus.cpu.port() {
+            _ if !bus.cpu.is_io_read() => None,
+            // Bits 0 to 5 are those of DIP switches 8 to 3, which are 0 when they are on. Only switch 8 has a use. The
+            // last two bits are inputs of the general-purpose connector, and read as 1 when nothing is connected
+            // (K2 pp. 175-177).
+            address if address & 0xF0 == port::SWITCHES => Some(!u8::from(self.basic == Basic::N)),
+            port::LOWER_RAM => {
+                Some(!(self.lower_ram_access & (lower_ram::READ | lower_ram::WRITE)))
+            }
+            _ => None,
+        };
+        let data = data.or(self.disk_port.clock_edge(bus, previous));
+
+        let is_serial_enabled = self.interrupt_mask & interrupt_mask::SERIAL != 0;
+        let is_retrace_enabled = self.interrupt_mask & interrupt_mask::VERTICAL_RETRACE != 0;
+        self.is_retrace_requesting |= is_vertical_retrace && !self.was_vertical_retrace;
+        self.is_retrace_requesting &= is_retrace_enabled;
+        self.was_vertical_retrace = is_vertical_retrace;
+        let levels = u8::from(is_serial_enabled && rxrdy) << level::SERIAL
+            | u8::from(self.is_retrace_requesting) << level::VERTICAL_RETRACE;
+        let (vector, int) = self.interrupts.clock_edge(bus, previous, levels);
+        if vector == Some(level::VERTICAL_RETRACE << 1) {
+            self.is_retrace_requesting = false;
+        }
+
+        BusInputs {
+            data: vector.or(data),
+            int,
+            exton: self.disk_port.disk_unit.is_some(),
+            ..BusInputs::default()
+        }
+    }
+}
