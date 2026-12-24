@@ -69,6 +69,15 @@ impl AppWindow {
     ) -> Result<Self, Box<dyn Error>> {
         let Graphics { context, painter, .. } = graphics;
         let id = kind.map_or(ViewportId::ROOT, SecondaryWindow::id);
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::{IconExtWindows, WindowExtWindows};
+            use winit::window::Icon;
+            let icon = |size| Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok();
+            window.set_window_icon(icon((16.0 * window.scale_factor()).round() as u32));
+            // The taskbar shows icons at 24x24 unless the screen is scaled. Halving this size keeps the dots sharp.
+            window.set_taskbar_icon(icon(48));
+        }
         let window = Arc::new(window);
         pollster::block_on(painter.set_window(id, Some(window.clone())))?;
         let mut state = egui_winit::State::new(
