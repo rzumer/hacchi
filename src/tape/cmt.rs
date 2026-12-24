@@ -60,10 +60,10 @@ impl Tape {
     }
 
     /// Writes the tape as a CMT image, which is made of the bytes recorded on it, without the tones and silences in
-    /// between.
+    /// between. Their rate is lost, as those of a CMT image are read at 600 baud.
     pub fn to_cmt(&self) -> Vec<u8> {
         let data = self.areas().into_iter().filter_map(|area| match area {
-            Area::Data(bytes) => Some(bytes),
+            Area::Data(bytes) | Area::FastData(bytes) => Some(bytes),
             _ => None,
         });
         data.flatten().collect()

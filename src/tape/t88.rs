@@ -14,7 +14,7 @@ pub enum T88Error {
     Header,
     /// A tag goes past the end of the image, or is shorter than its type requires.
     Truncated,
-    /// The data is recorded in a way that the PC-8001 cannot read: only 600 baud, 8 bits without parity are supported.
+    /// The data does not have 8 bits without parity, which is how BASIC records it.
     Unsupported,
     /// The tape lasts for more than 90 minutes.
     TooLong,
@@ -25,9 +25,7 @@ impl fmt::Display for T88Error {
         f.write_str(match self {
             T88Error::Header => "it is not a T88 image",
             T88Error::Truncated => "it is incomplete",
-            T88Error::Unsupported => {
-                "its data is not recorded at 600 baud with 8 bits and no parity"
-            }
+            T88Error::Unsupported => "its data is not recorded with 8 bits and no parity",
             T88Error::TooLong => "it lasts for more than 90 minutes",
         })
     }
@@ -44,8 +42,10 @@ const SPACE: u16 = 0x0102;
 const MARK: u16 = 0x0103;
 /// The type of data at 600 baud, with 8 bits, no parity and 2 stop bits.
 const DATA_TYPE: u16 = 0x00CC;
-/// The bits of the data type that matter: the rate, the length of the bytes and the parity.
-const DATA_TYPE_MASK: u16 = 0x011C;
+/// The bit of the data type that is set at 1200 baud.
+const FAST: u16 = 0x0100;
+/// The bits of the data type that must be the same: the length of the bytes and the parity.
+const DATA_TYPE_MASK: u16 = 0x001C;
 const MAX_BYTES: usize = 32768;
 
 /// Returns whether a file is a T88 image, according to the text of its header. The zero that ends the header is left
@@ -73,12 +73,17 @@ impl Tape {
                 SPACE => Area::Space(u32_at(4)?),
                 MARK => Area::Mark(u32_at(4)?),
                 DATA => {
-                    if u16_at(10)? & DATA_TYPE_MASK != DATA_TYPE & DATA_TYPE_MASK {
+                    let data_type = u16_at(10)?;
+                    if data_type & DATA_TYPE_MASK != DATA_TYPE & DATA_TYPE_MASK {
                         return Err(T88Error::Unsupported);
                     }
                     let length = usize::from(u16_at(8)?);
                     let bytes = data.get(12..12 + length).ok_or(T88Error::Truncated)?;
-                    Area::Data(bytes.to_vec())
+                    if data_type & FAST != 0 {
+                        Area::FastData(bytes.to_vec())
+                    } else {
+                        Area::Data(bytes.to_vec())
+                    }
                 }
                 // Other tags are to be skipped, as the format may be extended.
                 _ => continue,
@@ -119,15 +124,19 @@ impl Tape {
                 Area::Blank(_) => tag(BLANK, &times),
                 Area::Space(_) => tag(SPACE, &times),
                 Area::Mark(_) => tag(MARK, &times),
-                Area::Data(bytes) => {
+                Area::Data(ref bytes) | Area::FastData(ref bytes) => {
+                    let (data_type, byte_ticks) = match area {
+                        Area::FastData(_) => (DATA_TYPE | FAST, Self::FAST_BYTE_TICKS),
+                        _ => (DATA_TYPE, Self::BYTE_TICKS),
+                    };
                     let mut start = time;
                     for bytes in bytes.chunks(MAX_BYTES) {
-                        let ticks = (bytes.len() * Self::BYTE_TICKS) as u32;
+                        let ticks = (bytes.len() * byte_ticks) as u32;
                         let header = [
                             &start.to_le_bytes()[..],
                             &ticks.to_le_bytes(),
                             &(bytes.len() as u16).to_le_bytes(),
-                            &DATA_TYPE.to_le_bytes(),
+                            &data_type.to_le_bytes(),
                         ];
                         tag(DATA, &[&header.concat(), bytes].concat());
                         start += ticks;
@@ -164,18 +173,18 @@ mod tests {
         let image = Tape::from_areas(&areas()).to_t88();
         assert_same_areas(&areas(), &Tape::from_t88(&image).unwrap().areas());
 
-        // The example of the specification, but for the rate: "ABCDEF" from the fifth second.
+        // The example of the specification: "ABCDEF" from the fifth second, at 1200 baud.
         let example = [
             HEADER,
             &[
-                0x01, 0x01, 0x12, 0x00, 0xC0, 0x5D, 0x00, 0x00, 0x10, 0x02, 0x00, 0x00, 0x06, 0x00,
-                0xCC, 0x00,
+                0x01, 0x01, 0x12, 0x00, 0xC0, 0x5D, 0x00, 0x00, 0x08, 0x01, 0x00, 0x00, 0x06, 0x00,
+                0xCC, 0x01,
             ],
             b"ABCDEF",
             &[0x00, 0x00, 0x00, 0x00],
         ]
         .concat();
-        let expected = [Area::Blank(24000), Area::Data(b"ABCDEF".to_vec())];
+        let expected = [Area::Blank(24000), Area::FastData(b"ABCDEF".to_vec())];
         assert_eq!(Ok(Tape::from_areas(&expected)), Tape::from_t88(&example));
     }
 
@@ -196,10 +205,10 @@ mod tests {
         assert_eq!(Err(T88Error::Header), Tape::from_t88(b"PC-8801 Tape Image"));
         let image = Tape::from_areas(&areas()).to_t88();
         assert_eq!(Err(T88Error::Truncated), Tape::from_t88(&image[..image.len() - 1]));
-        // Data at 1200 baud, which is a rate of the PC-8801.
+        // Data with parity.
         let mut image = image;
         let data_type = image.windows(2).position(|bytes| bytes == [0xCC, 0x00]).unwrap();
-        image[data_type + 1] = 0x01;
+        image[data_type] |= 0x10;
         assert_eq!(Err(T88Error::Unsupported), Tape::from_t88(&image));
 
         // Tags whose start or duration is damaged.

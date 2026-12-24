@@ -58,6 +58,8 @@ enum Area {
     Mark(u32),
     /// Bytes, each with one start bit, 8 data bits and 2 stop bits at 600 baud, which is how the PC-8001 records them.
     Data(Vec<u8>),
+    /// Bytes in the same format at 1200 baud, which is the other rate of the PC-8001mkII.
+    FastData(Vec<u8>),
 }
 
 impl Tape {
@@ -73,6 +75,9 @@ impl Tape {
     /// The number of ticks in a bit at 600 baud, and in a byte with its start bit and 2 stop bits.
     const BIT_TICKS: usize = 8;
     const BYTE_TICKS: usize = 11 * Self::BIT_TICKS;
+    /// The same at 1200 baud.
+    const FAST_BIT_TICKS: usize = 4;
+    const FAST_BYTE_TICKS: usize = 11 * Self::FAST_BIT_TICKS;
 
     /// Reads a file of any of the supported formats. T88 images and WAV files have a header, and any other file is
     /// taken for a CMT image, which does not.
@@ -119,12 +124,15 @@ impl Tape {
                 Area::Mark(length) => {
                     ticks.extend(std::iter::repeat_n(Some(true), *length as usize))
                 }
-                Area::Data(bytes) => {
+                Area::Data(bytes) | Area::FastData(bytes) => {
+                    let is_fast = matches!(area, Area::FastData(_));
+                    let bit_ticks = if is_fast { Self::FAST_BIT_TICKS } else { Self::BIT_TICKS };
                     for byte in bytes {
                         // The start bit, the data bits from the lowest one, and 2 stop bits.
                         let frame = u16::from(*byte) << 1 | 0b11 << 9;
                         let bits = (0..11).map(|bit| frame >> bit & 1 != 0);
-                        ticks.extend(bits.flat_map(|bit| [Some(bit); Self::BIT_TICKS]));
+                        ticks
+                            .extend(bits.flat_map(|bit| std::iter::repeat_n(Some(bit), bit_ticks)));
                     }
                 }
             }
@@ -157,9 +165,17 @@ impl Tape {
     /// periods per tick. An interval of less than 24 periods is a 1, and a longer one is a 0. The receive clock of the
     /// 8251 is derived from this counter, with a cycle every 8 periods, so it follows the speed of the tape. An interval
     /// of 64 periods or more is silence.
+    ///
+    /// Both rates have the same tones, so nothing but the bytes tells them apart. Those at 1200 baud soon lack a stop
+    /// bit when they are read at 600 baud, and the other way around. A series of bytes is therefore at 1200 baud if it
+    /// goes on for longer at this rate.
     fn areas(&self) -> Vec<Area> {
         const COUNTER_PERIOD: u64 = Tape::TICK / 16;
         const BIT_CLOCKS: usize = 2 * Tape::BIT_TICKS;
+        const FAST_BIT_CLOCKS: usize = 2 * Tape::FAST_BIT_TICKS;
+        /// The shortest series of bytes that is taken for data at 1200 baud, as noise can look like a few bytes. The
+        /// shortest one in the images of six tapes of the PC-8801 has 9 bytes, noise aside.
+        const MIN_FAST_BYTES: usize = 8;
 
         // The tone during each cycle of the receive clock, if there is one, and whether the 8251 receives a 1 then. The
         // length of an interval is only known at its end, so the 8251 receives its data during the next one.
@@ -193,6 +209,18 @@ impl Tape {
             let delay = data[position..].iter().take_while(|is_mark| **is_mark).count();
             let middle = |bit: usize| position + delay + bit * BIT_CLOCKS + BIT_CLOCKS / 2;
             let is_mark = |bit: usize| data.get(middle(bit)) == Some(&true);
+            // The rate does not change in the middle of a series of bytes.
+            if is_start && !matches!(areas.last(), Some(Area::Data(_))) {
+                let (_, slow_end) = read_series(&tones, &data, position, BIT_CLOCKS);
+                let (bytes, end) = read_series(&tones, &data, position, FAST_BIT_CLOCKS);
+                // The last byte does not count, as it can be made of the end of one at 600 baud and of the tone after
+                // it.
+                if bytes.len() >= MIN_FAST_BYTES && end > slow_end + 11 * FAST_BIT_CLOCKS {
+                    areas.push(Area::FastData(bytes));
+                    position = end;
+                    continue;
+                }
+            }
             if is_start && !is_mark(0) && is_mark(9) {
                 let byte = (0..8).fold(0, |byte, bit| byte | u8::from(is_mark(bit + 1)) << bit);
                 match areas.last_mut() {
@@ -223,12 +251,41 @@ impl Tape {
     }
 }
 
+/// Reads the bytes that follow each other from a start bit, given the tone and the data that the 8251 receives during
+/// each cycle of a clock, and the number of cycles in a bit. Returns the bytes and the position of their end.
+fn read_series(
+    tones: &[Option<bool>],
+    data: &[bool],
+    mut position: usize,
+    bit_clocks: usize,
+) -> (Vec<u8>, usize) {
+    let mut bytes = vec![];
+    while tones.get(position) == Some(&Some(false)) {
+        let delay = data[position..].iter().take_while(|is_mark| **is_mark).count();
+        let middle = |bit: usize| position + delay + bit * bit_clocks + bit_clocks / 2;
+        let is_mark = |bit: usize| data.get(middle(bit)) == Some(&true);
+        if is_mark(0) || !is_mark(9) {
+            break;
+        }
+        bytes.push((0..8).fold(0, |byte, bit| byte | u8::from(is_mark(bit + 1)) << bit));
+        // The next start bit can come a little before or after the end of the second stop bit.
+        let mut stop_bits = tones.iter().skip(middle(9)).take(2 * bit_clocks);
+        position = match stop_bits.position(|tone| *tone != Some(true)) {
+            Some(length) => middle(9) + length,
+            None => position + 11 * bit_clocks,
+        };
+    }
+
+    (bytes, position)
+}
+
 impl Area {
     /// Returns the duration of the area in ticks.
     fn ticks(&self) -> u32 {
         match self {
             Area::Blank(ticks) | Area::Space(ticks) | Area::Mark(ticks) => *ticks,
             Area::Data(bytes) => (bytes.len() * Tape::BYTE_TICKS) as u32,
+            Area::FastData(bytes) => (bytes.len() * Tape::FAST_BYTE_TICKS) as u32,
         }
     }
 }
@@ -439,7 +496,8 @@ mod tests {
         assert_eq!(expected.len(), areas.len(), "{areas:?}");
         for (expected, area) in expected.iter().zip(areas) {
             match (expected, area) {
-                (Area::Data(expected), Area::Data(bytes)) => assert_eq!(expected, bytes),
+                (Area::Data(expected), Area::Data(bytes))
+                | (Area::FastData(expected), Area::FastData(bytes)) => assert_eq!(expected, bytes),
                 _ => {
                     assert_eq!(
                         std::mem::discriminant(expected),
@@ -452,6 +510,26 @@ mod tests {
         }
         let duration = |areas: &[Area]| areas.iter().map(Area::ticks).sum::<u32>();
         assert_eq!(duration(expected), duration(areas));
+    }
+
+    /// Data at 1200 baud is told apart from data at 600 baud, whatever the bytes are.
+    #[test]
+    fn rates() {
+        let all: Vec<u8> = (0..=255).collect();
+        for bytes in [vec![0x00; 20], vec![0xFF; 20], vec![0x55; 20], vec![0xD3; 9], all] {
+            let areas = [
+                Area::Space(400),
+                Area::Mark(100),
+                Area::FastData(bytes.clone()),
+                Area::Mark(100),
+                Area::Data(bytes.clone()),
+                Area::Mark(100),
+            ];
+            let tape = Tape::from_areas(&areas);
+            assert_same_areas(&areas, &tape.areas());
+            assert_same_areas(&areas, &Tape::from_t88(&tape.to_t88()).unwrap().areas());
+            assert_eq!(bytes.repeat(2), tape.to_cmt());
+        }
     }
 
     /// The areas that make a signal are found again in it.
