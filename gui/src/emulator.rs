@@ -1254,7 +1254,7 @@ mod tests {
         let drive_state = drive(&mut emulator, 0);
         drive_state.set_motor(true);
         for _ in 0..drive_state.revolution() {
-            let position = drive_state.position(Density::Mfm).unwrap();
+            let position = drive_state.position(0, Density::Mfm).unwrap();
             drive_state.write(0, Density::Mfm, written.bytes[position]);
             drive_state.tick();
         }

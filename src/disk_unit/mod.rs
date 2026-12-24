@@ -235,8 +235,8 @@ impl DriveSet for UnitDrives {
             self.step_pulses.push_back(StepPulse { drive: index, is_inward, time: self.time });
         }
     }
-    fn position(&self, unit: u8, density: Density) -> Option<usize> {
-        self.get(unit).and_then(|drive| drive.position(density))
+    fn position(&self, unit: u8, head: u8, density: Density) -> Option<usize> {
+        self.get(unit).and_then(|drive| drive.position(head, density))
     }
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
         self.get(unit).and_then(|drive| drive.read(head, density)).map(|(_, byte)| byte)

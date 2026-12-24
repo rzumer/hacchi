@@ -200,7 +200,8 @@ impl Upd765a {
                         _ => Stage::IdMark(0),
                     };
                     execution.was_index = drives.index(execution.unit);
-                    execution.position = drives.position(execution.unit, execution.density);
+                    execution.position =
+                        drives.position(execution.unit, execution.head, execution.density);
                 }
                 self.phase = Phase::Execution(Box::new(execution));
                 return;
@@ -223,7 +224,7 @@ impl Upd765a {
         }
         execution.was_index = index;
 
-        let position = drives.position(execution.unit, execution.density);
+        let position = drives.position(execution.unit, execution.head, execution.density);
         if position != execution.position {
             execution.position = position;
             if position.is_some() && !self.on_byte(&mut execution, drives) {

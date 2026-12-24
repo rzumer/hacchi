@@ -48,8 +48,8 @@ pub trait DriveSet {
     fn is_two_sided(&self, unit: u8) -> bool;
     /// Sends a step pulse to a drive, towards the center of the disk if `is_inward`.
     fn step(&mut self, unit: u8, is_inward: bool);
-    /// Returns the position of the byte cell under the heads of a drive, at the given density, while its disk turns.
-    fn position(&self, unit: u8, density: Density) -> Option<usize>;
+    /// Returns the position of the byte cell under a head, at the given density, while the disk turns.
+    fn position(&self, unit: u8, head: u8, density: Density) -> Option<usize>;
     /// Returns the byte under a head, if its track is formatted with the given density.
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte>;
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte);

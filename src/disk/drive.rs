@@ -174,9 +174,10 @@ impl Drive {
         self.revolution
     }
 
-    /// Returns the position of the byte cell under the head on a track of the given density, while the disk turns.
-    pub fn position(&self, density: Density) -> Option<usize> {
-        (self.is_motor_on && self.disk.is_some()).then(|| self.position_in(density.track_length()))
+    /// Returns the position of the byte cell under the given head, at the given density, while the disk turns.
+    pub fn position(&self, head: u8, density: Density) -> Option<usize> {
+        (self.is_motor_on && self.disk.is_some())
+            .then(|| self.position_in(self.track_length(head, density)))
     }
 
     /// Returns the track under the given head, if the drive has that head and the track is formatted.
@@ -194,9 +195,10 @@ impl Drive {
     }
 
     /// Records a byte under the given head with the given density, which formats the track again if it had another one.
+    /// Otherwise, the track keeps its length, although formatting it again would give it the nominal one.
     pub fn write(&mut self, head: u8, density: Density, byte: TrackByte) {
+        let position = self.position_in(self.track_length(head, density));
         let (cylinder, length) = (self.cylinder, density.track_length());
-        let position = self.position_in(length);
         let Some(disk) =
             self.disk.as_mut().filter(|disk| !disk.is_write_protected && head < self.heads)
         else {
@@ -213,6 +215,12 @@ impl Drive {
         }
         track.bytes[position] = byte;
         self.is_modified = true;
+    }
+
+    /// Returns the length of the track under the given head, or that of a new one if it has another density.
+    fn track_length(&self, head: u8, density: Density) -> usize {
+        let track = self.track(head).filter(|track| track.density == density);
+        track.map_or(density.track_length(), |track| track.bytes.len())
     }
 
     /// Returns the position of the byte under the head on a track of the given length.
