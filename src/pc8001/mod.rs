@@ -19,6 +19,7 @@ mod clock;
 mod expansion;
 mod keyboard;
 mod memory;
+mod mk2;
 mod pcg;
 mod plotter;
 mod reset;
@@ -43,6 +44,7 @@ pub use expansion::{
     PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
+pub use mk2::{Basic, Configuration as Mk2Configuration};
 pub use plotter::PlotterPort;
 use plotter::PrinterPortDevice;
 pub use serial::SerialRate;
@@ -112,11 +114,32 @@ pub struct Configuration {
     pub pcg: Option<Voices>,
 }
 
-/// A NEC PC-8001.
+/// The model of a machine, with its configuration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Model {
+    Pc8001(Configuration),
+    /// A PC-8001mkII, whose ROM of 32 KB fills all sockets.
+    Pc8001Mk2(Mk2Configuration),
+}
+
+impl From<Configuration> for Model {
+    fn from(configuration: Configuration) -> Self {
+        Model::Pc8001(configuration)
+    }
+}
+
+impl From<Mk2Configuration> for Model {
+    fn from(configuration: Mk2Configuration) -> Self {
+        Model::Pc8001Mk2(configuration)
+    }
+}
+
+/// A NEC PC-8001 or PC-8001mkII.
 pub struct Pc8001 {
     cpu: Z80,
     board: Board,
-    configuration: Configuration,
+    model: Model,
 }
 
 impl Pc8001 {
@@ -135,22 +158,22 @@ impl Pc8001 {
         Self::with_configuration(roms, characters, Configuration::default())
     }
 
-    /// Returns a machine that was just powered on, like [`Self::new`], with what the given configuration calls for.
+    /// Returns a machine with the given configuration that was just powered on, like [`Self::new`].
     pub fn with_configuration(
         roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS],
         characters: &[u8; CHARACTER_ROM_SIZE],
-        configuration: Configuration,
+        configuration: impl Into<Model>,
     ) -> Self {
+        let model = configuration.into();
         let mut cpu = Z80::default();
         cpu.variant = Z80Variant::NEC;
         cpu.power_on();
 
-        Self { cpu, board: Board::new(roms, characters, configuration), configuration }
+        Self { cpu, board: Board::new(roms, characters, model), model }
     }
 
-    /// Returns the configuration that the machine was made with.
-    pub fn configuration(&self) -> Configuration {
-        self.configuration
+    pub fn model(&self) -> Model {
+        self.model
     }
 
     /// Runs the machine for the duration of a CPU instruction or interrupt response, or of a reset from start to end.
@@ -175,7 +198,7 @@ impl Pc8001 {
         let state = (
             STATE_HEADER,
             self.board.rom_checksum(),
-            self.configuration,
+            self.model,
             self.board.ram(),
             &self.cpu,
             &self.board,
@@ -191,18 +214,18 @@ impl Pc8001 {
     /// it may be refused.
     #[cfg(feature = "state")]
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
-        type State = ([u8; 8], u64, Configuration, Vec<u8>, Z80, Board);
+        type State = ([u8; 8], u64, Model, Vec<u8>, Z80, Board);
 
         let header = state.get(..STATE_HEADER.len());
         if header != Some(&STATE_HEADER[..]) {
             return Err(StateError::Format);
         }
-        let (_, rom_checksum, configuration, ram, cpu, board): State =
+        let (_, rom_checksum, model, ram, cpu, board): State =
             postcard::from_bytes(state).map_err(|_| StateError::Format)?;
         if rom_checksum != self.board.rom_checksum() {
             return Err(StateError::Roms);
         }
-        if configuration != self.configuration {
+        if model != self.model {
             return Err(StateError::Configuration);
         }
 
@@ -271,9 +294,15 @@ impl Pc8001 {
     /// Puts PROMs in the sockets of the expansion unit, with the given contents from the first socket. The sockets that
     /// they do not fill are left empty. A PC-8011 takes up to [`PC8011_PROM_AREA_SIZE`] bytes, and a PC-8012 or a
     /// PC-8013 up to [`PROM_SIZE`]. Nothing changes with a unit that has no such sockets.
+    ///
+    /// A PC-8001mkII has a socket for a ROM of up to [`ROM_SIZE`] bytes on its board, at the addresses of the last 8 KB
+    /// of its own ROM.
     pub fn set_expansion_proms(&mut self, contents: &[u8]) {
         if let Some(expansion) = &mut self.board.expansion {
             expansion.set_proms(contents);
+        } else if let Some(mk2) = &mut self.board.mk2 {
+            assert!(contents.len() <= ROM_SIZE, "the contents of the ROM are too large");
+            mk2.expansion_rom = contents.to_vec();
         }
     }
 

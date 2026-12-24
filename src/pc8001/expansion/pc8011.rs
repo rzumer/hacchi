@@ -254,7 +254,7 @@ impl Pc8011 {
         assert!(memory_packs <= MAX_MEMORY_PACKS, "a PC-8011 takes two memory packs");
         Self {
             disk_port: DiskPort::default(),
-            interrupts: InterruptController::pc8011(),
+            interrupts: InterruptController::new(2, 2),
             ram: vec![0; memory_packs * MEMORY_PACK_SIZE],
             proms: Vec::new(),
             reset_mode,

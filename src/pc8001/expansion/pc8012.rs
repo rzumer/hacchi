@@ -55,7 +55,7 @@ impl Pc8012 {
             ram_cards: ram_cards.into_iter().map(RamCard::new).collect(),
             prom: Vec::new(),
             is_prom_enabled: false,
-            interrupts: InterruptController::pc8012(),
+            interrupts: InterruptController::new(1, 0),
         }
     }
 }

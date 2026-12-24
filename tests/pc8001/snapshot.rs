@@ -1,5 +1,6 @@
 //! Tests of snapshots in the N80 format.
 
+use super::mk2::MK2;
 use super::*;
 use hacchi::cpu::register::RegisterPairType::{HL, PC, SP};
 use hacchi::pc8001::SnapshotError;
@@ -63,7 +64,7 @@ fn prompt() {
     assert_eq!(0x1205, machine.cpu().registers[HL]);
 }
 
-/// A snapshot is refused if it has another size, or if the machine lacks RAM or N-BASIC.
+/// A snapshot is refused if it has another size, or if the machine lacks RAM or does not start with N-BASIC.
 #[test]
 fn errors() {
     let snapshot = snapshot(0x9000);
@@ -75,4 +76,6 @@ fn errors() {
     assert_eq!(Err(SnapshotError::Size), load(&START, Ram::Kb32, &[0; 0x8001]));
     assert_eq!(Err(SnapshotError::Ram), load(&START, Ram::Kb16, &snapshot));
     assert_eq!(Err(SnapshotError::NBasic), load(&[HALT], Ram::Kb32, &snapshot));
+    let mut mk2 = machine_with_configuration(&START, &[0; CHARACTER_ROM_SIZE], MK2);
+    assert_eq!(Err(SnapshotError::NBasic), mk2.load_snapshot(&snapshot));
 }

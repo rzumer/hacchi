@@ -2,6 +2,7 @@
 
 mod display;
 mod ieee488;
+mod mk2;
 mod n_basic;
 mod pcg;
 mod plotter;
@@ -12,8 +13,8 @@ mod state;
 mod timing;
 
 use hacchi::pc8001::{
-    Configuration, Expansion, Keyboard, Pc8001, Ram, CHARACTER_ROM_SIZE, CPU_FREQUENCY, ROM_SIZE,
-    ROM_SOCKETS,
+    Configuration, Expansion, Keyboard, Model, Pc8001, Ram, CHARACTER_ROM_SIZE, CPU_FREQUENCY,
+    ROM_SIZE, ROM_SOCKETS,
 };
 
 const CRTC_PARAMETER: u8 = 0x50;
@@ -43,7 +44,7 @@ fn machine_with_characters(program: &[u8], characters: &[u8; CHARACTER_ROM_SIZE]
 fn machine_with_configuration(
     program: &[u8],
     characters: &[u8; CHARACTER_ROM_SIZE],
-    configuration: Configuration,
+    configuration: impl Into<Model>,
 ) -> Pc8001 {
     let mut rom = [0; ROM_SIZE];
     rom[..program.len()].copy_from_slice(program);

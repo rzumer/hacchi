@@ -4,11 +4,12 @@ use super::clock::{Divider, VideoClock, CPU_EDGE};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::Keyboard;
 use super::memory::Memory;
+use super::mk2::Mk2;
 use super::plotter::PrinterPortDevice;
 use super::reset::ResetCircuit;
 use super::serial::SerialInterface;
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
-use super::{Configuration, ROM_SIZE, ROM_SOCKETS};
+use super::{Configuration, Model, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
 use crate::clock::Domain;
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
@@ -29,7 +30,7 @@ use crate::speaker::Speaker;
 /// does, the result is taken to be the AND of both. A low output wins, as LS-TTL outputs sink more current at a low
 /// level than they source at a high one: 24 mA against 2.6 mA for the 74LS367 that buffers the status of port 40
 /// (IC25), and against 15 mA for a 74LS245 (Texas Instruments, SN74LS367A and SN74LS245 data sheets).
-const FLOATING_BUS: u8 = 0xFF;
+pub(super) const FLOATING_BUS: u8 = 0xFF;
 
 /// The peripheral selected by an I/O address.
 ///
@@ -56,14 +57,16 @@ enum Port {
     Expansion,
 }
 
-impl From<u8> for Port {
-    fn from(address: u8) -> Self {
+impl Port {
+    /// Returns the port at an address. On the PC-8001mkII, the CRT controller is only at 50-57.
+    fn new(address: u8, is_mk2: bool) -> Self {
         match address >> 4 {
             0x0 => Port::Keyboard,
             0x1 => Port::PrinterData,
             0x2 => Port::Usart,
             0x3 => Port::Settings,
             0x4 => Port::Control,
+            0x5 if is_mk2 && address & 0x8 != 0 => Port::Expansion,
             0x5 => Port::Crtc,
             0x6 => Port::Dmac,
             _ => Port::Expansion,
@@ -142,8 +145,10 @@ pub(super) struct Board {
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
     pub printer_port: Option<PrinterPortDevice>,
-    /// The device on the expansion bus, the signals that the board sends it, and those that it drives.
+    /// The device on the expansion bus, or the additional circuits of a PC-8001mkII, which has slots instead. Both see
+    /// the same signals of the board and drive the same ones.
     pub expansion: Option<Unit>,
+    pub mk2: Option<Box<Mk2>>,
     bus_outputs: BusOutputs,
     bus_inputs: BusInputs,
 }
@@ -157,14 +162,21 @@ impl Board {
     pub fn new(
         roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS],
         characters: &[u8; CHARACTER_ROM_SIZE],
-        configuration: Configuration,
+        model: Model,
     ) -> Self {
+        let (pc8001, mk2) = match model {
+            Model::Pc8001(pc8001) => (pc8001, None),
+            Model::Pc8001Mk2(mk2) => (
+                Configuration { ram: Ram::Kb32, expansion: None, pcg: None },
+                Some(Box::new(Mk2::new(mk2))),
+            ),
+        };
         let mut board = Self {
-            memory: Memory::new(roms, configuration.ram),
+            memory: Memory::new(roms, pc8001.ram),
             dmac: dma::I8257::default(),
             crtc: crtc::Upd3301::default(),
             video: Video::new(characters),
-            pcg: configuration.pcg.map(|voices| Box::new(Pcg8100::new(voices))),
+            pcg: pc8001.pcg.map(|voices| Box::new(Pcg8100::new(voices))),
             monitor: Monitor::default(),
             serial: SerialInterface::default(),
             calendar: Domain::new(calendar::Upd1990::default()),
@@ -185,7 +197,8 @@ impl Board {
             control: 0,
             is_printer_waiting: false,
             printer_port: None,
-            expansion: configuration.expansion.map(Unit::new),
+            expansion: pc8001.expansion.map(Unit::new),
+            mk2,
             bus_outputs: BusOutputs::default(),
             bus_inputs: BusInputs::default(),
         };
@@ -233,7 +246,10 @@ impl Board {
                 pins.data.set(self.read_memory(self.cpu.address) & self.bus_data());
             }
         } else if pins.mreq.get() && pins.wr.get() {
-            self.memory.write(self.cpu.address, self.cpu.data);
+            let (address, data) = (self.cpu.address, self.cpu.data);
+            if !self.mk2.as_mut().is_some_and(|mk2| mk2.write(address, data)) {
+                self.memory.write(address, data);
+            }
         } else if self.cpu.is_io_read() {
             self.read_port(pins, !previous.is_io_read());
         } else if pins.iorq.get() && pins.m1.get() {
@@ -281,12 +297,12 @@ impl Board {
         pins.reset.set(self.reset.is_active());
     }
 
-    /// Updates the device on the expansion bus, if any, with the outputs of the CPU after the last clock edge, and returns
-    /// the signals that it drives.
+    /// Updates the device on the expansion bus or the additional circuits of a PC-8001mkII, if any, with the outputs of
+    /// the CPU after the last clock edge, and returns the signals that they drive.
     fn update_expansion(&mut self, pins: &PinSet) -> BusInputs {
-        let Some(expansion) = &mut self.expansion else {
+        if self.expansion.is_none() && self.mk2.is_none() {
             return BusInputs::default();
-        };
+        }
         let previous = self.bus_outputs;
         self.bus_outputs = BusOutputs {
             cpu: self.cpu,
@@ -295,7 +311,14 @@ impl Board {
             // SCLOCK is the first output of IC87 (p. 7).
             sclock: Divider::value(self.elapsed_edges / 2) & 1 != 0,
         };
-        let inputs = expansion.clock_edge(&self.bus_outputs, &previous);
+        let inputs = if let Some(expansion) = &mut self.expansion {
+            expansion.clock_edge(&self.bus_outputs, &previous)
+        } else if let Some(mk2) = &mut self.mk2 {
+            let (vrtc, rxrdy) = (self.crtc.outputs().vrtc, self.serial.usart.rxrdy());
+            mk2.clock_edge(&self.bus_outputs, &previous, vrtc, rxrdy)
+        } else {
+            BusInputs::default()
+        };
         self.bus_inputs = inputs;
         inputs
     }
@@ -316,8 +339,20 @@ impl Board {
         // next to it. Since the upper half of the address is then either the A or the B register, I/O reads also get
         // an additional WAIT state if it is lower than 80h. This follows from the schematic alone: no document
         // mentions it, and no measurement of an I/O cycle on a real PC-8001 was found.
-        let is_upper_half = self.cpu.address & 0x8000 != 0;
-        self.wait = !self.wait && self.cpu.rd && (self.cpu.m1 || !is_upper_half);
+        //
+        // The PC-8001mkII inserts one in opcode fetches, but not in other reads from memory, unless DIP switch 2 adds
+        // it for the sake of slow ROMs (UM p. 12-3). The durations of two programs on a real one confirm this, 54.23 s
+        // from RAM and 1930 s in BASIC, against 54.24 s and 1930.7 s here
+        // (<http://web.archive.org/web/20040705001521/http://cdlmaster.ld.infoseek.co.jp:80/data88/bench88.htm>, 1).
+        // With the switch on, opcode fetches are assumed to keep a single one, and I/O reads, which the manual does not
+        // mention, to have none in either case. Both were measured on a PC-8801FH at 4 MHz, which has the same switch
+        // and the same WAIT state in opcode fetches (<http://www7b.biglobe.ne.jp/~crazyunit/pc88.html>).
+        let has_wait_state = self.cpu.m1
+            || match &self.mk2 {
+                None => self.cpu.address & 0x8000 == 0,
+                Some(mk2) => mk2.has_memory_wait && self.cpu.mreq,
+            };
+        self.wait = !self.wait && self.cpu.rd && has_wait_state;
 
         self.dma_request = self.crtc.drq();
         // READY is always active.
@@ -394,7 +429,7 @@ impl Board {
     /// MSM82C51A-2).
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
         let address = self.cpu.address as u8;
-        let value = match Port::from(address) {
+        let value = match Port::new(address, self.mk2.is_some()) {
             Port::Keyboard => self.keyboard.read(address),
             Port::Control => self.status(),
             Port::Usart if is_starting => self.serial.usart.read(address),
@@ -409,7 +444,7 @@ impl Board {
     /// Applies the effects of an I/O read cycle that has just ended, given the outputs that the CPU had during it.
     fn end_port_read(&mut self, previous: &CpuOutputs) {
         let address = previous.port();
-        match Port::from(address) {
+        match Port::new(address, self.mk2.is_some()) {
             Port::Crtc => self.crtc.end_read(address),
             Port::Dmac => self.dmac.end_read(address),
             _ => {}
@@ -422,7 +457,7 @@ impl Board {
     /// follow the data bus for as long as it is active.
     fn write_port(&mut self, previous: &CpuOutputs) {
         if self.cpu.is_io_write() {
-            if Port::from(self.cpu.port()) == Port::PrinterData {
+            if Port::new(self.cpu.port(), self.mk2.is_some()) == Port::PrinterData {
                 self.printer_data = self.cpu.data;
                 self.update_calendar();
             }
@@ -431,8 +466,9 @@ impl Board {
         let Some((address, data)) = self.cpu.ended_io_write(previous) else {
             return;
         };
-        match Port::from(address) {
+        match Port::new(address, self.mk2.is_some()) {
             Port::Usart => self.serial.usart.write(address, data),
+            Port::Settings if self.mk2.is_some() && address & 1 != 0 => {}
             Port::Settings => {
                 self.settings = data;
                 self.serial.set_settings(data);
@@ -458,7 +494,8 @@ impl Board {
                 status::PRINTER_BUSY,
                 self.printer_port.as_ref().is_none_or(PrinterPortDevice::is_busy),
             ),
-            (status::PRINTER_WAITING, self.is_printer_waiting),
+            // The printer connector of the PC-8001mkII has no ACK pin, and leaves this bit unused (K2 p. 182).
+            (status::PRINTER_WAITING, self.is_printer_waiting || self.mk2.is_some()),
             (status::CARRIER, self.serial.carrier()),
             // A resistor pulls the line up when there is no expansion unit (p. 2).
             (status::EXPANSION, !self.bus_inputs.exton),
@@ -499,6 +536,9 @@ impl Board {
     ///
     /// A ROM socket is selected by A13 and A14 when A15 is low, unless the expansion bus disables it (IC8 and IC6, p. 4).
     pub fn read_memory(&self, address: u16) -> u8 {
+        if let Some(value) = self.mk2.as_ref().and_then(|mk2| mk2.read(address)) {
+            return value;
+        }
         let socket = usize::from(address >> 13);
         if self.bus_inputs.rom_disable.get(socket).copied().unwrap_or(false) {
             return FLOATING_BUS;
@@ -533,6 +573,9 @@ impl Board {
         if let Some(expansion) = &self.expansion {
             expansion.proms().iter().for_each(|byte| add(*byte));
         }
+        if let Some(mk2) = &self.mk2 {
+            mk2.expansion_rom.iter().for_each(|byte| add(*byte));
+        }
         if let Some(unit) = self.disk_unit() {
             unit.rom().iter().for_each(|byte| add(*byte));
         }
@@ -556,15 +599,21 @@ impl Board {
         if let (Some(expansion), Some(own)) = (&mut state.expansion, &self.expansion) {
             expansion.set_proms(own.proms());
         }
+        if let (Some(mk2), Some(own)) = (&mut state.mk2, &mut self.mk2) {
+            std::mem::swap(&mut mk2.expansion_rom, &mut own.expansion_rom);
+        }
         if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
             unit.restore(own);
         }
         *self = state;
     }
 
-    /// Returns the port for a mini disk unit of the unit on the expansion bus, if it has one.
+    /// Returns the port for a mini disk unit of a PC-8001mkII or of the unit on the expansion bus, if it has one.
     pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
-        self.expansion.as_mut().and_then(Unit::disk_port)
+        match &mut self.mk2 {
+            Some(mk2) => Some(&mut mk2.disk_port),
+            None => self.expansion.as_mut().and_then(Unit::disk_port),
+        }
     }
 
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
@@ -595,7 +644,7 @@ mod tests {
     /// holds the given value everywhere.
     fn board_with(inputs: BusInputs, rom: u8) -> Board {
         let roms = [Some(&[rom; ROM_SIZE]), None, None, None];
-        let mut board = Board::new(roms, &[0; CHARACTER_ROM_SIZE], Configuration::default());
+        let mut board = Board::new(roms, &[0; CHARACTER_ROM_SIZE], Configuration::default().into());
         board.expansion = Some(Unit::Test(Driver { inputs, outputs: Vec::new() }));
         board
     }

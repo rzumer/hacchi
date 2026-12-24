@@ -46,7 +46,7 @@ const TIMER_DIVISOR: u8 = 128;
 
 /// The interrupt controller of an expansion unit.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) struct InterruptController {
+pub struct InterruptController {
     chips: Vec<I8214>,
     /// The level of the real-time interrupt on the first chip, 0 for the highest.
     timer_level: u8,
@@ -64,17 +64,9 @@ pub(super) struct InterruptController {
 }
 
 impl InterruptController {
-    /// Returns the controller of the PC-8011, with two chips and the real-time interrupt on level 2.
-    pub fn pc8011() -> Self {
-        Self::new(2, 2)
-    }
-
-    /// Returns the controller of the PC-8012 and of the PC-8013, with a chip and the real-time interrupt on level 0.
-    pub fn pc8012() -> Self {
-        Self::new(1, 0)
-    }
-
-    fn new(chips: usize, timer_level: u8) -> Self {
+    /// Returns a controller with the given number of chips, and the real-time interrupt on the given level of the
+    /// first.
+    pub fn new(chips: usize, timer_level: u8) -> Self {
         Self {
             chips: vec![I8214::default(); chips],
             timer_level,

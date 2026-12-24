@@ -1,0 +1,208 @@
+//! Tests of what the PC-8001mkII has in addition to the PC-8001.
+
+use super::n_basic::{boot_with_configuration, read_screen, type_text};
+use super::ports::{interrupt_counter, run};
+use super::*;
+use hacchi::cpu::register::RegisterPairType;
+use hacchi::disk_unit::{self, Pc8031};
+use hacchi::pc8001::{Basic, Mk2Configuration};
+use hacchi::serial::SerialInputs;
+use test_case::test_case;
+
+pub const MK2: Mk2Configuration = Mk2Configuration { basic: Basic::N80, has_memory_wait: false };
+
+fn mk2(program: &[u8]) -> Pc8001 {
+    machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], MK2)
+}
+
+/// Port 31 selects what is at 6000-7FFF: the ROM of the machine, the expansion ROM or RAM. Port E2 lets the RAM be read
+/// and written separately, and has no effect while port 31 allows both.
+#[test]
+fn lower_memory() {
+    /// Selects the given values of ports 31 and E2, writes a byte to 6000, and returns what it reads from there with
+    /// other values of the ports.
+    fn read_after_write(write: [u8; 2], read: [u8; 2], expansion_rom: &[u8]) -> u8 {
+        let mut program = [0xF3, 0x31, 0x00, 0xE0].to_vec(); // DI; LD SP, 0xE000
+        program.extend([0x21, 0x40, 0x00, 0x11, 0x00, 0xC0, 0xD5, 0x01, 0x40, 0x00, 0xED, 0xB0]);
+        program.push(0xC9); // LD HL, 0x40; LD DE, 0xC000; PUSH DE; LD BC, 0x40; LDIR; RET
+        program.resize(0x40, 0);
+        program.extend([out(0x31, write[0]), out(0xE2, write[1])].concat());
+        program.extend([0x3E, 0x5A, 0x32, 0x00, 0x60]); // LD A, 0x5A; LD (0x6000), A
+        program.extend([out(0x31, read[0]), out(0xE2, read[1])].concat());
+        program.extend([0x3A, 0x00, 0x60, HALT]); // LD A, (0x6000)
+
+        let mut rom = [0; ROM_SIZE];
+        rom[..program.len()].copy_from_slice(&program);
+        let roms = [Some(&rom), None, None, Some(&[0x80; ROM_SIZE])];
+        let mut machine = Pc8001::with_configuration(roms, &[0; CHARACTER_ROM_SIZE], MK2);
+        machine.set_expansion_proms(expansion_rom);
+        run(&mut machine)
+    }
+
+    let expansion_rom = &[0x3C; ROM_SIZE];
+    #[rustfmt::skip]
+    let cases = [
+        ([0x00, 0x00], [0x01, 0x00], 0x80), // The ROM of the machine
+        ([0x00, 0x00], [0x00, 0x00], 0x3C), // The expansion ROM
+        ([0x01, 0x00], [0x01, 0x01], 0x00), // RAM that was not written
+        ([0x01, 0x10], [0x01, 0x01], 0x5A), // RAM through port E2
+        ([0x01, 0x10], [0x01, 0x10], 0x80), // RAM that is only written
+        ([0x02, 0x00], [0x02, 0x00], 0x5A), // RAM through port 31
+        ([0x02, 0x00], [0x00, 0x01], 0x5A), // The same RAM
+    ];
+    for (write, read, expected) in cases {
+        let value = read_after_write(write, read, expansion_rom);
+        assert_eq!(expected, value, "write {write:02X?}, read {read:02X?}");
+    }
+    assert_eq!(0xFF, read_after_write([0x00, 0x00], [0x00, 0x00], &[]));
+}
+
+/// Ports 5C and 5F choose the RAM at 8000-BFFF, and do not reach the CRT controller, whose ports they are on the
+/// PC-8001.
+#[test]
+fn graphics_ram() {
+    #[rustfmt::skip]
+    let program = [
+        0x21, 0xFF, 0xBF,       // LD HL, 0xBFFF
+        0x36, 0x12,             // LD (HL), 0x12
+        0xD3, 0x5C,             // OUT (0x5C), A
+        0x36, 0x34,             // LD (HL), 0x34
+        0x23,                   // INC HL
+        0x36, 0x56,             // LD (HL), 0x56
+        0x2B,                   // DEC HL
+        0xD3, 0x5F,             // OUT (0x5F), A
+        0x46,                   // LD B, (HL)
+        0xD3, 0x5C,             // OUT (0x5C), A
+        0x4E,                   // LD C, (HL)
+        HALT,
+    ];
+    let mut machine = mk2(&program);
+    run_until_halt(&mut machine);
+    assert_eq!(0x1234, machine.cpu().registers[RegisterPairType::BC]);
+    assert_eq!(0x56, machine.peek(0xC000));
+}
+
+/// Only opcode fetches have a WAIT state, whether from ROM or from RAM, unless the memory wait is on. It then adds one
+/// to the other reads from memory. Each instruction is given with its duration without WAIT states and with its number
+/// of WAIT states in each case.
+#[test_case(&[0x3E, 0x00], 7, [1, 2]; "LD A, n")]
+#[test_case(&[0x3A, 0x00, 0x00], 13, [1, 4]; "LD A, (nn) from ROM")]
+#[test_case(&[0x3A, 0x00, 0xC0], 13, [1, 4]; "LD A, (nn) from RAM")]
+#[test_case(&[0x32, 0x00, 0xC0], 13, [1, 3]; "LD (nn), A")]
+#[test_case(&[0xDB, 0x00], 11, [1, 2]; "IN A, (n)")]
+fn wait_states(instruction: &[u8], duration: u64, wait_states: [u64; 2]) {
+    for (has_memory_wait, wait_states) in [false, true].into_iter().zip(wait_states) {
+        let configuration = Mk2Configuration { has_memory_wait, ..MK2 };
+        let mut machine =
+            machine_with_configuration(instruction, &[0; CHARACTER_ROM_SIZE], configuration);
+        let start = machine.elapsed_cycles();
+        machine.step();
+        assert_eq!(duration + wait_states, machine.elapsed_cycles() - start);
+    }
+}
+
+/// DIP switch 8 is on for N-BASIC, which clears bit 0 of port 30. The other bits are those of switches that are off and
+/// of inputs without a connection.
+#[test_case(Basic::N80, 0xFF)]
+#[test_case(Basic::N, 0xFE)]
+fn switches(basic: Basic, expected: u8) {
+    let configuration = Mk2Configuration { basic, ..MK2 };
+    let mut machine =
+        machine_with_configuration(&[0xDB, 0x30, HALT], &[0; CHARACTER_ROM_SIZE], configuration);
+    assert_eq!(expected, run(&mut machine));
+}
+
+/// The DIP switches are read from any of ports 30-3F, whereas the CRT controller only answers at 50-57.
+#[test_case(0x31, 0xFE)]
+#[test_case(0x3F, 0xFE)]
+#[test_case(0x57, 0x00; "status of the CRT controller")]
+#[test_case(0x59, 0xFF)]
+fn repeated_ports_for_reads(port: u8, expected: u8) {
+    let configuration = Mk2Configuration { basic: Basic::N, ..MK2 };
+    let mut machine =
+        machine_with_configuration(&[0xDB, port, HALT], &[0; CHARACTER_ROM_SIZE], configuration);
+    assert_eq!(expected, run(&mut machine));
+}
+
+/// Port 30, whose bit 3 starts the motor of the tape, is repeated at even addresses for writes.
+#[test_case(0x33, false)]
+#[test_case(0x3E, true)]
+#[test_case(0x3F, false)]
+fn repeated_ports_for_writes(port: u8, expected: bool) {
+    let mut machine = mk2(&[&out(port, 0x08)[..], &[HALT]].concat());
+    run_until_halt(&mut machine);
+    assert_eq!(expected, machine.is_tape_motor_on());
+}
+
+/// The disk unit grounds EXTON on its connector, which clears bit 3 of port 40, unlike the expansion units of the
+/// PC-8001, which do it themselves.
+#[test]
+fn disk_unit_detection() {
+    let program = [0xDB, 0x40, HALT];
+    assert_eq!(0b1100_1111, run(&mut mk2(&program)));
+
+    let mut machine = mk2(&program);
+    let disk_unit = Pc8031::new(&[0; 0x800], disk_unit::Model::default(), false);
+    assert!(machine.connect_disk_unit(disk_unit).is_ok());
+    assert_eq!(0b1100_0111, run(&mut machine));
+}
+
+/// Returns the number of interrupts with the given vector in a tenth of a second, while the display runs, given the
+/// value of port E6. Their handler then writes `status` to port E4.
+fn count_interrupts(vector: u8, mask: u8, status: u8) -> u8 {
+    let mut setup = display_program(FORMAT_25_ROWS);
+    // The USART receives the byte that it sends, and nothing reads it.
+    setup.extend([out(0x30, 0x20), out(0x21, 0x4E), out(0x21, 0x37), out(0x20, 0x5A)].concat());
+    let (program, idle) = interrupt_counter(&setup, vector, mask, status);
+    let mut machine = mk2(&program);
+    while machine.cpu().registers[RegisterPairType::PC] != idle {
+        machine.step();
+    }
+    let start = machine.elapsed_cycles();
+    while machine.elapsed_cycles() - start < CPU_FREQUENCY / 10 {
+        machine.step();
+        let outputs = machine.serial_outputs();
+        machine.set_serial_inputs(SerialInputs { rxd: outputs.txd, ..SerialInputs::default() });
+    }
+    machine.peek(0xC100)
+}
+
+/// The real-time interrupt comes 600 times a second with vector 04, and that of the vertical retrace 62 times with
+/// vector 02. Each one has its own bit of port E6.
+#[test]
+fn interrupts() {
+    assert_eq!(60, count_interrupts(0x04, 0b001, 0xFF));
+    assert_eq!(6, count_interrupts(0x02, 0b010, 0xFF));
+    assert_eq!(0, count_interrupts(0x04, 0b000, 0xFF));
+}
+
+/// A byte that the USART has received asks for an interrupt with vector 00 until it is read. Its handler stops its
+/// level and those below, so that it is only taken once.
+#[test]
+fn serial_interrupt() {
+    assert_eq!(1, count_interrupts(0x00, 0b100, 0x00));
+}
+
+/// The interrupt of the vertical retrace comes when it begins.
+#[test]
+fn vertical_retrace_interrupt() {
+    let (program, _) = interrupt_counter(&display_program(FORMAT_25_ROWS), 0x02, 0b010, 0xFF);
+    let mut machine = mk2(&program);
+    while machine.peek(0xC100) == 0 {
+        machine.step();
+    }
+    assert!(machine.is_vertical_retrace());
+}
+
+/// The machine starts with N80-BASIC or with N-BASIC (User's Manual, p. 3-4).
+#[test_case(Basic::N80, "NEC N-80 BASIC Ver 1.0"; "N80-BASIC")]
+#[test_case(Basic::N, "NEC PC-8001 BASIC Ver 1.3"; "N-BASIC")]
+#[ignore]
+fn basic(basic: Basic, title: &str) {
+    let configuration = Mk2Configuration { basic, ..MK2 };
+    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], configuration);
+    type_text(&mut machine, "?6*7\n");
+    let screen = read_screen(&machine);
+    assert!(screen.contains(title), "unexpected screen:\n{screen}");
+    assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+}

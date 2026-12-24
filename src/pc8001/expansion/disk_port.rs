@@ -24,7 +24,7 @@ const PORTS: u8 = 0xFC;
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiskPort {
     ppi: I8255,
-    disk_unit: Option<Domain<Pc8031>>,
+    pub disk_unit: Option<Domain<Pc8031>>,
 }
 
 impl DiskPort {
