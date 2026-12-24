@@ -22,14 +22,15 @@
 //!   signal that disables it (ROMDS0) acts on the whole of 0000-1FFF. The unit is taken to drive it for the addresses
 //!   of the PROM only.
 //!
-//! Of the cards, only the PC-8012-02 is emulated. The interrupt controller is as well (see [`super::interrupts`]).
+//! Of the cards, only those that add RAM are emulated (see [`super::ram_card`]). The interrupt controller is as well
+//! (see [`super::interrupts`]).
 //!
 //! Both units ground EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198, which names
 //! the PC-8012). No schematic of either was found, so the 8255 of the disk port is taken to be selected as in the
 //! PC-8033.
 
 use super::interrupts::InterruptController;
-use super::ram_card::{RamCard, RamCardJumpers};
+use super::ram_card::{RamCard, RamCards};
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 
 /// The port that enables the PROM.
@@ -39,7 +40,7 @@ const PROM_PORT: u8 = 0xE7;
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8012 {
     pub(super) disk_port: DiskPort,
-    ram_cards: Vec<RamCard>,
+    ram_cards: RamCards,
     /// The contents of the PROM, which are empty if its socket is.
     #[cfg_attr(feature = "state", serde(skip))]
     pub(super) prom: Vec<u8>,
@@ -48,11 +49,11 @@ pub struct Pc8012 {
 }
 
 impl Pc8012 {
-    /// Returns a unit with PC-8012-02 cards that have the given jumpers.
-    pub fn new(ram_cards: impl IntoIterator<Item = RamCardJumpers>) -> Self {
+    /// Returns a unit with the given cards.
+    pub fn new(ram_cards: impl IntoIterator<Item = RamCard>) -> Self {
         Self {
             disk_port: DiskPort::default(),
-            ram_cards: ram_cards.into_iter().map(RamCard::new).collect(),
+            ram_cards: RamCards::new(ram_cards),
             prom: Vec::new(),
             is_prom_enabled: false,
             interrupts: InterruptController::new(1, 0),
@@ -62,15 +63,9 @@ impl Pc8012 {
 
 impl Device for Pc8012 {
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
-        // The cards and the 8255 share the data bus, where a low output wins.
-        let mut data = self.disk_port.clock_edge(bus, previous);
-        let mut is_rom_killed = false;
-        for card in &mut self.ram_cards {
-            if let Some(value) = card.clock_edge(bus, previous) {
-                data = Some(data.unwrap_or(0xFF) & value);
-            }
-            is_rom_killed |= card.is_rom_killed();
-        }
+        let card_data = self.ram_cards.clock_edge(bus, previous);
+        let mut data = self.disk_port.clock_edge(bus, previous).or(card_data);
+        let is_rom_killed = self.ram_cards.is_rom_killed();
 
         if let Some((PROM_PORT, data)) = bus.cpu.ended_io_write(&previous.cpu) {
             self.is_prom_enabled = data & 1 == 0;

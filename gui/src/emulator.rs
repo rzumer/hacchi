@@ -765,7 +765,7 @@ impl Emulator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expansion::{ExpansionUnit, IoUnitChoice};
+    use crate::expansion::{ExpansionUnit, RamCardChoice};
     use crate::machine::PrinterSwitch;
     use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
@@ -820,7 +820,7 @@ mod tests {
         let mut draft = emulator.settings_draft();
         draft.ram = Ram::Kb32;
         draft.expansion.unit = ExpansionUnit::Pc8013;
-        draft.expansion.pc8013 = IoUnitChoice { ram_cards: 3 };
+        draft.expansion.pc8013 = RamCardChoice { pc8012_02: 2, pc8801_02: 1 };
         draft.expansion.pc8011.memory_packs = 2;
         draft.pcg = Some(Voices::Three);
         draft.peripherals = Peripherals {

@@ -4,7 +4,7 @@ use crate::audio::Audio;
 use crate::cassette;
 use crate::disks;
 use crate::emulator::{Emulator, SNAPSHOT_EXTENSION, STATE_EXTENSION};
-use crate::expansion::{ExpansionUnit, IoUnitChoice};
+use crate::expansion::{ExpansionUnit, RamCardChoice};
 use crate::files;
 use crate::graphics;
 use crate::keyboard::HostKeyboard;
@@ -1174,8 +1174,8 @@ fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
             ui.indent("expansion unit", |ui| match unit {
                 ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
                 ExpansionUnit::Pc8011 => configure_pc8011(ui, draft),
-                ExpansionUnit::Pc8012 => configure_io_unit(ui, &mut draft.expansion.pc8012, 0),
-                ExpansionUnit::Pc8013 => configure_io_unit(ui, &mut draft.expansion.pc8013, 1),
+                ExpansionUnit::Pc8012 => configure_ram_cards(ui, &mut draft.expansion.pc8012, 0),
+                ExpansionUnit::Pc8013 => configure_ram_cards(ui, &mut draft.expansion.pc8013, 1),
             });
         }
     }
@@ -1250,14 +1250,21 @@ fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
     });
 }
 
-/// Shows the number of cards of a PC-8012 or a PC-8013, which is at least the given one. A card holds 32 KB in one of 4
-/// banks, so that 4 cards are the most that is of use, for 128 KB (パソコンPCシリーズ 8001・6001 ハンドブック, p. 76).
-fn configure_io_unit(ui: &mut Ui, choice: &mut IoUnitChoice, min: usize) {
-    ui.horizontal(|ui| {
-        ui.label("PC-8012-02 RAM cards");
-        let cards = min..=usize::from(RAM_CARD_BANKS);
-        ui.add(egui::DragValue::new(&mut choice.ram_cards).range(cards));
-        ui.weak(format!("{} KB of RAM", 32 * choice.ram_cards));
+/// Shows the numbers of RAM cards of a PC-8012 or a PC-8013, with at least the given number of PC-8012-02 cards. These
+/// hold 32 KB in one of 4 banks, so that 4 of them are the most that is of use (パソコンPCシリーズ 8001・6001 ハンドブック,
+/// p. 76).
+fn configure_ram_cards(ui: &mut Ui, choice: &mut RamCardChoice, min: usize) {
+    egui::Grid::new("RAM cards").num_columns(3).show(ui, |ui| {
+        let max = choice.max_pc8012_02();
+        for (label, size, count, range) in [
+            ("PC-8801-02 RAM cards", 128, &mut choice.pc8801_02, 0..=usize::from(RAM_CARD_BANKS)),
+            ("PC-8012-02 RAM cards", 32, &mut choice.pc8012_02, min..=max),
+        ] {
+            let label = ui.label(label);
+            ui.add(egui::DragValue::new(count).range(range)).labelled_by(label.id);
+            ui.weak(format!("{} KB", size * *count));
+            ui.end_row();
+        }
     });
 }
 
@@ -2026,10 +2033,10 @@ mod tests {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
         choose(&mut window, "PC-8013");
         window.get_by_label("PC-8012-02 RAM cards");
-        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8013.ram_cards = 2;
+        window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8013.pc8012_02 = 2;
         click(&mut window, "OK");
         let choice = window.state().emulator.settings_draft().expansion;
-        assert_eq!((ExpansionUnit::Pc8013, 2), (choice.unit, choice.pc8013.ram_cards));
+        assert_eq!((ExpansionUnit::Pc8013, 2), (choice.unit, choice.pc8013.pc8012_02));
 
         // The PC-8011 can only start with its PROMs once they have an image.
         choose(&mut window, "PC-8011");

@@ -11,7 +11,7 @@ use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001;
 use hacchi::pc8001::{
-    Basic, Mk2Configuration, Pc8011ResetMode, RamCardJumpers, SerialRate, CPU_FREQUENCY,
+    Basic, Mk2Configuration, Pc8011ResetMode, RamCard, RamCardJumpers, SerialRate, CPU_FREQUENCY,
     PC8012_SLOTS, SERIAL_CHANNELS,
 };
 use std::{env, fs};
@@ -831,7 +831,7 @@ fn read_screen_80(machine: &Pc8001) -> String {
 #[ignore]
 fn cp_m() {
     let mut ram_cards = [None; PC8012_SLOTS];
-    ram_cards[0] = Some(RamCardJumpers::bank(0));
+    ram_cards[0] = Some(RamCard::Pc8012_02(RamCardJumpers::bank(0)));
     start_cp_m(Configuration {
         ram: Ram::Kb32,
         expansion: Some(Expansion::Pc8012 { ram_cards }),

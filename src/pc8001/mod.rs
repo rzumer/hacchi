@@ -41,8 +41,8 @@ pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
 pub use expansion::{
     Expansion, Ieee488Switches, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, Pc8012,
-    Pc8033, RamCardJumpers, Unit as ExpansionUnit, PC8011_MAX_MEMORY_PACKS, PC8011_PROM_AREA_SIZE,
-    PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
+    Pc8033, RamCard, RamCardJumpers, Unit as ExpansionUnit, PC8011_MAX_MEMORY_PACKS,
+    PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
 pub use mk2::{Basic, Configuration as Mk2Configuration};
