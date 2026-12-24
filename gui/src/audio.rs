@@ -24,9 +24,11 @@ impl Queue {
     /// The duration of the reserve, in seconds. It delays the sound by as much, but it has to cover a frame of the
     /// machine, which lasts for 16 ms and can be a few milliseconds late.
     const RESERVE: f64 = 0.03;
-    /// The longest duration that can wait, in seconds. It is reached after a while if the clock that the host plays the
-    /// sound with is slower than the one that the machine follows.
+    /// The longest duration that can wait, in seconds. It is only reached if the host stops taking samples for a while.
     const MAX_DURATION: f64 = 0.07;
+    /// How much the speed of the machine changes for each second of sound that exceeds the reserve, or that it lacks.
+    /// See [`Self::machine_speed`].
+    const SPEED_CORRECTION: f64 = 0.05;
     /// The duration of sound to keep in the queue in turbo mode, in seconds.
     const COMPRESSED_DURATION: f64 = 0.04;
     /// The duration of the fade between two parts of the sound in turbo mode, in seconds.
@@ -74,6 +76,19 @@ impl Queue {
         ));
         self.tail = samples[start + count..].iter().take(length(Self::FADE)).copied().collect();
         self.is_playing |= self.samples.len() >= self.request + length(Self::RESERVE);
+    }
+
+    /// Returns the speed at which the machine has to run to keep the reserve full, as a factor of its original speed.
+    ///
+    /// The host plays the sound with the clock of its sound card, which is a little slower or faster than the one that
+    /// the machine follows. With a difference of 40 ppm, the delay of the sound would grow by 10 ms every 4 minutes, or
+    /// the reserve would run out as fast. The speed only changes by about 0.2% at most, as other emulators change the
+    /// pitch of their sound by up to 0.5% for the same purpose (Arntzen, Dynamic Rate Control for Retro Game
+    /// Emulators, 2012).
+    fn machine_speed(&self, sample_rate: u32) -> f64 {
+        let length = self.samples.len() as f64 - self.request as f64;
+        let excess = length / f64::from(sample_rate) - Self::RESERVE;
+        1.0 - Self::SPEED_CORRECTION * excess
     }
 
     /// Returns the next sample to play, which is silence if there is none.
@@ -135,8 +150,9 @@ impl Audio {
     /// A speaker only reproduces the changes of its input, whereas these samples stay at 1 for as long as it is on.
     /// Their constant part is removed by a filter that lets them return to 0 over a few milliseconds.
     ///
-    /// In turbo mode, the sound is shortened to keep up with the machine, without changing its pitch.
-    pub fn play(&mut self, samples: &[f32], is_turbo: bool) {
+    /// In turbo mode, the sound is shortened to keep up with the machine, without changing its pitch. Otherwise, the
+    /// machine has to run at the speed that this returns until the next call, as a factor of its original speed.
+    pub fn play(&mut self, samples: &[f32], is_turbo: bool) -> f64 {
         let filtered: Vec<_> = samples
             .iter()
             .map(|sample| {
@@ -151,6 +167,7 @@ impl Audio {
         } else {
             queue.push(&filtered, self.sample_rate);
         }
+        queue.machine_speed(self.sample_rate)
     }
 }
 
@@ -204,6 +221,33 @@ mod tests {
             played.extend((0..17).map(|_| queue.pop()));
         }
         assert_eq!([vec![0.0; 17], vec![1.0; 323]].concat(), played);
+    }
+
+    /// The delay of the sound stays the same when the clock of the host is slower or faster than that of the machine.
+    #[test]
+    fn clock_difference() {
+        const RATE: u32 = 8000;
+        /// The durations of a frame of the machine and of a request of the host, in samples.
+        const FRAME: usize = 130;
+        const REQUEST: usize = 80;
+
+        for host_speed in [0.9998, 1.0, 1.0002] {
+            let mut queue = Queue { request: REQUEST, ..Queue::default() };
+            let reserve = REQUEST + 240;
+            queue.push(&vec![1.0; reserve], RATE);
+            // The clocks drift apart by 120 ms in these 10 minutes.
+            let (mut machine_time, mut host_time) = (0.0, 0.0);
+            while machine_time < 600.0 * f64::from(RATE) {
+                machine_time += FRAME as f64 / queue.machine_speed(RATE);
+                while host_time < machine_time {
+                    (0..REQUEST).for_each(|_| assert_eq!(1.0, queue.pop()));
+                    host_time += REQUEST as f64 / host_speed;
+                }
+                queue.push(&[1.0; FRAME], RATE);
+                let difference = queue.samples.len().abs_diff(reserve);
+                assert!(difference <= FRAME, "{host_speed}: {difference}");
+            }
+        }
     }
 
     /// The oldest samples are dropped when too many are waiting.
