@@ -37,8 +37,9 @@
 //! - Software can read the 8253, and the unit then keeps the read cycle from the machine.
 //! - A reset clears port 02.
 //!
-//! The RAM is written at the end of the write pulse, according to Enri, whereas the circuit of 高橋 does it at the
-//! beginning. This only matters if software changes the address or the data during the pulse.
+//! The RAM is written at the end of the write pulse, according to Enri. 内藤 also found that characters do not change
+//! until software ends the pulse (<https://codeknowledge.livedoor.blog/archives/17896072.html>). The circuit of 高橋
+//! writes at the beginning, which only matters if software changes the address or the data during the pulse.
 //!
 //! The contents of the RAM are random when the unit is powered on, and are zeros here. The 8253 also starts in an
 //! unknown state, which sometimes makes a sound according to Enri. This is not emulated, so a voice only plays once
