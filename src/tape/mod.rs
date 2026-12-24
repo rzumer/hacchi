@@ -251,8 +251,10 @@ pub enum Mode {
 pub struct Recorder {
     tape: Tape,
     mode: Mode,
-    /// The position of the head: the interval of the tape that it is on, and the time since the beginning of it.
+    /// The position of the head: the interval of the tape that it is on, the position of the beginning of that interval,
+    /// and the time since then.
     interval: usize,
+    start: u64,
     time: u64,
     /// While recording, the intervals of the tape that the head has yet to reach, from the farthest one to the next
     /// one, and the level of the next one. The recording replaces them as it goes.
@@ -294,14 +296,13 @@ impl Recorder {
     /// Returns the time that the tape takes to reach its current position from its beginning, in units of
     /// [`Tape::RATE`].
     pub fn position(&self) -> u64 {
-        self.tape.intervals.iter().take(self.interval).sum::<u64>() + self.time
+        self.start + self.time
     }
 
     /// Goes back to the beginning of the tape, and stops.
     pub fn rewind(&mut self) {
         self.set_mode(Mode::Stop);
-        self.interval = 0;
-        self.time = 0;
+        (self.interval, self.start, self.time) = (0, 0, 0);
     }
 
     /// Returns whether something was recorded since the tape was put in the recorder, or since
@@ -363,6 +364,7 @@ impl Recorder {
                         break;
                     }
                     self.time -= interval;
+                    self.start += interval;
                     self.interval += 1;
                 }
                 // The recorder stops by itself at the end of the tape.
@@ -379,6 +381,7 @@ impl Recorder {
                 // Intervals are alternately low and high.
                 if input != (self.interval % 2 == 1) {
                     self.interval += 1;
+                    self.start += self.time;
                     self.time = 0;
                     self.tape.intervals.push(0);
                 }
@@ -573,6 +576,22 @@ mod tests {
         assert_eq!(vec![0, 150, 30, 220, 100, 100], recorder.tape().intervals());
         recorder.advance(1000, true, false);
         assert_eq!(vec![0, 120, 1000], recorder.tape().intervals());
+    }
+
+    /// The position follows the head while it plays, records and rewinds.
+    #[test]
+    fn position() {
+        let mut recorder = Recorder::new(Tape::from_intervals(vec![0, 100, 30, 250, 1, 80]));
+        let modes = [Mode::Play, Mode::Record, Mode::Play, Mode::Stop, Mode::Record];
+        for step in 0..200 {
+            recorder.set_mode(modes[step / 7 % modes.len()]);
+            if step % 67 == 66 {
+                recorder.rewind();
+            }
+            recorder.advance(step as u64 * 13 % 40, step % 5 != 0, step % 3 == 0);
+            let passed: u64 = recorder.tape.intervals[..recorder.interval].iter().sum();
+            assert_eq!(passed + recorder.time, recorder.position(), "step {step}");
+        }
     }
 
     /// A recording stops at the end of the tape, whose image can still be read.
