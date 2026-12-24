@@ -58,7 +58,8 @@ impl TrackByte {
     }
 }
 
-/// A track over one revolution, from the index hole.
+/// A track over one revolution, from the index hole. Its number of bytes depends on the speed of the drive that
+/// recorded it, and is [`Density::track_length`] at 300 revolutions per minute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Track {

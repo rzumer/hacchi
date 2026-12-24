@@ -34,8 +34,8 @@ impl DriveSet for TestDrives {
             drive.step(is_inward);
         }
     }
-    fn position(&self, unit: u8, density: Density) -> Option<usize> {
-        self.drive(unit).and_then(|drive| drive.position(density))
+    fn position(&self, unit: u8, head: u8, density: Density) -> Option<usize> {
+        self.drive(unit).and_then(|drive| drive.position(head, density))
     }
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
         self.drive(unit).and_then(|drive| drive.read(head, density)).map(|(_, byte)| byte)
@@ -354,6 +354,29 @@ fn write_data() {
     system.command(&[0x46, 0x00, 0, 0, 4, 1, 6, 0x20, 0xFF]);
     let read = system.read_execution(None);
     assert_eq!([data(0, 0, 4), bytes, data(0, 0, 6)].concat(), read);
+}
+
+/// The sectors of a track that a faster or a slower drive recorded, which is shorter or longer, are read and written
+/// like others.
+#[test]
+fn track_lengths() {
+    for length in [6150, 6400] {
+        let mut system = System::new();
+        let mut disk = disk();
+        let track = &mut disk.tracks[0].as_mut().unwrap().bytes;
+        track.resize(length, TrackByte { value: 0x4E, is_mark: false });
+        system.drives.0[0].insert(disk);
+        system.ready();
+        let bytes: Vec<u8> = (0..=255).rev().collect();
+        system.command(&[0x45, 0x00, 0, 0, 5, 1, 16, 0x20, 0xFF]);
+        system.write_execution(&bytes, true);
+        assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 6, 1], system.result());
+
+        system.command(&[0x46, 0x00, 0, 0, 4, 1, 6, 0x20, 0xFF]);
+        let read = system.read_execution(None);
+        assert_eq!([data(0, 0, 4), bytes, data(0, 0, 6)].concat(), read);
+        assert_eq!(length, system.drives.0[0].track(0).unwrap().bytes.len());
+    }
 }
 
 /// TC ends a write after the last byte that the processor gives. It may come before that byte, once the controller asks
