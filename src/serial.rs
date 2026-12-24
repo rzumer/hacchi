@@ -194,6 +194,13 @@ impl Link {
         }
 
         let Some(character) = &mut self.receiving else { return };
+        if character.length == 0 {
+            // A break ends once the line is marking again.
+            if is_marking {
+                self.receiving = None;
+            }
+            return;
+        }
         if character.clocks > 0 {
             character.clocks -= 1;
             return;
@@ -204,14 +211,13 @@ impl Link {
         character.length -= 1;
 
         // A start bit that does not last until its center is noise. A character whose stop bit is spacing is a break
-        // or noise as well, which the host cannot be told about, so it is dropped.
+        // or noise as well, which the host cannot be told about, so it is dropped. The next start bit can then only
+        // come after a mark, or the end of a break could be taken for a character.
         if index == 0 && is_marking {
             self.receiving = None;
-        } else if character.length == 0 {
-            if is_marking {
-                let data = character.bits >> 1 & ((1 << character.format.data_bits) - 1);
-                self.received.push(data as u8);
-            }
+        } else if character.length == 0 && is_marking {
+            let data = character.bits >> 1 & ((1 << character.format.data_bits) - 1);
+            self.received.push(data as u8);
             self.receiving = None;
         }
     }
@@ -439,6 +445,17 @@ mod tests {
         let mut link = Link::default();
         let mut levels = waveform("0 1000001 0 0", 16, 16);
         levels.extend([true; 16]);
+        levels.extend(waveform("0 1100001 1 1", 16, 16));
+        assert_eq!(vec![b'C'], receive(&mut link, FORMAT, &levels));
+    }
+
+    /// A break is not received as a character, even if it lasts for longer than one.
+    #[test]
+    fn breaks() {
+        let mut link = Link::default();
+        // The break lasts for 15 bits, and a character has 10.
+        let mut levels = vec![false; 15 * 16];
+        levels.extend([true; 160]);
         levels.extend(waveform("0 1100001 1 1", 16, 16));
         assert_eq!(vec![b'C'], receive(&mut link, FORMAT, &levels));
     }
