@@ -2,6 +2,7 @@ mod firmware;
 
 use hacchi::clock::SECOND;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
+use hacchi::disk::Disk;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
 use hacchi::ppi::Port;
 use hacchi::printer::{Pc8023, Shape};
@@ -113,10 +114,10 @@ fn models() {
         (Model::Pc8031_1W, [2, 4], 1),
         (Model::Pc8031_2W, [2, 4], 2),
     ] {
+        assert_eq!(heads, model.heads());
         for (has_expansion, drives) in [false, true].into_iter().zip(drives) {
-            let mut unit = Pc8031::new(&rom, model, has_expansion);
+            let unit = Pc8031::new(&rom, model, has_expansion);
             assert_eq!(drives, unit.drive_count());
-            assert_eq!(heads, unit.drive(0).unwrap().heads());
         }
     }
 }
@@ -139,6 +140,59 @@ fn drive_control() {
     let motors: Vec<_> = (0..4).map(|drive| unit.drive(drive).unwrap().is_motor_on()).collect();
     assert_eq!([false, true, false, true], motors[..]);
     assert!(unit.is_precompensation_enabled());
+}
+
+/// The ready bit of Sense Drive Status is always set and the two-sided bit never is, whatever the number of heads of
+/// the drive.
+#[test]
+fn drive_status() {
+    let mut program = vec![
+        0x3E, 0x01, // LD A, 1
+        0xD3, 0xF8, // OUT (0xF8), A, which starts the motor of drive 1
+    ];
+    let start = program.len();
+    // Sense Drive Status for unit 0, over and over.
+    for byte in [0x04, 0x00] {
+        #[rustfmt::skip]
+        program.extend_from_slice(&[
+            0xDB, 0xFA, // IN A, (0xFA)
+            0x07,       // RLCA
+            0x30, 0xFB, // JR NC, -5
+            0x3E, byte, // LD A, byte
+            0xD3, 0xFB, // OUT (0xFB), A
+        ]);
+    }
+    #[rustfmt::skip]
+    program.extend_from_slice(&[
+        0xDB, 0xFA,              // IN A, (0xFA)
+        0x07,                    // RLCA
+        0x30, 0xFB,              // JR NC, -5
+        0xDB, 0xFB,              // IN A, (0xFB)
+        0x47,                    // LD B, A
+        0xC3, start as u8, 0x00, // JP start
+    ]);
+    let mut rom = [0xFF; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+
+    for model in [Model::Pc8031, Model::Pc8031_2W] {
+        let mut unit = Pc8031::new(&rom, model, false);
+        // Returns the status after a number of milliseconds.
+        let status_after = |unit: &mut Pc8031, milliseconds: usize| {
+            for _ in 0..milliseconds * 8000 {
+                unit.clock_edge();
+            }
+            while unit.cpu().is_running() {
+                unit.clock_edge();
+            }
+            unit.cpu().registers[SingleRegisterType::B]
+        };
+        const TRACK_0: u8 = 1 << 4;
+        const READY: u8 = 1 << 5;
+        assert_eq!(READY | TRACK_0, status_after(&mut unit, 1));
+        unit.drive(0).unwrap().insert(Disk::unformatted(84));
+        // The drive is ready after two revolutions of the disk, of 200 ms each.
+        assert_eq!(READY | TRACK_0, status_after(&mut unit, 450));
+    }
 }
 
 /// In standby, the lamps of drives 1 to 3 give little light and that of drive 4 is on most of the time, since the disk

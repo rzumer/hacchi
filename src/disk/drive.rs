@@ -137,10 +137,6 @@ impl Drive {
         }
     }
 
-    pub fn heads(&self) -> u8 {
-        self.heads
-    }
-
     pub fn cylinder(&self) -> u8 {
         self.cylinder
     }
