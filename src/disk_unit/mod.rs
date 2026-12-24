@@ -81,10 +81,22 @@
 //!   the printer becomes busy makes it inactive again.
 //! - Reading port F7 gives BUSY on bit 0. What the other bits give is not described.
 //!
-//! The window of the data separator decides when a pulse from the drive counts as a bit. The firmware starts every
-//! drive at 8, and moves the window around it to retry a sector that it failed to read, with the values of the table
-//! at 07F0. Disks only hold the cells that the data separator would give, so the window has no effect, and only its
-//! value is kept.
+//! # Data separator
+//!
+//! The data separator tells the disk controller in which cell each pulse from the drive falls. On the PC-8031-2W, it is
+//! a counter of 4 bits that each pulse sets to the value of port F7, and the next cell begins when it overflows (山内,
+//! p. 267). A cell lasts 16 periods of its clock, which is 8 MHz in MFM. With a value of N, a pulse can therefore come
+//! up to N - 1 periods early or 16 - N periods late. The other models are taken to work alike.
+//!
+//! The firmware starts every drive at 8, and retries a sector that it failed to read with other values on both sides
+//! of it: 6, 0A, 4, 0C, 7, 9, 5 and 0B (table at 07F0). It sets the value of the drive before each read or write
+//! (035B), so that only a program that replaces it in the unit can read with any other.
+//!
+//! The schematic connects the 4 bits in the reverse order, which must be an error: 8 would become 1, which leaves no
+//! margin for early pulses. A simulation of the circuit reads 48399 of the 48461 sectors that hacchi reads in flux
+//! dumps of 51 disks of the PC-8801 with a value of 8, and none with 0 or 1.
+//!
+//! Disks hold cells without the exact times of their pulses, so that every value reads them but 0 and 1.
 
 use crate::clock::{self, Clocked, Duration};
 use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
@@ -194,6 +206,9 @@ mod port {
     pub const PPI: u8 = 0xFC;
 }
 
+/// The lowest value of port F7 with which the data separator accepts pulses that come early.
+const MIN_WINDOW: u8 = 2;
+
 /// A step pulse that a drive received, which moves its head by a cylinder and makes most of the noise of the drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -214,6 +229,8 @@ struct UnitDrives {
     /// The model of the unit, which decides how the drives are wired.
     model: Model,
     units: Vec<Drive>,
+    /// The value of the data separator, from the lower 4 bits of port F7.
+    window: u8,
     /// The time and the step pulses since [`Pc8031::take_step_pulses`] was last called.
     time: Duration,
     step_pulses: VecDeque<StepPulse>,
@@ -262,6 +279,9 @@ impl DriveSet for UnitDrives {
         self.get(unit).and_then(|drive| drive.position(head, density))
     }
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
+        if self.window < MIN_WINDOW {
+            return None;
+        }
         self.get(unit).and_then(|drive| drive.read(head, density))
     }
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte) {
@@ -289,7 +309,7 @@ pub struct Pc8031 {
     lit_cycles: [u64; MAX_DRIVES],
     /// The latch of port F8, which turns the motors on and enables write precompensation.
     drive_control: u8,
-    /// The latch of port F7: the data lines of the printer, and the window of the data separator in its lower 4 bits.
+    /// The latch of port F7, which drives the data lines of the printer.
     printer_data: u8,
     /// The flip-flop that drives /PSTB, set when the signal is active.
     is_printer_strobe_active: bool,
@@ -313,7 +333,7 @@ impl Pc8031 {
             ram: vec![0; RAM_SIZE],
             ppi: I8255::default(),
             fdc: Upd765a::default(),
-            drives: UnitDrives { model, units, time: 0, step_pulses: VecDeque::new() },
+            drives: UnitDrives { model, units, window: 0, time: 0, step_pulses: VecDeque::new() },
             lit_cycles: [0; MAX_DRIVES],
             drive_control: 0,
             printer_data: 0,
@@ -507,7 +527,10 @@ impl Pc8031 {
         match port {
             // The flip-flop takes the level of BUSY, which is active high, and drives /PSTB, which is active low.
             port::PRINTER_STROBE => self.is_printer_strobe_active = !self.is_printer_busy(),
-            port::PRINTER => self.printer_data = value,
+            port::PRINTER => {
+                self.printer_data = value;
+                self.drives.window = value & 0x0F;
+            }
             port::DRIVE_CONTROL => {
                 self.drive_control = value & 0x0F;
                 for (index, drive) in self.drives.units.iter_mut().enumerate() {
