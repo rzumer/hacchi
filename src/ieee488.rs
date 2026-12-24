@@ -10,11 +10,8 @@
 //! once no device drives NRFD. A device releases NDAC when it has read the byte, and the sender releases DAV once no
 //! device drives NDAC.
 
-use std::ops::BitOr;
-
-/// The lines that a device drives, or the state of the whole bus. The lines are active low and have pull-up resistors,
-/// so a line is active, or `true`, if at least one device drives it. The [`BitOr`] of what each device drives is
-/// therefore the state of the bus.
+/// The state of the bus. The lines are active low and have pull-up resistors, so a line is active, or `true`, if at
+/// least one device drives it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Lines {
@@ -36,22 +33,4 @@ pub struct Lines {
     pub ren: bool,
     /// End or identify, which marks the last byte of a message.
     pub eoi: bool,
-}
-
-impl BitOr for Lines {
-    type Output = Self;
-
-    fn bitor(self, other: Self) -> Self {
-        Self {
-            data: self.data | other.data,
-            dav: self.dav | other.dav,
-            nrfd: self.nrfd | other.nrfd,
-            ndac: self.ndac | other.ndac,
-            atn: self.atn | other.atn,
-            ifc: self.ifc | other.ifc,
-            srq: self.srq | other.srq,
-            ren: self.ren | other.ren,
-            eoi: self.eoi | other.eoi,
-        }
-    }
 }
