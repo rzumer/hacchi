@@ -2,12 +2,15 @@
 //!
 //! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
 
+use super::ports::pc8011;
 use super::*;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{Pc8011ResetMode, RamCardJumpers, SerialRate, CPU_FREQUENCY, PC8012_SLOTS};
+use hacchi::pc8001::{
+    Pc8011ResetMode, RamCardJumpers, SerialRate, CPU_FREQUENCY, PC8012_SLOTS, SERIAL_CHANNELS,
+};
 use std::{env, fs};
 use test_case::test_case;
 
@@ -698,7 +701,8 @@ fn wait_for_disk_basic(machine: &mut Pc8001) {
     println!("DISK BASIC asks for the number of files after {seconds:.1} s");
 }
 
-/// 8TX, which `CLOAD` reads from its tape in DISK BASIC, copies a file from the folder of 8Transfer to a disk and back.
+/// 8TX, which `CLOAD` reads from its tape in DISK BASIC, copies a file from the folder of 8Transfer to a disk and back
+/// through each of the serial ports that its menu selects: that of the PC-8001 and the two channels of the PC-8011.
 /// The images of [`n_basic_disk_basic`] are needed.
 #[test]
 #[ignore]
@@ -707,7 +711,7 @@ fn n_basic_file_transfer() {
 
     let configuration = Configuration {
         ram: Ram::Kb32,
-        expansion: Some(Expansion::Pc8033),
+        expansion: Some(Expansion::Pc8011 { reset_mode: Pc8011ResetMode::Mode0, memory_packs: 0 }),
         ..Configuration::default()
     };
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
@@ -728,13 +732,23 @@ fn n_basic_file_transfer() {
     let mut server = hacchi_8tx::Server::new(folder.path().to_path_buf());
     machine.set_serial_rate(SerialRate::Baud4800);
     machine.connect_serial_link();
+    for channel in 0..SERIAL_CHANNELS {
+        pc8011(&mut machine).set_serial_rate(channel, SerialRate::Baud4800);
+        pc8011(&mut machine).connect_serial_link(channel);
+    }
     // Runs until the screen ends with the given text, above the labels of the function keys.
     let mut run_until = |machine: &mut Pc8001, text: &str| {
         for _ in 0..3600 {
             machine.run_frame();
-            let link = machine.serial_link().unwrap();
-            for byte in link.take_received() {
-                link.send(&server.receive(byte));
+            for port in 0..=SERIAL_CHANNELS {
+                let link = match port.checked_sub(1) {
+                    Some(channel) => pc8011(machine).serial_link(channel),
+                    None => machine.serial_link(),
+                };
+                let link = link.unwrap();
+                for byte in link.take_received() {
+                    link.send(&server.receive(byte));
+                }
             }
             let screen = read_screen(machine);
             let (rows, _labels) = screen.trim_end().rsplit_once('\n').unwrap();
@@ -746,16 +760,20 @@ fn n_basic_file_transfer() {
         panic!("unexpected screen:\n{}", read_screen(machine));
     };
     type_text(&mut machine, "run\n");
-    run_until(&mut machine, "5 End");
-    type_text(&mut machine, "3data\n");
-    run_until(&mut machine, "Disk file (RETURN: data)?");
-    type_text(&mut machine, "\n");
-    run_until(&mut machine, "5 End");
-    type_text(&mut machine, "4data\n");
-    run_until(&mut machine, "PC file (RETURN: data)?");
-    type_text(&mut machine, "copy\n");
-    run_until(&mut machine, "5 End");
-    assert_eq!(data, fs::read(folder.path().join("copy")).unwrap());
+    for (index, port) in ["PC-8001", "PC-8011 channel 1", "PC-8011 channel 2"].iter().enumerate() {
+        let menu = format!("5 Serial port: {port}\n6 End");
+        run_until(&mut machine, &menu);
+        type_text(&mut machine, "3data\n");
+        run_until(&mut machine, "Disk file (RETURN: data)?");
+        type_text(&mut machine, &format!("copy{index}\n"));
+        run_until(&mut machine, &menu);
+        type_text(&mut machine, &format!("4copy{index}\n"));
+        run_until(&mut machine, &format!("PC file (RETURN: copy{index})?"));
+        type_text(&mut machine, "\n");
+        run_until(&mut machine, &menu);
+        assert_eq!(data, fs::read(folder.path().join(format!("copy{index}"))).unwrap());
+        type_text(&mut machine, "5");
+    }
 }
 
 /// Returns the characters of the screen in 80 columns, a line for each row.
