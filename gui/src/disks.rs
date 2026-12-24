@@ -1,5 +1,6 @@
 //! The disk images that the drives of the disk unit open and save: D88 and HFE images, which are also saved, and IMD
-//! images, SCP images and version 3 of HFE images, which are only read.
+//! and SCP images, which are only read. HFE images in version 3 are only saved if hacchi wrote them: saving would drop
+//! the changes of speed that those of other programs can have.
 
 use crate::autosave::Autosave;
 use crate::files;
@@ -107,7 +108,8 @@ fn read(path: &Path) -> Result<(Disk, bool), String> {
         d88::read(&image).map_err(|error| error.to_string())?
     };
     let is_read_only = std::fs::metadata(path).is_ok_and(|file| file.permissions().readonly());
-    let can_save = has_saved_extension(path) && hfe::version(&image) != Some(3);
+    let can_save = has_saved_extension(path)
+        && (hfe::version(&image) != Some(3) || hfe::write(&disk) == image);
     disk.is_write_protected |= is_read_only || !can_save;
     Ok((disk, can_save))
 }
@@ -210,18 +212,35 @@ mod tests {
         std::fs::write(&path, hfe::write(&disk)).unwrap();
         assert!(read(&path).unwrap().0.is_write_protected);
 
-        // An image in version 3 is left alone, even if its disk is no longer protected.
-        let version_3 = [&b"HXCHFEV3"[..], &hfe::write(&Disk::unformatted(0))[8..]].concat();
+        // An image in version 3 from another program, which also gives the speed of rotation, is left alone, even if
+        // its disk is no longer protected.
+        let mut version_3 = hfe::write(&Disk::unformatted(0));
+        version_3[0x0E..0x10].copy_from_slice(&300u16.to_le_bytes());
         std::fs::write(&path, &version_3).unwrap();
         image.open(&path, &mut drive).unwrap();
         assert!(drive.is_write_protected());
         assert_eq!(PathBuf::from("disk.d88"), image.saved_name());
-        drive.insert(disk);
+        drive.insert(disk.clone());
         drive.set_write_protected(false);
         drive.write(1, Density::Mfm, TrackByte { value: 0x4E, is_mark: false });
         image.save_changes(&mut drive, true).unwrap();
         assert!(image.has_changes(&drive));
         assert_eq!(version_3, std::fs::read(&path).unwrap());
+
+        // An image in version 1 stays so, unless a disk with weak cells takes its place.
+        disk.is_write_protected = false;
+        let mut version_1 = hfe::write(&Disk::unformatted(0));
+        version_1.truncate(0x400);
+        version_1[..0x0A].copy_from_slice(b"HXCPICFE\0\0");
+        std::fs::write(&path, version_1).unwrap();
+        for version in [1, 3] {
+            write(&path, &disk).unwrap();
+            assert_eq!(Some(version), hfe::version(&std::fs::read(&path).unwrap()));
+            let (read, can_save) = read(&path).unwrap();
+            assert_eq!(disk.tracks[..2], read.tracks[..2]);
+            assert!(can_save);
+            disk.tracks[1].as_mut().unwrap().set_weak(5000);
+        }
     }
 
     /// SCP images are only read.
