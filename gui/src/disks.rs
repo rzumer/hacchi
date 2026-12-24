@@ -1,5 +1,5 @@
 //! The disk images that the drives of the disk unit open and save: D88 and HFE images, which are also saved, and IMD
-//! and SCP images, which are only read.
+//! images, SCP images and version 3 of HFE images, which are only read.
 
 use crate::autosave::Autosave;
 use crate::files;
@@ -14,14 +14,17 @@ pub const SAVED_EXTENSIONS: [&str; 2] = ["d88", "hfe"];
 #[derive(Default)]
 pub struct Image {
     path: Option<PathBuf>,
+    /// Whether the changes to the disk can be saved to the image.
+    can_save: bool,
     autosave: Autosave,
 }
 
 impl Image {
     /// Inserts the disk of an image in the drive. The error does not name the image.
     pub fn open(&mut self, path: &Path, drive: &mut Drive) -> Result<(), String> {
-        drive.insert(read(path)?);
-        *self = Self { path: Some(path.into()), autosave: Autosave::default() };
+        let (disk, can_save) = read(path)?;
+        drive.insert(disk);
+        *self = Self { path: Some(path.into()), can_save, autosave: Autosave::default() };
         Ok(())
     }
 
@@ -30,14 +33,15 @@ impl Image {
         let Some(disk) = drive.disk() else { return Ok(()) };
         write(path, disk)?;
         drive.clear_modified();
-        *self = Self { path: Some(path.into()), autosave: Autosave::default() };
+        let can_save = has_saved_extension(path);
+        *self = Self { path: Some(path.into()), can_save, autosave: Autosave::default() };
         Ok(())
     }
 
     /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`. An image in a
     /// format that is only read is left alone.
     pub fn save_changes(&mut self, drive: &mut Drive, is_urgent: bool) -> Result<(), String> {
-        let Some(path) = self.path.as_ref().filter(|path| can_save(path)) else { return Ok(()) };
+        let Some(path) = self.path.as_ref().filter(|_| self.can_save) else { return Ok(()) };
         let is_due = self.autosave.is_due(drive.is_modified(), is_urgent);
         drive.clear_modified();
         let Some(disk) = drive.disk().filter(|_| is_due) else { return Ok(()) };
@@ -71,7 +75,7 @@ impl Image {
     pub fn saved_name(&self) -> PathBuf {
         let name = self.path.as_deref().and_then(Path::file_name);
         let name = name.map_or("disk".into(), PathBuf::from);
-        if can_save(&name) {
+        if self.can_save {
             name
         } else {
             name.with_extension("d88")
@@ -84,14 +88,14 @@ pub fn is_image(path: &Path) -> bool {
     EXTENSIONS.iter().any(|extension| files::has_extension(path, extension))
 }
 
-/// Returns whether the changes to a disk can be saved to its image.
-fn can_save(path: &Path) -> bool {
+/// Returns whether a file is an image in a format that is saved, according to its name.
+fn has_saved_extension(path: &Path) -> bool {
     SAVED_EXTENSIONS.iter().any(|extension| files::has_extension(path, extension))
 }
 
-/// Reads the disk of an image, in the format that its extension gives. The disk is protected from writes if its image
-/// cannot be written. The error does not name the image.
-fn read(path: &Path) -> Result<Disk, String> {
+/// Reads the disk of an image, in the format that its extension gives, and returns whether its changes can be saved to
+/// it. The disk is protected from writes if its image cannot be written. The error does not name the image.
+fn read(path: &Path) -> Result<(Disk, bool), String> {
     let image = std::fs::read(path).map_err(|error| error.to_string())?;
     let mut disk = if files::has_extension(path, "hfe") {
         hfe::read(&image).map_err(|error| error.to_string())?
@@ -103,8 +107,9 @@ fn read(path: &Path) -> Result<Disk, String> {
         d88::read(&image).map_err(|error| error.to_string())?
     };
     let is_read_only = std::fs::metadata(path).is_ok_and(|file| file.permissions().readonly());
-    disk.is_write_protected |= is_read_only || !can_save(path);
-    Ok(disk)
+    let can_save = has_saved_extension(path) && hfe::version(&image) != Some(3);
+    disk.is_write_protected |= is_read_only || !can_save;
+    Ok((disk, can_save))
 }
 
 /// Saves a disk as an image, in the format that its extension gives. If the file already is one, only the tracks that
@@ -144,7 +149,7 @@ mod tests {
         };
         disk.tracks[0] = Some(Track::new(Density::Mfm, &[sector]));
         write(&path, &disk).unwrap();
-        let read = read(&path).unwrap();
+        let (read, _) = read(&path).unwrap();
         assert_eq!(disk.tracks[0], read.tracks[0]);
         assert!(super::read(&directory.path().join("missing.d88")).is_err());
     }
@@ -159,7 +164,7 @@ mod tests {
         let image =
             [&b"IMD 1.20: 01/01/2026 00:00:00\x1A"[..], &[5, 0, 0, 1, 1, 1, 2, 0x5A]].concat();
         std::fs::write(&path, image).unwrap();
-        let disk = read(&path).unwrap();
+        let (disk, _) = read(&path).unwrap();
         assert_eq!(
             Some((vec![0x5A; 256], false)),
             disk.tracks[0].as_ref().unwrap().sectors()[0].data
@@ -199,11 +204,24 @@ mod tests {
         drive.write(1, Density::Mfm, TrackByte { value: 0xE5, is_mark: false });
         disk.tracks[1].as_mut().unwrap().bytes[0].value = 0xE5;
         image.save_changes(&mut drive, true).unwrap();
-        assert_eq!(Ok(&disk), read(&path).as_ref());
+        assert_eq!(Ok((disk.clone(), true)), read(&path));
 
         disk.is_write_protected = true;
         std::fs::write(&path, hfe::write(&disk)).unwrap();
-        assert!(read(&path).unwrap().is_write_protected);
+        assert!(read(&path).unwrap().0.is_write_protected);
+
+        // An image in version 3 is left alone, even if its disk is no longer protected.
+        let version_3 = [&b"HXCHFEV3"[..], &hfe::write(&Disk::unformatted(0))[8..]].concat();
+        std::fs::write(&path, &version_3).unwrap();
+        image.open(&path, &mut drive).unwrap();
+        assert!(drive.is_write_protected());
+        assert_eq!(PathBuf::from("disk.d88"), image.saved_name());
+        drive.insert(disk);
+        drive.set_write_protected(false);
+        drive.write(1, Density::Mfm, TrackByte { value: 0x4E, is_mark: false });
+        image.save_changes(&mut drive, true).unwrap();
+        assert!(image.has_changes(&drive));
+        assert_eq!(version_3, std::fs::read(&path).unwrap());
     }
 
     /// SCP images are only read.
@@ -212,7 +230,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("disk.SCP");
         assert!(is_image(&path));
-        assert!(!can_save(&path));
+        assert!(!has_saved_extension(&path));
         std::fs::write(&path, [0; 16]).unwrap();
         assert_eq!(Err(scp::Error::Header.to_string()), read(&path));
     }
