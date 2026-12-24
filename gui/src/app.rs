@@ -847,8 +847,9 @@ impl App {
             if ui.button("Save as…").clicked() {
                 let dialog = AsyncFileDialog::new().set_title("Save the tape");
                 let dialog =
-                    dialog.add_filter("T88 image", &["t88"]).add_filter("CMT image", &["cmt"]);
-                let dialog = dialog.add_filter("WAV recording", &["wav"]);
+                    dialog.add_filter("T88 image", &["t88"]).add_filter("CSW image", &["csw"]);
+                let dialog =
+                    dialog.add_filter("CMT image", &["cmt"]).add_filter("WAV recording", &["wav"]);
                 let request = FileRequest::Save(dialog.set_file_name("tape.t88"));
                 self.file_dialog = Some(FileDialog::new(request, |app, path| {
                     app.emulator.error = app.emulator.cassette.save(&path).err();
