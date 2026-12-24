@@ -1,4 +1,4 @@
-; The machine code of 8tx.bas, which holds it in DATA lines. It exchanges XMODEM blocks on the serial connector.
+; The machine code of 8tx.bas, which holds it in DATA lines. It exchanges XMODEM blocks through a serial port.
 ; It assembles with sjasmplus.
 ;
 ; N-BASIC calls each routine with a string of 128 characters, which holds the data of the block, and gets a number:
@@ -6,8 +6,6 @@
 ; - Below -1: the control character that was received instead, negated.
 ; - -1: nothing or a wrong block was received, or STOP is pressed.
 
-DATA    EQU  20H                ; Data of the USART
-STATUS  EQU  21H                ; Its status: bit 0 is TxRDY, and bit 1 is RxRDY
 KEYS    EQU  09H                ; Row of the keyboard with STOP on bit 0, low when it is pressed
 MAKINT  EQU  24H                ; Address of the routine of N-BASIC that returns HL as the result of USR
 
@@ -16,10 +14,10 @@ SOH     EQU  01H
         ORG  0BF00H
 
 CODE    DB   0                  ; The character that RECV sends, or the number of the block that SEND sends
+PORT    DW   21H                ; The status port of the USART, which follows its data port. Bit 0 is TxRDY, bit 1 RxRDY
 
 ; Sends a character, then receives a block or a control character.
 RECV:   CALL STRING
-        IN   A,(DATA)           ; Discard a character that was received before
         LD   A,(CODE)
         CALL PUT
         CALL WAIT
@@ -68,7 +66,6 @@ SEND1:  LD   A,(DE)
         LD   C,A
         DJNZ SEND1
         CALL PUT
-        IN   A,(DATA)           ; Discard a character that was received before
         CALL WAIT
         JR   C,FAIL
 CONTROL:
@@ -102,12 +99,14 @@ WAIT1:  CALL GET
         RET
 
 ; Receives a character in A within about 2 seconds, or sets the carry flag. STOP ends the wait.
-GET:    LD   HL,0
+GET:    PUSH BC
+        LD   BC,(PORT)
+        LD   HL,0
 GET1:   IN   A,(KEYS)
         RRCA
         CCF
-        RET  C
-        IN   A,(STATUS)
+        JR   C,GET3
+        IN   A,(C)
         AND  2
         JR   NZ,GET2
         DEC  HL
@@ -115,15 +114,22 @@ GET1:   IN   A,(KEYS)
         OR   L
         JR   NZ,GET1
         SCF
-        RET
-GET2:   IN   A,(DATA)
+        JR   GET3
+GET2:   DEC  C
+        IN   A,(C)
+GET3:   POP  BC
         RET
 
-; Sends the character in A.
-PUT:    PUSH AF
-PUT1:   IN   A,(STATUS)
+; Sends the character in A, and discards one that was received before.
+PUT:    PUSH BC
+        PUSH AF
+        LD   BC,(PORT)
+PUT1:   IN   A,(C)
         RRCA
         JR   NC,PUT1
         POP  AF
-        OUT  (DATA),A
+        DEC  C
+        OUT  (C),A
+        IN   B,(C)
+        POP  BC
         RET
