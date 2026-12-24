@@ -514,8 +514,10 @@ impl Emulator {
     }
 
     /// Replaces the machine. The disk unit and the printers have power supplies of their own, so that they stay as they
-    /// are, with their disks and their paper.
+    /// are, with their disks and their paper. The changes to the disks are saved first, as the disk unit is lost if its
+    /// ROM or those of the new machine are missing.
     fn replace_machine(&mut self, machine: Option<Machine>) {
+        self.save_changes(true);
         let old = std::mem::replace(&mut self.machine, machine);
         if let (Some(machine), Some(old)) = (&mut self.machine, old) {
             machine.take_peripherals(old);
@@ -529,12 +531,14 @@ impl Emulator {
     /// Connects the peripherals that the user has chosen to the machine, disconnects the others, and configures the
     /// ports.
     fn connect_peripherals(&mut self) {
-        self.save_changes(true);
         let peripherals = self.peripherals;
         // All expansion units have a port for a disk unit.
         let has_disk_unit = peripherals.has_disk_unit && self.configuration.expansion.is_some();
         let firmware = self.roms.disk_unit().filter(|_| has_disk_unit);
-        let Some(machine) = &mut self.machine else { return };
+        let Some(machine) = &mut self.machine else {
+            self.disk_images = Default::default();
+            return;
+        };
         // The plotter changes ports first, as the printer would take its place on the printer port.
         machine.set_plotter(peripherals.plotter, peripherals.plotter_mode);
         machine.set_printer(peripherals.has_printer.then_some(peripherals.printer));
@@ -1226,7 +1230,8 @@ mod tests {
         assert_eq!([Some(first), Some(second)], paths(&emulator));
     }
 
-    /// Changes made to a disk are saved to its image, and not to one that cannot be written.
+    /// Changes made to a disk are saved to its image when it is ejected or when the machine is removed, and not to an
+    /// image that cannot be written.
     #[test]
     fn saved_changes() {
         // A disk with a sector full of the same byte.
@@ -1250,14 +1255,16 @@ mod tests {
         assert_eq!(Some(track(0x5A)), drive(&mut emulator, 0).disk().unwrap().tracks[0]);
 
         // The whole track is written again. The changes are not saved until the disk is ejected.
-        let written = track(0xA5);
-        let drive_state = drive(&mut emulator, 0);
-        drive_state.set_motor(true);
-        for _ in 0..drive_state.revolution() {
-            let position = drive_state.position(0, Density::Mfm).unwrap();
-            drive_state.write(0, Density::Mfm, written.bytes[position]);
-            drive_state.tick();
-        }
+        let write = |emulator: &mut Emulator, track: Track| {
+            let drive = drive(emulator, 0);
+            drive.set_motor(true);
+            for _ in 0..drive.revolution() {
+                let position = drive.position(0, Density::Mfm).unwrap();
+                drive.write(0, Density::Mfm, track.bytes[position]);
+                drive.tick();
+            }
+        };
+        write(&mut emulator, track(0xA5));
         assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
         assert!(drive(&mut emulator, 0).is_modified());
         emulator.eject_disk(0);
@@ -1273,11 +1280,24 @@ mod tests {
         assert!(!drive(&mut emulator, 0).is_modified());
         assert!(!drive(&mut emulator, 0).is_write_protected());
 
+        // The machine is removed along with one of its ROM images. The drives are empty when it comes back.
+        write(&mut emulator, track(0x3C));
+        let draft = emulator.settings_draft();
+        let mut without_program = draft.clone();
+        without_program.rom_paths[Kind::Program as usize].clear();
+        assert!(emulator.apply_settings(&without_program));
+        assert!(emulator.machine.is_none());
+        disk.tracks[0] = Some(track(0x3C));
+        assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
+        assert!(emulator.apply_settings(&draft));
+        emulator.open_disk(1, &path);
+        assert!(emulator.error.is_none());
+
         let mut permissions = std::fs::metadata(&path).unwrap().permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(&path, permissions.clone()).unwrap();
-        emulator.open_disk(0, &path);
-        assert!(drive(&mut emulator, 0).is_write_protected());
+        emulator.open_disk(1, &path);
+        assert!(drive(&mut emulator, 1).is_write_protected());
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(&path, permissions).unwrap();
