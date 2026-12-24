@@ -80,6 +80,55 @@ fn disk_controller() {
     assert_eq!(0x80, unit.cpu().registers[SingleRegisterType::A]);
 }
 
+/// The processor waits for the disk controller with HALT, and reads LD A, A when it acknowledges its interrupt. The
+/// cycle has a WAIT state, like any other M1 cycle, so that IORQ is active for 5 clock edges instead of 3.
+#[test]
+fn interrupt_acknowledge() {
+    let wait_for_controller = [
+        0xDB, 0xFA, // IN A, (0xFA)
+        0x07, // RLCA
+        0x30, 0xFB, // JR NC, -5
+    ];
+    #[rustfmt::skip]
+    let program = [
+        &wait_for_controller[..],
+        &[
+            0x3E, 0x07, // LD A, 0x07, which is Recalibrate
+            0xD3, 0xFB, // OUT (0xFB), A
+        ],
+        &wait_for_controller,
+        &[
+            0x3E, 0x00, // LD A, 0, which is the unit
+            0xD3, 0xFB, // OUT (0xFB), A
+            0x3E, 0x5A, // LD A, 0x5A
+            0xFB,       // EI
+            0x76,       // HALT
+            0x18, 0xFE, // JR -2
+        ],
+    ]
+    .concat();
+    let mut rom = [0x00; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    let mut unit = Pc8031::new(&rom, Model::default(), false);
+
+    let mut instruction = Vec::new();
+    // The controller ends the command in a few cycles of its polling, as the head is already on track 0.
+    for _ in 0..100 * 8192 {
+        unit.clock_edge();
+        let pins = &unit.cpu().pins;
+        if pins.iorq.get() && pins.m1.get() {
+            instruction.push(pins.data.get());
+        }
+    }
+    assert_eq!([0x7F; 5], instruction[..]);
+    while unit.cpu().is_running() {
+        unit.clock_edge();
+    }
+    let registers = &unit.cpu().registers;
+    assert_eq!(0x5A, registers[SingleRegisterType::A]);
+    assert_eq!(program.len() - 2, usize::from(registers[RegisterPairType::PC]));
+}
+
 /// The 8255 starts with every port as an input, which the host pulls up without a cable, and port B follows the mode
 /// that the firmware sets.
 #[test]

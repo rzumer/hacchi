@@ -27,9 +27,10 @@
 //!   PC-8801FH, where okuyam2y measured the timing of a controller at 4 MHz (MiSTer-devel/PC88_MiSTer, pull request
 //!   209). MAME clocks it at 8 MHz, but marks this as a guess.
 //! - The firmware never selects an interrupt mode, so the processor stays in mode 0, where it executes the byte that
-//!   the interrupt acknowledge cycle reads. The firmware waits for each byte of the disk controller with EI and HALT,
-//!   so that byte must be an instruction without effect: a floating bus would give RST 38, into the middle of the
-//!   jumps at 0036. It is taken to be 00 (NOP), as MAME has it.
+//!   the interrupt acknowledge cycle reads. An open collector inverter then pulls D7 low while resistors pull the other
+//!   data lines of the processor up, which gives 7F (LD A, A), both on the PC-8031-2W (山内, p. 265) and on the
+//!   PC-8801mkII (PC-Techknow 8801mkII, p. 322). Since this has no effect, the firmware can wait for each byte of the
+//!   disk controller with EI and HALT.
 //! - When the host initializes the unit with command 00 (015D), it recalibrates each unit in turn and seeks it to
 //!   cylinder 10 and back, until a unit fails to recalibrate. The board makes every unit look ready, so that a unit
 //!   without a drive only fails with Equipment Check after 77 step pulses, which take 2 seconds at the step rate that
@@ -120,6 +121,8 @@ const RAM_SIZE: usize = 0x4000;
 const RAM_ADDRESS: u16 = 0x4000;
 /// The value read when nothing drives the data bus. This is an assumption.
 const FLOATING_BUS: u8 = 0xFF;
+/// The instruction that the processor reads when it acknowledges an interrupt: LD A, A.
+const INTERRUPT_INSTRUCTION: u8 = 0x7F;
 /// The frequency of the clock of the processor and of the disk controller.
 pub const CLOCK_FREQUENCY: u64 = 4_000_000;
 /// The largest number of drives, which the firmware selects by their unit number on the disk controller.
@@ -484,7 +487,7 @@ impl Pc8031 {
                 pins.data.set(value);
             }
         } else if outputs.iorq && outputs.m1 {
-            pins.data.set(0x00);
+            pins.data.set(INTERRUPT_INSTRUCTION);
         }
         if let Some((port, data)) = outputs.ended_io_write(&previous) {
             self.write_port(port, data);
