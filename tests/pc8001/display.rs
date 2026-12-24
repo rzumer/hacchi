@@ -9,22 +9,22 @@ const CONTROL: u8 = 0x40;
 
 /// The settings of the display.
 const COLUMNS_40: u8 = 0;
-const COLUMNS_80: u8 = 1 << 0;
-const COLOR: u8 = 0;
-const MONOCHROME: u8 = 1 << 1;
+pub const COLUMNS_80: u8 = 1 << 0;
+pub const COLOR: u8 = 0;
+pub const MONOCHROME: u8 = 1 << 1;
 
 /// The parameters that N-BASIC uses to display 20 rows of 10 lines.
 const FORMAT_20_ROWS: [u8; 5] = [0xCE, 0x93, 0x69, 0xBE, 0x13];
 /// The parameter that enables color attributes.
-const COLOR_ATTRIBUTES: u8 = 0x53;
+pub const COLOR_ATTRIBUTES: u8 = 0x53;
 
 const TEXT_ADDRESS: u16 = 0xF300;
 const CHARACTERS_PER_ROW: usize = 80;
 
 /// The position of the text in the picture with 25 rows. Wide characters start a dot earlier.
-const LEFT_80_COLUMNS: usize = 40;
+pub const LEFT_80_COLUMNS: usize = 40;
 const LEFT_40_COLUMNS: usize = 39;
-const TOP: usize = 10;
+pub const TOP: usize = 10;
 
 /// A character whose lines are all different from each other, and are not symmetric.
 const PATTERN: u8 = b'A';
@@ -33,16 +33,18 @@ const PATTERN_LINES: [u8; 8] = [
     0b1000_0000, 0b0100_0001, 0b0010_0010, 0b0001_0011, 0b0000_1100, 0b0000_0101, 0b1111_0110, 0b1010_0111,
 ];
 /// A character whose dots are all lit.
-const SOLID: u8 = 0xFF;
+pub const SOLID: u8 = 0xFF;
 
 /// Returns a machine that displays the same text on each row, with up to 20 attributes. Those are made of the number of
 /// characters that precede them, and of a code.
 fn display(format: [u8; 5], settings: u8, text: &[u8], attributes: &[[u8; 2]]) -> Pc8001 {
-    display_then(&[HALT], format, settings, text, attributes)
+    display_then(Configuration::default(), &[HALT], format, settings, text, attributes)
 }
 
-/// Returns a machine that displays the same text on each row, and runs the given instructions at the same time.
-fn display_then(
+/// Returns a machine with the given configuration that displays the same text on each row, and
+/// runs the given instructions at the same time.
+pub fn display_then(
+    configuration: impl Into<Model>,
     instructions: &[u8],
     format: [u8; 5],
     settings: u8,
@@ -81,7 +83,7 @@ fn display_then(
     rom[usize::from(PATTERN) * 8..][..8].copy_from_slice(&PATTERN_LINES);
     rom[usize::from(SOLID) * 8..][..8].copy_from_slice(&[0xFF; 8]);
 
-    let mut machine = machine_with_characters(&program, &rom);
+    let mut machine = machine_with_configuration(&program, &rom, configuration);
     // The program ends within a frame, and the display starts at the end of the next one. The monitor then takes up to
     // 1500 lines to lock onto it.
     for _ in 0..12 {
@@ -91,7 +93,7 @@ fn display_then(
 }
 
 /// Returns the dots of a line of the picture, where each digit is a color, and black is represented by a dot.
-fn dots(machine: &Pc8001, left: usize, line: usize, width: usize) -> String {
+pub fn dots(machine: &Pc8001, left: usize, line: usize, width: usize) -> String {
     let start = line * Monitor::WIDTH + left;
     machine.monitor().picture()[start..start + width]
         .iter()
@@ -240,8 +242,14 @@ fn settings_within_line() {
     let mut format = FORMAT_25_ROWS;
     format[4] = COLOR_ATTRIBUTES;
     let blue = [0, 0x28];
-    let machine =
-        display_then(&switch_color_mode, format, COLUMNS_80, &[SOLID; CHARACTERS_PER_ROW], &[blue]);
+    let machine = display_then(
+        Configuration::default(),
+        &switch_color_mode,
+        format,
+        COLUMNS_80,
+        &[SOLID; CHARACTERS_PER_ROW],
+        &[blue],
+    );
 
     let expected_width = 36.0 * 14.31818 / 3.9936;
     for row in 0..25 {
@@ -279,7 +287,14 @@ fn address_change_during_vertical_retrace() {
     program.extend(out(DMAC_CHANNEL_2_COUNT, 0xB7)); // 25 rows of 120 bytes, read from memory
     program.extend(out(DMAC_CHANNEL_2_COUNT, 0x8B));
     program.push(HALT);
-    let machine = display_then(&program, FORMAT_25_ROWS, COLUMNS_80 | MONOCHROME, &[SOLID], &[]);
+    let machine = display_then(
+        Configuration::default(),
+        &program,
+        FORMAT_25_ROWS,
+        COLUMNS_80 | MONOCHROME,
+        &[SOLID],
+        &[],
+    );
 
     let rows: Vec<bool> = (0..25)
         .map(|row| dots(&machine, LEFT_80_COLUMNS, TOP + row * 8, 8) != "........")

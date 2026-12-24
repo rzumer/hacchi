@@ -1,5 +1,5 @@
-//! The circuits that the PC-8001mkII has in addition to those of the PC-8001: 32 KB of RAM at 0000-7FFF, 16 KB of
-//! graphics RAM, an interrupt controller and the port for a mini disk unit.
+//! The circuits that the PC-8001mkII has in addition to those of the PC-8001: 32 KB of RAM at 0000-7FFF, bitmap
+//! graphics (see [`graphics`]), an interrupt controller and the port for a mini disk unit.
 //!
 //! The rest of the board is that of the PC-8001. A photograph of a real one
 //! (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals, 15.9744 MHz for the CPU
@@ -48,13 +48,14 @@
 //! - Ports 31, 5C and 5F are not repeated, and writes to 5D and 5E have no effect. These select other graphics RAMs on
 //!   the PC-8801mkII (TK2 p. 103).
 
+mod graphics;
+
 use super::board::FLOATING_BUS;
 use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController};
+pub use graphics::Graphics;
 
 /// The size of the RAM at 0000-7FFF.
 const LOWER_RAM_SIZE: usize = 0x8000;
-/// The size of the graphics RAM, which starts at 8000.
-const GRAPHICS_RAM_SIZE: usize = 0x4000;
 /// The address of the expansion ROM.
 const EXPANSION_ROM: u16 = 0x6000;
 
@@ -69,7 +70,7 @@ mod port {
     pub const INTERRUPT_MASK: u8 = 0xE6;
 }
 
-/// The signals controlled by port 31. The others belong to the graphics.
+/// The signals controlled by port 31. The others belong to [`Graphics`].
 mod mode {
     pub const N80_BASIC_ROM: u8 = 1 << 0;
     pub const LOWER_RAM: u8 = 1 << 1;
@@ -123,7 +124,7 @@ pub(super) struct Mk2 {
     #[cfg_attr(feature = "state", serde(skip))]
     pub expansion_rom: Vec<u8>,
     lower_ram: Vec<u8>,
-    graphics_ram: Vec<u8>,
+    pub graphics: Graphics,
     /// The last values written to ports 31, E2 and E6.
     mode: u8,
     lower_ram_access: u8,
@@ -143,7 +144,7 @@ impl Mk2 {
             has_memory_wait: configuration.has_memory_wait,
             expansion_rom: Vec::new(),
             lower_ram: vec![0; LOWER_RAM_SIZE],
-            graphics_ram: vec![0; GRAPHICS_RAM_SIZE],
+            graphics: Graphics::default(),
             mode: 0,
             lower_ram_access: lower_ram::WRITE,
             interrupt_mask: 0,
@@ -152,6 +153,21 @@ impl Mk2 {
             was_vertical_retrace: false,
             is_retrace_requesting: false,
             disk_port: DiskPort::default(),
+        }
+    }
+
+    /// Writes to an I/O port.
+    pub fn write_port(&mut self, address: u8, data: u8) {
+        match address {
+            port::MODE => {
+                self.mode = data;
+                self.graphics.set_mode(data);
+            }
+            port::GRAPHICS_RAM => self.is_graphics_ram_selected = true,
+            port::MAIN_RAM => self.is_graphics_ram_selected = false,
+            port::LOWER_RAM => self.lower_ram_access = data,
+            port::INTERRUPT_MASK => self.interrupt_mask = data,
+            _ => {}
         }
     }
 
@@ -173,7 +189,7 @@ impl Mk2 {
             return None;
         }
         if self.is_graphics_ram_selected {
-            self.graphics_ram.get(offset - LOWER_RAM_SIZE).copied()
+            self.graphics.ram.get(offset - LOWER_RAM_SIZE).copied()
         } else {
             None
         }
@@ -189,7 +205,7 @@ impl Mk2 {
             }
             return true;
         }
-        match self.graphics_ram.get_mut(offset - LOWER_RAM_SIZE) {
+        match self.graphics.ram.get_mut(offset - LOWER_RAM_SIZE) {
             Some(byte) if self.is_graphics_ram_selected => {
                 *byte = value;
                 true
@@ -210,17 +226,10 @@ impl Mk2 {
     ) -> BusInputs {
         if bus.reset {
             self.mode = 0;
+            self.graphics.set_mode(0);
             self.lower_ram_access = lower_ram::WRITE;
             self.interrupt_mask = 0;
             self.is_graphics_ram_selected = false;
-        }
-        match bus.cpu.ended_io_write(&previous.cpu) {
-            Some((port::MODE, data)) => self.mode = data,
-            Some((port::GRAPHICS_RAM, _)) => self.is_graphics_ram_selected = true,
-            Some((port::MAIN_RAM, _)) => self.is_graphics_ram_selected = false,
-            Some((port::LOWER_RAM, data)) => self.lower_ram_access = data,
-            Some((port::INTERRUPT_MASK, data)) => self.interrupt_mask = data,
-            _ => {}
         }
 
         let data = match bus.cpu.port() {
@@ -251,6 +260,7 @@ impl Mk2 {
         BusInputs {
             data: vector.or(data),
             int,
+            busrq: self.is_graphics_ram_selected && self.graphics.is_using_ram(),
             exton: self.disk_port.disk_unit.is_some(),
             ..BusInputs::default()
         }
