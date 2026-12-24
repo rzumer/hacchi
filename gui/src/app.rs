@@ -217,8 +217,12 @@ impl App {
         self.update_keycaps();
     }
 
-    /// Gives the characters of the machine to the pictures of its keyboard.
+    /// Gives the model of the machine and its characters to the pictures of its keyboard.
     fn update_keycaps(&mut self) {
+        let is_mk2 = matches!(self.emulator.model(), pc8001::Model::Pc8001Mk2(_));
+        self.keyboard.has_tab = is_mk2;
+        self.keycaps.set_model(is_mk2);
+        self.layout_keycaps.set_model(is_mk2);
         if let Some(characters) = self.emulator.characters() {
             self.keycaps.set_characters(characters);
             self.layout_keycaps.set_characters(characters);

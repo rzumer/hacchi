@@ -1,4 +1,4 @@
-//! The correspondence between the keyboard of the host and that of the PC-8001.
+//! The correspondence between the keyboard of the host and that of the PC-8001 or of the PC-8001mkII.
 
 use hacchi::pc8001::Keyboard;
 use std::collections::HashMap;
@@ -9,6 +9,11 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 pub type Position = (usize, usize);
 /// A key of the PC-8001 that a key of the host stands for, and whether it presses SHIFT along with it.
 pub type Binding = (Position, bool);
+
+/// The TAB key of the PC-8001mkII, which has the effect of CTRL and I (PC-8001mkII User's Manual, p. 4-5). It is
+/// outside of the matrix, where all positions belong to other keys, so it is taken to close the contacts of both.
+pub const TAB: Position = (10, 0);
+const TAB_CONTACTS: [Position; 2] = [Keyboard::CTRL, (3, 1)];
 
 /// The key of the PC-8001 that each key of the host stands for unless the user decides otherwise, and whether it has to
 /// be combined with SHIFT.
@@ -112,6 +117,7 @@ const DEFAULT_BINDINGS: &[(KeyCode, Position, bool)] = {
         (F5, (9, 5), false),
         (Space, (9, 6), false),
         (Escape, (9, 7), false),
+        (Tab, TAB, false),
 
         // The KANA key stays down until it is pressed again, like Caps Lock.
         (KanaMode, Keyboard::KANA, false),
@@ -142,6 +148,8 @@ pub struct HostKeyboard {
     /// Whether the keyboard is connected to the machine, as opposed to the interface. [`Self::set_connected`] changes
     /// it.
     pub is_connected: bool,
+    /// Whether the machine has a TAB key, as the PC-8001mkII does.
+    pub has_tab: bool,
     /// The keys of the PC-8001 that are pressed.
     pressed: Vec<KeyCode>,
     /// Whether the KANA key is down. It stays in this position until it is pressed again.
@@ -164,10 +172,11 @@ impl HostKeyboard {
 
     /// Returns the key of the PC-8001 that a key of the host stands for, and whether it has to be combined with SHIFT.
     pub fn position(&self, key: KeyCode) -> Option<Binding> {
-        match self.bindings.get(&key) {
+        let binding = match self.bindings.get(&key) {
             Some(binding) => *binding,
             None => default_position(key),
-        }
+        };
+        binding.filter(|(position, _)| self.has_tab || *position != TAB)
     }
 
     /// Returns the keys of the host that stand for a key of the PC-8001, and whether each one presses SHIFT with it.
@@ -287,8 +296,11 @@ impl HostKeyboard {
     /// Returns the corresponding state of the keyboard of the machine, along with other keys that are pressed.
     pub fn state(&self, others: impl IntoIterator<Item = Position>) -> Keyboard {
         let mut keyboard = Keyboard::default();
-        for (row, column) in self.positions().into_iter().chain(others) {
-            keyboard.set_key(row, column, true);
+        for position in self.positions().into_iter().chain(others) {
+            let contacts = if position == TAB { &TAB_CONTACTS[..] } else { &[position] };
+            for (row, column) in contacts {
+                keyboard.set_key(*row, *column, true);
+            }
         }
 
         keyboard
@@ -344,6 +356,19 @@ mod tests {
 
         host.set_connected(false);
         assert_eq!(keyboard(&[]), host.state([]));
+    }
+
+    /// The TAB key presses CTRL and I. The PC-8001 does not have it, so it is left to the interface there.
+    #[test]
+    fn tab() {
+        let mut host = HostKeyboard::default();
+        assert!(!host.set_key(KeyCode::Tab, true));
+        assert_eq!(keyboard(&[]), host.state([]));
+
+        host.has_tab = true;
+        assert!(host.set_key(KeyCode::Tab, true));
+        assert_eq!(keyboard(&[Keyboard::CTRL, (3, 1)]), host.state([]));
+        assert_eq!(vec![(KeyCode::Tab, false)], host.host_keys(TAB));
     }
 
     /// The KANA key remains down until it is pressed again.
