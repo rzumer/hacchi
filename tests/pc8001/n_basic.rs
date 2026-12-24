@@ -624,12 +624,14 @@ fn n_basic_expansion_proms() {
     assert!(screen.contains("CMD HELP|HELLO|TMON"), "unexpected screen:\n{screen}");
 }
 
-/// Returns a disk unit of the given model, with the firmware in the `DISK_UNIT_ROM` environment variable and the disk
-/// of the image in the given one in its first drive. The image is in the IMD format if its name ends with `.imd`, and
-/// in the D88 format otherwise.
+/// Returns a disk unit of the given model, with the disk of the image in the given environment variable in its first
+/// drive. The firmware is in the `PC_80S31_ROM` environment variable for the PC-80S31, and in `DISK_UNIT_ROM` for the
+/// others. The image is in the IMD format if its name ends with `.imd`, and in the D88 format otherwise.
 fn disk_unit(model: Model, image: &str) -> Pc8031 {
-    let rom = fs::read(env::var("DISK_UNIT_ROM").expect("DISK_UNIT_ROM must be set")).unwrap();
-    let path = env::var(image).unwrap_or_else(|_| panic!("{image} must be set"));
+    let path = |name| env::var(name).unwrap_or_else(|_| panic!("{name} must be set"));
+    let firmware = if model == Model::Pc80S31 { "PC_80S31_ROM" } else { "DISK_UNIT_ROM" };
+    let rom = fs::read(path(firmware)).unwrap();
+    let path = path(image);
     let image = fs::read(&path).unwrap();
     let disk = if path.to_lowercase().ends_with(".imd") {
         imd::read(&image).unwrap()
@@ -649,6 +651,14 @@ fn disk_unit(model: Model, image: &str) -> Pc8031 {
 #[ignore]
 fn n_basic_disk_basic() {
     start_disk_basic(disk_unit(Model::Pc8031_2W, "DISK_IMAGE"));
+}
+
+/// The same with a PC-80S31, whose firmware must be given in the `PC_80S31_ROM` environment variable. Its drives step
+/// faster, and its firmware waits for them to be ready after each seek.
+#[test]
+#[ignore]
+fn n_basic_pc_80s31() {
+    start_disk_basic(disk_unit(Model::Pc80S31, "DISK_IMAGE"));
 }
 
 /// The same with a single-sided PC-8031 and a single-sided system disk, whose image must be given in the

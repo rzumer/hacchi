@@ -12,7 +12,7 @@ use crate::printer::Sound;
 use crate::roms::{Kind, Roms};
 use crate::serial::{Connection, SerialPort};
 use crate::settings::{Peripherals, SavedDisk, Settings, SettingsDraft};
-use hacchi::disk_unit::{Pc8031, MAX_DRIVES};
+use hacchi::disk_unit::{Model, Pc8031, MAX_DRIVES};
 use hacchi::pc8001::{Configuration, Keyboard, Ram, CHARACTER_ROM_SIZE};
 use hacchi::plotter::Wx4671;
 use hacchi::printer;
@@ -539,9 +539,11 @@ impl Emulator {
             peripherals.disk_unit_model,
             peripherals.has_disk_unit_expansion,
         );
-        machine.set_disk_unit_printer(
-            peripherals.has_disk_unit_printer.then_some(peripherals.disk_unit_printer),
-        );
+        // The PC-80S31 has no printer port.
+        let has_disk_unit_printer =
+            peripherals.has_disk_unit_printer && peripherals.disk_unit_model != Model::Pc80S31;
+        machine
+            .set_disk_unit_printer(has_disk_unit_printer.then_some(peripherals.disk_unit_printer));
         if machine.pc8001.disk_unit().is_none() {
             self.disk_images = Default::default();
         }
@@ -723,7 +725,7 @@ mod tests {
     use crate::machine::PrinterSwitch;
     use crate::roms::N_BASIC_SIZE;
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
-    use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
+    use hacchi::disk_unit::ROM_SIZE as DISK_UNIT_ROM_SIZE;
     use hacchi::pc8001::SerialRate;
     use hacchi::pc8001::{Ieee488Switches, PlotterPort};
     use hacchi::pcg::Voices;
@@ -945,6 +947,11 @@ mod tests {
         draft.peripherals.printer.has_slashed_zero = false;
         assert!(emulator.apply_settings(&draft));
         assert_eq!([Some(true), Some(false)], are_selected(&mut emulator));
+
+        // The PC-80S31 has no printer port.
+        draft.peripherals.disk_unit_model = Model::Pc80S31;
+        assert!(emulator.apply_settings(&draft));
+        assert_eq!([Some(true), None], are_selected(&mut emulator));
     }
 
     /// The plotter takes the printer port, or the parallel port of a PC-8011. It stays turned on, here with its ALARM

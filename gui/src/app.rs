@@ -724,6 +724,10 @@ impl App {
                             format!("Adds {added} drives")
                         });
                     });
+                    // The PC-80S31 has no printer port.
+                    if model == Model::Pc80S31 {
+                        return;
+                    }
                     let printer = &mut peripherals.disk_unit_printer;
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut peripherals.has_disk_unit_printer, "Printer");
@@ -1341,7 +1345,7 @@ fn disk_unit_drives(model: Model) -> &'static str {
     match model {
         Model::Pc8031 | Model::Pc8031_1W => "2 drives, 1 side, 35 tracks",
         Model::Pc8031_1V => "1 drive, 1 side, 35 tracks",
-        Model::Pc8031_2W => "2 drives, 2 sides, 40 tracks",
+        Model::Pc8031_2W | Model::Pc80S31 => "2 drives, 2 sides, 40 tracks",
     }
 }
 

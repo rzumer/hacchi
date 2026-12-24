@@ -6,8 +6,9 @@
 //! (PC-Techknow 8801mkII, p. 403), and no dump of it is known. The board of the PC-8031-2W has a µPD780C-1, a µPD765AC,
 //! a µPD8255AC-5, its firmware in a 2716 of 2 KB at IC25, and a crystal of 16 MHz (photograph of a PC-8031-2W on
 //! the Internet Archive, item `pc-8031-2w-bios`). Its schematic was traced for 山内, PC-8801ディスクN88-BASIC解析マニュアル
-//! (1983, pp. 264-267). The built-in disk subsystem of the PC-8801mkII is "the same system" (平松, 八木, PC-Techknow
-//! 8801mkII, 1985, p. 163), and that book describes it:
+//! (1983, pp. 264-267). The PC-80S31 is a compact version of it, with a custom IC (山内, p. 264). The built-in disk
+//! subsystem of the PC-8801mkII is "the same system" as the PC-80S31 (平松, 八木, PC-Techknow 8801mkII, 1985, p. 163),
+//! and that book describes it:
 //! - The firmware is at 0000-07FF, and 16 KB of RAM at 4000-7FFF (p. 164).
 //! - Ports F7 and F8 control the drives, FA and FB are the status and data registers of the µPD765A, and FC to FF
 //!   are the 8255 that talks to the host (p. 342).
@@ -60,6 +61,14 @@
 //! lines float high while the PC-8001 is reset, which looks like the start of a command, and a unit that kept running
 //! could be left with its DAC line active. N-BASIC would then not find it.
 //!
+//! The firmware of the PC-80S31 and of the PC-8801mkII differs from that of the PC-8031-2W by 42 bytes, most of them in
+//! two routines at 07C6 and 07D6 that the book calls patches for these models (p. 403):
+//! - The drives step every 6 ms instead of 26 ms (0161).
+//! - Before it reads, writes or formats, the firmware waits for the drive to be ready once the seek is over (07D6), for
+//!   as long as it takes.
+//! - After it writes or formats a track, it waits for 1 ms (07C6).
+//! - When the host initializes the unit, each drive returns from cylinder 10 with Recalibrate instead of Seek (0183).
+//!
 //! The board also has a printer port, which the PC-80S31 and the PC-8801mkII lack (p. 342). PC-8001マシン語活用ハンドブック
 //! describes it on the PC-8031 as the middle connector at the back, with the same pins as the printer connector of the
 //! PC-8001, which NEC's manual calls unused and for which NEC provided no software (p. 227):
@@ -99,8 +108,8 @@ pub const MAX_DRIVES: usize = 4;
 /// oldest one is discarded for every new one.
 const MAX_STEP_PULSES: usize = 1024;
 
-/// The models of the unit, which have the same board and differ by their drives (NEC catalogues of the PC-8031-1V,
-/// December 1981, and of the PC-8031-1W and PC-8031-2W, June 1982; PC-8031B/32B Mini Disk Unit Reference Manual).
+/// The models of the unit, which differ by their drives (NEC catalogues of the PC-8031-1V, December 1981, and of the
+/// PC-8031-1W and PC-8031-2W, June 1982; PC-8031B/32B Mini Disk Unit Reference Manual).
 /// Each can take more drives from another unit or from a drive that is fitted inside it, which the firmware selects
 /// after its own (PC-8001mkII User's Manual, table 8.2, p. 8-5).
 #[allow(non_camel_case_types, reason = "these are NEC's part numbers")]
@@ -116,10 +125,13 @@ pub enum Model {
     /// Two drives of 40 cylinders on two sides. The PC-8032-2W adds two more.
     #[default]
     Pc8031_2W,
+    /// Two drives of 40 cylinders on two sides, without a printer port. The PC-80S32 adds two more.
+    Pc80S31,
 }
 
 impl Model {
-    pub const ALL: [Self; 4] = [Self::Pc8031, Self::Pc8031_1V, Self::Pc8031_1W, Self::Pc8031_2W];
+    pub const ALL: [Self; 5] =
+        [Self::Pc8031, Self::Pc8031_1V, Self::Pc8031_1W, Self::Pc8031_2W, Self::Pc80S31];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -127,6 +139,7 @@ impl Model {
             Self::Pc8031_1V => "PC-8031-1V",
             Self::Pc8031_1W => "PC-8031-1W",
             Self::Pc8031_2W => "PC-8031-2W",
+            Self::Pc80S31 => "PC-80S31",
         }
     }
 
@@ -137,6 +150,7 @@ impl Model {
             Self::Pc8031_1V => "PC-8031-FD1",
             Self::Pc8031_1W => "PC-8032-1W",
             Self::Pc8031_2W => "PC-8032-2W",
+            Self::Pc80S31 => "PC-80S32",
         }
     }
 
@@ -152,7 +166,7 @@ impl Model {
     /// Returns the number of heads of each drive.
     pub fn heads(self) -> u8 {
         match self {
-            Self::Pc8031_2W => 2,
+            Self::Pc8031_2W | Self::Pc80S31 => 2,
             _ => 1,
         }
     }
@@ -193,6 +207,8 @@ pub struct StepPulse {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct UnitDrives {
+    /// The model of the unit, which decides how the drives are wired.
+    model: Model,
     units: Vec<Drive>,
     /// The time and the step pulses since [`Pc8031::take_step_pulses`] was last called.
     time: Duration,
@@ -221,10 +237,12 @@ impl DriveSet for UnitDrives {
     fn is_write_protected(&self, unit: u8) -> bool {
         self.get(unit).is_some_and(Drive::is_write_protected)
     }
-    /// The two-sided input of the disk controller is not connected to the drives. Jumper JP2 activates it for all of
-    /// them, and is shown open on the PC-8031-2W (山内, p. 267). The single-sided models have the same board.
-    fn is_two_sided(&self, _unit: u8) -> bool {
-        false
+    /// On the board of the PC-8031-2W, the two-sided input of the disk controller is not connected to the drives.
+    /// Jumper JP2 activates it for all of them, and is shown open (山内, p. 267). The single-sided models have the same
+    /// board. The PC-80S31 is taken to be wired as the PC-8801mkII, where the input is the READY output of the drives,
+    /// on pin 34 of their connectors (PC-Techknow 8801mkII, p. 324), since its firmware waits for this input (07D6).
+    fn is_two_sided(&self, unit: u8) -> bool {
+        self.model == Model::Pc80S31 && self.get(unit).is_some_and(Drive::is_ready)
     }
     fn step(&mut self, unit: u8, is_inward: bool) {
         let index = usize::from(unit);
@@ -252,7 +270,6 @@ impl DriveSet for UnitDrives {
 /// A unit of the PC-8031 family, which runs the given firmware.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pc8031 {
-    model: Model,
     /// Whether the unit has the drives of its expansion.
     has_expansion: bool,
     cpu: Z80,
@@ -286,14 +303,13 @@ impl Pc8031 {
             .map(|_| Drive::new(CLOCK_FREQUENCY, model.heads()))
             .collect();
         Self {
-            model,
             has_expansion,
             cpu,
             rom: rom.to_vec(),
             ram: vec![0; RAM_SIZE],
             ppi: I8255::default(),
             fdc: Upd765a::default(),
-            drives: UnitDrives { units, time: 0, step_pulses: VecDeque::new() },
+            drives: UnitDrives { model, units, time: 0, step_pulses: VecDeque::new() },
             lit_cycles: [0; MAX_DRIVES],
             drive_control: 0,
             printer_data: 0,
@@ -304,7 +320,7 @@ impl Pc8031 {
     }
 
     pub fn model(&self) -> Model {
-        self.model
+        self.drives.model
     }
 
     pub fn has_expansion(&self) -> bool {
@@ -342,7 +358,7 @@ impl Pc8031 {
         self.drive_control & drive_control::PRECOMPENSATION != 0
     }
 
-    /// Connects a printer to the printer port.
+    /// Connects a printer to the printer port, which the PC-80S31 lacks.
     pub fn connect_printer(&mut self, printer: Pc8023) {
         self.printer = Some(printer);
     }
