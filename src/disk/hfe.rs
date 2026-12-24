@@ -31,7 +31,7 @@
 //!
 //! As in SCP images, a track on which no ID field can be read is unformatted.
 
-use super::cells::{decode, even_bits};
+use super::cells::{decode, encode, even_bits, spread_bits};
 use super::{Density, Disk, Track};
 use crate::bytes;
 
@@ -133,4 +133,124 @@ fn read_side(image: &[u8], entry: usize, head: usize) -> Result<Vec<u8>, Error> 
 fn read_track(density: Density, cells: &[u8]) -> Option<Track> {
     decode(density, &cells.repeat(2), cells.len() * 8)
         .filter(|track| track.sectors().iter().any(|sector| !sector.has_id_error))
+}
+
+/// Writes a disk as an image.
+pub fn write(disk: &Disk) -> Vec<u8> {
+    let mut image = vec![0xFF; 2 * BLOCK_SIZE];
+    image[..0x08].copy_from_slice(SIGNATURE);
+    let write_allowed = if disk.is_write_protected { 0x00 } else { 0xFF };
+    // The speed of rotation is left out, as in the files of HxC's software, since it depends on the length of each
+    // track.
+    image[0x08..0x15].copy_from_slice(&[0, 0, 2, 0, 250, 0, 0, 0, 7, 1, 1, 0, write_allowed]);
+    // Hardware floppy emulators can only format the cylinders of the image, so it has at least the 40 of a 2D disk.
+    replace_tracks(image, &Disk::unformatted(0), disk, 40).expect("the header is whole")
+}
+
+/// Returns an image in which the tracks that changed since the disk was read are replaced. The rest of the image stays
+/// as it is.
+pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
+    replace_tracks(image.to_vec(), &read(image)?, disk, 0)
+}
+
+/// Replaces the tracks of an image that differ from the original ones, and adds cylinders to it if it has fewer than
+/// the disk or than the given number.
+fn replace_tracks(
+    mut image: Vec<u8>,
+    original: &Disk,
+    disk: &Disk,
+    min_cylinders: usize,
+) -> Result<Vec<u8>, Error> {
+    let fm_cell_length = fm_cell_length(&image)?;
+    let track_list = u16_at(&image, 0x12)? * BLOCK_SIZE;
+    // The block of the track list has room for 128 cylinders.
+    image.resize(image.len().max(track_list + BLOCK_SIZE), 0xFF);
+    let old_count = usize::from(image[0x09]);
+    let count = disk.tracks.iter().rposition(Option::is_some).map_or(0, |index| index / 2 + 1);
+    let count = count.min(BLOCK_SIZE / 4).max(min_cylinders).max(old_count);
+    image[0x09] = count as u8;
+    // An image with one side may have anything in the place of side 1.
+    let adds_side = image[0x0A] < 2 && disk.tracks.iter().skip(1).step_by(2).any(Option::is_some);
+    if adds_side {
+        image[0x0A] = 2;
+    }
+    let fields = encodings(disk);
+    if fields != encodings(original) {
+        image[0x0B] = fields[0];
+        image[0x16..0x1A].copy_from_slice(&fields[1..]);
+    }
+
+    for cylinder in 0..count {
+        let entry = track_list + cylinder * 4;
+        if cylinder >= old_count {
+            image[entry..entry + 4].fill(0);
+        }
+        let tracks = [0, 1].map(|head| disk.track(cylinder as u8, head));
+        let is_same = [0, 1].map(|head| {
+            tracks[head] == original.track(cylinder as u8, head as u8) && !(head == 1 && adds_side)
+        });
+        if cylinder < old_count && is_same == [true; 2] {
+            continue;
+        }
+        let mut sides = [Vec::new(), Vec::new()];
+        for (head, side) in sides.iter_mut().enumerate() {
+            if is_same[head] {
+                *side = read_side(&image, entry, head)?;
+            } else if let Some(track) = tracks[head] {
+                *side = track_bytes(track, fm_cell_length);
+            }
+        }
+
+        // A cylinder without tracks has the length of a revolution at 300 revolutions per minute.
+        let length = match sides.iter().map(Vec::len).max() {
+            None | Some(0) => Density::Mfm.track_length() * 2,
+            Some(length) => length.min(usize::from(u16::MAX) / 2),
+        };
+        let blocks = length.div_ceil(BLOCK_SIZE / 2);
+        // The new tracks take the place of the old ones if there is enough room, or go at the end.
+        let mut offset = u16_at(&image, entry)?;
+        if blocks > u16_at(&image, entry + 2)?.div_ceil(BLOCK_SIZE) {
+            offset = image.len().div_ceil(BLOCK_SIZE);
+        }
+        image.resize(image.len().max((offset + blocks) * BLOCK_SIZE), 0x00);
+        for (head, side) in sides.iter_mut().enumerate() {
+            side.truncate(length);
+            // An unformatted track has regular transitions, as in the files of Greaseweazle, which cannot turn a track
+            // without any into flux.
+            while side.len() < blocks * BLOCK_SIZE / 2 {
+                side.push(side.len().checked_sub(2).map_or(0x88, |position| side[position]));
+            }
+            for (block, bytes) in side.chunks(BLOCK_SIZE / 2).enumerate() {
+                let start = (offset + block) * BLOCK_SIZE + head * BLOCK_SIZE / 2;
+                image[start..start + bytes.len()].copy_from_slice(bytes);
+            }
+        }
+        image[entry..entry + 2].copy_from_slice(&(offset as u16).to_le_bytes());
+        image[entry + 2..entry + 4].copy_from_slice(&(length as u16 * 2).to_le_bytes());
+    }
+    Ok(image)
+}
+
+/// Returns the fields of the header that give the encoding of the tracks and of those of cylinder 0.
+fn encodings(disk: &Disk) -> [u8; 5] {
+    let code = |density| if density == Density::Fm { 0x02 } else { 0x00 };
+    let first = disk.tracks.iter().skip(2).chain(&disk.tracks).flatten().next();
+    let density = first.map_or(Density::Mfm, |track| track.density);
+    let mut fields = [code(density), 0xFF, 0xFF, 0xFF, 0xFF];
+    for head in 0..2 {
+        if let Some(track) = disk.track(0, head).filter(|track| track.density != density) {
+            let field = 1 + usize::from(head) * 2;
+            fields[field..field + 2].copy_from_slice(&[0x00, code(track.density)]);
+        }
+    }
+    fields
+}
+
+/// Returns the bytes of a side that has the given track.
+fn track_bytes(track: &Track, fm_cell_length: usize) -> Vec<u8> {
+    let mut cells = encode(track);
+    if track.density == Density::Fm && fm_cell_length == 2 {
+        cells = cells.iter().flat_map(|&cells| spread_bits(cells).to_be_bytes()).collect();
+    }
+    cells.iter().map(|byte| byte.reverse_bits()).collect()
 }

@@ -528,3 +528,106 @@ fn hfe_errors() {
     let disk = hfe::read(&image[..0x400 + 25000]).unwrap();
     assert_eq!(sectors(0, 0), disk.track(0, 1).unwrap().sectors());
 }
+
+/// A disk that is written as an HFE image has the same tracks when it is read back.
+#[test]
+fn hfe_round_trip() {
+    let mut disk = Disk::unformatted(80);
+    for cylinder in 0..35 {
+        for head in 0..2 {
+            let mut sectors = sectors(cylinder, head);
+            sectors[1].data.as_mut().unwrap().1 = true;
+            sectors[2].is_deleted = true;
+            sectors[3].data = None;
+            sectors[4].has_id_error = true;
+            let mut track = Track::new(Density::Mfm, &sectors);
+            // The lengths of the tracks of a disk that was recorded in other drives.
+            track.bytes.resize(6223 + usize::from(cylinder) * 3, track.bytes[0]);
+            disk.tracks[usize::from(cylinder * 2 + head)] = Some(track);
+        }
+    }
+    disk.tracks[1] = Some(Track::new(Density::Fm, &fm_sectors(0, 1)));
+    disk.tracks[0] = Some(Track::new(Density::Mfm, &sectors(0, 0)));
+    disk.tracks[4] = None;
+    disk.is_write_protected = true;
+    let image = hfe::write(&disk);
+    assert_eq!(Ok(&disk), hfe::read(&image).as_ref());
+
+    // 40 cylinders at 250 kbit/s, in MFM apart from side 1 of cylinder 0.
+    assert_eq!([0, 40, 2, 0x00, 250, 0], image[0x08..0x0E]);
+    assert_eq!([0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x02], image[0x14..0x1A]);
+    // The gaps begin with 4E in MFM, whose cells are 1001 0010 0101 0100, and with FF in FM.
+    assert_eq!([0x49, 0x2A], image[0x400..0x402]);
+    assert_eq!([0xAA; 4], image[0x500..0x504]);
+
+    // A disk that was never formatted stays so.
+    let blank = hfe::write(&Disk::unformatted(0));
+    assert_eq!(Ok(Disk::unformatted(80)), hfe::read(&blank));
+    // Greaseweazle needs transitions on every track.
+    assert!(blank[0x400..].iter().all(|&byte| byte != 0x00));
+}
+
+/// The sides of a cylinder have the same length in an HFE image, so the gap of the shorter one goes on.
+#[test]
+fn hfe_unequal_sides() {
+    let mut disk = Disk::unformatted(80);
+    let mut tracks = [0, 1].map(|head| Track::new(Density::Mfm, &sectors(0, head)));
+    tracks[1].bytes.truncate(6200);
+    disk.tracks[..2].clone_from_slice(&tracks.clone().map(Some));
+    let image = hfe::write(&disk);
+    tracks[1].bytes.resize(6250, TrackByte { value: 0x4E, is_mark: false });
+    assert_eq!(tracks.map(Some), hfe::read(&image).unwrap().tracks[..2]);
+    assert_eq!(Ok(&image), hfe::update(&image, &disk).as_ref());
+}
+
+/// Only the tracks that changed are replaced in an HFE image. The other fields of its header and the other tracks stay
+/// as they are, including what is not decoded.
+#[test]
+fn hfe_update() {
+    let track = |cylinder, head| Track::new(Density::Mfm, &sectors(cylinder, head));
+    // A cell more than whole bytes, after the first sector, and a cell without a transition in the last gap.
+    let mut shifted = cells(&track(0, 0));
+    shifted.insert(8000, false);
+    shifted.truncate(100_000);
+    shifted[99_000] = false;
+    let sides = |cylinder| [0, 1].map(|head| cells(&track(cylinder, head)));
+    let mut image = hfe_image(&[[shifted, cells(&track(0, 1))], sides(1), sides(2)]);
+    image[0x10] = 0x00;
+    let original = hfe::read(&image).unwrap();
+    assert_eq!(Ok(&image), hfe::update(&image, &original).as_ref());
+
+    // Side 1 of cylinder 0 changes, in place.
+    let mut disk = original.clone();
+    let mut changed = sectors(0, 1);
+    changed[5].data.as_mut().unwrap().0.fill(0xE5);
+    disk.tracks[1] = Some(Track::new(Density::Mfm, &changed));
+    let updated = hfe::update(&image, &disk).unwrap();
+    assert_eq!(Ok(&disk), hfe::read(&updated).as_ref());
+    assert_eq!(image.len(), updated.len());
+    let end = 0x400 + 25000_usize.next_multiple_of(512);
+    assert_eq!(image[..0x400], updated[..0x400]);
+    assert_eq!(image[end..], updated[end..]);
+    // Side 0 has the first half of each block, up to its length.
+    let side_0 = |image: &[u8]| {
+        let blocks = image[0x400..end].chunks(256).step_by(2);
+        blocks.flatten().copied().take(12500).collect::<Vec<_>>()
+    };
+    assert_eq!(side_0(&image), side_0(&updated));
+
+    // A longer track does not fit in the place of the old one, and new cylinders are added.
+    let mut long = track(1, 0);
+    long.bytes.resize(6500, long.bytes[0]);
+    disk.tracks[2] = Some(long);
+    disk.tracks[3] = None;
+    disk.tracks.resize(10, None);
+    disk.tracks[9] = Some(Track::new(Density::Fm, &fm_sectors(4, 1)));
+    let updated = hfe::update(&image, &disk).unwrap();
+    assert_eq!(Ok(&disk), hfe::read(&updated).as_ref());
+    assert_eq!(image[end..], updated[end..image.len()]);
+
+    // What an image with one side has in the place of the other one does not become tracks when that side is added.
+    image[0x0A] = 1;
+    let mut disk = hfe::read(&image).unwrap();
+    disk.tracks[3] = Some(track(1, 1));
+    assert_eq!(Ok(&disk), hfe::read(&hfe::update(&image, &disk).unwrap()).as_ref());
+}
