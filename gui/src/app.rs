@@ -24,7 +24,9 @@ use egui::{
 use egui_wgpu::RenderState;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{monochrome_level, Pc8011ResetMode, Ram, SerialRate, RAM_CARD_BANKS};
+use hacchi::pc8001::{
+    self, monochrome_level, Basic, Pc8011ResetMode, Ram, SerialRate, RAM_CARD_BANKS,
+};
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::{Mode, MAX_LOAD_LEVEL};
 use rfd::{AsyncFileDialog, FileHandle};
@@ -202,7 +204,7 @@ impl App {
             menu_height: 0.0,
         };
         app.keyboard.set_bindings(settings.key_bindings);
-        app.open_files(settings.roms.into_iter().chain(files));
+        app.open_files(files);
         app.emulator.restore_disks(settings.disks);
         app
     }
@@ -403,7 +405,7 @@ impl App {
                 });
                 let has_sound = self.emulator.audio.is_some() && !self.emulator.is_muted;
                 let has_drive_sound = has_sound && self.emulator.drive_sounds.is_some();
-                let has_pcg_sound = has_sound && self.emulator.configuration.pcg.is_some();
+                let has_pcg_sound = has_sound && self.emulator.has_pcg();
                 let sounds = [
                     ("Printer sound", has_sound, &mut self.emulator.printer_volume),
                     ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
@@ -470,7 +472,7 @@ impl App {
                         self.open_window(ui.ctx(), SecondaryWindow::Plotter);
                     }
                 });
-                ui.add_enabled_ui(self.emulator.configuration.pcg.is_some(), |ui| {
+                ui.add_enabled_ui(self.emulator.has_pcg(), |ui| {
                     ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
                 });
                 ui.add_enabled_ui(self.emulator.peripherals.has_cassette, |ui| {
@@ -580,7 +582,10 @@ impl App {
     fn show_missing_roms(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 3.0);
-            ui.heading("The ROM images of the PC-8001 are not set");
+            ui.heading(match self.emulator.model() {
+                pc8001::Model::Pc8001(_) => "The ROM images of the PC-8001 are not set",
+                pc8001::Model::Pc8001Mk2(_) => "The ROM images of the PC-8001mkII are not set",
+            });
             ui.add_space(12.0);
             if ui.button("Settings…").clicked() {
                 self.open_window(ui.ctx(), SecondaryWindow::Settings);
@@ -621,8 +626,17 @@ impl App {
             });
         });
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading("Machine");
+            ui.add_space(8.0);
+            configure_machine(ui, &mut draft);
+            let is_mk2 = draft.mk2.is_some();
+
+            ui.add_space(24.0);
             ui.heading("ROM images");
             for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
+                if !kind.is_for(is_mk2) {
+                    continue;
+                }
                 ui.add_space(12.0);
                 ui.label(kind.description());
                 ui.add_space(4.0);
@@ -647,28 +661,12 @@ impl App {
                 });
             }
 
-            ui.add_space(24.0);
-            ui.heading("PC-8001");
-            ui.add_space(8.0);
-            egui::Grid::new("PC-8001").num_columns(2).show(ui, |ui| {
-                ui.label("RAM");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
-                    ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
-                });
-                ui.end_row();
-                configure_serial_rate(
-                    ui,
-                    "Serial port",
-                    SerialPort::Machine,
-                    &mut draft.peripherals.serial_rates,
-                );
-            });
-
-            ui.add_space(24.0);
-            ui.heading("Expansion unit");
-            ui.add_space(8.0);
-            configure_expansion(ui, &mut draft);
+            if !is_mk2 {
+                ui.add_space(24.0);
+                ui.heading("Expansion unit");
+                ui.add_space(8.0);
+                configure_expansion(ui, &mut draft);
+            }
 
             ui.add_space(24.0);
             ui.heading("Peripherals");
@@ -684,7 +682,9 @@ impl App {
             let is_connected = peripherals.has_printer;
             configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
             plotter::show_setting(ui, &mut draft);
-            pcg::show_setting(ui, &mut draft);
+            if !is_mk2 {
+                pcg::show_setting(ui, &mut draft);
+            }
             let peripherals = &mut draft.peripherals;
             ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
             ui.horizontal(|ui| match missing {
@@ -1120,6 +1120,44 @@ enum DiskAction {
     Protect(bool),
 }
 
+/// Shows the choice of the machine, with what can be chosen of its board.
+fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
+    egui::Grid::new("machine").num_columns(2).show(ui, |ui| {
+        ui.label("Model");
+        ui.horizontal(|ui| {
+            let basic = draft.mk2.unwrap_or_default();
+            ui.radio_value(&mut draft.mk2, None, "PC-8001");
+            ui.radio_value(&mut draft.mk2, Some(basic), "PC-8001mkII");
+        });
+        ui.end_row();
+
+        let is_mk2 = draft.mk2.is_some();
+        match &mut draft.mk2 {
+            None => {
+                ui.label("RAM");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
+                    ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
+                });
+            }
+            Some(basic) => {
+                ui.label("Starts with");
+                ui.horizontal(|ui| {
+                    ui.radio_value(basic, Basic::N80, "N80-BASIC");
+                    ui.radio_value(basic, Basic::N, "N-BASIC");
+                });
+            }
+        }
+        ui.end_row();
+
+        let rates = &mut draft.peripherals.serial_rates;
+        configure_serial_rate(ui, "Serial port", SerialPort::Machine, is_mk2, rates);
+    });
+    if draft.mk2.is_some() {
+        ui.checkbox(&mut draft.has_memory_wait, "Memory wait");
+    }
+}
+
 /// Shows the choice of the expansion unit, with what can be chosen of it below.
 fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
     for unit in ExpansionUnit::ALL {
@@ -1140,11 +1178,22 @@ fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
 }
 
 /// Shows the rate of a serial port with the given label, in a row of a grid.
-fn configure_serial_rate(ui: &mut Ui, label: &str, port: SerialPort, rates: &mut [SerialRate; 3]) {
+fn configure_serial_rate(
+    ui: &mut Ui,
+    label: &str,
+    port: SerialPort,
+    is_mk2: bool,
+    rates: &mut [SerialRate; 3],
+) {
     let label = ui.label(label);
-    let index = port.index();
-    show_choice(ui, ("serial rate", index), &mut rates[index], &serial::RATES)
-        .labelled_by(label.id);
+    let rate = &mut rates[port.index()];
+    let mut choices = serial::RATES.to_vec();
+    choices.retain(|(choice, _)| port.rates(is_mk2).contains(choice));
+    // The other model may not have the rate that was chosen.
+    if !choices.iter().any(|(choice, _)| choice == rate) {
+        *rate = SerialRate::default();
+    }
+    show_choice(ui, ("serial rate", port.index()), rate, &choices).labelled_by(label.id);
     ui.end_row();
 }
 
@@ -1180,8 +1229,8 @@ fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
         ui.end_row();
 
         let rates = &mut draft.peripherals.serial_rates;
-        configure_serial_rate(ui, "Serial channel 1", SerialPort::Pc8011(0), rates);
-        configure_serial_rate(ui, "Serial channel 2", SerialPort::Pc8011(1), rates);
+        configure_serial_rate(ui, "Serial channel 1", SerialPort::Pc8011(0), false, rates);
+        configure_serial_rate(ui, "Serial channel 2", SerialPort::Pc8011(1), false, rates);
 
         let switches = &mut draft.peripherals.ieee488_switches;
         let label = ui.label("IEEE-488 address");
@@ -1727,20 +1776,23 @@ mod tests {
         let mut window = window(&[]);
         let (program, font) = (rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE));
         let path = |file: &NamedTempFile| file.path().display().to_string();
+        let choose = |app: &mut App, kind, file| {
+            app.settings_draft.as_mut().unwrap().rom_paths[kind as usize] = path(file);
+        };
 
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-        let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        (draft.rom_paths[0], draft.rom_paths[1]) = (path(&program), path(&font));
-        draft.peripherals.has_printer = true;
+        choose(window.state_mut(), Kind::NBasic, &program);
+        choose(window.state_mut(), Kind::Characters, &font);
+        window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
         window.run_steps(5);
         click(&mut window, "Cancel");
         assert!(window.state().emulator.machine.is_none());
         assert!(!window.state_mut().emulator.has_printer(PrinterPort::Machine));
 
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-        let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        (draft.rom_paths[0], draft.rom_paths[1]) = (path(&font), path(&font));
-        draft.peripherals.has_printer = true;
+        choose(window.state_mut(), Kind::NBasic, &font);
+        choose(window.state_mut(), Kind::Characters, &font);
+        window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
         window.run_steps(5);
         click(&mut window, "OK");
         // The font is not a program, which is reported. The font itself is accepted, as is the printer.
@@ -1749,7 +1801,7 @@ mod tests {
         assert!(window.state_mut().emulator.has_printer(PrinterPort::Machine));
         window.state_mut().emulator.error = None;
 
-        window.state_mut().settings_draft.as_mut().unwrap().rom_paths[0] = path(&program);
+        choose(window.state_mut(), Kind::NBasic, &program);
         window.run_steps(5);
         click(&mut window, "OK");
         assert!(window.state().settings_draft.is_none() && window.state().emulator.error.is_none());
@@ -1763,6 +1815,39 @@ mod tests {
         click(&mut window, "OK");
         assert_eq!(Ram::Kb32, window.state().emulator.settings_draft().ram);
         assert!(!window.state().emulator.is_paused);
+    }
+
+    /// The settings only show what the chosen model can have. A serial rate that the other one lacks goes back to that
+    /// of a new machine.
+    #[test]
+    fn models() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        window.run_steps(5);
+        let labels = ["N-BASIC ROM", "PC-8011 PROMs", "32 KB", "PC-8033", "PCG-8100"];
+        assert!(labels.iter().all(|label| window.query_by_label(label).is_some()));
+
+        click(&mut window, "PC-8001mkII");
+        assert!(labels.iter().all(|label| window.query_by_label(label).is_none()));
+        window.get_by_label("N80-BASIC ROM");
+        window.get_by_label("Memory wait");
+        click(&mut window, "N-BASIC");
+        window.get_by_value("300 baud").click();
+        window.run_steps(5);
+        click(&mut window, "9600 baud");
+        let draft = |window: &Harness<App>| window.state().settings_draft.clone().unwrap();
+        assert_eq!(Some(Basic::N), draft(&window).mk2);
+        assert_eq!(SerialRate::Baud9600, draft(&window).peripherals.serial_rates[0]);
+
+        click(&mut window, "PC-8001");
+        assert_eq!(None, draft(&window).mk2);
+        assert_eq!(SerialRate::Baud300, draft(&window).peripherals.serial_rates[0]);
+
+        // The PC-8001mkII does not start without its own ROM image.
+        click(&mut window, "PC-8001mkII");
+        click(&mut window, "OK");
+        assert!(window.state().emulator.machine.is_none());
+        window.get_by_label("The ROM images of the PC-8001mkII are not set");
     }
 
     /// The machine keeps running while a file dialog is open, but the windows cannot be used. The file is then given to
@@ -1837,7 +1922,8 @@ mod tests {
             click(&mut window, "Machine");
         }
         click(&mut window, "Settings…");
-        assert_eq!(Kind::ALL.len(), window.query_all_by_label("Browse…").count());
+        let kinds = Kind::ALL.into_iter().filter(|kind| kind.is_for(false));
+        assert_eq!(kinds.count(), window.query_all_by_label("Browse…").count());
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
 
@@ -2054,7 +2140,7 @@ mod tests {
 
         click(&mut window, "Peripherals");
         click(&mut window, "Show the serial ports…");
-        window.get_by_label("PC-8001");
+        window.get_by_label("Serial port");
         assert!(window.query_by_label("PC-8011 channel 1").is_none());
 
         // The field of the address is wide enough for one, and can be typed in.

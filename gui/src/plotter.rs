@@ -27,7 +27,7 @@ fn position(point: Point) -> Pos2 {
 
 /// Shows the choice of the port of the plotter and of its mode.
 pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
-    let has_pc8011 = draft.expansion.unit == ExpansionUnit::Pc8011;
+    let has_pc8011 = draft.mk2.is_none() && draft.expansion.unit == ExpansionUnit::Pc8011;
     let peripherals = &mut draft.peripherals;
     // The printer port only takes one of them, which is the last one that the user has chosen.
     if peripherals.has_printer && peripherals.plotter == Some(PlotterPort::Printer) {
@@ -190,6 +190,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use hacchi::clock::{MILLISECOND, SECOND};
+    use hacchi::pc8001::Basic;
 
     /// Returns a plotter that has carried out the given commands.
     fn plotter(commands: &[u8]) -> Wx4671 {
@@ -202,7 +203,8 @@ mod tests {
         plotter
     }
 
-    /// The printer and the plotter take the printer port from each other. The parallel port needs a PC-8011.
+    /// The printer and the plotter take the printer port from each other. The parallel port needs a PC-8011, which stays
+    /// in the settings but is not connected while the PC-8001mkII is selected.
     #[test]
     fn setting() {
         let mut draft = Emulator::new(&Settings::default(), None).settings_draft();
@@ -232,6 +234,13 @@ mod tests {
         window.get_by_label("Printer mode").click();
         window.run();
         assert_eq!(Mode::Printer, window.state().peripherals.plotter_mode);
+
+        window.state_mut().mk2 = Some(Basic::default());
+        window.state_mut().peripherals.plotter = None;
+        window.run();
+        window.get_by_label("PC-8011 parallel port").click();
+        window.run();
+        assert_eq!(None, window.state().peripherals.plotter);
     }
 
     /// The keys of the panel move the pen while they are held.

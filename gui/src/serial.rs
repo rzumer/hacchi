@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 /// The serial ports that a connection can be made through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SerialPort {
-    /// The serial connector of the PC-8001.
+    /// The serial connector of the machine.
     Machine,
     /// A channel of a PC-8011, from 0.
     Pc8011(usize),
@@ -30,25 +30,37 @@ impl SerialPort {
             Self::Pc8011(channel) => 1 + channel,
         }
     }
+
+    /// Returns the rates that the port can be set to on the PC-8001mkII or on the PC-8001.
+    pub fn rates(self, is_mk2: bool) -> &'static [SerialRate] {
+        if is_mk2 && self == Self::Machine {
+            SerialRate::PC8001_MK2
+        } else {
+            SerialRate::PC8001
+        }
+    }
 }
 
 impl fmt::Display for SerialPort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Machine => write!(f, "PC-8001"),
+            Self::Machine => write!(f, "Serial port"),
             // The manual of the PC-8011 numbers its channels from 1.
             Self::Pc8011(channel) => write!(f, "PC-8011 channel {}", channel + 1),
         }
     }
 }
 
-/// The rates that a serial port can be set to, with their names.
-pub const RATES: [(SerialRate, &str); 5] = [
+/// The rates of the serial ports, with their names.
+pub const RATES: [(SerialRate, &str); 8] = [
+    (SerialRate::Baud75, "75 baud"),
+    (SerialRate::Baud150, "150 baud"),
     (SerialRate::Baud300, "300 baud"),
     (SerialRate::Baud600, "600 baud"),
     (SerialRate::Baud1200, "1200 baud"),
     (SerialRate::Baud2400, "2400 baud"),
     (SerialRate::Baud4800, "4800 baud"),
+    (SerialRate::Baud9600, "9600 baud"),
 ];
 
 /// Whether a port connects to another program, or waits for one to connect to it.
