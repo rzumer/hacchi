@@ -46,7 +46,7 @@ harness = false
 workspace = true
 
 [workspace]
-members = ["gui", "tools/8tx"]
+members = ["gui", "tools/8tx", "tools/telnet-bridge"]
 
 [workspace.lints.clippy]
 # This is reported for fields that are set through `Deref`, which an initializer cannot do.
