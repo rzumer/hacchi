@@ -132,6 +132,17 @@ impl Encoding {
         Ok(encoding)
     }
 
+    /// Returns the length in bytes of a frame, which has a sample of each channel.
+    fn frame_length(&self) -> usize {
+        self.bytes * self.channels
+    }
+
+    /// Returns the average of the samples of a frame, from -1 to 1.
+    fn mix(&self, frame: &[u8]) -> f64 {
+        let samples = frame.chunks_exact(self.bytes).map(|bytes| self.sample(bytes));
+        samples.sum::<f64>() / self.channels as f64
+    }
+
     /// Returns a sample from -1 to 1.
     fn sample(&self, bytes: &[u8]) -> f64 {
         match (self.is_float, bytes.len()) {
@@ -168,49 +179,73 @@ fn chunks(file: &[u8]) -> Result<Vec<Chunk<'_>>, WavError> {
     Ok(chunks)
 }
 
-impl Tape {
-    /// Reads a tape from a recording, the way the PC-8001 gets its signal from a cassette recorder with the given load
-    /// level, up to [`MAX_LOAD_LEVEL`].
-    ///
-    /// The channels of the recording are mixed. The signal is clipped by the diodes, and a capacitor brings it to a
-    /// comparator, which tells whether it is above or below a reference that depends on its own output. The signal of
-    /// the tape is the output of that comparator, which is high while the recording is low.
-    pub fn from_wav(file: &[u8], load_level: u8) -> Result<Self, WavError> {
+/// An audio recording of a tape, whose channels are mixed.
+pub struct Recording {
+    encoding: Encoding,
+    /// The samples of all the channels, as they are in the file.
+    data: Vec<u8>,
+    /// The amplitude of the tones.
+    level: f64,
+}
+
+impl Recording {
+    /// Reads a WAV file.
+    pub fn from_wav(file: &[u8]) -> Result<Self, WavError> {
         let chunks = chunks(file)?;
         let find = |id: &[u8]| chunks.iter().find(|(other, _)| *other == id).map(|(_, data)| *data);
         let encoding = Encoding::new(find(b"fmt ").ok_or(WavError::Format)?)?;
         let data = find(b"data").ok_or(WavError::Format)?;
-        let frame_length = encoding.bytes * encoding.channels;
-        let mix = |frame: &[u8]| {
-            let samples = frame.chunks_exact(encoding.bytes).map(|bytes| encoding.sample(bytes));
-            samples.sum::<f64>() / encoding.channels as f64
-        };
 
         // The level of the recording is the 99th percentile of its peaks over 10 ms. The highest peaks are not those of
         // the tones, but clicks that can be over 10 times as loud. Digital silence is left out, as it can take up most
         // of a tape.
+        let frame_length = encoding.frame_length();
         let piece_length = encoding.rate.div_ceil(100) as usize * frame_length;
         let mut peaks: Vec<_> = data
             .chunks(piece_length)
             .map(|piece| {
-                piece.chunks_exact(frame_length).fold(0.0, |peak, frame| mix(frame).abs().max(peak))
+                piece
+                    .chunks_exact(frame_length)
+                    .fold(0.0, |peak, frame| encoding.mix(frame).abs().max(peak))
             })
             .filter(|peak| *peak > 0.0)
             .collect();
         peaks.sort_unstable_by(f64::total_cmp);
         let level = peaks.get(peaks.len() * 99 / 100).copied().unwrap_or(1.0);
-        let gain = f64::from(load_level) * LOAD_LEVEL_VOLTAGE / level;
 
+        Ok(Self { encoding, data: data.to_vec(), level })
+    }
+
+    /// Returns the amplitude of the recording at the given time from its beginning, in units of [`Tape::RATE`], relative
+    /// to that of the tones. It is 0 past the end.
+    pub fn amplitude(&self, time: f64) -> f64 {
+        let position = time * f64::from(self.encoding.rate) / f64::from(Tape::RATE);
+        let mut frames = self.data.chunks_exact(self.encoding.frame_length());
+        let first = frames.nth(position as usize).map_or(0.0, |frame| self.encoding.mix(frame));
+        let second = frames.next().map_or(0.0, |frame| self.encoding.mix(frame));
+        (first + (second - first) * position.fract()) / self.level
+    }
+
+    /// Returns the tape that was recorded, with the signal that the PC-8001 gets from a cassette recorder with the given
+    /// load level, up to [`MAX_LOAD_LEVEL`].
+    ///
+    /// The signal is clipped by the diodes, and a capacitor brings it to a comparator, which tells whether it is above
+    /// or below a reference that depends on its own output. The signal of the tape is the output of that comparator,
+    /// which is high while the recording is low.
+    pub fn tape(&self, load_level: u8) -> Tape {
+        let gain = f64::from(load_level) * LOAD_LEVEL_VOLTAGE / self.level;
         let (high_threshold, low_threshold) = thresholds();
-        let period = 1.0 / f64::from(encoding.rate);
+        let period = 1.0 / f64::from(self.encoding.rate);
         let decay = (-period / INPUT_TIME_CONSTANT).exp();
 
         let mut intervals = vec![0];
         let mut last_edge = 0u64;
         // The capacitor has settled on the level that the recording begins with.
         let (mut last_voltage, mut filtered) = (None, 0.0);
-        for (index, frame) in data.chunks_exact(frame_length).enumerate() {
-            let voltage = mix(frame) * gain;
+        let frames = self.data.chunks_exact(self.encoding.frame_length());
+        let end = frames.len() as f64 * period;
+        for (index, frame) in frames.enumerate() {
+            let voltage = self.encoding.mix(frame) * gain;
             let last = last_voltage.replace(voltage).unwrap_or(voltage);
             let [input, last_input] =
                 [voltage, last].map(|voltage| voltage.clamp(-DIODE_VOLTAGE, DIODE_VOLTAGE));
@@ -227,17 +262,23 @@ impl Tape {
                 // of these samples is not clipped here, as it tells how fast the signal changes.
                 let position = (last_input + threshold - last_filtered - last) / (voltage - last);
                 let time = (index as f64 - 1.0 + position.clamp(0.0, 1.0)) * period;
-                let edge = (time * f64::from(Self::RATE)).round().max(0.0) as u64;
+                let edge = (time * f64::from(Tape::RATE)).round().max(0.0) as u64;
                 *intervals.last_mut().unwrap() = edge - last_edge;
                 intervals.push(0);
                 last_edge = edge;
             }
         }
-        let end = (data.len() / frame_length) as f64 * period;
-        let end = (end * f64::from(Self::RATE)).round() as u64;
+        let end = (end * f64::from(Tape::RATE)).round() as u64;
         *intervals.last_mut().unwrap() = end.saturating_sub(last_edge);
 
-        Ok(Self { intervals })
+        Tape { intervals }
+    }
+}
+
+impl Tape {
+    /// Reads a tape from a WAV file at the given load level. See [`Recording::tape`].
+    pub fn from_wav(file: &[u8], load_level: u8) -> Result<Self, WavError> {
+        Recording::from_wav(file).map(|recording| recording.tape(load_level))
     }
 
     /// Writes the tape as a recording with the given number of samples per second, the way the PC-8001 sends its
@@ -400,6 +441,18 @@ mod tests {
         let mut click = wave(1.0 / 128.0);
         click[40_000..40_004].fill(1.0);
         assert_eq!(20_000, read(click, NORMAL_LOAD_LEVEL).intervals().len());
+    }
+
+    /// The amplitude of a recording is relative to that of its tones, and interpolated between its samples.
+    #[test]
+    fn amplitude() {
+        let samples: Vec<u8> =
+            [0i16, 1000, -1000, 500].iter().flat_map(|n| n.to_le_bytes()).collect();
+        let recording = Recording::from_wav(&file(1, 1, 16, &samples)).unwrap();
+        let period = f64::from(Tape::RATE) / 8000.0;
+        let amplitudes = [0.0, 0.5, 1.0, 1.25, 2.0, 3.0, 3.5, 4.0, 100.0]
+            .map(|time| recording.amplitude(time * period));
+        assert_eq!([0.0, 0.5, 1.0, 0.5, -1.0, 0.5, 0.25, 0.0, 0.0], amplitudes);
     }
 
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes, before and after an edge.

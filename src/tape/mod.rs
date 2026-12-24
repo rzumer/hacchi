@@ -7,7 +7,7 @@
 //! - CMT images only hold the bytes of a tape. Reading one means putting the tones back where N-BASIC records them,
 //!   and writing one leaves them out. See [`Tape::from_cmt`] and [`Tape::to_cmt`].
 //! - WAV files are audio recordings of a tape. Reading and writing one goes through the circuits that connect the
-//!   PC-8001 to a cassette recorder. See [`Tape::from_wav`] and [`Tape::to_wav`].
+//!   PC-8001 to a cassette recorder. See [`Tape::from_wav`] and [`Tape::to_wav`]. A [`Recording`] keeps the audio.
 //!
 //! [`Tape::from_file`] tells them apart by their contents.
 
@@ -17,7 +17,7 @@ mod wav;
 
 use std::fmt;
 pub use t88::T88Error;
-pub use wav::{WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
+pub use wav::{Recording, WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
 
 /// An error in a file whose format was found from its contents. CMT images do not have any.
 #[derive(Clone, Copy, Debug, PartialEq)]
