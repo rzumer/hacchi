@@ -209,7 +209,7 @@ mod drive_control {
     pub const PRECOMPENSATION: u8 = 0x08;
 }
 
-/// The I/O ports (PC-Techknow 8801mkII, p. 342).
+/// The I/O ports. The board decodes A0 to A7, except A0 for port F8, which is therefore also port F9 (山内, p. 267).
 mod port {
     pub const PRINTER_STROBE: u8 = 0xF6;
     pub const PRINTER: u8 = 0xF7;
@@ -537,7 +537,7 @@ impl Pc8031 {
     /// beginning.
     fn read_port(&mut self, port: u8, is_starting: bool) -> Option<u8> {
         match port {
-            port::DRIVE_CONTROL => {
+            port::DRIVE_CONTROL..=0xF9 => {
                 if is_starting {
                     self.fdc.terminal_count();
                 }
@@ -563,7 +563,7 @@ impl Pc8031 {
                 self.printer_data = value;
                 self.drives.window = value & 0x0F;
             }
-            port::DRIVE_CONTROL => {
+            port::DRIVE_CONTROL..=0xF9 => {
                 self.drive_control = value & 0x0F;
                 for (index, drive) in self.drives.units.iter_mut().enumerate() {
                     drive.set_motor(value & drive_control::MOTORS[index] != 0);
