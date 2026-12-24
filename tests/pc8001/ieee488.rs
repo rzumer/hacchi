@@ -1,10 +1,8 @@
-//! Tests of the IEEE-488 interface of the PC-8011, and of the connection of a multimeter to it.
+//! Tests of the IEEE-488 interface of the PC-8011.
 
-use super::n_basic::{boot_with_configuration, read_screen, run_frames, type_text};
-use super::ports::{machine_with_pc8011, pc8011, run, PC8011, WAIT};
+use super::ports::{machine_with_pc8011, pc8011, run, WAIT};
 use super::*;
 use hacchi::cpu::register::RegisterPairType;
-use hacchi::multimeter::{Hp3438a, RangeSwitch};
 use hacchi::pc8001::Ieee488Switches;
 use test_case::test_case;
 
@@ -126,72 +124,4 @@ fn interrupts(writes: &[(u8, u8)], expected: [u8; 2]) {
     let mut machine = machine_with_pc8011(&program);
     run_until_halt(&mut machine);
     assert_eq!(u16::from_be_bytes(expected), machine.cpu().registers[RegisterPairType::BC]);
-}
-
-/// A program in N-BASIC triggers measurements of a multimeter and displays them.
-#[ignore]
-#[test]
-fn n_basic_multimeter() {
-    let configuration = Configuration { expansion: Some(PC8011), ..Configuration::default() };
-    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], configuration);
-    // Without a disk unit, N-BASIC starts after a timeout.
-    run_frames(&mut machine, 280);
-    let mut multimeter = Hp3438a::default();
-    multimeter.input = 1.234;
-    multimeter.range = RangeSwitch::Unit2;
-    machine.connect_multimeter(multimeter);
-    for line in [
-        // Commands: unlisten, listen address, trigger, unlisten and talk address.
-        "10 out211,130:out210,48:data63,55,8,63,87",
-        "20 fori=1to5:readd:out210,80:out208,d",
-        "30 ifinp(216)and2then30",
-        "40 out210,84",
-        "50 ifinp(216)and1then50",
-        "60 out210,80:out208,0:next",
-        // Data, up to a line feed.
-        "70 out210,17",
-        "80 if(inp(216)and4)=0then80",
-        "90 d=inp(209):printchr$(d);:out210,18",
-        "100 ifinp(216)and4then100",
-        "110 out210,19:ifd=10thenend",
-        "120 goto70",
-        "run",
-    ] {
-        type_text(&mut machine, &format!("{line}\n"));
-    }
-    run_frames(&mut machine, 120);
-    let screen = read_screen(&machine);
-    assert!(screen.contains("+1.234E+0,1"), "{screen}");
-    let multimeter = machine.multimeter().unwrap();
-    assert!(multimeter.is_talker() && multimeter.is_remote());
-}
-
-/// The multimeter is part of the state of the machine, with the message that it is sending.
-#[cfg(feature = "state")]
-#[test]
-fn state() {
-    use hacchi::clock::MILLISECOND;
-    use hacchi::ieee488::Lines;
-
-    const TALK: u8 = 0x40 + 5;
-    let mut machine = machine_with_pc8011(&[HALT]);
-    assert!(machine.multimeter().is_none());
-    machine.connect_multimeter(Hp3438a::new(5));
-    let multimeter = machine.multimeter().unwrap();
-    let command = Lines { atn: true, dav: true, data: TALK, ..Lines::default() };
-    for bus in [command, command, Lines::default()] {
-        multimeter.advance(MILLISECOND, bus);
-    }
-    let bus = Lines { ndac: true, ..Lines::default() };
-    while !multimeter.lines().dav {
-        multimeter.advance(MILLISECOND, bus);
-    }
-
-    let mut other = machine_with_pc8011(&[HALT]);
-    assert_eq!(Ok(()), other.load_state(&machine.save_state()));
-    let multimeter = other.disconnect_multimeter().unwrap();
-    assert_eq!(5, multimeter.address());
-    assert_eq!(b'+', multimeter.lines().data);
-    assert!(multimeter.lines().dav);
-    assert!(other.multimeter().is_none());
 }

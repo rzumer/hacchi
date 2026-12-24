@@ -13,7 +13,6 @@ use crate::roms::{Kind, Roms};
 use crate::serial::{Connection, SerialPort};
 use crate::settings::{Peripherals, SavedDisk, Settings, SettingsDraft};
 use hacchi::disk_unit::{Pc8031, MAX_DRIVES};
-use hacchi::multimeter::Hp3438a;
 use hacchi::pc8001::{Configuration, Keyboard, Ram, CHARACTER_ROM_SIZE};
 use hacchi::plotter::Wx4671;
 use hacchi::printer;
@@ -113,8 +112,6 @@ impl Emulator {
                 printer: settings.printer,
                 plotter: settings.plotter,
                 plotter_mode: settings.plotter_mode,
-                has_multimeter: settings.has_multimeter,
-                multimeter_address: settings.multimeter_address,
                 ieee488_switches: settings.ieee488_switches,
                 has_cassette: settings.has_cassette,
                 has_disk_unit: settings.has_disk_unit,
@@ -160,8 +157,6 @@ impl Emulator {
             printer: self.peripherals.printer,
             plotter: self.peripherals.plotter,
             plotter_mode: self.peripherals.plotter_mode,
-            has_multimeter: self.peripherals.has_multimeter,
-            multimeter_address: self.peripherals.multimeter_address,
             ieee488_switches: self.peripherals.ieee488_switches,
             pcg: self.configuration.pcg,
             is_pcg_switch_on: self.is_pcg_switch_on,
@@ -451,10 +446,6 @@ impl Emulator {
         if let Some(plotter) = machine.pc8001.plotter() {
             peripherals.plotter_mode = plotter.mode();
         }
-        peripherals.has_multimeter = machine.pc8001.multimeter().is_some();
-        if let Some(multimeter) = machine.pc8001.multimeter() {
-            peripherals.multimeter_address = multimeter.address();
-        }
         let switches = machine.ieee488_switches();
         peripherals.ieee488_switches = switches.unwrap_or(peripherals.ieee488_switches);
         self.is_pcg_switch_on =
@@ -542,8 +533,6 @@ impl Emulator {
         // The plotter changes ports first, as the printer would take its place on the printer port.
         machine.set_plotter(peripherals.plotter, peripherals.plotter_mode);
         machine.set_printer(peripherals.has_printer.then_some(peripherals.printer));
-        machine
-            .set_multimeter(peripherals.has_multimeter.then_some(peripherals.multimeter_address));
         machine.set_ieee488_switches(peripherals.ieee488_switches);
         machine.set_disk_unit(
             firmware,
@@ -578,11 +567,6 @@ impl Emulator {
             PrinterPort::Machine => self.peripherals.printer,
             PrinterPort::DiskUnit => self.peripherals.disk_unit_printer,
         }
-    }
-
-    /// Returns the multimeter, if it is connected.
-    pub fn multimeter(&mut self) -> Option<&mut Hp3438a> {
-        self.machine.as_mut().and_then(|machine| machine.pc8001.multimeter())
     }
 
     /// Returns the plotter, if it is connected.
@@ -798,8 +782,6 @@ mod tests {
             printer: printer::Model::Pc8023A_C.into(),
             plotter: Some(PlotterPort::Pc8011),
             plotter_mode: Mode::Printer,
-            has_multimeter: true,
-            multimeter_address: 7,
             ieee488_switches: Ieee488Switches { address: 12, is_slave: true },
             has_cassette: true,
             has_disk_unit: true,
@@ -1029,37 +1011,23 @@ mod tests {
         assert_eq!(Mode::Plotter, emulator.settings().plotter_mode);
     }
 
-    /// The multimeter needs a PC-8011. It stays turned on when the machine is turned off, and is part of its state with
-    /// its address.
+    /// The address and the mode of the IEEE-488 interface are part of the state of the machine.
     #[test]
-    fn multimeter() {
+    fn ieee488_switches() {
         let directory = tempdir().unwrap();
         let mut emulator = self::emulator(&directory);
         let mut draft = emulator.settings_draft();
-        draft.peripherals.has_multimeter = true;
-        draft.peripherals.multimeter_address = 5;
-        assert!(emulator.apply_settings(&draft));
-        assert!(emulator.multimeter().is_none());
-
         draft.expansion.unit = ExpansionUnit::Pc8011;
         draft.peripherals.ieee488_switches = Ieee488Switches { address: 21, is_slave: true };
         assert!(emulator.apply_settings(&draft));
-        emulator.multimeter().unwrap().input = 1.5;
         emulator.power_on();
-        assert_eq!(1.5, emulator.multimeter().unwrap().input);
         let path = directory.path().join("machine.state");
         std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
 
         let mut other = draft.clone();
-        other.peripherals.multimeter_address = 6;
         other.peripherals.ieee488_switches = Default::default();
         assert!(emulator.apply_settings(&other));
-        assert_eq!(6, emulator.multimeter().unwrap().address());
-        other.peripherals.has_multimeter = false;
-        assert!(emulator.apply_settings(&other));
-        assert!(emulator.multimeter().is_none());
         emulator.load_state(&path);
-        assert_eq!(1.5, emulator.multimeter().unwrap().input);
         assert_eq!(draft, emulator.settings_draft());
     }
 

@@ -10,7 +10,6 @@ use crate::graphics;
 use crate::keyboard::HostKeyboard;
 use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
-use crate::multimeter;
 use crate::pcg;
 use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
@@ -68,7 +67,6 @@ pub enum SecondaryWindow {
     KeyboardLayout,
     Printer(PrinterPort),
     Plotter,
-    Multimeter,
     CassetteRecorder,
     DiskUnit,
     SerialPorts,
@@ -82,7 +80,6 @@ impl SecondaryWindow {
             Self::Printer(PrinterPort::Machine) => "Printer",
             Self::Printer(PrinterPort::DiskUnit) => "Disk unit printer",
             Self::Plotter => "Plotter",
-            Self::Multimeter => "Multimeter",
             Self::CassetteRecorder => "Cassette recorder",
             Self::DiskUnit => "Disk unit",
             Self::SerialPorts => "Serial ports",
@@ -255,7 +252,6 @@ impl App {
             SecondaryWindow::Printer(_) => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
             // The window has about the proportions of a sheet of A3 under the buttons.
             SecondaryWindow::Plotter => (vec2(660.0, 510.0), vec2(300.0, 250.0)),
-            SecondaryWindow::Multimeter => (vec2(586.0, 180.0), vec2(586.0, 180.0)),
             SecondaryWindow::CassetteRecorder => (vec2(360.0, 135.0), vec2(360.0, 135.0)),
             SecondaryWindow::DiskUnit => {
                 let drives = self.emulator.disk_unit().map_or(1, |unit| unit.drive_count());
@@ -276,7 +272,6 @@ impl App {
             SecondaryWindow::Settings | SecondaryWindow::KeyboardLayout => true,
             SecondaryWindow::Printer(port) => self.emulator.has_printer(*port),
             SecondaryWindow::Plotter => self.emulator.plotter().is_some(),
-            SecondaryWindow::Multimeter => self.emulator.multimeter().is_some(),
             SecondaryWindow::CassetteRecorder => self.emulator.peripherals.has_cassette,
             SecondaryWindow::DiskUnit => self.emulator.disk_unit().is_some(),
             SecondaryWindow::SerialPorts => self.emulator.machine.is_some(),
@@ -475,11 +470,6 @@ impl App {
                         self.open_window(ui.ctx(), SecondaryWindow::Plotter);
                     }
                 });
-                ui.add_enabled_ui(self.emulator.multimeter().is_some(), |ui| {
-                    if ui.button("Show the multimeter…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::Multimeter);
-                    }
-                });
                 ui.add_enabled_ui(self.emulator.configuration.pcg.is_some(), |ui| {
                     ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
                 });
@@ -608,11 +598,6 @@ impl App {
             SecondaryWindow::KeyboardLayout => self.show_layout(ui),
             SecondaryWindow::Printer(port) => self.show_printer(ui, port),
             SecondaryWindow::Plotter => self.show_plotter(ui),
-            SecondaryWindow::Multimeter => {
-                if let Some(multimeter) = self.emulator.multimeter() {
-                    multimeter::show_panel(ui, multimeter);
-                }
-            }
             SecondaryWindow::CassetteRecorder => self.show_cassette_recorder(ui),
             SecondaryWindow::DiskUnit => self.show_disk_unit(ui),
             SecondaryWindow::SerialPorts => self.show_serial_ports(ui),
@@ -699,7 +684,6 @@ impl App {
             let is_connected = peripherals.has_printer;
             configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
             plotter::show_setting(ui, &mut draft);
-            multimeter::show_setting(ui, &mut draft);
             pcg::show_setting(ui, &mut draft);
             let peripherals = &mut draft.peripherals;
             ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
@@ -1708,24 +1692,6 @@ mod tests {
         plotter.advance(hacchi::clock::SECOND, 0, true);
         window.run_steps(5);
         window.get_by_label("ALARM");
-    }
-
-    /// The window of the multimeter opens from the menu once it is connected to a PC-8011.
-    #[test]
-    fn multimeter() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-        window.run_steps(5);
-        for label in ["PC-8011", "Multimeter"] {
-            window.get_by_label(label).scroll_to_me();
-            window.run_steps(30);
-            click(&mut window, label);
-        }
-        click(&mut window, "OK");
-        assert!(window.query_by_label("LISTEN").is_none());
-        click(&mut window, "Peripherals");
-        click(&mut window, "Show the multimeter…");
-        window.get_by_label("LISTEN");
     }
 
     /// The switch of the PCG-8100 can be used from the menu once the unit is connected.

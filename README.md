@@ -14,7 +14,6 @@ NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-
 | Disk units | PC-8031, PC-8031-1V, PC-8031-1W and PC-8031-2W, with up to 4 drives |
 | Printers | PC-8023 and PC-8023A-C, connected to the computer or to the disk unit |
 | Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |
-| Multimeter | HP 3438A, connected to the IEEE-488 interface of the PC-8011 |
 | Character generator | HAL Laboratory PCG-8100, with 1 or 3 voices |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
@@ -44,7 +43,6 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `fdc` | µPD765A floppy disk controller |
 | `ieee488` | Lines of the IEEE-488 bus |
 | `monitor` | Color monitor |
-| `multimeter` | HP 3438A multimeter |
 | `pc8001` | PC-8001 main board and expansion units |
 | `pcg` | PCG-8100 programmable character generator |
 | `pic` | µPB8214 interrupt controller |

@@ -7,7 +7,6 @@ use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
 use hacchi::disk_unit::Model;
-use hacchi::multimeter::Hp3438a;
 use hacchi::pc8001::{Ieee488Switches, PlotterPort, Ram, SerialRate};
 use hacchi::pcg::Voices;
 use hacchi::{plotter, printer};
@@ -52,10 +51,7 @@ pub struct Settings {
     /// The port that the plotter is connected to, if any.
     pub plotter: Option<PlotterPort>,
     pub plotter_mode: plotter::Mode,
-    /// Whether a multimeter is connected to the IEEE-488 interface of a PC-8011, and its address.
-    pub has_multimeter: bool,
-    pub multimeter_address: u8,
-    /// The address and the mode of the interface itself.
+    /// The address and the mode of the IEEE-488 interface of a PC-8011.
     pub ieee488_switches: Ieee488Switches,
     /// The number of voices of the PCG-8100, if one is connected, and whether the switch on its front is on.
     pub pcg: Option<Voices>,
@@ -135,8 +131,6 @@ impl Default for Settings {
             printer: Default::default(),
             plotter: None,
             plotter_mode: Default::default(),
-            has_multimeter: false,
-            multimeter_address: Hp3438a::default().address(),
             ieee488_switches: Default::default(),
             pcg: None,
             is_pcg_switch_on: false,
@@ -169,8 +163,6 @@ pub struct Peripherals {
     pub printer: printer::Configuration,
     pub plotter: Option<PlotterPort>,
     pub plotter_mode: plotter::Mode,
-    pub has_multimeter: bool,
-    pub multimeter_address: u8,
     pub ieee488_switches: Ieee488Switches,
     pub has_cassette: bool,
     pub has_disk_unit: bool,

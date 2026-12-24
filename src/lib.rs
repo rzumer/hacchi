@@ -9,7 +9,6 @@ pub mod dma;
 pub mod fdc;
 pub mod ieee488;
 pub mod monitor;
-pub mod multimeter;
 pub mod pc8001;
 pub mod pcg;
 pub mod pic;
