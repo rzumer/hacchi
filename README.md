@@ -1,5 +1,7 @@
 # Hacchi
 
+<img src="gui/icon.svg" alt="Hacchi icon" width="96" align="right">
+
 NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-8000 line of expansion units and peripherals.
 
 ## Supported hardware
