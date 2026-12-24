@@ -1,5 +1,27 @@
-//! Weak cells, which are read differently at each revolution. In the dump of WiBArm, a game of the PC-8801, 45% of them
-//! have a transition on average, taken here as a half.
+//! Weak cells, which are read differently at each revolution, and how the revolutions of a dump tell where they are.
+//!
+//! Revolutions also differ where a write started or ended, as the data separator can find a few more or fewer cells
+//! there. This happens in the gaps of most tracks, which programs do not read, and in protected sectors that have other
+//! ones inside, whose bytes are then no longer aligned in the same way. The cells of two revolutions are therefore
+//! compared from one address mark to the next, and lined up again after each difference.
+//!
+//! Only the fields that are read with errors have weak cells here. A field without errors in the revolution that is kept
+//! stays as it is: its differences are taken for wear, which a program would get past by reading it again.
+//!
+//! The dumps of 13 disks of the PC-8801 were compared in this way. Those without such protections have no weak cell.
+//! One of the others has about 630 in each protected sector, of which 45% have a transition on average, taken here as
+//! a half.
+
+use super::{mark, Density, Track, BYTE_CELLS};
+
+/// The number of cells that have to be the same in two revolutions, between two differences, to line them up.
+const MIN_RUN: usize = 64;
+/// The largest number of cells by which a revolution is moved to line it up with another one.
+const MAX_SHIFT: usize = 64;
+/// The largest number of cells by which an address mark can be closer or farther from the last one than in another
+/// revolution. It is less than half the length of an ID field with its sync bytes, so that marks are not mistaken for
+/// one another.
+const MAX_MARK_SHIFT: usize = 160;
 
 /// Returns whether a weak cell has a transition in the given revolution, from the function that mixes the bits of the
 /// SplitMix64 generator (Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators", 2014, fig. 17).
@@ -8,4 +30,118 @@ pub fn noise(revolution: u64, position: usize) -> bool {
     let seed = (seed ^ seed >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     let seed = (seed ^ seed >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
     (seed ^ seed >> 31) & 1 != 0
+}
+
+/// Makes the cells of a track weak where its other revolutions give something else.
+pub fn mark_weak_cells(track: &mut Track, others: &[Track]) {
+    let length = track.length();
+    let mut has_error = vec![false; length];
+    let mut fields = fields(track);
+    // A field without errors can be inside one that has some.
+    fields.sort_by_key(|(_, _, has_error)| !has_error);
+    for &(position, field_length, is_wrong) in &fields {
+        (position..position + field_length).for_each(|cell| has_error[cell % length] = is_wrong);
+    }
+    if !has_error.contains(&true) {
+        return;
+    }
+
+    // Two revolutions in a row, as the last field can go past the index hole.
+    has_error.extend_from_within(..);
+    let cells = |track: &Track| track.cells().chain(track.cells()).collect::<Vec<_>>();
+    let track_cells = cells(track);
+    let mut is_weak = vec![false; 2 * length];
+    for other in others {
+        let other_cells = cells(other);
+        let mut marks = common_marks(track, other);
+        let Some(&(first, other_first)) = marks.first() else { continue };
+        marks.push((first + length, other_first + other.length()));
+        for ends in marks.windows(2) {
+            let [(start, other_start), (end, other_end)] = [ends[0], ends[1]];
+            if has_error[start..end].contains(&true) {
+                let other_cells = &other_cells[other_start..other_end];
+                compare(&track_cells[start..end], other_cells, &mut is_weak[start..end]);
+            }
+        }
+    }
+    for position in 0..2 * length {
+        if is_weak[position] && has_error[position] {
+            track.set_weak(position % length);
+        }
+    }
+}
+
+/// Returns the position of each field of a track, its number of cells, and whether it is read with errors.
+fn fields(track: &Track) -> Vec<(usize, usize, bool)> {
+    let mark_length = if track.density == Density::Mfm { 4 } else { 1 };
+    let cells = |length: usize| (mark_length + length + 2) * BYTE_CELLS;
+    let marks: Vec<_> = track.address_marks().collect();
+    let ids = (0..marks.len()).filter(|&index| marks[index].1 == mark::ID);
+    let mut fields = Vec::new();
+    for (index, sector) in ids.zip(track.sectors()) {
+        fields.push((marks[index].0, cells(4), sector.has_id_error));
+        if let Some((data, has_error)) = sector.data {
+            fields.push((marks[(index + 1) % marks.len()].0, cells(data.len()), has_error));
+        }
+    }
+    fields
+}
+
+/// Returns the positions of the address marks that two revolutions have in common.
+fn common_marks(track: &Track, other: &Track) -> Vec<(usize, usize)> {
+    let other_marks: Vec<_> = other.address_marks().collect();
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    for (position, mark) in track.address_marks() {
+        let (last, other_last) = marks.last().copied().unwrap_or_default();
+        let expected = other_last + position - last;
+        let after = other_marks
+            .iter()
+            .filter(|(other, value)| *value == mark && (*other > other_last || marks.is_empty()));
+        let nearest = after.map(|(other, _)| *other).min_by_key(|other| other.abs_diff(expected));
+        marks.extend(
+            nearest
+                .filter(|other| other.abs_diff(expected) <= MAX_MARK_SHIFT)
+                .map(|other| (position, other)),
+        );
+    }
+    marks
+}
+
+/// Marks as weak the cells that differ between two revolutions of a part of a track, whose ends match. Cells that only
+/// the other one has are left out.
+fn compare(cells: &[bool], other: &[bool], is_weak: &mut [bool]) {
+    let same = |(cell, other): &(&bool, &bool)| cell == other;
+    let start = cells.iter().zip(other).take_while(same).count();
+    let (cells, other) = (&cells[start..], &other[start..]);
+    let end = cells.iter().rev().zip(other.iter().rev()).take_while(same).count();
+    let (cells, other) = (&cells[..cells.len() - end], &other[..other.len() - end]);
+    let is_weak = &mut is_weak[start..][..cells.len()];
+
+    let (length, position, other_position) = longest_run(cells, other);
+    if length < MIN_RUN {
+        is_weak.fill(true);
+        return;
+    }
+    compare(&cells[..position], &other[..other_position], &mut is_weak[..position]);
+    let (end, other_end) = (position + length, other_position + length);
+    compare(&cells[end..], &other[other_end..], &mut is_weak[end..]);
+}
+
+/// Returns the length of the longest run of cells that two revolutions have in common, and its position in each.
+fn longest_run(cells: &[bool], other: &[bool]) -> (usize, usize, usize) {
+    let mut longest = (0, 0, 0);
+    for (start, other_start) in
+        (0..=MAX_SHIFT).map(|shift| (shift, 0)).chain((1..=MAX_SHIFT).map(|shift| (0, shift)))
+    {
+        let mut length = 0;
+        let pairs = cells.iter().skip(start).zip(other.iter().skip(other_start));
+        for (index, (cell, other)) in pairs.enumerate() {
+            length = if cell == other { length + 1 } else { 0 };
+            if length > longest.0 {
+                let position = index + 1 - length;
+                longest = (length, start + position, other_start + position);
+            }
+        }
+    }
+    longest
 }
