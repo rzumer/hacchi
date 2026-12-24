@@ -18,7 +18,7 @@ NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-
 | Character generator | HAL Laboratory PCG-8100, with 1 or 3 voices |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
-Disks are read from D88 and IMD images and written to D88 images. Tapes are read and written as T88 images, CMT images and WAV recordings.
+Disks are read from D88, IMD and SCP (flux) images and written to D88 images. Tapes are read and written as T88 images, CMT images and WAV recordings.
 
 The serial ports of the PC-8011 and the PC-8001's own serial connector can be connected to other programs over TCP. The PC-8001mkII is not yet supported.
 
@@ -38,7 +38,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `clock` | Global clock and scheduler |
 | `cpu` | Z80 CPU and its variants |
 | `crtc` | µPD3301 CRT controller |
-| `disk` | Floppy disks and drives, and D88 and IMD images |
+| `disk` | Floppy disks and drives, and D88, IMD and SCP images |
 | `disk_unit` | PC-8031 disk units |
 | `dma` | 8257 DMA controller |
 | `fdc` | µPD765A floppy disk controller |

@@ -1,13 +1,13 @@
-//! The disk images that the drives of the disk unit open and save: D88 images, which are also saved, and IMD images,
-//! which are only read.
+//! The disk images that the drives of the disk unit open and save: D88 images, which are also saved, and IMD and SCP
+//! images, which are only read.
 
 use crate::autosave::Autosave;
 use crate::files;
-use hacchi::disk::{d88, imd, Disk, Drive};
+use hacchi::disk::{d88, imd, scp, Disk, Drive};
 use std::path::{Path, PathBuf};
 
 /// The extensions of the disk images that can be opened, and that of those that are saved.
-pub const EXTENSIONS: [&str; 2] = ["d88", "imd"];
+pub const EXTENSIONS: [&str; 3] = ["d88", "imd", "scp"];
 pub const SAVED_EXTENSION: &str = "d88";
 
 /// The image that the disk in a drive was read from or last saved to, if any.
@@ -90,6 +90,8 @@ fn read(path: &Path) -> Result<Disk, String> {
     let image = std::fs::read(path).map_err(|error| error.to_string())?;
     let mut disk = if files::has_extension(path, "imd") {
         imd::read(&image).map_err(|error| error.to_string())?
+    } else if files::has_extension(path, "scp") {
+        scp::read(&image).map_err(|error| error.to_string())?
     } else {
         d88::read(&image).map_err(|error| error.to_string())?
     };
@@ -150,5 +152,16 @@ mod tests {
         let image = Image { path: Some(path), ..Image::default() };
         assert_eq!(PathBuf::from("disk.d88"), image.saved_name());
         assert_eq!(PathBuf::from("disk.d88"), Image::default().saved_name());
+    }
+
+    /// SCP images are only read.
+    #[test]
+    fn scp_images() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk.SCP");
+        assert!(is_image(&path));
+        assert!(!can_save(&path));
+        std::fs::write(&path, [0; 16]).unwrap();
+        assert_eq!(Err(scp::Error::Header.to_string()), read(&path));
     }
 }
