@@ -18,23 +18,14 @@ pub enum ExpansionUnit {
 impl ExpansionUnit {
     pub const ALL: [Self; 5] = [Self::None, Self::Pc8033, Self::Pc8011, Self::Pc8012, Self::Pc8013];
 
-    pub fn name(self) -> &'static str {
+    /// Returns the name of the model, if there is a unit.
+    pub fn model(self) -> Option<&'static str> {
         match self {
-            Self::None => "None",
-            Self::Pc8033 => "PC-8033",
-            Self::Pc8011 => "PC-8011",
-            Self::Pc8012 => "PC-8012",
-            Self::Pc8013 => "PC-8013",
-        }
-    }
-
-    /// Returns what the unit is, in the words of NEC.
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::Pc8033 => "FDC I/O port",
-            Self::Pc8011 => "Expansion unit",
-            Self::Pc8012 | Self::Pc8013 => "I/O unit",
+            Self::None => None,
+            Self::Pc8033 => Some("PC-8033"),
+            Self::Pc8011 => Some("PC-8011"),
+            Self::Pc8012 => Some("PC-8012"),
+            Self::Pc8013 => Some("PC-8013"),
         }
     }
 }

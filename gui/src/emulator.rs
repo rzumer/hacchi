@@ -5,6 +5,7 @@ use crate::audio::Audio;
 use crate::cassette::Cassette;
 use crate::disks;
 use crate::drive_sounds::DriveSounds;
+use crate::error::{Error, FileError};
 use crate::expansion::ExpansionChoice;
 use crate::files;
 use crate::machine::{Machine, PrinterPort};
@@ -73,8 +74,8 @@ pub struct Emulator {
     last_autosave_check: Instant,
     /// The connection of each serial port to another program, in the order of [`SerialPort::ALL`].
     pub serial_connections: [Connection; 3],
-    /// The last error, which the interface shows until the user closes it.
-    pub error: Option<String>,
+    /// The last errors, which the interface shows until the user closes them.
+    pub errors: Vec<Error>,
 }
 
 impl Emulator {
@@ -142,7 +143,7 @@ impl Emulator {
             lamp_levels: [0.0; MAX_DRIVES],
             last_autosave_check: Instant::now(),
             serial_connections: settings.serial_connections.clone().map(Connection::new),
-            error: (!errors.is_empty()).then(|| errors.join("\n")),
+            errors,
         }
     }
 
@@ -187,10 +188,11 @@ impl Emulator {
         }
     }
 
-    /// Returns the current settings, for the user to change.
+    /// Returns the current settings, for the user to change. The interface has the language.
     pub fn settings_draft(&self) -> SettingsDraft {
         let path = |kind| self.roms.path(kind).map(|path| path.display().to_string());
         SettingsDraft {
+            language: None,
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
             ram: self.configuration.ram,
             expansion: self.expansion,
@@ -241,10 +243,11 @@ impl Emulator {
             self.connect_peripherals();
         }
 
-        if !errors.is_empty() {
-            self.error = Some(errors.join("\n"));
+        let is_applied = errors.is_empty();
+        if !is_applied {
+            self.errors = errors;
         }
-        errors.is_empty()
+        is_applied
     }
 
     /// Opens ROM images, then starts the machine again with them. It is not affected if none of them are valid.
@@ -279,7 +282,7 @@ impl Emulator {
         }
 
         if !errors.is_empty() {
-            self.error = Some(errors.join("\n"));
+            self.errors = errors;
         }
         if is_changed {
             self.power_on();
@@ -302,7 +305,7 @@ impl Emulator {
     pub fn open_tape(&mut self, path: &Path) -> bool {
         self.save_changes(true);
         if let Err(error) = self.cassette.open(path) {
-            self.error = Some(error);
+            self.errors = vec![error];
             return false;
         }
         self.peripherals.has_cassette = true;
@@ -325,22 +328,21 @@ impl Emulator {
         self.save_changes(true);
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
         let Some(unit) = unit else {
-            self.error =
-                Some("A disk can only be inserted once the disk unit is connected.".to_string());
+            self.errors = vec![Error::MissingDiskUnit];
             return false;
         };
         let Some(drive_state) = unit.drive(drive) else {
-            self.error = Some(format!("The disk unit has no drive {}.", drive + 1));
+            self.errors = vec![Error::MissingDrive(drive)];
             return false;
         };
         // Each drive would save its own changes over those of the other one.
         let other = self.disk_images.iter().position(|image| image.path() == Some(path));
         if let Some(other) = other.filter(|other| *other != drive) {
-            self.error = Some(format!("{} is in drive {}.", path.display(), other + 1));
+            self.errors = vec![Error::DiskInDrive(path.into(), other)];
             return false;
         }
         if let Err(error) = self.disk_images[drive].open(path, drive_state) {
-            self.error = Some(files::unusable(path, error));
+            self.errors = vec![Error::File(path.into(), error)];
             return false;
         }
         true
@@ -352,7 +354,7 @@ impl Emulator {
         let Some(unit) = unit else { return };
         let Some(drive_state) = unit.drive(drive) else { return };
         if let Err(error) = self.disk_images[drive].save(path, drive_state) {
-            self.error = Some(error);
+            self.errors = vec![error];
         }
     }
 
@@ -371,7 +373,6 @@ impl Emulator {
     pub fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
         let Some(unit) = unit else { return };
-        let mut errors: Vec<_> = self.error.take().into_iter().collect();
         for (index, saved) in saved.into_iter().enumerate() {
             let (Some(saved), Some(drive)) = (saved, unit.drive(index)) else { continue };
             // Each drive would save its own changes over those of the other one if both had the same image.
@@ -381,14 +382,11 @@ impl Emulator {
             }
             match self.disk_images[index].open(&saved.path, drive) {
                 Ok(()) => drive.set_write_protected(saved.is_write_protected),
-                Err(error) => errors.push(format!(
-                    "Disk {} could not be loaded from {}: {error}.",
-                    index + 1,
-                    saved.path.display()
-                )),
+                Err(error) => {
+                    self.errors.push(Error::LostDisk { drive: index, path: saved.path, error });
+                }
             }
         }
-        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
     }
 
     /// Returns the disk in each drive of the disk unit, if it came from an image, to be restored at launch.
@@ -415,7 +413,7 @@ impl Emulator {
             }
         }
         if !errors.is_empty() {
-            self.error = Some(errors.join("\n"));
+            self.errors = errors;
         }
     }
 
@@ -434,12 +432,12 @@ impl Emulator {
     pub fn load_state(&mut self, path: &Path) {
         self.save_changes(true);
         let Some(machine) = &mut self.machine else {
-            self.error =
-                Some("A state can only be loaded once the ROM images are open.".to_string());
+            self.errors = vec![Error::StateWithoutRoms];
             return;
         };
-        if let Err(error) = files::read(path, |state| machine.load_state(state)) {
-            self.error = Some(error);
+        let result = files::read(path, |state| machine.load_state(state).map_err(FileError::State));
+        if let Err(error) = result {
+            self.errors = vec![error];
             return;
         }
 
@@ -483,13 +481,15 @@ impl Emulator {
     /// Starts the machine again with a snapshot of its RAM from a file. The peripherals stay connected.
     fn load_snapshot(&mut self, path: &Path) {
         let Some(mut machine) = Machine::new(&self.roms, self.configuration, Instant::now()) else {
-            self.error =
-                Some("A snapshot can only be loaded once the ROM images are open.".to_string());
+            self.errors = vec![Error::SnapshotWithoutRoms];
             return;
         };
-        match files::read(path, |snapshot| machine.load_snapshot(snapshot)) {
+        let result = files::read(path, |snapshot| {
+            machine.load_snapshot(snapshot).map_err(FileError::Snapshot)
+        });
+        match result {
             Ok(()) => self.replace_machine(Some(machine)),
-            Err(error) => self.error = Some(error),
+            Err(error) => self.errors = vec![error],
         }
     }
 
@@ -691,7 +691,7 @@ impl Emulator {
             connection.close();
             self.machine.iter_mut().for_each(|machine| machine.set_serial_link(port, false));
         } else if let Err(error) = connection.open() {
-            self.error = Some(error);
+            self.errors = vec![error];
         }
     }
 
@@ -722,7 +722,7 @@ impl Emulator {
             }
         }
         if !errors.is_empty() {
-            self.error = Some(errors.join("\n"));
+            self.errors = errors;
         }
     }
 }
@@ -733,6 +733,7 @@ mod tests {
     use crate::expansion::{ExpansionUnit, IoUnitChoice};
     use crate::machine::PrinterSwitch;
     use crate::roms::N_BASIC_SIZE;
+    use crate::texts::ENGLISH;
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::SerialRate;
@@ -757,7 +758,7 @@ mod tests {
             file(directory, "n-basic.rom", &[0; N_BASIC_SIZE]),
             file(directory, "font.rom", &[0; CHARACTER_ROM_SIZE]),
         ]);
-        assert!(emulator.machine.is_some() && emulator.error.is_none());
+        assert!(emulator.machine.is_some() && emulator.errors.is_empty());
         emulator
     }
 
@@ -816,7 +817,7 @@ mod tests {
         let settings = emulator.settings();
         let mut other = Emulator::new(&settings, None);
         other.open_files(settings.roms);
-        assert!(other.machine.is_some() && other.error.is_none());
+        assert!(other.machine.is_some() && other.errors.is_empty());
         assert_eq!(draft, other.settings_draft());
         assert_eq!((50, 25, 100), (other.drive_volume, other.tape_volume, other.pcg_volume));
         assert!(other.is_pcg_switch_on);
@@ -842,16 +843,16 @@ mod tests {
         let mut other = self::emulator(&directory);
         other.is_paused = true;
         other.open_files([path.clone()]);
-        assert!(other.error.is_none() && !other.is_paused);
+        assert!(other.errors.is_empty() && !other.is_paused);
         assert_eq!(draft, other.settings_draft());
         assert!(state == other.machine.as_mut().unwrap().pc8001.save_state());
 
         // A state that was saved with other ROMs is refused.
         let mut other = self::emulator(&directory);
         other.open_files([file(&directory, "n-basic.rom", &[1; N_BASIC_SIZE])]);
-        assert!(other.error.is_none());
+        assert!(other.errors.is_empty());
         other.open_files([path]);
-        assert!(other.error.is_some());
+        assert!(!other.errors.is_empty());
     }
 
     /// A snapshot starts the machine again with the same peripherals. The machine stays as it is if the snapshot cannot
@@ -880,7 +881,7 @@ mod tests {
         let refuse = |emulator: &mut Emulator, path: &Path, expected: &str| {
             let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
             emulator.open_files([path.into()]);
-            let error = emulator.error.take().unwrap();
+            let error = (ENGLISH.error)(&emulator.errors.pop().unwrap());
             assert!(error.ends_with(expected), "unexpected error: {error}");
             assert!(state == emulator.machine.as_mut().unwrap().pc8001.save_state());
         };
@@ -890,7 +891,7 @@ mod tests {
         refuse(&mut emulator, &short_path, "a snapshot has between 32576 and 32768 bytes.");
 
         emulator.open_files([path]);
-        assert!(emulator.error.is_none());
+        assert!(emulator.errors.is_empty());
         emulator.is_turbo = true;
         assert_eq!(Some(true), emulator.run(Keyboard::default()));
         let machine = emulator.machine.as_mut().unwrap();
@@ -1082,7 +1083,7 @@ mod tests {
         std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
         emulator.is_pcg_switch_on = false;
         emulator.load_state(&path);
-        assert!(emulator.error.is_none() && emulator.is_pcg_switch_on);
+        assert!(emulator.errors.is_empty() && emulator.is_pcg_switch_on);
     }
 
     /// A disk unit is connected to the expansion unit once its firmware is chosen, and stays as it is when the machine
@@ -1158,7 +1159,7 @@ mod tests {
 
         let mut emulator = emulator_with_disk_unit(&directory);
         emulator.restore_disks(saved);
-        assert!(emulator.error.is_none());
+        assert!(emulator.errors.is_empty());
         assert_eq!(Some(path.as_path()), emulator.disk_images[1].path());
         assert!(drive(&mut emulator, 1).is_write_protected());
 
@@ -1167,7 +1168,8 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let mut emulator = emulator_with_disk_unit(&directory);
         emulator.restore_disks(saved);
-        assert!(emulator.error.as_ref().unwrap().starts_with("Disk 2 could not be loaded from "));
+        let error = (ENGLISH.error)(&emulator.errors[0]);
+        assert!(error.starts_with("Disk 2 could not be loaded from "), "{error}");
         assert_eq!(None, emulator.disk_images[1].path());
         assert!(drive(&mut emulator, 1).disk().is_none());
     }
@@ -1197,7 +1199,7 @@ mod tests {
 
         let emulator = launch(&given);
         assert_eq!([Some(given), Some(second.clone())], paths(&emulator));
-        assert!(emulator.error.is_none());
+        assert!(emulator.errors.is_empty());
 
         // A disk is in one drive at a time.
         let mut emulator = launch(&second);
@@ -1207,13 +1209,14 @@ mod tests {
         // The disk that was in the drive is restored if the given one cannot be used.
         let emulator = launch(&file(&directory, "invalid.d88", &[]));
         assert_eq!([Some(first.clone()), Some(second.clone())], paths(&emulator));
-        assert!(emulator.error.unwrap().contains("invalid.d88 cannot be used: "));
+        let error = (ENGLISH.error)(&emulator.errors[0]);
+        assert!(error.contains("invalid.d88 cannot be used: "), "{error}");
 
         // A state comes with its own disks.
         let mut emulator = launch(&state);
         assert_eq!([None, None], paths(&emulator));
         assert!(drive(&mut emulator, 0).disk().is_some());
-        assert!(emulator.error.is_none());
+        assert!(emulator.errors.is_empty());
 
         let program = file(&directory, "other.rom", &[1; N_BASIC_SIZE]);
         let emulator = launch(&program);
@@ -1221,7 +1224,7 @@ mod tests {
         assert_eq!([Some(first.clone()), Some(second.clone())], paths(&emulator));
 
         let emulator = launch(&file(&directory, "tape.cmt", &[0x3A]));
-        assert_eq!("tape.cmt", emulator.cassette.name());
+        assert_eq!("tape.cmt", emulator.cassette.name(&ENGLISH));
         assert_eq!([Some(first), Some(second)], paths(&emulator));
     }
 
@@ -1263,10 +1266,10 @@ mod tests {
         assert!(drive(&mut emulator, 0).disk().is_none());
 
         emulator.open_disk(0, &path);
-        assert!(emulator.error.is_none());
+        assert!(emulator.errors.is_empty());
         // A disk is in one drive at a time.
         emulator.open_disk(1, &path);
-        assert!(emulator.error.take().unwrap().ends_with("is in drive 1."));
+        assert!(matches!(emulator.errors[..], [Error::DiskInDrive(_, 0)]));
         let sectors = drive(&mut emulator, 0).disk().unwrap().tracks[0].as_ref().unwrap().sectors();
         assert_eq!(Some((vec![0xA5; 256], false)), sectors[0].data);
         assert!(!drive(&mut emulator, 0).is_modified());

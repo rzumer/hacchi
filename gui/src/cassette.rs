@@ -1,8 +1,10 @@
 //! The cassette recorder, and the tape images and recordings that it opens and saves.
 
 use crate::autosave::Autosave;
+use crate::error::{Error, FileError};
 use crate::files;
-use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
+use crate::texts::Texts;
+use hacchi::tape::{self, Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 use std::path::{Path, PathBuf};
 
 /// The extensions of the tape images and recordings that can be opened.
@@ -38,9 +40,8 @@ impl Cassette {
     }
 
     /// Puts the tape of an image in the recorder, at its beginning.
-    pub fn open(&mut self, path: &Path) -> Result<(), String> {
-        let tape =
-            files::read(path, |image| Tape::from_file(image).map_err(|error| error.to_string()))?;
+    pub fn open(&mut self, path: &Path) -> Result<(), Error> {
+        let tape = files::read(path, |image| Tape::from_file(image).map_err(FileError::Tape))?;
         *self = Self { recorder: Recorder::new(tape), path: Some(path.into()), ..Self::default() };
 
         Ok(())
@@ -54,12 +55,13 @@ impl Cassette {
     }
 
     /// Reads the WAV recording again at the current load level. The tape stays at its position.
-    pub fn apply_load_level(&mut self) -> Result<(), String> {
+    pub fn apply_load_level(&mut self) -> Result<(), Error> {
         let Some(path) = &self.path else {
             return Ok(());
         };
         let tape = files::read(path, |file| {
-            Tape::from_wav(file, self.load_level).map_err(|error| error.to_string())
+            Tape::from_wav(file, self.load_level)
+                .map_err(|error| FileError::Tape(tape::FileError::Wav(error)))
         })?;
         let (mode, position) = (self.recorder.mode(), self.recorder.position());
         self.recorder = Recorder::new(tape);
@@ -71,7 +73,7 @@ impl Cassette {
     }
 
     /// Saves the tape as a CMT image or a WAV recording if the file has that extension, and as a T88 image otherwise.
-    pub fn save(&mut self, path: &Path) -> Result<(), String> {
+    pub fn save(&mut self, path: &Path) -> Result<(), Error> {
         let tape = self.recorder.tape();
         let image = if files::has_extension(path, "cmt") {
             tape.to_cmt()
@@ -90,7 +92,7 @@ impl Cassette {
 
     /// Saves what was recorded on the tape to its image once recording has paused, or at once if `is_urgent`. A WAV
     /// recording is left alone, as saving it would replace the whole of its signal.
-    pub fn save_changes(&mut self, is_urgent: bool) -> Result<(), String> {
+    pub fn save_changes(&mut self, is_urgent: bool) -> Result<(), Error> {
         let Some(path) = self.path.clone().filter(|path| !files::has_extension(path, "wav")) else {
             return Ok(());
         };
@@ -115,9 +117,9 @@ impl Cassette {
     }
 
     /// Returns the name of the tape.
-    pub fn name(&self) -> String {
+    pub fn name(&self, texts: &Texts) -> String {
         let name = self.path.as_ref().and_then(|path| path.file_name());
-        name.map_or("Blank tape".to_string(), |name| name.to_string_lossy().into_owned())
+        name.map_or(texts.blank_tape.to_string(), |name| name.to_string_lossy().into_owned())
     }
 
     /// Returns the position of the tape and its duration, in seconds.
@@ -130,6 +132,7 @@ impl Cassette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texts::ENGLISH;
     use hacchi::tape::MAX_LOAD_LEVEL;
 
     /// A tape that is recorded and saved in either format is found again when the image is opened.
@@ -137,7 +140,7 @@ mod tests {
     fn images() {
         let directory = tempfile::tempdir().unwrap();
         let mut cassette = Cassette::default();
-        assert_eq!("Blank tape", cassette.name());
+        assert_eq!("Blank tape", cassette.name(&ENGLISH));
         let program =
             [&[0xD3; 10][..], b"name\0\0", &[0x2B, 0xC0, 0x0A, 0x00, 0x91, 0x00], &[0; 11]];
         cassette.recorder = Recorder::new(Tape::from_cmt(&program.concat()));
@@ -149,7 +152,7 @@ mod tests {
             let mut other = Cassette::default();
             other.recorder.set_mode(Mode::Play);
             other.open(&path).unwrap();
-            assert_eq!(name, other.name());
+            assert_eq!(name, other.name(&ENGLISH));
             assert_eq!(program.concat(), other.recorder.tape().to_cmt());
             assert_eq!(Mode::Stop, other.recorder.mode());
             let (position, duration) = other.times();

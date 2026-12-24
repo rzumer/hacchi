@@ -12,8 +12,10 @@ mod crt;
 mod disks;
 mod drive_sounds;
 mod emulator;
+mod error;
 mod expansion;
 mod files;
+mod fonts;
 mod graphics;
 mod keyboard;
 mod keycaps;
@@ -25,12 +27,14 @@ mod printer;
 mod roms;
 mod serial;
 mod settings;
+mod texts;
 mod window_manager;
 
 use settings::Settings;
 use std::env;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use texts::Texts;
 use window_manager::WindowManager;
 use winit::application::ApplicationHandler;
 use winit::error::EventLoopError;
@@ -163,13 +167,12 @@ fn main() -> Result<(), EventLoopError> {
     event_loop.run_app(&mut program)?;
 
     if let Some(error) = program.error {
+        let path = program.settings_path.as_deref();
+        let mut settings = path.map(Settings::load).unwrap_or_default();
         // Without this, a renderer that does not work could never be changed.
-        if let Some(path) = &program.settings_path {
-            let _ = Settings { renderer: None, ..Settings::load(path) }.save(path);
-        }
-        let message = format!(
-            "The window could not be created: {error}.\nThe driver of the graphics card may be missing."
-        );
+        settings.renderer = None;
+        let _ = path.map(|path| settings.save(path));
+        let message = (Texts::in_language(settings.language).launch_error)(&error);
         let dialog = rfd::MessageDialog::new().set_title(NAME).set_description(message);
         dialog.set_level(rfd::MessageLevel::Error).show();
         std::process::exit(1);

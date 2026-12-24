@@ -3,6 +3,7 @@
 //! They come from jsbeeb, a BBC Micro emulator (github.com/mattgodbolt/jsbeeb). Their license is not that of this
 //! program, so they stay in separate files, which are read when it starts.
 
+use crate::error::{Error, FileError};
 use crate::files;
 use hacchi::clock::SECOND;
 use hacchi::disk_unit::{Pc8031, StepPulse, MAX_DRIVES};
@@ -72,9 +73,8 @@ impl DriveSounds {
         folders.into_iter().find(|folder| folder.is_dir())
     }
 
-    /// Reads the recordings in a folder for the given sample rate. Returns a message for the user if one of them is
-    /// missing or cannot be used.
-    pub fn open(folder: &Path, sample_rate: u32) -> Result<Self, String> {
+    /// Reads the recordings in a folder for the given sample rate.
+    pub fn open(folder: &Path, sample_rate: u32) -> Result<Self, Error> {
         let read = |name| files::read(&folder.join(name), |file| read_wav(file, sample_rate));
         let read_seek = |name| {
             files::read(&folder.join(name), |file| {
@@ -97,7 +97,7 @@ impl DriveSounds {
     }
 
     /// Cuts the recording of a seek into sounds that overlap for the duration of their fades.
-    fn cut_seek(seek: &[f32], sample_rate: f64) -> Result<Seek, String> {
+    fn cut_seek(seek: &[f32], sample_rate: f64) -> Result<Seek, FileError> {
         let fade = (Self::FADE * sample_rate) as usize;
         let start = |step: usize| {
             ((Self::FIRST_STEP_TIME + step as f64 * Self::STEP_INTERVAL) * sample_rate) as usize
@@ -109,7 +109,7 @@ impl DriveSounds {
             sound
         };
         if seek.len() <= start(Self::STEPS) {
-            return Err("it is too short".to_string());
+            return Err(FileError::ShortSound);
         }
         Ok(Seek {
             steps: (0..Self::STEPS).map(|step| cut(start(step), start(step + 1))).collect(),
@@ -226,14 +226,14 @@ fn fade_out(sound: &mut [f32], count: usize) {
 }
 
 /// Returns the sound of a WAV file, which has a single channel of 16-bit samples, at the given sample rate.
-fn read_wav(file: &[u8], sample_rate: u32) -> Result<Vec<f32>, String> {
-    let reader = WavReader::new(file).map_err(|error| error.to_string())?;
+fn read_wav(file: &[u8], sample_rate: u32) -> Result<Vec<f32>, FileError> {
+    let reader = WavReader::new(file).map_err(FileError::Sound)?;
     let factor = f64::from(sample_rate) / f64::from(reader.spec().sample_rate);
     let samples = reader.into_samples::<i16>().map(|sample| Ok(f32::from(sample?) / 32768.0));
     let samples: Result<Vec<_>, hound::Error> = samples.collect();
-    let samples = samples.map_err(|error| error.to_string())?;
+    let samples = samples.map_err(FileError::Sound)?;
     if samples.is_empty() {
-        return Err("it has no sound".to_string());
+        return Err(FileError::EmptySound);
     }
     Ok(resample(&samples, factor))
 }
@@ -267,6 +267,7 @@ fn resample(samples: &[f32], factor: f64) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texts::ENGLISH;
     use hacchi::clock::MILLISECOND;
     use hound::{SampleFormat, WavSpec, WavWriter};
     use tempfile::tempdir;
@@ -341,6 +342,7 @@ mod tests {
             std::fs::copy(included.join(name), folder.path().join(name)).unwrap();
         }
         let error = DriveSounds::open(folder.path(), 48_000).err().unwrap();
+        let error = (ENGLISH.error)(&error);
         assert!(error.contains("seek-outward.wav cannot be used"), "{error}");
     }
 

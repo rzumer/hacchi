@@ -1,5 +1,6 @@
 //! The graphics API that draws the windows, which the user calls the renderer.
 
+use crate::texts::Texts;
 use egui::Ui;
 use egui_wgpu::{NativeAdapterSelectorMethod, RenderState};
 use std::sync::Arc;
@@ -25,8 +26,8 @@ pub struct Choice {
     launch_api: Option<Backend>,
     /// The APIs that can draw on this host.
     available: Vec<Backend>,
-    /// The API and the graphics card that draw the windows.
-    current: String,
+    /// The API and the graphics card that draw the windows, if there are any.
+    current: Option<(Backend, String)>,
 }
 
 impl Choice {
@@ -36,27 +37,31 @@ impl Choice {
             state.available_adapters.iter().map(|adapter| adapter.get_info().backend).collect();
         let available = Backend::ALL.into_iter().filter(|api| apis.contains(api)).collect();
         let info = state.adapter.get_info();
-        let current = format!("{} on {}", name(info.backend), info.name);
-        Self { api, launch_api: api, available, current }
+        Self { api, launch_api: api, available, current: Some((info.backend, info.name)) }
     }
 
     /// Shows the choices.
-    pub fn show(&mut self, ui: &mut Ui) {
-        ui.radio_value(&mut self.api, None, "Automatic");
+    pub fn show(&mut self, ui: &mut Ui, texts: &Texts) {
+        ui.radio_value(&mut self.api, None, texts.automatic_renderer);
         for available in &self.available {
             ui.radio_value(&mut self.api, Some(*available), name(*available));
         }
         ui.separator();
-        ui.weak(format!("In use: {}", self.current));
+        if let Some((api, card)) = &self.current {
+            ui.weak((texts.current_renderer)(name(*api), card));
+        }
         if self.api != self.launch_api {
-            ui.weak("The change takes effect at the next launch.");
+            ui.weak(texts.renderer_change);
         }
     }
 }
 
 /// Returns what selects the graphics card that draws through the given API.
-pub fn adapter_selector(api: Backend) -> NativeAdapterSelectorMethod {
-    Arc::new(move |adapters, surface| select_adapter(api, adapters, surface))
+pub fn adapter_selector(api: Backend, texts: &'static Texts) -> NativeAdapterSelectorMethod {
+    Arc::new(move |adapters, surface| {
+        let adapter = select_adapter(api, adapters, surface);
+        adapter.ok_or_else(|| texts.missing_graphics_card.to_string())
+    })
 }
 
 /// Returns the fastest graphics card that can draw through the given API, or through another one if none can.
@@ -64,7 +69,7 @@ fn select_adapter(
     api: Backend,
     adapters: &[Adapter],
     surface: Option<&Surface>,
-) -> Result<Adapter, String> {
+) -> Option<Adapter> {
     let is_usable =
         |adapter: &&Adapter| surface.is_none_or(|surface| adapter.is_surface_supported(surface));
     let rank = |adapter: &&Adapter| {
@@ -77,8 +82,7 @@ fn select_adapter(
         };
         (info.backend != api, speed)
     };
-    let adapter = adapters.iter().filter(is_usable).min_by_key(rank);
-    adapter.cloned().ok_or_else(|| "No graphics card can draw the window.".to_string())
+    adapters.iter().filter(is_usable).min_by_key(rank).cloned()
 }
 
 #[cfg(test)]
@@ -95,6 +99,6 @@ mod tests {
         let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         let adapter = select_adapter(Backend::Vulkan, &adapters, None).unwrap();
         assert_eq!(Backend::Noop, adapter.get_info().backend);
-        assert!(select_adapter(Backend::Vulkan, &[], None).is_err());
+        assert!(select_adapter(Backend::Vulkan, &[], None).is_none());
     }
 }

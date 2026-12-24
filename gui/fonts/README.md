@@ -1,0 +1,1 @@
+`Kosugi-Regular.ttf` draws Japanese texts when the system has no font for them. It comes from the [Kosugi project](https://github.com/googlefonts/kosugi/tree/75171a2738135ab888549e76a9037e826094f0ce) by MOTOYA.

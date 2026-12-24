@@ -2,31 +2,32 @@
 
 use crate::expansion::ExpansionUnit;
 use crate::settings::SettingsDraft;
+use crate::texts::Texts;
 use egui::{vec2, Color32, RichText, Ui};
 use hacchi::multimeter::{Function, Hp3438a, RangeSwitch};
 
 /// Shows whether the multimeter is connected, and its address.
-pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
+pub fn show_setting(ui: &mut Ui, texts: &Texts, draft: &mut SettingsDraft) {
     let has_pc8011 = draft.expansion.unit == ExpansionUnit::Pc8011;
     let peripherals = &mut draft.peripherals;
     ui.horizontal(|ui| {
         if has_pc8011 {
-            ui.checkbox(&mut peripherals.has_multimeter, "Multimeter");
+            ui.checkbox(&mut peripherals.has_multimeter, texts.multimeter);
             ui.add_enabled_ui(peripherals.has_multimeter, |ui| {
-                let label = ui.label("IEEE-488 address");
+                let label = ui.label(texts.ieee488_address);
                 let address = &mut peripherals.multimeter_address;
                 ui.add(egui::DragValue::new(address).range(0..=30)).labelled_by(label.id);
             });
         } else {
             // It is shown unchecked, but keeps its setting for when it can be connected.
-            ui.add_enabled(false, egui::Checkbox::new(&mut false, "Multimeter"));
-            ui.weak("Needs a PC-8011");
+            ui.add_enabled(false, egui::Checkbox::new(&mut false, texts.multimeter));
+            ui.weak(texts.needs_pc8011);
         }
     });
 }
 
 /// Shows the display, the lamps and the switches of the front panel, and the value at the input.
-pub fn show_panel(ui: &mut Ui, multimeter: &mut Hp3438a) {
+pub fn show_panel(ui: &mut Ui, texts: &Texts, multimeter: &mut Hp3438a) {
     const LIT: Color32 = Color32::from_rgb(255, 70, 50);
     ui.horizontal(|ui| {
         egui::Frame::new().fill(Color32::from_rgb(30, 8, 8)).inner_margin(8.0).show(ui, |ui| {
@@ -57,7 +58,7 @@ pub fn show_panel(ui: &mut Ui, multimeter: &mut Hp3438a) {
     ui.add_space(4.0);
 
     egui::Grid::new("multimeter").num_columns(2).show(ui, |ui| {
-        ui.label("Function");
+        ui.label(texts.function);
         ui.horizontal(|ui| {
             for (function, label) in [
                 (Function::DcVoltage, "DC V"),
@@ -72,7 +73,7 @@ pub fn show_panel(ui: &mut Ui, multimeter: &mut Hp3438a) {
         ui.end_row();
 
         // As on the panel, a label only has units where they are not that of the function.
-        ui.label("Range");
+        ui.label(texts.range);
         ui.horizontal(|ui| {
             for (range, label) in [
                 (RangeSwitch::Ohms20, "20 Ω"),
@@ -98,7 +99,7 @@ pub fn show_panel(ui: &mut Ui, multimeter: &mut Hp3438a) {
             Function::AcCurrent => (" mA", 1e-3, 0.0..=2000.0, 0.1),
             Function::Resistance => (" kΩ", 1e3, 0.0..=1e6, 0.1),
         };
-        let label = ui.label("Input");
+        let label = ui.label(texts.input);
         let mut input = multimeter.input / scale;
         let value = egui::DragValue::new(&mut input).range(limits).speed(speed).max_decimals(6);
         if ui.add(value.suffix(unit)).labelled_by(label.id).changed() {
@@ -113,6 +114,7 @@ mod tests {
     use super::*;
     use crate::emulator::Emulator;
     use crate::settings::Settings;
+    use crate::texts::ENGLISH;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use hacchi::clock::{MILLISECOND, SECOND};
@@ -122,7 +124,8 @@ mod tests {
     #[test]
     fn setting() {
         let draft = Emulator::new(&Settings::default(), None).settings_draft();
-        let mut window = Harness::new_ui_state(show_setting, draft);
+        let mut window =
+            Harness::new_ui_state(|ui, draft| show_setting(ui, &ENGLISH, draft), draft);
         window.get_by_label("Multimeter").click();
         window.run();
         assert!(!window.state().peripherals.has_multimeter);
@@ -138,7 +141,10 @@ mod tests {
     fn panel() {
         let mut multimeter = Hp3438a::default();
         multimeter.input = 1.5;
-        let mut window = Harness::new_ui_state(show_panel, multimeter);
+        let mut window = Harness::new_ui_state(
+            |ui, multimeter| show_panel(ui, &ENGLISH, multimeter),
+            multimeter,
+        );
         let mut read = |label: &str| {
             window.get_by_label(label).click();
             window.run();

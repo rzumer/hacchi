@@ -10,6 +10,7 @@
 //! legends while GRPH is down.
 
 use crate::keyboard::{HostKeyboard, Position};
+use crate::texts::Texts;
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind,
     Ui, Vec2,
@@ -86,18 +87,18 @@ struct Key {
 
 impl Key {
     /// Returns what the key is called, which is its legend where the fonts of the interface can write it.
-    fn name(&self) -> String {
+    fn name(&self, texts: &Texts) -> String {
         let text =
             |codes: &[u8]| codes.iter().filter_map(|code| character(*code)).collect::<String>();
         match &self.legend {
-            _ if self.position == Keyboard::KANA => "KANA".to_string(),
+            _ if self.position == Keyboard::KANA => texts.kana.to_string(),
             Legend::Characters(codes) => text(&codes[..2]),
-            Legend::Words([]) => "Space".to_string(),
+            Legend::Words([]) => texts.space_key.to_string(),
             Legend::Words(words) => {
                 words.iter().map(|word| text(word)).collect::<Vec<_>>().join(" ")
             }
-            Legend::Arrows([2, _]) => "Up / Down".to_string(),
-            Legend::Arrows(_) => "Right / Left".to_string(),
+            Legend::Arrows([2, _]) => texts.up_down_key.to_string(),
+            Legend::Arrows(_) => texts.right_left_key.to_string(),
         }
     }
 }
@@ -370,23 +371,26 @@ impl Keycaps {
 
     /// Shows the keys of the host that stand for the selected key, each with a button to remove it, and binds the
     /// next key that is pressed to it. A key that stands for another one is only bound once the user agrees.
-    pub fn show_bindings(&mut self, ui: &mut Ui, keyboard: &mut HostKeyboard) {
+    pub fn show_bindings(&mut self, ui: &mut Ui, texts: &Texts, keyboard: &mut HostKeyboard) {
         let key_name = |key: KeyCode| format!("{key:?}").replace("Key", "").replace("Digit", "");
-        let name = |position| self.keys.iter().find(|key| key.position == position).map(Key::name);
+        let name = |position| {
+            let key = self.keys.iter().find(|key| key.position == position);
+            key.map(|key| key.name(texts)).unwrap_or_default()
+        };
         keyboard.set_capturing(self.selected.is_some() && self.pending.is_none());
         let Some(position) = self.selected else {
-            ui.label("Click a key to view and edit its bindings.");
+            ui.label(texts.choose_key);
             return;
         };
         let binding = Some((position, self.is_binding_with_shift));
 
         if let Some(pending) = &self.pending {
-            let (key, new) = (key_name(pending.key), name(position).unwrap_or_default());
-            ui.label(format!("{key} is bound to {}. Rebind it to {new}?", pending.current));
+            let key = key_name(pending.key);
+            ui.label((texts.rebind_key)(&key, &pending.current, &name(position)));
             let (mut is_accepted, mut is_refused) = (false, false);
             ui.horizontal(|ui| {
-                is_accepted = ui.button("Yes").clicked();
-                is_refused = ui.button("No").clicked();
+                is_accepted = ui.button(texts.yes).clicked();
+                is_refused = ui.button(texts.no).clicked();
             });
             if is_accepted {
                 keyboard.bind(pending.key, binding);
@@ -400,25 +404,24 @@ impl Keycaps {
         if let Some(key) = keyboard.take_captured() {
             match keyboard.position(key).filter(|(other, _)| *other != position) {
                 Some((other, _)) => {
-                    let current = name(other).unwrap_or_default();
-                    self.pending = Some(PendingBinding { key, current });
+                    self.pending = Some(PendingBinding { key, current: name(other) });
                 }
                 None => keyboard.bind(key, binding),
             }
         }
 
         ui.horizontal(|ui| {
-            ui.strong(name(position).unwrap_or_default());
+            ui.strong(name(position));
             for (key, is_shifted) in keyboard.host_keys(position) {
-                let shift = if is_shifted { " (SHIFT inverted)" } else { "" };
+                let shift = if is_shifted { texts.inverted_shift } else { "" };
                 if ui.button(format!("{}{shift}  \u{d7}", key_name(key))).clicked() {
                     keyboard.bind(key, None);
                 }
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Press a key to bind it.");
-            ui.checkbox(&mut self.is_binding_with_shift, "Invert SHIFT state");
+            ui.label(texts.press_key);
+            ui.checkbox(&mut self.is_binding_with_shift, texts.invert_shift);
         });
     }
 
@@ -668,6 +671,7 @@ fn draw_badge(ui: &Ui, origin: egui::Pos2, unit: f32, is_powered: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texts::ENGLISH;
 
     /// Every key of the matrix has a place on the keyboard, and keys do not overlap.
     #[test]
@@ -696,7 +700,8 @@ mod tests {
     #[test]
     fn names() {
         let keys = keys();
-        let name = |position| keys.iter().find(|key| key.position == position).unwrap().name();
+        let name =
+            |position| keys.iter().find(|key| key.position == position).unwrap().name(&ENGLISH);
         assert_eq!("STOP", name(Keyboard::STOP));
         assert_eq!("1!", name((6, 1)));
         assert_eq!("¥", name((5, 4)));

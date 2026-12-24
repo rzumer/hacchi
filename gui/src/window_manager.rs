@@ -3,8 +3,11 @@
 use crate::app::{main_window_size, App, SecondaryWindow, MENU_HEIGHT};
 use crate::app_thread::AppThread;
 use crate::audio::Audio;
+use crate::error;
+use crate::fonts;
 use crate::graphics;
 use crate::settings::Settings;
+use crate::texts::Texts;
 use crate::NAME;
 use egui::epaint::textures::TexturesDelta;
 use egui::{
@@ -159,6 +162,7 @@ impl WindowManager {
         let context = Context::default();
         context.set_zoom_factor(settings.zoom);
         context.set_embed_viewports(false);
+        fonts::add_fallbacks(&context);
         context.set_request_repaint_callback({
             // Not all proxies can be used by several threads at once.
             let proxy = Mutex::new(proxy.clone());
@@ -196,7 +200,9 @@ impl WindowManager {
         }
 
         let mut setup = WgpuSetupCreateNew::from_display_handle(event_loop.owned_display_handle());
-        setup.native_adapter_selector = settings.renderer.map(graphics::adapter_selector);
+        let texts = Texts::in_language(settings.language);
+        setup.native_adapter_selector =
+            settings.renderer.map(|api| graphics::adapter_selector(api, texts));
         let configuration = WgpuConfiguration {
             // A second frame in the queue can delay the picture by a refresh of the display.
             surface: SurfaceConfig::LOW_LATENCY,
@@ -348,10 +354,10 @@ impl WindowManager {
                 continue;
             }
             if let Err(error) = self.open_window(event_loop, kind) {
-                let error = format!("The window cannot be opened: {error}.");
+                let error = error::Error::Window(error.to_string());
                 self.app.call(move |app| {
                     app.close_window(kind);
-                    app.emulator.error = Some(error);
+                    app.emulator.errors = vec![error];
                 });
             }
         }
@@ -434,8 +440,9 @@ impl WindowManager {
     ) -> Result<(), Box<dyn Error>> {
         let context = &self.graphics.context;
         let main = &self.windows[0].window;
-        let (size, min_size) = self.app.call(move |app| app.window_size(kind));
-        let builder = ViewportBuilder::default().with_title(kind.title()).with_visible(false);
+        let (title, (size, min_size)) =
+            self.app.call(move |app| ((app.texts.window_title)(kind), app.window_size(kind)));
+        let builder = ViewportBuilder::default().with_title(title).with_visible(false);
         let builder = builder.with_inner_size(size).with_min_inner_size(min_size);
         let attributes = egui_winit::create_winit_window_attributes(context, builder.clone());
         #[cfg(windows)]

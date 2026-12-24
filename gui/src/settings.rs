@@ -1,8 +1,10 @@
 //! The settings, which are saved in a file, and those that the user changes in the Settings window.
 
 use crate::app::SecondaryWindow;
+use crate::error::Error;
 use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
+use crate::texts::{Language, Texts};
 use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
@@ -13,6 +15,7 @@ use hacchi::pcg::Voices;
 use hacchi::{plotter, printer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use wgpu::Backend;
 use winit::keyboard::KeyCode;
@@ -27,6 +30,8 @@ pub struct Settings {
     pub window_sizes: BTreeMap<SecondaryWindow, Vec2>,
     /// The scale of the interface, on top of that of the host.
     pub zoom: f32,
+    /// The language of the interface, or none if it is that of the system.
+    pub language: Option<Language>,
     /// The graphics API that draws the windows, or none if the program chooses it.
     pub renderer: Option<Backend>,
     /// The location of the ROM images.
@@ -99,10 +104,11 @@ impl Settings {
         ron::from_str(&contents).unwrap_or_default()
     }
 
-    /// Writes the settings in a file. Returns a message for the user if it fails.
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        let contents = ron::ser::to_string_pretty(self, Default::default());
-        files::write(path, contents.map_err(|error| files::unusable(path, error))?.as_bytes())
+    /// Writes the settings in a file.
+    pub fn save(&self, path: &Path) -> Result<(), Error> {
+        let contents = ron::ser::to_string_pretty(self, Default::default())
+            .map_err(|error| Error::Write(path.into(), io::Error::other(error)))?;
+        files::write(path, contents.as_bytes())
     }
 }
 
@@ -121,6 +127,7 @@ impl Default for Settings {
             placement: None,
             window_sizes: BTreeMap::new(),
             zoom: 1.0,
+            language: None,
             renderer: None,
             roms: Vec::new(),
             is_aspect_corrected: true,
@@ -184,6 +191,7 @@ pub struct Peripherals {
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDraft {
+    pub language: Option<Language>,
     /// The location of each ROM image, in the order of [`Kind::ALL`].
     pub rom_paths: [String; 6],
     pub ram: Ram,
@@ -194,11 +202,11 @@ pub struct SettingsDraft {
 
 impl SettingsDraft {
     /// Returns why a disk unit cannot be connected, if it cannot. It needs an expansion unit and its firmware.
-    pub fn missing_for_disk_unit(&self) -> Option<&'static str> {
+    pub fn missing_for_disk_unit(&self, texts: &Texts) -> Option<&'static str> {
         if self.expansion.unit == ExpansionUnit::None {
-            Some("Needs an expansion unit")
+            Some(texts.needs_expansion_unit)
         } else if self.rom_paths[Kind::DiskUnit as usize].trim().is_empty() {
-            Some("Needs the disk unit ROM")
+            Some(texts.needs_disk_unit_rom)
         } else {
             None
         }

@@ -2,7 +2,9 @@
 //! which are only read.
 
 use crate::autosave::Autosave;
+use crate::error::{Error, FileError};
 use crate::files;
+use crate::texts::Texts;
 use hacchi::disk::{d88, imd, Disk, Drive};
 use std::path::{Path, PathBuf};
 
@@ -18,15 +20,15 @@ pub struct Image {
 }
 
 impl Image {
-    /// Inserts the disk of an image in the drive. The error does not name the image.
-    pub fn open(&mut self, path: &Path, drive: &mut Drive) -> Result<(), String> {
+    /// Inserts the disk of an image in the drive.
+    pub fn open(&mut self, path: &Path, drive: &mut Drive) -> Result<(), FileError> {
         drive.insert(read(path)?);
         *self = Self { path: Some(path.into()), autosave: Autosave::default() };
         Ok(())
     }
 
     /// Saves the disk in the drive, if there is one, as an image.
-    pub fn save(&mut self, path: &Path, drive: &mut Drive) -> Result<(), String> {
+    pub fn save(&mut self, path: &Path, drive: &mut Drive) -> Result<(), Error> {
         let Some(disk) = drive.disk() else { return Ok(()) };
         write(path, disk)?;
         drive.clear_modified();
@@ -36,7 +38,7 @@ impl Image {
 
     /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`. An image in a
     /// format that is only read is left alone.
-    pub fn save_changes(&mut self, drive: &mut Drive, is_urgent: bool) -> Result<(), String> {
+    pub fn save_changes(&mut self, drive: &mut Drive, is_urgent: bool) -> Result<(), Error> {
         let Some(path) = self.path.as_ref().filter(|path| can_save(path)) else { return Ok(()) };
         let is_due = self.autosave.is_due(drive.is_modified(), is_urgent);
         drive.clear_modified();
@@ -56,13 +58,13 @@ impl Image {
     }
 
     /// Returns the name of the disk in the drive.
-    pub fn name(&self, drive: &Drive) -> String {
+    pub fn name(&self, texts: &Texts, drive: &Drive) -> String {
         match (&self.path, drive.disk()) {
-            (_, None) => "No disk".to_string(),
+            (_, None) => texts.no_disk.to_string(),
             (Some(path), Some(_)) => {
                 path.file_name().unwrap_or_default().to_string_lossy().into_owned()
             }
-            (None, Some(_)) => "Disk".to_string(),
+            (None, Some(_)) => texts.unnamed_disk.to_string(),
         }
     }
 
@@ -85,13 +87,13 @@ fn can_save(path: &Path) -> bool {
 }
 
 /// Reads the disk of an image, in the format that its extension gives. The disk is protected from writes if its image
-/// cannot be written. The error does not name the image.
-fn read(path: &Path) -> Result<Disk, String> {
-    let image = std::fs::read(path).map_err(|error| error.to_string())?;
+/// cannot be written.
+fn read(path: &Path) -> Result<Disk, FileError> {
+    let image = std::fs::read(path).map_err(FileError::Io)?;
     let mut disk = if files::has_extension(path, "imd") {
-        imd::read(&image).map_err(|error| error.to_string())?
+        imd::read(&image).map_err(FileError::Imd)?
     } else {
-        d88::read(&image).map_err(|error| error.to_string())?
+        d88::read(&image).map_err(FileError::D88)?
     };
     let is_read_only = std::fs::metadata(path).is_ok_and(|file| file.permissions().readonly());
     disk.is_write_protected |= is_read_only || !can_save(path);
@@ -99,7 +101,7 @@ fn read(path: &Path) -> Result<Disk, String> {
 }
 
 /// Saves a disk as an image. If the file already is one, only the tracks that differ are written again.
-fn write(path: &Path, disk: &Disk) -> Result<(), String> {
+fn write(path: &Path, disk: &Disk) -> Result<(), Error> {
     let image = std::fs::read(path).ok().and_then(|image| d88::update(&image, disk).ok());
     files::write(path, &image.unwrap_or_else(|| d88::write(disk)))
 }

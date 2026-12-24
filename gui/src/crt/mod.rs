@@ -63,17 +63,6 @@ impl Model {
     }
 }
 
-/// The name of the monitor, and whether it is monochrome or color.
-impl std::fmt::Display for Model {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Pc8041 => "PC-8041 (monochrome)",
-            Self::Pc8042 => "PC-8042 (color)",
-            Self::Pc8043 => "PC-8043 (color)",
-        })
-    }
-}
-
 /// The decay of the light of a phosphor after the beam has struck it. The fraction that is left after a time `t` is
 /// `level * (t / time)^-exponent * exp(-(t - time) / time_constant)`, as some phosphors decay by a power law and
 /// others exponentially (RCA, pp. 13-19). Beyond a later time, the knee, the power law steepens to another exponent,

@@ -6,8 +6,8 @@ use hacchi::clock;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::multimeter::Hp3438a;
 use hacchi::pc8001::{
-    Configuration, ExpansionUnit, Ieee488Switches, Pc8001, PlotterPort, SerialRate, CPU_FREQUENCY,
-    ROM_SOCKETS, SAMPLE_RATE,
+    Configuration, ExpansionUnit, Ieee488Switches, Pc8001, PlotterPort, SerialRate, SnapshotError,
+    StateError, CPU_FREQUENCY, ROM_SOCKETS, SAMPLE_RATE,
 };
 use hacchi::plotter::{Mode, Wx4671};
 use hacchi::printer::{self, Output, Pc8023};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 /// The printer ports that a printer can be connected to.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum PrinterPort {
     Machine,
     DiskUnit,
@@ -169,15 +169,15 @@ impl Machine {
     }
 
     /// Restores a state that was saved with the same ROMs. Its printers take the place of those that are connected.
-    pub fn load_state(&mut self, state: &[u8]) -> Result<(), String> {
-        self.pc8001.load_state(state).map_err(|error| error.to_string())?;
+    pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
+        self.pc8001.load_state(state)?;
         self.are_printers_new = [true; 2];
         Ok(())
     }
 
     /// Loads a snapshot of the RAM. The machine runs as fast as the host allows until N-BASIC has started.
-    pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), String> {
-        self.pc8001.load_snapshot(snapshot).map_err(|error| error.to_string())?;
+    pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), SnapshotError> {
+        self.pc8001.load_snapshot(snapshot)?;
         self.pause();
         Ok(())
     }

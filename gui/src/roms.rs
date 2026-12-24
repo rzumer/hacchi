@@ -1,5 +1,6 @@
 //! The ROM images of the machine, which have to be provided by the user.
 
+use crate::error::Error;
 use hacchi::disk_unit;
 use hacchi::pc8001::{Expansion, CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE, ROM_SIZE};
 use std::path::{Path, PathBuf};
@@ -35,15 +36,6 @@ impl Image {
     }
 }
 
-/// Returns a size in bytes, in kilobytes if it is a whole number of them.
-fn size(bytes: usize) -> String {
-    if bytes > 0 && bytes % 1024 == 0 {
-        format!("{} KB", bytes / 1024)
-    } else {
-        format!("{bytes} bytes")
-    }
-}
-
 /// The kinds of images that the machine needs, the ROM in its free socket, the firmware of the disk unit, and the
 /// contents of the PROMs of a PC-8011 and of that of a PC-8012 or a PC-8013. The last four can have the same size as
 /// another kind, and are only recognized when they are chosen as such.
@@ -66,40 +58,6 @@ impl Kind {
         Self::Pc8011Proms,
         Self::Pc8012Prom,
     ];
-
-    /// Returns the name of the image.
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Program => "N-BASIC ROM",
-            Self::Characters => "Character generator ROM",
-            Self::ExpansionRom => "Expansion ROM",
-            Self::DiskUnit => "Disk unit ROM",
-            Self::Pc8011Proms => "PC-8011 PROMs",
-            Self::Pc8012Prom => "PC-8012/PC-8013 PROM",
-        }
-    }
-
-    /// Returns the name of the image within a sentence.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Program => "N-BASIC ROM",
-            Self::Characters => "character generator ROM",
-            Self::ExpansionRom => "expansion ROM",
-            Self::DiskUnit => "disk unit ROM",
-            Self::Pc8011Proms => "image of the PC-8011 PROMs",
-            Self::Pc8012Prom => "image of the PC-8012 or PC-8013 PROM",
-        }
-    }
-
-    /// Returns the sizes that an image of this kind can have.
-    fn sizes(self) -> &'static str {
-        match self {
-            Self::Program => "24 KB",
-            Self::Characters | Self::DiskUnit | Self::Pc8012Prom => "2 KB",
-            Self::ExpansionRom => "8 KB",
-            Self::Pc8011Proms => "2, 4, 6 or 8 KB",
-        }
-    }
 }
 
 /// The images that the machine runs, along with their location.
@@ -116,9 +74,8 @@ pub struct Roms {
 impl Roms {
     /// Opens an image, which replaces the previous one of the same kind. If a kind is given, the image has to be of
     /// that one.
-    pub fn open(&mut self, path: &Path, expected: Option<Kind>) -> Result<(), String> {
-        let contents = std::fs::read(path)
-            .map_err(|error| format!("{} cannot be read: {error}.", path.display()))?;
+    pub fn open(&mut self, path: &Path, expected: Option<Kind>) -> Result<(), Error> {
+        let contents = std::fs::read(path).map_err(|error| Error::Rom(path.into(), error))?;
         if expected == Some(Kind::Pc8011Proms)
             && (PROM_SIZE..=PC8011_PROM_AREA_SIZE).contains(&contents.len())
             && contents.len() % PROM_SIZE == 0
@@ -138,16 +95,10 @@ impl Roms {
         }
         let image = Image::new(&contents)
             .filter(|image| expected.is_none_or(|kind| image.is_kind(kind)))
-            .ok_or_else(|| {
-                let (name, sizes) = match expected {
-                    Some(kind) => (kind.name(), kind.sizes()),
-                    None => ("ROM", "24 KB for N-BASIC, or 2 KB for the character generator"),
-                };
-                format!(
-                    "Invalid {name}: {} has {}, expected {sizes}.",
-                    path.display(),
-                    size(contents.len())
-                )
+            .ok_or_else(|| Error::RomSize {
+                path: path.into(),
+                size: contents.len(),
+                kind: expected,
             })?;
         match image {
             Image::Program(program) => self.program = Some((path.into(), program)),
@@ -220,6 +171,7 @@ impl Roms {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texts::ENGLISH;
 
     #[test]
     fn identification() {
@@ -242,12 +194,14 @@ mod tests {
         let path = file.path().display();
 
         let mut roms = Roms::default();
-        let error = format!("Invalid disk unit ROM: {path} has 2049 bytes, expected 2 KB.");
-        assert_eq!(Err(error), roms.open(file.path(), Some(Kind::DiskUnit)));
-        let error = format!(
+        let error = roms.open(file.path(), Some(Kind::DiskUnit)).unwrap_err();
+        let expected = format!("Invalid disk unit ROM: {path} has 2049 bytes, expected 2 KB.");
+        assert_eq!(expected, (ENGLISH.error)(&error));
+        let error = roms.open(file.path(), None).unwrap_err();
+        let expected = format!(
             "Invalid ROM: {path} has 2049 bytes, expected 24 KB for N-BASIC, or 2 KB for the character generator."
         );
-        assert_eq!(Err(error), roms.open(file.path(), None));
+        assert_eq!(expected, (ENGLISH.error)(&error));
     }
 
     /// The PROMs of a PC-8011 fill from one to four sockets of 2 KB, and that of a PC-8012 or a PC-8013 only one. Each
@@ -301,16 +255,17 @@ mod tests {
         file.write_all(&[0; CHARACTER_ROM_SIZE]).unwrap();
 
         let mut roms = Roms::default();
-        let error =
+        let error = roms.open(file.path(), Some(Kind::Program)).unwrap_err();
+        let expected =
             format!("Invalid N-BASIC ROM: {} has 2 KB, expected 24 KB.", file.path().display());
-        assert_eq!(Err(error), roms.open(file.path(), Some(Kind::Program)));
+        assert_eq!(expected, (ENGLISH.error)(&error));
         assert_eq!(None, roms.path(Kind::Characters));
-        assert_eq!(Ok(()), roms.open(file.path(), Some(Kind::Characters)));
+        roms.open(file.path(), Some(Kind::Characters)).unwrap();
         assert_eq!(Some(file.path()), roms.path(Kind::Characters));
         assert_eq!(None, roms.path(Kind::Program));
 
         // The firmware of the disk unit has the same size, and is only taken as such when it is chosen.
-        assert_eq!(Ok(()), roms.open(file.path(), Some(Kind::DiskUnit)));
+        roms.open(file.path(), Some(Kind::DiskUnit)).unwrap();
         assert_eq!(Some(file.path()), roms.path(Kind::DiskUnit));
         assert_eq!(Some(&[0; 0x800]), roms.disk_unit());
         assert_eq!(1, roms.paths().filter(|path| *path == file.path()).count());
