@@ -1,0 +1,10 @@
+[package]
+name = "telnet-bridge"
+version = "0.1.0"
+authors = ["Raphaël Zumer <rzumer@tebako.net>"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.91"
+
+[lints]
+workspace = true

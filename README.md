@@ -71,7 +71,10 @@ Keys are at the same position as on a Japanese keyboard, regardless of the layou
 
 The `demos` directory has [programs](demos/README.md) that demonstrate some of its features.
 
-The `tools` directory has [8Transfer](tools/8tx/README.md), an application that connects to a serial port of the machine to copy files between a folder of the host and the disks of the machine.
+The `tools` directory has applications that connect to a serial port of the machine:
+
+- [8Transfer](tools/8tx/README.md) copies files between a folder of the host and the disks of the machine.
+- The [Telnet bridge](tools/telnet-bridge/README.md) connects the terminal mode of N-BASIC to a Telnet server.
 
 ## Testing
 
