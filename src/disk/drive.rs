@@ -44,6 +44,8 @@ pub struct Drive {
     angle: u64,
     /// The number of clock periods in a revolution.
     revolution: u64,
+    /// The number of revolutions that the drive made, which changes how it reads weak cells.
+    revolutions: u64,
     /// The number of index pulses since the motor started, up to the number that makes the drive ready.
     index_pulses: u8,
 }
@@ -60,6 +62,7 @@ impl Drive {
             is_motor_on: false,
             angle: 0,
             revolution: clock_frequency * 60 / u64::from(ROTATION_SPEED),
+            revolutions: 0,
             index_pulses: 0,
         }
     }
@@ -117,6 +120,7 @@ impl Drive {
         self.angle += 1;
         if self.angle == self.revolution {
             self.angle = 0;
+            self.revolutions += 1;
             self.index_pulses = (self.index_pulses + 1).min(READY_PULSES);
         }
     }
@@ -189,7 +193,7 @@ impl Drive {
     /// controller that reads the other density finds no data there.
     pub fn read(&self, head: u8, density: Density) -> Option<TrackByte> {
         let track = self.track(head).filter(|track| track.density == density)?;
-        Some(track.read(self.position_in(track.length())))
+        Some(track.read_during(self.revolutions, self.position_in(track.length())))
     }
 
     /// Records a byte with the given density from the cell under the given head on, which formats the track again if it
