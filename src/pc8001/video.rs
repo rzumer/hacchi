@@ -7,6 +7,7 @@
 //! The monochrome video output carries the same picture as the color outputs, with a shade of gray for each color:
 //! see [`monochrome_level`].
 
+use super::mk2::Graphics;
 use crate::crtc;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
@@ -176,22 +177,36 @@ impl Video {
         settings: Settings,
         crtc: &crtc::Upd3301,
         pcg: Option<&Pcg8100>,
+        graphics: Option<&Graphics>,
         monitor: &mut Monitor,
     ) {
-        self.display_dots(self.elapsed_dots, crtc.outputs(), pcg, monitor);
+        self.display_elapsed_dots(crtc, pcg, graphics, monitor);
         self.settings = settings;
         self.is_synchronized &= settings.is_synchronizing;
+    }
+
+    /// Displays the dots that have elapsed, which must be done before their colors change.
+    pub fn display_elapsed_dots(
+        &mut self,
+        crtc: &crtc::Upd3301,
+        pcg: Option<&Pcg8100>,
+        graphics: Option<&Graphics>,
+        monitor: &mut Monitor,
+    ) {
+        self.display_dots(self.elapsed_dots, crtc.outputs(), pcg, graphics, monitor);
     }
 
     /// Advances by a number of dots, along with the CRT controller at the end of each character.
     ///
     /// The oscillator sets the frequency of dots in the mode with 80 columns. They last twice as long with 40 columns,
     /// but always count as narrow ones here. The PCG-8100, if there is one, takes the place of the character generator.
+    /// The graphics are those of a PC-8001mkII.
     pub fn advance(
         &mut self,
         dots: u8,
         crtc: &mut crtc::Upd3301,
         pcg: Option<&Pcg8100>,
+        graphics: Option<&mut Graphics>,
         monitor: &mut Monitor,
     ) {
         // The monitor still receives the dots that the counter misses, which are part of the horizontal retrace.
@@ -203,9 +218,12 @@ impl Video {
 
         self.elapsed_dots += dots - missed_dots;
         if self.elapsed_dots >= 8 {
-            self.display_dots(8, crtc.outputs(), pcg, monitor);
+            self.display_dots(8, crtc.outputs(), pcg, graphics.as_deref(), monitor);
             self.elapsed_dots -= 8;
             self.displayed_dots = 0;
+            if let Some(graphics) = graphics {
+                graphics.load(crtc.outputs());
+            }
             self.end_character(crtc, pcg);
         }
     }
@@ -216,28 +234,46 @@ impl Video {
         end: u8,
         crtc: &crtc::Outputs,
         pcg: Option<&Pcg8100>,
+        graphics: Option<&Graphics>,
         monitor: &mut Monitor,
     ) {
         // Narrow characters are loaded on the edge of the character clock itself, but wide ones are loaded one dot early.
         const WIDE_END: u8 = 7;
         if !self.settings.has_80_columns && self.is_second_half && end > WIDE_END {
-            self.shift_dots(WIDE_END, monitor);
+            self.shift_dots(WIDE_END, graphics, monitor);
             self.load(crtc, pcg);
         }
-        self.shift_dots(end, monitor);
+        self.shift_dots(end, graphics, monitor);
     }
 
-    /// Displays dots from the shift register up to the given position.
-    fn shift_dots(&mut self, end: u8, monitor: &mut Monitor) {
+    /// Displays dots from the shift register up to the given position, in front of the graphics.
+    fn shift_dots(&mut self, end: u8, graphics: Option<&Graphics>, monitor: &mut Monitor) {
         let (dots, shifts) = self.next_dots(end);
         self.shifter <<= shifts;
 
         // Every dot is a byte, so this gives it the color for a 1 or for a 0.
         let (off, on) = (u64::from(self.color(false)), u64::from(self.color(true)));
         let colors = (off * FIRST_BITS) ^ (dots * (off ^ on));
+        let mut colors = colors.to_le_bytes();
+        if let Some(graphics) = graphics {
+            self.add_graphics(&mut colors, dots, graphics);
+        }
         let count = usize::from(end - self.displayed_dots);
-        monitor.display(&colors.to_le_bytes()[..count], self.hsync, self.vsync());
+        monitor.display(&colors[..count], self.hsync, self.vsync());
         self.displayed_dots = end;
+    }
+
+    /// Replaces the colors of the dots that do not belong to the text with those of the graphics.
+    ///
+    /// This is not inlined, as it slows down the PC-8001, which has no graphics.
+    #[inline(never)]
+    fn add_graphics(&self, colors: &mut [u8; 8], dots: u64, graphics: &Graphics) {
+        let behind = &graphics.colors(self.text_color())[usize::from(self.displayed_dots)..];
+        for ((color, dot), behind) in colors.iter_mut().zip(dots.to_le_bytes()).zip(behind) {
+            if !self.is_text(dot != 0) {
+                *color = *behind;
+            }
+        }
     }
 
     /// Returns the dots that the shift register outputs up to the given position, with one in each byte from the lowest,
@@ -270,11 +306,25 @@ impl Video {
 
     /// Returns the color that results from an output of the shift register.
     fn color(&self, dot: bool) -> u8 {
-        let Latches { color, vsp, sl12, rvv, csr, .. } = self.latches;
-        match (dot && !vsp || sl12 || csr) != rvv {
-            true if self.settings.has_color => color,
-            true => 0b111,
-            false => 0,
+        if self.is_text(dot) {
+            self.text_color()
+        } else {
+            0
+        }
+    }
+
+    /// Returns whether an output of the shift register becomes a dot of the text, once its attributes are applied.
+    fn is_text(&self, dot: bool) -> bool {
+        let Latches { vsp, sl12, rvv, csr, .. } = self.latches;
+        (dot && !vsp || sl12 || csr) != rvv
+    }
+
+    /// Returns the color of the text.
+    fn text_color(&self) -> u8 {
+        if self.settings.has_color {
+            self.latches.color
+        } else {
+            0b111
         }
     }
 

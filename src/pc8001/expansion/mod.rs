@@ -93,6 +93,9 @@ pub struct BusInputs {
     /// WAIT, which is combined with the WAIT signal of the board (IC9). NEC warns that the dynamic RAM is not refreshed
     /// during WAIT states, and may lose its contents if they last too long (PC-8011B manual, p. 6-4).
     pub wait: bool,
+    /// BUSRQ, which takes the bus away from the CPU once its machine cycle ends. Only the graphics of the PC-8001mkII
+    /// use it.
+    pub busrq: bool,
     /// EXTON, which expansion units activate to tell N-BASIC that they are there. It is read from bit 3 of port 40.
     pub exton: bool,
     /// ROMDS0-ROMDS3, each of which disables one of the ROM sockets, in the order of their addresses (IC6, p. 4). This

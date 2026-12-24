@@ -1,5 +1,8 @@
 //! Tests of what the PC-8001mkII has in addition to the PC-8001.
 
+mod graphics;
+
+use super::display::{dots, COLOR, COLUMNS_80, LEFT_80_COLUMNS, TOP};
 use super::n_basic::{boot_with_configuration, read_screen, type_text};
 use super::ports::{interrupt_counter, run};
 use super::*;
@@ -55,6 +58,69 @@ fn lower_memory() {
         assert_eq!(expected, value, "write {write:02X?}, read {read:02X?}");
     }
     assert_eq!(0xFF, read_after_write([0x00, 0x00], [0x00, 0x00], &[]));
+}
+
+/// A reset clears ports 31, E2 and E6, except that the RAM at 0000-7FFF can be written, and selects the main RAM. Port
+/// E2 gives its bits back inverted.
+#[test]
+fn reset() {
+    const MARKER: u8 = 0x5A;
+    const HANDLER: usize = 0x38;
+    const BEFORE_RESET: u16 = 0x0100;
+    const AFTER_RESET: u16 = 0x0080;
+    #[rustfmt::skip]
+    let mut program = [
+        0x31, 0x00, 0xFF,       // LD SP, 0xFF00
+        0xAF,                   // XOR A
+        0x32, 0x04, 0xC0,       // LD (0xC004), A
+        0x3A, 0x00, 0xC0,       // LD A, (0xC000)
+        0xFE, MARKER,           // CP MARKER
+        0xCA, AFTER_RESET as u8, 0x00, // JP Z, AFTER_RESET
+        0xC3, 0x00, (BEFORE_RESET >> 8) as u8, // JP BEFORE_RESET
+    ]
+    .to_vec();
+    program.resize(HANDLER, 0);
+    program.extend([0x32, 0x04, 0xC0, HALT]); // LD (0xC004), A
+
+    program.resize(usize::from(AFTER_RESET), 0);
+    #[rustfmt::skip]
+    let read = [
+        0x3A, 0x00, 0x80,       // LD A, (0x8000)
+        0x32, 0x01, 0xC0,       // LD (0xC001), A
+        0xDB, 0xE2,             // IN A, (0xE2)
+        0x32, 0x02, 0xC0,       // LD (0xC002), A
+        0x3A, 0x00, 0x60,       // LD A, (0x6000)
+        0x32, 0x03, 0xC0,       // LD (0xC003), A
+    ];
+    let wait_for_interrupt = [0x3E, 0xFF, 0xD3, 0xE4, 0xED, 0x56, 0xFB, 0x18, 0xFE]; // OUT (0xE4), 0xFF; IM 1; EI; JR $
+    program.extend(read);
+    program.extend(wait_for_interrupt);
+
+    // Before the reset, the ports have other values, a byte of graphics is displayed, and an interrupt comes.
+    program.resize(usize::from(BEFORE_RESET), 0);
+    program.extend(display_program(FORMAT_25_ROWS));
+    program.extend([out(0x30, COLUMNS_80 | COLOR), out(0x40, 0x08), out(0xE2, 0x00)].concat());
+    program.extend([out(0x5C, 0x00), out(0x31, 0b1100_1101), out(0xE6, 0b010)].concat());
+    program.extend([0x3E, 0x34, 0x32, 0x00, 0x80]); // LD A, 0x34; LD (0x8000), A
+    program.extend([0x3E, MARKER, 0x32, 0x00, 0xC0]); // LD A, MARKER; LD (0xC000), A
+    program.extend(read);
+    program.extend(wait_for_interrupt);
+
+    let mut rom = [0; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(&program);
+    let roms = [Some(&rom), None, None, Some(&[0x80; ROM_SIZE])];
+    let mut machine = Pc8001::with_configuration(roms, &[0; CHARACTER_ROM_SIZE], MK2);
+    let results = |machine: &mut Pc8001| -> ([u8; 4], String) {
+        for _ in 0..20 {
+            machine.run_frame();
+        }
+        let bytes = std::array::from_fn(|i| machine.peek(0xC001 + i as u16));
+        (bytes, dots(machine, LEFT_80_COLUMNS, TOP, 8))
+    };
+    assert_eq!(([0x34, 0xFF, 0x80, 0xFF], "..66.6..".into()), results(&mut machine));
+    machine.set_reset_button(true);
+    machine.set_reset_button(false);
+    assert_eq!(([0x00, 0xEF, 0xFF, 0x00], "........".into()), results(&mut machine));
 }
 
 /// Ports 5C and 5F choose the RAM at 8000-BFFF, and do not reach the CRT controller, whose ports they are on the

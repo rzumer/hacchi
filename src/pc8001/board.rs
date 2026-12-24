@@ -226,7 +226,8 @@ impl Board {
             self.transfer_byte();
         }
         let dots = self.video_clock.advance(CPU_EDGE) as u8;
-        self.video.advance(dots, &mut self.crtc, self.pcg.as_deref(), &mut self.monitor);
+        let graphics = self.mk2.as_mut().map(|mk2| &mut mk2.graphics);
+        self.video.advance(dots, &mut self.crtc, self.pcg.as_deref(), graphics, &mut self.monitor);
         self.calendar.elapse(CPU_EDGE);
 
         let previous = std::mem::replace(&mut self.cpu, pins.into());
@@ -288,7 +289,7 @@ impl Board {
             self.is_speaker_on = is_speaker_on;
         }
 
-        pins.busrq.set(self.dmac.outputs().hrq);
+        pins.busrq.set(self.dmac.outputs().hrq || expansion.busrq);
         // The WAIT signals of the board and of the expansion bus are combined by an AND gate, as they are active low
         // (IC9).
         pins.wait.set(self.wait || expansion.wait);
@@ -466,6 +467,16 @@ impl Board {
         let Some((address, data)) = self.cpu.ended_io_write(previous) else {
             return;
         };
+        if let Some(mk2) = &mut self.mk2 {
+            // The graphics mode changes from the current dot.
+            self.video.display_elapsed_dots(
+                &self.crtc,
+                self.pcg.as_deref(),
+                Some(&mk2.graphics),
+                &mut self.monitor,
+            );
+            mk2.write_port(address, data);
+        }
         match Port::new(address, self.mk2.is_some()) {
             Port::Usart => self.serial.usart.write(address, data),
             Port::Settings if self.mk2.is_some() && address & 1 != 0 => {}
@@ -529,7 +540,14 @@ impl Board {
             has_color: self.settings & settings::COLOR == 0,
             is_synchronizing: self.control & control::CHARACTER_CLOCK_SYNC != 0,
         };
-        self.video.set_settings(settings, &self.crtc, self.pcg.as_deref(), &mut self.monitor);
+        let graphics = self.mk2.as_ref().map(|mk2| &mk2.graphics);
+        self.video.set_settings(
+            settings,
+            &self.crtc,
+            self.pcg.as_deref(),
+            graphics,
+            &mut self.monitor,
+        );
     }
 
     /// Returns the value that the memory of the board outputs at the given address.
