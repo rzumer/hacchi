@@ -28,7 +28,17 @@
 //! Both sides of a cylinder have the same length. When their tracks do not, the end of the shorter one is repeated, as
 //! HxC's software does.
 //!
-//! Version 3 adds commands between the cells, which mark weak areas and follow the speed of the disk that was dumped.
+//! Version 3 adds commands between the cells, with the most significant bit first, that mark weak cells and follow the
+//! speed of the disk that was dumped:
+//!
+//! | Command      | Meaning                                                                                        |
+//! |--------------|------------------------------------------------------------------------------------------------|
+//! | F0           | Nothing, which keeps both sides at the same cell                                               |
+//! | F1           | The index pulse starts                                                                         |
+//! | F2, a number | The next cells last that many periods of a clock at 36 MHz                                     |
+//! | F3, a number | That many cells are left out of the next byte or command, from the first one                   |
+//! | F4           | 8 weak cells                                                                                   |
+//!
 //! These images are only read. Version 2 has other commands, and even HxC's software does not read it.
 //!
 //! As in SCP images, a track on which no ID field can be read is unformatted.
@@ -39,6 +49,14 @@ use crate::bytes;
 const SIGNATURE: &[u8; 8] = b"HXCPICFE";
 const SIGNATURE_V3: &[u8; 8] = b"HXCHFEV3";
 const BLOCK_SIZE: usize = 512;
+
+/// The commands of version 3.
+mod command {
+    pub const NOTHING: u8 = 0xF0;
+    pub const CELL_DURATION: u8 = 0xF2;
+    pub const SKIP: u8 = 0xF3;
+    pub const WEAK: u8 = 0xF4;
+}
 
 /// Why an image cannot be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,14 +128,17 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     for (index, track) in disk.tracks.iter_mut().enumerate() {
         let side = read_side(image, track_list + index / 2 * 4, index % 2)?;
         if index % 2 < usize::from(header[0x0A]) {
-            let cells = if version == 3 {
+            let (cells, weak_cells) = if version == 3 {
                 run_commands(&side)
             } else {
-                side.iter().flat_map(|byte| (0..8).map(move |cell| byte & 1 << cell != 0)).collect()
+                let cells = side.iter().flat_map(|byte| (0..8).map(move |cell| byte >> cell & 1));
+                (cells.map(|cell| cell != 0).collect(), Vec::new())
             };
-            *track = read_track(Density::Mfm, &cells).or_else(|| {
-                let cells = cells.chunks(fm_cell_length).map(|cells| cells.contains(&true));
-                read_track(Density::Fm, &cells.collect::<Vec<_>>())
+            *track = read_track(Density::Mfm, &cells, &weak_cells).or_else(|| {
+                let fm_cells = |cells: &[bool]| -> Vec<bool> {
+                    cells.chunks(fm_cell_length).map(|cells| cells.contains(&true)).collect()
+                };
+                read_track(Density::Fm, &fm_cells(&cells), &fm_cells(&weak_cells))
             });
         }
     }
@@ -136,35 +157,36 @@ fn read_side(image: &[u8], entry: usize, head: usize) -> Result<Vec<u8>, Error> 
     Ok(side)
 }
 
-/// Returns the cells of a side of version 3. The commands are the bytes from F0 with their bits reversed, which cells
-/// cannot give, since no two cells in a row have a transition.
-fn run_commands(side: &[u8]) -> Vec<bool> {
-    let mut cells = Vec::new();
+/// Returns the cells of a side of version 3, and whether each of them is weak. No byte of cells is a command, as they
+/// do not have a transition in 4 cells in a row.
+fn run_commands(side: &[u8]) -> (Vec<bool>, Vec<bool>) {
+    let (mut cells, mut weak_cells) = (Vec::new(), Vec::new());
     let mut bytes = side.iter().map(|byte| byte.reverse_bits());
     while let Some(byte) = bytes.next() {
         let (skipped_cells, byte) = match byte {
-            // The bit rate of the next cells.
-            0xF2 => {
+            command::CELL_DURATION => {
                 bytes.next();
                 continue;
             }
-            0xF3 => (bytes.next().unwrap_or(0) % 8, bytes.next().unwrap_or(0)),
+            command::SKIP => (bytes.next().unwrap_or(0) % 8, bytes.next().unwrap_or(0)),
             byte => (0, byte),
         };
-        match byte {
-            // Weak cells, which are different at each revolution, are read without transitions.
-            0xF4 => cells.extend((skipped_cells..8).map(|_| false)),
-            // The start of the index pulse, which is that of the track, or nothing.
-            0xF0..=0xFF => {}
-            byte => cells.extend((skipped_cells..8).map(|cell| byte & 0x80 >> cell != 0)),
+        // The index pulse starts with the track.
+        if byte < command::NOTHING || byte == command::WEAK {
+            let is_weak = byte == command::WEAK;
+            let bits = if is_weak { 0 } else { byte };
+            cells.extend((skipped_cells..8).map(|cell| bits & 0x80 >> cell != 0));
+            weak_cells.resize(cells.len(), is_weak);
         }
     }
-    cells
+    (cells, weak_cells)
 }
 
 /// Returns the track that has the given cells, or nothing if it has no ID field without errors.
-fn read_track(density: Density, cells: &[bool]) -> Option<Track> {
-    let track = Track::from_cells(density, cells);
+fn read_track(density: Density, cells: &[bool], weak_cells: &[bool]) -> Option<Track> {
+    let mut track = Track::from_cells(density, cells);
+    let weak_cells = weak_cells.iter().enumerate().filter(|(_, is_weak)| **is_weak);
+    weak_cells.for_each(|(position, _)| track.set_weak(position));
     track.sectors().iter().any(|sector| !sector.has_id_error).then_some(track)
 }
 

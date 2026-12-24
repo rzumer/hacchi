@@ -381,6 +381,28 @@ fn track_lengths() {
     }
 }
 
+/// The weak cells of a sector give other bytes each time that it is read, and a CRC error.
+#[test]
+fn weak_cells() {
+    let mut system = System::new();
+    let mut disk = disk();
+    // The data of the first sector follows 206 bytes. Its bytes 100 to 119 are weak.
+    let track = disk.tracks[0].as_mut().unwrap();
+    ((206 + 100) * 16..(206 + 120) * 16).for_each(|position| track.set_weak(position));
+    system.drives.0[0].insert(disk);
+    system.ready();
+    let mut read = || {
+        system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+        let bytes = system.read_execution(None);
+        assert_eq!(vec![0x40, 0x20, 0x20, 0, 0, 1, 1], system.result());
+        assert_eq!(data(0, 0, 1)[..100], bytes[..100]);
+        assert_eq!(data(0, 0, 1)[120..], bytes[120..]);
+        bytes
+    };
+    let first = read();
+    assert_ne!(first, read());
+}
+
 /// The controller finds address marks at any cell, and keeps the alignment of a sector until its end.
 #[test]
 fn alignment() {

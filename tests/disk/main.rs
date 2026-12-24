@@ -223,6 +223,54 @@ fn drive_rotation() {
     assert_eq!(None, drive.read(1, Density::Mfm));
 }
 
+/// Weak cells are read at random at each revolution, but do not change until the next one.
+#[test]
+fn drive_weak_cells() {
+    let mut disk = Disk::unformatted(84);
+    let mut track = Track::new(Density::Mfm, &sectors(0, 0));
+    // The last one precedes the index hole.
+    let weak_cells = [3000 * 16..3064 * 16, 99_999..100_000];
+    weak_cells.iter().cloned().flatten().for_each(|position| track.set_weak(position));
+    let written = Track::from_cells(Density::Mfm, &track.cells().collect::<Vec<_>>());
+    disk.tracks[0] = Some(track);
+    let mut drive = Drive::new(500_000, 2);
+    drive.insert(disk);
+    drive.set_motor(true);
+
+    let mut revolutions = Vec::new();
+    for _ in 0..4 {
+        let mut bytes = Vec::new();
+        for position in 0..100_000 {
+            assert_eq!(Some(position), drive.position(0, Density::Mfm));
+            bytes.push(drive.read(0, Density::Mfm).unwrap().value);
+            drive.tick();
+        }
+        // The bits that overlap are the same.
+        for position in 0..bytes.len() - 2 {
+            assert_eq!(bytes[position] << 1, bytes[position + 2] & 0xFE);
+        }
+        // The first bit of a byte is its second cell.
+        let mut cells: Vec<bool> = bytes.iter().map(|byte| byte & 0x80 != 0).collect();
+        cells.rotate_right(1);
+        let transitions = cells[weak_cells[0].clone()].iter().filter(|&&cell| cell).count();
+        assert!((400..624).contains(&transitions));
+        revolutions.push(cells);
+    }
+    let track = drive.track(0).unwrap();
+    for (position, is_weak) in track.weak_cells().enumerate() {
+        let is_same = revolutions.iter().all(|cells| cells[position] == revolutions[0][position]);
+        assert!(is_same || is_weak);
+    }
+
+    // A write leaves none.
+    let byte = TrackByte { value: 0x00, is_mark: false };
+    let mut track = track.clone();
+    (3000..3064).chain([6249]).for_each(|index| track.write(index * 16, byte));
+    let mut expected = written;
+    (3000..3064).chain([6249]).for_each(|index| expected.write(index * 16, byte));
+    assert_eq!(expected, track);
+}
+
 #[test]
 fn drive_head() {
     let mut drive = Drive::new(1_000_000, 2);
@@ -594,8 +642,11 @@ fn hfe_version_3() {
     let disk = hfe::read(&image).unwrap();
     let mut read = disk.track(0, 0).unwrap().sectors();
     read.sort_by_key(|sector| sector.id.r);
-    mfm.write(3000 * 16, TrackByte::default());
+    (3000 * 16..3001 * 16).for_each(|position| mfm.set_weak(position));
     assert_eq!(mfm.sectors(), read);
+    let mut weak_cells: Vec<bool> = disk.track(0, 0).unwrap().weak_cells().collect();
+    weak_cells.rotate_right(23_995);
+    assert_eq!(mfm.weak_cells().take(99_997).collect::<Vec<_>>(), weak_cells);
     assert_eq!(fm_sectors(0, 1), disk.track(0, 1).unwrap().sectors());
     assert_eq!(Err(hfe::Error::Version(3)), hfe::update(&image, &disk));
 }

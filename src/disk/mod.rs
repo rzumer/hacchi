@@ -4,6 +4,8 @@
 //! at any cell, as each write to a track starts wherever the disk is, so that a controller aligns them with the address
 //! marks, which it finds because they are recorded with clock bits missing.
 //!
+//! Weak cells are read differently at each revolution. Copy protections use them, as a copy always reads the same.
+//!
 //! Disk images in the D88 format ([`d88`]) only hold the fields that a controller reads from each sector. Their tracks
 //! are laid out again here with the format of IBM's System 34, which NEC's µPD765A writes in MFM (1984 Microcomputer
 //! Catalog, p. 6-13), and the gaps that the firmware of the PC-8031-2W formats disks with.
@@ -14,6 +16,7 @@ mod drive;
 pub mod hfe;
 pub mod imd;
 pub mod scp;
+mod weak;
 
 pub use cells::BYTE_CELLS;
 pub use drive::Drive;
@@ -71,6 +74,9 @@ pub struct Track {
     cells: Vec<u8>,
     /// The number of cells.
     length: usize,
+    /// Whether each cell is weak, in the same way as `cells`, where weak cells have no transition. It is empty when
+    /// there are none.
+    weak_cells: Vec<u8>,
 }
 
 /// The number of a track among those of a disk, which is twice its cylinder plus its side.
@@ -150,6 +156,11 @@ pub mod mark {
     pub const MFM_INDEX_SYNC: u8 = 0xC2;
 }
 
+/// Returns a bit of a series of bytes, from the most significant one of the first byte.
+fn bit(bits: &[u8], position: usize) -> bool {
+    bits[position / 8] & 0x80 >> (position % 8) != 0
+}
+
 /// The lengths of the gaps of a track, in bytes.
 #[derive(Clone, Copy, Debug)]
 struct Gaps {
@@ -200,7 +211,8 @@ impl Track {
             gaps.data = gaps.data.saturating_sub(excess.div_ceil(sectors.len()));
         }
 
-        let mut track = Track { density, cells: Vec::with_capacity(length * 2), length: 0 };
+        let cells = Vec::with_capacity(length * BYTE_CELLS / 8);
+        let mut track = Track { density, cells, length: 0, weak_cells: Vec::new() };
         track.gap(gaps.index, gaps.filler);
         track.sync(&gaps);
         match density {
@@ -242,12 +254,32 @@ impl Track {
                 .enumerate()
                 .fold(0, |bits, (cell, &bit)| bits | u8::from(bit) << (7 - cell))
         };
-        Self { density, cells: cells.chunks(8).map(bits).collect(), length: cells.len() }
+        let (cells, length) = (cells.chunks(8).map(bits).collect(), cells.len());
+        Self { density, cells, length, weak_cells: Vec::new() }
     }
 
-    /// Returns whether each cell of the track has a transition.
+    /// Returns whether each cell of the track has a transition, which weak cells do not.
     pub fn cells(&self) -> impl Iterator<Item = bool> + '_ {
         (0..self.length).map(|position| self.cell(position))
+    }
+
+    /// Returns whether each cell of the track is weak.
+    pub fn weak_cells(&self) -> impl Iterator<Item = bool> + '_ {
+        let is_weak = |position| self.has_weak_cells() && bit(&self.weak_cells, position);
+        (0..self.length).map(is_weak)
+    }
+
+    /// Returns whether the track has weak cells.
+    pub fn has_weak_cells(&self) -> bool {
+        !self.weak_cells.is_empty()
+    }
+
+    /// Makes a cell weak, until it is written.
+    pub fn set_weak(&mut self, position: usize) {
+        let bit = 0x80 >> (position % 8);
+        self.weak_cells.resize(self.cells.len(), 0);
+        self.weak_cells[position / 8] |= bit;
+        self.cells[position / 8] &= !bit;
     }
 
     /// Returns the number of cells of the track.
@@ -255,22 +287,45 @@ impl Track {
         self.length
     }
 
-    /// Reads the byte whose first cell is at the given position, as the track turns.
+    /// Reads the byte whose first cell is at the given position, as the track turns. Weak cells have no transition.
     pub fn read(&self, position: usize) -> TrackByte {
-        let position = position % self.length;
-        let index = position / 8;
-        let cells = match self.cells.get(index..index + 3) {
-            Some(cells) if position + BYTE_CELLS <= self.length => {
-                let cells = u32::from_be_bytes([0, cells[0], cells[1], cells[2]]);
-                (cells >> (8 - position % 8)) as u16
+        cells::decode(self.density, self.byte_cells(&self.cells, position))
+    }
+
+    /// Reads a byte like [`Self::read`], but as a drive does during the revolution that has the given number: each
+    /// weak cell has a transition or not at random, and keeps it until the next revolution, as the bytes that a
+    /// controller reads while it looks for an address mark overlap.
+    pub fn read_during(&self, revolution: u64, position: usize) -> TrackByte {
+        let mut cells = self.byte_cells(&self.cells, position);
+        if self.has_weak_cells() {
+            let weak_cells = self.byte_cells(&self.weak_cells, position);
+            for offset in (0..BYTE_CELLS).filter(|offset| weak_cells & 0x8000 >> offset != 0) {
+                let position = position + offset;
+                let revolution = revolution + (position / self.length) as u64;
+                if weak::noise(revolution, position % self.length) {
+                    cells |= 0x8000 >> offset;
+                }
             }
-            _ => (position..position + BYTE_CELLS)
-                .fold(0, |cells, position| cells << 1 | u16::from(self.cell(position))),
-        };
+        }
         cells::decode(self.density, cells)
     }
 
-    /// Records a byte from the given position on, as the track turns.
+    /// Returns the bits of the cells of a byte from the given position on, as the track turns.
+    fn byte_cells(&self, bits: &[u8], position: usize) -> u16 {
+        let position = position % self.length;
+        let index = position / 8;
+        match bits.get(index..index + 3) {
+            Some(bits) if position + BYTE_CELLS <= self.length => {
+                let bits = u32::from_be_bytes([0, bits[0], bits[1], bits[2]]);
+                (bits >> (8 - position % 8)) as u16
+            }
+            _ => (position..position + BYTE_CELLS).fold(0, |cells, position| {
+                cells << 1 | u16::from(bit(bits, position % self.length))
+            }),
+        }
+    }
+
+    /// Records a byte from the given position on, as the track turns. Its cells are no longer weak.
     pub fn write(&mut self, position: usize, byte: TrackByte) {
         let last_bit = self.cell(position + self.length - 1);
         let cells = cells::encode(self.density, byte, last_bit);
@@ -282,13 +337,18 @@ impl Track {
             } else {
                 self.cells[position / 8] &= !bit;
             }
+            if let Some(cells) = self.weak_cells.get_mut(position / 8) {
+                *cells &= !bit;
+            }
+        }
+        if self.weak_cells.iter().all(|&cells| cells == 0) {
+            self.weak_cells.clear();
         }
     }
 
     /// Returns whether a cell has a transition, as the track turns.
     fn cell(&self, position: usize) -> bool {
-        let position = position % self.length;
-        self.cells[position / 8] & 0x80 >> (position % 8) != 0
+        bit(&self.cells, position % self.length)
     }
 
     /// Adds bytes at the end of the track.
@@ -330,7 +390,7 @@ impl Track {
 
     /// Returns the sectors that a controller can find on the track, in their order from the index. The data field of
     /// a sector is the one that follows its ID field before the next ID field, and it is read with the size that the ID
-    /// field gives, from the track as it turns.
+    /// field gives, from the track as it turns. Weak cells have no transition.
     pub fn sectors(&self) -> Vec<Sector> {
         // Reads a field of the given length, whose address mark starts at the given position, and returns whether its
         // CRC is wrong.
