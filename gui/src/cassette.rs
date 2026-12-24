@@ -6,7 +6,7 @@ use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 use std::path::{Path, PathBuf};
 
 /// The extensions of the tape images and recordings that can be opened.
-pub const EXTENSIONS: [&str; 3] = ["t88", "cmt", "wav"];
+pub const EXTENSIONS: [&str; 4] = ["t88", "csw", "cmt", "wav"];
 /// The number of samples per second of the recordings that are saved.
 const SAMPLE_RATE: u32 = 44_100;
 
@@ -70,10 +70,13 @@ impl Cassette {
         Ok(())
     }
 
-    /// Saves the tape as a CMT image or a WAV recording if the file has that extension, and as a T88 image otherwise.
+    /// Saves the tape as a CSW image, a CMT image or a WAV recording if the file has that extension, and as a T88 image
+    /// otherwise.
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         let tape = self.recorder.tape();
-        let image = if files::has_extension(path, "cmt") {
+        let image = if files::has_extension(path, "csw") {
+            tape.to_csw()
+        } else if files::has_extension(path, "cmt") {
             tape.to_cmt()
         } else if files::has_extension(path, "wav") {
             tape.to_wav(SAMPLE_RATE)
@@ -132,7 +135,7 @@ mod tests {
     use super::*;
     use hacchi::tape::MAX_LOAD_LEVEL;
 
-    /// A tape that is recorded and saved in either format is found again when the image is opened.
+    /// A tape that is recorded and saved in any format is found again when the image is opened.
     #[test]
     fn images() {
         let directory = tempfile::tempdir().unwrap();
@@ -142,7 +145,7 @@ mod tests {
             [&[0xD3; 10][..], b"name\0\0", &[0x2B, 0xC0, 0x0A, 0x00, 0x91, 0x00], &[0; 11]];
         cassette.recorder = Recorder::new(Tape::from_cmt(&program.concat()));
 
-        for name in ["tape.t88", "tape.CMT", "tape.wav"] {
+        for name in ["tape.t88", "tape.csw", "tape.CMT", "tape.wav"] {
             let path = directory.path().join(name);
             assert!(Cassette::is_image(&path));
             cassette.save(&path).unwrap();
@@ -194,7 +197,9 @@ mod tests {
     #[test]
     fn changes() {
         let directory = tempfile::tempdir().unwrap();
-        for (name, is_saved) in [("tape.t88", true), ("tape.cmt", true), ("tape.wav", false)] {
+        let names =
+            [("tape.t88", true), ("tape.csw", true), ("tape.cmt", true), ("tape.wav", false)];
+        for (name, is_saved) in names {
             let path = directory.path().join(name);
             let recorder = Recorder::new(Tape::from_cmt(&[0xD3; 10]));
             let mut cassette = Cassette { recorder, ..Cassette::default() };
