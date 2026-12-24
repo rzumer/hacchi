@@ -22,24 +22,17 @@
 //!
 //! # Decoding
 //!
-//! A bit takes two cells, one for the clock and one for the data, each with or without a transition. A phase-locked
-//! loop recovers the cells from the intervals, as NEC recommends for the µPD765 (Application Note 8, 1979, p. 16-22).
-//! It is meant to read what was recorded, and is not a model of the data separator of the PC-8031 family. The period
-//! of the cells is relative to the duration of the revolution, so neither the speed of the drive that read the disk
-//! nor the unit of the intervals matters.
-//!
-//! Address marks, the only bytes with missing clock bits, give the alignment of the bytes that follow them. A sector
-//! whose data field contains the address marks of others, as some copy protections have, is read with the alignment of
-//! each mark in turn, while a controller keeps that of the sector.
+//! A phase-locked loop recovers the cells (see `cells.rs`) from the intervals, as NEC recommends for the µPD765
+//! (Application Note 8, 1979, p. 16-22). It is meant to read what was recorded, and is not a model of the data
+//! separator of the PC-8031 family. The period of the cells is relative to the duration of the revolution, so neither
+//! the speed of the drive that read the disk nor the unit of the intervals matters.
 //!
 //! A [`Track`] is the same at every revolution, while weak bits are not. The revolution with the most sectors without
 //! errors is kept, as programs try again after an error. A track on which no ID field can be read is unformatted.
 
-use super::{Density, Disk, Track, TrackByte};
+use super::cells::{self, BYTE_CELLS};
+use super::{Density, Disk, Track};
 use crate::bytes;
-
-/// The number of cells of a byte.
-const CELLS: usize = 16;
 
 /// How much of the distance between a transition and the center of its cell the phase-locked loop adds to its phase and
 /// to its period. The dumps of 23 disks of the PC-8801 give the same sectors with a phase gain of 0.25 to 0.5 and a
@@ -131,18 +124,6 @@ fn read_track(density: Density, revolutions: &[&[[u8; 2]]]) -> Option<Track> {
     best
 }
 
-/// Returns whether the cells of a byte, which alternate between clock and data bits, are those of an address mark.
-fn is_mark(density: Density, cells: u16) -> bool {
-    match density {
-        // A1 without the clock bit between its fifth and sixth bits (Standard Microsystems, FDC179X, 1983 Data
-        // Catalog, p. 366).
-        Density::Mfm => cells == 0x4489,
-        // FE, FB and F8 with the clock bits C7 rather than FF (Intel, "8271", 1981 Peripheral Design Handbook,
-        // p. 1-134).
-        Density::Fm => matches!(cells, 0xF57E | 0xF56F | 0xF56A),
-    }
-}
-
 /// Decodes the intervals of a revolution, which is followed by another one. Returns `None` if it has no address
 /// mark.
 fn decode(density: Density, revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<Track> {
@@ -151,15 +132,14 @@ fn decode(density: Density, revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<
         interval => f64::from(interval),
     };
     let revolution_duration: f64 = revolution.iter().map(duration).sum();
-    let nominal_period = revolution_duration / (density.track_length() * CELLS) as f64;
+    let nominal_period = revolution_duration / (density.track_length() * BYTE_CELLS) as f64;
     let min_period = nominal_period * (1.0 - PERIOD_RANGE);
     let max_period = nominal_period * (1.0 + PERIOD_RANGE);
 
-    // The contents of the shift register after each cell, with the last 16 cells, and the number of cells in the
-    // revolution.
-    let mut cells: Vec<u16> = Vec::new();
+    // The cells, as the bits of each byte, their number, and that of the cells of the revolution.
+    let mut cells: Vec<u8> = Vec::new();
+    let mut cell_count = 0;
     let mut revolution_cells = 0;
-    let mut shift_register = 0;
     let (mut time, mut center, mut period) = (0.0, 0.0, nominal_period);
     for interval in revolution.iter().chain(next) {
         time += duration(interval);
@@ -170,38 +150,16 @@ fn decode(density: Density, revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<
             continue;
         }
         let count = ((time - center) / period).round().max(1.0);
-        for index in 1..=count as usize {
-            shift_register = shift_register << 1 | u16::from(index == count as usize);
-            cells.push(shift_register);
-        }
+        cell_count += count as usize;
+        cells.resize(cell_count.div_ceil(8), 0x00);
+        cells[(cell_count - 1) / 8] |= 0x80 >> ((cell_count - 1) % 8);
         center += count * period;
         let error = time - center;
         center += error * PHASE_GAIN;
         period = (period + error * PERIOD_GAIN).clamp(min_period, max_period);
         if time <= revolution_duration {
-            revolution_cells = cells.len();
+            revolution_cells = cell_count;
         }
     }
-
-    // The positions of the last cell of each address mark, or of the first of its three bytes A1 in MFM.
-    let ends_mark = |cell: usize| is_mark(density, cells[cell]);
-    let mut marks: Vec<usize> = (CELLS - 1..cells.len().min(revolution_cells + CELLS - 1))
-        .filter(|&cell| ends_mark(cell) && !(cell >= CELLS && ends_mark(cell - CELLS)))
-        .collect();
-    // The bytes after the last mark go on until the first mark comes again.
-    let first = *marks.first()?;
-    marks.push(cells.len().min(first + revolution_cells));
-
-    let mut bytes: Vec<TrackByte> = marks
-        .windows(2)
-        .flat_map(|marks| (marks[0]..marks[1] + 1 - CELLS).step_by(CELLS))
-        .map(|cell| TrackByte {
-            value: (0..8).fold(0, |value, bit| value | (cells[cell] >> bit) as u8 & 1 << bit),
-            is_mark: ends_mark(cell),
-        })
-        .collect();
-    // The index hole comes before the first mark.
-    let distance = ((first + 1 - CELLS) / CELLS).min(bytes.len());
-    bytes.rotate_right(distance);
-    Some(Track { density, bytes })
+    cells::decode(density, &cells, revolution_cells)
 }

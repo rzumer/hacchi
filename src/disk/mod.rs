@@ -9,6 +9,7 @@
 //! are laid out again here with the format of IBM's System 34, which NEC's µPD765A writes in MFM (1984 Microcomputer
 //! Catalog, p. 6-13), and the gaps that the firmware of the PC-8031-2W formats disks with.
 
+mod cells;
 pub mod d88;
 mod drive;
 pub mod imd;
