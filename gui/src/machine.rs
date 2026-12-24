@@ -5,7 +5,7 @@ use crate::serial::SerialPort;
 use hacchi::clock;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{
-    Configuration, ExpansionUnit, Ieee488Switches, Pc8001, PlotterPort, SerialRate, CPU_FREQUENCY,
+    self, ExpansionUnit, Ieee488Switches, Pc8001, PlotterPort, SerialRate, CPU_FREQUENCY,
     ROM_SOCKETS, SAMPLE_RATE,
 };
 use hacchi::plotter::{Mode, Wx4671};
@@ -60,19 +60,24 @@ impl Machine {
     /// frame on a 60 Hz display.
     const TURBO_SLICE: Duration = Duration::from_millis(15);
 
-    /// Returns a machine with the given configuration that was just powered on, unless some of its ROM images are
-    /// missing.
-    pub fn new(roms: &Roms, configuration: Configuration, now: Instant) -> Option<Self> {
-        let (program, characters) = roms.contents()?;
-        // N-BASIC fills the first sockets, and the expansion ROM goes to the last one.
+    /// Returns a machine of the given model that was just powered on, unless some of its ROM images are missing.
+    pub fn new(roms: &Roms, model: pc8001::Model, now: Instant) -> Option<Self> {
+        let (basic, characters) = roms.contents(model)?;
         let mut sockets = [None; ROM_SOCKETS];
-        for (socket, rom) in sockets.iter_mut().zip(program.as_chunks().0) {
+        for (socket, rom) in sockets.iter_mut().zip(basic.as_chunks().0) {
             *socket = Some(rom);
         }
-        sockets[ROM_SOCKETS - 1] = roms.expansion_rom();
+        // N-BASIC leaves the last socket of the PC-8001 free. On the PC-8001mkII, the expansion ROM has its own.
+        let proms = match model {
+            pc8001::Model::Pc8001(configuration) => {
+                sockets[ROM_SOCKETS - 1] = roms.expansion_rom();
+                roms.expansion_proms(configuration.expansion)
+            }
+            pc8001::Model::Pc8001Mk2(_) => roms.expansion_rom().map_or(&[][..], |rom| rom),
+        };
 
-        let mut pc8001 = Pc8001::with_configuration(sockets, characters, configuration);
-        pc8001.set_expansion_proms(roms.expansion_proms(configuration.expansion));
+        let mut pc8001 = Pc8001::with_configuration(sockets, characters, model);
+        pc8001.set_expansion_proms(proms);
         Some(Self::from_pc8001(pc8001, now))
     }
 
@@ -228,7 +233,7 @@ impl Machine {
     }
 
     /// Takes the peripherals that have a power supply of their own from the machine that this one takes the place of.
-    /// They stay turned on in the meantime. The disk unit is only kept if this machine has an expansion unit.
+    /// They stay turned on in the meantime. The disk unit is only kept if this machine has a port for it.
     pub fn take_peripherals(&mut self, mut other: Self) {
         if let Some(unit) = other.pc8001.disconnect_disk_unit() {
             self.connect_disk_unit(unit);
@@ -243,7 +248,7 @@ impl Machine {
         self.are_printers_new = other.are_printers_new;
     }
 
-    /// Connects a disk unit, which only works if the machine has an expansion unit. Returns whether it did.
+    /// Connects a disk unit, which only works if the machine has a port for it. Returns whether it did.
     fn connect_disk_unit(&mut self, unit: Pc8031) -> bool {
         self.pc8001.connect_disk_unit(unit).is_ok()
     }
@@ -362,8 +367,13 @@ impl Machine {
         }
     }
 
-    /// Sets the rate of a serial port. This does nothing if the machine does not have it.
+    /// Sets the rate of a serial port. This does nothing if the machine does not have the port, or if the port does not
+    /// have the rate, as when it was chosen for another machine.
     pub fn set_serial_rate(&mut self, port: SerialPort, rate: SerialRate) {
+        let is_mk2 = matches!(self.pc8001.model(), pc8001::Model::Pc8001Mk2(_));
+        if !port.rates(is_mk2).contains(&rate) {
+            return;
+        }
         match (port, self.pc8001.expansion()) {
             (SerialPort::Machine, _) => self.pc8001.set_serial_rate(rate),
             (SerialPort::Pc8011(channel), Some(ExpansionUnit::Pc8011(unit))) => {
@@ -429,11 +439,12 @@ mod tests {
         (machine.pc8001.elapsed_cycles() - start) as f64 / CPU_FREQUENCY as f64
     }
 
-    /// The expansion ROM is in the last socket, after N-BASIC.
+    /// The expansion ROM is in the last socket of the PC-8001, after N-BASIC. That of the PC-8001mkII shares its
+    /// addresses with N80-BASIC, which bit 0 of port 31 selects.
     #[test]
     fn expansion_rom() {
-        use crate::roms::{Kind, N_BASIC_SIZE};
-        use hacchi::pc8001::{CHARACTER_ROM_SIZE, ROM_SIZE};
+        use crate::roms::{Kind, N80_BASIC_SIZE, N_BASIC_SIZE};
+        use hacchi::pc8001::{Configuration, Mk2Configuration, CHARACTER_ROM_SIZE, ROM_SIZE};
 
         let directory = tempfile::tempdir().unwrap();
         let mut roms = Roms::default();
@@ -442,17 +453,30 @@ mod tests {
             std::fs::write(&path, contents).unwrap();
             roms.open(&path, Some(kind)).unwrap();
         };
-        open("program", vec![1; N_BASIC_SIZE], Kind::Program);
+        open("n-basic", vec![1; N_BASIC_SIZE], Kind::NBasic);
+        // LD A, 1; OUT (0x31), A; HALT
+        let mut n80_basic = vec![3; N80_BASIC_SIZE];
+        n80_basic[..5].copy_from_slice(&[0x3E, 0x01, 0xD3, 0x31, 0x76]);
+        open("n80-basic", n80_basic, Kind::N80Basic);
         open("font", vec![0; CHARACTER_ROM_SIZE], Kind::Characters);
         open("expansion", vec![2; ROM_SIZE], Kind::ExpansionRom);
 
-        let bytes = |roms: &Roms| {
-            let machine = Machine::new(roms, Configuration::default(), Instant::now()).unwrap();
+        let new = |roms: &Roms, model| Machine::new(roms, model, Instant::now()).unwrap();
+        let bytes = |machine: &Machine| {
             [0x5FFF, 0x6000, 0x7FFF].map(|address| machine.pc8001.peek(address))
         };
-        assert_eq!([1, 2, 2], bytes(&roms));
+        let pc8001 = pc8001::Model::Pc8001(Configuration::default());
+        let mk2 = pc8001::Model::Pc8001Mk2(Mk2Configuration::default());
+        assert_eq!([1, 2, 2], bytes(&new(&roms, pc8001)));
+        let mut machine = new(&roms, mk2);
+        assert_eq!([3, 2, 2], bytes(&machine));
+        machine.run_turbo(None);
+        machine.run_frame(&mut None);
+        assert_eq!([3, 3, 3], bytes(&machine));
+
         roms.close(Kind::ExpansionRom);
-        assert_eq!([1, 0xFF, 0xFF], bytes(&roms));
+        assert_eq!([1, 0xFF, 0xFF], bytes(&new(&roms, pc8001)));
+        assert_eq!([3, 0xFF, 0xFF], bytes(&new(&roms, mk2)));
     }
 
     /// The speed of the machine does not depend on the refresh rate of the host.

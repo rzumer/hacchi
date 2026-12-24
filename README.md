@@ -2,14 +2,14 @@
 
 <img src="gui/icon.svg" alt="Hacchi icon" width="96" align="right">
 
-NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-8000 line of expansion units and peripherals.
+NEC PC-8001 and PC-8001mkII emulator written in Rust, with support for a large part of NEC's PC-8000 line of expansion units and peripherals.
 
 ## Supported hardware
 
 | Type | Models |
 |---|---|
-| Computer | PC-8001 with 16 or 32 KB of RAM, and an optional expansion ROM |
-| Expansion units | PC-8033, PC-8011, PC-8012 and PC-8013, including their PROMs, interrupt controller and real-time interrupt |
+| Computers | PC-8001 with 16 or 32 KB of RAM, and PC-8001mkII, each with an optional expansion ROM |
+| Expansion units of the PC-8001 | PC-8033, PC-8011, PC-8012 and PC-8013, including their PROMs, interrupt controller and real-time interrupt |
 | Memory | PC-8006 memory packs, and PC-8012-02 RAM cards (up to 128 KB) |
 | Disk units | PC-8031, PC-8031-1V, PC-8031-1W, PC-8031-2W and PC-80S31, with up to 4 drives |
 | Printers | PC-8023 and PC-8023A-C, connected to the computer or to the disk unit |
@@ -19,7 +19,7 @@ NEC PC-8001 emulator written in Rust, with support for a large part of NEC's PC-
 
 Disks are read from D88, IMD and SCP (flux) images and written to D88 images. Tapes are read and written as T88 images, CMT images and WAV recordings.
 
-The serial ports of the PC-8011 and the PC-8001's own serial connector can be connected to other programs over TCP. The PC-8001mkII is not yet supported.
+The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots and the general-purpose connector of the PC-8001mkII are not yet supported.
 
 ## Design
 
@@ -43,7 +43,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `fdc` | µPD765A floppy disk controller |
 | `ieee488` | Lines of the IEEE-488 bus |
 | `monitor` | Color monitor |
-| `pc8001` | PC-8001 main board and expansion units |
+| `pc8001` | PC-8001 and PC-8001mkII main boards, and expansion units |
 | `pcg` | PCG-8100 programmable character generator |
 | `pic` | µPB8214 interrupt controller |
 | `pit` | 8253 interval timer |
@@ -63,7 +63,7 @@ The `gui` directory has a graphical interface for the emulator. To run it from t
 cargo run --release -p hacchi-gui
 ```
 
-It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character generator (2 KB), which can be dropped on the window or chosen in the settings. Disks also need the firmware of the disk unit (2 KB), which is chosen in the settings.
+It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character generator (2 KB), which can be dropped on the window or chosen in the settings. The PC-8001mkII needs its own ROM (32 KB) instead of N-BASIC, which holds both N80-BASIC and N-BASIC. Disks also need the firmware of the disk unit (2 KB), which is chosen in the settings.
 
 Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the PC-8001 under the picture: its keys can be clicked, and those that are elsewhere on your keyboard, such as STOP, tell where when the pointer is over them.
 

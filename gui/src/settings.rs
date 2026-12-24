@@ -7,7 +7,7 @@ use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
 use hacchi::disk_unit::Model;
-use hacchi::pc8001::{Ieee488Switches, PlotterPort, Ram, SerialRate};
+use hacchi::pc8001::{Basic, Ieee488Switches, PlotterPort, Ram, SerialRate};
 use hacchi::pcg::Voices;
 use hacchi::{plotter, printer};
 use serde::{Deserialize, Serialize};
@@ -58,14 +58,18 @@ pub struct Settings {
     pub is_pcg_switch_on: bool,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
-    /// Whether the machine has 32 KB of RAM, rather than 16 KB.
+    /// The BASIC that the PC-8001mkII starts with, if this is the machine rather than the PC-8001.
+    pub mk2: Option<Basic>,
+    /// Whether the memory wait of the PC-8001mkII is on.
+    pub has_memory_wait: bool,
+    /// Whether the PC-8001 has 32 KB of RAM, rather than 16 KB.
     pub has_32_kb: bool,
-    /// The unit on the expansion bus.
+    /// The unit on the expansion bus of the PC-8001.
     pub expansion: ExpansionChoice,
-    /// Whether a disk unit is connected to the expansion unit, and the location of its firmware.
+    /// Whether a disk unit is connected to the PC-8001mkII or to the expansion unit, and the location of its firmware.
     pub has_disk_unit: bool,
     pub disk_unit_rom: Option<PathBuf>,
-    /// The location of the ROM in the free socket of the PC-8001.
+    /// The location of the ROM in the free socket of the machine.
     pub expansion_rom: Option<PathBuf>,
     /// The location of the contents of the PROMs of a PC-8011.
     pub pc8011_proms: Option<PathBuf>,
@@ -135,6 +139,8 @@ impl Default for Settings {
             pcg: None,
             is_pcg_switch_on: false,
             has_cassette: false,
+            mk2: None,
+            has_memory_wait: false,
             has_32_kb: false,
             expansion: Default::default(),
             has_disk_unit: false,
@@ -177,7 +183,11 @@ pub struct Peripherals {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
-    pub rom_paths: [String; 6],
+    pub rom_paths: [String; 7],
+    /// The BASIC that the PC-8001mkII starts with, if this is the machine. The RAM, the expansion unit and the PCG-8100
+    /// are those of the PC-8001.
+    pub mk2: Option<Basic>,
+    pub has_memory_wait: bool,
     pub ram: Ram,
     pub expansion: ExpansionChoice,
     pub pcg: Option<Voices>,
@@ -185,9 +195,10 @@ pub struct SettingsDraft {
 }
 
 impl SettingsDraft {
-    /// Returns why a disk unit cannot be connected, if it cannot. It needs an expansion unit and its firmware.
+    /// Returns why a disk unit cannot be connected, if it cannot. It needs its firmware, and the PC-8001 also needs an
+    /// expansion unit.
     pub fn missing_for_disk_unit(&self) -> Option<&'static str> {
-        if self.expansion.unit == ExpansionUnit::None {
+        if self.mk2.is_none() && self.expansion.unit == ExpansionUnit::None {
             Some("Needs an expansion unit")
         } else if self.rom_paths[Kind::DiskUnit as usize].trim().is_empty() {
             Some("Needs the disk unit ROM")
