@@ -12,6 +12,7 @@ use egui::epaint::textures::TexturesDelta;
 use egui::{
     Context, FullOutput, RawInput, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo,
 };
+use egui_system_font_provider::SystemFontProvider;
 use egui_wgpu::winit::Painter;
 use egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetupCreateNew};
 use egui_winit::accesskit_winit::{self, WindowEvent as AccessibilityEvent};
@@ -195,6 +196,10 @@ impl WindowManager {
         let context = Context::default();
         context.set_zoom_factor(settings.zoom);
         context.set_embed_viewports(false);
+        // The default fonts have no Japanese characters, which come from the fonts of the system. A Japanese font comes
+        // before Chinese ones, in which many characters have a different shape.
+        let fonts = SystemFontProvider::new().with_locale(Some("ja"));
+        context.add_font_provider(Arc::new(fonts));
         context.set_request_repaint_callback({
             // Not all proxies can be used by several threads at once.
             let proxy = Mutex::new(proxy.clone());
