@@ -256,23 +256,25 @@ fn models() {
 }
 
 /// The second bit of port F8 turns on the motors of the second and the fourth drive, and the fourth bit enables
-/// precompensation.
+/// precompensation. Port F9 is the same port.
 #[test]
 fn drive_control() {
-    #[rustfmt::skip]
-    let program = [
-        0x3E, 0x0A, // LD A, 0x0A
-        0xD3, 0xF8, // OUT (0xF8), A
-    ];
-    let mut rom = [0xFF; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
-    let mut unit = Pc8031::new(&rom, Model::Pc8031_2W, true);
-    for _ in 0..100 {
-        unit.clock_edge();
+    for port in [0xF8, 0xF9] {
+        #[rustfmt::skip]
+        let program = [
+            0x3E, 0x0A, // LD A, 0x0A
+            0xD3, port, // OUT (port), A
+        ];
+        let mut rom = [0xFF; ROM_SIZE];
+        rom[..program.len()].copy_from_slice(&program);
+        let mut unit = Pc8031::new(&rom, Model::Pc8031_2W, true);
+        for _ in 0..100 {
+            unit.clock_edge();
+        }
+        let motors: Vec<_> = (0..4).map(|drive| unit.drive(drive).unwrap().is_motor_on()).collect();
+        assert_eq!([false, true, false, true], motors[..]);
+        assert!(unit.is_precompensation_enabled());
     }
-    let motors: Vec<_> = (0..4).map(|drive| unit.drive(drive).unwrap().is_motor_on()).collect();
-    assert_eq!([false, true, false, true], motors[..]);
-    assert!(unit.is_precompensation_enabled());
 }
 
 /// The ready bit of Sense Drive Status is always set. The two-sided bit is only set on the PC-80S31, once the drive is
