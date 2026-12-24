@@ -4,10 +4,13 @@
 use hacchi_8tx::telnet::{self, Telnet};
 use hacchi_8tx::terminal::{convert_key, Display};
 use hacchi_8tx::Server;
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// The port that the application listens on by default.
 const DEFAULT_PORT: u16 = 8001;
@@ -98,21 +101,28 @@ fn serve_telnet(address: &str, mut pc8001: &TcpStream) -> io::Result<()> {
             return Err(error);
         }
     };
-    // Characters are sent as they are typed, instead of waiting for others to fill a packet.
+    // Characters are sent one by one, instead of waiting for others to fill a packet.
     server.set_nodelay(true)?;
+    pc8001.set_nodelay(true)?;
+    let is_interrupted = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let _ = send_keys(pc8001, &server);
+            let _ = send_keys(pc8001, &server, &is_interrupted);
             let _ = server.shutdown(Shutdown::Both);
         });
-        let _ = display_output(&server, pc8001);
+        let _ = display_output(&server, pc8001, &is_interrupted);
         // The PC-8001 still receives what was sent before, then closes the connection.
         pc8001.shutdown(Shutdown::Write)
     })
 }
 
-/// Sends what is typed on the PC-8001 to the server, until the connection is closed.
-fn send_keys(mut pc8001: &TcpStream, mut server: &TcpStream) -> io::Result<()> {
+/// Sends what is typed on the PC-8001 to the server, until the connection is closed. CTRL+C and INS DEL, which send
+/// the characters that interrupt a program on Unix, set `is_interrupted`.
+fn send_keys(
+    mut pc8001: &TcpStream,
+    mut server: &TcpStream,
+    is_interrupted: &AtomicBool,
+) -> io::Result<()> {
     let mut buffer = [0; 1024];
     loop {
         let length = pc8001.read(&mut buffer)?;
@@ -121,11 +131,21 @@ fn send_keys(mut pc8001: &TcpStream, mut server: &TcpStream) -> io::Result<()> {
         }
         let text: String = buffer[..length].iter().map(|&code| convert_key(code)).collect();
         server.write_all(&telnet::encode(&text))?;
+        if text.contains(['\x03', '\x7F']) {
+            is_interrupted.store(true, Ordering::Relaxed);
+        }
     }
 }
 
 /// Displays what the server sends on the PC-8001, until the connection is closed.
-fn display_output(mut server: &TcpStream, mut pc8001: &TcpStream) -> io::Result<()> {
+///
+/// The connection can hold hundreds of kilobytes of output, which take hours to display. When a program is interrupted
+/// while its output is displayed, the rest is skipped, or the interrupt would seem to have no effect.
+fn display_output(
+    mut server: &TcpStream,
+    mut pc8001: &TcpStream,
+    is_interrupted: &AtomicBool,
+) -> io::Result<()> {
     let mut telnet = Telnet::default();
     let mut display = Display::default();
     let mut buffer = [0; 1024];
@@ -136,7 +156,33 @@ fn display_output(mut server: &TcpStream, mut pc8001: &TcpStream) -> io::Result<
         }
         let (output, answer) = telnet.receive(&buffer[..length]);
         server.write_all(&answer)?;
-        pc8001.write_all(&display.convert(&output))?;
+        is_interrupted.store(false, Ordering::Relaxed);
+        let mut codes = VecDeque::from(display.convert(&output));
+        while !is_interrupted.load(Ordering::Relaxed) {
+            let Some(code) = codes.pop_front() else { break };
+            pc8001.write_all(&[code])?;
+            // The duration of a character of 11 bits at 600 baud. Output that is sent faster than the PC-8001 receives
+            // it could not be skipped anymore.
+            std::thread::sleep(Duration::from_secs(11) / 600);
+        }
+        if !is_interrupted.load(Ordering::Relaxed) {
+            continue;
+        }
+
+        // Skips the output until the server pauses, except the last line, which is usually a prompt.
+        server.set_read_timeout(Some(Duration::from_millis(300)))?;
+        loop {
+            if let Some(end) = codes.iter().rposition(|&code| code == b'\n') {
+                codes.drain(..=end);
+            }
+            let Ok(length @ 1..) = server.read(&mut buffer) else { break };
+            let (output, answer) = telnet.receive(&buffer[..length]);
+            server.write_all(&answer)?;
+            codes.extend(display.convert(&output));
+        }
+        server.set_read_timeout(None)?;
+        pc8001.write_all(b"\r\n")?;
+        pc8001.write_all(codes.make_contiguous())?;
     }
 }
 
@@ -179,6 +225,30 @@ mod tests {
             assert_eq!(" bye", displayed);
             drop(pc8001);
             service.join().unwrap().unwrap();
+        });
+    }
+
+    /// An interrupt skips the output that was not displayed yet, up to the prompt of the server.
+    #[test]
+    fn interrupt() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (mut pc8001, stream) = connection();
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve_telnet(&address, &stream));
+            let (mut server, _) = listener.accept().unwrap();
+            scope.spawn(move || {
+                server.write_all(&b"output\r\n".repeat(10_000)).unwrap();
+                server.read_exact(&mut [0]).unwrap();
+                server.write_all(b"\r\n$ ").unwrap();
+            });
+            pc8001.read_exact(&mut [0; 8]).unwrap();
+            pc8001.write_all(b"\x03").unwrap();
+            let mut displayed = String::new();
+            pc8001.read_to_string(&mut displayed).unwrap();
+            assert!(displayed.ends_with("\r\n$ "));
+            assert!(displayed.len() < 100);
+            drop(pc8001);
         });
     }
 

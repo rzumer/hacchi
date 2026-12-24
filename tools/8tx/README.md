@@ -43,7 +43,7 @@ The terminal mode of N-BASIC can be connected to a Telnet server, such as a BBS 
 
 CTRL+B ends the terminal mode. f.7 turns the display of typed characters on or off: turn it on if they do not appear, and off if they appear twice.
 
-INS DEL sends the DEL character, which most systems use to delete a character, and early versions of Unix to interrupt a program.
+INS DEL sends the DEL character, which most systems use to delete a character, and early versions of Unix to interrupt a program. Both INS DEL and CTRL+C skip the output that is waiting to be displayed.
 
 Characters that the PC-8001 lacks are replaced with similar ones, or with a question mark. Escape sequences are removed, so programs that position the cursor, such as full-screen editors, are not displayed correctly.
 
