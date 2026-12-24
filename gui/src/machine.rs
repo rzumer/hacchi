@@ -2,6 +2,7 @@
 
 use crate::roms::Roms;
 use crate::serial::SerialPort;
+use hacchi::calendar::Time;
 use hacchi::clock;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{
@@ -13,6 +14,8 @@ use hacchi::printer::{self, Output, Pc8023};
 use hacchi::serial::Link;
 use hacchi::speaker::Speaker;
 use hacchi::tape::Recorder;
+use jiff::civil::DateTime;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -33,6 +36,19 @@ pub enum PrinterSwitch {
     Select,
     LineFeed,
     TopOfForm,
+}
+
+/// Returns a time of the host in the format of the calendar clock.
+fn calendar_time(time: DateTime) -> Time {
+    let digits = |value: i8| (16 * (value / 10) + value % 10) as u8;
+    Time {
+        second: digits(time.second()),
+        minute: digits(time.minute()),
+        hour: digits(time.hour()),
+        date: digits(time.day()),
+        day_of_week: time.weekday().to_sunday_zero_offset() as u8,
+        month: time.month() as u8,
+    }
 }
 
 /// A machine that runs at its original speed.
@@ -60,7 +76,8 @@ impl Machine {
     /// frame on a 60 Hz display.
     const TURBO_SLICE: Duration = Duration::from_millis(15);
 
-    /// Returns a machine of the given model that was just powered on, unless some of its ROM images are missing.
+    /// Returns a machine of the given model that was just powered on, unless some of its ROM images are missing. The
+    /// clock of the PC-8001mkII has a battery, so it shows the time of the host.
     pub fn new(roms: &Roms, model: pc8001::Model, now: Instant) -> Option<Self> {
         let (basic, characters) = roms.contents(model)?;
         let mut sockets = [None; ROM_SOCKETS];
@@ -78,6 +95,9 @@ impl Machine {
 
         let mut pc8001 = Pc8001::with_configuration(sockets, characters, model);
         pc8001.set_expansion_proms(proms);
+        if let pc8001::Model::Pc8001Mk2(_) = model {
+            pc8001.calendar().set_time(calendar_time(ZonedDateTime::now().datetime()));
+        }
         Some(Self::from_pc8001(pc8001, now))
     }
 
@@ -477,6 +497,13 @@ mod tests {
         roms.close(Kind::ExpansionRom);
         assert_eq!([1, 0xFF, 0xFF], bytes(&new(&roms, pc8001)));
         assert_eq!([3, 0xFF, 0xFF], bytes(&new(&roms, mk2)));
+    }
+
+    #[test]
+    fn calendar() {
+        let expected =
+            Time { second: 0x05, minute: 0x47, hour: 0x23, date: 0x09, day_of_week: 5, month: 10 };
+        assert_eq!(expected, calendar_time(jiff::civil::date(2026, 10, 9).at(23, 47, 5, 0)));
     }
 
     /// The speed of the machine does not depend on the refresh rate of the host.

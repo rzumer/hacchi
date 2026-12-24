@@ -20,6 +20,7 @@ egui-wgpu = { version = "0.38", features = ["wayland", "winit", "x11"] }
 flate2 = "1.1"
 hacchi = { path = "..", features = ["state"] }
 hound = "3.5"
+jiff = "1.1"
 pollster = "1.0"
 rfd = "0.18"
 ron = "0.12"

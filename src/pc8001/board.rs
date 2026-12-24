@@ -114,7 +114,7 @@ pub(super) struct Board {
     pub monitor: Monitor,
     pub serial: SerialInterface,
     /// The calendar, whose oscillator has its own crystal (X3).
-    calendar: Domain<calendar::Upd1990>,
+    pub calendar: Domain<calendar::Upd1990>,
     pub keyboard: Keyboard,
     pub reset: ResetCircuit,
 
@@ -166,11 +166,12 @@ impl Board {
         characters: &[u8; CHARACTER_ROM_SIZE],
         model: Model,
     ) -> Self {
-        let (pc8001, mk2) = match model {
-            Model::Pc8001(pc8001) => (pc8001, None),
+        let (pc8001, mk2, calendar) = match model {
+            Model::Pc8001(pc8001) => (pc8001, None, calendar::Upd1990::default()),
             Model::Pc8001Mk2(mk2) => (
                 Configuration { ram: Ram::Kb32, expansion: None, pcg: None },
                 Some(Box::new(Mk2::new(mk2))),
+                calendar::Upd1990::with_battery(),
             ),
         };
         // Bit 0 of the divider only has a use on the PC-8001mkII, so its changes are skipped on the PC-8001.
@@ -184,7 +185,7 @@ impl Board {
             pcg: pc8001.pcg.map(|voices| Box::new(Pcg8100::new(voices))),
             monitor: Monitor::default(),
             serial: SerialInterface::new(mk2.is_some()),
-            calendar: Domain::new(calendar::Upd1990::default()),
+            calendar: Domain::new(calendar),
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
