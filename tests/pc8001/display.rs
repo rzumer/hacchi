@@ -260,3 +260,30 @@ fn settings_within_line() {
         }
     }
 }
+
+/// The first row of a frame is transferred before the vertical retrace, so a new block that software sets during the
+/// retrace begins with the second row of the picture, and ends with the first row of the next frame.
+#[test]
+fn address_change_during_vertical_retrace() {
+    // The new block has 24 empty rows before the first row of text.
+    let [low, high] = (TEXT_ADDRESS - 24 * 120).to_le_bytes();
+    #[rustfmt::skip]
+    let mut program = vec![
+        0x06, 0x05, // LD B, 5
+        0xDB, CONTROL, 0xE6, 0x20, 0x20, 0xFA, // Wait until the vertical retrace ends: IN A, (0x40); AND 0x20; JR NZ
+        0xDB, CONTROL, 0xE6, 0x20, 0x28, 0xFA, // Wait until the next one begins: IN A, (0x40); AND 0x20; JR Z
+        0x10, 0xF2, // DJNZ
+    ];
+    program.extend(out(DMAC_CHANNEL_2_ADDRESS, low));
+    program.extend(out(DMAC_CHANNEL_2_ADDRESS, high));
+    program.extend(out(DMAC_CHANNEL_2_COUNT, 0xB7)); // 25 rows of 120 bytes, read from memory
+    program.extend(out(DMAC_CHANNEL_2_COUNT, 0x8B));
+    program.push(HALT);
+    let machine = display_then(&program, FORMAT_25_ROWS, COLUMNS_80 | MONOCHROME, &[SOLID], &[]);
+
+    let rows: Vec<bool> = (0..25)
+        .map(|row| dots(&machine, LEFT_80_COLUMNS, TOP + row * 8, 8) != "........")
+        .collect();
+    let expected: Vec<bool> = (0..25).map(|row| row == 0).collect();
+    assert_eq!(rows, expected);
+}
