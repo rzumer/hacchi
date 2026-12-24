@@ -4,9 +4,9 @@
 //! the emulator, or a server that does not negotiate options. Telnet servers usually start with such negotiations,
 //! which the machine then receives as characters, since the Telnet protocol is not implemented.
 
+use crate::texts::Texts;
 use hacchi::pc8001::SerialRate;
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -32,23 +32,13 @@ impl SerialPort {
     }
 }
 
-impl fmt::Display for SerialPort {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Machine => write!(f, "PC-8001"),
-            // The manual of the PC-8011 numbers its channels from 1.
-            Self::Pc8011(channel) => write!(f, "PC-8011 channel {}", channel + 1),
-        }
-    }
-}
-
-/// The rates that a serial port can be set to, with their names.
-pub const RATES: [(SerialRate, &str); 5] = [
-    (SerialRate::Baud300, "300 baud"),
-    (SerialRate::Baud600, "600 baud"),
-    (SerialRate::Baud1200, "1200 baud"),
-    (SerialRate::Baud2400, "2400 baud"),
-    (SerialRate::Baud4800, "4800 baud"),
+/// The rates that a serial port can be set to.
+pub const RATES: [SerialRate; 5] = [
+    SerialRate::Baud300,
+    SerialRate::Baud600,
+    SerialRate::Baud1200,
+    SerialRate::Baud2400,
+    SerialRate::Baud4800,
 ];
 
 /// Whether a port connects to another program, or waits for one to connect to it.
@@ -156,12 +146,12 @@ impl Connection {
     }
 
     /// Describes the state of the connection.
-    pub fn status(&self) -> String {
+    pub fn status(&self, texts: &Texts) -> String {
         match &self.state {
-            State::Closed => "Not connected".to_string(),
-            State::Connecting(_) => format!("Connecting to {}…", self.settings.socket_address()),
-            State::Listening(_) => format!("Listening on {}", self.settings.socket_address()),
-            State::Connected { peer, .. } => format!("Connected to {peer}"),
+            State::Closed => texts.not_connected.to_string(),
+            State::Connecting(_) => (texts.connecting)(&self.settings.socket_address()),
+            State::Listening(_) => (texts.listening)(&self.settings.socket_address()),
+            State::Connected { peer, .. } => (texts.connected)(peer),
         }
     }
 
@@ -280,6 +270,7 @@ fn read_some(stream: &mut TcpStream, buffer: &mut [u8]) -> std::io::Result<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texts::ENGLISH;
     use std::time::{Duration, Instant};
 
     /// Updates a connection until the given condition holds, and returns what it has received.
@@ -291,7 +282,7 @@ mod tests {
         let start = Instant::now();
         let mut received = connection.update(sent, 16).unwrap();
         while !condition(connection, &received) {
-            assert!(start.elapsed() < Duration::from_secs(5), "{}", connection.status());
+            assert!(start.elapsed() < Duration::from_secs(5), "{}", connection.status(&ENGLISH));
             std::thread::sleep(Duration::from_millis(1));
             received.extend(connection.update(&[], 16).unwrap());
         }
@@ -305,13 +296,13 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let settings = Settings { mode: Mode::Connect, address: port.to_string() };
         let mut connection = Connection::new(settings);
-        assert_eq!("Not connected", connection.status());
+        assert_eq!("Not connected", connection.status(&ENGLISH));
         connection.open().unwrap();
         assert!(connection.is_open());
 
         let (mut other, _) = listener.accept().unwrap();
         update_until(&mut connection, &[], |connection, _| connection.is_connected());
-        assert!(connection.status().starts_with("Connected to 127.0.0.1:"));
+        assert!(connection.status(&ENGLISH).starts_with("Connected to 127.0.0.1:"));
 
         other.write_all(b"login: ").unwrap();
         let received = update_until(&mut connection, b"guest\r", |_, received| received.len() == 7);
@@ -327,7 +318,7 @@ mod tests {
 
         drop(other);
         update_until(&mut connection, &[], |connection, _| !connection.is_open());
-        assert_eq!("Not connected", connection.status());
+        assert_eq!("Not connected", connection.status(&ENGLISH));
     }
 
     /// A listening port takes a connection from another program, and waits for another one when it is over.
@@ -336,7 +327,7 @@ mod tests {
         let settings = Settings { mode: Mode::Listen, address: "127.0.0.1:0".to_string() };
         let mut connection = Connection::new(settings);
         connection.open().unwrap();
-        assert_eq!("Listening on 127.0.0.1:0", connection.status());
+        assert_eq!("Listening on 127.0.0.1:0", connection.status(&ENGLISH));
         let port = connection.listening_port().unwrap();
 
         for _ in 0..2 {

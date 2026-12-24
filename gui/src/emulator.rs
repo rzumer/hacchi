@@ -733,6 +733,7 @@ mod tests {
     use crate::expansion::{ExpansionUnit, IoUnitChoice};
     use crate::machine::PrinterSwitch;
     use crate::roms::N_BASIC_SIZE;
+    use crate::texts::ENGLISH;
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::SerialRate;
@@ -1221,7 +1222,7 @@ mod tests {
         assert_eq!([Some(first.clone()), Some(second.clone())], paths(&emulator));
 
         let emulator = launch(&file(&directory, "tape.cmt", &[0x3A]));
-        assert_eq!("tape.cmt", emulator.cassette.name());
+        assert_eq!("tape.cmt", emulator.cassette.name(&ENGLISH));
         assert_eq!([Some(first), Some(second)], paths(&emulator));
     }
 

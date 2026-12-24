@@ -25,6 +25,7 @@ mod printer;
 mod roms;
 mod serial;
 mod settings;
+mod texts;
 mod window_manager;
 
 use settings::Settings;
@@ -167,9 +168,7 @@ fn main() -> Result<(), EventLoopError> {
         if let Some(path) = &program.settings_path {
             let _ = Settings { renderer: None, ..Settings::load(path) }.save(path);
         }
-        let message = format!(
-            "The window could not be created: {error}.\nThe driver of the graphics card may be missing."
-        );
+        let message = (texts::ENGLISH.launch_error)(&error);
         let dialog = rfd::MessageDialog::new().set_title(NAME).set_description(message);
         dialog.set_level(rfd::MessageLevel::Error).show();
         std::process::exit(1);

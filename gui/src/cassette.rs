@@ -2,6 +2,7 @@
 
 use crate::autosave::Autosave;
 use crate::files;
+use crate::texts::Texts;
 use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 use std::path::{Path, PathBuf};
 
@@ -115,9 +116,9 @@ impl Cassette {
     }
 
     /// Returns the name of the tape.
-    pub fn name(&self) -> String {
+    pub fn name(&self, texts: &Texts) -> String {
         let name = self.path.as_ref().and_then(|path| path.file_name());
-        name.map_or("Blank tape".to_string(), |name| name.to_string_lossy().into_owned())
+        name.map_or(texts.blank_tape.to_string(), |name| name.to_string_lossy().into_owned())
     }
 
     /// Returns the position of the tape and its duration, in seconds.
@@ -130,6 +131,7 @@ impl Cassette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texts::ENGLISH;
     use hacchi::tape::MAX_LOAD_LEVEL;
 
     /// A tape that is recorded and saved in either format is found again when the image is opened.
@@ -137,7 +139,7 @@ mod tests {
     fn images() {
         let directory = tempfile::tempdir().unwrap();
         let mut cassette = Cassette::default();
-        assert_eq!("Blank tape", cassette.name());
+        assert_eq!("Blank tape", cassette.name(&ENGLISH));
         let program =
             [&[0xD3; 10][..], b"name\0\0", &[0x2B, 0xC0, 0x0A, 0x00, 0x91, 0x00], &[0; 11]];
         cassette.recorder = Recorder::new(Tape::from_cmt(&program.concat()));
@@ -149,7 +151,7 @@ mod tests {
             let mut other = Cassette::default();
             other.recorder.set_mode(Mode::Play);
             other.open(&path).unwrap();
-            assert_eq!(name, other.name());
+            assert_eq!(name, other.name(&ENGLISH));
             assert_eq!(program.concat(), other.recorder.tape().to_cmt());
             assert_eq!(Mode::Stop, other.recorder.mode());
             let (position, duration) = other.times();

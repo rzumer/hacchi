@@ -3,6 +3,7 @@
 use crate::app::SecondaryWindow;
 use crate::expansion::{ExpansionChoice, ExpansionUnit};
 use crate::roms::Kind;
+use crate::texts::Texts;
 use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
@@ -194,11 +195,11 @@ pub struct SettingsDraft {
 
 impl SettingsDraft {
     /// Returns why a disk unit cannot be connected, if it cannot. It needs an expansion unit and its firmware.
-    pub fn missing_for_disk_unit(&self) -> Option<&'static str> {
+    pub fn missing_for_disk_unit(&self, texts: &Texts) -> Option<&'static str> {
         if self.expansion.unit == ExpansionUnit::None {
-            Some("Needs an expansion unit")
+            Some(texts.needs_expansion_unit)
         } else if self.rom_paths[Kind::DiskUnit as usize].trim().is_empty() {
-            Some("Needs the disk unit ROM")
+            Some(texts.needs_disk_unit_rom)
         } else {
             None
         }

@@ -67,18 +67,6 @@ impl Kind {
         Self::Pc8012Prom,
     ];
 
-    /// Returns the name of the image.
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Program => "N-BASIC ROM",
-            Self::Characters => "Character generator ROM",
-            Self::ExpansionRom => "Expansion ROM",
-            Self::DiskUnit => "Disk unit ROM",
-            Self::Pc8011Proms => "PC-8011 PROMs",
-            Self::Pc8012Prom => "PC-8012/PC-8013 PROM",
-        }
-    }
-
     /// Returns the name of the image within a sentence.
     fn name(self) -> &'static str {
         match self {

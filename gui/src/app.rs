@@ -17,6 +17,7 @@ use crate::printer::Paper;
 use crate::roms::Kind;
 use crate::serial::{self, SerialPort};
 use crate::settings::{Settings, SettingsDraft};
+use crate::texts::{Texts, ENGLISH};
 use egui::collapsing_header::CollapsingState;
 use egui::{
     vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
@@ -62,7 +63,7 @@ const FULL_SCREEN_KEY: Key = Key::F11;
 const PRINT_PAUSE: Duration = Duration::from_secs(1);
 
 /// A window that opens beside the main one.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum SecondaryWindow {
     Settings,
     KeyboardLayout,
@@ -75,23 +76,9 @@ pub enum SecondaryWindow {
 }
 
 impl SecondaryWindow {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Settings => "Settings",
-            Self::KeyboardLayout => "Keyboard layout",
-            Self::Printer(PrinterPort::Machine) => "Printer",
-            Self::Printer(PrinterPort::DiskUnit) => "Disk unit printer",
-            Self::Plotter => "Plotter",
-            Self::Multimeter => "Multimeter",
-            Self::CassetteRecorder => "Cassette recorder",
-            Self::DiskUnit => "Disk unit",
-            Self::SerialPorts => "Serial ports",
-        }
-    }
-
     /// Returns what egui identifies the window by.
     pub fn id(self) -> ViewportId {
-        ViewportId::from_hash_of(self.title())
+        ViewportId::from_hash_of(self)
     }
 }
 
@@ -142,6 +129,7 @@ struct Printout {
 pub struct App {
     pub emulator: Emulator,
     pub keyboard: HostKeyboard,
+    pub texts: &'static Texts,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
     plotter_window: PlotterWindow,
@@ -185,6 +173,7 @@ impl App {
         let mut app = Self {
             emulator: Emulator::new(&settings, audio),
             keyboard: HostKeyboard::default(),
+            texts: &ENGLISH,
             printouts: Default::default(),
             plotter_window: Default::default(),
             open_windows: BTreeSet::new(),
@@ -353,22 +342,21 @@ impl App {
     }
 
     fn show_menu(&mut self, ui: &mut Ui) {
+        let texts = self.texts;
         egui::MenuBar::new().ui(ui, |ui| {
             if self.file_dialog.is_some() {
                 ui.disable();
             }
-            ui.menu_button("Machine", |ui| {
-                if ui.button("Settings…").clicked() {
-                    self.open_window(ui.ctx(), SecondaryWindow::Settings);
-                }
+            ui.menu_button(texts.machine, |ui| {
+                self.show_window_button(ui, SecondaryWindow::Settings);
                 ui.separator();
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
-                    ui.checkbox(&mut self.emulator.is_paused, "Pause");
-                    ui.checkbox(&mut self.emulator.is_turbo, "Turbo");
-                    if ui.button("Reset").clicked() {
+                    ui.checkbox(&mut self.emulator.is_paused, texts.pause);
+                    ui.checkbox(&mut self.emulator.is_turbo, texts.turbo);
+                    if ui.button(texts.reset).clicked() {
                         self.emulator.machine.iter_mut().for_each(Machine::reset);
                     }
-                    if ui.button("Hard reset").clicked() {
+                    if ui.button(texts.hard_reset).clicked() {
                         self.emulator.power_off();
                         // The picture goes away until the machine is powered on again.
                         let size = [Monitor::WIDTH, Monitor::HEIGHT];
@@ -377,10 +365,9 @@ impl App {
                         self.texture.set(black, TextureOptions::NEAREST);
                     }
                     ui.separator();
-                    if ui.button("Save state…").clicked() {
-                        let dialog =
-                            AsyncFileDialog::new().set_title("Save the state of the machine");
-                        let dialog = dialog.add_filter("State", &[STATE_EXTENSION]);
+                    if ui.button(texts.save_state).clicked() {
+                        let dialog = AsyncFileDialog::new().set_title(texts.save_state_title);
+                        let dialog = dialog.add_filter(texts.state_files, &[STATE_EXTENSION]);
                         let request = FileRequest::Save(dialog.set_file_name("machine.state"));
                         // The machine keeps running while the user chooses the file, so its state is taken now.
                         if let Some(machine) = &mut self.emulator.machine {
@@ -390,11 +377,11 @@ impl App {
                             }));
                         }
                     }
-                    if ui.button("Load state…").clicked() {
-                        let dialog =
-                            AsyncFileDialog::new().set_title("Load a state of the machine");
+                    if ui.button(texts.load_state).clicked() {
+                        let dialog = AsyncFileDialog::new().set_title(texts.load_state_title);
                         let extensions = [STATE_EXTENSION, SNAPSHOT_EXTENSION];
-                        let request = FileRequest::Open(dialog.add_filter("State", &extensions));
+                        let dialog = dialog.add_filter(texts.state_files, &extensions);
+                        let request = FileRequest::Open(dialog);
                         self.file_dialog = Some(FileDialog::new(request, |app, path| {
                             app.open_files([path]);
                         }));
@@ -402,7 +389,7 @@ impl App {
                 });
                 ui.add_enabled_ui(self.emulator.audio.is_some(), |ui| {
                     let mut has_sound = self.emulator.audio.is_some() && !self.emulator.is_muted;
-                    if ui.checkbox(&mut has_sound, "Sound").changed() {
+                    if ui.checkbox(&mut has_sound, texts.sound).changed() {
                         self.emulator.is_muted = !has_sound;
                     }
                 });
@@ -410,16 +397,16 @@ impl App {
                 let has_drive_sound = has_sound && self.emulator.drive_sounds.is_some();
                 let has_pcg_sound = has_sound && self.emulator.configuration.pcg.is_some();
                 let sounds = [
-                    ("Printer sound", has_sound, &mut self.emulator.printer_volume),
-                    ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
-                    ("Tape sound", has_sound, &mut self.emulator.tape_volume),
-                    ("PCG-8100 sound", has_pcg_sound, &mut self.emulator.pcg_volume),
+                    (texts.printer_sound, has_sound, &mut self.emulator.printer_volume),
+                    (texts.drive_sound, has_drive_sound, &mut self.emulator.drive_volume),
+                    (texts.tape_sound, has_sound, &mut self.emulator.tape_volume),
+                    (texts.pcg_sound, has_pcg_sound, &mut self.emulator.pcg_volume),
                 ];
                 for (name, is_enabled, volume) in sounds {
                     ui.add_enabled_ui(is_enabled, |ui| {
                         ui.menu_button(name, |ui| {
                             for (percentage, label) in
-                                [(0, "Off"), (25, "25%"), (50, "50%"), (100, "100%")]
+                                [(0, texts.no_sound), (25, "25%"), (50, "50%"), (100, "100%")]
                             {
                                 ui.radio_value(volume, percentage, label);
                             }
@@ -427,94 +414,79 @@ impl App {
                     });
                 }
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.button(texts.quit).clicked() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
             });
 
-            ui.menu_button("View", |ui| {
+            ui.menu_button(texts.view, |ui| {
                 for scale in 1..=3 {
-                    if ui.button(format!("Size {scale}×")).clicked() {
-                        self.resize_window(ui.ctx(), scale as f32);
+                    if ui.button((texts.picture_size)(scale)).clicked() {
+                        self.resize_window(ui.ctx(), scale.into());
                     }
                 }
                 ui.separator();
                 let (mut is_aspect_corrected, has_keycaps) = self.next_layout();
-                if ui.checkbox(&mut is_aspect_corrected, "Aspect ratio correction").changed() {
+                if ui.checkbox(&mut is_aspect_corrected, texts.aspect_ratio_correction).changed() {
                     self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
                 }
-                ui.menu_button("Monitor", |ui| {
+                ui.menu_button(texts.monitor, |ui| {
                     let monitor = self.crt.monitor;
-                    ui.radio_value(&mut self.crt.monitor, None, "Direct output");
+                    ui.radio_value(&mut self.crt.monitor, None, texts.direct_output);
                     for model in crate::crt::Model::ALL {
-                        ui.radio_value(&mut self.crt.monitor, Some(model), model.to_string());
+                        let name = (texts.monitor_model)(model);
+                        ui.radio_value(&mut self.crt.monitor, Some(model), name);
                     }
                     if self.crt.monitor != monitor {
                         self.update_texture();
                     }
                 });
-                ui.menu_button("Renderer", |ui| self.renderer.show(ui));
+                ui.menu_button(texts.renderer, |ui| self.renderer.show(ui, texts));
                 let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
                     egui::Modifiers::NONE,
                     FULL_SCREEN_KEY,
                 ));
-                if ui.add(egui::Button::new("Full screen").shortcut_text(shortcut)).clicked() {
+                if ui.add(egui::Button::new(texts.full_screen).shortcut_text(shortcut)).clicked() {
                     toggle_full_screen(ui.ctx());
                 }
             });
 
-            ui.menu_button("Peripherals", |ui| {
+            ui.menu_button(texts.peripherals, |ui| {
                 // The windows are listed in the order of the peripherals in the settings.
                 ui.add_enabled_ui(self.emulator.has_printer(PrinterPort::Machine), |ui| {
-                    if ui.button("Show the printer…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::Printer(PrinterPort::Machine));
-                    }
+                    self.show_window_button(ui, SecondaryWindow::Printer(PrinterPort::Machine));
                 });
                 ui.add_enabled_ui(self.emulator.plotter().is_some(), |ui| {
-                    if ui.button("Show the plotter…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::Plotter);
-                    }
+                    self.show_window_button(ui, SecondaryWindow::Plotter);
                 });
                 ui.add_enabled_ui(self.emulator.multimeter().is_some(), |ui| {
-                    if ui.button("Show the multimeter…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::Multimeter);
-                    }
+                    self.show_window_button(ui, SecondaryWindow::Multimeter);
                 });
                 ui.add_enabled_ui(self.emulator.configuration.pcg.is_some(), |ui| {
-                    ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
+                    ui.checkbox(&mut self.emulator.is_pcg_switch_on, texts.pcg_switch);
                 });
                 ui.add_enabled_ui(self.emulator.peripherals.has_cassette, |ui| {
-                    if ui.button("Show the cassette recorder…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::CassetteRecorder);
-                    }
+                    self.show_window_button(ui, SecondaryWindow::CassetteRecorder);
                 });
                 ui.add_enabled_ui(self.emulator.disk_unit().is_some(), |ui| {
-                    if ui.button("Show the disk unit…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::DiskUnit);
-                    }
+                    self.show_window_button(ui, SecondaryWindow::DiskUnit);
                 });
                 ui.add_enabled_ui(self.emulator.has_printer(PrinterPort::DiskUnit), |ui| {
-                    if ui.button("Show the disk unit printer…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::Printer(PrinterPort::DiskUnit));
-                    }
+                    self.show_window_button(ui, SecondaryWindow::Printer(PrinterPort::DiskUnit));
                 });
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
-                    if ui.button("Show the serial ports…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::SerialPorts);
-                    }
+                    self.show_window_button(ui, SecondaryWindow::SerialPorts);
                 });
             });
 
-            ui.menu_button("Keyboard", |ui| {
-                ui.checkbox(&mut self.keyboard.is_kana_locked, "KANA");
+            ui.menu_button(texts.keyboard, |ui| {
+                ui.checkbox(&mut self.keyboard.is_kana_locked, texts.kana);
                 let (is_aspect_corrected, mut has_keycaps) = self.next_layout();
-                if ui.checkbox(&mut has_keycaps, "Show the keyboard").changed() {
+                if ui.checkbox(&mut has_keycaps, texts.show_keyboard).changed() {
                     self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
                 }
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
-                    if ui.button("Layout…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::KeyboardLayout);
-                    }
+                    self.show_window_button(ui, SecondaryWindow::KeyboardLayout);
                 });
             });
 
@@ -522,11 +494,18 @@ impl App {
             let drives = self.emulator.disk_unit().map_or(0, |unit| unit.drive_count());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for drive in (0..drives).rev() {
-                    show_drive_lamp(ui, drive, self.emulator.lamp_levels[drive]);
+                    show_drive_lamp(ui, texts, drive, self.emulator.lamp_levels[drive]);
                     ui.weak((drive + 1).to_string());
                 }
             });
         });
+    }
+
+    /// Shows the button that opens a secondary window.
+    fn show_window_button(&mut self, ui: &mut Ui, window: SecondaryWindow) {
+        if ui.button((self.texts.show_window)(window)).clicked() {
+            self.open_window(ui.ctx(), window);
+        }
     }
 
     /// Resizes the window to fit the picture, whose size is multiplied by the given factor.
@@ -590,11 +569,9 @@ impl App {
     fn show_missing_roms(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 3.0);
-            ui.heading("The ROM images of the PC-8001 are not set");
+            ui.heading(self.texts.missing_roms);
             ui.add_space(12.0);
-            if ui.button("Settings…").clicked() {
-                self.open_window(ui.ctx(), SecondaryWindow::Settings);
-            }
+            self.show_window_button(ui, SecondaryWindow::Settings);
         });
     }
 
@@ -610,7 +587,7 @@ impl App {
             SecondaryWindow::Plotter => self.show_plotter(ui),
             SecondaryWindow::Multimeter => {
                 if let Some(multimeter) = self.emulator.multimeter() {
-                    multimeter::show_panel(ui, multimeter);
+                    multimeter::show_panel(ui, self.texts, multimeter);
                 }
             }
             SecondaryWindow::CassetteRecorder => self.show_cassette_recorder(ui),
@@ -623,6 +600,7 @@ impl App {
     /// accepts them.
     fn show_settings(&mut self, ui: &mut Ui) {
         let Some(mut draft) = self.settings_draft.take() else { return };
+        let texts = self.texts;
         let (mut is_accepted, mut is_cancelled) = (false, false);
         // The buttons stay in the bottom right corner, in the margins of the window, and the settings scroll
         // above them when the window is too small for all of them.
@@ -631,22 +609,21 @@ impl App {
         buttons.show(ui, |ui| {
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                is_cancelled = ui.button("Cancel").clicked();
-                is_accepted = ui.button("OK").clicked();
+                is_cancelled = ui.button(texts.cancel).clicked();
+                is_accepted = ui.button(texts.ok).clicked();
             });
         });
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.heading("ROM images");
+            ui.heading(texts.rom_images);
             for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
                 ui.add_space(12.0);
-                ui.label(kind.description());
+                ui.label((texts.rom)(kind));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let width = ui.available_width() - 90.0;
                     ui.add(egui::TextEdit::singleline(path).desired_width(width));
-                    if ui.button("Browse…").clicked() {
-                        let title = format!("Choose the {}", kind.description());
-                        let mut dialog = AsyncFileDialog::new().set_title(title);
+                    if ui.button(texts.browse).clicked() {
+                        let mut dialog = AsyncFileDialog::new().set_title((texts.choose_rom)(kind));
                         // The dialog starts where the current image is.
                         let directory = std::path::Path::new(path.trim()).parent();
                         if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
@@ -672,44 +649,41 @@ impl App {
                     ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
                 });
                 ui.end_row();
-                configure_serial_rate(
-                    ui,
-                    "Serial port",
-                    SerialPort::Machine,
-                    &mut draft.peripherals.serial_rates,
-                );
+                let rates = &mut draft.peripherals.serial_rates;
+                configure_serial_rate(ui, texts, texts.serial_port, SerialPort::Machine, rates);
             });
 
             ui.add_space(24.0);
-            ui.heading("Expansion unit");
+            ui.heading(texts.expansion_unit);
             ui.add_space(8.0);
-            configure_expansion(ui, &mut draft);
+            configure_expansion(ui, texts, &mut draft);
 
             ui.add_space(24.0);
-            ui.heading("Peripherals");
+            ui.heading(texts.peripherals);
             ui.add_space(8.0);
-            let missing = draft.missing_for_disk_unit();
+            let missing = draft.missing_for_disk_unit(texts);
             let peripherals = &mut draft.peripherals;
             ui.horizontal(|ui| {
-                ui.checkbox(&mut peripherals.has_printer, "Printer");
+                ui.checkbox(&mut peripherals.has_printer, texts.printer);
                 ui.add_enabled_ui(peripherals.has_printer, |ui| {
-                    configure_printer(ui, "printer", &mut peripherals.printer);
+                    configure_printer(ui, texts, "printer", &mut peripherals.printer);
                 });
             });
             let is_connected = peripherals.has_printer;
-            configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
-            plotter::show_setting(ui, &mut draft);
-            multimeter::show_setting(ui, &mut draft);
-            pcg::show_setting(ui, &mut draft);
+            let printer = &mut peripherals.printer;
+            configure_printer_options(ui, texts, "printer", is_connected, printer);
+            plotter::show_setting(ui, texts, &mut draft);
+            multimeter::show_setting(ui, texts, &mut draft);
+            pcg::show_setting(ui, texts, &mut draft);
             let peripherals = &mut draft.peripherals;
-            ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
+            ui.checkbox(&mut peripherals.has_cassette, texts.cassette_recorder);
             ui.horizontal(|ui| match missing {
                 None => {
-                    ui.checkbox(&mut peripherals.has_disk_unit, "Disk unit");
+                    ui.checkbox(&mut peripherals.has_disk_unit, texts.disk_unit);
                 }
                 // The disk unit is shown unchecked, but keeps its setting for when it can be connected.
                 Some(reason) => {
-                    ui.add_enabled(false, egui::Checkbox::new(&mut false, "Disk unit"));
+                    ui.add_enabled(false, egui::Checkbox::new(&mut false, texts.disk_unit));
                     ui.weak(reason);
                 }
             });
@@ -728,28 +702,25 @@ impl App {
                                     );
                                 }
                             });
-                        ui.weak(disk_unit_drives(model));
+                        ui.weak((texts.disk_unit_drives)(model));
                     });
                     ui.horizontal(|ui| {
                         let expansion = model.expansion_name();
                         ui.checkbox(&mut peripherals.has_disk_unit_expansion, expansion);
                         let added = model.drives(true) - model.drives(false);
-                        ui.weak(if added == 1 {
-                            "Adds a drive".into()
-                        } else {
-                            format!("Adds {added} drives")
-                        });
+                        ui.weak((texts.added_drives)(added));
                     });
                     let printer = &mut peripherals.disk_unit_printer;
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut peripherals.has_disk_unit_printer, "Printer");
+                        ui.checkbox(&mut peripherals.has_disk_unit_printer, texts.printer);
                         ui.add_enabled_ui(peripherals.has_disk_unit_printer, |ui| {
-                            configure_printer(ui, "disk unit printer", printer);
+                            configure_printer(ui, texts, "disk unit printer", printer);
                         });
-                        ui.weak("On the disk unit's port");
+                        ui.weak(texts.on_disk_unit_port);
                     });
                     let is_connected = peripherals.has_disk_unit_printer;
-                    configure_printer_options(ui, "disk unit printer", is_connected, printer);
+                    let id = "disk unit printer";
+                    configure_printer_options(ui, texts, id, is_connected, printer);
                 });
             });
         });
@@ -773,10 +744,10 @@ impl App {
     fn show_layout(&mut self, ui: &mut Ui) {
         egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
             ui.add_space(8.0);
-            self.layout_keycaps.show_bindings(ui, &mut self.keyboard);
+            self.layout_keycaps.show_bindings(ui, self.texts, &mut self.keyboard);
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
                 ui.add_space(8.0);
-                if ui.button("Reset to defaults").clicked() {
+                if ui.button(self.texts.reset_bindings).clicked() {
                     self.keyboard.set_bindings([]);
                 }
             });
@@ -786,6 +757,7 @@ impl App {
 
     /// Shows what a printer has printed, which can be saved or torn off.
     fn show_printer(&mut self, ui: &mut Ui, port: PrinterPort) {
+        let texts = self.texts;
         let form_length = self.emulator.printer_configuration(port).form_length;
         let machine = self.emulator.machine.as_mut();
         let position =
@@ -815,10 +787,10 @@ impl App {
                 }
             }
             ui.add_enabled_ui(!self.printouts[port as usize].paper.is_empty(), |ui| {
-                if ui.button("Save…").clicked() {
+                if ui.button(texts.save).clicked() {
                     self.save_paper(port);
                 }
-                if ui.button("Tear off").clicked() {
+                if ui.button(texts.tear_off).clicked() {
                     self.printouts[port as usize].paper.tear_off(position.1, form_length);
                 }
             });
@@ -829,10 +801,11 @@ impl App {
 
     /// Shows the plotter, and saves its drawing in a file that the user selects.
     fn show_plotter(&mut self, ui: &mut Ui) {
+        let texts = self.texts;
         let Some(plotter) = self.emulator.plotter() else { return };
-        let Some(document) = self.plotter_window.show(ui, plotter) else { return };
-        let dialog = AsyncFileDialog::new().set_title("Save what was drawn");
-        let dialog = dialog.add_filter("SVG image", &["svg"]).set_file_name("plotter.svg");
+        let Some(document) = self.plotter_window.show(ui, texts, plotter) else { return };
+        let dialog = AsyncFileDialog::new().set_title(texts.save_drawing_title);
+        let dialog = dialog.add_filter(texts.svg_files, &["svg"]).set_file_name("plotter.svg");
         self.file_dialog = Some(FileDialog::new(FileRequest::Save(dialog), move |app, path| {
             app.write_file(&path, document.as_bytes());
         }));
@@ -840,28 +813,29 @@ impl App {
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_recorder(&mut self, ui: &mut Ui) {
+        let texts = self.texts;
         let emulator = &mut self.emulator;
         ui.horizontal(|ui| {
             let modified = if emulator.cassette.has_changes() { " *" } else { "" };
-            ui.strong(format!("{}{modified}", emulator.cassette.name()));
-            if ui.button("Open…").clicked() {
-                let dialog = AsyncFileDialog::new().set_title("Open a tape");
-                let dialog = dialog.add_filter("Tape images and recordings", &cassette::EXTENSIONS);
+            ui.strong(format!("{}{modified}", emulator.cassette.name(texts)));
+            if ui.button(texts.open).clicked() {
+                let dialog = AsyncFileDialog::new().set_title(texts.open_tape_title);
+                let dialog = dialog.add_filter(texts.tape_files, &cassette::EXTENSIONS);
                 self.file_dialog = Some(FileDialog::new(FileRequest::Open(dialog), |app, path| {
                     app.emulator.open_tape(&path);
                 }));
             }
-            if ui.button("Save as…").clicked() {
-                let dialog = AsyncFileDialog::new().set_title("Save the tape");
-                let dialog =
-                    dialog.add_filter("T88 image", &["t88"]).add_filter("CMT image", &["cmt"]);
-                let dialog = dialog.add_filter("WAV recording", &["wav"]);
+            if ui.button(texts.save_as).clicked() {
+                let dialog = AsyncFileDialog::new().set_title(texts.save_tape_title);
+                let dialog = dialog.add_filter(texts.t88_files, &["t88"]);
+                let dialog = dialog.add_filter(texts.cmt_files, &["cmt"]);
+                let dialog = dialog.add_filter(texts.wav_files, &["wav"]);
                 let request = FileRequest::Save(dialog.set_file_name("tape.t88"));
                 self.file_dialog = Some(FileDialog::new(request, |app, path| {
                     app.emulator.error = app.emulator.cassette.save(&path).err();
                 }));
             }
-            if ui.button("New tape").clicked() {
+            if ui.button(texts.new_tape).clicked() {
                 emulator.eject_tape();
             }
         });
@@ -869,11 +843,11 @@ impl App {
 
         ui.horizontal(|ui| {
             let recorder = &mut emulator.cassette.recorder;
-            if ui.button("Rewind").clicked() {
+            if ui.button(texts.rewind).clicked() {
                 recorder.rewind();
             }
             for (mode, label) in
-                [(Mode::Play, "Play"), (Mode::Record, "Record"), (Mode::Stop, "Stop")]
+                [(Mode::Play, texts.play), (Mode::Record, texts.record), (Mode::Stop, texts.stop)]
             {
                 if ui.selectable_label(recorder.mode() == mode, label).clicked() {
                     recorder.set_mode(mode);
@@ -882,7 +856,7 @@ impl App {
         });
         let is_adjustable = emulator.cassette.is_load_level_adjustable();
         let level = &mut emulator.cassette.load_level;
-        let slider = egui::Slider::new(level, 0..=MAX_LOAD_LEVEL).text("Load level");
+        let slider = egui::Slider::new(level, 0..=MAX_LOAD_LEVEL).text(texts.load_level);
         let slider = ui.add_enabled(is_adjustable, slider);
         // A long recording takes about a second to read again, so this waits until the slider is released.
         if slider.drag_stopped() || slider.changed() && !slider.dragged() {
@@ -896,13 +870,14 @@ impl App {
             emulator.machine.as_ref().is_some_and(|machine| machine.pc8001.is_tape_motor_on());
         ui.horizontal(|ui| {
             ui.monospace(format!("{} / {}", time(position), time(duration)));
-            ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+            ui.weak(if is_motor_on { texts.motor_on } else { texts.motor_off });
         });
     }
 
     /// Shows the serial ports of the machine, each with its connection to another program and the buttons to make it
     /// and to close it.
     fn show_serial_ports(&mut self, ui: &mut Ui) {
+        let texts = self.texts;
         egui::Grid::new("serial ports").num_columns(5).spacing([8.0, 8.0]).show(ui, |ui| {
             for port in SerialPort::ALL {
                 let emulator = &mut self.emulator;
@@ -913,29 +888,29 @@ impl App {
                 let connection = &mut emulator.serial_connections[port.index()];
                 let is_open = connection.is_open();
                 let settings = &mut connection.settings;
-                ui.label(port.to_string());
+                ui.label((texts.serial_port_name)(port));
                 ui.add_enabled_ui(!is_open, |ui| {
                     let modes = [
-                        (serial::Mode::Connect, "Connect to"),
-                        (serial::Mode::Listen, "Listen on"),
+                        (serial::Mode::Connect, texts.connect_to),
+                        (serial::Mode::Listen, texts.listen_on),
                     ];
                     show_choice(ui, ("serial mode", port.index()), &mut settings.mode, &modes);
                 });
                 let hint = match settings.mode {
-                    serial::Mode::Connect => "host:port",
-                    serial::Mode::Listen => "port",
+                    serial::Mode::Connect => texts.host_and_port,
+                    serial::Mode::Listen => texts.port,
                 };
                 let address = egui::TextEdit::singleline(&mut settings.address).hint_text(hint);
                 ui.add_enabled_ui(!is_open, |ui| ui.add_sized([200.0, 20.0], address));
                 let label = match (is_open, settings.mode) {
-                    (true, _) => "Disconnect",
-                    (false, serial::Mode::Connect) => "Connect",
-                    (false, serial::Mode::Listen) => "Listen",
+                    (true, _) => texts.disconnect,
+                    (false, serial::Mode::Connect) => texts.connect,
+                    (false, serial::Mode::Listen) => texts.listen,
                 };
                 if ui.button(label).clicked() {
                     emulator.toggle_serial_connection(port);
                 }
-                ui.weak(emulator.serial_connections[port.index()].status());
+                ui.weak(emulator.serial_connections[port.index()].status(texts));
                 ui.end_row();
             }
         });
@@ -943,6 +918,7 @@ impl App {
 
     /// Shows the drives of the disk unit: the disk in each one, with the buttons to open, save and eject it.
     fn show_disk_unit(&mut self, ui: &mut Ui) {
+        let texts = self.texts;
         let drives = self.emulator.disk_unit().map_or(0, |unit| unit.drive_count());
         for drive in 0..drives {
             if drive > 0 {
@@ -952,7 +928,7 @@ impl App {
             let unit = emulator.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
             let Some(drive_state) = unit.and_then(|unit| unit.drive(drive)) else { return };
             let image = &emulator.disk_images[drive];
-            let name = image.name(drive_state);
+            let name = image.name(texts, drive_state);
             let modified = if image.has_changes(drive_state) { " *" } else { "" };
             let has_disk = drive_state.disk().is_some();
             let mut is_protected = drive_state.is_write_protected();
@@ -960,23 +936,23 @@ impl App {
 
             let mut action = None;
             ui.horizontal(|ui| {
-                show_drive_lamp(ui, drive, self.emulator.lamp_levels[drive]);
-                ui.label(format!("Drive {}", drive + 1));
+                show_drive_lamp(ui, texts, drive, self.emulator.lamp_levels[drive]);
+                ui.label((texts.drive)(drive + 1));
                 ui.strong(format!("{name}{modified}"));
-                ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+                ui.weak(if is_motor_on { texts.motor_on } else { texts.motor_off });
             });
             ui.horizontal(|ui| {
-                if ui.button("Open…").clicked() {
+                if ui.button(texts.open).clicked() {
                     action = Some(DiskAction::Open);
                 }
                 ui.add_enabled_ui(has_disk, |ui| {
-                    if ui.button("Save as…").clicked() {
+                    if ui.button(texts.save_as).clicked() {
                         action = Some(DiskAction::Save);
                     }
-                    if ui.button("Eject").clicked() {
+                    if ui.button(texts.eject).clicked() {
                         action = Some(DiskAction::Eject);
                     }
-                    if ui.checkbox(&mut is_protected, "Write-protected").changed() {
+                    if ui.checkbox(&mut is_protected, texts.write_protected).changed() {
                         action = Some(DiskAction::Protect(is_protected));
                     }
                 });
@@ -989,10 +965,11 @@ impl App {
 
     /// Carries out what the user asked of a drive.
     fn apply_disk_action(&mut self, drive: usize, action: DiskAction) {
+        let texts = self.texts;
         match action {
             DiskAction::Open => {
-                let dialog = AsyncFileDialog::new().set_title("Open a disk image");
-                let dialog = dialog.add_filter("Disk images", &disks::EXTENSIONS);
+                let dialog = AsyncFileDialog::new().set_title(texts.open_disk_title);
+                let dialog = dialog.add_filter(texts.disk_files, &disks::EXTENSIONS);
                 self.file_dialog =
                     Some(FileDialog::new(FileRequest::Open(dialog), move |app, path| {
                         app.emulator.open_disk(drive, &path);
@@ -1000,8 +977,8 @@ impl App {
             }
             DiskAction::Save => {
                 let name = self.emulator.disk_images[drive].saved_name();
-                let dialog = AsyncFileDialog::new().set_title("Save the disk as an image");
-                let dialog = dialog.add_filter("D88 image", &[disks::SAVED_EXTENSION]);
+                let dialog = AsyncFileDialog::new().set_title(texts.save_disk_title);
+                let dialog = dialog.add_filter(texts.d88_files, &[disks::SAVED_EXTENSION]);
                 let request = FileRequest::Save(dialog.set_file_name(name.to_string_lossy()));
                 self.file_dialog = Some(FileDialog::new(request, move |app, path| {
                     app.emulator.save_disk(drive, &path);
@@ -1018,8 +995,8 @@ impl App {
 
     /// Saves what a printer has printed as a PDF document that the user selects.
     fn save_paper(&mut self, port: PrinterPort) {
-        let dialog = AsyncFileDialog::new().set_title("Save what was printed");
-        let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
+        let dialog = AsyncFileDialog::new().set_title(self.texts.save_print_title);
+        let dialog = dialog.add_filter(self.texts.pdf_files, &["pdf"]).set_file_name("printer.pdf");
         self.file_dialog = Some(FileDialog::new(FileRequest::Save(dialog), move |app, path| {
             let form_length = app.emulator.printer_configuration(port).form_length;
             app.write_file(&path, &app.printouts[port as usize].paper.pdf(form_length));
@@ -1052,7 +1029,7 @@ impl App {
         let is_closed = egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
             ui.label(error);
             ui.add_space(8.0);
-            ui.vertical_centered(|ui| ui.button("Close").clicked()).inner
+            ui.vertical_centered(|ui| ui.button(self.texts.close).clicked()).inner
         });
         if is_closed.inner || is_closed.should_close() {
             self.emulator.error = None;
@@ -1133,77 +1110,87 @@ enum DiskAction {
 }
 
 /// Shows the choice of the expansion unit, with what can be chosen of it below.
-fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
+fn configure_expansion(ui: &mut Ui, texts: &Texts, draft: &mut SettingsDraft) {
     for unit in ExpansionUnit::ALL {
         ui.horizontal(|ui| {
-            ui.radio_value(&mut draft.expansion.unit, unit, unit.name());
-            ui.weak(unit.description());
+            ui.radio_value(&mut draft.expansion.unit, unit, unit.model().unwrap_or(texts.none));
+            ui.weak((texts.expansion_unit_kind)(unit));
         });
         let has_settings = !matches!(unit, ExpansionUnit::None | ExpansionUnit::Pc8033);
         if draft.expansion.unit == unit && has_settings {
             ui.indent("expansion unit", |ui| match unit {
                 ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
-                ExpansionUnit::Pc8011 => configure_pc8011(ui, draft),
-                ExpansionUnit::Pc8012 => configure_io_unit(ui, &mut draft.expansion.pc8012, 0),
-                ExpansionUnit::Pc8013 => configure_io_unit(ui, &mut draft.expansion.pc8013, 1),
+                ExpansionUnit::Pc8011 => configure_pc8011(ui, texts, draft),
+                ExpansionUnit::Pc8012 => {
+                    configure_io_unit(ui, texts, &mut draft.expansion.pc8012, 0);
+                }
+                ExpansionUnit::Pc8013 => {
+                    configure_io_unit(ui, texts, &mut draft.expansion.pc8013, 1);
+                }
             });
         }
     }
 }
 
 /// Shows the rate of a serial port with the given label, in a row of a grid.
-fn configure_serial_rate(ui: &mut Ui, label: &str, port: SerialPort, rates: &mut [SerialRate; 3]) {
+fn configure_serial_rate(
+    ui: &mut Ui,
+    texts: &Texts,
+    label: &str,
+    port: SerialPort,
+    rates: &mut [SerialRate; 3],
+) {
     let label = ui.label(label);
     let index = port.index();
-    show_choice(ui, ("serial rate", index), &mut rates[index], &serial::RATES)
-        .labelled_by(label.id);
+    let choices = serial::RATES.map(|rate| (rate, (texts.serial_rate)(rate)));
+    show_choice(ui, ("serial rate", index), &mut rates[index], &choices).labelled_by(label.id);
     ui.end_row();
 }
 
-fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
+fn configure_pc8011(ui: &mut Ui, texts: &Texts, draft: &mut SettingsDraft) {
     let has_proms = !draft.rom_paths[Kind::Pc8011Proms as usize].trim().is_empty();
     let choice = &mut draft.expansion.pc8011;
     egui::Grid::new("PC-8011").num_columns(2).show(ui, |ui| {
         ui.label("RAM");
         ui.horizontal(|ui| {
-            for (packs, size) in ["None", "16 KB", "32 KB"].into_iter().enumerate() {
+            for (packs, size) in [texts.none, "16 KB", "32 KB"].into_iter().enumerate() {
                 ui.radio_value(&mut choice.memory_packs, packs, size);
             }
         });
         ui.end_row();
 
-        let label = ui.label("Memory at reset");
+        let label = ui.label(texts.reset_memory);
         ui.horizontal(|ui| {
             // Without PROMs, the memory of the PC-8001 is shown, but the setting is kept for when they have an image.
             let mut without_proms = Pc8011ResetMode::Mode0;
             let mode = if has_proms { &mut choice.reset_mode } else { &mut without_proms };
             ui.add_enabled_ui(has_proms, |ui| {
-                let modes = [
-                    (Pc8011ResetMode::Mode0, "PC-8001 ROM"),
-                    (Pc8011ResetMode::Mode1, "PROMs at 0000-1FFF"),
-                    (Pc8011ResetMode::Mode3, "PROMs at 6000-7FFF"),
-                ];
+                let modes =
+                    [Pc8011ResetMode::Mode0, Pc8011ResetMode::Mode1, Pc8011ResetMode::Mode3];
+                let modes = modes.map(|mode| (mode, (texts.reset_mode)(mode)));
                 show_choice(ui, "PC-8011 reset mode", mode, &modes).labelled_by(label.id);
             });
             if !has_proms {
-                ui.weak("Needs the PC-8011 PROMs");
+                ui.weak(texts.needs_pc8011_proms);
             }
         });
         ui.end_row();
 
         let rates = &mut draft.peripherals.serial_rates;
-        configure_serial_rate(ui, "Serial channel 1", SerialPort::Pc8011(0), rates);
-        configure_serial_rate(ui, "Serial channel 2", SerialPort::Pc8011(1), rates);
+        for channel in 0..2 {
+            let label = (texts.serial_channel)(channel + 1);
+            configure_serial_rate(ui, texts, &label, SerialPort::Pc8011(channel), rates);
+        }
 
         let switches = &mut draft.peripherals.ieee488_switches;
-        let label = ui.label("IEEE-488 address");
+        let label = ui.label(texts.ieee488_address);
         ui.add(egui::DragValue::new(&mut switches.address).range(0..=30)).labelled_by(label.id);
         ui.end_row();
 
-        ui.label("IEEE-488 mode");
+        ui.label(texts.ieee488_mode);
         ui.horizontal(|ui| {
-            ui.radio_value(&mut switches.is_slave, false, "Master");
-            ui.radio_value(&mut switches.is_slave, true, "Slave");
+            ui.radio_value(&mut switches.is_slave, false, texts.master);
+            ui.radio_value(&mut switches.is_slave, true, texts.slave);
         });
         ui.end_row();
     });
@@ -1211,18 +1198,23 @@ fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
 
 /// Shows the number of cards of a PC-8012 or a PC-8013, which is at least the given one. A card holds 32 KB in one of 4
 /// banks, so that 4 cards are the most that is of use, for 128 KB (パソコンPCシリーズ 8001・6001 ハンドブック, p. 76).
-fn configure_io_unit(ui: &mut Ui, choice: &mut IoUnitChoice, min: usize) {
+fn configure_io_unit(ui: &mut Ui, texts: &Texts, choice: &mut IoUnitChoice, min: usize) {
     ui.horizontal(|ui| {
-        ui.label("PC-8012-02 RAM cards");
+        ui.label(texts.ram_cards);
         let cards = min..=usize::from(RAM_CARD_BANKS);
         ui.add(egui::DragValue::new(&mut choice.ram_cards).range(cards));
-        ui.weak(format!("{} KB of RAM", 32 * choice.ram_cards));
+        ui.weak((texts.ram_size)(32 * choice.ram_cards));
     });
 }
 
 /// Shows a choice of the model of a printer and of its country, and the button that unfolds its options. Another model
 /// comes with the country that NEC sets it for.
-fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configuration) {
+fn configure_printer(
+    ui: &mut Ui,
+    texts: &Texts,
+    id: &str,
+    configuration: &mut printer::Configuration,
+) {
     let model = configuration.model;
     egui::ComboBox::from_id_salt((id, "model")).selected_text(model.to_string()).show_ui(
         ui,
@@ -1238,7 +1230,7 @@ fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configu
             }
         },
     );
-    ui.label("Country");
+    ui.label(texts.country);
     egui::ComboBox::from_id_salt((id, "country"))
         .selected_text(configuration.country.to_string())
         .width(0.0)
@@ -1248,7 +1240,7 @@ fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configu
             }
         });
     let mut options = printer_options(ui, id);
-    if ui.add(egui::Button::new("Options").selected(options.is_open())).clicked() {
+    if ui.add(egui::Button::new(texts.options).selected(options.is_open())).clicked() {
         options.toggle(ui);
         options.store(ui.ctx());
     }
@@ -1263,6 +1255,7 @@ fn printer_options(ui: &Ui, id: &str) -> CollapsingState {
 /// Shows the options of a printer under its model, if they are unfolded. They only change while it is connected.
 fn configure_printer_options(
     ui: &mut Ui,
+    texts: &Texts,
     id: &str,
     is_connected: bool,
     configuration: &mut printer::Configuration,
@@ -1273,53 +1266,57 @@ fn configure_printer_options(
         }
         ui.indent((id, "options"), |ui| {
             egui::Grid::new((id, "options")).num_columns(2).show(ui, |ui| {
-                ui.label("Page length");
+                ui.label(texts.page_length);
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut configuration.form_length, FormLength::Lines66, "66 lines");
-                    ui.radio_value(&mut configuration.form_length, FormLength::Lines72, "72 lines");
+                    for (length, lines) in [(FormLength::Lines66, 66), (FormLength::Lines72, 72)] {
+                        let label = (texts.page_lines)(lines);
+                        ui.radio_value(&mut configuration.form_length, length, label);
+                    }
                 });
                 ui.end_row();
-                ui.label("Zero");
+                ui.label(texts.zero);
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut configuration.has_slashed_zero, true, "Slashed");
-                    ui.radio_value(&mut configuration.has_slashed_zero, false, "Plain");
+                    ui.radio_value(&mut configuration.has_slashed_zero, true, texts.slashed_zero);
+                    ui.radio_value(&mut configuration.has_slashed_zero, false, texts.plain_zero);
                 });
                 ui.end_row();
-                ui.label("Initial pitch");
+                ui.label(texts.initial_pitch);
                 ui.horizontal(|ui| {
                     let is_proportional = &mut configuration.is_initially_proportional;
-                    ui.radio_value(is_proportional, false, "Pica");
-                    ui.radio_value(is_proportional, true, "Proportional");
+                    ui.radio_value(is_proportional, false, texts.pica);
+                    ui.radio_value(is_proportional, true, texts.proportional);
                 });
                 ui.end_row();
-                ui.label("Data bits");
+                ui.label(texts.data_bits);
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut configuration.has_7_bit_codes, false, "8");
                     ui.radio_value(&mut configuration.has_7_bit_codes, true, "7");
                 });
                 ui.end_row();
-                let label = ui.label("Selected by number");
-                let numbers =
-                    [(None, "No"), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3")];
+                let label = ui.label(texts.device_number);
+                let numbers = [
+                    (None, texts.no_device_number),
+                    (Some(0), "0"),
+                    (Some(1), "1"),
+                    (Some(2), "2"),
+                    (Some(3), "3"),
+                ];
                 show_choice(ui, (id, "number"), &mut configuration.device_number, &numbers)
                     .labelled_by(label.id);
                 ui.end_row();
             });
-            let label = "Line feed after a carriage return";
-            ui.checkbox(&mut configuration.has_return_feed, label);
-            ui.checkbox(&mut configuration.has_full_line_feed, "Line feed after a full line");
-            let label = "Print the line before a paper feed";
-            ui.checkbox(&mut configuration.are_feeds_print_commands, label);
-            let label = "Programs can select and deselect the printer";
-            ui.checkbox(&mut configuration.has_selection_codes, label);
-            ui.checkbox(&mut configuration.is_initially_selected, "Selected at power-on");
+            ui.checkbox(&mut configuration.has_return_feed, texts.return_feed);
+            ui.checkbox(&mut configuration.has_full_line_feed, texts.full_line_feed);
+            ui.checkbox(&mut configuration.are_feeds_print_commands, texts.feed_print_command);
+            ui.checkbox(&mut configuration.has_selection_codes, texts.selection_codes);
+            ui.checkbox(&mut configuration.is_initially_selected, texts.initial_selection);
         });
     });
 }
 
 /// Shows the access lamp of a drive of the disk unit with the given level of light, from 0 to 1. It is assumed to be
 /// red, as the indicator of TEAC's FD-55 drives is (Mini Flexible Disk Drive Specification, fig. 101, p. 103).
-fn show_drive_lamp(ui: &mut Ui, drive: usize, level: f32) {
+fn show_drive_lamp(ui: &mut Ui, texts: &Texts, drive: usize, level: f32) {
     const OFF: Color32 = Color32::from_rgb(24, 8, 8);
     const ON: Color32 = Color32::from_rgb(255, 60, 44);
 
@@ -1330,8 +1327,7 @@ fn show_drive_lamp(ui: &mut Ui, drive: usize, level: f32) {
     let border = ui.visuals().widgets.noninteractive.bg_stroke;
     ui.painter().circle(area.center(), radius, color, border);
     response.widget_info(|| {
-        let name = format!("Lamp of drive {}", drive + 1);
-        egui::WidgetInfo::labeled(egui::Role::Image, true, name)
+        egui::WidgetInfo::labeled(egui::Role::Image, true, (texts.drive_lamp)(drive + 1))
     });
 }
 
@@ -1350,15 +1346,6 @@ fn show_choice<T: Copy + PartialEq>(
         }
     });
     list.response
-}
-
-/// Returns the drives of a model of disk unit (see [`Model`]).
-fn disk_unit_drives(model: Model) -> &'static str {
-    match model {
-        Model::Pc8031 | Model::Pc8031_1W => "2 drives, 1 side, 35 tracks",
-        Model::Pc8031_1V => "1 drive, 1 side, 35 tracks",
-        Model::Pc8031_2W => "2 drives, 2 sides, 40 tracks",
-    }
 }
 
 fn is_full_screen(ctx: &Context) -> bool {
@@ -1427,7 +1414,7 @@ mod tests {
             for window in app.open_windows.clone() {
                 let (size, min_size) = app.window_size(window);
                 // They leave the menu uncovered.
-                egui::Window::new(window.title())
+                egui::Window::new((ENGLISH.window_title)(window))
                     .default_pos(egui::pos2(0.0, 2.0 * MENU_HEIGHT))
                     .default_size(size)
                     .min_size(min_size)

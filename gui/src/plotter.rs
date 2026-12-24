@@ -2,6 +2,7 @@
 
 use crate::expansion::ExpansionUnit;
 use crate::settings::SettingsDraft;
+use crate::texts::Texts;
 use egui::{pos2, vec2, Color32, Pos2, Rect, Ui, Vec2};
 use hacchi::pc8001::PlotterPort;
 use hacchi::plotter::{Mode, Point, PositionKey, Stroke, Wx4671};
@@ -26,7 +27,7 @@ fn position(point: Point) -> Pos2 {
 }
 
 /// Shows the choice of the port of the plotter and of its mode.
-pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
+pub fn show_setting(ui: &mut Ui, texts: &Texts, draft: &mut SettingsDraft) {
     let has_pc8011 = draft.expansion.unit == ExpansionUnit::Pc8011;
     let peripherals = &mut draft.peripherals;
     // The printer port only takes one of them, which is the last one that the user has chosen.
@@ -34,11 +35,11 @@ pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
         peripherals.plotter = None;
     }
     ui.horizontal_wrapped(|ui| {
-        ui.label("Plotter");
+        ui.label(texts.plotter);
         for (port, label, is_available) in [
-            (None, "None", true),
-            (Some(PlotterPort::Printer), "Printer port", true),
-            (Some(PlotterPort::Pc8011), "PC-8011 parallel port", has_pc8011),
+            (None, texts.none, true),
+            (Some(PlotterPort::Printer), texts.printer_port, true),
+            (Some(PlotterPort::Pc8011), texts.pc8011_parallel_port, has_pc8011),
         ] {
             let button = egui::RadioButton::new(peripherals.plotter == port, label);
             if ui.add_enabled(is_available, button).clicked() {
@@ -47,7 +48,7 @@ pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
             }
         }
         let mut is_printer = peripherals.plotter_mode == Mode::Printer;
-        let checkbox = egui::Checkbox::new(&mut is_printer, "Printer mode");
+        let checkbox = egui::Checkbox::new(&mut is_printer, texts.printer_mode);
         if ui.add_enabled(peripherals.plotter.is_some(), checkbox).clicked() {
             peripherals.plotter_mode = if is_printer { Mode::Printer } else { Mode::Plotter };
         }
@@ -84,7 +85,7 @@ impl PlotterWindow {
     }
 
     /// Shows the contents of the window. Returns the drawing as an SVG document if the user asks to save it.
-    pub fn show(&mut self, ui: &mut Ui, plotter: &Wx4671) -> Option<String> {
+    pub fn show(&mut self, ui: &mut Ui, texts: &Texts, plotter: &Wx4671) -> Option<String> {
         let mut document = None;
         let row_size = vec2(ui.available_width(), KEYS_SIZE.y);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
@@ -101,10 +102,10 @@ impl PlotterWindow {
             // The keys have the same places and symbols as on the plotter.
             let (keys, _) = ui.allocate_exact_size(KEYS_SIZE, egui::Sense::hover());
             for (key, label, direction, start, end) in [
-                (PositionKey::Left, "Left", Vec2::LEFT, vec2(0.0, 0.0), vec2(0.25, 1.0)),
-                (PositionKey::Up, "Up", Vec2::UP, vec2(0.25, 0.0), vec2(0.75, 0.5)),
-                (PositionKey::Down, "Down", Vec2::DOWN, vec2(0.25, 0.5), vec2(0.75, 1.0)),
-                (PositionKey::Right, "Right", Vec2::RIGHT, vec2(0.75, 0.0), vec2(1.0, 1.0)),
+                (PositionKey::Left, texts.left, Vec2::LEFT, vec2(0.0, 0.0), vec2(0.25, 1.0)),
+                (PositionKey::Up, texts.up, Vec2::UP, vec2(0.25, 0.0), vec2(0.75, 0.5)),
+                (PositionKey::Down, texts.down, Vec2::DOWN, vec2(0.25, 0.5), vec2(0.75, 1.0)),
+                (PositionKey::Right, texts.right, Vec2::RIGHT, vec2(0.75, 0.0), vec2(1.0, 1.0)),
             ] {
                 let area = Rect::from_min_max(keys.lerp_inside(start), keys.lerp_inside(end));
                 let response = ui.put(area.shrink(1.0), egui::Button::new(""));
@@ -123,10 +124,10 @@ impl PlotterWindow {
             }
             ui.separator();
             ui.add_enabled_ui(!self.strokes.is_empty(), |ui| {
-                if ui.button("Save…").clicked() {
+                if ui.button(texts.save).clicked() {
                     document = Some(self.svg());
                 }
-                if ui.button("New sheet").clicked() {
+                if ui.button(texts.new_sheet).clicked() {
                     self.strokes.clear();
                     // In printer mode, the user presses this key once the sheet is changed.
                     if plotter.is_waiting_for_sheet() {
@@ -187,6 +188,7 @@ mod tests {
     use super::*;
     use crate::emulator::Emulator;
     use crate::settings::Settings;
+    use crate::texts::ENGLISH;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use hacchi::clock::{MILLISECOND, SECOND};
@@ -207,7 +209,8 @@ mod tests {
     fn setting() {
         let mut draft = Emulator::new(&Settings::default(), None).settings_draft();
         draft.peripherals.has_printer = true;
-        let mut window = Harness::new_ui_state(show_setting, draft);
+        let mut window =
+            Harness::new_ui_state(|ui, draft| show_setting(ui, &ENGLISH, draft), draft);
         let mut choose = |unit, label: &str| {
             window.state_mut().expansion.unit = unit;
             window.run();
@@ -242,7 +245,7 @@ mod tests {
             |ui, (window, plotter): &mut (PlotterWindow, Wx4671)| {
                 window.update(plotter);
                 plotter.advance(SECOND, 0, false);
-                window.show(ui, plotter);
+                window.show(ui, &ENGLISH, plotter);
             },
             state,
         );
@@ -277,7 +280,7 @@ mod tests {
             |ui, (window, plotter): &mut (PlotterWindow, Wx4671)| {
                 window.update(plotter);
                 plotter.advance(SECOND, 0, true);
-                window.show(ui, plotter);
+                window.show(ui, &ENGLISH, plotter);
             },
             (PlotterWindow::default(), plotter),
         );
@@ -301,7 +304,7 @@ mod tests {
         let state = (sheet, None);
         let mut window = Harness::new_ui_state(
             |ui, (sheet, document): &mut (PlotterWindow, Option<String>)| {
-                *document = sheet.show(ui, &plotter).or(document.take());
+                *document = sheet.show(ui, &ENGLISH, &plotter).or(document.take());
             },
             state,
         );

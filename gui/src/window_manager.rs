@@ -5,6 +5,7 @@ use crate::app_thread::AppThread;
 use crate::audio::Audio;
 use crate::graphics;
 use crate::settings::Settings;
+use crate::texts::ENGLISH;
 use crate::NAME;
 use egui::epaint::textures::TexturesDelta;
 use egui::{
@@ -196,7 +197,8 @@ impl WindowManager {
         }
 
         let mut setup = WgpuSetupCreateNew::from_display_handle(event_loop.owned_display_handle());
-        setup.native_adapter_selector = settings.renderer.map(graphics::adapter_selector);
+        setup.native_adapter_selector =
+            settings.renderer.map(|api| graphics::adapter_selector(api, &ENGLISH));
         let configuration = WgpuConfiguration {
             // A second frame in the queue can delay the picture by a refresh of the display.
             surface: SurfaceConfig::LOW_LATENCY,
@@ -434,8 +436,9 @@ impl WindowManager {
     ) -> Result<(), Box<dyn Error>> {
         let context = &self.graphics.context;
         let main = &self.windows[0].window;
-        let (size, min_size) = self.app.call(move |app| app.window_size(kind));
-        let builder = ViewportBuilder::default().with_title(kind.title()).with_visible(false);
+        let (title, (size, min_size)) =
+            self.app.call(move |app| ((app.texts.window_title)(kind), app.window_size(kind)));
+        let builder = ViewportBuilder::default().with_title(title).with_visible(false);
         let builder = builder.with_inner_size(size).with_min_inner_size(min_size);
         let attributes = egui_winit::create_winit_window_attributes(context, builder.clone());
         #[cfg(windows)]

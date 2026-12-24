@@ -3,6 +3,7 @@
 
 use crate::autosave::Autosave;
 use crate::files;
+use crate::texts::Texts;
 use hacchi::disk::{d88, imd, Disk, Drive};
 use std::path::{Path, PathBuf};
 
@@ -56,13 +57,13 @@ impl Image {
     }
 
     /// Returns the name of the disk in the drive.
-    pub fn name(&self, drive: &Drive) -> String {
+    pub fn name(&self, texts: &Texts, drive: &Drive) -> String {
         match (&self.path, drive.disk()) {
-            (_, None) => "No disk".to_string(),
+            (_, None) => texts.no_disk.to_string(),
             (Some(path), Some(_)) => {
                 path.file_name().unwrap_or_default().to_string_lossy().into_owned()
             }
-            (None, Some(_)) => "Disk".to_string(),
+            (None, Some(_)) => texts.unnamed_disk.to_string(),
         }
     }
 
