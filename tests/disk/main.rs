@@ -286,11 +286,13 @@ fn intervals(track: &Track, cell: f64) -> Vec<u8> {
     for byte in &track.bytes {
         for bit in (0..8).rev() {
             let data = byte.value >> bit & 1;
-            // An address mark lacks the clock bit of bit 2 in A1 and of bit 3 in C2, or those of bits 5 to 3 in FM.
+            // An address mark lacks the clock bit of bit 2 in A1 and of bit 3 in C2, or those of bits 5 to 3 in FM, of
+            // which the index address mark has that of bit 4.
             let clock = match track.density {
                 Density::Mfm if byte.is_mark && bit == if byte.value == 0xA1 { 2 } else { 3 } => 0,
                 Density::Mfm => 1 & !(data | last_bit),
-                Density::Fm => u8::from(!byte.is_mark || !(3..=5).contains(&bit)),
+                Density::Fm if byte.is_mark && bit == 4 => u8::from(byte.value == 0xFC),
+                Density::Fm => u8::from(!byte.is_mark || !matches!(bit, 3 | 5)),
             };
             last_bit = data;
             for value in [clock, data] {
@@ -345,13 +347,8 @@ fn scp_tracks() {
     // Cells of 2 µs at 300 revolutions per minute, and of 4 µs at 360, in units of 25 ns.
     let flux = [intervals(&mfm, 80.0), intervals(&fm, 160.0 * 300.0 / 360.0)];
     let disk = scp::read(&scp_image(&flux.map(|flux| vec![flux; 3]))).unwrap();
-    // The index address mark is not flagged, as controllers do not use it.
-    for (cylinder, track, start) in [(0, mfm, 95), (1, fm, 47)] {
-        let read = disk.track(cylinder, 0).unwrap();
-        assert_eq!(track.density, read.density);
-        assert_eq!(track.bytes.len(), read.bytes.len());
-        assert_eq!(track.bytes[start..], read.bytes[start..]);
-    }
+    assert_eq!(Some(&mfm), disk.track(0, 0));
+    assert_eq!(Some(&fm), disk.track(1, 0));
     assert!(disk.track(0, 1).is_none());
 }
 
