@@ -6,6 +6,7 @@ use super::display::{dots, COLOR, COLUMNS_80, LEFT_80_COLUMNS, TOP};
 use super::n_basic::{boot_with_configuration, read_screen, type_text};
 use super::ports::{interrupt_counter, run};
 use super::*;
+use hacchi::calendar::Time;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk_unit::{self, Pc8031};
 use hacchi::pc8001::{Basic, Mk2Configuration};
@@ -260,6 +261,21 @@ fn vertical_retrace_interrupt() {
     assert!(machine.is_vertical_retrace());
 }
 
+/// The calendar goes on from the time that it is given. Its battery keeps it out of the test mode, which it would
+/// otherwise be in until a program ends it, and where its fields count faster.
+#[test]
+fn calendar() {
+    let mut machine = mk2(&[HALT]);
+    let time =
+        Time { second: 0x59, minute: 0x59, hour: 0x23, date: 0x31, day_of_week: 4, month: 12 };
+    machine.calendar().set_time(time);
+    while 2 * machine.elapsed_cycles() < 3 * CPU_FREQUENCY {
+        machine.step();
+    }
+    let expected = Time { second: 0, minute: 0, hour: 0, date: 1, day_of_week: 5, month: 1 };
+    assert_eq!(expected, machine.calendar().time());
+}
+
 /// The machine starts with N80-BASIC or with N-BASIC (User's Manual, p. 3-4).
 #[test_case(Basic::N80, "NEC N-80 BASIC Ver 1.0"; "N80-BASIC")]
 #[test_case(Basic::N, "NEC PC-8001 BASIC Ver 1.3"; "N-BASIC")]
@@ -267,8 +283,11 @@ fn vertical_retrace_interrupt() {
 fn basic(basic: Basic, title: &str) {
     let configuration = Mk2Configuration { basic, ..MK2 };
     let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], configuration);
-    type_text(&mut machine, "?6*7\n");
+    let time = Time { second: 0, minute: 0x34, hour: 0x12, date: 0x24, day_of_week: 4, month: 12 };
+    machine.calendar().set_time(time);
+    type_text(&mut machine, "?6*7\n?TIME$\n");
     let screen = read_screen(&machine);
     assert!(screen.contains(title), "unexpected screen:\n{screen}");
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+    assert!(screen.contains("12:34:0"), "unexpected screen:\n{screen}");
 }

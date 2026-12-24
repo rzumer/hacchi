@@ -102,8 +102,7 @@ impl Default for Upd1990 {
     /// The µPD1990C is then in test mode, which a timing pulse command must end (Monthly Micom,
     /// October 1979, p. 141). It is the first command that N-BASIC gives. The rest of its state is
     /// not documented. Here, everything is zero, which is not a valid date, and the shift register is
-    /// held. Use [`Upd1990::set_time`] to give it a meaningful time, as if it were powered by a
-    /// battery.
+    /// held.
     fn default() -> Self {
         Self {
             inputs: Inputs::default(),
@@ -118,6 +117,12 @@ impl Default for Upd1990 {
 }
 
 impl Upd1990 {
+    /// Returns a chip that a battery has kept running since a program last used it, so that it is not
+    /// in test mode. [`Upd1990::set_time`] gives it its time.
+    pub fn with_battery() -> Self {
+        Self { pulse_mode: PulseMode::Slow, ..Self::default() }
+    }
+
     /// Returns the time held by the time counter.
     pub fn time(&self) -> Time {
         self.time

@@ -27,6 +27,7 @@ mod serial;
 mod snapshot;
 mod video;
 
+use crate::calendar::Upd1990;
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::monitor::Monitor;
@@ -405,6 +406,12 @@ impl Pc8001 {
     /// Returns whether the machine lets the motor of the cassette recorder run, through its remote control plug.
     pub fn is_tape_motor_on(&self) -> bool {
         self.board.serial.is_motor_on()
+    }
+
+    /// Returns the calendar clock, in order to set its time. That of the PC-8001mkII has a battery, which keeps it
+    /// running while the machine is powered off (PC-8001mkII User's Manual, p. 3-6).
+    pub fn calendar(&mut self) -> &mut Upd1990 {
+        self.board.calendar.sync()
     }
 
     /// Returns the keyboard, in order to press or release keys.
