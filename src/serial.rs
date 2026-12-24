@@ -20,8 +20,9 @@
 use crate::usart::{CharacterFormat, I8251};
 use std::collections::VecDeque;
 
-/// The lines of a serial connector that the machine reads, as their levels on the connector. They are all high when
-/// nothing is connected: the PC-8001 pulls up CTS, DSR and CD (R49, R45 and R73), and leaves RxD floating.
+/// The lines of a serial connector that the machine reads, as their levels on the connector. By default, they are all
+/// high, as on a PC-8001 with nothing connected: it pulls up CTS, DSR and CD (R49, R45 and R73), and leaves RxD
+/// floating. The PC-8001mkII takes RxD as low instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct SerialInputs {
@@ -31,7 +32,8 @@ pub struct SerialInputs {
     pub cts: bool,
     /// Data set ready. It is bit 7 of the status of the USART.
     pub dsr: bool,
-    /// Carrier detect. The PC-8001 reads it from bit 2 of port 40, while its serial connector is selected.
+    /// Carrier detect. The PC-8001 reads it from bit 2 of port 40 while its serial connector is selected, and the
+    /// PC-8001mkII reads its inverse.
     pub cd: bool,
 }
 
@@ -77,14 +79,20 @@ impl Connector {
         self.link.as_deref().map_or(self.lines, Link::inputs)
     }
 
-    /// Passes an edge of the clock of the port on to the link. The USART goes through it first, so that the data of
-    /// each one is sampled before it changes.
-    pub fn clock_edge(&mut self, is_rising: bool, usart: &I8251) {
+    /// Passes an edge of the clock of the port on to the link, given the lines that the machine drives and the format
+    /// of its characters, if it is set. The USART goes through it first, so that the data of each one is sampled before
+    /// it changes.
+    pub fn clock_edge(
+        &mut self,
+        is_rising: bool,
+        outputs: SerialOutputs,
+        format: Option<CharacterFormat>,
+    ) {
         if let Some(link) = &mut self.link {
             if is_rising {
-                link.rising_edge(usart.into(), usart.character_format());
+                link.rising_edge(outputs, format);
             } else {
-                link.falling_edge(usart.into(), usart.character_format());
+                link.falling_edge(outputs, format);
             }
         }
     }

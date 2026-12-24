@@ -211,9 +211,11 @@ fn printer_with_its_own_power() {
 
 /// A byte that the USART sends through the cassette interface comes back when the output of the interface is connected
 /// to its input. Bits 4 and 5 of port 30 select the cassette interface and its rate, which the USART divides by 16.
-#[test_case(0x00; "600 baud")]
-#[test_case(0x10; "300 baud")]
-fn cassette_loopback(settings: u8) {
+#[test_case(Configuration::default(), 0x00, 600)]
+#[test_case(Configuration::default(), 0x10, 300)]
+#[test_case(MK2, 0x00, 600)]
+#[test_case(MK2, 0x10, 1200)]
+fn cassette_loopback(configuration: impl Into<Model>, settings: u8, baud_rate: usize) {
     const BYTE: u8 = 0x5A;
     const USART_DATA: u8 = 0x20;
     const USART_CONTROL: u8 = 0x21;
@@ -235,27 +237,49 @@ fn cassette_loopback(settings: u8) {
     ]
     .concat();
 
-    let mut machine = machine(&program);
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    let (mut last_change, mut space_intervals) = (0, 0);
     while !machine.cpu().pins.halt.get() {
+        let level = machine.tape_output();
         machine.step();
+        let cycles = machine.elapsed_cycles();
+        if machine.tape_output() != level {
+            // The tone of 1200 Hz changes 2400 times per second, and that of 2400 Hz twice as often.
+            space_intervals += usize::from(cycles - last_change > CPU_FREQUENCY / 3600);
+            last_change = cycles;
+        }
         machine.set_tape_input(machine.tape_output());
-        assert!(machine.elapsed_cycles() < CPU_FREQUENCY, "nothing was received");
+        assert!(cycles < CPU_FREQUENCY, "nothing was received");
     }
     assert_eq!(BYTE, machine.cpu().registers[SingleRegisterType::A]);
+    // The byte has 4 bits at 0, as does its start bit. The first interval of the tone is also long, as its flip-flop is
+    // low when the machine is powered on.
+    assert_eq!(1 + 5 * 2400 / baud_rate, space_intervals);
 }
 
 /// A byte that the USART sends through the serial connector comes back when its data lines are connected to each
-/// other, at the rate of the jumper. Bit 5 of port 30 selects the connector, whose CD line is then bit 2 of port 40.
-#[test_case(SerialRate::Baud300, 300)]
-#[test_case(SerialRate::Baud4800, 4800)]
-fn serial_loopback(rate: SerialRate, baud_rate: u64) {
+/// other, at the rate of the jumper. Bit 5 of port 30 selects the connector, whether or not bit 4 is set on
+/// a PC-8001mkII. The CD line is then bit 2 of port 40, which a PC-8001mkII inverts.
+#[test_case(Configuration::default(), 0x20, SerialRate::Baud300, 300, 0)]
+#[test_case(Configuration::default(), 0x20, SerialRate::Baud4800, 4800, 0)]
+#[test_case(MK2, 0x20, SerialRate::Baud75, 75, 0x04)]
+#[test_case(MK2, 0x20, SerialRate::Baud300, 300, 0x04)]
+#[test_case(MK2, 0x20, SerialRate::Baud9600, 9600, 0x04)]
+#[test_case(MK2, 0x30, SerialRate::Baud300, 300, 0x04)]
+fn serial_loopback(
+    configuration: impl Into<Model>,
+    settings: u8,
+    rate: SerialRate,
+    baud_rate: u64,
+    carrier: u8,
+) {
     const BYTE: u8 = 0xA5;
     const USART_DATA: u8 = 0x20;
     const USART_CONTROL: u8 = 0x21;
 
     #[rustfmt::skip]
     let program = [
-        &out(0x30, 0x20)[..],
+        &out(0x30, settings)[..],
         // Reset the USART, set it for 8 bits, 2 stop bits and a clock of 16 times the rate, and enable it.
         &out(USART_CONTROL, 0x0E), &out(USART_CONTROL, 0x40), &out(USART_CONTROL, 0xCE), &out(USART_CONTROL, 0x15),
         // Wait for about 30 ms, so that the receiver sees an idle line, then discard what it received.
@@ -268,7 +292,7 @@ fn serial_loopback(rate: SerialRate, baud_rate: u64) {
     ]
     .concat();
 
-    let mut machine = machine(&program);
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     machine.set_serial_rate(rate);
     // The time for which the data line is low, which begins with the start bit.
     let mut spacing_cycles = 0;
@@ -288,11 +312,92 @@ fn serial_loopback(rate: SerialRate, baud_rate: u64) {
         assert!(machine.elapsed_cycles() < CPU_FREQUENCY, "nothing was received");
     }
     assert_eq!(BYTE, machine.cpu().registers[SingleRegisterType::A]);
-    assert_eq!(0, machine.peek(0xC000) & 0b100);
+    assert_eq!(carrier, machine.peek(0xC000) & 0x04);
 
     // The byte has 4 bits at 0, as does its start bit.
     let bit_cycles = CPU_FREQUENCY / baud_rate;
     assert!(spacing_cycles.abs_diff(5 * bit_cycles) < bit_cycles / 8, "{spacing_cycles}");
+}
+
+/// While nothing is connected to the serial connector, DSR and CD are high. DSR is then active in the status of the
+/// USART, and CD is bit 2 of port 40, which a PC-8001mkII inverts.
+#[test_case(Configuration::default(), 0x04)]
+#[test_case(MK2, 0x00)]
+fn unconnected_serial_connector(configuration: impl Into<Model>, carrier: u8) {
+    #[rustfmt::skip]
+    let program = [
+        &out(0x30, 0x20)[..],
+        &[0xDB, 0x40, 0x47, 0xDB, 0x21, HALT], // IN A, (0x40); LD B, A; IN A, (0x21)
+    ]
+    .concat();
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    run_until_halt(&mut machine);
+    assert_eq!(0x80, machine.cpu().registers[SingleRegisterType::A] & 0x80);
+    assert_eq!(carrier, machine.cpu().registers[SingleRegisterType::B] & 0x04);
+}
+
+/// The PC-8001mkII does not send the data of the cassette interface to the serial connector, whose line stays low.
+#[test_case(Configuration::default(), true)]
+#[test_case(MK2, false)]
+fn cassette_data_on_serial_connector(configuration: impl Into<Model>, is_sent: bool) {
+    #[rustfmt::skip]
+    let program = [
+        &out(0x30, 0x00)[..],
+        &out(0x21, 0x0E), &out(0x21, 0x40), &out(0x21, 0xCE), &out(0x21, 0x11),
+        &[0xDB, 0x21, 0xE6, 0x01, 0x28, 0xFA], // IN A, (0x21); AND 1; JR Z, -6
+        &out(0x20, 0x00),
+        &[0x18, 0xFE], // JR -2
+    ]
+    .concat();
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    let mut was_high = false;
+    while machine.elapsed_cycles() < CPU_FREQUENCY / 5 {
+        machine.step();
+        was_high |= machine.serial_outputs().txd;
+    }
+    assert_eq!(is_sent, was_high);
+}
+
+/// The cassette interface of the PC-8001mkII can read a tape that is played too slowly or too fast, as long as its
+/// counter of 76.8 kHz reaches 24 to 39 between two edges of the tone of 1200 Hz, and at most 23 with that of 2400 Hz.
+/// At 1200 baud, it has to reach 28 to 35 and 12 to 19.
+#[test_case(0x00, 600, 85)]
+#[test_case(0x00, 600, 125)]
+#[test_case(0x10, 1200, 93)]
+#[test_case(0x10, 1200, 110)]
+fn cassette_speed(settings: u8, baud_rate: u64, speed_percentage: u64) {
+    const BYTE: u64 = 0x5A;
+    #[rustfmt::skip]
+    let program = [
+        &out(0x30, settings)[..],
+        &out(0x21, 0x0E), &out(0x21, 0x40), &out(0x21, 0xCE), &out(0x21, 0x14),
+        &[0x21, 0x00, 0x10, 0x2B, 0x7C, 0xB5, 0x20, 0xFB], // LD HL, 0x1000; DEC HL; LD A, H; OR L; JR NZ, -5
+        &[0xDB, 0x20], // Discard what was received while the tape had yet to start.
+        &[0xDB, 0x21, 0xE6, 0x02, 0x28, 0xFA], // IN A, (0x21); AND 2; JR Z, -6
+        &[0xDB, 0x21, 0x47, 0xDB, 0x20, HALT], // IN A, (0x21); LD B, A; IN A, (0x20)
+    ]
+    .concat();
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], MK2);
+
+    // The bits from the first one, after 200 bits of idle line.
+    let bits =
+        (0..200).map(|_| 1).chain([0]).chain((0..8).map(|bit| BYTE >> bit & 1)).chain([1; 20]);
+    let (mut time, mut level) = (0.0, false);
+    for bit in bits {
+        let edges = if bit == 1 { 4800 } else { 2400 } / baud_rate;
+        for _ in 0..edges {
+            time += (CPU_FREQUENCY * 100) as f64 / (baud_rate * edges * speed_percentage) as f64;
+            while machine.elapsed_cycles() < time as u64 {
+                machine.step();
+            }
+            level = !level;
+            machine.set_tape_input(level);
+        }
+    }
+    assert!(machine.cpu().pins.halt.get(), "nothing was received");
+    assert_eq!(BYTE as u8, machine.cpu().registers[SingleRegisterType::A]);
+    let errors = 0x38;
+    assert_eq!(0, machine.cpu().registers[SingleRegisterType::B] & errors);
 }
 
 /// Returns a program that sets a USART for 7 data bits with even parity, sends H and i with their eighth bit set and

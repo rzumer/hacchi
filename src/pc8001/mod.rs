@@ -377,7 +377,14 @@ impl Pc8001 {
     }
 
     /// Sets the jumper that selects the rate of the serial connector.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the machine does not have this rate. See [`SerialRate::PC8001`] and [`SerialRate::PC8001_MK2`].
     pub fn set_serial_rate(&mut self, rate: SerialRate) {
+        let is_mk2 = self.board.mk2.is_some();
+        let rates = if is_mk2 { SerialRate::PC8001_MK2 } else { SerialRate::PC8001 };
+        assert!(rates.contains(&rate), "the machine does not have this rate");
         self.board.serial.set_connector_rate(rate);
     }
 

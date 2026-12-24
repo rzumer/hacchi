@@ -142,6 +142,7 @@ impl SerialChannel {
             SerialRate::Baud1200 => periods & 2 != 0,
             SerialRate::Baud600 => periods & 4 != 0,
             SerialRate::Baud300 => periods & 8 != 0,
+            _ => unreachable!("a PC-8011 does not have this rate"),
         };
         if clock == self.clock {
             return;
@@ -154,7 +155,7 @@ impl SerialChannel {
             self.usart.txc_falling_edge();
             self.usart.rxc_falling_edge(false);
         }
-        self.connector.clock_edge(clock, &self.usart);
+        self.connector.clock_edge(clock, self.outputs(), self.usart.character_format());
     }
 }
 
@@ -304,7 +305,12 @@ impl Pc8011 {
 
     /// Sets the rate of a serial channel, from 0, which switch SW2 chooses. Until then, it is that of the connector of
     /// a new PC-8001, as the manual gives no factory setting (pp. 3-4 and 3-5).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the rate is not one of [`SerialRate::PC8001`].
     pub fn set_serial_rate(&mut self, channel: usize, rate: SerialRate) {
+        assert!(SerialRate::PC8001.contains(&rate), "a PC-8011 does not have this rate");
         self.serial[channel].rate = rate;
     }
 

@@ -124,6 +124,8 @@ pub(super) struct Board {
     /// The number of clock edges after which the serial interface is updated next, which is when the value of the
     /// divider changes.
     next_serial_edge: u64,
+    /// The number of clock edges between this update and the following one, if the divider becomes even or odd.
+    serial_durations: [u64; 2],
     /// The input of the speaker, and the number of clock edges that had elapsed when the speaker last received it.
     is_speaker_on: bool,
     last_speaker_edge: u64,
@@ -171,6 +173,9 @@ impl Board {
                 Some(Box::new(Mk2::new(mk2))),
             ),
         };
+        // Bit 0 of the divider only has a use on the PC-8001mkII, so its changes are skipped on the PC-8001.
+        let [even, odd] = Divider::DURATIONS.map(|cycles| 2 * cycles);
+        let serial_durations = if mk2.is_some() { [even, odd] } else { [even + odd, 0] };
         let mut board = Self {
             memory: Memory::new(roms, pc8001.ram),
             dmac: dma::I8257::default(),
@@ -178,14 +183,15 @@ impl Board {
             video: Video::new(characters),
             pcg: pc8001.pcg.map(|voices| Box::new(Pcg8100::new(voices))),
             monitor: Monitor::default(),
-            serial: SerialInterface::default(),
+            serial: SerialInterface::new(mk2.is_some()),
             calendar: Domain::new(calendar::Upd1990::default()),
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
             speaker: Speaker::new(super::SAMPLE_RATE, 1),
             elapsed_edges: 0,
-            next_serial_edge: 2 * (Divider::PERIOD - 1),
+            next_serial_edge: serial_durations[0] - 2,
+            serial_durations,
             is_speaker_on: false,
             last_speaker_edge: 0,
             cpu: CpuOutputs::default(),
@@ -310,7 +316,7 @@ impl Board {
             reset: self.reset.is_active(),
             clock: pins.clk.get(),
             // SCLOCK is the first output of IC87 (p. 7).
-            sclock: Divider::value(self.elapsed_edges / 2) & 1 != 0,
+            sclock: Divider::sclock(self.elapsed_edges / 2),
         };
         let inputs = if let Some(expansion) = &mut self.expansion {
             expansion.clock_edge(&self.bus_outputs, &previous)
@@ -365,10 +371,10 @@ impl Board {
         // Only channel 2 is used.
         self.dmac.falling_edge([false, false, self.dma_request, false], self.cpu.busack);
 
-        // The divider of the serial interface changes at the end of each of its periods.
         if self.elapsed_edges == self.next_serial_edge {
-            self.next_serial_edge += 2 * Divider::PERIOD;
-            self.serial.set_divider(Divider::value(self.elapsed_edges / 2));
+            let divider = Divider::value(self.elapsed_edges / 2);
+            self.next_serial_edge += self.serial_durations[(divider & 1) as usize];
+            self.serial.set_divider(divider);
         }
     }
 
