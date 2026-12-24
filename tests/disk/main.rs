@@ -64,6 +64,22 @@ fn fm_track() {
     assert_eq!(sectors, track.sectors());
 }
 
+/// A D88 image has the whole data of a sector that goes past the index hole.
+#[test]
+fn d88_index_hole() {
+    let mut track = Track::new(Density::Mfm, &sectors(0, 0));
+    // The index hole is between the fields of the first sector, then in its data field.
+    for bytes in [175, 125] {
+        track.bytes.rotate_left(bytes);
+        let mut disk = Disk::unformatted(84);
+        disk.tracks[0] = Some(track.clone());
+        let read = d88::read(&d88::write(&disk)).unwrap();
+        let mut read = read.track(0, 0).unwrap().sectors();
+        read.sort_by_key(|sector| sector.id.r);
+        assert_eq!(sectors(0, 0), read);
+    }
+}
+
 /// Gap 3 is shortened when the sectors do not fit otherwise.
 #[test]
 fn long_track() {

@@ -271,8 +271,9 @@ impl Track {
             let id = Id { c: field[0], h: field[1], r: field[2], n: field[3] };
             let has_id_error = self.crc_at(position, 4) != u16::from_be_bytes([field[4], field[5]]);
             let size = 128usize << id.n.min(7);
+            // The data field can be after the index hole.
             let data = marks
-                .get(index + 1)
+                .get((index + 1) % marks.len())
                 .filter(|(_, next)| *next == mark::DATA || *next == mark::DELETED_DATA)
                 .map(|&(position, next)| {
                     let field = self.read(position, size + 2);
