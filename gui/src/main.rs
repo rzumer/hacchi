@@ -14,6 +14,7 @@ mod drive_sounds;
 mod emulator;
 mod expansion;
 mod files;
+mod gpu;
 mod graphics;
 mod keyboard;
 mod keycaps;
