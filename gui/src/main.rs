@@ -15,6 +15,7 @@ mod emulator;
 mod error;
 mod expansion;
 mod files;
+mod fonts;
 mod graphics;
 mod keyboard;
 mod keycaps;

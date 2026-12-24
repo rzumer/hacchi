@@ -4,6 +4,7 @@ use crate::app::{main_window_size, App, SecondaryWindow, MENU_HEIGHT};
 use crate::app_thread::AppThread;
 use crate::audio::Audio;
 use crate::error;
+use crate::fonts;
 use crate::graphics;
 use crate::settings::Settings;
 use crate::texts::ENGLISH;
@@ -161,6 +162,7 @@ impl WindowManager {
         let context = Context::default();
         context.set_zoom_factor(settings.zoom);
         context.set_embed_viewports(false);
+        fonts::add_fallbacks(&context);
         context.set_request_repaint_callback({
             // Not all proxies can be used by several threads at once.
             let proxy = Mutex::new(proxy.clone());

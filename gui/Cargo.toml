@@ -4,7 +4,7 @@ version = "0.1.0"
 authors = ["Raphaël Zumer <rzumer@tebako.net>"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.95"
+rust-version = "1.96"
 
 [[bin]]
 name = "hacchi"
@@ -16,6 +16,7 @@ doc = false
 bytemuck = { version = "1.25", features = ["derive"] }
 cpal = "0.18.2"
 egui = { version = "0.38", default-features = false, features = ["default_fonts", "serde"] }
+egui_system_font_provider = "0.38"
 egui-wgpu = { version = "0.38", features = ["wayland", "winit", "x11"] }
 flate2 = "1.1"
 hacchi = { path = "..", features = ["state"] }
