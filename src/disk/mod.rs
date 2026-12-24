@@ -12,6 +12,7 @@
 mod cells;
 pub mod d88;
 mod drive;
+pub mod hfe;
 pub mod imd;
 pub mod scp;
 
