@@ -1,6 +1,6 @@
 # 8Transfer
 
-Copies files between a folder of the PC and the disks of the PC-8001, for emulators that can connect a serial port over TCP. The application serves the folder, and the demo program [`8TX`](../../demos/README.md) runs in DISK BASIC, where all the copies are started.
+Copies files between a folder of the PC and the disks of the PC-8001, for emulators that can connect a serial port over TCP. The application serves the folder, and the demo program [`8TX`](../../demos/README.md) runs in DISK BASIC, where all the copies are started. It can also connect the terminal mode of N-BASIC to a [Telnet server](#telnet).
 
 ## Usage
 
@@ -27,6 +27,25 @@ Files are copied without any conversion:
 
 - BASIC programs keep the format that they were saved in. A listing that is written on the PC must have Windows line ends (CR LF).
 - The files of a disk consist of records of 256 bytes. The last one is completed as DISK BASIC does for sequential files, with the character 1Ah and zeros, which are removed from the copies on the PC.
+
+## Telnet
+
+The terminal mode of N-BASIC can be connected to a Telnet server, such as a BBS or a computer emulated by [SIMH](https://simh.trailing-edge.com). The server needs no configuration for the PC-8001. SIMH makes the console of the computer available to any Telnet client with `set console telnet=<port>`.
+
+1. Start the application with the address of the server, whose port is 23 by default:
+
+   ```
+   cargo run --release -p hacchi-8tx -- --telnet <server>[:port] [port]
+   ```
+
+2. Set the serial port of the PC-8001 to 600 baud. N-BASIC loses characters at higher rates.
+3. Enter `WIDTH 80,25:CONSOLE 0,25,0,0`, then `TERM A,0,1,0`, and connect the serial port to port 8001.
+
+CTRL+B ends the terminal mode. f.7 turns the display of typed characters on or off: turn it on if they do not appear, and off if they appear twice.
+
+INS DEL sends the DEL character, which most systems use to delete a character, and early versions of Unix to interrupt a program.
+
+Characters that the PC-8001 lacks are replaced with similar ones, or with a question mark. Escape sequences are removed, so programs that position the cursor, such as full-screen editors, are not displayed correctly.
 
 ## Protocol
 

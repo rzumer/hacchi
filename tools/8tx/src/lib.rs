@@ -1,4 +1,9 @@
-//! The files of a folder, and the protocol that exchanges them with the PC-8001, which README.md describes.
+//! The files of a folder, and the protocol that exchanges them with the PC-8001, which README.md describes. The modules
+//! [`telnet`] and [`terminal`] connect the terminal mode of N-BASIC to a server.
+
+mod characters;
+pub mod telnet;
+pub mod terminal;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -42,24 +47,14 @@ fn block(number: u8, data: &[u8]) -> Vec<u8> {
     block
 }
 
-/// Returns text of the PC-8001, which has the characters of ASCII and half-width katakana, or `None` if it has others.
+/// Returns text of the PC-8001, or `None` if it has codes without a character.
 fn decode(text: &[u8]) -> Option<String> {
-    let decode = |&code: &u8| match code {
-        b' '..=b'~' => Some(char::from(code)),
-        0xA1..=0xDF => char::from_u32('｡' as u32 + u32::from(code - 0xA1)),
-        _ => None,
-    };
-    text.iter().map(decode).collect()
+    text.iter().map(|&code| characters::decode(code)).collect()
 }
 
 /// Returns the codes of the text on the PC-8001, or `None` if it lacks some of the characters.
 fn encode(text: &str) -> Option<Vec<u8>> {
-    let encode = |character| match character {
-        ' '..='~' => Some(character as u8),
-        '｡'..='ﾟ' => Some((character as u32 - '｡' as u32) as u8 + 0xA1),
-        _ => None,
-    };
-    text.chars().map(encode).collect()
+    text.chars().map(characters::encode).collect()
 }
 
 /// Returns the data of a file without the end mark and the zeros that fill its last record.

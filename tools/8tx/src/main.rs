@@ -1,27 +1,51 @@
-//! 8Transfer serves the files of a folder to 8TX, a program for the PC-8001 whose serial port is connected over TCP.
+//! 8Transfer connects a PC-8001, whose serial port is connected over TCP, to the PC: 8TX to the files of a folder, or
+//! the terminal mode of N-BASIC to a Telnet server.
 
+use hacchi_8tx::telnet::{self, Telnet};
+use hacchi_8tx::terminal::{convert_key, Display};
 use hacchi_8tx::Server;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// The port that the application listens on by default.
 const DEFAULT_PORT: u16 = 8001;
+/// The port of Telnet servers.
+const TELNET_PORT: u16 = 23;
+
+/// What the PC-8001 is connected to.
+enum Service {
+    /// The files of a folder.
+    Files(PathBuf),
+    /// The address of a Telnet server.
+    Telnet(String),
+}
 
 fn main() -> ExitCode {
-    let mut arguments = std::env::args_os().skip(1);
-    let folder = arguments.next().map(PathBuf::from);
+    let mut arguments = std::env::args_os().skip(1).peekable();
+    let is_telnet = arguments.next_if(|argument| argument == "--telnet").is_some();
+    let target = arguments.next();
     let port = arguments.next().map_or(Some(DEFAULT_PORT), |port| port.to_str()?.parse().ok());
-    let (Some(folder), Some(port), None) = (folder, port, arguments.next()) else {
+    let (Some(target), Some(port), None) = (target, port, arguments.next()) else {
         eprintln!("Usage: 8tx <folder> [port]");
+        eprintln!("       8tx --telnet <server>[:port] [port]");
         return ExitCode::FAILURE;
     };
-    if !folder.is_dir() {
-        eprintln!("{} is not a folder.", folder.display());
-        return ExitCode::FAILURE;
+    let service = if is_telnet {
+        let server = target.to_string_lossy();
+        let has_port = server.contains(':');
+        Service::Telnet(if has_port { server.into() } else { format!("{server}:{TELNET_PORT}") })
+    } else {
+        Service::Files(target.into())
+    };
+    if let Service::Files(folder) = &service {
+        if !folder.is_dir() {
+            eprintln!("{} is not a folder.", folder.display());
+            return ExitCode::FAILURE;
+        }
     }
-    match listen(folder, port) {
+    match listen(&service, port) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Cannot listen on port {port}: {error}.");
@@ -30,14 +54,21 @@ fn main() -> ExitCode {
     }
 }
 
-/// Serves the folder to one connection after another. Only programs on the same computer can connect.
-fn listen(folder: PathBuf, port: u16) -> io::Result<()> {
+/// Serves one connection after another. Only programs on the same computer can connect.
+fn listen(service: &Service, port: u16) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-    println!("Serving {} on port {port}.", folder.display());
+    match service {
+        Service::Files(folder) => println!("Serving {} on port {port}.", folder.display()),
+        Service::Telnet(address) => println!("Serving {address} on port {port}."),
+    }
     loop {
         let (stream, _) = listener.accept()?;
         println!("Connected.");
-        match serve(Server::new(folder.clone()), stream) {
+        let result = match service {
+            Service::Files(folder) => serve_files(Server::new(folder.clone()), stream),
+            Service::Telnet(address) => serve_telnet(address, &stream),
+        };
+        match result {
             Ok(()) => println!("Disconnected."),
             Err(error) => println!("Disconnected: {error}."),
         }
@@ -45,7 +76,7 @@ fn listen(folder: PathBuf, port: u16) -> io::Result<()> {
 }
 
 /// Passes what the PC-8001 sends to the server, and its answers back, until the connection is closed.
-fn serve(mut server: Server, mut stream: TcpStream) -> io::Result<()> {
+fn serve_files(mut server: Server, mut stream: TcpStream) -> io::Result<()> {
     let mut buffer = [0; 1024];
     loop {
         let length = stream.read(&mut buffer)?;
@@ -55,5 +86,112 @@ fn serve(mut server: Server, mut stream: TcpStream) -> io::Result<()> {
         for &byte in &buffer[..length] {
             stream.write_all(&server.receive(byte))?;
         }
+    }
+}
+
+/// Connects the PC-8001 to a Telnet server, until one of them closes the connection.
+fn serve_telnet(address: &str, mut pc8001: &TcpStream) -> io::Result<()> {
+    let server = match TcpStream::connect(address) {
+        Ok(server) => server,
+        Err(error) => {
+            write!(pc8001, "Cannot connect to {address}.\r\n")?;
+            return Err(error);
+        }
+    };
+    // Characters are sent as they are typed, instead of waiting for others to fill a packet.
+    server.set_nodelay(true)?;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = send_keys(pc8001, &server);
+            let _ = server.shutdown(Shutdown::Both);
+        });
+        let _ = display_output(&server, pc8001);
+        // The PC-8001 still receives what was sent before, then closes the connection.
+        pc8001.shutdown(Shutdown::Write)
+    })
+}
+
+/// Sends what is typed on the PC-8001 to the server, until the connection is closed.
+fn send_keys(mut pc8001: &TcpStream, mut server: &TcpStream) -> io::Result<()> {
+    let mut buffer = [0; 1024];
+    loop {
+        let length = pc8001.read(&mut buffer)?;
+        if length == 0 {
+            return Ok(());
+        }
+        let text: String = buffer[..length].iter().map(|&code| convert_key(code)).collect();
+        server.write_all(&telnet::encode(&text))?;
+    }
+}
+
+/// Displays what the server sends on the PC-8001, until the connection is closed.
+fn display_output(mut server: &TcpStream, mut pc8001: &TcpStream) -> io::Result<()> {
+    let mut telnet = Telnet::default();
+    let mut display = Display::default();
+    let mut buffer = [0; 1024];
+    loop {
+        let length = server.read(&mut buffer)?;
+        if length == 0 {
+            return Ok(());
+        }
+        let (output, answer) = telnet.receive(&buffer[..length]);
+        server.write_all(&answer)?;
+        pc8001.write_all(&display.convert(&output))?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns both ends of a connection.
+    fn connection() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (stream, listener.accept().unwrap().0)
+    }
+
+    /// What the server sends is displayed without the commands of Telnet, which are answered, and what is typed is sent
+    /// to it. The PC-8001 is disconnected when the server closes the connection.
+    #[test]
+    fn telnet_server() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (mut pc8001, stream) = connection();
+        std::thread::scope(|scope| {
+            let service = scope.spawn(|| serve_telnet(&address, &stream));
+            let (mut server, _) = listener.accept().unwrap();
+            // The server offers to echo what is typed.
+            server.write_all(b"\xFF\xFB\x01login: ").unwrap();
+            let mut displayed = [0; 7];
+            pc8001.read_exact(&mut displayed).unwrap();
+            assert_eq!(b"login: ", &displayed);
+
+            pc8001.write_all(b"root\r").unwrap();
+            let mut received = [0; 9];
+            server.read_exact(&mut received).unwrap();
+            assert_eq!(b"\xFF\xFD\x01root\r\0", &received);
+
+            server.write_all(b"\tbye").unwrap();
+            drop(server);
+            let mut displayed = String::new();
+            pc8001.read_to_string(&mut displayed).unwrap();
+            assert_eq!(" bye", displayed);
+            drop(pc8001);
+            service.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn unreachable_server() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let (mut pc8001, stream) = connection();
+        assert!(serve_telnet(&address, &stream).is_err());
+        drop(stream);
+        let mut displayed = String::new();
+        pc8001.read_to_string(&mut displayed).unwrap();
+        assert_eq!(format!("Cannot connect to {address}.\r\n"), displayed);
     }
 }
