@@ -10,7 +10,7 @@ NEC PC-8001 and PC-8001mkII emulator written in Rust, with support for a large p
 |---|---|
 | Computers | PC-8001 with 16 or 32 KB of RAM, and PC-8001mkII, each with an optional expansion ROM |
 | Expansion units of the PC-8001 | PC-8033, PC-8011, PC-8012 and PC-8013, including their PROMs, interrupt controller and real-time interrupt |
-| Memory | PC-8006 memory packs, and PC-8012-02 RAM cards (up to 128 KB) |
+| Memory | PC-8006 memory packs, and PC-8012-02 and PC-8801-02 RAM cards (up to 608 KB) |
 | Disk units | PC-8031, PC-8031-1V, PC-8031-1W, PC-8031-2W and PC-80S31, with up to 4 drives |
 | Printers | PC-8023 and PC-8023A-C, connected to the computer or to the disk unit |
 | Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |

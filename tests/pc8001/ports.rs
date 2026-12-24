@@ -4,8 +4,8 @@ use super::mk2::MK2;
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::{
-    ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCardJumpers,
-    SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
+    ExpansionUnit, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, RamCard,
+    RamCardJumpers, SerialRate, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE,
 };
 use hacchi::printer::{Pc8023, Shape};
 use hacchi::serial::{Link, SerialInputs};
@@ -689,7 +689,7 @@ fn pc8012_ram_card() {
         HALT,
     ];
     let mut ram_cards = [None; PC8012_SLOTS];
-    ram_cards[0] = Some(RamCardJumpers::bank(0));
+    ram_cards[0] = Some(RamCard::Pc8012_02(RamCardJumpers::bank(0)));
     let configuration = Configuration {
         expansion: Some(Expansion::Pc8012 { ram_cards }),
         ..Configuration::default()
@@ -702,6 +702,72 @@ fn pc8012_ram_card() {
     };
     run_until_halt(&mut machine);
     assert_eq!([0x00, 0x5A, 0xFE], registers(&machine));
+}
+
+/// The values of port E3 that select each bank of PC-8801-02 cards 0 and 2, then a card that is not there.
+pub const BANK_SELECTIONS: [u8; 9] = [0x00, 0x01, 0x02, 0x03, 0x08, 0x09, 0x0A, 0x0B, 0x04];
+
+/// Writes to the banks of RAM at 0000-7FFF, and returns what is read back after each of these steps:
+/// - Ports E2 and E3 after a reset, which lets the banks be written.
+/// - Each of [`BANK_SELECTIONS`], which is written to the bank that it selects, followed by port E3.
+/// - Port E2 while the last of them can be read.
+/// - Port E2 while bank 1 can be read and the first of them written, and the contents of bank 1, which are 5A.
+pub fn read_ram_banks(configuration: impl Into<Model>) -> Vec<u8> {
+    // The program runs from C000, as it changes what is below 8000.
+    let mut program = [0x21, 0x40, 0x00, 0x11, 0x00, 0xC0, 0xD5].to_vec(); // LD HL, 0x40; LD DE, 0xC000; PUSH DE
+    program.extend([0x01, 0x00, 0x01, 0xED, 0xB0]); // LD BC, 0x100; LDIR
+    program.extend([0x21, 0x00, 0xD0, 0xC9]); // LD HL, 0xD000; RET
+    program.resize(0x40, 0);
+    let read_port = |port: u8| [0xDB, port, 0x77, 0x23]; // IN A, (port); LD (HL), A; INC HL
+    let read_variable = [0x3A, 0x00, 0x10, 0x77, 0x23]; // LD A, (0x1000); LD (HL), A; INC HL
+    let write_variable = [0x32, 0x00, 0x10]; // LD (0x1000), A
+    program.extend([read_port(0xE2), read_port(0xE3), out(0xE2, 0x10)].concat());
+    for selection in BANK_SELECTIONS {
+        program.extend(out(0xE3, selection));
+        program.extend(write_variable);
+    }
+    program.extend(out(0xE2, 0x20));
+    program.extend([0x3E, 0x5A]); // LD A, 0x5A
+    program.extend(write_variable);
+    program.extend(out(0xE2, 0x01));
+    for selection in BANK_SELECTIONS {
+        program.extend(out(0xE3, selection));
+        program.extend(read_variable);
+        program.extend(read_port(0xE3));
+    }
+    program.extend([read_port(0xE2), out(0xE3, 0x00), out(0xE2, 0x12), read_port(0xE2)].concat());
+    program.extend(read_variable);
+    program.push(HALT);
+
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    // The second time, the ports have other values before the reset.
+    for _ in 0..2 {
+        machine.set_reset_button(true);
+        machine.set_reset_button(false);
+        machine.step();
+        run_until_halt(&mut machine);
+    }
+    (0xD000..0xD017).map(|address| machine.peek(address)).collect()
+}
+
+/// A PC-8801-02 has 4 banks, which port E3 selects along with the number of the card, and port E2 lets them be read and
+/// written. A PC-8012-02 in bank 1 keeps its contents apart, and port E2 gives its state and that of the selected card.
+/// When port E3 selects a card that is not there, the ROM is read, which holds 00, and port E3 gives FF.
+#[test]
+fn pc8801_02_ram_card() {
+    let mut ram_cards = [None; PC8012_SLOTS];
+    ram_cards[0] = Some(RamCard::Pc8801_02 { number: 0 });
+    ram_cards[1] = Some(RamCard::Pc8801_02 { number: 2 });
+    ram_cards[2] = Some(RamCard::Pc8012_02(RamCardJumpers::bank(1)));
+    let results = read_ram_banks(Configuration {
+        expansion: Some(Expansion::Pc8012 { ram_cards }),
+        ..Configuration::default()
+    });
+    assert_eq!([0xEF, 0xF0], results[..2]);
+    let mut expected = BANK_SELECTIONS.map(|selection| [selection, 0xF0 | selection]);
+    expected[8] = [0x00, 0xFF];
+    assert_eq!(expected.as_flattened(), &results[2..20]);
+    assert_eq!([0xFF, 0xED, 0x5A], results[20..]);
 }
 
 /// The RAM of a PC-8011 takes the writes to 0000-7FFF in every mode, and replaces the ROM in mode 2, which an OUT to

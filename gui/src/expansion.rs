@@ -1,7 +1,7 @@
 //! The choice of the unit on the expansion bus, and of what each unit contains.
 
 use crate::roms::{Kind, Roms};
-use hacchi::pc8001::{Expansion, Pc8011ResetMode, RamCardJumpers, RAM_CARD_BANKS};
+use hacchi::pc8001::{Expansion, Pc8011ResetMode, RamCard, RamCardJumpers, RAM_CARD_BANKS};
 use serde::{Deserialize, Serialize};
 
 /// The units that can be connected to the expansion bus.
@@ -49,19 +49,33 @@ pub struct Pc8011Choice {
     pub reset_mode: Pc8011ResetMode,
 }
 
-/// What can be chosen of a PC-8012 or a PC-8013.
+/// The numbers of RAM cards in the slots of a PC-8012 or of a PC-8013.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
-pub struct IoUnitChoice {
-    /// The number of PC-8012-02 cards, with the one that comes with a PC-8013.
-    pub ram_cards: usize,
+pub struct RamCardChoice {
+    /// The number of PC-8012-02 cards of 32 KB, with the one that comes with a PC-8013.
+    pub pc8012_02: usize,
+    /// The number of PC-8801-02 cards of 128 KB.
+    pub pc8801_02: usize,
 }
 
-impl IoUnitChoice {
-    /// Returns the cards in the slots of the unit, each one in its own bank from the given one.
-    fn ram_cards<const SLOTS: usize>(self, first_bank: u8) -> [Option<RamCardJumpers>; SLOTS] {
-        let cards = (0..RAM_CARD_BANKS).map(RamCardJumpers::bank).take(self.ram_cards);
-        let mut cards = cards.skip(first_bank.into());
+impl RamCardChoice {
+    /// Returns the bank of the first PC-8012-02, as PC-8801-02 cards take the place of bank 0.
+    fn first_bank(self) -> u8 {
+        u8::from(self.pc8801_02 > 0)
+    }
+
+    /// Returns the highest number of PC-8012-02 cards, which each have their own bank.
+    pub fn max_pc8012_02(self) -> usize {
+        usize::from(RAM_CARD_BANKS - self.first_bank())
+    }
+
+    /// Returns the cards in the slots, apart from the given number of PC-8012-02 cards, which come first.
+    fn cards<const SLOTS: usize>(self, skipped: usize) -> [Option<RamCard>; SLOTS] {
+        let banks = (self.first_bank()..RAM_CARD_BANKS).take(self.pc8012_02).skip(skipped);
+        let small_cards = banks.map(|bank| RamCard::Pc8012_02(RamCardJumpers::bank(bank)));
+        let numbers = (0..RAM_CARD_BANKS).take(self.pc8801_02);
+        let mut cards = small_cards.chain(numbers.map(|number| RamCard::Pc8801_02 { number }));
         std::array::from_fn(|_| cards.next())
     }
 }
@@ -72,8 +86,8 @@ impl IoUnitChoice {
 pub struct ExpansionChoice {
     pub unit: ExpansionUnit,
     pub pc8011: Pc8011Choice,
-    pub pc8012: IoUnitChoice,
-    pub pc8013: IoUnitChoice,
+    pub pc8012: RamCardChoice,
+    pub pc8013: RamCardChoice,
 }
 
 impl Default for ExpansionChoice {
@@ -82,8 +96,8 @@ impl Default for ExpansionChoice {
         Self {
             unit: ExpansionUnit::None,
             pc8011: Default::default(),
-            pc8012: IoUnitChoice { ram_cards: 0 },
-            pc8013: IoUnitChoice { ram_cards: 1 },
+            pc8012: RamCardChoice::default(),
+            pc8013: RamCardChoice { pc8012_02: 1, pc8801_02: 0 },
         }
     }
 }
@@ -102,12 +116,10 @@ impl ExpansionChoice {
                 },
                 memory_packs: self.pc8011.memory_packs,
             }),
-            ExpansionUnit::Pc8012 => {
-                Some(Expansion::Pc8012 { ram_cards: self.pc8012.ram_cards(0) })
-            }
+            ExpansionUnit::Pc8012 => Some(Expansion::Pc8012 { ram_cards: self.pc8012.cards(0) }),
             ExpansionUnit::Pc8013 => Some(Expansion::Pc8013 {
-                ram_card: RamCardJumpers::bank(0),
-                ram_cards: self.pc8013.ram_cards(1),
+                ram_card: RamCardJumpers::bank(self.pc8013.first_bank()),
+                ram_cards: self.pc8013.cards(1),
             }),
         }
     }
@@ -118,16 +130,29 @@ mod tests {
     use super::*;
     use hacchi::pc8001::{PC8013_SLOTS, PROM_SIZE};
 
-    /// A PC-8013 has the card that comes with it in bank 0, and the others in the next banks.
+    /// A PC-8013 has the card that comes with it in bank 0, and the others in the next banks. All of them are in the
+    /// next bank with a PC-8801-02.
     #[test]
     fn pc8013() {
-        let pc8013 = IoUnitChoice { ram_cards: 2 };
-        let choice =
-            ExpansionChoice { unit: ExpansionUnit::Pc8013, pc8013, ..ExpansionChoice::default() };
+        let expansion = |pc8013| {
+            let unit = ExpansionUnit::Pc8013;
+            ExpansionChoice { unit, pc8013, ..Default::default() }.expansion(&Roms::default())
+        };
+        let small_card = |bank| Some(RamCard::Pc8012_02(RamCardJumpers::bank(bank)));
         let mut ram_cards = [None; PC8013_SLOTS];
-        ram_cards[0] = Some(RamCardJumpers::bank(1));
+        ram_cards[0] = small_card(1);
         let expected = Expansion::Pc8013 { ram_card: RamCardJumpers::bank(0), ram_cards };
-        assert_eq!(Some(expected), choice.expansion(&Roms::default()));
+        let choice = RamCardChoice { pc8012_02: 2, pc8801_02: 0 };
+        assert_eq!((Some(expected), 4), (expansion(choice), choice.max_pc8012_02()));
+
+        // The largest numbers of cards fill all slots.
+        let ram_cards = std::array::from_fn(|slot| match slot {
+            0 | 1 => small_card(2 + slot as u8),
+            _ => Some(RamCard::Pc8801_02 { number: slot as u8 - 2 }),
+        });
+        let expected = Expansion::Pc8013 { ram_card: RamCardJumpers::bank(1), ram_cards };
+        let choice = RamCardChoice { pc8012_02: 3, pc8801_02: 4 };
+        assert_eq!((Some(expected), 3), (expansion(choice), choice.max_pc8012_02()));
     }
 
     /// A PC-8011 has up to two PC-8006, and only starts with its PROMs if they have an image.
