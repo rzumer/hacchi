@@ -186,9 +186,10 @@ impl Tape {
         let mut position = 0;
         while position < tones.len() {
             let tone = tones[position];
-            // A byte begins with a start bit after a 1. Each bit is read in its middle, and the first stop bit must be
-            // a 1.
-            let is_start = tone == Some(false) && position > 0 && tones[position - 1] == Some(true);
+            // A byte begins with a start bit once a 1 is received. This is still the case after silence that follows the
+            // tone of a 1. Each bit is read in its middle, and the first stop bit must be a 1.
+            let is_start =
+                tone == Some(false) && position > 0 && (data[position - 1] || data[position]);
             let delay = data[position..].iter().take_while(|is_mark| **is_mark).count();
             let middle = |bit: usize| position + delay + bit * BIT_CLOCKS + BIT_CLOCKS / 2;
             let is_mark = |bit: usize| data.get(middle(bit)) == Some(&true);
@@ -458,6 +459,31 @@ mod tests {
     fn areas_from_signal() {
         let tape = Tape::from_areas(&areas());
         assert_same_areas(&areas(), &tape.areas());
+    }
+
+    /// A byte is also found if the signal is lost during the stop bits before it, as the machine still receives a 1 until
+    /// the next change.
+    #[test]
+    fn bytes_after_dropout() {
+        let tape = Tape::from_areas(&[
+            Area::Mark(100),
+            Area::Data(vec![0x07, 0x4C, 0xF1]),
+            Area::Mark(100),
+        ]);
+        let mut recording = tape.clone();
+        // The stop bits are the only runs of 16 intervals of a tick in these bytes, after the tone that precedes them.
+        let is_stop = |intervals: &[u64]| intervals.iter().all(|interval| *interval == Tape::TICK);
+        let mut index = 101;
+        let mut count = 0;
+        while count < 2 {
+            if is_stop(&recording.intervals[index..index + 16]) {
+                recording.intervals.splice(index + 3..index + 16, [13 * Tape::TICK]);
+                count += 1;
+            }
+            index += 1;
+        }
+        assert_eq!(tape.duration(), recording.duration());
+        assert_eq!(b"\x07\x4C\xF1", &recording.to_cmt()[..]);
     }
 
     /// Bytes are also found if every change of tone is spread over two intervals of 1.5 ticks, which is common in
