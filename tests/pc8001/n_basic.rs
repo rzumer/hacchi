@@ -679,10 +679,8 @@ fn n_basic_pc_80s31() {
 #[test_case(Basic::N80, "N80_DISK_IMAGE"; "N80-BASIC")]
 #[ignore]
 fn mk2_disk_basic(basic: Basic, image: &str) {
-    start_disk_basic(
-        Mk2Configuration { basic, ..Mk2Configuration::default() },
-        disk_unit(Model::Pc8031_2W, image),
-    );
+    let configuration = Mk2Configuration { basic, ..Mk2Configuration::default() };
+    start_disk_basic(configuration, disk_unit(Model::Pc8031_2W, image));
 }
 
 /// The same with a single-sided PC-8031 and a single-sided system disk, whose image must be given in the

@@ -1,5 +1,5 @@
 //! The circuits that the PC-8001mkII has in addition to those of the PC-8001: 32 KB of RAM at 0000-7FFF, bitmap
-//! graphics (see [`graphics`]), an interrupt controller and the port for a mini disk unit.
+//! graphics (see [`graphics`]), an interrupt controller, the port for a mini disk unit and two slots for cards.
 //!
 //! The rest of the board is that of the PC-8001. A photograph of a real one
 //! (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals, 15.9744 MHz for the CPU
@@ -18,6 +18,8 @@
 //!   clears this port (PS, IC42), and the ROM sets it as it starts.
 //! - Bits 0 and 4 of port E2 let the RAM at 0000-7FFF be read and written. Bit 1 of port 31 allows both, whatever
 //!   port E2 says (K2 pp. 198-199).
+//! - This RAM is bank 0 of a PC-8012-02. The slots take others, and PC-8801-02 cards, which replace it while port E3
+//!   selects them (UM pp. 12-3 to 12-6).
 //! - Writing any value to port 5C selects the graphics RAM at 8000-BFFF, and port 5F the main RAM (K2 pp. 187 and 190).
 //!
 //! The interrupt controller has 8 levels: the serial interface (0), the vertical retrace (1), the real-time interrupt
@@ -28,14 +30,20 @@
 //! and port 30 only at the even addresses of 30-3F for writes (PS, IC19 and IC25 to IC27). Reads from any of 30-3F give
 //! the state of the DIP switches.
 //!
+//! Not emulated: the other cards, and the general-purpose connector, which nothing is connected to.
+//!
 //! The sources leave out the following, which is assumed:
 //! - A reset selects the ROM in place of the RAM (K2 p. 199), and the main RAM, where the ROM puts its stack without
 //!   writing to port 5F first. It also disables the interrupts of port E6. The RAM at 0000-7FFF can be written after
 //!   it, as NEC describes this RAM as bank 0 of a PC-8012-02 (UM p. 12-3), which has that state (see
 //!   [`super::expansion`]).
-//! - Reading port E2 gives the bits inverted, as with a PC-8012-02, and as measured on a PC-8801MA
+//! - Reading port E2 gives the bits inverted, as with the PC-8801-02N (TK2 p. 29), and as measured on a PC-8801MA
 //!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/173>). K2 gives them as they are written (p. 198), but has no
 //!   program that reads them. Neither does the ROM.
+//! - While a RAM card can be read, its ROMKILL signal blocks reads and writes of the ROM and of the RAM of the machine
+//!   at 0000-7FFF, whatever port 31 says. A card that can only be written does not drive this signal, so the RAM of the
+//!   machine also receives the writes that port E2 or port 31 allows. The PC-8801 (川村清, PC-8801 N88-BASIC
+//!   解析マニュアル, 1982, pp. 239 and 241) and the PC-8801mkII (TK2 pp. 27-28) work this way.
 //! - The interrupt controller works like the µPB8214 of the PC-8012, which TK2 also describes for the PC-8801mkII
 //!   (pp. 270-271 and 340), although the board has no such chip.
 //! - The interrupt of the vertical retrace comes at its start, as on the PC-8801mkII, where it comes each time that the
@@ -51,8 +59,11 @@
 mod graphics;
 
 use super::board::FLOATING_BUS;
-use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController};
+use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, RamCard, RamCards};
 pub use graphics::Graphics;
+
+/// The number of slots.
+pub const SLOTS: usize = 2;
 
 /// The size of the RAM at 0000-7FFF.
 const LOWER_RAM_SIZE: usize = 0x8000;
@@ -113,6 +124,8 @@ pub struct Configuration {
     /// Whether all reads from memory have a WAIT state, for slow ROMs, instead of opcode fetches only. This is DIP
     /// switch 2.
     pub has_memory_wait: bool,
+    /// The RAM card in each slot, if any. A PC-8012-02 must not be in bank 0, which the machine has.
+    pub ram_cards: [Option<RamCard>; SLOTS],
 }
 
 /// The circuits that the PC-8001mkII adds to those of the PC-8001.
@@ -135,6 +148,7 @@ pub(super) struct Mk2 {
     /// The flip-flop that holds the interrupt of the vertical retrace until it is acknowledged.
     is_retrace_requesting: bool,
     pub disk_port: DiskPort,
+    ram_cards: RamCards,
 }
 
 impl Mk2 {
@@ -153,6 +167,7 @@ impl Mk2 {
             was_vertical_retrace: false,
             is_retrace_requesting: false,
             disk_port: DiskPort::default(),
+            ram_cards: RamCards::new(configuration.ram_cards.into_iter().flatten()),
         }
     }
 
@@ -179,6 +194,9 @@ impl Mk2 {
     pub fn read(&self, address: u16) -> Option<u8> {
         let offset = usize::from(address);
         if offset < LOWER_RAM_SIZE {
+            if self.ram_cards.is_rom_killed() {
+                return Some(FLOATING_BUS);
+            }
             if self.lower_ram_access & lower_ram::READ != 0 || self.mode & mode::LOWER_RAM != 0 {
                 return Some(self.lower_ram[offset]);
             }
@@ -200,7 +218,9 @@ impl Mk2 {
     pub fn write(&mut self, address: u16, value: u8) -> bool {
         let offset = usize::from(address);
         if offset < LOWER_RAM_SIZE {
-            if self.lower_ram_access & lower_ram::WRITE != 0 || self.mode & mode::LOWER_RAM != 0 {
+            let is_writable =
+                self.lower_ram_access & lower_ram::WRITE != 0 || self.mode & mode::LOWER_RAM != 0;
+            if is_writable && !self.ram_cards.is_rom_killed() {
                 self.lower_ram[offset] = value;
             }
             return true;
@@ -243,6 +263,9 @@ impl Mk2 {
             }
             _ => None,
         };
+        let card_data = self.ram_cards.clock_edge(bus, previous);
+        // The machine and the cards both answer reads of port E2, where a low output wins.
+        let data = data.map(|data| data & card_data.unwrap_or(FLOATING_BUS)).or(card_data);
         let data = data.or(self.disk_port.clock_edge(bus, previous));
 
         let is_serial_enabled = self.interrupt_mask & interrupt_mask::SERIAL != 0;

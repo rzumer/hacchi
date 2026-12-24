@@ -33,6 +33,7 @@ pub use pc8011::{
 };
 pub use pc8012::Pc8012;
 pub use pc8033::Pc8033;
+pub(super) use ram_card::RamCards;
 pub use ram_card::{RamCard, RamCardJumpers, BANKS as RAM_CARD_BANKS};
 
 /// The size of a 2716, the PROM that the sockets of the expansion units take.

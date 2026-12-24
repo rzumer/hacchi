@@ -152,7 +152,7 @@ impl Slot {
 
 /// The RAM cards in the slots of a machine or of an expansion unit.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) struct RamCards(Vec<Slot>);
+pub(in crate::pc8001) struct RamCards(Vec<Slot>);
 
 impl RamCards {
     pub fn new(cards: impl IntoIterator<Item = RamCard>) -> Self {

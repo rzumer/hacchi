@@ -25,7 +25,8 @@ use egui_wgpu::RenderState;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    self, monochrome_level, Basic, Pc8011ResetMode, Ram, SerialRate, RAM_CARD_BANKS,
+    self, monochrome_level, Basic, Pc8011ResetMode, Ram, SerialRate, MK2_SLOTS, PC8012_SLOTS,
+    PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::{Mode, MAX_LOAD_LEVEL};
@@ -1159,6 +1160,7 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
     });
     if draft.mk2.is_some() {
         ui.checkbox(&mut draft.has_memory_wait, "Memory wait");
+        configure_ram_cards(ui, &mut draft.mk2_ram_cards, 0, MK2_SLOTS);
     }
 }
 
@@ -1174,8 +1176,12 @@ fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
             ui.indent("expansion unit", |ui| match unit {
                 ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
                 ExpansionUnit::Pc8011 => configure_pc8011(ui, draft),
-                ExpansionUnit::Pc8012 => configure_ram_cards(ui, &mut draft.expansion.pc8012, 0),
-                ExpansionUnit::Pc8013 => configure_ram_cards(ui, &mut draft.expansion.pc8013, 1),
+                ExpansionUnit::Pc8012 => {
+                    configure_ram_cards(ui, &mut draft.expansion.pc8012, 0, PC8012_SLOTS);
+                }
+                ExpansionUnit::Pc8013 => {
+                    configure_ram_cards(ui, &mut draft.expansion.pc8013, 1, 1 + PC8013_SLOTS);
+                }
             });
         }
     }
@@ -1250,15 +1256,14 @@ fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
     });
 }
 
-/// Shows the numbers of RAM cards of a PC-8012 or a PC-8013, with at least the given number of PC-8012-02 cards. These
-/// hold 32 KB in one of 4 banks, so that 4 of them are the most that is of use (パソコンPCシリーズ 8001・6001 ハンドブック,
-/// p. 76).
-fn configure_ram_cards(ui: &mut Ui, choice: &mut RamCardChoice, min: usize) {
+/// Shows the numbers of RAM cards in the given number of slots, with the lowest number of PC-8012-02 cards.
+fn configure_ram_cards(ui: &mut Ui, choice: &mut RamCardChoice, min: usize, slots: usize) {
+    let max_pc8012_02 = choice.max_pc8012_02().min(slots.saturating_sub(choice.pc8801_02));
+    let max_pc8801_02 = usize::from(RAM_CARD_BANKS).min(slots.saturating_sub(choice.pc8012_02));
     egui::Grid::new("RAM cards").num_columns(3).show(ui, |ui| {
-        let max = choice.max_pc8012_02();
         for (label, size, count, range) in [
-            ("PC-8801-02 RAM cards", 128, &mut choice.pc8801_02, 0..=usize::from(RAM_CARD_BANKS)),
-            ("PC-8012-02 RAM cards", 32, &mut choice.pc8012_02, min..=max),
+            ("PC-8012-02 RAM cards", 32, &mut choice.pc8012_02, min..=max_pc8012_02),
+            ("PC-8801-02 RAM cards", 128, &mut choice.pc8801_02, 0..=max_pc8801_02),
         ] {
             let label = ui.label(label);
             ui.add(egui::DragValue::new(count).range(range)).labelled_by(label.id);
@@ -1842,6 +1847,7 @@ mod tests {
         assert!(labels.iter().all(|label| window.query_by_label(label).is_none()));
         window.get_by_label("N80-BASIC ROM");
         window.get_by_label("Memory wait");
+        window.get_by_label("PC-8801-02 RAM cards");
         click(&mut window, "N-BASIC");
         window.get_by_value("300 baud").click();
         window.run_steps(5);

@@ -1,7 +1,9 @@
 //! The choice of the unit on the expansion bus, and of what each unit contains.
 
 use crate::roms::{Kind, Roms};
-use hacchi::pc8001::{Expansion, Pc8011ResetMode, RamCard, RamCardJumpers, RAM_CARD_BANKS};
+use hacchi::pc8001::{
+    Expansion, Pc8011ResetMode, RamCard, RamCardJumpers, MK2_SLOTS, RAM_CARD_BANKS,
+};
 use serde::{Deserialize, Serialize};
 
 /// The units that can be connected to the expansion bus.
@@ -49,7 +51,7 @@ pub struct Pc8011Choice {
     pub reset_mode: Pc8011ResetMode,
 }
 
-/// The numbers of RAM cards in the slots of a PC-8012 or of a PC-8013.
+/// The numbers of RAM cards in the slots of an expansion unit or of a PC-8001mkII.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RamCardChoice {
@@ -60,19 +62,25 @@ pub struct RamCardChoice {
 }
 
 impl RamCardChoice {
-    /// Returns the bank of the first PC-8012-02, as PC-8801-02 cards take the place of bank 0.
+    /// Returns the bank of the first PC-8012-02 of an expansion unit, as PC-8801-02 cards take the place of bank 0.
     fn first_bank(self) -> u8 {
         u8::from(self.pc8801_02 > 0)
     }
 
-    /// Returns the highest number of PC-8012-02 cards, which each have their own bank.
+    /// Returns the highest number of PC-8012-02 cards in an expansion unit, which each have their own bank.
     pub fn max_pc8012_02(self) -> usize {
         usize::from(RAM_CARD_BANKS - self.first_bank())
     }
 
-    /// Returns the cards in the slots, apart from the given number of PC-8012-02 cards, which come first.
-    fn cards<const SLOTS: usize>(self, skipped: usize) -> [Option<RamCard>; SLOTS] {
-        let banks = (self.first_bank()..RAM_CARD_BANKS).take(self.pc8012_02).skip(skipped);
+    /// Returns the cards in the slots of a PC-8001mkII, which has bank 0 itself.
+    pub fn mk2_cards(self) -> [Option<RamCard>; MK2_SLOTS] {
+        self.cards(1, 0)
+    }
+
+    /// Returns the cards in the slots, with the bank of the first PC-8012-02. The given number of these cards are left
+    /// out, from the first one.
+    fn cards<const SLOTS: usize>(self, first_bank: u8, skipped: usize) -> [Option<RamCard>; SLOTS] {
+        let banks = (first_bank..RAM_CARD_BANKS).take(self.pc8012_02).skip(skipped);
         let small_cards = banks.map(|bank| RamCard::Pc8012_02(RamCardJumpers::bank(bank)));
         let numbers = (0..RAM_CARD_BANKS).take(self.pc8801_02);
         let mut cards = small_cards.chain(numbers.map(|number| RamCard::Pc8801_02 { number }));
@@ -116,10 +124,12 @@ impl ExpansionChoice {
                 },
                 memory_packs: self.pc8011.memory_packs,
             }),
-            ExpansionUnit::Pc8012 => Some(Expansion::Pc8012 { ram_cards: self.pc8012.cards(0) }),
+            ExpansionUnit::Pc8012 => Some(Expansion::Pc8012 {
+                ram_cards: self.pc8012.cards(self.pc8012.first_bank(), 0),
+            }),
             ExpansionUnit::Pc8013 => Some(Expansion::Pc8013 {
                 ram_card: RamCardJumpers::bank(self.pc8013.first_bank()),
-                ram_cards: self.pc8013.cards(1),
+                ram_cards: self.pc8013.cards(self.pc8013.first_bank(), 1),
             }),
         }
     }
@@ -133,7 +143,7 @@ mod tests {
     /// A PC-8013 has the card that comes with it in bank 0, and the others in the next banks. All of them are in the
     /// next bank with a PC-8801-02.
     #[test]
-    fn pc8013() {
+    fn ram_cards() {
         let expansion = |pc8013| {
             let unit = ExpansionUnit::Pc8013;
             ExpansionChoice { unit, pc8013, ..Default::default() }.expansion(&Roms::default())
@@ -153,6 +163,9 @@ mod tests {
         let expected = Expansion::Pc8013 { ram_card: RamCardJumpers::bank(1), ram_cards };
         let choice = RamCardChoice { pc8012_02: 3, pc8801_02: 4 };
         assert_eq!((Some(expected), 3), (expansion(choice), choice.max_pc8012_02()));
+        // A PC-8001mkII has bank 0 itself.
+        let choice = RamCardChoice { pc8012_02: 2, pc8801_02: 0 };
+        assert_eq!([small_card(1), small_card(2)], choice.mk2_cards());
     }
 
     /// A PC-8011 has up to two PC-8006, and only starts with its PROMs if they have an image.
