@@ -503,6 +503,48 @@ fn hfe_single_density() {
     assert_eq!(vec![Some(fm); 2], hfe::read(&image).unwrap().tracks);
 }
 
+/// Images in version 3 have commands between the cells, and are only read.
+#[test]
+fn hfe_version_3() {
+    let mut mfm = Track::new(Density::Mfm, &sectors(0, 0));
+    let fm = Track::new(Density::Fm, &fm_sectors(0, 1));
+    let byte_bits = |byte: u8| (0..8).map(move |bit| byte & 0x80 >> bit != 0);
+    let mut tracks = [cells(&mfm), fm_bits(&fm)];
+    // The revolutions do not have a whole number of bytes, and one begins in the data of a sector.
+    tracks.iter_mut().for_each(|cells| cells.truncate(99_997));
+    tracks[0].rotate_left(23_995);
+    let sides = [0, 1].map(|head| {
+        // The bit rate, the index pulse, and the last 5 cells of a byte.
+        let mut side: Vec<bool> =
+            [0xF2, 72, 0xF1, 0xF3, 3].into_iter().flat_map(byte_bits).collect();
+        side.extend([false; 3].iter().chain(&tracks[head][..5]));
+        for (index, cells) in tracks[head][5..].chunks(8).enumerate() {
+            if index % 100 == 0 {
+                side.extend([0xF2, 71, 0xF0].into_iter().flat_map(byte_bits));
+            }
+            // The cells of byte 3000 of the MFM track are weak.
+            if head == 0 && matches!(index, 3000 | 3001) {
+                side.extend(byte_bits(0xF4));
+            } else {
+                side.extend(cells);
+            }
+        }
+        // The files of HxC's software can end in the middle of a command.
+        side.extend(byte_bits(0xF2));
+        side
+    });
+    let mut image = hfe_image(&[sides]);
+    image[..8].copy_from_slice(b"HXCHFEV3");
+
+    let disk = hfe::read(&image).unwrap();
+    let mut read = disk.track(0, 0).unwrap().sectors();
+    read.sort_by_key(|sector| sector.id.r);
+    mfm.bytes[3000].value = 0x00;
+    assert_eq!(mfm.sectors(), read);
+    assert_eq!(fm_sectors(0, 1), disk.track(0, 1).unwrap().sectors());
+    assert_eq!(Err(hfe::Error::Version(3)), hfe::update(&image, &disk));
+}
+
 /// Images that are not HFE, that are in another version of the format, that are cut short, or that are of high density
 /// are refused.
 #[test]
@@ -515,8 +557,8 @@ fn hfe_errors() {
         hfe::read(&image)
     };
     assert_eq!(Err(hfe::Error::Header), hfe::read(b"D88"));
-    assert_eq!(Err(hfe::Error::Version(3)), changed(0, b"HXCHFEV3"));
     assert_eq!(Err(hfe::Error::Version(2)), changed(8, &[1]));
+    assert_eq!(Err(hfe::Error::Header), changed(8, &[2]));
     assert_eq!(Err(hfe::Error::BitRate(500)), changed(0x0C, &500u16.to_le_bytes()));
     // The header, the track list or a track ends too early, or a track is after the end.
     for length in [10, 0x202, image.len() - 512] {

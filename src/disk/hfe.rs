@@ -5,7 +5,7 @@
 //! | Offset | Size   | Contents                                                                                  |
 //! |--------|--------|-------------------------------------------------------------------------------------------|
 //! | 00     | 8      | `HXCPICFE`, or `HXCHFEV3` in version 3                                                    |
-//! | 08     | 1      | 00 in version 1, 01 in version 2                                                          |
+//! | 08     | 1      | 00 in versions 1 and 3, 01 in version 2                                                   |
 //! | 09     | 1      | The number of cylinders                                                                   |
 //! | 0A     | 1      | The number of sides                                                                       |
 //! | 0B     | 1      | The encoding of the tracks: 00 for MFM, 02 for FM                                         |
@@ -26,8 +26,10 @@
 //! have them once.
 //!
 //! Both sides of a cylinder have the same length. When their tracks do not, the end of the shorter one is repeated, as
-//! HxC's software does. Versions 2 and 3, which its author calls experimental, add commands between the cells and are
-//! not supported.
+//! HxC's software does.
+//!
+//! Version 3 adds commands between the cells, which mark weak areas and follow the speed of the disk that was dumped.
+//! These images are only read. Version 2 has other commands, and even HxC's software does not read it.
 //!
 //! As in SCP images, a track on which no ID field can be read is unformatted.
 
@@ -36,6 +38,7 @@ use super::{Density, Disk, Track};
 use crate::bytes;
 
 const SIGNATURE: &[u8; 8] = b"HXCPICFE";
+const SIGNATURE_V3: &[u8; 8] = b"HXCHFEV3";
 const BLOCK_SIZE: usize = 512;
 
 /// Why an image cannot be read.
@@ -43,7 +46,7 @@ const BLOCK_SIZE: usize = 512;
 pub enum Error {
     /// The image does not start with the header of the format.
     Header,
-    /// The image is in a later version of the format.
+    /// The image is in a version of the format that is not read, or not written.
     Version(u8),
     /// The image has a bit rate that the drives do not have, such as that of high density.
     BitRate(u16),
@@ -77,18 +80,23 @@ fn fm_cell_length(image: &[u8]) -> Result<usize, Error> {
     Ok(if u16_at(image, 0x0C)? < 200 { 1 } else { 2 })
 }
 
+/// Returns the version of the format that an image is in, or `None` if it does not start with the header of any.
+pub fn version(image: &[u8]) -> Option<u8> {
+    match image.split_first_chunk()? {
+        (SIGNATURE, [0, ..]) => Some(1),
+        (SIGNATURE, [1, ..]) => Some(2),
+        (SIGNATURE_V3, [0, ..]) => Some(3),
+        _ => None,
+    }
+}
+
 /// Reads an image.
 pub fn read(image: &[u8]) -> Result<Disk, Error> {
-    if image.starts_with(b"HXCHFEV3") {
-        return Err(Error::Version(3));
-    }
-    if !image.starts_with(SIGNATURE) {
-        return Err(Error::Header);
+    let version = version(image).ok_or(Error::Header)?;
+    if version == 2 {
+        return Err(Error::Version(version));
     }
     let header = image.get(..0x1A).ok_or(Error::Truncated)?;
-    if header[0x08] != 0 {
-        return Err(Error::Version(header[0x08].saturating_add(1)));
-    }
     // Double density is at 250 kbit/s, or 300 kbit/s if the drive turns at 360 revolutions per minute, and single
     // density at half as much.
     let bit_rate = u16::from_le_bytes([header[0x0C], header[0x0D]]);
@@ -103,14 +111,20 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     for (index, track) in disk.tracks.iter_mut().enumerate() {
         let side = read_side(image, track_list + index / 2 * 4, index % 2)?;
         if index % 2 < usize::from(header[0x0A]) {
-            let cells: Vec<u8> = side.iter().map(|byte| byte.reverse_bits()).collect();
-            *track = read_track(Density::Mfm, &cells).or_else(|| {
+            let mut cells: Vec<u8> = side.iter().map(|byte| byte.reverse_bits()).collect();
+            let mut revolution = cells.len() * 8;
+            if version == 3 {
+                (cells, revolution) = run_commands(&cells);
+            } else {
+                cells = cells.repeat(2);
+            }
+            *track = read_track(Density::Mfm, &cells, revolution).or_else(|| {
                 if fm_cell_length == 1 {
-                    return read_track(Density::Fm, &cells);
+                    return read_track(Density::Fm, &cells, revolution);
                 }
                 let pairs = cells.as_chunks().0.iter().map(|&cells| u16::from_be_bytes(cells));
                 let cells: Vec<u8> = pairs.map(|cells| even_bits(cells | cells >> 1)).collect();
-                read_track(Density::Fm, &cells)
+                read_track(Density::Fm, &cells, revolution / 2)
             });
         }
     }
@@ -129,9 +143,40 @@ fn read_side(image: &[u8], entry: usize, head: usize) -> Result<Vec<u8>, Error> 
     Ok(side)
 }
 
-/// Returns the track that has the given cells, or nothing if it has no ID field without errors.
-fn read_track(density: Density, cells: &[u8]) -> Option<Track> {
-    decode(density, &cells.repeat(2), cells.len() * 8)
+/// Returns the cells of two revolutions of a side of version 3, and the number of those of a revolution. The commands
+/// are the bytes from F0, which cells cannot give, since no two cells in a row have a transition.
+fn run_commands(side: &[u8]) -> (Vec<u8>, usize) {
+    let mut cells: Vec<bool> = Vec::new();
+    let mut bytes = side.iter().copied();
+    while let Some(byte) = bytes.next() {
+        let (skipped_cells, byte) = match byte {
+            // The bit rate of the next cells.
+            0xF2 => {
+                bytes.next();
+                continue;
+            }
+            0xF3 => (bytes.next().unwrap_or(0) % 8, bytes.next().unwrap_or(0)),
+            byte => (0, byte),
+        };
+        match byte {
+            // Weak cells, which are different at each revolution, are read without transitions.
+            0xF4 => cells.extend((skipped_cells..8).map(|_| false)),
+            // The start of the index pulse, which is that of the track, or nothing.
+            0xF0..=0xFF => {}
+            byte => cells.extend((skipped_cells..8).map(|cell| byte & 0x80 >> cell != 0)),
+        }
+    }
+    let bytes = cells.repeat(2);
+    let bytes = bytes.chunks(8).map(|cells| {
+        cells.iter().enumerate().fold(0, |byte, (cell, &bit)| byte | u8::from(bit) << (7 - cell))
+    });
+    (bytes.collect(), cells.len())
+}
+
+/// Returns the track that has the given cells, as [`decode`] takes them, or nothing if it has no ID field without
+/// errors.
+fn read_track(density: Density, cells: &[u8], revolution: usize) -> Option<Track> {
+    decode(density, cells, revolution)
         .filter(|track| track.sectors().iter().any(|sector| !sector.has_id_error))
 }
 
@@ -150,6 +195,9 @@ pub fn write(disk: &Disk) -> Vec<u8> {
 /// Returns an image in which the tracks that changed since the disk was read are replaced. The rest of the image stays
 /// as it is.
 pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
+    if version(image) == Some(3) {
+        return Err(Error::Version(3));
+    }
     replace_tracks(image.to_vec(), &read(image)?, disk, 0)
 }
 
