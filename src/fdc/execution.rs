@@ -442,9 +442,10 @@ impl Upd765a {
             self.finish(execution.clone(), delay::RESULT);
             return false;
         }
-        // FF on either side matches (1982, p. 472).
+        // FF from the processor matches any byte. NEC says the same of FF from the disk (1982, p. 472), but it is
+        // compared like other values (Kevin Thacker, `fdctest3`, scan_equal_fdd_ff and scan_hequal_fdd_ff).
         let other = self.data;
-        if !execution.is_waiting && value != 0xFF && other != 0xFF {
+        if !execution.is_waiting && other != 0xFF {
             let (meets, is_equal) = &mut execution.scan;
             *is_equal &= value == other;
             *meets &= match execution.command {
