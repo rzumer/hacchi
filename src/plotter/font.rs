@@ -10,15 +10,15 @@
 /// that depend on the size of the characters, to the right of and above the origin of the shape.
 pub(super) type Shape = &'static [&'static [(i32, i32)]];
 
-/// The marks 1 to 6, from their center (Interface Age, figure 5, p. 60).
-pub(super) const MARKS: [Shape; 6] = [
-    &[&[(0, 0), (0, 0)]],
-    &[&[(0, 0), (0, 2), (2, 0), (0, -2), (-2, 0), (0, 2)]],
-    &[&[(0, 0), (0, 2), (2, 2), (2, -2), (-2, -2), (-2, 2), (0, 2)]],
-    &[&[(0, 0), (0, 2), (2, -1), (-2, -1), (0, 2)]],
-    &[&[(0, 0), (2, 2), (-2, 2), (2, -2), (-2, -2), (0, 0)]],
-    &[&[
-        (0, 0),
+/// The marks 1 to 6 (Interface Age, figure 5, p. 60), each with the points that the pen goes through from the center
+/// until it is back there.
+pub(super) const MARKS: [&[(i32, i32)]; 6] = [
+    &[(0, 0)],
+    &[(0, 2), (2, 0), (0, -2), (-2, 0), (0, 2), (0, 0)],
+    &[(0, 2), (2, 2), (2, -2), (-2, -2), (-2, 2), (0, 2), (0, 0)],
+    &[(0, 2), (2, -1), (-2, -1), (0, 2), (0, 0)],
+    &[(2, 2), (-2, 2), (2, -2), (-2, -2), (0, 0)],
+    &[
         (0, 2),
         (1, 2),
         (2, 1),
@@ -29,7 +29,8 @@ pub(super) const MARKS: [Shape; 6] = [
         (-2, 1),
         (-1, 2),
         (0, 2),
-    ]],
+        (0, 0),
+    ],
 ];
 
 /// Returns the shape of a character, from its bottom left corner. The codes of the space and of DEL have none.

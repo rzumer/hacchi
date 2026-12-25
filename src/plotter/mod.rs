@@ -514,15 +514,18 @@ impl Wx4671 {
         Ok(())
     }
 
-    /// Draws a mark around the pen, which then returns to the center, from where the lines go on in the drawing of the
-    /// self-test. The size of the marks depends on S, but nothing says that their direction depends on Q (m&p COMPUTER,
-    /// p. 46).
+    /// Draws a mark around the pen, which ends at the center, from where the lines go on in the drawing of the
+    /// self-test. It stays down there, as on the MP1000, a later plotter of the same maker (Western Graphtec, MP2300
+    /// User's Manual, p. 10-9), and a program for the WX4671 raises it with R after each mark (月刊マイコン, p. 235).
+    ///
+    /// The size of the marks depends on S, but nothing says that their direction depends on Q (m&p COMPUTER, p. 46).
     fn draw_mark(&mut self, mark: i32) -> Result<(), Alarm> {
         let center = self.position;
         let scale = self.scale();
-        let locate = |x: i32, y: i32| center + Point { x: scale * x, y: scale * y };
-        self.draw_shape(font::MARKS[mark as usize - 1], locate)?;
-        self.travel_to(center)
+        self.set_pen(true);
+        font::MARKS[mark as usize - 1]
+            .iter()
+            .try_for_each(|(x, y)| self.move_to(center + Point { x: scale * x, y: scale * y }))
     }
 
     /// Draws characters from the pen, which is at the bottom left corner of the first one, and ends where the next one
@@ -826,15 +829,20 @@ mod tests {
         assert_eq!(path(&[(400, 200), (0, 0)]), draw(&["M100,200", "X1,150,2", "D0,0"]));
     }
 
-    /// The marks are centered on the pen, which returns there.
+    /// The marks are centered on the pen, which returns there and stays down.
     #[test]
     fn marks() {
         assert_eq!(path(&[(500, 400), (500, 400)]), draw(&["M500,400", "N1"]));
-        let triangle = path(&[(500, 400), (500, 420), (520, 390), (480, 390), (500, 420)]);
+        let triangle =
+            path(&[(500, 400), (500, 420), (520, 390), (480, 390), (500, 420), (500, 400)]);
         assert_eq!(triangle, draw(&["M500,400", "S9", "N4"]));
         assert_eq!(triangle, draw(&["M500,400", "S9", "Q1", "N4"]));
         for mark in ["N1", "N2", "N3", "N4", "N5", "N6"] {
-            assert_eq!(path(&[(500, 400), (0, 0)]), draw(&["M500,400", mark, "D0,0"]));
+            let mut plotter = Wx4671::default();
+            draw_with(&mut plotter, "M500,400");
+            draw_with(&mut plotter, mark);
+            assert!(plotter.is_pen_down);
+            assert_eq!(path(&[(500, 400), (0, 0)]), draw_with(&mut plotter, "D0,0"));
         }
     }
 
