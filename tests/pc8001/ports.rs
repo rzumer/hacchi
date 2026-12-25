@@ -1064,6 +1064,46 @@ fn real_time_interrupt(
     assert!(expected.contains(&machine.peek(0xC100)), "{} interrupts", machine.peek(0xC100));
 }
 
+/// A write to port E4 that accepts a pending request gives an interrupt after the next instruction. The write starts
+/// after the rising edge of T2, so the 8214 activates INT from TW to T3, and the CPU samples its INT input at the end of
+/// this pulse, when the µPB8212 has yet to ask for the interrupt.
+#[test_case(PC8011, 0x04; "PC-8011")]
+#[test_case(Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] }, 0x00; "PC-8012")]
+fn accepted_pending_interrupt(expansion: Expansion, vector: u8) {
+    const HANDLER: u8 = 0x40;
+    #[rustfmt::skip]
+    let mut program = [
+        &[
+            0x31, 0x00, 0xFF,       // LD SP, 0xFF00
+            0x3E, 0xC0,             // LD A, 0xC0
+            0xED, 0x47,             // LD I, A
+            0xED, 0x5E,             // IM 2
+            0x21, HANDLER, 0x00,    // LD HL, HANDLER
+            0x22, vector, 0xC0,     // LD (0xC000 + vector), HL
+        ][..],
+        &out(0xE4, 0x00),
+        &out(0xE6, 0x01),
+        &[
+            // The real-time interrupt comes every 6656 cycles.
+            0x06, 0x00,             // LD B, 0
+            0x10, 0xFE,             // DJNZ $
+            0x10, 0xFE,             // DJNZ $
+            0x10, 0xFE,             // DJNZ $
+            0xFB,                   // EI
+        ],
+        &out(0xE4, 0xFF),
+        &[0x04, 0x04, 0x04, HALT],  // INC B; INC B; INC B; HALT
+    ].concat();
+    program.resize(usize::from(HANDLER), 0);
+    program.push(HALT);
+    let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    run_until_halt(&mut machine);
+    let registers = &machine.cpu().registers;
+    assert_eq!(u16::from(HANDLER) + 1, registers[RegisterPairType::PC]);
+    assert_eq!(1, registers[SingleRegisterType::B]);
+}
+
 /// Returns a machine with a PC-8011, about to run the given program.
 pub fn machine_with_pc8011(program: &[u8]) -> Pc8001 {
     let expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::default(), memory_packs: 0 };
