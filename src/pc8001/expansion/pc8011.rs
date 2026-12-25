@@ -139,16 +139,10 @@ impl SerialChannel {
         (&self.usart).into()
     }
 
-    /// Advances the clock of the channel to its level for the given level of SCLOCK and count of its periods.
-    fn tick(&mut self, sclock: bool, periods: u8) {
-        let clock = match self.rate {
-            SerialRate::Baud4800 => sclock,
-            SerialRate::Baud2400 => periods & 1 != 0,
-            SerialRate::Baud1200 => periods & 2 != 0,
-            SerialRate::Baud600 => periods & 4 != 0,
-            SerialRate::Baud300 => periods & 8 != 0,
-            _ => unreachable!("a PC-8011 does not have this rate"),
-        };
+    /// Updates the clock of the channel after an edge of SCLOCK, given the divider that makes the clocks, whose bits
+    /// are in the order of the rates.
+    fn clock_edge(&mut self, divider: u8) {
+        let clock = divider >> (self.rate as u8 - SerialRate::Baud4800 as u8) & 1 != 0;
         if clock == self.clock {
             return;
         }
@@ -394,11 +388,12 @@ impl Device for Pc8011 {
             None
         };
 
-        if bus.sclock && !previous.sclock {
-            self.sclock_periods = self.sclock_periods.wrapping_add(1);
-        }
-        for channel in &mut self.serial {
-            channel.tick(bus.sclock, self.sclock_periods);
+        if bus.sclock != previous.sclock {
+            self.sclock_periods = self.sclock_periods.wrapping_add(u8::from(bus.sclock));
+            let divider = self.sclock_periods << 1 | u8::from(bus.sclock);
+            for channel in &mut self.serial {
+                channel.clock_edge(divider);
+            }
         }
 
         data = self.disk_port.clock_edge(bus, previous).or(data);
