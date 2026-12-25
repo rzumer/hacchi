@@ -532,10 +532,11 @@ impl Pc8023 {
 
     /// The number of tab stops that can be set (p. 49).
     const MAX_TABS: usize = 16;
-    /// The channels of the format that mark the top of the form and its bottom (p. 43).
+    /// The channels of a line of the format, one per bit from channel 1: those of the top of the form and of its bottom
+    /// (pp. 42-43), the one that VT feeds the paper to (p. 38), and all of them.
     const TOP: u8 = 0b01;
     const BOTTOM: u8 = 0b11;
-    const VERTICAL_TAB: u8 = 0b10;
+    const VERTICAL_TAB_CHANNEL: u8 = 0b10;
     const CHANNELS: u8 = 0b11_1111;
 
     /// The codes that print hiragana once ESC & is received, which are those of the katakana of the same sounds.
@@ -545,13 +546,10 @@ impl Pc8023 {
     /// and the same signs as the katakana around them (201PL Reference Manual, p. 125).
     pub const HIRAGANA: std::ops::RangeInclusive<u8> = 0xA6..=0xDD;
 
-    /// The last code that has a width of its own in the proportional mode.
-    const LAST_PROPORTIONAL: u8 = 0x7F;
-
     const BACKSPACE: u8 = 0x08;
     const TAB: u8 = 0x09;
     const LINE_FEED: u8 = 0x0A;
-    const VERTICAL_TAB_CODE: u8 = 0x0B;
+    const VERTICAL_TAB: u8 = 0x0B;
     const FORM_FEED: u8 = 0x0C;
     const CARRIAGE_RETURN: u8 = 0x0D;
     const SHIFT_OUT: u8 = 0x0E;
@@ -615,7 +613,7 @@ impl Pc8023 {
     fn default_format(length: FormLength) -> Vec<u8> {
         let line = |index| match index {
             0 => Self::TOP,
-            _ if index % 6 == 0 => Self::VERTICAL_TAB,
+            _ if index % 6 == 0 => Self::VERTICAL_TAB_CHANNEL,
             _ => 0,
         };
         (0..length as usize).map(line).collect()
@@ -875,8 +873,8 @@ impl Pc8023 {
                 }
             }
             Self::LINE_FEED => self.read_feed(|printer| printer.feed_lines(1)),
-            Self::VERTICAL_TAB_CODE => {
-                self.read_feed(|printer| printer.feed_to_channel(Self::VERTICAL_TAB))
+            Self::VERTICAL_TAB => {
+                self.read_feed(|printer| printer.feed_to_channel(Self::VERTICAL_TAB_CHANNEL))
             }
             Self::FORM_FEED => self.read_feed(Self::feed_to_top),
             // The cancel code only exists where a line waits to be printed.
@@ -907,7 +905,7 @@ impl Pc8023 {
             }
             // The backspace only exists in the incremental mode, and does nothing at the home position.
             Self::BACKSPACE if self.is_incremental => {
-                let width = self.blank(Shape::Character(b' ')).width();
+                let width = self.mark(Shape::Character(b' ')).width();
                 if self.x >= self.margin + width {
                     self.x -= width;
                 }
@@ -1129,9 +1127,9 @@ impl Pc8023 {
     }
 
     /// Returns a mark of the given shape at the current position, in the current modes.
-    fn blank(&self, shape: Shape) -> Mark {
+    fn mark(&self, shape: Shape) -> Mark {
         let is_proportional = self.pitch == Pitch::Proportional
-            && matches!(shape, Shape::Character(font::FIRST..=Self::LAST_PROPORTIONAL));
+            && matches!(shape, Shape::Character(code) if font::PROPORTIONAL_CODES.contains(&code));
         let dot_width = match shape {
             Shape::Character(_) if !is_proportional => self.fixed_pitch().dot_width(),
             _ => self.pitch.dot_width(),
@@ -1158,7 +1156,7 @@ impl Pc8023 {
     /// The manual says that images cannot be printed in the incremental mode, nor in the elite and condensed pitches
     /// (pp. 18, 47), but a printer that was tried prints them (Apple Users, pp. 15-16, 30).
     fn print(&mut self, shape: Shape) {
-        let mut mark = self.blank(shape);
+        let mut mark = self.mark(shape);
         let width = mark.width();
         if self.is_incremental {
             // Characters that do not fit are printed at the end of the line, over one another (p. 47).
