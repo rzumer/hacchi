@@ -8,8 +8,9 @@
 /// - the underline and the overline last until they are reset, or until the end of the row
 /// - the others last until they are reset, including over the following rows
 ///
-/// The last point was confirmed by Koichi Yasuoka from row to row on a PC-8001, and by okuyam2y from frame to frame
-/// on a PC-8801FH (PC88_MiSTer #229). M88 agrees, but CSCP starts every frame with white characters.
+/// The last point was confirmed by Koichi Yasuoka from row to row on a PC-8001, by okuyam2y from frame to frame on
+/// a PC-8801FH (PC88_MiSTer #229), and by Akira Kawamata in both cases on a PC-8801mkIISR. M88 agrees, but CSCP starts
+/// every frame with white characters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Attributes {
@@ -28,8 +29,12 @@ pub(crate) struct Attributes {
 impl Attributes {
     /// Sets attributes from the code of a character attribute.
     ///
-    /// The codes are described by Enri and Monthly Micom (February 1981). They only disagree on the order of colors,
-    /// which the latter swaps. That of Enri matches the PC-8001 schematic, where LC3, LC2 and LC1 lead to G, R and B.
+    /// The codes are described by Enri and Monthly Micom (February 1981, pp. 165-168), which disagree on two points:
+    /// - Bits 7 to 5 of color codes are green, red and blue to Enri. This matches the PC-8001 schematic, where LC3, LC2
+    ///   and LC1 lead to G, R and B. To Monthly Micom and Interface (pp. 116-117), they are blue, green and red, which
+    ///   must be the names that NEC intended for these pins.
+    /// - Bit 3 of monochrome codes is 0 to Enri, but the highlight to Monthly Micom and Interface. The latter must be
+    ///   right, since no other attribute would activate HLGT.
     pub fn apply(&mut self, code: u8, color: bool) {
         let bit = |n: u8| code >> n & 1 != 0;
 
@@ -81,8 +86,12 @@ impl Default for Attributes {
 
 /// A special control character, which takes the place of an attribute.
 ///
-/// It is identified by its column, 60h or E0h according to Enri. okuyam2y observed on a PC-8801FH that any column with
-/// bits 6-4 equal to 110 works, but only in the last attribute of a row. M88 only checks the last attribute as well.
+/// It is identified by its column, 60h or E0h according to Enri, which Monthly Micom (February 1981, p. 168) advises
+/// against for unused attributes. okuyam2y observed on a PC-8801FH that any column with bits 6-4 equal to 110 works,
+/// but only in the last attribute of a row. M88 only checks the last attribute as well.
+///
+/// The bits of its code come from Enri. okuyam2y confirmed the effect of bit 0, alone or along with bit 1 (PC88_MiSTer
+/// #273). That of bit 1 alone is less certain: the author of "PC-8801 Programing" saw the screen flicker instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct SpecialControl {

@@ -5,26 +5,35 @@
 //!
 //! # Sources
 //!
-//! No complete manual was found, so this implementation combines several sources, which comments refer to by name:
+//! NEC's manual (µPD3301プログラマブルCRTコントローラ) was not found, so this implementation combines several sources,
+//! which comments refer to by name:
 //! - The data sheet: pp. 467-473 of the 1981 NEC Microcomputer Catalog, which has pins, blocks and waveforms,
 //!   but no description of commands. That of the 1980 catalog is identical.
 //! - Enri: a description of commands, parameters, status bits and attributes that seems to come from an NEC manual
-//!   (<http://www43.tok2.com/home/cmpslv/Pc80/Pccrt.htm>).
+//!   (<http://cmpslv3.stars.ne.jp/Pc80/Pccrt.htm>).
 //! - The technical memo: the command reference of the "PC-8801mkIISR Technical Memo" (ASCII, 1985, pp. 80-85),
-//!   which agrees with Enri and adds a few details. ASCII (February 1986, pp. 177-179) prints the same text,
+//!   which agrees with Enri and adds a few details. ASCII (February 1986, pp. 177-179) rewords the same reference,
 //!   with a note on the cursor.
 //! - The LSI handbook: the 1997 edition of "マイコン周辺LSI規格表" (CQ Publishing, pp. 120-121), which describes
 //!   the function of each pin.
 //! - Monthly Micom (月刊マイコン): articles from January 1981 (pp. 128-130 and 174-179) and February 1981 (pp. 164-170)
 //!   on the PC-8001, which cover initialization, the light pen and attributes.
+//! - Interface (インターフェース, June 1981, pp. 110-121): an article on the PC-8001 that repeats what NEC says of the
+//!   pins and of the attributes. It could only be read through the text search of the National Diet Library
+//!   (<https://dl.ndl.go.jp/pid/3275360>).
 //! - The PC-8001 schematic.
 //! - okuyam2y: measurements on a PC-8801FH and a PC-8801MA2, documented in pull requests of the MiSTer PC-8801 core
 //!   (<https://github.com/MiSTer-devel/PC88_MiSTer>, notably #229, #265, #271, #273, #274, #276, #278, #280 and #292).
 //! - Koichi Yasuoka: an article on attributes, based on experiments on a PC-8001
 //!   (<https://qiita.com/KoichiYasuoka/items/69aeafa278a5d348b012>).
+//! - Akira Kawamata: a book on attributes, based on experiments on a PC-8801mkIISR in N-BASIC mode
+//!   (PC-8001におけるμPD3301のビックリドッキリな振る舞い, 2019).
 //! - "PC-8801 Programing - VRAM Information": experiments on the PC-8801
 //!   (<http://mydocuments.g2.xrea.com/html/p8/vraminfo.html>).
-//! - The data sheet of the Intel 8275, a closely related chip. It is only used to fill gaps.
+//! - The data sheet of the Intel 8275. The chip was reverse engineered from it, according to Tetsuji Oguchi, a former
+//!   engineer of NEC
+//!   (<https://www.oguchi-rd.com/PC8001/8275%20vs%203301%20Comparison/8275%20vs%203301%20Comparison.pdf>). The data
+//!   sheet is only used to fill gaps.
 //! - The emulators M88 (cisc), CSCP (Toshiya Takeda) and MAME.
 //!
 //! The PC-8001 has a µPD3301D, where the letter stands for the ceramic package of the original chip. The technical
@@ -106,6 +115,9 @@ struct Events {
 }
 
 /// The interrupt sources that are disabled by the SET INTERRUPT MASK command.
+///
+/// They do not set their status flag either, since N and E report that INT became active (technical memo, p. 85). The
+/// author of "PC-8801 Programing" never read them as 1 while they were masked.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct InterruptMask {
@@ -270,8 +282,8 @@ impl Upd3301 {
     /// Begins a read, and returns the status register (A0 high) or a parameter (A0 low). The chip outputs it for as
     /// long as it is selected and RD is active.
     ///
-    /// This does not change anything by itself: [`Self::end_read`] moves on to the next parameter once the read is over.
-    /// Reading the status register does not have any effect, unlike on the Intel 8275.
+    /// This does not change anything by itself: [`Self::end_read`] moves on to the next parameter once the read is
+    /// over. Reading the status register does not have any effect, unlike on the Intel 8275.
     pub fn start_read(&self, address: u8) -> u8 {
         if address & 1 != 0 {
             return self.status();
@@ -288,9 +300,9 @@ impl Upd3301 {
 
     /// Completes a read, when RD or CS becomes inactive.
     ///
-    /// NEC does not specify when the chip moves on to the next parameter. It is assumed to wait for the end of the read,
-    /// since the value would otherwise change while the CPU reads it. This is also when the 8257 toggles its first/last
-    /// flip-flop, and when the 8275 resets its interrupt request after its status is read (Intel).
+    /// NEC does not specify when the chip moves on to the next parameter. It is assumed to wait for the end of the
+    /// read, since the value would otherwise change while the CPU reads it. This is also when the 8257 toggles its
+    /// first/last flip-flop, and when the 8275 resets its interrupt request after its status is read (Intel).
     pub fn end_read(&mut self, address: u8) {
         if address & 1 != 0 {
             return;
@@ -412,10 +424,12 @@ impl Upd3301 {
             // START DISPLAY
             0b001 => {
                 // It is the only command that resets the underrun flag according to Enri, who explicitly excludes it
-                // from the effects of RESET. okuyam2y mentions that it lasts "until a CRTC reset or start command".
+                // from the effects of RESET. okuyam2y mentions that it lasts "until a CRTC reset or start command", but
+                // not whether RESET was tried on its own.
                 self.events.underrun = false;
                 self.reverse_screen = command & 1 != 0;
-                // The command is assumed not to disturb a display which is already running.
+                // The command does not disturb a display that is already running: software sends it at any time to
+                // reverse the screen of the PC-8001, or to restore it (Monthly Micom, January 1981, p. 129).
                 if self.display == Display::Stopped {
                     self.display = Display::Starting;
                 }
@@ -460,6 +474,11 @@ impl Upd3301 {
     /// It is then held for as long as LP is set (Monthly Micom, January 1981, p. 128), so a new signal cannot replace
     /// it before the CPU has read both coordinates. The row recorded during the vertical retrace is not documented. The
     /// one of the internal counter, which starts over, is used.
+    ///
+    /// On a real machine, the signal is verified twice to prevent mistakes (日本電気技報, October 1980, pp. 67-69), and
+    /// the column is at least 4 characters too high, due to delays in the light pen and in the "internal processing"
+    /// (Monthly Micom, January 1981, p. 130). Neither is described any further, so the position is recorded on the
+    /// first edge, without any delay.
     fn sample_light_pen(&mut self, level: bool) {
         if level && !self.light_pen.level && !self.events.light_pen {
             self.light_pen.column =
@@ -512,9 +531,10 @@ impl Upd3301 {
         if is_last_row {
             // On a PC-8801FH, no row is transferred between the command that starts the display and this request, and
             // the last row is the only one to appear on that frame (okuyam2y, PC88_MiSTer #265 and #271). It was seen
-            // to hold the same contents as the row being transferred, for a reason that is not known. Here, it shows
-            // what was left in the row buffer. This amounts to the same thing when 25 rows are restarted during the
-            // vertical retrace, since the number of swaps is odd, but not in general.
+            // to hold the same contents as the row being transferred, for a reason that is not known. 内藤時浩 noticed
+            // a ghost at the bottom left of the screen of a PC-8001 as well. Here, the row shows what was left in the
+            // row buffer. This amounts to the same thing when 25 rows are restarted during the vertical retrace, since
+            // the number of swaps is odd, but not in general: 20 rows end with the previous last row.
             if self.display == Display::Starting {
                 self.display = Display::Running;
             }
@@ -576,8 +596,9 @@ impl Upd3301 {
 
         // In the non-transparent mode, attribute codes are distinguished from characters by bit 7, and occupy a
         // position on the screen, where VSP is active (LSI handbook). They are assumed to affect the characters that
-        // follow, like visible field attributes on the Intel 8275. CSCP looks for them at odd columns instead,
-        // without any known justification.
+        // follow, like visible field attributes on the Intel 8275. CSCP only looks for them at odd columns, where
+        // software can hide them when the machine displays 40 characters per row (PC-Techknow 8801mkII, p. 91). The
+        // chip has no such mode.
         let is_attribute = self.format.non_transparent && cell.character & 0x80 != 0;
 
         let attributes = &self.attributes;
@@ -587,8 +608,8 @@ impl Upd3301 {
             csr: self.is_cursor_active(column, line, row),
             rvv: attributes.reverse != self.reverse_screen,
             vsp: attributes.secret || attributes.blink && self.blink_phase() == 0 || is_attribute,
-            // The vertical line is assigned to SL0 by elimination. It does not work on the PC-8001 due to the lack of
-            // an external circuit (Monthly Micom, February 1981), and SL0 is the only unused video output besides HLGT.
+            // The vertical line is output on SL0 (LSI handbook, p. 121). The PC-8001 has no circuit for this pin nor
+            // for HLGT, so both attributes have no effect there (Monthly Micom, February 1981, p. 165).
             sl0: attributes.vertical_line,
             // The overline appears on the first line of a row and the underline on the last one, regardless of their
             // number (okuyam2y, PC88_MiSTer #98, #269 and #278).
@@ -607,7 +628,7 @@ impl Upd3301 {
     /// Returns the current phase of the attribute blinking period, from 0 to 3.
     ///
     /// Blinking characters are hidden during 1 phase out of 4, and the blinking cursor during 1 phase out of 2
-    /// (Enri). Which phases is not documented, and can only be told from whether the cursor and the characters
+    /// (Enri). Which phases these are is not documented, and only shows in whether the cursor and the characters
     /// disappear together. They do here, as in M88: both are hidden in the first phase, and the cursor in the third
     /// one as well.
     fn blink_phase(&self) -> u8 {
@@ -616,9 +637,9 @@ impl Upd3301 {
 
     /// Returns whether the cursor is visible on a line of the given character.
     ///
-    /// The data sheet states that CSR depends on the cursor address and blinking, but that RVV is based on attribute
-    /// codes. The block cursor must therefore be output on CSR as well, unlike the one of the Intel 8275,
-    /// even though Enri names it a reverse block.
+    /// The block cursor is output on CSR like the underline cursor, unlike the one of the Intel 8275, even though Enri
+    /// names it a reverse block: the format of the cursor determines the mode of CSR, and RVV only depends on the START
+    /// DISPLAY command and on the reverse attribute (LSI handbook, p. 121).
     fn is_cursor_active(&self, column: u8, line: u8, row: u8) -> bool {
         // The position of the underline cursor is unknown. It is assumed to be the same as that of the underline
         // attribute.

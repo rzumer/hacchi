@@ -1,15 +1,17 @@
 //! DMA requests, which fill one row buffer while the other is displayed.
 //!
-//! This module holds everything that determines when bytes are requested, since none of it is specified by the
-//! documents found so far. The data sheet only states that a row is transferred while the previous one is displayed,
-//! and shows that DRQ drops when DACK becomes active and rises when it becomes inactive. The rest is inferred from
-//! observations of the PC-8801FH and PC-8801MA2 by okuyam2y, and has not been verified on a PC-8001.
+//! This module holds the timing of the requests within a row, whereas the parent module decides which rows are
+//! transferred. The data sheet only states that a row is transferred while the previous one is displayed, and shows
+//! that DRQ drops when DACK becomes active and rises when it becomes inactive. The rest is inferred from observations
+//! of the PC-8801FH and PC-8801MA2 by okuyam2y, and has not been verified on a PC-8001. Interface (pp. 112-113) shows
+//! its bus requests on an oscilloscope, but these pictures are not accessible online.
 //!
 //! The first row of a frame is transferred while the last row of the previous frame is displayed, so that there is no
 //! transfer during the vertical retrace. okuyam2y observed it through the channel address on a PC-8801FH (PC88_MiSTer
 //! #265), and the author of "PC-8801 Programing" through the UPDATE flag of the DMA controller, which is cleared by the
-//! first transfer of a frame, and was never found to be set during the vertical retrace. N-BASIC also relies on the
-//! absence of transfers at the beginning of the vertical retrace on the PC-8001, where it writes the cursor position.
+//! first transfer of a frame, and was never found to be set during the vertical retrace. Akira Kawamata found the flag
+//! too short to be polled with the INP function of N-BASIC. N-BASIC also relies on the absence of transfers at the
+//! beginning of the vertical retrace on the PC-8001, where it writes the cursor position.
 //! 内藤時浩 found that the picture is shifted by about a row on the PC-8001 if software changes the address without
 //! stopping the DMA controller (<https://codeknowledge.livedoor.blog/archives/15456428.html>), which this explains.
 //! This differs from the Intel 8275, which waits for the last row of the vertical retrace, and from CSCP and MAME,
@@ -63,11 +65,12 @@ impl Transfer {
     ///
     /// The waveform of the data sheet shows one request per byte, which must be the character mode, as it is described
     /// by Enri to transfer bytes one at a time. The next request then immediately follows the acknowledge cycle.
-    /// This is consistent with the behavior of a PC-8801MA2, where the CPU runs between the bytes, with at least 7 clocks
-    /// of the DMA controller from one request to the next (okuyam2y, PC88_MiSTer #292).
+    /// This is consistent with the behavior of a PC-8801MA2, where the CPU runs between the bytes, with at least
+    /// 7 clocks of the DMA controller from one request to the next (okuyam2y, PC88_MiSTer #292).
     ///
     /// In burst mode, all the bytes of a row are transferred at once. The request is assumed to be held until the last
-    /// byte is acknowledged, in the manner that the µPD8257 expects for consecutive transfers.
+    /// byte is acknowledged, in the manner that the µPD8257 expects for consecutive transfers. The PC-8801 must not use
+    /// this mode (technical memo, p. 81). The author of "PC-8801 Programing" saw no text in it, for an unknown reason.
     pub fn is_requested(&self, dack: bool) -> bool {
         let is_last = self.received + 1 == self.length;
         self.delay == 0 && !(dack && (self.mode == DmaMode::Character || is_last))
