@@ -544,12 +544,7 @@ impl Board {
         };
         if let Some(mk2) = &mut self.mk2 {
             // The graphics mode changes from the current dot.
-            self.video.display_elapsed_dots(
-                &self.crtc,
-                self.pcg.as_deref(),
-                Some(&mk2.graphics),
-                &mut self.monitor,
-            );
+            self.video.display_elapsed_dots(Some(&mk2.graphics), &mut self.monitor);
             mk2.write_port(address, data);
         }
         match Port::new(address, is_mk2) {
@@ -624,13 +619,7 @@ impl Board {
             is_synchronizing: self.control & control::CHARACTER_CLOCK_SYNC != 0,
         };
         let graphics = self.mk2.as_ref().map(|mk2| &mk2.graphics);
-        self.video.set_settings(
-            settings,
-            &self.crtc,
-            self.pcg.as_deref(),
-            graphics,
-            &mut self.monitor,
-        );
+        self.video.set_settings(settings, graphics, &mut self.monitor);
     }
 
     /// Returns the value that the memory of the board outputs at the given address.
