@@ -15,8 +15,9 @@
 //!   Data Book, p. 311): the first cycle of a half period takes 1 or 3 from it, as from any odd count, and the counter
 //!   goes past 0. The older versions are assumed to do the same. Oki also says that the rate generator cannot count 1,
 //!   and its output stays high here.
-//! - The first of the two bytes of a count has no effect until the second one is written, except that it stops the
-//!   counter in mode 0.
+//! - The first of the two bytes of a count has no effect until the second one is written, except in the modes that
+//!   software triggers. It stops the counter in mode 0 (p. 1-310), and in mode 4 according to NEC, which says that
+//!   counting is inhibited while new data is loaded (1981 Microcomputer Catalog, p. 607).
 //! - Reading a counter while it runs, without latching its count first, gives its current value. The data sheet warns
 //!   that this is not reliable.
 //!
@@ -139,8 +140,9 @@ impl Counter {
     /// Returns whether the counter counts, given the last level of the gate that the clock has taken.
     fn is_counting(&self) -> bool {
         let is_gated = !matches!(self.mode, Mode::OneShot | Mode::HardwareTriggeredStrobe);
-        // The first byte of a count stops the counter in mode 0.
-        let is_stopped = self.mode == Mode::InterruptOnTerminalCount && self.low_byte.is_some();
+        // A new count stops the counter in the modes that software triggers, from its first byte until it is loaded.
+        let is_stopped =
+            !self.is_triggered_by_gate() && (self.low_byte.is_some() || self.is_load_requested);
         self.is_loaded && (self.sampled_gate || !is_gated) && !is_stopped
     }
 
@@ -425,17 +427,6 @@ mod tests {
         assert_eq!("LLLH", outputs(&mut timer, 4));
     }
 
-    /// The first byte of a count stops the counter, and the second one starts it again (p. 1-310).
-    #[test]
-    fn interrupt_on_terminal_count_rewritten() {
-        let mut timer = timer(0, 4);
-        outputs(&mut timer, 3);
-        timer.write(0, 2);
-        assert_eq!("LLLLL", outputs(&mut timer, 5));
-        timer.write(0, 0);
-        assert_eq!("LLH", outputs(&mut timer, 3));
-    }
-
     /// The gate triggers a pulse as long as the count, and extends it if it rises again (p. 1-312).
     #[test]
     fn one_shot() {
@@ -532,6 +523,31 @@ mod tests {
         assert_eq!("HHH", outputs(&mut timer, 3));
         timer.set_gate(0, true);
         assert_eq!("HHHLH", outputs(&mut timer, 5));
+    }
+
+    /// In the modes that software triggers, the first byte of a count stops the counter, and the second one starts it
+    /// again (p. 1-310). The previous count does not change the output anymore, even if it was about to end.
+    #[test]
+    fn rewritten_count() {
+        for mode in [0, 4] {
+            for edges in 0..20 {
+                let mut timer = timer(mode, 4);
+                for _ in 0..edges {
+                    timer.run(0, 1);
+                }
+                timer.write(0, 3);
+                // A strobe that has already begun still ends.
+                outputs(&mut timer, 4);
+                let is_over = edges >= 2 * (1 + 4);
+                assert_eq!(mode == 4 || is_over, timer.output(0), "mode {mode}, {edges} edges");
+
+                timer.write(0, 0);
+                assert_eq!(mode == 4, timer.output(0));
+                let load = if edges % 2 == 0 { 2 } else { 3 };
+                assert_eq!(load + 2 * 3, timer.run(0, u64::MAX), "mode {mode}, {edges} edges");
+                assert_eq!(mode == 0, timer.output(0));
+            }
+        }
     }
 
     /// The gate triggers the count, and starts it again if it rises before the end (p. 1-312).
