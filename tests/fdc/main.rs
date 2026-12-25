@@ -4,8 +4,8 @@ use hacchi::fdc::{DriveSet, Upd765a};
 /// The frequency of the clock of the controller and of the drives.
 const CLOCK: u64 = 4_000_000;
 
-/// Two drives, as on the PC-8031-2W. Units 2 and 3 are empty.
-struct TestDrives([Drive; 2]);
+/// Two drives, as on the PC-8031-2W, with a switch for their READY signals. Units 2 and 3 are empty.
+struct TestDrives([Drive; 2], bool);
 
 impl TestDrives {
     fn drive(&self, unit: u8) -> Option<&Drive> {
@@ -15,7 +15,7 @@ impl TestDrives {
 
 impl DriveSet for TestDrives {
     fn is_ready(&self, unit: u8) -> bool {
-        self.drive(unit).is_some_and(Drive::is_ready)
+        self.1 && self.drive(unit).is_some_and(Drive::is_ready)
     }
     fn index(&self, unit: u8) -> bool {
         self.drive(unit).is_some_and(Drive::index)
@@ -95,7 +95,7 @@ impl System {
     /// Returns a controller with a disk in the first drive, whose motor is on, and the values of Specify of the
     /// PC-8031-2W: a step rate of 3, a head unload time of 10, a head load time of 12, without DMA.
     fn new() -> Self {
-        let mut drives = TestDrives([Drive::new(CLOCK, 2), Drive::new(CLOCK, 2)]);
+        let mut drives = TestDrives([Drive::new(CLOCK, 2), Drive::new(CLOCK, 2)], true);
         drives.0[0].insert(disk());
         drives.0[0].set_motor(true);
         let mut system = System { fdc: Upd765a::default(), drives, clocks: 0 };
@@ -526,6 +526,40 @@ fn seek_not_ready() {
     system.run_until(0.1, |system| system.drives.0[0].cylinder() == 1);
     system.drives.0[0].set_motor(false);
     assert_eq!(vec![0x78, 0], system.sense_interrupt());
+}
+
+/// A drive that stops being ready ends a command with NR while the controller looks for a sector, but not within the
+/// last one (Kevin Thacker, `fdc_read`, d_rc, d_1st_rc and d_data_rc; `fdc_write`, d_rc). A format that waits for the
+/// index hole after its sectors is taken to end too.
+#[test]
+fn ready_lost_during_command() {
+    for (command, count, result) in [
+        (&[0x46, 0x00, 0, 0, 1, 1, 9, 0x20, 0xFF][..], 0, [0x48, 0x00, 0x00, 0, 0, 1, 1]),
+        (&[0x46, 0x00, 0, 0, 1, 1, 9, 0x20, 0xFF], 512, [0x48, 0x00, 0x00, 0, 0, 3, 1]),
+        (&[0x46, 0x00, 0, 0, 1, 1, 2, 0x20, 0xFF], 512, [0x40, 0x80, 0x00, 0, 0, 2, 1]),
+        (&[0x45, 0x00, 0, 0, 1, 1, 9, 0x20, 0xFF], 512, [0x48, 0x00, 0x00, 0, 0, 3, 1]),
+        (&[0x4D, 0x00, 1, 2, 0x33, 0xE5], 8, [0x48, 0x00, 0x00, 0, 2, 2, 1]),
+    ] {
+        let mut system = System::new();
+        system.ready();
+        system.command(command);
+        system.run_until(1.0, |system| system.fdc.status() & 0x20 != 0);
+        // A format takes the IDs of its two sectors.
+        for byte in [0, 0, 1, 1, 0, 0, 2, 1].into_iter().cycle().take(count) {
+            system.run_until(1.0, |system| system.fdc.status() & 0xA0 == 0xA0);
+            if system.fdc.status() & 0x40 != 0 {
+                system.fdc.read_data();
+            } else {
+                system.fdc.write_data(byte);
+            }
+            system.tick();
+        }
+        system.drives.1 = false;
+        assert_eq!(result, *system.result(), "{command:02X?}");
+        // The change is not reported again.
+        system.command(&[0x08]);
+        assert_eq!(vec![0x80], system.result());
+    }
 }
 
 /// Read Data without TC ends after the last sector with EN, and the ID register stays on it.

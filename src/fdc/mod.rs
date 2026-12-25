@@ -45,6 +45,8 @@
 //!   controller may miss them.
 //! - The unit select outputs during Sense Drive Status, which selects its drive for a few µs (NEC, Application Note 8,
 //!   fig. 11).
+//! - The bytes that a real controller goes on reading if the disk stops in the middle of a field, since a
+//!   [`crate::disk::Drive`] stops at once. The command then has no end.
 
 use crate::disk::{Density, TrackByte};
 use execution::{Execution, Output, Stage};

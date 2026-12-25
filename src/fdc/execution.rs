@@ -249,6 +249,24 @@ impl Upd765a {
             _ => {}
         }
 
+        // A drive that stops being ready ends the command with NR while the controller looks for a sector, but not
+        // within a data field (Kevin Thacker, `fdc_read`, d_rc and d_data_rc), and Read ID goes on without an end
+        // (`fdc_gen`, read_id_rc). A command that waits for the index hole is taken to end too.
+        let is_searching = match &execution.stage {
+            Stage::Data { .. } => false,
+            // Format waits for the index hole after its last sector.
+            Stage::Writing { bytes, done } => {
+                execution.command == Command::Format && *done >= bytes.len()
+            }
+            _ => execution.command != Command::ReadId,
+        };
+        if is_searching && !drives.is_ready(execution.unit) {
+            self.ready[usize::from(execution.unit)] = false;
+            execution.st0 |= st0::ABNORMAL | st0::NR;
+            self.finish(execution, 0);
+            return;
+        }
+
         let index = drives.index(execution.unit);
         if index && !execution.was_index && !self.on_index(&mut execution, drives) {
             return;
