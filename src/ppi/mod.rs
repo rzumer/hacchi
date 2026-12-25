@@ -159,10 +159,7 @@ mod mode {
 /// An Intel 8255A or NEC µPD8255A.
 ///
 /// The CPU accesses it through [`Self::follow_bus`], which finds the edges of RD and WR while the chip is selected, and
-/// [`Self::read`], which gives the value on the data bus for as long as RD is active. Each edge also has a method of
-/// its own, with the address on A0 and A1. Read cycles go through [`Self::start_read`] and [`Self::end_read`], and
-/// write cycles through [`Self::start_write`] and [`Self::write`], which takes the data on the rising edge of WR
-/// (Intel, p. 1-69).
+/// [`Self::read`], which gives the value on the data bus for as long as RD is active.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct I8255 {
@@ -177,8 +174,8 @@ pub struct I8255 {
     ibf: [bool; 2],
     obf: [bool; 2],
     /// The ports that are being read or written, while RD or WR is active.
-    reading: Option<u8>,
-    writing: Option<u8>,
+    reading: Option<usize>,
+    writing: Option<usize>,
     /// What the chip drives on the pins of the ports.
     outputs: [PortOutputs; 3],
 }
@@ -186,7 +183,7 @@ pub struct I8255 {
 impl Default for I8255 {
     /// Returns a chip that was just reset. The peripherals drive every pin high until they are told otherwise.
     fn default() -> Self {
-        let mut chip = Self {
+        Self {
             mode: mode::RESET,
             latches: [0; 3],
             input_latches: [0; 2],
@@ -196,41 +193,60 @@ impl Default for I8255 {
             reading: None,
             writing: None,
             outputs: [PortOutputs::default(); 3],
-        };
-        chip.reset();
-        chip
+        }
     }
 }
 
 impl I8255 {
     /// Resets the chip, which puts both groups in mode 0 with every port as an input (Intel, p. 1-54).
     pub fn reset(&mut self) {
-        self.reading = None;
-        self.writing = None;
-        self.set_mode(mode::RESET);
+        *self = Self { input_latches: self.input_latches, pins: self.pins, ..Self::default() };
     }
 
     /// Follows the read and write cycles of the bus from an edge of the clock of the processor to the next: a read
-    /// begins and ends with RD, and a write takes its data at the end of WR.
+    /// begins and ends with RD, and a write takes its data at the end of WR (Intel, p. 1-69).
     pub fn follow_bus(&mut self, now: Access, previous: Access) {
+        if (now.is_read, now.is_write) == (previous.is_read, previous.is_write) {
+            return;
+        }
+        let port = |access: Access| usize::from(access.address & 0b11);
+        self.reading = now.is_read.then(|| port(now));
+        self.writing = now.is_write.then(|| port(now));
+
+        // The rising edge of RD resets IBF (Intel, p. 1-60), which is only set for the input of a handshake.
         if previous.is_read && !now.is_read {
-            self.end_read(previous.address);
+            if let Some(ibf) = self.ibf.get_mut(port(previous)) {
+                *ibf = false;
+            }
         }
         if previous.is_write && !now.is_write {
-            self.write(previous.address, previous.data);
+            self.write(port(previous), previous.data);
         }
-        if now.is_read && !previous.is_read {
-            self.start_read(now.address);
-        }
-        if now.is_write && !previous.is_write {
-            self.start_write(now.address);
-        }
+        self.update();
     }
 
-    /// Begins a read cycle, on the falling edge of RD.
-    pub fn start_read(&mut self, address: u8) {
-        self.reading = Some(address & 0b11);
-        self.update();
+    /// Writes a port or the control register.
+    fn write(&mut self, address: usize, value: u8) {
+        match address {
+            port @ (0 | 1) => {
+                self.latches[port] = value;
+                // The rising edge of WR sets OBF (Intel, p. 1-61), which only matters for the output of a handshake.
+                self.obf[port] = true;
+            }
+            2 => self.latches[2] = value,
+            _ if value & mode::SET != 0 => {
+                self.mode = value;
+                self.latches = [0; 3];
+                self.ibf = [false; 2];
+                self.obf = [false; 2];
+            }
+            _ => {
+                // Bit set/reset: bits 1 to 3 select a bit of port C, and bit 0 is its new value (Intel, p. 1-56).
+                let bit = 1 << (value >> 1 & 0b111);
+                self.latches[2] =
+                    if value & 1 != 0 { self.latches[2] | bit } else { self.latches[2] & !bit };
+            }
+        }
     }
 
     /// Returns the value that the chip drives on the data bus during a read cycle. Inputs are not latched in mode 0,
@@ -242,46 +258,6 @@ impl I8255 {
             2 => Some(self.read_port_c()),
             _ => None,
         }
-    }
-
-    /// Ends a read cycle, on the rising edge of RD, which resets IBF if it read the input latch of a port.
-    pub fn end_read(&mut self, address: u8) {
-        self.reading = None;
-        let port = usize::from(address & 0b11);
-        if port < 2 && self.group(port).is_some_and(|group| group.input.is_some()) {
-            self.ibf[port] = false;
-        }
-        self.update();
-    }
-
-    /// Begins a write cycle, on the falling edge of WR.
-    pub fn start_write(&mut self, address: u8) {
-        self.writing = Some(address & 0b11);
-        self.update();
-    }
-
-    /// Ends a write cycle, on the rising edge of WR, with the value on the data bus.
-    pub fn write(&mut self, address: u8, value: u8) {
-        self.writing = None;
-        match address & 0b11 {
-            port @ (0 | 1) => {
-                let port = usize::from(port);
-                self.latches[port] = value;
-                // OBF is set by the rising edge of WR (Intel, p. 1-61).
-                if self.group(port).is_some_and(|group| group.output.is_some()) {
-                    self.obf[port] = true;
-                }
-            }
-            2 => self.latches[2] = value,
-            _ if value & mode::SET != 0 => self.set_mode(value),
-            _ => {
-                // Bit set/reset: bits 1 to 3 select a bit of port C, and bit 0 is its new value (Intel, p. 1-56).
-                let bit = 1 << (value >> 1 & 0b111);
-                self.latches[2] =
-                    if value & 1 != 0 { self.latches[2] | bit } else { self.latches[2] & !bit };
-            }
-        }
-        self.update();
     }
 
     /// Sets the levels that the peripherals drive on the pins of a port, with `1` for high. Those of the pins that the
@@ -327,14 +303,6 @@ impl I8255 {
         PortOutputs { levels: levels & driven, driven }
     }
 
-    fn set_mode(&mut self, value: u8) {
-        self.mode = value;
-        self.latches = [0; 3];
-        self.ibf = [false; 2];
-        self.obf = [false; 2];
-        self.update();
-    }
-
     /// Returns whether port A (0) or B (1) is an input, which has no meaning for port A in mode 2.
     fn is_input(&self, port: usize) -> bool {
         self.mode & [mode::PORT_A_INPUT, mode::PORT_B_INPUT][port] != 0
@@ -377,7 +345,7 @@ impl I8255 {
 
     /// Returns the INTR output of a group.
     fn intr(&self, group: &Group) -> bool {
-        let port = Some(group.port as u8);
+        let port = Some(group.port);
         let is_input_full = group.input.is_some_and(|handshake| {
             self.ibf[group.port] && self.is_high(handshake.strobe) && self.reading != port
         });
