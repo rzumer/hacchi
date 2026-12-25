@@ -12,7 +12,7 @@ const DATA_MARK_WINDOW: usize = 43;
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) enum Stage {
     /// Waiting for the head to load, for the given number of cycles of the timer and then clock periods.
-    HeadLoad { periods: u32, clocks: u32 },
+    HeadLoad { cycles: u32, clocks: u32 },
     /// Waiting for the index hole, before a format or a track read.
     Index,
     /// Looking for an ID address mark, after the given number of A1 bytes with a missing clock.
@@ -51,41 +51,42 @@ pub(super) enum Output {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Execution {
-    pub(super) command: Command,
-    pub(super) unit: u8,
-    pub(super) head: u8,
-    pub(super) density: Density,
-    pub(super) is_multitrack: bool,
-    pub(super) is_skipping: bool,
+    command: Command,
+    unit: u8,
+    head: u8,
+    density: Density,
+    is_multitrack: bool,
+    is_skipping: bool,
     /// The ID register, which holds the sector to look for: C, H, R and N.
-    pub(super) id: [u8; 4],
+    id: [u8; 4],
     /// The last parameters: EOT, GPL and DTL, or SC, GPL and D for Format, or EOT, GPL and STP for Scan.
-    pub(super) parameters: [u8; 3],
+    parameters: [u8; 3],
     st0: u8,
     st1: u8,
     st2: u8,
     pub(super) stage: Stage,
     /// The index pulses seen since the format or the search for the current sector began, and the last level of the
     /// pulse.
-    pub(super) index_pulses: u8,
-    pub(super) was_index: bool,
+    index_pulses: u8,
+    was_index: bool,
     /// The position of the last cell that was processed on the track, and within a byte. The latter gives the alignment
     /// of the bytes.
-    pub(super) position: Option<usize>,
-    pub(super) cell: usize,
+    position: Option<usize>,
+    cell: usize,
     /// The bytes of the field that is being read or written, for its CRC.
-    pub(super) field: Vec<u8>,
+    field: Vec<u8>,
     /// Whether the last byte that the controller gave or asked for is still waiting for the processor.
     pub(super) is_waiting: bool,
     /// Whether the transfer has ended, with TC or an overrun.
     pub(super) has_ended: bool,
     /// Whether an ID address mark was found since the search for the current sector began.
-    pub(super) has_found_id: bool,
+    has_found_id: bool,
     /// Whether the data address mark of the current sector is not the one that the command reads, which ends it after
     /// the sector (control mark).
-    pub(super) is_control_mark: bool,
+    is_control_mark: bool,
     /// Whether the data of the last sector that a scan compared meets its condition so far, and whether it is equal.
-    pub(super) scan: (bool, bool),
+    is_scan_met: bool,
+    is_scan_equal: bool,
 }
 
 impl Execution {
@@ -153,7 +154,7 @@ impl Execution {
 
 /// Returns the number of cycles of the timer that a value of Specify gives for one of its units, in which 0 counts as
 /// the largest value, as it does for the step rate. No source says what 0 does for the head load and unload times.
-fn periods(value: u8, unit: u32, largest: u32) -> u32 {
+fn cycles(value: u8, unit: u32, largest: u32) -> u32 {
     if value == 0 {
         largest * unit
     } else {
@@ -185,7 +186,7 @@ impl Upd765a {
             st2: 0,
             stage: Stage::IdMark(0),
             index_pulses: 0,
-            was_index: drives.index(unit),
+            was_index: false,
             position: None,
             cell: 0,
             field: Vec::new(),
@@ -193,7 +194,8 @@ impl Upd765a {
             has_ended: false,
             has_found_id: false,
             is_control_mark: false,
-            scan: (false, false),
+            is_scan_met: false,
+            is_scan_equal: false,
         };
         match command {
             Command::ReadId => {}
@@ -216,15 +218,15 @@ impl Upd765a {
         // last ID register instead (read_id_nr).
         self.ready[usize::from(unit)] = drives.is_ready(unit);
         if !drives.is_ready(unit) {
+            execution.st0 |= st0::ABNORMAL;
             if command == Command::ReadId {
-                execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= st1::MA;
             } else {
-                execution.st0 |= st0::ABNORMAL | st0::NR;
+                execution.st0 |= st0::NR;
             }
             return self.end(&execution);
         }
-        if (command.is_write() || command == Command::Format) && drives.is_write_protected(unit) {
+        if command.is_write() && drives.is_write_protected(unit) {
             execution.st0 |= st0::ABNORMAL;
             execution.st1 |= st1::NW;
             return self.end(&execution);
@@ -232,11 +234,12 @@ impl Upd765a {
 
         // The head loads, unless it still is from the last command (roudoudou, episode 3). The controller does not seem
         // to compare the units of both commands, since NEC finds this particularly valuable to copy a disk from one
-        // drive to another (1982, p. 470). The head load time counts periods of 2 ms at 8 MHz.
+        // drive to another (1982, p. 470). The unit of the head load time is 2 ms at 8 MHz.
         let is_loaded = self.loaded_unit.replace(unit).is_some();
-        let periods = if is_loaded { 0 } else { periods(self.head_load, 2, 128) };
-        execution.stage =
-            Stage::HeadLoad { periods, clocks: delay::LOADED_HEAD + delay::TRANSITION };
+        execution.stage = Stage::HeadLoad {
+            cycles: if is_loaded { 0 } else { cycles(self.head_load, 2, 128) },
+            clocks: delay::LOADED_HEAD + delay::TRANSITION,
+        };
         self.phase = Phase::Execution(Box::new(execution));
     }
 
@@ -249,9 +252,9 @@ impl Upd765a {
         };
 
         match &mut execution.stage {
-            Stage::HeadLoad { periods, clocks } => {
-                if *periods > 0 {
-                    *periods -= u32::from(std::mem::take(&mut self.is_cycle_due));
+            Stage::HeadLoad { cycles, clocks } => {
+                if *cycles > 0 {
+                    *cycles -= u32::from(std::mem::take(&mut self.is_cycle_due));
                 } else if *clocks > 0 {
                     *clocks -= 1;
                     // The status only shows the execution phase once the head is loaded (roudoudou, episodes 2 and
@@ -264,7 +267,7 @@ impl Upd765a {
                     }
                 } else {
                     let command = execution.command;
-                    if !command.is_write() && command != Command::Format && !command.is_scan() {
+                    if !command.is_write() && !command.is_scan() {
                         self.status |= msr::DIO;
                     }
                     execution.stage = match command {
@@ -525,9 +528,8 @@ impl Upd765a {
         // compared like other values (Kevin Thacker, `fdctest3`, scan_equal_fdd_ff and scan_hequal_fdd_ff).
         let other = self.data;
         if !execution.is_waiting && other != 0xFF {
-            let (meets, is_equal) = &mut execution.scan;
-            *is_equal &= value == other;
-            *meets &= match execution.command {
+            execution.is_scan_equal &= value == other;
+            execution.is_scan_met &= match execution.command {
                 Command::ScanEqual => value == other,
                 Command::ScanLowOrEqual => value <= other,
                 _ => value >= other,
@@ -542,10 +544,9 @@ impl Upd765a {
 
     /// Ends a scan, with SH if the data is equal, or SN if it does not meet the condition (1982, p. 473, table 4).
     fn end_of_scan(&mut self, execution: &mut Execution) {
-        let (meets, is_equal) = execution.scan;
-        if is_equal {
+        if execution.is_scan_equal {
             execution.st2 |= st2::SH;
-        } else if !meets {
+        } else if !execution.is_scan_met {
             execution.st2 |= st2::SN;
         }
         self.finish(execution, delay::RESULT);
@@ -651,7 +652,8 @@ impl Upd765a {
         // Thacker, `fdc_read` and `fdc_write`, d_data_rc).
         execution.is_waiting = false;
         if execution.command.is_scan() && !execution.has_ended {
-            execution.scan = (true, true);
+            execution.is_scan_met = true;
+            execution.is_scan_equal = true;
             self.request(execution, false);
         }
     }
@@ -668,9 +670,8 @@ impl Upd765a {
             }
         }
         // A scan ends with the first sector that meets its condition, and with a deleted one (1982, p. 473).
-        let (meets, _) = execution.scan;
         let is_last = execution.is_control_mark || execution.has_ended;
-        if execution.command.is_scan() && (meets || is_last) {
+        if execution.command.is_scan() && (execution.is_scan_met || is_last) {
             self.end_of_scan(execution);
         } else if execution.is_control_mark {
             self.finish(execution, delay::RESULT);
@@ -739,8 +740,8 @@ impl Upd765a {
     fn end(&mut self, execution: &Execution) {
         let [c, h, r, n] = execution.id;
         self.last_id = execution.id;
-        // If the command loaded the head, it unloads after the head unload time, in periods of 16 ms at 8 MHz.
-        self.head_unload_countdown = periods(self.head_unload, 16, 16);
+        // If the command loaded the head, it unloads after the head unload time, whose unit is 16 ms at 8 MHz.
+        self.head_unload_countdown = cycles(self.head_unload, 16, 16);
         self.result(vec![execution.st0, execution.st1, execution.st2, c, h, r, n]);
         // EXM and DIO fall before DIO announces the result.
         self.status = msr::CB;

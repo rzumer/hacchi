@@ -274,7 +274,7 @@ impl Command {
     }
 
     fn is_write(self) -> bool {
-        matches!(self, Command::WriteData | Command::WriteDeletedData)
+        matches!(self, Command::WriteData | Command::WriteDeletedData | Command::Format)
     }
 
     /// Returns the delay after the first byte of the command.
