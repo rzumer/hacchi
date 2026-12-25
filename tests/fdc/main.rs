@@ -844,6 +844,37 @@ fn write_data() {
     assert_eq!([data(0, 0, 4), bytes, data(0, 0, 6)].concat(), read);
 }
 
+/// With N = 0, DTL gives the number of bytes to transfer. The rest of the sector is only read for its CRC (1984
+/// catalog, p. 6-9), or written as zeros (Intel, 82077 data sheet, 1988, p. 7-51).
+#[test]
+fn data_length() {
+    let fm_sector = |r| Sector { density: Density::Fm, ..sector(r, 0) };
+    let mut system = System::with_track(&[fm_sector(1), fm_sector(2)]);
+    system.command(&[0x06, 0x00, 0, 0, 1, 0, 2, 0x07, 16]);
+    assert_eq!([[1; 16], [2; 16]].concat(), system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 2, 0], system.result());
+
+    system.command(&[0x05, 0x00, 0, 0, 1, 0, 2, 0x07, 16]);
+    system.write_execution(&[[3; 16], [4; 16]].concat(), false);
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 2, 0], system.result());
+    system.command(&[0x06, 0x00, 0, 0, 1, 0, 2, 0x07, 128]);
+    let expected = [[3; 16].as_slice(), &[0; 112], &[4; 16], &[0; 112]].concat();
+    assert_eq!(expected, system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 2, 0], system.result());
+}
+
+/// A track read with N = 0 in MFM gives 80 bytes whatever DTL is, although NEC does not allow it (Kevin Thacker,
+/// `fdctest3`, read_track_dtl).
+#[test]
+fn data_length_mfm() {
+    let mut system = System::with_track(&[sector(0xC1, 2)]);
+    for dtl in [0, 1, 0xFF] {
+        system.command(&[0x42, 0x00, 0, 0, 0xC1, 0, 1, 0x2A, dtl]);
+        assert_eq!([0xC1; 80], *system.read_execution(None));
+        assert_eq!(vec![0x40, 0xA4, 0x20, 0, 0, 1, 0], system.result());
+    }
+}
+
 /// The sectors of a track that a faster or a slower drive recorded, which is shorter or longer, are read and written
 /// like others.
 #[test]
