@@ -1,6 +1,6 @@
 //! The circuits that the PC-8001mkIISR has in addition to those of the PC-8001mkII: the ROM of N80SR-BASIC, two more
-//! planes of graphics RAM with other graphics modes (see [`display`]), and a high speed mode, where the CPU can use
-//! this RAM while it is displayed.
+//! planes of graphics RAM with other graphics modes (see [`display`]) and a circuit that writes to several planes at
+//! once (see [`alu`]), and a high speed mode, where the CPU can use this RAM while it is displayed.
 //!
 //! No schematic of the whole machine was found. Its behavior comes from these sources:
 //! - ROM: the ROMs of the machine. The addresses are those of N80SR-BASIC 1.0 unless noted.
@@ -67,7 +67,6 @@
 //!   0891). They always read as released.
 //! - The second level of the kanji ROM.
 //! - DIP switch 4, which chooses between the signals of the two slots of the PC-8001mkII for the only one here (QR).
-//! - The circuit that writes to several planes of the graphics RAM at once.
 //!
 //! The following is assumed:
 //! - Everything that these sources do not mention works like on the PC-8001mkII, such as the levels of the monochrome
@@ -80,18 +79,20 @@
 //!   display then reads the same RAM. It is left out, as neither the length nor the position of this window is known on
 //!   this machine.
 //! - With the speed of the PC-8001mkII, the CPU stops at the same times as on that machine, and accesses to the
-//!   graphics RAM have no WAIT states.
+//!   graphics RAM have no WAIT states, except while the ALU is on (see [`alu`]).
 //! - The WAIT state of DIP switch 3 is for reads and writes, whatever is at these addresses.
 //! - Ports 30, 40, 50 and 51 are not repeated at other addresses. The ROM writes to ports 32 and 34, where the
 //!   PC-8001mkII repeats port 30, and the YM2203 has some of the addresses of port 40.
 //! - Bit 0 of port 31 has no effect in N80SR mode, and the bits of port 71 without a function read as 1.
 
+mod alu;
 mod display;
 
 use super::super::board::FLOATING_BUS;
 use super::super::expansion::RamCard;
 use super::super::ROM_SIZE;
 use crate::cpu::io::Outputs;
+use alu::Alu;
 pub use display::Display;
 
 /// The size of the ROM of N80SR-BASIC: 32 KB at 0000-7FFF, then the 8 KB of its graphics routines.
@@ -118,6 +119,7 @@ mod mode {
     pub const SECOND_PAGE_IN_FRONT: u8 = 1 << 2;
     pub const GRAPHICS_IN_FRONT: u8 = 1 << 3;
     pub const HIRAGANA: u8 = 1 << 4;
+    pub const ALU: u8 = 1 << 6;
     pub const N80SR: u8 = 1 << 7;
 }
 
@@ -154,7 +156,8 @@ pub struct Configuration {
     pub basic: Basic,
     /// Whether accesses to 0000-7FFF have a WAIT state, for slow RAM cards. This is DIP switch 3.
     pub has_memory_wait: bool,
-    /// Whether the graphics slow down the CPU as on the PC-8001mkII, except in N80SR mode. This is DIP switch 5.
+    /// Whether the graphics slow down the CPU as on the PC-8001mkII, except in N80SR mode and while the ALU is on. This
+    /// is DIP switch 5.
     pub has_standard_speed: bool,
     /// The RAM card in the slot, if any. A PC-8012-02 must not be in bank 0, which the machine has.
     pub ram_card: Option<RamCard>,
@@ -172,6 +175,7 @@ pub struct Sr {
     mode: u8,
     /// Whether bit 0 of port 71 selects the ROM with the graphics routines, for which it is 0.
     is_graphics_rom_selected: bool,
+    pub alu: Alu,
     /// The number of WAIT states that the CPU was asked for since the access to memory began.
     wait_states: u8,
 }
@@ -184,6 +188,7 @@ impl Sr {
             rom: Vec::new(),
             mode: 0,
             is_graphics_rom_selected: false,
+            alu: Alu::default(),
             wait_states: 0,
         }
     }
@@ -200,6 +205,7 @@ impl Sr {
             port::ROM => self.is_graphics_rom_selected = data & 1 == 0,
             _ => {}
         }
+        self.alu.write_port(address, data);
     }
 
     /// Returns the value of an I/O port if it is one of these circuits, given the selected plane of the graphics RAM.
@@ -225,7 +231,11 @@ impl Sr {
 
     /// Returns whether the CPU can use the graphics RAM while it is displayed, instead of stopping.
     pub fn has_high_speed(&self) -> bool {
-        !self.has_standard_speed || self.mode & mode::N80SR != 0
+        !self.has_standard_speed || self.mode & (mode::N80SR | mode::ALU) != 0
+    }
+
+    pub fn is_alu_on(&self) -> bool {
+        self.mode & mode::ALU != 0
     }
 
     pub fn has_hiragana(&self) -> bool {

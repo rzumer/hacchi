@@ -83,6 +83,7 @@ use super::board::FLOATING_BUS;
 use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, RamCard, RamCards};
 use crate::cpu::io::Outputs;
 pub use graphics::Graphics;
+use graphics::PLANE_SIZE;
 use kanji_rom::KanjiRom;
 pub use kanji_rom::SIZE as KANJI_ROM_SIZE;
 use sr::Sr;
@@ -205,7 +206,8 @@ pub(super) struct Mk2 {
     /// The last values written to ports E2 and E6.
     lower_ram_access: u8,
     interrupt_mask: u8,
-    /// The plane of the graphics RAM that takes the place of the main RAM at 8000-BFFF for the CPU, if any.
+    /// The plane of the graphics RAM that takes the place of the main RAM at 8000-BFFF for the CPU, if any. The ALU of
+    /// a PC-8001mkIISR decides this instead while it is on.
     plane: Option<usize>,
     /// Whether the display stops the CPU while it uses the graphics RAM.
     can_stop_cpu: bool,
@@ -282,15 +284,29 @@ impl Mk2 {
             display.write_port(address, data);
         }
         let has_high_speed = self.sr.as_ref().is_some_and(|sr| sr.has_high_speed());
-        self.can_stop_cpu = self.plane.is_some() && !has_high_speed;
+        self.can_stop_cpu = self.is_graphics_ram_selected() && !has_high_speed;
+    }
+
+    /// Returns whether the graphics RAM takes the place of the main RAM at 8000-BFFF for the CPU.
+    fn is_graphics_ram_selected(&self) -> bool {
+        match &self.sr {
+            Some(sr) if sr.is_alu_on() => sr.alu.is_graphics_ram_selected(),
+            _ => self.plane.is_some(),
+        }
     }
 
     /// Updates the circuits of a PC-8001mkIISR on a rising edge of the CPU clock, given the outputs that the CPU had
     /// before it. Returns whether they request a WAIT state.
     pub fn rising_edge(&mut self, cpu: &Outputs, is_vertical_retrace: bool) -> bool {
         let is_displaying = self.graphics.is_on() && !is_vertical_retrace;
-        let is_sharing_graphics_ram = self.plane.is_some() && is_displaying;
-        self.sr.as_mut().is_some_and(|sr| sr.update_wait(cpu, is_sharing_graphics_ram))
+        let is_sharing_graphics_ram = self.is_graphics_ram_selected() && is_displaying;
+        let Some(sr) = &mut self.sr else {
+            return false;
+        };
+        if sr.is_alu_on() {
+            sr.alu.rising_edge(cpu, &self.graphics.planes);
+        }
+        sr.update_wait(cpu, is_sharing_graphics_ram)
     }
 
     /// Returns the value of a byte if these circuits hold the memory at its address, or `None` if the rest of the board
@@ -317,7 +333,15 @@ impl Mk2 {
             }
             return None;
         }
-        self.graphics.planes[self.plane?].get(offset - LOWER_RAM_SIZE).copied()
+        let offset = offset - LOWER_RAM_SIZE;
+        if offset >= PLANE_SIZE {
+            return None;
+        }
+        let planes = &self.graphics.planes;
+        match &self.sr {
+            Some(sr) if sr.is_alu_on() => sr.alu.read(planes, offset),
+            _ => self.plane.map(|plane| planes[plane][offset]),
+        }
     }
 
     /// Writes a byte if these circuits hold the memory at its address, and returns whether they do.
@@ -332,15 +356,19 @@ impl Mk2 {
             }
             return true;
         }
-        let Some(plane) = self.plane else {
+        let offset = offset - LOWER_RAM_SIZE;
+        if offset >= PLANE_SIZE {
             return false;
-        };
-        match self.graphics.planes[plane].get_mut(offset - LOWER_RAM_SIZE) {
-            Some(byte) => {
-                *byte = value;
-                true
+        }
+        let planes = &mut self.graphics.planes;
+        match &mut self.sr {
+            Some(sr) if sr.is_alu_on() => sr.alu.write(planes, offset, value),
+            _ => {
+                if let Some(plane) = self.plane {
+                    planes[plane][offset] = value;
+                }
+                self.plane.is_some()
             }
-            None => false,
         }
     }
 
