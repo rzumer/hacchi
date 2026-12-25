@@ -63,15 +63,15 @@ fn color_screen() {
         }
         assert_eq!(memory.len(), usize::from(rows) * 120);
 
-        // Monthly Micom (January 1981, pp. 177-179) lists these commands in order. The DMA controller is enabled just
-        // before the display is started, after waiting for the vertical retrace.
+        // N-BASIC starts the display, waits for the vertical retrace, then sends the same commands again. The DMA
+        // controller is enabled just before the display is started (Monthly Micom, January 1981, pp. 177-179).
         let mut system = System::new(format, memory);
+        system.run_until_retrace();
         system.program(format);
         system.command(SET_INTERRUPT_MASK | 3);
-        system.run_until_retrace();
         system.address = 0;
         system.command(START_DISPLAY);
-        // The first frame is blank, since the first row is transferred at its end.
+        // Only the last row of the first frame appears, since the first transfer takes place in the meantime.
         system.run_until_frame();
 
         for _ in 0..3 {
