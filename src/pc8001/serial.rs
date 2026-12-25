@@ -131,7 +131,8 @@ pub(super) struct SerialInterface {
     is_mark: bool,
 
     connector: Connector,
-    connector_rate: SerialRate,
+    /// The rate that the jumper of the connector selects.
+    pub connector_rate: SerialRate,
 }
 
 impl SerialInterface {
@@ -197,16 +198,6 @@ impl SerialInterface {
             outputs.txd = false;
         }
         outputs
-    }
-
-    /// Returns the rate of the serial connector.
-    pub fn connector_rate(&self) -> SerialRate {
-        self.connector_rate
-    }
-
-    /// Sets the jumper that selects the rate of the serial connector.
-    pub fn set_connector_rate(&mut self, rate: SerialRate) {
-        self.connector_rate = rate;
     }
 
     /// Applies the bits of port 30 that control the interface.

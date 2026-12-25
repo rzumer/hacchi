@@ -382,7 +382,7 @@ impl Pc8001 {
 
     /// Returns the rate of the serial connector.
     pub fn serial_rate(&self) -> SerialRate {
-        self.board.serial.connector_rate()
+        self.board.serial.connector_rate
     }
 
     /// Sets the jumper that selects the rate of the serial connector.
@@ -394,7 +394,7 @@ impl Pc8001 {
         let is_mk2 = self.board.mk2.is_some();
         let rates = if is_mk2 { SerialRate::PC8001_MK2 } else { SerialRate::PC8001 };
         assert!(rates.contains(&rate), "the machine does not have this rate");
-        self.board.serial.set_connector_rate(rate);
+        self.board.serial.connector_rate = rate;
     }
 
     /// Returns the signal that the cassette interface sends to a recorder, which is high or low.
