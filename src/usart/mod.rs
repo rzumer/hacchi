@@ -172,13 +172,13 @@ impl I8251 {
             self.write_control(value);
         }
 
-        self.update();
+        self.update_transmitter();
     }
 
     /// Sets the clear to send (CTS) input, which the transmitter requires.
     pub fn set_cts(&mut self, is_active: bool) {
         self.clear_to_send = is_active;
-        self.update();
+        self.update_transmitter();
     }
 
     /// Sets the data set ready (DSR) input, which only appears in the status register.
@@ -189,14 +189,14 @@ impl I8251 {
     /// Advances the transmitter clock (TxC) to its rising edge.
     pub fn txc_rising_edge(&mut self) {
         if self.is_programmed() {
-            self.transmitter.rising_edge(self.is_transmitter_enabled(), &self.settings);
+            self.transmitter.rising_edge(&self.settings);
         }
     }
 
     /// Advances the transmitter clock (TxC) to its falling edge, which shifts data out.
     pub fn txc_falling_edge(&mut self) {
         if self.is_programmed() {
-            self.transmitter.falling_edge(self.is_transmitter_enabled(), &self.settings);
+            self.transmitter.falling_edge(&self.settings);
         }
     }
 
@@ -204,11 +204,7 @@ impl I8251 {
     /// that edge.
     pub fn rxc_rising_edge(&mut self, rxd: bool) {
         if self.is_programmed() {
-            self.receiver.rising_edge(
-                rxd,
-                self.has_command(command::RECEIVE_ENABLE),
-                &self.settings,
-            );
+            self.receiver.rising_edge(rxd, &self.settings);
         }
     }
 
@@ -223,8 +219,7 @@ impl I8251 {
     /// Returns the level of the transmitted data (TxD) output.
     pub fn txd(&self) -> bool {
         // Sending a break takes effect immediately, whether or not the transmitter is enabled.
-        !self.has_command(command::SEND_BREAK)
-            && self.transmitter.level(self.is_transmitter_enabled(), &self.settings)
+        !self.has_command(command::SEND_BREAK) && self.transmitter.level(&self.settings)
     }
 
     /// Returns the state of the data terminal ready (DTR) output.
@@ -245,12 +240,12 @@ impl I8251 {
 
     /// Returns the state of the transmitter empty (TxEMPTY) output.
     pub fn txempty(&self) -> bool {
-        self.transmitter.is_empty(self.is_transmitter_enabled())
+        self.transmitter.is_empty()
     }
 
     /// Returns the state of the receiver ready (RxRDY) output.
     pub fn rxrdy(&self) -> bool {
-        self.receiver.is_ready(self.has_command(command::RECEIVE_ENABLE))
+        self.receiver.is_ready()
     }
 
     /// Returns the state of the sync detect or, on the 8251A, break detect (SYNDET/BRKDET) output.
@@ -335,7 +330,8 @@ impl I8251 {
         }
 
         self.command = value;
-        self.receiver.update(self.has_command(command::RECEIVE_ENABLE), self.settings.variant);
+        let is_receiver_enabled = self.has_command(command::RECEIVE_ENABLE);
+        self.receiver.set_enabled(is_receiver_enabled, self.settings.variant);
 
         if self.has_command(command::ERROR_RESET) {
             self.receiver.reset_errors();
@@ -364,7 +360,7 @@ impl I8251 {
     }
 
     /// Updates the transmitter following a write, or a change to the CTS input.
-    fn update(&mut self) {
-        self.transmitter.update(self.is_transmitter_enabled(), self.settings.variant);
+    fn update_transmitter(&mut self) {
+        self.transmitter.set_enabled(self.is_transmitter_enabled(), self.settings.variant);
     }
 }
