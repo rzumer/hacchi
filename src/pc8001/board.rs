@@ -629,7 +629,7 @@ impl Board {
             std::mem::swap(&mut mk2.kanji_rom.contents, &mut own.kanji_rom.contents);
         }
         if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
-            unit.restore(own);
+            unit.set_rom(own.rom());
         }
         *self = state;
     }

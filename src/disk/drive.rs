@@ -44,7 +44,8 @@ pub struct Drive {
     revolution: u64,
     /// The number of revolutions that the drive made, which changes how it reads weak cells.
     revolutions: u64,
-    /// The number of index pulses since the motor started, up to the number that makes the drive ready.
+    /// The number of index pulses since the disk began to turn, up to the number that makes the drive ready. It is 0
+    /// while the motor is off or there is no disk.
     index_pulses: u8,
 }
 
@@ -137,7 +138,7 @@ impl Drive {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.is_motor_on && self.disk.is_some() && self.index_pulses == READY_PULSES
+        self.index_pulses == READY_PULSES
     }
 
     /// Returns whether light reaches the sensor of the index hole, through the hole or because there is no disk.
