@@ -627,6 +627,38 @@ fn reset_button() {
     assert_eq!(2, machine.peek(0xC000));
 }
 
+/// A reset clears ports 10 and 40 of the PC-8001mkII. The tone of the speaker stops, and the strobe of the printer
+/// begins with 00 on its data lines, rather than with the carriage return that would print the line. Port 30 keeps the
+/// motor of the tape on. The PC-8001 does not clear any of them.
+#[test_case(Configuration::default(), true; "PC-8001")]
+#[test_case(MK2, false; "PC-8001mkII")]
+fn reset_of_latches(configuration: impl Into<Model>, is_tone_kept: bool) {
+    #[rustfmt::skip]
+    let program = [
+        // LD HL, 0xC000; INC (HL); LD A, (HL); DEC A; JR Z, 1; HALT, so that the rest only runs once
+        &[0x21, 0x00, 0xC0, 0x34, 0x7E, 0x3D, 0x28, 0x01, HALT][..],
+        &out(0x40, 0x01), &out(0x10, b'A'), &out(0x40, 0x00), &out(0x40, 0x21), &WAIT,
+        &out(0x10, b'\r'), &out(0x30, 0x08), &[HALT],
+    ]
+    .concat();
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    machine.connect_printer(Pc8023::new(Default::default()));
+    let has_tone = |machine: &mut Pc8001| {
+        run_until_halt(machine);
+        machine.speaker().take_samples();
+        (0..2).for_each(|_| machine.run_frame());
+        machine.speaker().take_samples().iter().any(|sample| *sample > 0.5)
+    };
+    assert!(has_tone(&mut machine));
+
+    machine.set_reset_button(true);
+    machine.set_reset_button(false);
+    machine.step();
+    assert_eq!(is_tone_kept, has_tone(&mut machine));
+    assert!(machine.is_tape_motor_on());
+    assert!(machine.printer().unwrap().take_output().marks.is_empty());
+}
+
 /// Runs a program on a machine with a PC-8033, and returns the value of the A register.
 fn run_with_pc8033(program: &[u8]) -> u8 {
     let configuration =
