@@ -702,13 +702,13 @@ impl App {
                     continue;
                 }
                 ui.add_space(12.0);
-                ui.label(kind.description());
+                ui.label(kind.label());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let width = ui.available_width() - 90.0;
                     ui.add(egui::TextEdit::singleline(path).desired_width(width));
                     if ui.button("Browse…").clicked() {
-                        let title = format!("Choose the {}", kind.description());
+                        let title = format!("Choose the {kind}");
                         let mut dialog = AsyncFileDialog::new().set_title(title);
                         // The dialog starts where the current image is.
                         let directory = std::path::Path::new(path.trim()).parent();
