@@ -1322,7 +1322,7 @@ mod tests {
     /// Returns a printer of the given configuration, once it is ready.
     fn printer_of(configuration: Configuration) -> Pc8023 {
         let mut printer = Pc8023::new(configuration);
-        (0..10).for_each(|_| printer.advance(PERIOD, 0, false));
+        printer.advance(10 * PERIOD, 0, false);
         printer
     }
 
@@ -1419,7 +1419,7 @@ mod tests {
 
         send(&mut printer, b'B');
         printer.advance(PERIOD, Pc8023::DESELECT, true);
-        (0..RATE / 50).for_each(|_| printer.advance(PERIOD, 0, false));
+        printer.advance(20 * MILLISECOND, 0, false);
         let marks = printer.take_output().marks;
         assert_eq!(vec![(b'B', 0, 0)], characters(&marks));
         assert!(printer.is_busy());
@@ -1525,7 +1525,7 @@ mod tests {
         for byte in *b"AB CD" {
             send(&mut printer, byte);
         }
-        (0..1_000_000).for_each(|_| printer.advance(PERIOD, 0, false));
+        printer.advance(SECOND, 0, false);
         assert!(printer.take_output().marks.is_empty());
 
         send(&mut printer, b'\r');
@@ -1693,7 +1693,7 @@ mod tests {
             if !is_pressed_first {
                 printer.press_line_feed();
             }
-            (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
+            printer.advance(2 * SECOND, 0, false);
             marks.extend(printer.take_output().marks);
             let shapes: Vec<Shape> = marks.iter().map(|mark| mark.shape).collect();
             assert_eq!(shapes, [Shape::Character(b'A'), Shape::Character(b'B')]);
@@ -1704,7 +1704,7 @@ mod tests {
             assert_eq!(y + LINE, printer.y);
 
             printer.press_select();
-            (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
+            printer.advance(2 * SECOND, 0, false);
             marks.extend(printer.take_output().marks);
             assert_eq!(4, marks.len());
             assert_eq!(marks[2].y, marks[0].y + 2 * LINE);
@@ -1731,7 +1731,7 @@ mod tests {
         }
         printer.press_select();
         printer.press_top_of_form();
-        (0..2 * RATE).for_each(|_| printer.advance(PERIOD, 0, false));
+        printer.advance(2 * SECOND, 0, false);
         let marks = printer.take_output().marks;
         assert_eq!(2, marks.len());
         assert_eq!(marks[0].y + Pc8023::LINE_SPACING as i32, printer.y);
