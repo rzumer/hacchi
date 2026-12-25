@@ -47,7 +47,9 @@ const TIMER_DIVISOR: u8 = 128;
 /// The interrupt controller of an expansion unit.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct InterruptController {
-    chips: Vec<I8214>,
+    /// The chip at port E4, and the one at port E5, which only the PC-8011 has.
+    first: I8214,
+    second: Option<I8214>,
     /// The level of the real-time interrupt on the first chip, 0 for the highest.
     timer_level: u8,
     /// The data of the µPB8212 and whether it asks the CPU for an interrupt.
@@ -68,7 +70,8 @@ impl InterruptController {
     /// first.
     pub fn new(chips: usize, timer_level: u8) -> Self {
         Self {
-            chips: vec![I8214::default(); chips],
+            first: I8214::default(),
+            second: (chips == 2).then(I8214::default),
             timer_level,
             vector: 0,
             is_requesting: false,
@@ -115,45 +118,46 @@ impl InterruptController {
             }
         }
 
-        let mut is_interrupting = false;
-        for chip in &mut self.chips {
-            is_interrupting |= chip.set_clock(bus.clock);
+        let mut is_interrupting = self.first.set_clock(bus.clock);
+        if let Some(second) = &mut self.second {
+            is_interrupting |= second.set_clock(bus.clock);
         }
         let levels = levels | u8::from(self.is_timer_requesting) << self.timer_level;
         let is_writing = bus.cpu.is_io_write();
         let is_idle = levels == 0
             && !is_writing
             && !self.was_interrupting
-            && self.chips.iter().all(I8214::is_idle);
+            && self.first.is_idle()
+            && self.second.as_ref().is_none_or(I8214::is_idle);
         if is_idle {
             return (self.acknowledged, self.is_requesting);
         }
 
-        let mut etlg = true;
-        let mut level = 0b0111;
-        let mut enlg = false;
-        let has_second_chip = self.chips.len() > 1;
-        for (index, chip) in self.chips.iter_mut().enumerate() {
-            let outputs = chip.update(&Inputs {
-                // R7 is the highest request of a chip, which is level 0. Those of the second chip come from the
-                // extended I/O bus, where nothing is connected.
-                requests: if index == 0 { levels.reverse_bits() } else { 0 },
-                status: bus.cpu.data & 0x0F,
-                ecs: is_writing && bus.cpu.port() == STATUS_PORT + index as u8,
-                int: is_interrupting,
-                inte: true,
-                elr: true,
-                etlg,
+        let inputs = Inputs {
+            // R7 is the highest request of a chip, which is level 0.
+            requests: levels.reverse_bits(),
+            status: bus.cpu.data & 0x0F,
+            ecs: is_writing && bus.cpu.port() == STATUS_PORT,
+            int: is_interrupting,
+            inte: true,
+            elr: true,
+            etlg: true,
+        };
+        let first = self.first.update(&inputs);
+        let mut vector = first.level << 1;
+        if let Some(second) = &mut self.second {
+            let second = second.update(&Inputs {
+                // The requests come from the extended I/O bus, where nothing is connected.
+                requests: 0,
+                ecs: is_writing && bus.cpu.port() == STATUS_PORT + 1,
+                etlg: first.enlg,
+                ..inputs
             });
-            level &= outputs.level;
-            if index == 0 {
-                enlg = outputs.enlg && has_second_chip;
-            }
-            etlg = outputs.enlg;
+            vector = u8::from(first.enlg) << 4 | (first.level & second.level) << 1;
         }
         // The latch follows its inputs while INT is active, and asks for an interrupt once it ends.
         if is_interrupting {
-            self.vector = u8::from(enlg) << 4 | level << 1;
+            self.vector = vector;
         } else if self.was_interrupting {
             self.is_requesting = true;
         }
