@@ -4,7 +4,7 @@ use super::*;
 use dez80::instruction::{Condition, Operand::*};
 use dez80::register::{RegisterPairType::*, SingleRegisterType::*};
 
-pub trait ConditionExt {
+trait ConditionExt {
     fn evaluate(self, registers: &RegisterSet) -> bool;
 }
 
@@ -226,7 +226,7 @@ impl Core {
     // Instruction fetches
 
     /// Fetches an opcode from memory, or from the interrupting device during an interrupt response.
-    pub(crate) async fn fetch_opcode(&mut self) -> u8 {
+    pub(super) async fn fetch_opcode(&mut self) -> u8 {
         if self.int_ack {
             let opcode = self.m1_cycle().await;
 
@@ -254,7 +254,7 @@ impl Core {
     /// Fetches an operand with a memory read cycle, during which WZ is set to the effective address, if there is one.
     /// In interrupt mode 0, PC is not incremented, and the interrupting device is expected to use the data bus in place
     /// of memory.
-    pub(crate) async fn fetch_operand(&mut self, effective_address: Option<u16>) -> u8 {
+    pub(super) async fn fetch_operand(&mut self, effective_address: Option<u16>) -> u8 {
         let pc = self.registers[PC];
         let operand = match effective_address {
             Some(address) => self.load_effective_address(address, Some(pc)).await,
@@ -303,9 +303,9 @@ impl Core {
     // Mostek Z80 Processor Technical Manual (MK3880),
     // and work by Goran Devic and Andre Weissflog.
 
-    pub fn nop(&self) {}
+    pub(super) fn nop(&self) {}
 
-    pub async fn ld(&mut self, source: Operand, destination: Operand) {
+    pub(super) async fn ld(&mut self, source: Operand, destination: Operand) {
         // The address of a direct memory operand is loaded into WZ. As with an address in BC or DE, it is then replaced
         // with the next one.
         if let (MemoryDirect(address), _) | (_, MemoryDirect(address)) = (source, destination) {
@@ -402,7 +402,7 @@ impl Core {
         }
     }
 
-    pub async fn inc(&mut self, destination: Operand) {
+    pub(super) async fn inc(&mut self, destination: Operand) {
         if let RegisterPairImplied(pair) = destination {
             // Extend the machine cycle by 2 clock cycles.
             self.extend_machine_cycle(1).await;
@@ -418,7 +418,7 @@ impl Core {
         self.set_addition_flags(value, 1, sum, self.registers.flag(Flag::CARRY));
     }
 
-    pub async fn dec(&mut self, destination: Operand) {
+    pub(super) async fn dec(&mut self, destination: Operand) {
         if let RegisterPairImplied(pair) = destination {
             // Extend the machine cycle by 2 clock cycles.
             self.extend_machine_cycle(1).await;
@@ -434,7 +434,7 @@ impl Core {
         self.set_subtraction_flags(value, 1, difference, self.registers.flag(Flag::CARRY));
     }
 
-    pub fn rla(&mut self) {
+    pub(super) fn rla(&mut self) {
         let current_value = self.registers[A];
         let current_carry = self.registers.flag(Flag::CARRY);
         let new_value = current_value << 1 | current_carry as u8;
@@ -446,7 +446,7 @@ impl Core {
         self.set_bit_flags(new_value);
     }
 
-    pub async fn rl(&mut self, destination: Operand) {
+    pub(super) async fn rl(&mut self, destination: Operand) {
         let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value << 1 | self.registers.flag(Flag::CARRY) as u8;
         self.write_octet(destination, new_value).await;
@@ -455,7 +455,7 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
     }
 
-    pub fn rlca(&mut self) {
+    pub(super) fn rlca(&mut self) {
         let current_value = self.registers[A];
         let new_value = current_value.rotate_left(1);
         self.registers[A] = new_value;
@@ -466,7 +466,7 @@ impl Core {
         self.set_bit_flags(new_value);
     }
 
-    pub async fn rlc(&mut self, destination: Operand) {
+    pub(super) async fn rlc(&mut self, destination: Operand) {
         let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value.rotate_left(1);
         self.write_octet(destination, new_value).await;
@@ -475,7 +475,7 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, new_value & 1 != 0);
     }
 
-    pub fn rra(&mut self) {
+    pub(super) fn rra(&mut self) {
         let current_value = self.registers[A];
         let current_carry = self.registers.flag(Flag::CARRY);
         let new_value = current_value >> 1 | ((current_carry as u8) << 7);
@@ -487,7 +487,7 @@ impl Core {
         self.set_bit_flags(new_value);
     }
 
-    pub async fn rr(&mut self, destination: Operand) {
+    pub(super) async fn rr(&mut self, destination: Operand) {
         let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value >> 1 | (self.registers.flag(Flag::CARRY) as u8) << 7;
         self.write_octet(destination, new_value).await;
@@ -496,7 +496,7 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
     }
 
-    pub fn rrca(&mut self) {
+    pub(super) fn rrca(&mut self) {
         let current_value = self.registers[A];
         let new_value = current_value.rotate_right(1);
         self.registers[A] = new_value;
@@ -507,7 +507,7 @@ impl Core {
         self.set_bit_flags(new_value);
     }
 
-    pub async fn rrc(&mut self, destination: Operand) {
+    pub(super) async fn rrc(&mut self, destination: Operand) {
         let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value.rotate_right(1);
         self.write_octet(destination, new_value).await;
@@ -516,7 +516,7 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
     }
 
-    pub async fn sla(&mut self, destination: Operand) {
+    pub(super) async fn sla(&mut self, destination: Operand) {
         // SLA: bit 0 is left unset after shifting
         let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value << 1;
@@ -526,7 +526,7 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
     }
 
-    pub async fn sll(&mut self, destination: Operand) {
+    pub(super) async fn sll(&mut self, destination: Operand) {
         // SLL: bit 0 is set after shifting
         let current_value = self.read_octet_to_modify(destination).await;
         let new_value = (current_value << 1) | 1;
@@ -536,7 +536,7 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, (current_value >> 7) != 0);
     }
 
-    pub async fn sra(&mut self, destination: Operand) {
+    pub(super) async fn sra(&mut self, destination: Operand) {
         // SRA: bit 7 is restored to its previous value after shifting
         let current_value = self.read_octet_to_modify(destination).await;
         let new_value = (current_value >> 1) | (current_value & 0b1000_0000);
@@ -546,7 +546,7 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
     }
 
-    pub async fn srl(&mut self, destination: Operand) {
+    pub(super) async fn srl(&mut self, destination: Operand) {
         // SRL: bit 7 is left unset after shifting
         let current_value = self.read_octet_to_modify(destination).await;
         let new_value = current_value >> 1;
@@ -556,7 +556,7 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, current_value & 1 != 0);
     }
 
-    pub async fn ex(&mut self, source: Operand, destination: Operand) {
+    pub(super) async fn ex(&mut self, source: Operand, destination: Operand) {
         let RegisterPairImplied(pair) = source else { unimplemented!() };
 
         match destination {
@@ -592,13 +592,13 @@ impl Core {
         }
     }
 
-    pub async fn exx(&mut self) {
+    pub(super) async fn exx(&mut self) {
         self.ex(RegisterPairImplied(BC_), RegisterPairImplied(BC)).await;
         self.ex(RegisterPairImplied(DE_), RegisterPairImplied(DE)).await;
         self.ex(RegisterPairImplied(HL_), RegisterPairImplied(HL)).await;
     }
 
-    pub async fn add(&mut self, source: Operand, destination: Operand) {
+    pub(super) async fn add(&mut self, source: Operand, destination: Operand) {
         if let RegisterPairImplied(pair) = destination {
             let (a, b) = (self.registers[pair], self.read_doublet(source));
             let (sum, carry) = a.overflowing_add(b);
@@ -628,7 +628,7 @@ impl Core {
         }
     }
 
-    pub async fn adc(&mut self, source: Operand, destination: Operand) {
+    pub(super) async fn adc(&mut self, source: Operand, destination: Operand) {
         let carry = self.registers.flag(Flag::CARRY);
         if let RegisterPairImplied(pair) = destination {
             let (a, b) = (self.registers[pair], self.read_doublet(source));
@@ -657,7 +657,7 @@ impl Core {
         }
     }
 
-    pub async fn sub(&mut self, source: Operand) {
+    pub(super) async fn sub(&mut self, source: Operand) {
         // Unlike SBC, the destination is always implied to be the A register.
         let (a, b) = (self.registers[A], self.read_octet(source).await);
         let (difference, borrow) = a.overflowing_sub(b);
@@ -665,7 +665,7 @@ impl Core {
         self.set_subtraction_flags(a, b, difference, borrow);
     }
 
-    pub async fn sbc(&mut self, source: Operand, destination: Operand) {
+    pub(super) async fn sbc(&mut self, source: Operand, destination: Operand) {
         let borrow = self.registers.flag(Flag::CARRY);
         if let RegisterPairImplied(pair) = destination {
             let (a, b) = (self.registers[pair], self.read_doublet(source));
@@ -694,7 +694,7 @@ impl Core {
         }
     }
 
-    pub async fn and(&mut self, source: Operand) {
+    pub(super) async fn and(&mut self, source: Operand) {
         let value = self.read_octet(source).await;
         self.registers[A] &= value;
         self.set_logic_flags(self.registers[A]);
@@ -702,21 +702,21 @@ impl Core {
         self.registers.set_flag(Flag::CARRY, false);
     }
 
-    pub async fn or(&mut self, source: Operand) {
+    pub(super) async fn or(&mut self, source: Operand) {
         let value = self.read_octet(source).await;
         self.registers[A] |= value;
         self.set_logic_flags(self.registers[A]);
         self.registers.set_flag(Flag::CARRY, false);
     }
 
-    pub async fn xor(&mut self, source: Operand) {
+    pub(super) async fn xor(&mut self, source: Operand) {
         let value = self.read_octet(source).await;
         self.registers[A] ^= value;
         self.set_logic_flags(self.registers[A]);
         self.registers.set_flag(Flag::CARRY, false);
     }
 
-    pub async fn cp(&mut self, source: Operand) {
+    pub(super) async fn cp(&mut self, source: Operand) {
         let (a, b) = (self.registers[A], self.read_octet(source).await);
         let (difference, borrow) = a.overflowing_sub(b);
         self.set_subtraction_flags(a, b, difference, borrow);
@@ -724,7 +724,7 @@ impl Core {
         self.set_bit_flags(b);
     }
 
-    pub fn cpl(&mut self) {
+    pub(super) fn cpl(&mut self) {
         let current_value = self.registers[A];
         let new_value = current_value ^ 0xFF;
         self.registers[A] = new_value;
@@ -734,7 +734,7 @@ impl Core {
         self.set_bit_flags(new_value);
     }
 
-    pub async fn jp(&mut self, source: Operand, condition: Option<Condition>) {
+    pub(super) async fn jp(&mut self, source: Operand, condition: Option<Condition>) {
         let value = self.read_doublet(source);
 
         // Per Stanislav Lomakin and Vladimir Kladov c. 2006, the target address of an absolute jump is set
@@ -756,14 +756,14 @@ impl Core {
         self.registers[PC] = value;
     }
 
-    pub async fn djnz(&mut self, source: Operand) {
+    pub(super) async fn djnz(&mut self, source: Operand) {
         // B was decremented before the operand was fetched.
         if self.registers[B] != 0 {
             self.jp(source, None).await;
         }
     }
 
-    pub fn daa(&mut self) {
+    pub(super) fn daa(&mut self) {
         let current_value = self.registers[A];
         let mut new_value = current_value;
 
@@ -797,7 +797,7 @@ impl Core {
         self.set_bit_flags(new_value);
     }
 
-    pub fn scf(&mut self) {
+    pub(super) fn scf(&mut self) {
         self.registers.set_flag(Flag::CARRY, true);
         self.registers.set_flag(Flag::HALF_CARRY, false);
         self.registers.set_flag(Flag::SUBTRACT, false);
@@ -805,7 +805,7 @@ impl Core {
         self.set_bit_flags_from_accumulator();
     }
 
-    pub fn ccf(&mut self) {
+    pub(super) fn ccf(&mut self) {
         let current_carry = self.registers.flag(Flag::CARRY);
         self.registers.set_flag(Flag::HALF_CARRY, current_carry);
         self.registers.set_flag(Flag::CARRY, !current_carry);
@@ -814,13 +814,13 @@ impl Core {
         self.set_bit_flags_from_accumulator();
     }
 
-    pub fn halt(&mut self) {
+    pub(super) fn halt(&mut self) {
         // This sends the CPU into an infinite loop by signaling to the decoder via
         // the HALT line that NOPs should be decoded instead of the memory at PC.
         self.pins.halt.set(true);
     }
 
-    pub async fn push(&mut self, source: Operand) {
+    pub(super) async fn push(&mut self, source: Operand) {
         // Extend the machine cycle by 1 clock cycle, during which SP is decremented.
         self.extend_machine_cycle(1).await;
         self.registers[SP] = self.registers[SP].wrapping_sub(1);
@@ -834,7 +834,7 @@ impl Core {
         self.memory_write_cycle(self.registers[SP], low).await;
     }
 
-    pub async fn pop(&mut self, destination: Operand) {
+    pub(super) async fn pop(&mut self, destination: Operand) {
         let RegisterPairImplied(pair) = destination else { unimplemented!() };
         let (high, low) = pair.to_single_register_types();
 
@@ -845,11 +845,11 @@ impl Core {
         }
     }
 
-    pub async fn rst(&mut self, address: u8) {
+    pub(super) async fn rst(&mut self, address: u8) {
         self.call(DoubletImmediate(address.into()), None).await;
     }
 
-    pub async fn call(&mut self, source: Operand, condition: Option<Condition>) {
+    pub(super) async fn call(&mut self, source: Operand, condition: Option<Condition>) {
         let new_value = self.read_doublet(source);
         self.registers[WZ] = new_value;
 
@@ -863,7 +863,7 @@ impl Core {
         self.registers[PC] = new_value;
     }
 
-    pub async fn ret(&mut self, condition: Option<Condition>) {
+    pub(super) async fn ret(&mut self, condition: Option<Condition>) {
         if let Some(condition) = condition {
             // Extend the machine cycle by 1 clock cycle,
             // during which the condition is evaluated.
@@ -878,7 +878,7 @@ impl Core {
         self.registers[PC] = self.registers[WZ];
     }
 
-    pub async fn r#in(&mut self, source: Operand, destination: Option<Operand>) {
+    pub(super) async fn r#in(&mut self, source: Operand, destination: Option<Operand>) {
         let address = self.port_address(source);
         if let PortDirect(_) = source {
             self.registers[WZ] = address;
@@ -899,7 +899,7 @@ impl Core {
         }
     }
 
-    pub async fn out(&mut self, source: Operand, destination: Operand) {
+    pub(super) async fn out(&mut self, source: Operand, destination: Operand) {
         let address = self.port_address(destination);
         let value = match (source, self.variant) {
             // According to MAME documentation:
@@ -920,7 +920,7 @@ impl Core {
         self.finish_io_cycle().await;
     }
 
-    pub fn di(&mut self) {
+    pub(super) fn di(&mut self) {
         // Technically, this takes effect on M1T3,
         // so clear the INT flip-flop which holds the sampled
         // value of the input line for this machine cycle too.
@@ -929,7 +929,7 @@ impl Core {
         self.iff2 = false;
     }
 
-    pub fn ei(&mut self) {
+    pub(super) fn ei(&mut self) {
         // Technically, this takes effect on the following
         // opcode fetch cycle with the falling edge of M1T2,
         // and prior to that interrupts are forcibly disabled with
@@ -944,17 +944,17 @@ impl Core {
         self.iff2 = true;
     }
 
-    pub fn im(&mut self, mode: u8) {
+    pub(super) fn im(&mut self, mode: u8) {
         self.interrupt_mode = mode;
     }
 
-    pub async fn neg(&mut self) {
+    pub(super) async fn neg(&mut self) {
         let a_value = self.registers[A];
         self.registers[A] = 0;
         self.sub(OctetImmediate(a_value)).await;
     }
 
-    pub async fn bit(&mut self, destination: Operand) {
+    pub(super) async fn bit(&mut self, destination: Operand) {
         let bit_value = self.read_octet(destination).await;
         self.set_logic_flags(bit_value);
         self.registers.set_flag(Flag::HALF_CARRY, true);
@@ -968,27 +968,27 @@ impl Core {
         });
     }
 
-    pub async fn res(&mut self, destination: Operand) {
+    pub(super) async fn res(&mut self, destination: Operand) {
         self.write_octet(destination, 0).await;
     }
 
-    pub async fn set(&mut self, destination: Operand) {
+    pub(super) async fn set(&mut self, destination: Operand) {
         self.write_octet(destination, 1).await;
     }
 
-    pub async fn reti(&mut self) {
+    pub(super) async fn reti(&mut self) {
         // The devices that keep track of the interrupts in service, such as Zilog's peripherals, recognize this
         // instruction by themselves when it is fetched (UM008011-0816, p. 60). The CPU does the same as for RETN.
         self.retn().await;
     }
 
-    pub async fn retn(&mut self) {
+    pub(super) async fn retn(&mut self) {
         self.pop(RegisterPairImplied(WZ)).await;
         self.registers[PC] = self.registers[WZ];
         self.iff1 = self.iff2;
     }
 
-    pub async fn rld(&mut self) {
+    pub(super) async fn rld(&mut self) {
         let address = self.registers[HL];
         let mem_value = self.memory_read_cycle(address).await;
 
@@ -1003,7 +1003,7 @@ impl Core {
         self.set_logic_flags(self.registers[A]);
     }
 
-    pub async fn rrd(&mut self) {
+    pub(super) async fn rrd(&mut self) {
         let address = self.registers[HL];
         let mem_value = self.memory_read_cycle(address).await;
 
@@ -1018,7 +1018,7 @@ impl Core {
         self.set_logic_flags(self.registers[A]);
     }
 
-    pub async fn outd(&mut self) {
+    pub(super) async fn outd(&mut self) {
         // Extend the final opcode fetch cycle by 1 clock cycle.
         self.extend_machine_cycle(1).await;
 
@@ -1035,7 +1035,7 @@ impl Core {
         self.set_block_io_flags(mem_value, self.registers[L]);
     }
 
-    pub async fn otdr(&mut self) {
+    pub(super) async fn otdr(&mut self) {
         self.outd().await;
 
         if self.registers[B] != 0 {
@@ -1043,7 +1043,7 @@ impl Core {
         }
     }
 
-    pub async fn ind(&mut self) {
+    pub(super) async fn ind(&mut self) {
         // Extend the final opcode fetch cycle by 1 clock cycle.
         self.extend_machine_cycle(1).await;
 
@@ -1062,7 +1062,7 @@ impl Core {
         self.set_block_io_flags(port_value, self.registers[C].wrapping_sub(1));
     }
 
-    pub async fn indr(&mut self) {
+    pub(super) async fn indr(&mut self) {
         self.ind().await;
 
         if self.registers[B] != 0 {
@@ -1070,7 +1070,7 @@ impl Core {
         }
     }
 
-    pub async fn outi(&mut self) {
+    pub(super) async fn outi(&mut self) {
         // Extend the final opcode fetch cycle by 1 clock cycle.
         self.extend_machine_cycle(1).await;
 
@@ -1087,7 +1087,7 @@ impl Core {
         self.set_block_io_flags(mem_value, self.registers[L]);
     }
 
-    pub async fn otir(&mut self) {
+    pub(super) async fn otir(&mut self) {
         self.outi().await;
 
         if self.registers[B] != 0 {
@@ -1095,7 +1095,7 @@ impl Core {
         }
     }
 
-    pub async fn ini(&mut self) {
+    pub(super) async fn ini(&mut self) {
         // Extend the final opcode fetch cycle by 1 clock cycle.
         self.extend_machine_cycle(1).await;
 
@@ -1114,7 +1114,7 @@ impl Core {
         self.set_block_io_flags(port_value, self.registers[C].wrapping_add(1));
     }
 
-    pub async fn inir(&mut self) {
+    pub(super) async fn inir(&mut self) {
         self.ini().await;
 
         if self.registers[B] != 0 {
@@ -1122,7 +1122,7 @@ impl Core {
         }
     }
 
-    pub async fn cpd(&mut self) {
+    pub(super) async fn cpd(&mut self) {
         self.begin_memory_read_cycle(self.registers[HL]).await;
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
         let mem_value = self.finish_memory_cycle().await;
@@ -1150,7 +1150,7 @@ impl Core {
         self.registers.set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
     }
 
-    pub async fn cpdr(&mut self) {
+    pub(super) async fn cpdr(&mut self) {
         self.cpd().await;
 
         if self.registers.flag(Flag::OVERFLOW) && !self.registers.flag(Flag::ZERO) {
@@ -1158,7 +1158,7 @@ impl Core {
         }
     }
 
-    pub async fn ldd(&mut self) {
+    pub(super) async fn ldd(&mut self) {
         self.begin_memory_read_cycle(self.registers[HL]).await;
         self.registers[HL] = self.registers[HL].wrapping_sub(1);
         let mem_value = self.finish_memory_cycle().await;
@@ -1180,7 +1180,7 @@ impl Core {
         self.registers.set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
     }
 
-    pub async fn lddr(&mut self) {
+    pub(super) async fn lddr(&mut self) {
         self.ldd().await;
 
         if self.registers.flag(Flag::OVERFLOW) {
@@ -1188,7 +1188,7 @@ impl Core {
         }
     }
 
-    pub async fn cpi(&mut self) {
+    pub(super) async fn cpi(&mut self) {
         self.begin_memory_read_cycle(self.registers[HL]).await;
         self.registers[HL] = self.registers[HL].wrapping_add(1);
         let mem_value = self.finish_memory_cycle().await;
@@ -1216,7 +1216,7 @@ impl Core {
         self.registers.set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
     }
 
-    pub async fn cpir(&mut self) {
+    pub(super) async fn cpir(&mut self) {
         self.cpi().await;
 
         if self.registers.flag(Flag::OVERFLOW) && !self.registers.flag(Flag::ZERO) {
@@ -1224,7 +1224,7 @@ impl Core {
         }
     }
 
-    pub async fn ldi(&mut self) {
+    pub(super) async fn ldi(&mut self) {
         self.begin_memory_read_cycle(self.registers[HL]).await;
         self.registers[HL] = self.registers[HL].wrapping_add(1);
         let mem_value = self.finish_memory_cycle().await;
@@ -1246,7 +1246,7 @@ impl Core {
         self.registers.set_flag(Flag::OVERFLOW, self.registers[BC] != 0);
     }
 
-    pub async fn ldir(&mut self) {
+    pub(super) async fn ldir(&mut self) {
         self.ldi().await;
 
         if self.registers.flag(Flag::OVERFLOW) {
