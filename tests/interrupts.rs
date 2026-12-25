@@ -82,10 +82,17 @@ fn test_nmi_return() {
 
     // The CPU processes the return instruction in the NMI service routine,
     // restoring IFF1 from IFF2.
+    cpu.pins.int.set(true);
     cpu.step();
     assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
     assert!(cpu.iff1);
     assert!(cpu.iff2);
+    assert!(!cpu.int_ack);
+
+    // Interrupts were still disabled when the INT line was last sampled,
+    // so the request is only accepted after the next instruction.
+    cpu.step();
+    assert!(cpu.int_ack);
 }
 
 #[test]
@@ -697,6 +704,8 @@ fn test_nmi_after_ei() {
 #[test_case(Z80Variant::NMOS, true, false, false; "INT")]
 #[test_case(Z80Variant::NMOS, false, true, true; "NMI")]
 #[test_case(Z80Variant::NMOS, true, true, true; "both")]
+#[test_case(Z80Variant::NEC, true, false, false; "NEC INT")]
+#[test_case(Z80Variant::NEC, true, true, true; "NEC both")]
 #[test_case(Z80Variant::CMOS, false, false, true; "CMOS no interrupt")]
 #[test_case(Z80Variant::CMOS, true, false, true; "CMOS INT")]
 #[test_case(Z80Variant::CMOS, false, true, true; "CMOS NMI")]

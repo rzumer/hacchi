@@ -3584,7 +3584,12 @@ mod tests {
         assert_eq!(0x1100, cpu.registers[WZ]);
 
         // The value of the undocumented OUT (C),0 depends on the model.
-        for (variant, value) in [(Z80Variant::NMOS, 0x00), (Z80Variant::CMOS, 0xFF)] {
+        for (variant, value) in [
+            (Z80Variant::NMOS, 0x00),
+            (Z80Variant::NEC, 0x00),
+            (Z80Variant::CMOS, 0xFF),
+            (Z80Variant::ST, 0xFF),
+        ] {
             cpu.variant = variant;
             run!(cpu.out(OctetImplied(0), PortIndirect(C)));
             assert_eq!(value, cpu.bus.ports[0xFF]);
