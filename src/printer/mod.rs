@@ -392,7 +392,7 @@ enum Command {
     Feed,
 }
 
-/// A movement of the head or of the paper, and what the head makes at the end of it.
+/// A movement of the head or of the paper, or a stop of the head, and what the head makes at the end of it.
 #[derive(Clone)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Operation {
@@ -407,7 +407,7 @@ struct Operation {
 }
 
 impl Operation {
-    /// Returns what moves, which is nothing if the head is already where it has to strike.
+    /// Returns what moves, which is nothing if the head stands still or is already where it has to strike.
     fn movement(&self) -> Option<Movement> {
         let ((start_x, start_y), (end_x, end_y)) = (self.start, self.end);
         match end_x.cmp(&start_x) {
@@ -501,13 +501,18 @@ impl Pc8023 {
 
     /// The speed of the head, in [`Self::UNITS_PER_INCH`] per second. The printer prints 100 ordinary characters
     /// per second (p. 1), which are 10 inches at 10 characters per inch. The head is taken to move at this speed for
-    /// every pitch, and when it passes over blank paper. The time that it needs to turn around is not known, and is
-    /// neglected.
-    ///
-    /// A magazine measured 81 characters per second over 50 lines of 80 characters (Antic, August 1982, pp. 8-9).
-    /// With the switches as NEC sets them, the paper is fed when such a line is full, and again by its line feed, which
-    /// makes 80 characters per second here. The article does not tell whether the paper was fed twice.
+    /// every pitch, and when it passes over blank paper.
     pub const HEAD_SPEED: u64 = 10 * Self::UNITS_PER_INCH as u64;
+    /// How long the head stands still once it has printed a line, before the line feed.
+    ///
+    /// In a recording of a PC-8023-C that prints a listing (川俣晶, <https://www.youtube.com/watch?v=hvvIL08EoEs>), each
+    /// line begins 0.35 s after the end of the previous one, plus the time that the head needs to go back over blank
+    /// paper at [`Self::HEAD_SPEED`]. The line feed is taken to last 0.1 s of it. The C.Itoh 8510A loses about as much
+    /// time, as it prints 120 characters per second but only 63 lines of 80 characters per minute (User's Manual, 1982,
+    /// p. 60), which leaves 0.29 s per line.
+    ///
+    /// The time that the head needs to stop and to turn in the incremental mode is not known, and is neglected.
+    const HEAD_STOP_DURATION: Duration = 250 * MILLISECOND;
     /// The duration of a line feed of 1/6 inch, which the manual gives as 100 ms at most (p. 2).
     pub const LINE_FEED_DURATION: Duration = 100 * MILLISECOND;
 
@@ -757,9 +762,9 @@ impl Pc8023 {
 
         self.output.duration += duration;
         loop {
-            while let Some(movement) = self.operations.front().map(Operation::movement) {
-                if movement.is_some() {
-                    self.set_movement(movement, duration);
+            while let Some(operation) = self.operations.front() {
+                if operation.duration > 0 {
+                    self.set_movement(operation.movement(), duration);
                 }
                 let operation = &mut self.operations[0];
                 if operation.time_left > duration {
@@ -1163,6 +1168,7 @@ impl Pc8023 {
             mark.y = self.y;
             self.strike(mark, is_leftward);
         }
+        self.add_operation(Self::HEAD_STOP_DURATION, (self.head, self.y));
     }
 
     /// Moves the head over the given mark, to the left or to the right, which makes it.
@@ -1315,9 +1321,7 @@ mod tests {
         for byte in bytes {
             send(printer, *byte);
         }
-        while !(printer.operations.is_empty() && printer.buffer.is_empty()) {
-            printer.advance(PERIOD, 0, false);
-        }
+        printer.advance(100 * SECOND, 0, false);
         printer.take_output().marks
     }
 
@@ -1459,22 +1463,27 @@ mod tests {
         assert_eq!(vec![(b'E', 0, 1)], characters(&marks));
     }
 
-    /// Lines of 80 characters are printed at about the speed that Antic measured (see [`Pc8023::HEAD_SPEED`]).
+    /// The pauses between the strikes of two lines are those of a recorded PC-8023-C, which printed 6 lines from the
+    /// same column, to the right and to the left in turn (see [`Pc8023::HEAD_STOP_DURATION`]).
     #[test]
-    fn speed() {
-        const LINES: usize = 5;
-        let mut printer = printer_of(Model::Pc8023A_C.into());
-        printer.take_output();
-        for _ in 0..LINES {
-            [b'A'; 80].iter().chain(b"\r\n").for_each(|byte| _ = send(&mut printer, *byte));
+    fn time_between_lines() {
+        // The numbers of characters come from the durations of the lines, at 100 characters per second.
+        let mut printer = printer();
+        for length in [43, 16, 38, 11, 37, 16] {
+            let line = [vec![0x87; length], b"\r\n".to_vec()].concat();
+            line.iter().for_each(|byte| _ = send(&mut printer, *byte));
         }
-        while !printer.operations.is_empty() {
-            printer.advance(PERIOD, 0, false);
-        }
-        let output = printer.take_output();
-        assert_eq!(80 * LINES, output.marks.len());
-        let speed = (80 * LINES) as f64 * SECOND as f64 / output.duration as f64;
-        assert!((speed - 81.0).abs() < 2.0, "{speed}");
+        printer.advance(100 * SECOND, 0, false);
+        let strikes = printer.take_output().strikes;
+        let pauses: Vec<_> = strikes
+            .windows(2)
+            .map(|strikes| (strikes[1].0 - strikes[0].0) / MILLISECOND)
+            .filter(|pause| *pause > 100)
+            .collect();
+        let expected = [627, 353, 617, 356, 547];
+        assert_eq!(expected.len(), pauses.len());
+        let is_close = |(pause, expected): (&u64, u64)| pause.abs_diff(expected) <= 20;
+        assert!(pauses.iter().zip(expected).all(is_close), "{pauses:?}");
     }
 
     /// The printer tells when its head and its paper start and stop, and what was already moving when its output was last
@@ -1485,7 +1494,7 @@ mod tests {
         b"AB\r\nC\r".iter().for_each(|byte| _ = send(&mut printer, *byte));
         let mut movements = vec![];
         let mut start = 0;
-        for _ in 0..20 {
+        for _ in 0..50 {
             printer.advance(10 * MILLISECOND, 0, false);
             let output = printer.take_output();
             for (time, movement) in output.movements {
@@ -1497,11 +1506,13 @@ mod tests {
 
         // A character takes 10 ms. The second line is printed from its right end, which is nearer.
         let start = movements[0].0;
+        let paper_start = start + 20 * MILLISECOND + Pc8023::HEAD_STOP_DURATION;
         let expected = [
             (start, Some(Movement::HeadRight)),
-            (start + 20 * MILLISECOND, Some(Movement::Paper)),
-            (start + 120 * MILLISECOND, Some(Movement::HeadLeft)),
-            (start + 140 * MILLISECOND, None),
+            (start + 20 * MILLISECOND, None),
+            (paper_start, Some(Movement::Paper)),
+            (paper_start + 100 * MILLISECOND, Some(Movement::HeadLeft)),
+            (paper_start + 120 * MILLISECOND, None),
         ];
         assert_eq!(expected.as_slice(), movements);
     }
@@ -1544,6 +1555,7 @@ mod tests {
                 assert!(time.abs_diff(2 * PERIOD + index * COLUMN) <= 1);
             }
 
+            printer.advance(Pc8023::HEAD_STOP_DURATION, b'\n', false);
             send(&mut printer, b'\n');
             printer.advance(50 * MILLISECOND, 0, false);
             assert_eq!(y + 12, printer.position().1);
