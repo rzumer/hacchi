@@ -249,7 +249,7 @@ pub struct Pc8011 {
 impl Pc8011 {
     /// Returns a unit with the given memory mode after a power-up or a reset, and number of PC-8006 memory packs, up to
     /// [`MAX_MEMORY_PACKS`].
-    pub fn new(reset_mode: ResetMode, memory_packs: usize) -> Self {
+    pub(super) fn new(reset_mode: ResetMode, memory_packs: usize) -> Self {
         assert!(memory_packs <= MAX_MEMORY_PACKS, "a PC-8011 takes two memory packs");
         Self {
             disk_port: DiskPort::default(),
