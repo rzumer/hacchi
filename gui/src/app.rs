@@ -34,7 +34,7 @@ use rfd::{AsyncFileDialog, FileHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -390,7 +390,7 @@ impl App {
                         if let Some(machine) = &mut self.emulator.machine {
                             let state = machine.pc8001.save_state();
                             self.file_dialog = Some(FileDialog::new(request, move |app, path| {
-                                app.write_file(&path, &state);
+                                app.emulator.errors.extend(files::write(&path, &state).err());
                             }));
                         }
                     }
@@ -831,7 +831,7 @@ impl App {
         let dialog = AsyncFileDialog::new().set_title("Save what was drawn");
         let dialog = dialog.add_filter("SVG image", &["svg"]).set_file_name("plotter.svg");
         self.file_dialog = Some(FileDialog::new(FileRequest::Save(dialog), move |app, path| {
-            app.write_file(&path, document.as_bytes());
+            app.emulator.errors.extend(files::write(&path, document.as_bytes()).err());
         }));
     }
 
@@ -856,7 +856,7 @@ impl App {
                     dialog.add_filter("CMT image", &["cmt"]).add_filter("WAV recording", &["wav"]);
                 let request = FileRequest::Save(dialog.set_file_name("tape.t88"));
                 self.file_dialog = Some(FileDialog::new(request, |app, path| {
-                    app.emulator.error = app.emulator.cassette.save(&path).err();
+                    app.emulator.errors.extend(app.emulator.cassette.save(&path).err());
                 }));
             }
             if ui.button("New tape").clicked() {
@@ -884,7 +884,7 @@ impl App {
         let slider = ui.add_enabled(is_adjustable, slider);
         // A long recording takes about a second to read again, so this waits until the slider is released.
         if slider.drag_stopped() || slider.changed() && !slider.dragged() {
-            emulator.error = emulator.cassette.apply_load_level().err();
+            emulator.errors.extend(emulator.cassette.apply_load_level().err());
         }
         let (position, duration) = emulator.cassette.times();
         let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
@@ -1026,15 +1026,9 @@ impl App {
         let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
         self.file_dialog = Some(FileDialog::new(FileRequest::Save(dialog), move |app, path| {
             let form_length = app.emulator.printer_configuration(port).form_length;
-            app.write_file(&path, &app.printouts[port as usize].paper.pdf(form_length));
+            let document = app.printouts[port as usize].paper.pdf(form_length);
+            app.emulator.errors.extend(files::write(&path, &document).err());
         }));
-    }
-
-    /// Writes a file, and shows the error if that fails.
-    fn write_file(&mut self, path: &Path, contents: &[u8]) {
-        if let Err(error) = files::write(path, contents) {
-            self.emulator.error = Some(error);
-        }
     }
 
     /// Removes and returns the request for a file dialog that the last contents of a window have made, if any.
@@ -1051,15 +1045,21 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn show_error(&mut self, ctx: &Context) {
-        let Some(error) = &self.emulator.error else { return };
-        let is_closed = egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
-            ui.label(error);
+    fn show_errors(&mut self, ctx: &Context) {
+        let errors = &mut self.emulator.errors;
+        if errors.is_empty() {
+            return;
+        }
+        // The same error can occur again while it is shown, such as when a disk cannot be saved.
+        let mut seen = BTreeSet::new();
+        errors.retain(|error| seen.insert(error.clone()));
+        let is_closed = egui::Modal::new(egui::Id::unique("errors")).show(ctx, |ui| {
+            ui.label(errors.join("\n"));
             ui.add_space(8.0);
             ui.vertical_centered(|ui| ui.button("Close").clicked()).inner
         });
         if is_closed.inner || is_closed.should_close() {
-            self.emulator.error = None;
+            errors.clear();
         }
     }
 
@@ -1100,10 +1100,10 @@ impl App {
                 }
             },
         );
-        self.show_error(ui.ctx());
+        self.show_errors(ui.ctx());
 
         // The machine has the keyboard while this window has the focus, unless a menu or an error is open.
-        let is_interface_active = self.emulator.error.is_some()
+        let is_interface_active = !self.emulator.errors.is_empty()
             || ui.ctx().any_popup_open()
             || !ui.input(|input| input.focused);
         self.keyboard.set_connected(self.emulator.machine.is_some() && !is_interface_active);
@@ -1826,15 +1826,17 @@ mod tests {
         window.run_steps(5);
         click(&mut window, "OK");
         // The font is not a program, which is reported. The font itself is accepted, as is the printer.
-        assert!(window.state().emulator.error.is_some() && window.state().settings_draft.is_some());
+        assert_eq!(1, window.state().emulator.errors.len());
+        assert!(window.state().settings_draft.is_some());
         assert!(window.state().emulator.machine.is_none());
         assert!(window.state_mut().emulator.has_printer(PrinterPort::Machine));
-        window.state_mut().emulator.error = None;
+        window.state_mut().emulator.errors.clear();
 
         choose(window.state_mut(), Kind::NBasic, &program);
         window.run_steps(5);
         click(&mut window, "OK");
-        assert!(window.state().settings_draft.is_none() && window.state().emulator.error.is_none());
+        assert!(window.state().settings_draft.is_none());
+        assert!(window.state().emulator.errors.is_empty());
         assert!(window.state().emulator.machine.is_some());
 
         // The machine is taken out of a pause when settings are accepted.
@@ -1953,7 +1955,7 @@ mod tests {
             click(&mut window, "Machine");
         }
         click(&mut window, "Turbo");
-        assert!(window.state().emulator.is_turbo && window.state().emulator.error.is_none());
+        assert!(window.state().emulator.is_turbo && window.state().emulator.errors.is_empty());
         window.state_mut().emulator.is_turbo = false;
 
         // The window of the ROM images tells where each one is, and lets the user choose another.
@@ -2100,7 +2102,7 @@ mod tests {
         draft.peripherals.has_disk_unit = true;
         window.run_steps(5);
         click(&mut window, "OK");
-        assert!(window.state().emulator.error.is_none());
+        assert!(window.state().emulator.errors.is_empty());
         assert!(window.state_mut().emulator.disk_unit().is_some());
 
         // In standby, the lamps of the drives are dim, except that of drive 4, which this unit lacks.

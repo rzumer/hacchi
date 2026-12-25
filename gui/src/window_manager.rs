@@ -417,7 +417,7 @@ impl WindowManager {
                 let error = format!("The window cannot be opened: {error}.");
                 self.app.call(move |app| {
                     app.close_window(kind);
-                    app.emulator.error = Some(error);
+                    app.emulator.errors.push(error);
                 });
             }
         }
