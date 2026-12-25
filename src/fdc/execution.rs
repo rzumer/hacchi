@@ -537,15 +537,15 @@ impl Upd765a {
 
     /// Handles a data address mark that follows the ID field of the sector that is looked for.
     fn on_data_mark(&mut self, execution: &mut Execution, is_deleted: bool) -> bool {
-        let reads_deleted = execution.command == Command::ReadDeletedData;
-        let is_other = is_deleted != reads_deleted && execution.command != Command::ReadTrack
-            || execution.command == Command::ReadTrack && is_deleted;
-        // A sector with the other mark is skipped with SK. Without it, it is read whole, then the command ends after it
-        // with CM (okuyam2y, pull request 201). A scan takes it as its last sector (1982, p. 473).
+        // The other mark sets CM (1982, p. 476), even if the sector is then skipped (Intel, 82077 data sheet, 1988,
+        // p. 7-52) or overruns (Kevin Thacker, `fdc_read`, d_ov_dd).
+        let is_other = is_deleted != (execution.command == Command::ReadDeletedData);
+        if is_other {
+            execution.st2 |= st2::CM;
+        }
+        // SK skips such a sector. Without it, the sector is read whole and ends the command, except for a track read
+        // (okuyam2y, pull request 201). A scan takes it as its last sector (1982, p. 473).
         if is_other && execution.is_skipping {
-            if execution.command.is_scan() {
-                execution.st2 |= st2::CM;
-            }
             return self.next_sector(execution);
         }
         execution.is_control_mark = is_other && execution.command != Command::ReadTrack;
@@ -593,7 +593,6 @@ impl Upd765a {
             }
         }
         if execution.is_control_mark {
-            execution.st2 |= st2::CM;
             self.finish(execution.clone(), delay::RESULT);
             return false;
         }
