@@ -93,8 +93,8 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
             let intervals = data.get(offset..).and_then(|flux| flux.get(..count * 2));
             flux.push(intervals.ok_or(Error::Truncated)?.as_chunks().0);
         }
-        // A revolution is empty if it has no transition, or if the image has fewer than its header gives.
-        flux.retain(|intervals| !intervals.is_empty());
+        // A revolution has no transition if the track is blank, or if the image has fewer of them than its header gives.
+        flux.retain(|intervals| intervals.iter().any(|interval| *interval != [0, 0]));
         *track = read_track(Density::Mfm, &flux).or_else(|| read_track(Density::Fm, &flux));
     }
     if disk.tracks.iter().all(Option::is_none) {
