@@ -758,9 +758,10 @@ fn scan() {
         assert_eq!(result, *system.scan(&command, byte), "{command:02X?}");
     }
 
-    // An STP of 0 scans the same sector again and again (Kevin Thacker, `fdctest3`, scan_equal_stp).
+    // An STP of 0 scans the same sector again and again, and each time asks for a byte more than it has (Kevin Thacker,
+    // `fdctest3`, scan_equal_stp).
     system.command(&[0x51, 0x00, 0, 0, 1, 1, 3, 0x20, 0]);
-    system.write_execution(&[[2; 256], [3; 256], [1; 256]].concat(), false);
+    system.write_execution(&[[2; 257], [3; 257], [1; 257]].concat(), false);
     assert_eq!(vec![0x00, 0x00, 0x08, 0, 0, 1, 1], system.result());
 }
 
