@@ -713,6 +713,29 @@ fn transfer_time() {
     assert!((0..7 * 4).any(|phase| has_overrun(26, phase)));
 }
 
+/// The results of Scan Equal, Scan Low or Equal and Scan High or Equal for a byte of the disk and one of the processor
+/// (Kevin Thacker, `fdctest3`, scan_equal_eq to scan_hequal_cpu_ff).
+#[test]
+fn scan_conditions() {
+    let mut system = System::with_track(&[sector(0x80, 1), sector(0xFF, 1)]);
+    for (r, byte, results) in [
+        (0x80, 0x80, [0x08, 0x08, 0x08]),
+        (0x80, 0x7F, [0x04, 0x04, 0x00]),
+        (0x80, 0x81, [0x04, 0x00, 0x04]),
+        (0x80, 0xFF, [0x08, 0x08, 0x08]),
+        (0xFF, 0x80, [0x04, 0x04, 0x00]),
+    ] {
+        for (command, st2) in [0x51, 0x59, 0x5D].into_iter().zip(results) {
+            let result = system.scan(&[command, 0x00, 0, 0, r, 1, r, 0x20, 1], byte);
+            assert_eq!(
+                vec![0x00, 0x00, st2, 0, 0, r, 1],
+                result,
+                "{command:02X} {r:02X} {byte:02X}"
+            );
+        }
+    }
+}
+
 /// A scan goes on by STP until a sector meets its condition or until EOT, and fails if it steps over EOT (1982 catalog,
 /// p. 473).
 #[test]
