@@ -47,7 +47,7 @@
 //!
 //! A track without an ID field is unformatted.
 
-use super::{Density, Disk, Track, BYTE_CELLS};
+use super::{mark, Density, Disk, Track, BYTE_CELLS};
 use crate::bytes;
 use std::iter::{repeat, repeat_n};
 
@@ -199,8 +199,9 @@ fn read_track(density: Density, cells: &[bool], weak_cells: &[bool]) -> Option<T
 /// Returns whether a track has an ID field. In FM, it must be without errors, as its address mark is a single byte that
 /// the noise of an unformatted track can have by chance.
 fn is_formatted(track: &Track) -> bool {
-    let is_mfm = track.density == Density::Mfm;
-    track.length() > 0 && track.sectors().iter().any(|sector| is_mfm || !sector.has_id_error)
+    let is_valid = |position| track.density == Density::Mfm || !track.read_field(position, 4).1;
+    track.length() > 0
+        && track.address_marks().any(|(position, mark)| mark == mark::ID && is_valid(position))
 }
 
 /// Writes a disk as an image. The disk that is read from it gives the same image again.
@@ -354,7 +355,8 @@ fn track_bytes(track: &Track, fm_cell_length: usize) -> (Vec<u8>, Vec<u8>, usize
     };
     let cells = track.cells().flat_map(|cell| repeat_n(false, cell_length - 1).chain([cell]));
     let weak_cells = track.weak_cells().flat_map(|is_weak| repeat_n(is_weak, cell_length));
-    (bytes(cells.collect()), bytes(weak_cells.collect()), track.length() * cell_length)
+    let weak_cells = if track.has_weak_cells() { bytes(weak_cells.collect()) } else { Vec::new() };
+    (bytes(cells.collect()), weak_cells, track.length() * cell_length)
 }
 
 /// Returns the sides of a cylinder in version 3, from those of version 1, from the bytes that tell which of their cells

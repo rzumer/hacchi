@@ -286,29 +286,19 @@ impl Track {
     /// a sector is the one that follows its ID field before the next ID field, and it is read with the size that the ID
     /// field gives, from the track as it turns. Weak cells have no transition.
     pub fn sectors(&self) -> Vec<Sector> {
-        // Reads a field of the given length, whose address mark starts at the given position, and returns whether its
-        // CRC is wrong.
-        let mark_length = if self.density == Density::Mfm { 4 } else { 1 };
-        let field = |position: usize, length: usize| {
-            let bytes = (0..mark_length + length + 2)
-                .map(|index| self.read(position + index * BYTE_CELLS).value);
-            let bytes: Vec<u8> = bytes.collect();
-            let has_error = crc(bytes.iter().copied()) != 0;
-            (bytes[mark_length..][..length].to_vec(), has_error)
-        };
         let marks: Vec<_> = self.address_marks().collect();
         let mut sectors = Vec::new();
         for (index, &(position, mark)) in marks.iter().enumerate() {
             if mark != mark::ID {
                 continue;
             }
-            let (id, has_id_error) = field(position, 4);
+            let (id, has_id_error) = self.read_field(position, 4);
             let id = Id { c: id[0], h: id[1], r: id[2], n: id[3] };
             // The data field can be after the index hole. With a size code from 8 up, the µPD765A reads 32768 bytes
             // (roudoudou, "A la découverte du FDC", episode 5, 64nops, 2021).
             let (position, next) = marks[(index + 1) % marks.len()];
             let data = matches!(next, mark::DATA | mark::DELETED_DATA)
-                .then(|| field(position, 128 << id.n.min(8)));
+                .then(|| self.read_field(position, 128 << id.n.min(8)));
             sectors.push(Sector {
                 id,
                 density: self.density,
@@ -318,6 +308,17 @@ impl Track {
             });
         }
         sectors
+    }
+
+    /// Reads the field of the given length whose address mark is at the given position, and returns whether its CRC is
+    /// wrong.
+    fn read_field(&self, position: usize, length: usize) -> (Vec<u8>, bool) {
+        let mark_length = if self.density == Density::Mfm { 4 } else { 1 };
+        let bytes = (0..mark_length + length + 2)
+            .map(|index| self.read(position + index * BYTE_CELLS).value);
+        let bytes: Vec<u8> = bytes.collect();
+        let has_error = crc(bytes.iter().copied()) != 0;
+        (bytes[mark_length..][..length].to_vec(), has_error)
     }
 
     /// Returns the position and the value of each address mark. In MFM, it starts with three bytes A1.
