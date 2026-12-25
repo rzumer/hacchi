@@ -292,8 +292,8 @@ impl Video {
 
     /// Begins to display the character that the CRT controller outputs, with its attributes.
     fn load(&mut self, crtc: &crtc::Outputs, pcg: Option<&Pcg8100>) {
-        let is_semigraphic =
-            if self.settings.has_color { crtc.color().general_purpose } else { crtc.gpa };
+        // LC0 takes the place of GPA in the color mode (IC63).
+        let is_semigraphic = if self.settings.has_color { crtc.lc & 1 != 0 } else { crtc.gpa };
         self.shifter = if self.line >= 8 {
             // The shift register is held in reset past the 8th line.
             0

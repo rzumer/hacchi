@@ -50,7 +50,7 @@ mod row_buffer;
 use attributes::Attributes;
 use dma::Transfer;
 use format::ScreenFormat;
-pub use outputs::{Color, Outputs};
+pub use outputs::Outputs;
 use raster::Raster;
 use row_buffer::RowBuffer;
 

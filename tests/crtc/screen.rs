@@ -81,13 +81,10 @@ fn color_screen() {
             for (row, outputs) in (0..rows).zip(frame.iter().step_by(lines)) {
                 assert_eq!(outputs.len(), 80);
                 for (column, outputs) in (0..80).zip(outputs) {
-                    let color = outputs.color();
                     let character = Character {
                         code: outputs.cc,
-                        color: u8::from(color.green) << 2
-                            | u8::from(color.red) << 1
-                            | u8::from(color.blue),
-                        is_graphic: color.general_purpose,
+                        color: outputs.lc >> 1,
+                        is_graphic: outputs.lc & 1 != 0,
                         is_reversed: outputs.rvv,
                         is_hidden: outputs.vsp,
                     };
