@@ -242,48 +242,6 @@ pub struct Mark {
     pub is_proportional: bool,
 }
 
-/// The pins that strike the paper at a position of the head.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub struct Strike {
-    /// The position of the head, in [`Pc8023::UNITS_PER_INCH`] from the left end of the line.
-    pub x: u32,
-    /// The position of the top pin, in [`Pc8023::FEED_UNITS_PER_INCH`].
-    pub y: i32,
-    /// The pins, from the top one in bit 0 to the ninth one in bit 8.
-    pub pins: u16,
-}
-
-impl Strike {
-    /// The distance between two pins, in [`Pc8023::FEED_UNITS_PER_INCH`]. A line spacing of 2/144 inch is that of
-    /// one dot (p. 22).
-    pub const PIN_SPACING: i32 = 2;
-}
-
-/// What moves in a printer, which only moves one thing at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub enum Movement {
-    HeadLeft,
-    HeadRight,
-    Paper,
-}
-
-/// What a printer has made since its output was last taken.
-#[derive(Clone, Debug, Default)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub struct Output {
-    /// The time since the output was last taken.
-    pub duration: Duration,
-    /// The strikes, from the first to the last, with the time of each one since the output was last taken.
-    pub strikes: Vec<(Duration, Strike)>,
-    /// What moves from each given time on, or `None` where everything stops. A movement that had already begun when the
-    /// output was last taken is at time 0.
-    pub movements: Vec<(Duration, Option<Movement>)>,
-    /// The marks that the head is done with, in the order in which it made them.
-    pub marks: Vec<Mark>,
-}
-
 impl Mark {
     /// The number of columns of dots in a character. The printer has 10, 12 and 17 characters per inch (p. 2) for
     /// 80, 96 and 136 dots (PC-8023A-C User's Manual for Apple Users, 1982, p. 11), which is 8 dots per character.
@@ -330,6 +288,48 @@ impl Mark {
         }
         strikes
     }
+}
+
+/// The pins that strike the paper at a position of the head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Strike {
+    /// The position of the head, in [`Pc8023::UNITS_PER_INCH`] from the left end of the line.
+    pub x: u32,
+    /// The position of the top pin, in [`Pc8023::FEED_UNITS_PER_INCH`].
+    pub y: i32,
+    /// The pins, from the top one in bit 0 to the ninth one in bit 8.
+    pub pins: u16,
+}
+
+impl Strike {
+    /// The distance between two pins, in [`Pc8023::FEED_UNITS_PER_INCH`]. A line spacing of 2/144 inch is that of
+    /// one dot (p. 22).
+    pub const PIN_SPACING: i32 = 2;
+}
+
+/// What moves in a printer, which only moves one thing at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Movement {
+    HeadLeft,
+    HeadRight,
+    Paper,
+}
+
+/// What a printer has made since its output was last taken.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Output {
+    /// The time since the output was last taken.
+    pub duration: Duration,
+    /// The strikes, from the first to the last, with the time of each one since the output was last taken.
+    pub strikes: Vec<(Duration, Strike)>,
+    /// What moves from each given time on, or `None` where everything stops. A movement that had already begun when the
+    /// output was last taken is at time 0.
+    pub movements: Vec<(Duration, Option<Movement>)>,
+    /// The marks that the head is done with, in the order in which it made them.
+    pub marks: Vec<Mark>,
 }
 
 /// The sizes of characters, which are also those of the dots of an image (pp. 45-46).
@@ -405,7 +405,6 @@ enum Parameter {
 }
 
 /// A movement of the head or of the paper, or a stop of the head, and what the head makes at the end of it.
-#[derive(Clone)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct Operation {
     duration: Duration,
@@ -757,8 +756,9 @@ impl Pc8023 {
     /// Removes and returns what the printer has made since the last call.
     pub fn take_output(&mut self) -> Output {
         let output = std::mem::take(&mut self.output);
-        let movement = output.movements.last().filter(|(_, movement)| movement.is_some());
-        self.output.movements.extend(movement.map(|(_, movement)| (0, *movement)));
+        if let Some((_, movement @ Some(_))) = output.movements.last() {
+            self.output.movements.push((0, *movement));
+        }
         output
     }
 
