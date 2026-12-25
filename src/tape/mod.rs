@@ -413,10 +413,16 @@ impl Recorder {
     }
 
     /// Lets time pass, in units of [`Tape::RATE`], with the given state of the motor control and of the signal that
-    /// the computer sends. Returns the signal that the recorder sends to the computer.
-    pub fn advance(&mut self, duration: u64, is_motor_on: bool, input: bool) -> bool {
+    /// the computer sends. Returns the signal that the recorder sends to the computer while it plays the tape, and the
+    /// time until this signal changes.
+    pub fn advance(
+        &mut self,
+        duration: u64,
+        is_motor_on: bool,
+        input: bool,
+    ) -> Option<(bool, u64)> {
         if !is_motor_on {
-            return false;
+            return None;
         }
 
         match self.mode {
@@ -425,18 +431,18 @@ impl Recorder {
                 self.time += duration;
                 while let Some(interval) = self.tape.intervals.get(self.interval) {
                     if self.time < *interval {
-                        break;
+                        return Some((self.interval % 2 == 1, interval - self.time));
                     }
                     self.time -= interval;
                     self.interval += 1;
                 }
                 // The recorder stops by itself at the end of the tape.
-                if self.interval >= self.tape.intervals.len() {
-                    self.time = 0;
-                    self.mode = Mode::Stop;
-                }
+                self.time = 0;
+                self.mode = Mode::Stop;
             }
             Mode::Record if self.remaining == 0 => self.set_mode(Mode::Stop),
+            // The motor can stop at the moment when the signal changes, before anything is recorded of it.
+            Mode::Record if duration == 0 => {}
             Mode::Record => {
                 let duration = duration.min(self.remaining);
                 self.remaining -= duration;
@@ -464,7 +470,7 @@ impl Recorder {
             }
         }
 
-        self.mode == Mode::Play && self.interval % 2 == 1
+        None
     }
 }
 
@@ -642,10 +648,13 @@ mod tests {
 
         recorder.rewind();
         recorder.set_mode(Mode::Play);
-        let played: Vec<_> =
-            levels(&signal).iter().map(|_| recorder.advance(16, true, false)).collect();
+        let played: Vec<_> = levels(&signal)
+            .iter()
+            .map_while(|_| recorder.advance(16, true, false))
+            .map(|(level, _)| level)
+            .collect();
         // The level of an interval is played from its second step on, as the first one moves the head onto it.
-        assert_eq!(levels(&signal)[1..], played[..played.len() - 1]);
+        assert_eq!(levels(&signal)[1..], played);
     }
 
     /// A recording replaces what was on the tape for as long as it lasts, and leaves what comes after.
@@ -671,8 +680,9 @@ mod tests {
 
         // Playing goes on from where the recording ended.
         recorder.set_mode(Mode::Play);
-        assert!(recorder.advance(49, true, false));
-        assert!(!recorder.advance(1, true, false));
+        assert_eq!(Some((true, 1)), recorder.advance(49, true, false));
+        assert_eq!(Some((false, 100)), recorder.advance(1, true, false));
+        assert_eq!(None, recorder.advance(1, false, false));
 
         // It stops at the end of the tape.
         recorder.advance(1000, true, false);

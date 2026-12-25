@@ -5,6 +5,7 @@ use super::pcg::machine_with_pcg;
 use super::*;
 use hacchi::pc8001::{StateError, KANJI_ROM_SIZE};
 use hacchi::pcg::{Model::*, Voices};
+use hacchi::tape::{Mode, Recorder, Tape};
 use test_case::test_case;
 
 /// A program that keeps the machine busy: it turns the display on, then keeps changing the text and sounds the
@@ -76,6 +77,32 @@ fn printer() {
         assert_eq!(Ok(()), other.load_state(&machine.save_state()));
         assert_eq!(Some(configuration), other.printer().map(|printer| printer.configuration()));
     }
+}
+
+/// A cassette recorder is not part of the state. When one is restored, the recorder stays connected and its tape goes
+/// on from where it is.
+#[test]
+fn recorder() {
+    let position = |machine: &mut Pc8001| {
+        let recorder = machine.disconnect_recorder().unwrap();
+        let position = recorder.position();
+        machine.connect_recorder(recorder);
+        position
+    };
+
+    // LD A, 8; OUT (0x30), A, which starts the motor; JR -2
+    let mut machine = machine(&[0x3E, 0x08, 0xD3, 0x30, 0x18, 0xFE]);
+    let mut recorder = Recorder::new(Tape::from_intervals(vec![1000; 1000]));
+    recorder.set_mode(Mode::Play);
+    machine.connect_recorder(recorder);
+    run(&mut machine, 1000);
+    let state = machine.save_state();
+    let (start, start_position) = (machine.elapsed_cycles(), position(&mut machine));
+    run(&mut machine, 1000);
+    assert_eq!(Ok(()), machine.load_state(&state));
+    run(&mut machine, 1000);
+    let cycles = machine.elapsed_cycles() - start;
+    assert_eq!(start_position + 2 * cycles, position(&mut machine));
 }
 
 /// The characters and the sound of a PCG-8100 or of a PCG-8200 are part of the state. A machine without the unit refuses

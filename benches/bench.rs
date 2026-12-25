@@ -186,31 +186,21 @@ fn bench_pc8001(c: &mut Criterion) {
 fn bench_tape(c: &mut Criterion) {
     // LD A, 0x0B; OUT (0x30), A, which lets the motor of the recorder run; JR -2
     const LOOP: &[u8] = &[0x3E, 0x0B, 0xD3, 0x30, 0x18, 0xFE];
-    /// Runs the machine for a frame, along with the recorder.
-    fn run_frame(machine: &mut Pc8001, recorder: &mut Recorder) {
-        let mut last = machine.elapsed_cycles();
-        machine.run_frame_with(|machine| {
-            let cycles = machine.elapsed_cycles();
-            let (motor, output) = (machine.is_tape_motor_on(), machine.tape_output());
-            machine.set_tape_input(recorder.advance(cycles - last, motor, output));
-            last = cycles;
-        });
-    }
 
     let mut machine = create_pc8001(None, LOOP);
     // Two minutes of a tone of 2400 Hz, which is more than the benchmark plays.
     let mut recorder =
         Recorder::new(Tape::from_intervals(vec![(Tape::RATE / 4800).into(); 2 * 60 * 4800]));
     recorder.set_mode(Mode::Play);
+    machine.connect_recorder(recorder);
     let start = machine.elapsed_cycles();
-    run_frame(&mut machine, &mut recorder);
-    assert!(recorder.position() > 0, "the tape is playing");
+    machine.run_frame();
+    assert!(machine.is_tape_motor_on(), "the tape is playing");
 
     let mut group = c.benchmark_group("PC-8001");
     group.throughput(Throughput::Elements(machine.elapsed_cycles() - start));
-    group.bench_function("Frame with a tape", |b| {
-        b.iter(|| run_frame(&mut machine, &mut recorder));
-    });
+    group.bench_function("Frame with a tape", |b| b.iter(|| machine.run_frame()));
+    let recorder = machine.disconnect_recorder().unwrap();
     assert_eq!(Mode::Play, recorder.mode(), "the tape has not reached its end");
 }
 
