@@ -85,7 +85,7 @@ pub fn display_then(
 
     let mut machine = machine_with_configuration(&program, &rom, configuration);
     // The program ends within a frame, and the display starts at the end of the next one. The monitor then takes up to
-    // 1500 lines to lock onto it.
+    // 440 lines to lock onto it.
     for _ in 0..12 {
         machine.run_frame();
     }
