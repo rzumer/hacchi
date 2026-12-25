@@ -39,7 +39,7 @@ mod raster;
 mod row_buffer;
 
 use attributes::Attributes;
-use dma::{Fetch, Transfer};
+use dma::Transfer;
 use format::ScreenFormat;
 pub use outputs::{Color, Outputs};
 use raster::Raster;
@@ -508,23 +508,22 @@ impl Upd3301 {
             self.displayed ^= 1;
         }
 
-        match dma::fetch_at(row, &self.format) {
-            Some(Fetch::FirstRow) => {
-                // On a PC-8801FH, no row is transferred between the command that starts the display and this request,
-                // and the last row is the only one to appear on that frame (okuyam2y, PC88_MiSTer #265 and #271).
-                // It was seen to hold the same contents as the row being transferred, for a reason that is not known.
-                // Here, it shows what was left in the row buffer. This amounts to the same thing when 25 rows are
-                // restarted during the vertical retrace, since the number of swaps is odd, but not in general.
-                if self.display == Display::Starting {
-                    self.display = Display::Running;
-                }
-                self.dma_stopped = false;
+        let is_last_row = row + 1 >= self.format.rows;
+        if is_last_row {
+            // On a PC-8801FH, no row is transferred between the command that starts the display and this request, and
+            // the last row is the only one to appear on that frame (okuyam2y, PC88_MiSTer #265 and #271). It was seen
+            // to hold the same contents as the row being transferred, for a reason that is not known. Here, it shows
+            // what was left in the row buffer. This amounts to the same thing when 25 rows are restarted during the
+            // vertical retrace, since the number of swaps is odd, but not in general.
+            if self.display == Display::Starting {
+                self.display = Display::Running;
             }
-            Some(Fetch::NextRow) => {}
-            None => return,
+            self.dma_stopped = false;
         }
 
-        if self.display == Display::Running && !self.dma_stopped {
+        // The last row is followed by the first one of the next frame, which is always displayed.
+        let is_next_displayed = is_last_row || self.format.is_row_displayed(row + 1);
+        if is_next_displayed && self.display == Display::Running && !self.dma_stopped {
             self.transfer = Some(Transfer::new(&self.format));
         }
     }
