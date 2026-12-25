@@ -29,6 +29,9 @@
 //!
 //! Positions and gaps are not part of the format, so tracks are laid out with the standard ones (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
+//!
+//! 2HD disks are refused, as the drives cannot read them, and so are the types 30 and 40 of MAME, for disks with one
+//! side, whose table has an offset for each cylinder.
 
 use super::{track_index, Density, Disk, Id, Sector, Track};
 use crate::bytes;
@@ -50,11 +53,18 @@ mod status {
 pub enum Error {
     /// The image ends before the data that its headers announce.
     Truncated,
+    /// The disk is of a type that is not supported, such as 2HD.
+    DiskType(u8),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("the disk image ends before its data")
+        match self {
+            Self::Truncated => f.write_str("the disk image ends before its data"),
+            Self::DiskType(disk_type) => {
+                write!(f, "the disk image has an unsupported type of disk ({disk_type:02X})")
+            }
+        }
     }
 }
 
@@ -90,6 +100,10 @@ fn track_offsets(image: &[u8]) -> Result<Vec<usize>, Error> {
 pub fn read(image: &[u8]) -> Result<Disk, Error> {
     let (image, _) = split_first(image)?;
     let offsets = track_offsets(image)?;
+    let disk_type = image[0x1B];
+    if !matches!(disk_type, 0x00 | 0x10) {
+        return Err(Error::DiskType(disk_type));
+    }
     let mut disk = Disk::unformatted(offsets.len());
     disk.is_write_protected = image[0x1A] != 0;
     for (track, &offset) in offsets.iter().enumerate() {
