@@ -434,13 +434,13 @@ pub struct Pc8023 {
     ack_time_left: Duration,
     /// The time until the printer shows that its buffer is full.
     full_time_left: Duration,
-    /// Whether the printer is selected, and whether it has stopped printing the bytes that it received while it was
-    /// selected.
+    /// Whether the printer is selected, and whether it has stopped since it was deselected, because it is done or
+    /// paused (see [`Self::press_select`]).
     is_selected: bool,
-    is_paused: bool,
+    is_stopped: bool,
     /// Whether the printer prints what it receives. If it has a number, it only does once a program selects it.
     is_addressed: bool,
-    /// Whether the LF switch was pressed and the printer has yet to act on it.
+    /// Whether the LF switch was pressed while the printer was selected, which pauses it as soon as it is deselected.
     is_line_feed_requested: bool,
     /// The bytes that were received and that the printer has yet to read.
     buffer: VecDeque<u8>,
@@ -561,7 +561,7 @@ impl Pc8023 {
             ack_time_left: 0,
             full_time_left: 0,
             is_selected: false,
-            is_paused: false,
+            is_stopped: true,
             is_addressed: configuration.device_number.is_none(),
             is_line_feed_requested: false,
             buffer: VecDeque::new(),
@@ -625,40 +625,38 @@ impl Pc8023 {
     /// or of the 8510A is known). The schematic of the M-8510CP has SEL toggle a flip-flop that the firmware reads
     /// (Howard W. Sams Photofact, p. 9), and it reads requests from the LF and TOF switches at any time:
     /// - A deselected printer stops receiving data at once, but goes on printing what it has received, until it is
-    ///   done or until an LF request pauses it (routine 1D7Ch of the 8510S). The press that pauses it does not feed
-    ///   the paper. This is how both manuals stop the printing "temporarily": NEC's has LF pressed after SEL (p. 8),
-    ///   and C.Itoh's has SEL pressed while LF is held (8510A User's Manual, section 3-1).
+    ///   done or until an LF request pauses it (routine 1D7Ch of the 8510S). It also prints the line that waits for a
+    ///   print command, and its head stops at the end of it (p. 52). The press that pauses it does not feed the paper.
+    ///   This is how both manuals stop the printing "temporarily": NEC's has LF pressed after SEL (p. 8), and C.Itoh's
+    ///   has SEL pressed while LF is held (8510A User's Manual, section 3-1). The printer first finishes the line that
+    ///   it is printing (C.Itoh 1550S/SC EP Users Manual, p. 18).
     /// - Once the printer is done or paused, LF feeds a line and TOF feeds the paper to the top of the next form, as
     ///   the codes LF and FF do (p. 8). Requests that come earlier are dropped then, but for the one that pauses.
     /// - SEL makes the printer go on printing and receiving.
-    ///
-    /// The firmware that runs the mechanism was not dumped, so the printer is taken to finish the line that it is
-    /// printing before it pauses.
     pub fn press_select(&mut self) {
         self.is_selected = !self.is_selected;
         if self.is_selected {
             self.ack_time_left = Self::ACK_DURATION;
-            self.is_paused = false;
+            self.is_stopped = false;
+        } else {
+            self.is_stopped = std::mem::take(&mut self.is_line_feed_requested);
         }
-    }
-
-    /// Returns whether the printer acts on the LF and TOF switches: it is deselected, and done or paused.
-    fn is_in_deselected_loop(&self) -> bool {
-        !self.is_selected && (self.is_paused || self.buffer.is_empty())
     }
 
     /// Presses the LF switch (see [`Self::press_select`]).
     pub fn press_line_feed(&mut self) {
-        if self.is_in_deselected_loop() {
+        if self.is_stopped {
             self.feed_lines(1);
-        } else {
+        } else if self.is_selected {
             self.is_line_feed_requested = true;
+        } else {
+            self.is_stopped = true;
         }
     }
 
     /// Presses the TOF switch (see [`Self::press_select`]).
     pub fn press_top_of_form(&mut self) {
-        if self.is_in_deselected_loop() {
+        if self.is_stopped {
             self.feed_to_top();
         }
     }
@@ -755,13 +753,6 @@ impl Pc8023 {
 
     /// Runs the mechanism for the given time. The printer reads its buffer whenever the mechanism has nothing left to do.
     fn operate(&mut self, mut duration: Duration) {
-        // A deselected printer pauses if the LF switch was pressed while it has bytes left, and forgets that request
-        // otherwise once it is done.
-        if !self.is_selected && !self.is_paused {
-            let is_requested = std::mem::take(&mut self.is_line_feed_requested);
-            self.is_paused = is_requested && !self.buffer.is_empty();
-        }
-
         self.output.duration += duration;
         loop {
             while let Some(operation) = self.operations.front() {
@@ -779,10 +770,19 @@ impl Pc8023 {
                 self.output.marks.extend(operation.mark);
                 self.operations.pop_front();
             }
-            let byte = if self.is_paused { None } else { self.buffer.pop_front() };
-            let Some(byte) = byte else { return self.set_movement(None, duration) };
-            self.read(byte);
+
+            if self.is_stopped {
+                break;
+            } else if let Some(byte) = self.buffer.pop_front() {
+                self.read(byte);
+            } else if !self.is_selected && !self.line.is_empty() {
+                self.print_line();
+            } else {
+                self.is_stopped = !self.is_selected;
+                break;
+            }
         }
+        self.set_movement(None, duration);
     }
 
     /// Returns the code that a byte holds, without its eighth bit if codes have 7.
@@ -865,7 +865,9 @@ impl Pc8023 {
             // The printer first prints what it has, and its head stays at the end of it (p. 52).
             Self::DESELECT if self.configuration.has_selection_codes => {
                 self.print_line();
-                self.is_selected = false;
+                if self.is_selected {
+                    self.press_select();
+                }
             }
             // The backspace only exists in the incremental mode, and does nothing at the home position.
             Self::BACKSPACE if self.is_incremental => {
@@ -1400,6 +1402,37 @@ mod tests {
         assert!(printer.is_busy());
         printer.press_select();
         assert!(!printer.is_busy());
+    }
+
+    /// A printer that is deselected prints the line that waits, and its head stays at the end of it (p. 52). LF does
+    /// not feed the paper until then. If it was pressed before, the line goes on waiting.
+    #[test]
+    fn deselected_line() {
+        let deselections: [fn(&mut Pc8023); 2] = [
+            |printer| printer.press_select(),
+            |printer| printer.advance(PERIOD, Pc8023::DESELECT, true),
+        ];
+        for deselect in deselections {
+            let mut printer = printer();
+            b"AB".iter().for_each(|byte| _ = send(&mut printer, *byte));
+            deselect(&mut printer);
+            printer.advance(15 * MILLISECOND, 0, false);
+            printer.press_line_feed();
+            let marks = print(&mut printer, b"");
+            assert_eq!(vec![(b'A', 0, 0), (b'B', 1, 0)], characters(&marks));
+            assert_eq!((2 * PICA, 0), printer.position());
+            printer.press_line_feed();
+            assert_eq!(1, feed(&mut printer, b""));
+        }
+
+        let mut printer = printer();
+        b"AB".iter().for_each(|byte| _ = send(&mut printer, *byte));
+        printer.press_line_feed();
+        printer.press_select();
+        assert!(print(&mut printer, b"").is_empty());
+        printer.press_select();
+        let marks = print(&mut printer, b"C\r");
+        assert_eq!(vec![(b'A', 0, 0), (b'B', 1, 0), (b'C', 2, 0)], characters(&marks));
     }
 
     /// The codes that select and deselect the printer do nothing if a switch says so.
