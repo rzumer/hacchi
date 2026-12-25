@@ -237,7 +237,7 @@ pub struct Pcg8100 {
 
 impl Pcg8100 {
     /// Returns a unit that was just powered on, with its switch off.
-    pub fn new(model: Model) -> Self {
+    pub(crate) fn new(model: Model) -> Self {
         let voices = match model {
             Model::Pcg8100(voices) => voices,
             Model::Pcg8200 => Voices::Three,
