@@ -8,7 +8,7 @@
 //!   and writing one leaves them out. See [`Tape::from_cmt`] and [`Tape::to_cmt`].
 //! - CSW images hold the time between the edges of the signal, in samples. See [`Tape::from_csw`] and [`Tape::to_csw`].
 //! - WAV files are audio recordings of a tape. Reading and writing one goes through the circuits that connect the
-//!   PC-8001 to a cassette recorder. See [`Tape::from_wav`] and [`Tape::to_wav`].
+//!   PC-8001 or the PC-8001mkII to a cassette recorder. See [`Tape::from_wav`] and [`Tape::to_wav`].
 //!
 //! [`Tape::from_file`] tells them apart by their contents.
 
@@ -20,7 +20,7 @@ mod wav;
 pub use csw::CswError;
 use std::fmt;
 pub use t88::T88Error;
-pub use wav::{WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
+pub use wav::{InputCircuit, WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
 
 /// An error in a file whose format was found from its contents.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,14 +91,15 @@ impl Tape {
     const FAST_BYTE_TICKS: usize = 11 * Self::FAST_BIT_TICKS;
 
     /// Reads a file of any of the supported formats. T88 images, CSW images and WAV files have a header, and any
-    /// other file is taken for a CMT image, which does not.
-    pub fn from_file(file: &[u8]) -> Result<Self, FileError> {
+    /// other file is taken for a CMT image, which does not. The signal of a WAV file goes through the given circuit, at
+    /// the normal load level.
+    pub fn from_file(file: &[u8], circuit: InputCircuit) -> Result<Self, FileError> {
         if t88::is_t88(file) {
             Self::from_t88(file).map_err(FileError::T88)
         } else if csw::is_csw(file) {
             Self::from_csw(file).map_err(FileError::Csw)
         } else if wav::is_wav(file) {
-            Self::from_wav(file, NORMAL_LOAD_LEVEL).map_err(FileError::Wav)
+            Self::from_wav(file, circuit, NORMAL_LOAD_LEVEL).map_err(FileError::Wav)
         } else {
             Self::from_cmt(file).ok_or(FileError::Cmt)
         }
@@ -625,24 +626,24 @@ mod tests {
     #[test]
     fn file_formats() {
         let tape = Tape::from_areas(&areas());
-        assert_eq!(Tape::from_cmt(b"\xD3\xD3"), Tape::from_file(b"\xD3\xD3").ok());
-        assert_eq!(
-            Tape::from_t88(&tape.to_t88()).unwrap(),
-            Tape::from_file(&tape.to_t88()).unwrap()
-        );
-        assert_eq!(Ok(tape.clone()), Tape::from_file(&tape.to_csw()));
+        let read = |file: &[u8]| Tape::from_file(file, InputCircuit::PC8001);
+        assert_eq!(Tape::from_cmt(b"\xD3\xD3"), read(b"\xD3\xD3").ok());
+        assert_eq!(Tape::from_t88(&tape.to_t88()).unwrap(), read(&tape.to_t88()).unwrap());
+        assert_eq!(Ok(tape.clone()), read(&tape.to_csw()));
         let recording = tape.to_wav(44_100);
-        assert_eq!(
-            Tape::from_wav(&recording, NORMAL_LOAD_LEVEL).unwrap(),
-            Tape::from_file(&recording).unwrap()
-        );
-        let header = Tape::from_file(b"PC-8801 Tape Image(T88)");
+        for circuit in [InputCircuit::PC8001, InputCircuit::PC8001_MK2] {
+            assert_eq!(
+                Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL).unwrap(),
+                Tape::from_file(&recording, circuit).unwrap()
+            );
+        }
+        let header = read(b"PC-8801 Tape Image(T88)");
         assert_eq!(Err(FileError::T88(T88Error::Header)), header);
-        let header = Tape::from_file(b"Compressed Square Wave");
+        let header = read(b"Compressed Square Wave");
         assert_eq!(Err(FileError::Csw(CswError::Header)), header);
-        assert_eq!(Err(FileError::Wav(WavError::Format)), Tape::from_file(b"RIFF"));
+        assert_eq!(Err(FileError::Wav(WavError::Format)), read(b"RIFF"));
         // More bytes than a tape can hold, which are those of another kind of file.
-        assert_eq!(Err(FileError::Cmt), Tape::from_file(&[0; 300_000]));
+        assert_eq!(Err(FileError::Cmt), read(&[0; 300_000]));
     }
 
     /// A recorder plays back what it has recorded, and only while the motor is on.
