@@ -247,22 +247,31 @@ fn n_basic_beep() {
     assert!((duration - 0.4).abs() < 0.02, "{duration} s");
 }
 
-/// Returns the position of the left edge of the picture on each of its lines, with characters that are entirely lit.
-fn left_edges(machine: &Pc8001) -> Vec<usize> {
+/// Returns the position of the left edge of the picture on each of its lines that has one, with characters that are
+/// entirely lit.
+fn left_edges(machine: &Pc8001) -> Vec<(usize, usize)> {
     let rows = machine.monitor().picture().chunks(Monitor::WIDTH);
-    rows.filter_map(|row| row.iter().position(|color| *color != 0)).collect()
+    let edges = rows.map(|row| row.iter().position(|color| *color != 0));
+    edges.enumerate().filter_map(|(line, edge)| Some((line, edge?))).collect()
 }
 
 /// "ムカデ・シミュレーション" by Takehiro Ichinose (ASCII, September 1982, p. 190) makes part of the picture sway from side
-/// to side by turning the synchronization of the character clock on and off, with spaces to set the pace. Its loop is
-/// reduced to what the j80 emulator comes with as a sample. Each line is a dot longer while the synchronization is on,
-/// which the horizontal oscillator of the monitor follows with a delay.
+/// to side by turning the synchronization of the character clock on and off, with spaces to set the pace. Each line is
+/// a dot longer while the synchronization is on, which the horizontal oscillator of the monitor follows with a delay.
+///
+/// In the photograph of the article, the picture bends to the right every 72 lines, and moves by 3 to 4 dots in all.
+/// The monitor that is emulated is not as fast to follow the signal as this one, whose model is not known, so its
+/// picture moves by 5 dots.
 #[ignore]
 #[test]
 fn n_basic_sway() {
     let mut machine = boot_with_characters(&[0xFF; CHARACTER_ROM_SIZE]);
     type_text(&mut machine, "100 defint a-z:width 80,20:console 1,25,0,1:print chr$(12)\n");
-    type_text(&mut machine, "300 out 65,8:            out 65,0:              goto 300\n");
+    type_text(
+        &mut machine,
+        "140 for k=0 to 300:out 65,8:            out 65,0:              next\n",
+    );
+    type_text(&mut machine, "150 goto 140\n");
     type_text(&mut machine, "run\n");
 
     run_frames(&mut machine, 60);
@@ -280,15 +289,25 @@ fn n_basic_sway() {
     }
     // The cursor hides the first character of a row, which moves the edge by a whole character there.
     let steady = left_edges(&machine);
-    assert!(steady.iter().all(|edge| *edge == steady[0] || *edge == steady[0] + 8), "{steady:?}");
+    let steady_edge = steady[0].1;
+    assert!(
+        steady.iter().all(|(_, edge)| [steady_edge, steady_edge + 8].contains(edge)),
+        "{steady:?}"
+    );
 
     for edges in [&first, &second] {
-        let (min, max) = (*edges.iter().min().unwrap(), *edges.iter().max().unwrap());
-        assert!((6..30).contains(&(max - min)), "{edges:?}");
-        assert!(min < steady[0] && steady[0] < max, "{edges:?}");
+        let min = edges.iter().map(|(_, edge)| *edge).min().unwrap();
+        let max = edges.iter().map(|(_, edge)| *edge).max().unwrap();
+        assert!((5..=6).contains(&(max - min)), "{edges:?}");
+        assert!(min < steady_edge && steady_edge < max, "{edges:?}");
         // The picture bends by a dot per line at most, instead of being torn. Each row ends with 2 blank lines, which
         // do not have an edge.
-        assert!(edges.windows(2).all(|pair| pair[0].abs_diff(pair[1]) <= 3), "{edges:?}");
+        assert!(edges.windows(2).all(|pair| pair[0].1.abs_diff(pair[1].1) <= 3), "{edges:?}");
+
+        let bends = edges.windows(2).filter(|pair| pair[0].1 == min && pair[1].1 > min);
+        let bends: Vec<_> = bends.map(|pair| pair[1].0).collect();
+        assert!(bends.len() > 1, "{edges:?}");
+        assert!(bends.windows(2).all(|pair| (pair[1] - pair[0]).abs_diff(72) <= 3), "{bends:?}");
     }
 }
 

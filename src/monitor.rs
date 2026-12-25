@@ -2,14 +2,19 @@
 //!
 //! The beam is deflected by two oscillators, which run on their own and are only kept in step by the synchronization
 //! signals. Programs that alter the timing of the screen therefore move or distort the picture, and the horizontal
-//! oscillator takes many lines to follow a change, which makes the picture sway.
+//! oscillator takes several lines to follow a change, which makes the picture sway.
 //!
-//! No schematic of NEC's monitors was found, so the characteristics of the oscillators are those of typical designs of
-//! the time:
-//! - AN921: Motorola application note AN921, "Horizontal APC/AFC Loops" (1984), whose standard circuit around the
-//!   MC1391 gives the horizontal loop.
-//! - Philips: the data sheets of the TDA2577A and TDA2654S (Philips data handbook IC02b, 1986), for the vertical
-//!   oscillator.
+//! The circuits of the oscillators are those of NEC's JC-1203DHE, whose service manual shows waveforms measured
+//! with a PC-8001. No schematic of the older PC-8042 and PC-8043 was found. The green PC-8041 (JB-1201M) has another
+//! circuit (<https://archive.org/details/nec-character-display-model-jb-1201-m-a-schematic>), but the gain of its
+//! horizontal loop is not documented.
+//! - Manual: JC-1203DHE Service Manual (<https://archive.org/details/manual_JC1203DEH_SM_NEC_EN>).
+//! - AN5411: data sheet of the chip that contains the oscillators (1987 Panasonic Linear Integrated Circuits Data
+//!   Handbook, ICs for Video, pp. 198-201).
+//! - AN921: Motorola application note AN921, "Horizontal APC/AFC Loops" (1984), for the phase detector. That of the
+//!   AN5411 is assumed to work like that of the MC1391, as its data sheet does not show it.
+//! - Philips: data sheets of the TDA2577A and TDA2654S (Philips data handbook IC02b, 1986), for the lock range of the
+//!   vertical oscillator.
 //!
 //! The author of the j80 emulator reports that the same program makes the picture sway gently on one monitor, and
 //! thrash about on others (<http://upd780c1.g1.xrea.com/pc-8001/j80-23.html>). A single set of characteristics cannot
@@ -34,7 +39,8 @@ pub struct Monitor {
     phase: f64,
     /// The period of the horizontal oscillator in dots.
     period: f64,
-    /// The output of the phase detector in Hz, after the capacitor of the loop filter.
+    /// The voltage of the capacitor of the loop filter, as the number of Hz by which it slows the horizontal oscillator
+    /// down.
     filtered_error: f64,
     /// The number of dots since the loop filter was last updated.
     filter_dots: u32,
@@ -79,29 +85,35 @@ impl Monitor {
 
     /// The frequency of the horizontal oscillator when it is left to itself, in Hz. NEC specifies its color monitors
     /// for 15.75 kHz, "adjusted to 15.909 kHz", which is a period of 900 dots (advertisement for the PC-8042 and
-    /// PC-8043, ASCII, October 1980). The PC-8001 normally outputs lines of 896 dots.
+    /// PC-8043, ASCII, October 1980). The PC-8001 normally outputs lines of 896 dots. The JC-1203DHE is adjusted to the
+    /// signal itself (Manual, p. 17), which would lower both limits of the loop by 3 or 4 dots.
     const HORIZONTAL_FREQUENCY: f64 = Self::DOT_FREQUENCY / 900.0;
 
-    /// The gain of the horizontal loop: the change of frequency in Hz for a phase error of one radian (AN921).
-    const LOOP_GAIN: f64 = 7040.0;
-    /// The largest change of frequency that the phase detector can ask for, in Hz. The loop cannot hold onto a signal
-    /// that is further away from the frequency of the oscillator (AN921).
-    const HOLD_RANGE: f64 = 1000.0;
-    /// The width in seconds of the interval around the retrace where the phase detector works as intended. It is that
-    /// of a synchronization pulse with the MC1391 (AN921). Elsewhere, its output decreases with the distance instead.
-    const DETECTOR_WIDTH: f64 = 4.7e-6;
-    /// The time constants of the loop filter in seconds: a capacitor of 1 µF which is charged through 150 kΩ and
-    /// 3.3 kΩ, the latter of which lets part of the phase error through at once (AN921). They make the loop resonate
-    /// at 85 Hz with a damping ratio of 0.89, whose square is the damping coefficient of 0.8 that AN921 gives
-    /// (equation 8).
-    const FILTER_TIME: f64 = 1e-6 * (150e3 + 3.3e3);
-    const FILTER_LEAD_TIME: f64 = 1e-6 * 3.3e3;
+    /// The gain of the horizontal loop: the change of frequency in Hz for a phase error of one radian. It is typically
+    /// 6050 when the capacitor of the oscillator is 13.8 nF (AN5411, pp. 199-200), and is inversely proportional to it.
+    /// The monitor has 11.5 nF (C504 and C525, which the schematic labels C505 by mistake).
+    const LOOP_GAIN: f64 = 6050.0 * 13.8 / 11.5;
+    /// The phase error in radians above which the output of the phase detector stops increasing. It is half of a
+    /// synchronization pulse (AN921, p. 16), which lasts for 64 dots out of 896 on the PC-8001.
+    const DETECTOR_RANGE: f64 = std::f64::consts::PI * 64.0 / 896.0;
+    /// The components of the loop filter in Ω and F (Manual, p. 12). The output of the phase detector goes to the
+    /// oscillator through R505, and to C508 through R508.
+    const R505: f64 = 33e3;
+    const R508: f64 = 2.2e3;
+    const C508: f64 = 3.3e-6;
+    /// The largest reduction of the frequency in Hz. A diode (D502) connects the loop filter to a divider at 2.5 V, so
+    /// its voltage cannot exceed the 2.7 V of the oscillator by more than about 0.25 V. With this value, the loop holds
+    /// lines of up to 909 dots, as in a simulation of the circuit.
+    const MAX_SLOWDOWN: f64 = 170.0;
 
-    /// The period of the vertical oscillator when it is left to itself, in dots. It is set below the frequency of
-    /// the signal, which is nominally 60 Hz for NEC's monitors: 46 Hz for a signal of 50 Hz (Philips).
-    const VERTICAL_PERIOD: u32 = (Self::DOT_FREQUENCY / (60.0 * 46.0 / 50.0)) as u32;
-    /// The earliest that VSYNC can start the vertical retrace, in dots. The oscillator follows frequencies that are up
-    /// to 22% above its own (Philips), and ignores pulses that come any sooner.
+    /// The period of the vertical oscillator when it is left to itself, in dots. The data sheet gives 55.6 Hz (AN5411,
+    /// p. 199). The monitor has a control for it, which is preset for signals of 60 Hz (Manual, p. 4).
+    const VERTICAL_PERIOD: u32 = (Self::DOT_FREQUENCY / 55.6) as u32;
+    /// The earliest that VSYNC can start the vertical retrace, in dots. The oscillator ignores pulses that come any
+    /// sooner. This limit is not clear for the AN5411, whose pull-in range of at most 50 Hz comes without the frequency
+    /// of the signal (p. 199). Similar chips follow frequencies that are up to 22% above their own for the TDA2577A
+    /// (Philips, p. 1003), 20% for the µPC1379C (1983 NEC Integrated Circuits for Consumer Use, p. 571) and 18% for the
+    /// TDA2654S (Philips, p. 1114).
     const VERTICAL_LOCK_PERIOD: u32 = (Self::VERTICAL_PERIOD as f64 / 1.22) as u32;
 
     /// Returns the color of each dot of the picture, from left to right, then from top to bottom.
@@ -110,6 +122,10 @@ impl Monitor {
     }
 
     /// Displays successive dots, for the duration of which the synchronization signals do not change.
+    ///
+    /// The JC-1203DHE combines both signals first, so that VSYNC hides HSYNC (Manual, p. 10), and the monochrome output
+    /// of the PC-8001 inverts HSYNC during VSYNC. This is neglected, since the horizontal oscillator is back in place
+    /// before the text begins, according to a simulation of the circuit.
     pub fn display(&mut self, mut colors: &[u8], hsync: bool, vsync: bool) {
         let was_hsync = std::mem::replace(&mut self.hsync, hsync);
         if hsync && !was_hsync {
@@ -162,9 +178,9 @@ impl Monitor {
 
     /// Starts the horizontal retrace, at the end of a period of the oscillator.
     fn begin_line(&mut self) {
-        // The phase detector only outputs a current during a pulse. Without one, the capacitor of the loop filter
-        // discharges through its resistors, which is what an error of 0 Hz amounts to, and the oscillator goes back
-        // to its own frequency within a few tenths of a second.
+        // The phase detector only outputs a current during a pulse. Without one, C508 discharges through R508 and R505,
+        // which is what an error of 0 Hz amounts to, and the oscillator goes back to its own frequency within a few
+        // tenths of a second.
         if !std::mem::take(&mut self.is_line_synchronized) {
             self.update_frequency(0.0);
         }
@@ -184,23 +200,17 @@ impl Monitor {
     /// Compares the phase of the horizontal oscillator with a synchronization pulse that has just begun, and adjusts
     /// its frequency to bring its retrace closer to the pulse.
     fn synchronize_line(&mut self) {
-        // The time by which the oscillator is ahead of the pulse.
+        // The number of dots by which the oscillator is ahead of the pulse.
         let lead =
             if self.phase < self.period / 2.0 { self.phase } else { self.phase - self.period };
-        let lead = lead / Self::DOT_FREQUENCY;
-        let line_time = self.period / Self::DOT_FREQUENCY;
 
-        // The phase detector compares the pulse with a sawtooth that is made from the retrace of the oscillator. Its
-        // output is proportional to the error on the steep side of the sawtooth, up to a limit. On the other side,
-        // which takes up the rest of the line, it goes all the way to the opposite limit (AN921, figure 7).
-        let half_width = Self::DETECTOR_WIDTH / 2.0;
-        let error = if lead.abs() <= half_width {
-            let radians = std::f64::consts::TAU * lead / line_time;
-            (Self::LOOP_GAIN * radians).clamp(-Self::HOLD_RANGE, Self::HOLD_RANGE)
-        } else {
-            let distance = (lead.abs() - half_width) / (line_time - Self::DETECTOR_WIDTH);
-            lead.signum() * Self::HOLD_RANGE * (1.0 - 2.0 * distance)
-        };
+        // For the duration of the pulse, the phase detector compares a sawtooth that is made from the retrace of the
+        // oscillator with a fixed voltage. Its average output is proportional to the error if the steep side of the
+        // sawtooth crosses this voltage during the pulse, and is at its maximum otherwise, whatever the distance
+        // (AN921, p. 16). It changes sign at once half a line away from the retrace, although the other side of the
+        // sawtooth would spread this over the width of the pulse.
+        let radians = std::f64::consts::TAU * lead / self.period;
+        let error = Self::LOOP_GAIN * radians.clamp(-Self::DETECTOR_RANGE, Self::DETECTOR_RANGE);
 
         self.is_line_synchronized = true;
         self.update_frequency(error);
@@ -210,13 +220,15 @@ impl Monitor {
     /// oscillator accordingly.
     fn update_frequency(&mut self, error: f64) {
         let elapsed_time = f64::from(std::mem::take(&mut self.filter_dots)) / Self::DOT_FREQUENCY;
-        self.filtered_error +=
-            (error - self.filtered_error) * (1.0 - (-elapsed_time / Self::FILTER_TIME).exp());
-        let lead = Self::FILTER_LEAD_TIME / Self::FILTER_TIME * (error - self.filtered_error);
-
+        // The part of the error that the filter lets through at once.
+        let ratio = Self::R508 / (Self::R505 + Self::R508);
         // An oscillator that is ahead of the pulses has to slow down.
-        let frequency = Self::HORIZONTAL_FREQUENCY - self.filtered_error - lead;
-        self.period = Self::DOT_FREQUENCY / frequency;
+        let slowdown = self.filtered_error + ratio * (error - self.filtered_error);
+        let slowdown = slowdown.min(Self::MAX_SLOWDOWN);
+        self.period = Self::DOT_FREQUENCY / (Self::HORIZONTAL_FREQUENCY - slowdown);
+
+        let charge = 1.0 - (-elapsed_time / (Self::R508 * Self::C508)).exp();
+        self.filtered_error += charge * (slowdown - self.filtered_error);
     }
 }
 
@@ -256,10 +268,12 @@ mod tests {
     }
 
     /// The number of frames after which the horizontal oscillator has locked onto a regular signal. It takes up to
-    /// 1500 lines, depending on where it starts from.
-    const LOCK_FRAMES: usize = 8;
+    /// 440 lines, depending on where it starts from.
+    const LOCK_FRAMES: usize = 3;
 
-    /// The picture is steady once the oscillators have locked onto regular signals.
+    /// The picture is steady once the oscillators have locked onto regular signals. The horizontal oscillator then runs
+    /// 71 Hz above its own frequency, which takes a phase error of 71 / 7260 rad and puts the picture 1.4 dots to the
+    /// left.
     #[test]
     fn lock() {
         let mut monitor = Monitor::default();
@@ -268,36 +282,63 @@ mod tests {
         assert!(marks(&monitor).iter().all(|mark| *mark == expected), "{:?}", marks(&monitor));
     }
 
-    /// After HSYNC is delayed for good, the picture is off by the whole delay on the next line, then returns to its
-    /// place like a loop that resonates at 85 Hz with a damping ratio of 0.89 (AN921): it gets there after 1.9 ms, or
-    /// 31 lines, overshoots by 16% of the delay after 3.9 ms, or 62 lines, and settles. This holds for a delay that
-    /// the phase detector can measure in full, which is up to 20 dots.
-    #[test]
-    fn phase_step() {
-        const DELAY: i32 = 20;
-        const STEP_LINE: usize = 40;
-
+    /// Delays HSYNC for good after a line of the picture, and returns the shift of each of the following lines.
+    fn shifts_after_delay(delay: usize) -> Vec<i32> {
         let mut monitor = Monitor::default();
         display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
         for line in 0..FRAME_LINES {
-            let dots = if line == STEP_LINE { LINE_DOTS + DELAY as usize } else { LINE_DOTS };
+            let dots = if line == 40 { LINE_DOTS + delay } else { LINE_DOTS };
             display_line(&mut monitor, dots, line < 8);
         }
 
-        let marks = marks(&monitor);
-        let steady = marks[0].unwrap() as i32;
-        // The shift of the picture, a number of lines after the first one that is delayed.
-        let first = marks.iter().position(|mark| *mark != marks[0]).unwrap();
-        let shift = |lines: usize| marks[first + lines].unwrap() as i32 - steady;
+        let marks: Vec<_> = marks(&monitor).iter().map(|mark| mark.unwrap() as i32).collect();
+        let shifts = marks.iter().map(|mark| mark - marks[0]);
+        shifts.skip_while(|shift| *shift == 0).collect()
+    }
 
-        assert_eq!(DELAY, shift(0));
-        assert!((DELAY - 2..DELAY).contains(&shift(1)), "{}", shift(1));
-        let crossing = (0..100).find(|lines| shift(*lines) <= 0).unwrap();
-        assert!((29..=33).contains(&crossing), "{crossing}");
-        let overshoot = (0..150).map(shift).min().unwrap();
-        assert!((-4..=-3).contains(&overshoot), "{overshoot}");
-        assert_eq!(overshoot, shift(62));
-        assert!(shift(180).abs() <= 1, "{}", shift(180));
+    /// After HSYNC is delayed for good, the picture is off by the whole delay on the next line, then returns to its
+    /// place. The components of the loop give it a natural frequency of 100 Hz and a damping ratio of 2.3, so the
+    /// picture gets there after 1.1 ms, or 18 lines, overshoots by 4% of the delay, and settles. This holds for a delay
+    /// that the phase detector can measure in full, which is up to 32 dots.
+    #[test]
+    fn phase_step() {
+        let shifts = shifts_after_delay(25);
+        assert_eq!(25, shifts[0]);
+        assert!((20..=22).contains(&shifts[1]), "{}", shifts[1]);
+        let crossing = shifts.iter().position(|shift| *shift <= 0).unwrap();
+        assert!((17..=19).contains(&crossing), "{crossing}");
+        assert_eq!(-1, *shifts.iter().min().unwrap());
+        assert_eq!(0, *shifts.last().unwrap());
+    }
+
+    /// The picture returns at the same speed from any delay that the phase detector cannot measure in full. The output
+    /// of the detector goes from the -71 Hz that hold the oscillator onto the signal to 1630 Hz. The loop filter lets
+    /// 2.2 / 35.2 of this change through at once, which moves the picture by 6 dots per line, and its capacitor adds
+    /// 0.05 dots per line to that on each line. This makes 129 dots after 20 lines.
+    #[test_case::test_case(200)]
+    #[test_case::test_case(400)]
+    fn large_phase_step(delay: usize) {
+        let shifts = shifts_after_delay(delay);
+        assert_eq!(delay as i32, shifts[0]);
+        assert!((128..=130).contains(&(shifts[0] - shifts[20])), "{shifts:?}");
+    }
+
+    /// The horizontal oscillator follows a signal whose lines slowly get longer, up to the limit that D502 sets, or
+    /// shorter. The largest output of the phase detector corresponds to lines of 816 dots, but the loop already loses
+    /// the signal below 821, since the lines get shorter by a whole dot at a time.
+    #[test_case::test_case(816, false)]
+    #[test_case::test_case(824, true)]
+    #[test_case::test_case(907, true)]
+    #[test_case::test_case(911, false)]
+    fn hold_range(line_dots: i32, is_held: bool) {
+        let mut monitor = Monitor::default();
+        display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
+        for line in 0..22_000 {
+            let dots = 896 + (line_dots - 896) * line.min(20_000) / 20_000;
+            display_line(&mut monitor, dots as usize, false);
+        }
+        let marks = marks(&monitor);
+        assert_eq!(is_held, marks.iter().all(|mark| *mark == marks[0]), "{marks:?}");
     }
 
     /// The horizontal oscillator runs at its own frequency without HSYNC, so the lines of the signal drift.
