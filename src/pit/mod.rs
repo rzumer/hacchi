@@ -11,8 +11,10 @@
 //!   count.
 //! - A new count that is written during a half period of a square wave applies from the next one. The data sheet says
 //!   that this mode is similar to the rate generator, where it applies from the next period.
-//! - A count of 1 makes a square wave whose half periods both last for one clock cycle, whereas the rule for odd counts
-//!   gives a low half of no cycles.
+//! - A count of 1 makes a square wave of 10001h cycles, as Oki says of its CMOS version (MSM82C53-2, 1990 Microprocessor
+//!   Data Book, p. 311): the first cycle of a half period takes 1 or 3 from it, as from any odd count, and the counter
+//!   goes past 0. The older versions are assumed to do the same. Oki also says that the rate generator cannot count 1,
+//!   and its output stays high here.
 //! - The first of the two bytes of a count has no effect until the second one is written, except that it stops the
 //!   counter in mode 0.
 //! - Reading a counter while it runs, without latching its count first, gives its current value. The data sheet warns
@@ -187,12 +189,15 @@ impl Counter {
                 }
             },
         };
-        let count = u32::from(u16::from_le_bytes(bytes));
-        self.initial_count = Some(if self.is_decimal {
+        let mut count = u32::from(u16::from_le_bytes(bytes));
+        if self.is_decimal {
             let digits = [12, 8, 4, 0].map(|shift| count >> shift & 0xF);
-            digits.into_iter().fold(0, |number, digit| number * 10 + digit) % self.range()
-        } else {
-            count
+            count = digits.into_iter().fold(0, |number, digit| number * 10 + digit) % self.range();
+        }
+        self.initial_count = Some(match self.mode {
+            // The first cycle takes this count to 0 or below, which does not end the half period.
+            Mode::SquareWave if count == 1 => self.range() + 1,
+            _ => count,
         });
 
         match self.mode {
@@ -250,7 +255,7 @@ impl Counter {
             self.is_over = false;
             self.output &= self.mode != Mode::OneShot;
         } else if self.is_counting() {
-            self.count = self.remaining().saturating_sub(self.step());
+            self.count = self.remaining() - self.step();
             self.update_output();
         }
     }
@@ -448,6 +453,8 @@ mod tests {
     /// The output is low for the last cycle of each period, and a new count applies from the next one (p. 1-312).
     #[test]
     fn rate_generator() {
+        assert_eq!("HHHHH", outputs(&mut timer(2, 1), 5));
+
         let mut timer = timer(2, 4);
         assert_eq!("HHHLHHHLH", outputs(&mut timer, 9));
         write_count(&mut timer, 3);
@@ -466,7 +473,6 @@ mod tests {
     fn square_wave() {
         assert_eq!("HHLLHHLLH", outputs(&mut timer(3, 4), 9));
         assert_eq!("HHHLLHHHLLH", outputs(&mut timer(3, 5), 11));
-        assert_eq!("HLHLH", outputs(&mut timer(3, 1), 5));
 
         // A new count applies from the next half period.
         let mut timer = timer(3, 4);
@@ -478,6 +484,19 @@ mod tests {
         assert_eq!("HHHH", outputs(&mut timer, 4));
         timer.set_gate(0, true);
         assert_eq!("HHHLLLH", outputs(&mut timer, 7));
+    }
+
+    /// The counter goes past 0 in both halves of the wave with a count of 1.
+    #[test]
+    fn square_wave_of_1() {
+        let mut timer = timer(3, 1);
+        outputs(&mut timer, 1);
+        for (cycles, next_count) in [(0x8001, 0), (0x8000, 0xFFFE), (0x8001, 0)] {
+            assert_eq!(1, read_count(&mut timer));
+            assert_eq!(2, timer.run(0, 2));
+            assert_eq!(next_count, read_count(&mut timer));
+            assert_eq!(2 * (cycles - 1), timer.run(0, u64::MAX));
+        }
     }
 
     /// A low gate holds the output of a periodic mode high, whatever the count and the level of the clock when it falls.
