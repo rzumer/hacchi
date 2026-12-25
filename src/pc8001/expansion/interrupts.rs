@@ -94,10 +94,8 @@ impl InterruptController {
             self.is_timer_enabled = false;
             self.is_timer_requesting = false;
         }
-        let port = bus.cpu.port();
-        let is_writing = bus.cpu.is_io_write();
-        if is_writing && port == TIMER_PORT {
-            self.is_timer_enabled = bus.cpu.data & 1 != 0;
+        if let Some((TIMER_PORT, data)) = bus.cpu.ended_io_write(&previous.cpu) {
+            self.is_timer_enabled = data & 1 != 0;
             self.is_timer_requesting &= self.is_timer_enabled;
         }
         if bus.sclock && !previous.sclock {
@@ -122,6 +120,7 @@ impl InterruptController {
             is_interrupting |= chip.set_clock(bus.clock);
         }
         let levels = levels | u8::from(self.is_timer_requesting) << self.timer_level;
+        let is_writing = bus.cpu.is_io_write();
         let is_idle = levels == 0
             && !is_writing
             && !self.was_interrupting
@@ -140,7 +139,7 @@ impl InterruptController {
                 // extended I/O bus, where nothing is connected.
                 requests: if index == 0 { levels.reverse_bits() } else { 0 },
                 status: bus.cpu.data & 0x0F,
-                ecs: is_writing && port == STATUS_PORT + index as u8,
+                ecs: is_writing && bus.cpu.port() == STATUS_PORT + index as u8,
                 int: is_interrupting,
                 inte: true,
                 elr: true,
@@ -160,5 +159,48 @@ impl InterruptController {
         }
         self.was_interrupting = is_interrupting;
         (self.acknowledged, self.is_requesting)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu::io::Outputs;
+
+    /// Port E6 takes its data at the end of a write, so a period of the real-time interrupt that ends during the write
+    /// gives no interrupt.
+    #[test]
+    fn timer_enable() {
+        let mut controller = InterruptController::new(1, 0);
+        let mut previous = BusOutputs::default();
+        // Goes through a period of SCLOCK, which only lasts for one of the CPU clock here, while the CPU writes to the
+        // given port, if any. Returns whether the controller asks for an interrupt.
+        let mut run = |write: Option<(u8, u8)>| {
+            let (address, data) = write.unwrap_or_default();
+            let is_active = write.is_some();
+            let cpu = Outputs {
+                address: address.into(),
+                data,
+                iorq: is_active,
+                wr: is_active,
+                ..Outputs::default()
+            };
+            let mut is_requesting = false;
+            for level in [true, false] {
+                let bus = BusOutputs { cpu, clock: level, sclock: level, reset: false };
+                (_, is_requesting) = controller.clock_edge(&bus, &previous, 0);
+                previous = bus;
+            }
+            is_requesting
+        };
+
+        run(Some((STATUS_PORT, 0xFF)));
+        for _ in 2..TIMER_DIVISOR {
+            run(None);
+        }
+        // The 128th period starts with this write, and the next interrupt comes 128 periods later.
+        run(Some((TIMER_PORT, 1)));
+        assert!((0..TIMER_DIVISOR).all(|_| !run(None)));
+        assert!((0..3).any(|_| run(None)));
     }
 }
