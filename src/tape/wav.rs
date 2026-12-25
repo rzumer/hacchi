@@ -69,6 +69,8 @@ pub enum WavError {
     /// The samples are encoded in a way that is not supported: only integers of 8 to 32 bits and floating-point
     /// numbers of 32 bits are, without compression.
     Unsupported,
+    /// The recording lasts for more than 90 minutes.
+    TooLong,
 }
 
 impl fmt::Display for WavError {
@@ -76,6 +78,7 @@ impl fmt::Display for WavError {
         f.write_str(match self {
             WavError::Format => "it is not a WAV file",
             WavError::Unsupported => "its samples are compressed or of an unusual size",
+            WavError::TooLong => "it lasts for more than 90 minutes",
         })
     }
 }
@@ -189,6 +192,9 @@ impl Tape {
         let encoding = Encoding::new(find(b"fmt ").ok_or(WavError::Format)?)?;
         let data = find(b"data").ok_or(WavError::Format)?;
         let frame_length = encoding.bytes * encoding.channels;
+        if data.len() / frame_length / encoding.rate as usize > Self::MAX_DURATION as usize {
+            return Err(WavError::TooLong);
+        }
         let mix = |frame: &[u8]| {
             let samples = frame.chunks_exact(encoding.bytes).map(|bytes| encoding.sample(bytes));
             samples.sum::<f64>() / encoding.channels as f64
@@ -305,7 +311,7 @@ mod tests {
     fn tape() -> Tape {
         let program =
             [&[0xD3; 10][..], b"name\0\0", &[0x2B, 0xC0, 0x0A, 0x00, 0x91, 0x00], &[0; 11]];
-        Tape::from_cmt(&program.concat())
+        Tape::from_cmt(&program.concat()).unwrap()
     }
 
     /// Returns a file with the given format and samples.
@@ -445,5 +451,9 @@ mod tests {
         assert_eq!(Err(WavError::Unsupported), read(&file(2, 1, 4, &[])));
         assert_eq!(Err(WavError::Unsupported), read(&file(3, 1, 64, &[])));
         assert_eq!(Ok(Tape::from_intervals(vec![0])), read(&file(1, 1, 16, &[])));
+        // A damaged sample rate of 1 Hz.
+        let mut file = file(1, 1, 8, &[0x80; 2 * 60 * 60]);
+        file[24..28].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(Err(WavError::TooLong), read(&file));
     }
 }

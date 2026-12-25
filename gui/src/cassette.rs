@@ -143,7 +143,7 @@ mod tests {
         assert_eq!("Blank tape", cassette.name());
         let program =
             [&[0xD3; 10][..], b"name\0\0", &[0x2B, 0xC0, 0x0A, 0x00, 0x91, 0x00], &[0; 11]];
-        cassette.recorder = Recorder::new(Tape::from_cmt(&program.concat()));
+        cassette.recorder = Recorder::new(Tape::from_cmt(&program.concat()).unwrap());
 
         for name in ["tape.t88", "tape.csw", "tape.CMT", "tape.wav"] {
             let path = directory.path().join(name);
@@ -170,7 +170,7 @@ mod tests {
     fn load_level() {
         let directory = tempfile::tempdir().unwrap();
         let mut cassette = Cassette::default();
-        cassette.recorder = Recorder::new(Tape::from_cmt(&[0xD3; 10]));
+        cassette.recorder = Recorder::new(Tape::from_cmt(&[0xD3; 10]).unwrap());
         cassette.save(&directory.path().join("tape.cmt")).unwrap();
         assert!(!cassette.is_load_level_adjustable());
         let path = directory.path().join("tape.wav");
@@ -201,13 +201,13 @@ mod tests {
             [("tape.t88", true), ("tape.csw", true), ("tape.cmt", true), ("tape.wav", false)];
         for (name, is_saved) in names {
             let path = directory.path().join(name);
-            let recorder = Recorder::new(Tape::from_cmt(&[0xD3; 10]));
+            let recorder = Recorder::new(Tape::from_cmt(&[0xD3; 10]).unwrap());
             let mut cassette = Cassette { recorder, ..Cassette::default() };
             cassette.save(&path).unwrap();
             assert!(!cassette.has_changes());
 
             // Another tape is recorded over it.
-            let other = Tape::from_cmt(&[0x5A; 20]);
+            let other = Tape::from_cmt(&[0x5A; 20]).unwrap();
             cassette.recorder.set_mode(Mode::Record);
             for (index, interval) in other.intervals().iter().enumerate() {
                 cassette.recorder.advance(*interval, true, index % 2 == 1);
