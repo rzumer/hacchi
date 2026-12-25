@@ -123,7 +123,7 @@ fn character_ram() {
 }
 
 /// Every character is displayed with the byte that is being written for as long as the pulse lasts, whether or not the
-/// switch is on. The ROM is displayed while it is selected, but not written.
+/// switch is on. If bit 5 of port 02 selects the ROM without a pulse, the ROM is displayed, even with the switch on.
 #[test]
 fn display_during_write() {
     let rom = characters_of_rom();
