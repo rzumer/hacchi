@@ -6,8 +6,8 @@
 //! except in the list below.
 //!
 //! The PC-8001mkII has the same interface, with the differences below. They come from its schematic (PS, see
-//! [`super::mk2`]). For the resistors that PS lacks, they come from that of the PC-8801mkII, which has nearly the same
-//! circuits (TK2, pp. 312, 314 and 315).
+//! [`super::mk2`]), which lacks most resistors. The photographs that come with it show resistors of the same values as
+//! on the PC-8801mkII, whose schematic tells what they are connected to (TK2, pp. 312, 314 and 315).
 //! - The divider has one more output, and the jumper of the connector selects any of them (IC48).
 //! - Setting both bits of port 30 selects the connector as well (IC49 and IC50).
 //! - The clock of the receiver for the cassette interface comes from an output of the counter that is half as fast, and
@@ -72,7 +72,8 @@ enum Channel {
     /// from the connector (PC-8801 N88-BASIC 解析マニュアル, p. 248), but the connector of the PC-8001mkII has no pin for
     /// one (User's Manual, p. 13-7).
     Connector,
-    /// 11 on the PC-8001: nothing. The inputs of the selectors are left floating, so the data and the clocks are high.
+    /// 11 on the PC-8001: nothing. The schematic does not draw these inputs of the selectors (pins 3 and 13 of IC85 and
+    /// IC86). They are taken to be open, which 74LS chips read as high, so the data and the clocks are high.
     Unused,
 }
 
@@ -296,6 +297,9 @@ impl SerialInterface {
         }
         self.comparator_output = level;
 
+        // On the PC-8001mkII, this edge can also give a pulse of the clock of the USART, which is taken to sample the
+        // new data. Both signals go through as many gates, and the USART samples about 3 periods of CLK after the edge
+        // of its clock (NEC 1979, p. 335, see [`crate::usart`]).
         self.is_mark = !self.is_interval_long;
         self.is_interval_long = false;
         self.set_interval(0);
