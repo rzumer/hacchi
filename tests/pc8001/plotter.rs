@@ -1,7 +1,7 @@
 //! Tests of the connection of a plotter to the machine.
 
 use super::n_basic::{boot, run_frames, type_text};
-use super::ports::{machine_with_pc8011, pc8011, run, WAIT};
+use super::ports::{pc8011, run, PC8011, WAIT};
 use super::*;
 use hacchi::clock::{period, MICROSECOND};
 use hacchi::cpu::register::SingleRegisterType;
@@ -66,13 +66,13 @@ fn printer_port() {
 /// disconnected.
 #[test]
 fn parallel_port() {
-    let mut machine = machine_with_pc8011(&program(0xB0, 0xB1, 0xB3, [0x01, 0x00]));
+    let mut machine = machine_with_expansion(&program(0xB0, 0xB1, 0xB3, [0x01, 0x00]), PC8011);
     machine.connect_plotter(PlotterPort::Pc8011, Default::default());
     assert_eq!(Some(PlotterPort::Pc8011), machine.plotter_port());
     run_until_halt(&mut machine);
     assert_eq!(strokes()[..], machine.plotter().unwrap().take_output());
 
-    let mut machine = machine_with_pc8011(&[0xDB, 0xB0, 0xDB, 0xB0, HALT]); // IN A, (0xB0); IN A, (0xB0)
+    let mut machine = machine_with_expansion(&[0xDB, 0xB0, 0xDB, 0xB0, HALT], PC8011); // IN A, (0xB0); IN A, (0xB0)
     let inputs = ParallelInputs { data: 0x5B, ..ParallelInputs::default() };
     pc8011(&mut machine).set_parallel_inputs(inputs);
     machine.connect_plotter(PlotterPort::Pc8011, Default::default());
@@ -87,7 +87,7 @@ fn parallel_port() {
 #[test]
 fn busy_during_read() {
     for (busy_edges, expected) in [(25, 0xFE), (26, 0xFF)] {
-        let mut machine = machine_with_pc8011(&[0xDB, 0xB0, HALT]); // IN A, (0xB0)
+        let mut machine = machine_with_expansion(&[0xDB, 0xB0, HALT], PC8011); // IN A, (0xB0)
         machine.connect_plotter(PlotterPort::Pc8011, Default::default());
         // BUSY lasts for 100 µs from the rising edge of STROBE.
         let plotter = machine.plotter().unwrap();
@@ -103,7 +103,7 @@ fn busy_during_read() {
 /// The machine has a single plotter, which can only be connected to the ports that the machine has.
 #[test]
 fn single_plotter() {
-    let mut machine = machine_with_pc8011(&[HALT]);
+    let mut machine = machine_with_expansion(&[HALT], PC8011);
     for port in [PlotterPort::Printer, PlotterPort::Pc8011, PlotterPort::Printer] {
         machine.connect_plotter(port, Default::default());
         assert_eq!(Some(port), machine.plotter_port());
@@ -128,12 +128,12 @@ fn plotter_with_its_own_power() {
         WAIT.into_iter().chain(out(0xB3, 0x01)).chain(strobes).chain([HALT]).collect::<Vec<_>>()
     };
 
-    let mut machine = machine_with_pc8011(&send(b"D3"));
+    let mut machine = machine_with_expansion(&send(b"D3"), PC8011);
     machine.connect_plotter(PlotterPort::Pc8011, Default::default());
     run_until_halt(&mut machine);
     let plotter = machine.disconnect_plotter().unwrap();
 
-    let mut machine = machine_with_pc8011(&send(b"0,0\n"));
+    let mut machine = machine_with_expansion(&send(b"0,0\n"), PC8011);
     machine.connect_plotter(PlotterPort::Pc8011, plotter);
     run_until_halt(&mut machine);
     while machine.plotter().unwrap().is_busy() {
@@ -186,7 +186,7 @@ fn n_basic_listing() {
 fn state(port: PlotterPort) {
     use hacchi::clock::{MILLISECOND, SECOND};
 
-    let mut machine = machine_with_pc8011(&[HALT]);
+    let mut machine = machine_with_expansion(&[HALT], PC8011);
     machine.connect_plotter(port, Default::default());
     let plotter = machine.plotter().unwrap();
     for code in *b"D2000,100\n" {
@@ -197,7 +197,7 @@ fn state(port: PlotterPort) {
     let stroke = plotter.current_stroke();
     assert!(stroke.is_some());
 
-    let mut other = machine_with_pc8011(&[HALT]);
+    let mut other = machine_with_expansion(&[HALT], PC8011);
     assert_eq!(Ok(()), other.load_state(&machine.save_state()));
     assert_eq!(Some(port), other.plotter_port());
     assert_eq!(stroke, other.plotter().unwrap().current_stroke());

@@ -57,6 +57,12 @@ fn machine_with_configuration(
     machine
 }
 
+/// Returns a machine with the given unit on its expansion bus that is about to run the given program from address 0.
+fn machine_with_expansion(program: &[u8], expansion: Expansion) -> Pc8001 {
+    let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
+    machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], configuration)
+}
+
 /// Runs a program until it halts the CPU.
 fn run_until_halt(machine: &mut Pc8001) {
     while !machine.cpu().pins.halt.get() {

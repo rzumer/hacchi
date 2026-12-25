@@ -1,6 +1,6 @@
 //! Tests of the IEEE-488 interface of the PC-8011.
 
-use super::ports::{machine_with_pc8011, pc8011, run, WAIT};
+use super::ports::{pc8011, run, PC8011, WAIT};
 use super::*;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::pc8001::Ieee488Switches;
@@ -25,7 +25,8 @@ const NRFD: u8 = 1 << 1;
 
 /// Writes values to ports, and returns the value that another port then reads.
 fn write_then_read(writes: &[[u8; 4]], port: u8) -> u8 {
-    let mut machine = machine_with_pc8011(&[&writes.concat()[..], &[0xDB, port, HALT]].concat());
+    let mut machine =
+        machine_with_expansion(&[&writes.concat()[..], &[0xDB, port, HALT]].concat(), PC8011);
     run(&mut machine)
 }
 
@@ -53,7 +54,7 @@ fn reset() {
 #[test_case(12, false, 0xCC)]
 #[test_case(12, true, 0xEC)]
 fn switches(address: u8, is_slave: bool, expected: u8) {
-    let mut machine = machine_with_pc8011(&[0xDB, SWITCHES, HALT]);
+    let mut machine = machine_with_expansion(&[0xDB, SWITCHES, HALT], PC8011);
     pc8011(&mut machine).set_ieee488_switches(Ieee488Switches { address, is_slave });
     assert_eq!(expected, run(&mut machine));
 }
@@ -121,7 +122,7 @@ fn interrupts(writes: &[(u8, u8)], expected: [u8; 2]) {
             0xED, 0x4D,         // RETI
         ]);
     }
-    let mut machine = machine_with_pc8011(&program);
+    let mut machine = machine_with_expansion(&program, PC8011);
     run_until_halt(&mut machine);
     assert_eq!(u16::from_be_bytes(expected), machine.cpu().registers[RegisterPairType::BC]);
 }
