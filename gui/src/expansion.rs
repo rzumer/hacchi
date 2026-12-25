@@ -124,16 +124,17 @@ impl Default for ExpansionChoice {
 }
 
 impl ExpansionChoice {
-    /// Returns the expansion of the machine. A reset only enables the PROMs of a unit if they are among the given
-    /// images, as nothing would answer in their place otherwise.
+    /// Returns the expansion of the machine. A reset only enables the PROMs of a unit if they are among the images that
+    /// are open, as nothing would answer in their place otherwise.
     pub fn expansion(self, roms: &Roms) -> Option<Expansion> {
         match self.unit {
             ExpansionUnit::None => None,
             ExpansionUnit::Pc8033 => Some(Expansion::Pc8033),
             ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
-                reset_mode: match roms.path(Kind::Pc8011Proms) {
-                    Some(_) => self.pc8011.reset_mode,
-                    None => Pc8011ResetMode::Mode0,
+                reset_mode: if roms.image(Kind::Pc8011Proms).is_empty() {
+                    Pc8011ResetMode::Mode0
+                } else {
+                    self.pc8011.reset_mode
                 },
                 memory_packs: self.pc8011.memory_packs,
             }),

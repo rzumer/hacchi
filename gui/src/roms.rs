@@ -122,6 +122,7 @@ impl Kind {
 /// A ROM image and its location.
 struct Image {
     path: PathBuf,
+    /// The contents, which are empty if the image was not available at launch.
     contents: Vec<u8>,
 }
 
@@ -132,6 +133,18 @@ pub struct Roms {
 }
 
 impl Roms {
+    /// Opens the images at the locations in the settings. Returns a message for the user for each of them that is not
+    /// available. Its location is kept, since it can be on a drive that is only disconnected for now.
+    pub fn restore(paths: &BTreeMap<Kind, PathBuf>) -> (Self, Vec<String>) {
+        let mut roms = Self::default();
+        let mut errors = Vec::new();
+        for (kind, path) in paths {
+            roms.images.insert(*kind, Image { path: path.clone(), contents: Vec::new() });
+            errors.extend(roms.open(path, Some(*kind)).err());
+        }
+        (roms, errors)
+    }
+
     /// Opens an image, which replaces the previous one of the same kind, and returns its kind. If a kind is given, the
     /// image has to be of that one.
     pub fn open(&mut self, path: &Path, expected: Option<Kind>) -> Result<Kind, String> {
@@ -160,17 +173,17 @@ impl Roms {
         Ok(kind)
     }
 
-    /// Closes the image of the given kind, if it is open.
+    /// Closes the image of the given kind, and forgets its location.
     pub fn close(&mut self, kind: Kind) {
         self.images.remove(&kind);
     }
 
-    /// Returns the location of the image of the given kind, if it is open.
+    /// Returns the location of the image of the given kind, whether it is open or not, if the user has chosen one.
     pub fn path(&self, kind: Kind) -> Option<&Path> {
         self.images.get(&kind).map(|image| image.path.as_path())
     }
 
-    /// Returns the location of all images.
+    /// Returns the location of all images, whether they are open or not.
     pub fn paths(&self) -> BTreeMap<Kind, PathBuf> {
         self.images.iter().map(|(kind, image)| (*kind, image.path.clone())).collect()
     }
