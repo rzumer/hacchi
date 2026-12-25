@@ -132,6 +132,15 @@ impl DriveSounds {
         }
     }
 
+    /// Follows the motors of the drives while the sounds are off. Otherwise, a motor that starts or stops in the
+    /// meantime would be heard doing so once they are on again.
+    pub fn skip(&mut self, unit: &mut Pc8031) {
+        for (index, playback) in self.drives.iter_mut().enumerate() {
+            let is_motor_on = unit.drive(index).is_some_and(|drive| drive.is_motor_on());
+            *playback = Playback { is_motor_on, ..Playback::default() };
+        }
+    }
+
     /// Adds the sounds of the drive with the given index to the samples.
     fn add_drive<'a>(
         &mut self,
@@ -397,6 +406,34 @@ mod tests {
             }
             let peak = samples.iter().fold(0.0, |peak: f32, sample| peak.max(sample.abs()));
             assert!(peak < 0.301 * DriveSounds::GAIN, "{peak}");
+        }
+    }
+
+    /// What the motor does while the sounds are off is not heard once they are on again.
+    #[test]
+    fn skipped_sounds() {
+        use hacchi::disk_unit::{Model, ROM_SIZE};
+
+        let mut unit = Pc8031::new(&[0; ROM_SIZE], Model::default(), false);
+        let mut sounds = test_sounds();
+        // Whether the motor runs, whether the sounds are on, and the level that is heard.
+        let steps = [
+            (true, false, 0.0),
+            (true, true, 0.2),
+            (false, false, 0.0),
+            (false, true, 0.0),
+            (true, true, 0.1),
+        ];
+        for (is_motor_on, has_sounds, level) in steps {
+            unit.drive(0).unwrap().set_motor(is_motor_on);
+            let mut samples = [0.0; 100];
+            if has_sounds {
+                sounds.add(&mut unit, &[], 1.0, &mut samples);
+            } else {
+                sounds.skip(&mut unit);
+            }
+            let sample = samples[50].abs() / DriveSounds::GAIN;
+            assert!((sample - level).abs() < 0.001, "{sample} instead of {level}");
         }
     }
 
