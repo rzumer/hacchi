@@ -175,11 +175,7 @@ impl Upd1990 {
 
         self.divider = (self.divider + 1) % (1 << DIVIDER_STAGES);
 
-        if self.register_mode == RegisterMode::TimeSet {
-            // The last stages of the divider are held, so that the first second comes 31/32 s to 1 s
-            // after leaving this mode.
-            self.divider %= 1 << FREE_RUNNING_STAGES;
-        } else if self.pulse_mode != PulseMode::Test {
+        if self.pulse_mode != PulseMode::Test {
             if self.divider == 0 {
                 self.time.advance();
             }
@@ -192,6 +188,7 @@ impl Upd1990 {
             }
         }
 
+        // In the time set mode, this also holds the time counter and the last stages of the divider.
         self.transfer_time();
     }
 
@@ -265,14 +262,19 @@ impl Upd1990 {
         }
     }
 
-    /// Copies the time between the shift register and the time counter if a mode calls for it.
+    /// Applies the modes that copy the time between the shift register and the time counter.
     ///
-    /// Both modes copy it continuously. In particular, the least significant bit of the seconds goes
+    /// Both copy it continuously. In particular, the least significant bit of the seconds goes
     /// through the shift register to DATA OUT in the time read mode, which NEC describes as a signal
     /// of 0.5 Hz, or 512 Hz in test mode.
     fn transfer_time(&mut self) {
         match self.register_mode {
-            RegisterMode::TimeSet => self.time = Time::from_register(self.shift_register),
+            RegisterMode::TimeSet => {
+                self.time = Time::from_register(self.shift_register);
+                // The last stages of the divider are held, so that the first second comes 31/32 s to
+                // 1 s after leaving this mode.
+                self.divider %= 1 << FREE_RUNNING_STAGES;
+            }
             RegisterMode::TimeRead => self.shift_register = self.time.to_register(),
             _ => {}
         }

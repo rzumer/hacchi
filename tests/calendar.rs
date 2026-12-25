@@ -60,6 +60,12 @@ fn strobe(chip: &mut Upd1990, command: u8) {
     strobe_with(chip, command, INPUTS);
 }
 
+/// Latches a command between two periods of the oscillator.
+fn strobe_at_once(chip: &mut Upd1990, command: u8) {
+    chip.set_inputs(Inputs { command, strobe: true, ..INPUTS });
+    chip.set_inputs(Inputs { command, ..INPUTS });
+}
+
 /// Shifts a bit in, and returns the one that was presented before the clock edge.
 fn shift_bit(chip: &mut Upd1990, data: bool) -> bool {
     chip.set_inputs(Inputs { data, ..INPUTS });
@@ -297,6 +303,23 @@ fn set_time() {
     }
 }
 
+// Data sheet, "Timing diagram for setting commands": a command takes effect within 4 µs. The time set
+// mode can thus begin and end between two periods of the oscillator, and it still resets the last 5
+// stages of the divider.
+#[test]
+fn brief_time_set() {
+    for command in [HOLD, SHIFT, TIME_READ] {
+        let mut chip = chip_with_time(Time::default());
+        run(&mut chip, SECOND - 1);
+        strobe_at_once(&mut chip, TIME_SET);
+        strobe_at_once(&mut chip, command);
+        run(&mut chip, SECOND - SECOND / 32);
+        assert_eq!(0, chip.time().second);
+        run(&mut chip, SECOND / 32);
+        assert_eq!(1, chip.time().second);
+    }
+}
+
 // Manual, section 2-1, "Time read mode": the seconds go through the shift register to DATA OUT, which
 // makes for a signal of 0.5 Hz. The shift register cannot be shifted.
 #[test]
@@ -324,11 +347,6 @@ fn read_time() {
 #[test]
 fn delay_after_time_read() {
     let mut chip = chip_with_time(time(1, 1, 1, 1, 1, 1));
-    let strobe_at_once = |chip: &mut Upd1990, command| {
-        chip.set_inputs(Inputs { command, strobe: true, ..INPUTS });
-        chip.set_inputs(Inputs { command, ..INPUTS });
-    };
-
     strobe_at_once(&mut chip, TIME_READ);
     assert!(chip.data_out());
     strobe_at_once(&mut chip, SHIFT);
