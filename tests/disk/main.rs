@@ -331,6 +331,23 @@ fn sector_past_end() {
     assert_eq!(start[..8192 - length], data[length..]);
 }
 
+/// Returns a D88 image whose first track has the given sectors: C, H, R and N, the status, and the data.
+fn d88_image(sectors: &[([u8; 4], u8, Vec<u8>)]) -> Vec<u8> {
+    let mut image = d88::write(&Disk::unformatted(84));
+    let offset = image.len() as u32;
+    image[0x20..0x24].copy_from_slice(&offset.to_le_bytes());
+    for (id, status, data) in sectors {
+        image.extend(id);
+        image.extend((sectors.len() as u16).to_le_bytes());
+        image.extend([0, 0, *status, 0, 0, 0, 0, 0]);
+        image.extend((data.len() as u16).to_le_bytes());
+        image.extend(data);
+    }
+    let size = image.len() as u32;
+    image[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    image
+}
+
 #[test]
 fn d88_round_trip() {
     let mut disk = Disk::unformatted(84);
@@ -381,6 +398,74 @@ fn d88_update() {
     assert_eq!(b"NAME", &updated[..4]);
     assert_eq!(&image[second..], &updated[second_updated..]);
     assert_eq!(disk.tracks, d88::read(&updated).unwrap().tracks[..84]);
+}
+
+/// A write to a sector does not change the other ones in a D88 image, even if they are not on the track of the disk, or
+/// if their headers have something that is not read.
+#[test]
+fn d88_update_sector() {
+    // The first sector has no ID field. The data of sector 17 is shorter than N calls for. The last two do not fit.
+    let mut sectors = vec![([0, 0, 0, 1], 0xE0, vec![0; 256])];
+    sectors.extend((1..=16).map(|r| ([0, 0, r, 1], 0x00, vec![r; 256])));
+    sectors.push(([0, 0, 17, 5], 0xB0, vec![17; 256]));
+    sectors.extend([18, 19].map(|r| ([0, 0, r, 3], 0x00, vec![r; 1024])));
+    let mut image = d88_image(&sectors);
+    let offset = |sector: usize| 688 + sector * (16 + 256);
+    // A status that does not describe the disk, and a reserved byte.
+    image[offset(2) + 8..][..2].copy_from_slice(&[0xC0, 0x77]);
+
+    let mut disk = d88::read(&image).unwrap();
+    assert_eq!(17, disk.track(0, 0).unwrap().sectors().len());
+    assert_eq!(Ok(&image), d88::update(&image, &disk).as_ref());
+
+    // The data field follows the ID field and 22 bytes, and the controller is 3 cells late.
+    let mut expected = image.clone();
+    let track = disk.tracks[0].as_mut().unwrap();
+    let ids = id_marks(track);
+    for sector in [1, 16] {
+        write_field(track, ids[sector - 1] + 32 * 16 + 3, 0xFB, &[0xE5; 256]);
+        expected[offset(sector) + 16..][..256].fill(0xE5);
+    }
+    // The disk can be saved again to the new image.
+    for image in [&image, &expected] {
+        assert_eq!(Ok(&expected), d88::update(image, &disk).as_ref());
+    }
+}
+
+/// A write to a sector also changes the data of the sectors that contain it, where the image keeps the rest of their
+/// records, and the disk is the same when the new image is read.
+#[test]
+fn d88_update_overlapping_sectors() {
+    for shift in 0..16 {
+        let mut disk = Disk::unformatted(84);
+        disk.tracks[0] = Some(overlapping_track(shift));
+        let mut image = d88::write(&disk);
+        // The sizes of sectors 1, 2, 6, 7, 3, 4 and 5. Sector 2 has no CRC error in the image, and a reserved byte.
+        let records = |image: &[u8]| {
+            let mut records = &image[688..];
+            [1024, 1024, 256, 256, 1024, 1024, 1024].map(|size| {
+                let (record, rest) = records.split_at(16 + size);
+                records = rest;
+                record.to_vec()
+            })
+        };
+        image[688 + 16 + 1024 + 8..][..2].copy_from_slice(&[0x00, 0x77]);
+
+        // Sector 7, whose data field the controller writes 22 bytes after its ID field.
+        let mut disk = d88::read(&image).unwrap();
+        let track = disk.tracks[0].as_mut().unwrap();
+        let id = id_marks(track)[3];
+        write_field(track, id + 32 * 16 + 1, 0xFB, &[0xE5; 256]);
+        let updated = d88::update(&image, &disk).unwrap();
+        let read = d88::read(&updated).unwrap();
+        assert_eq!(disk.track(0, 0).unwrap().sectors(), read.track(0, 0).unwrap().sectors());
+        let (old, new) = (records(&image), records(&updated));
+        let are_same = old.iter().zip(&new).map(|(old, new)| old == new).collect::<Vec<_>>();
+        assert_eq!(vec![true, false, false, false, true, true, true], are_same);
+        assert_eq!(old[1][..16], new[1][..16]);
+        assert_eq!([0xE5; 256], new[3][16..]);
+        assert_eq!(Ok(&updated), d88::update(&updated, &disk).as_ref());
+    }
 }
 
 /// Images that are cut short, or of disks that the drives cannot read, are refused.
