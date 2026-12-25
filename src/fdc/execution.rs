@@ -529,14 +529,16 @@ impl Upd765a {
             return self.finish(execution, delay::RESULT);
         }
         // FF from the processor matches any byte. NEC says the same of FF from the disk (1982, p. 472), but it is
-        // compared like other values (Kevin Thacker, `fdctest3`, scan_equal_fdd_ff and scan_hequal_fdd_ff).
+        // compared like other values (Kevin Thacker, `fdctest3`, scan_equal_fdd_ff and scan_hequal_fdd_ff). The first
+        // byte that differs decides whether the data is lower or higher, as in numbers whose most significant byte
+        // comes first (トランジスタ技術 SPECIAL No.11, 1988, p. 50, table 10).
         let other = self.data;
-        if !execution.is_waiting && other != 0xFF {
-            execution.is_scan_equal &= value == other;
-            execution.is_scan_met &= match execution.command {
-                Command::ScanEqual => value == other,
-                Command::ScanLowOrEqual => value <= other,
-                _ => value >= other,
+        if !execution.is_waiting && other != 0xFF && execution.is_scan_equal && value != other {
+            execution.is_scan_equal = false;
+            execution.is_scan_met = match execution.command {
+                Command::ScanEqual => false,
+                Command::ScanLowOrEqual => value < other,
+                _ => value > other,
             };
         }
         if execution.has_ended {
