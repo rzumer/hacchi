@@ -1,5 +1,8 @@
-//! An emulator of the PCG-8100, a programmable character generator for the PC-8001 that HAL研究所 (HAL Laboratory)
-//! released in 1980.
+//! An emulator of the programmable character generators of HAL研究所 (HAL Laboratory), which let software define
+//! characters and make sound: the PCG-8100 for the PC-8001, released in 1980, and the PCG-8200 for the PC-8001mkII,
+//! released in 1983.
+//!
+//! # PCG-8100
 //!
 //! The unit takes the place of two chips of the machine. The CPU moves to a small board, which goes in its socket, and
 //! the character generator ROM moves to the unit, which a cable connects to the socket of the ROM. The unit has 1 KB of
@@ -49,6 +52,44 @@
 //! The 8253 runs at the frequency of the CPU clock, beyond the 2.6 MHz that Intel specifies.
 //!
 //! The circuit that mixes the voices of later units is not known. Each one is as loud here as that of the first units.
+//!
+//! # PCG-8200
+//!
+//! This is a card for one of the slots of the PC-8001mkII, with a cable to the socket of the character generator, whose
+//! ROM moves to the card. HAL's advertisements list 256 characters, 3 voices, a switch controlled by software and
+//! a "noiseless mode", but not the copy of characters from the ROM (I/O, August 1983, p. 393).
+//!
+//! Its ports are those of the PCG-8100, with these differences:
+//! - There are 2 KB of RAM, in two banks of 128 characters.
+//! - Port 03 selects the bank that is written (bit 4), and what is displayed for characters 80 to FF (bits 3 and 2) and
+//!   00 to 7F (bits 1 and 0). The upper bit of each pair selects the RAM instead of the ROM, and the lower one a bank.
+//!   08 and 1C make the card work like a PCG-8100 whose switch is on (I/O, November 1982, p. 277).
+//! - The front switch and the copy of the ROM are missing, and software cannot read the 8253.
+//!
+//! No schematic or manual of the card was found. The ports come from Enri's page, and the values that programs write to
+//! port 03 agree with it (I/O, November 1982, p. 277; 内藤,
+//! <https://codeknowledge.livedoor.blog/archives/17896072.html>). The rest was traced on photographs of a board marked
+//! "PCG-8800 (8200)", with chips of 1983 (<https://www.fromjapan.co.jp/japan/en/auction/yahoo/input/c1100547795>). An
+//! owner of a PCG-8200 and of a PCG-8800, for the PC-8801, writes that they have this marking and only differ by their
+//! cable (<http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/042>).
+//! - A byte is stored when bit 4 of port 02 goes from 0 to 1, by a short pulse that a capacitor and a resistor make.
+//!   Nothing is stored when the bit returns to 0.
+//! - A gate only lets this bit through if another bit of the data is 0. The end of its trace is hidden, and it is taken
+//!   to be bit 5, the only one without another use. A program that copies the ROM on a PCG-8100 then writes nothing.
+//! - Enri has bit 2 of port 02 as bit 10 of the address in the RAM, but it does not go to the latch of this port.
+//! - Each bank has its own selectors for its address, so a write only disturbs the characters that are displayed from
+//!   the same bank. The noiseless mode, which removes the noise of definitions (I/O, November 1982, p. 277), is
+//!   therefore the definition of one bank while the other one is displayed. An unmarked chip controls the selectors,
+//!   which are taken to have the address of ports 01 and 02 for as long as bit 4 is set, as in the circuit of 高橋.
+//! - Another unmarked chip decodes the ports. As it also selects the 8253 with an active-low signal, its other outputs
+//!   are taken to be active-low, so that the latches take the data at the end of the write signal.
+//! - The RD input of the 8253 is connected to the power supply.
+//! - A reset clears ports 02 and 03.
+//! - Each output of the 8253 has a resistor before the amplifier. The three are the same on an older board of the
+//!   PCG-8800 (same page), so the voices are equally loud.
+//!
+//! When the card is powered on, it displays the ROM, and the contents of its RAM are random
+//! (<http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/062>). They are zeros here.
 
 use crate::clock::{Clocked, Domain, Duration};
 use crate::cpu::io::{Outputs, PinSet};
@@ -57,15 +98,14 @@ use crate::pit::I8253;
 use crate::speaker::Speaker;
 use std::ops::RangeInclusive;
 
-/// The size of the RAM, which holds the second half of the characters.
-const RAM_SIZE: usize = 0x400;
-/// The address of the first character of the RAM in the character generator.
-const RAM_START: usize = CHARACTER_ROM_SIZE - RAM_SIZE;
+/// The size of a bank of the RAM, which holds half of the characters.
+const BANK_SIZE: usize = CHARACTER_ROM_SIZE / 2;
 
 mod port {
     pub const DATA: u8 = 0x00;
     pub const ADDRESS: u8 = 0x01;
     pub const CONTROL: u8 = 0x02;
+    pub const SELECTION: u8 = 0x03;
 }
 /// The ports of the 8253.
 const TIMER_PORTS: RangeInclusive<u8> = 0x0C..=0x0F;
@@ -79,7 +119,23 @@ mod control {
     pub const GATES: [u8; 3] = [1 << 3, 1 << 6, 1 << 7];
 }
 
-/// The number of voices of a unit.
+/// The signals controlled by port 03 of the PCG-8200.
+mod selection {
+    /// These are for characters 00 to 7F, and the next two bits do the same for characters 80 to FF.
+    pub const DISPLAYED_BANK: u8 = 1 << 0;
+    pub const RAM: u8 = 1 << 1;
+    pub const WRITTEN_BANK: u8 = 1 << 4;
+}
+
+/// The models of the unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Model {
+    Pcg8100(Voices),
+    Pcg8200,
+}
+
+/// The number of voices of a PCG-8100.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Voices {
@@ -153,16 +209,19 @@ impl Clocked for SoundGenerator {
     }
 }
 
-/// A PCG-8100.
+/// A PCG-8100 or a PCG-8200.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pcg8100 {
+    model: Model,
+    /// The banks of the RAM, of which the PCG-8100 only has the first.
     #[cfg_attr(feature = "state", serde(with = "crate::state::array"))]
-    ram: [u8; RAM_SIZE],
+    ram: [u8; 2 * BANK_SIZE],
     is_switch_on: bool,
-    /// The last values written to ports 00 to 02.
+    /// The last values written to ports 00 to 03.
     data: u8,
     address: u8,
     control: u8,
+    selection: u8,
     sound: Domain<SoundGenerator>,
     /// The outputs of the CPU after the last clock edge.
     cpu: Outputs,
@@ -170,45 +229,56 @@ pub struct Pcg8100 {
 
 impl Pcg8100 {
     /// Returns a unit that was just powered on, with its switch off.
-    pub fn new(voices: Voices) -> Self {
+    pub fn new(model: Model) -> Self {
+        let voices = match model {
+            Model::Pcg8100(voices) => voices,
+            Model::Pcg8200 => Voices::Three,
+        };
         Self {
-            ram: [0; RAM_SIZE],
+            model,
+            ram: [0; 2 * BANK_SIZE],
             is_switch_on: false,
             data: 0,
             address: 0,
             control: 0,
+            selection: 0,
             sound: Domain::new(SoundGenerator::new(voices)),
             cpu: Outputs::default(),
         }
     }
 
     /// Follows the CPU after an edge of its clock, given the contents of the character generator ROM. Returns whether
-    /// the unit keeps the RD signal of the CPU from the machine.
+    /// the unit keeps the RD signal of the CPU from the machine, as a PCG-8100 does while software reads its 8253.
     pub(crate) fn clock_edge(&mut self, pins: &PinSet, rom: &[u8; CHARACTER_ROM_SIZE]) -> bool {
         self.sound.elapse(CPU_EDGE);
         let previous = std::mem::replace(&mut self.cpu, pins.into());
-        if pins.reset.get() && self.control != 0 {
+        if pins.reset.get() && self.control | self.selection != 0 {
             self.set_control(0, rom);
+            self.selection = 0;
         }
 
-        // Port 02 takes the data at the beginning of the write signal, and the latches of the other two follow it, but
-        // it does not change until the end. The 8253 takes it at the end.
-        let data = self.cpu.data;
-        if self.cpu.is_io_write() && !previous.is_io_write() {
-            match self.cpu.port() {
-                port::DATA => self.data = data,
-                port::ADDRESS => self.address = data,
-                port::CONTROL => self.set_control(data, rom),
-                _ => {}
-            }
+        // The ports of a PCG-8200 and the 8253 take the data at the end of the write signal. On a PCG-8100, port 02
+        // takes it at the beginning, and the latches of the other two follow it, but it does not change until the end.
+        let ended_write = self.cpu.ended_io_write(&previous);
+        let is_write_starting = self.cpu.is_io_write() && !previous.is_io_write();
+        let write = match self.model {
+            Model::Pcg8100(_) => is_write_starting.then(|| (self.cpu.port(), self.cpu.data)),
+            Model::Pcg8200 => ended_write,
+        };
+        match write {
+            Some((port::DATA, data)) => self.data = data,
+            Some((port::ADDRESS, data)) => self.address = data,
+            Some((port::CONTROL, data)) => self.set_control(data, rom),
+            Some((port::SELECTION, data)) if self.model == Model::Pcg8200 => self.selection = data,
+            _ => {}
         }
-        if let Some((port, data)) = self.cpu.ended_io_write(&previous) {
-            if TIMER_PORTS.contains(&port) {
-                self.sound.sync().write_timer(port, data);
-            }
+        if let Some((port, data)) = ended_write.filter(|(port, _)| TIMER_PORTS.contains(port)) {
+            self.sound.sync().write_timer(port, data);
         }
 
-        let is_timer_read = self.cpu.is_io_read() && TIMER_PORTS.contains(&self.cpu.port());
+        let is_timer_read = self.model != Model::Pcg8200
+            && self.cpu.is_io_read()
+            && TIMER_PORTS.contains(&self.cpu.port());
         if is_timer_read && !previous.is_io_read() {
             // Nothing drives the data bus when software reads the control word.
             pins.data.set(self.sound.sync().timer.read(self.cpu.port()).unwrap_or(0xFF));
@@ -216,43 +286,77 @@ impl Pcg8100 {
         is_timer_read
     }
 
-    /// Changes the value of port 02. The end of a write pulse stores a byte in the RAM.
+    /// Changes the value of port 02. A PCG-8100 stores a byte in the RAM at the end of a write pulse, and a PCG-8200 at
+    /// its beginning.
     fn set_control(&mut self, control: u8, rom: &[u8; CHARACTER_ROM_SIZE]) {
-        if let Some(byte) = self.written_byte(rom).filter(|_| control & control::WRITE == 0) {
-            self.ram[self.ram_address()] = byte;
+        let was_writing = self.is_writing();
+        if self.model != Model::Pcg8200 && was_writing && control & control::WRITE == 0 {
+            self.ram[self.ram_address()] = self.written_byte(rom);
         }
         self.control = control;
+        if self.model == Model::Pcg8200 && !was_writing && self.is_writing() {
+            self.ram[self.ram_address()] = self.data;
+        }
         self.sound.sync().set_control(control);
     }
 
-    /// Returns the address in the RAM that software has selected. Bit 2 of port 02 is not used (Enri), and the unit
+    /// Returns whether a write pulse is in progress, which bit 5 of port 02 prevents on a PCG-8200.
+    fn is_writing(&self) -> bool {
+        let is_prevented = self.model == Model::Pcg8200 && self.control & control::ROM != 0;
+        self.control & control::WRITE != 0 && !is_prevented
+    }
+
+    /// Returns the bank of the RAM that software writes, which is the first one on a PCG-8100.
+    fn written_bank(&self) -> usize {
+        usize::from(self.selection & selection::WRITTEN_BANK != 0)
+    }
+
+    /// Returns the address in the RAM that software has selected. Bit 2 of port 02 is not used (Enri), and the PCG-8100
     /// only copies the second half of the ROM. The corrected circuit of 高橋 selects the half with this bit, but the
     /// program of the manual leaves it clear to copy characters 80 to FF (芸夢狂人, p. 130), and so does Pio Pio.
     fn ram_address(&self) -> usize {
-        u16::from_be_bytes([self.control & control::UPPER_ADDRESS, self.address]).into()
+        let address = u16::from_be_bytes([self.control & control::UPPER_ADDRESS, self.address]);
+        self.written_bank() * BANK_SIZE + usize::from(address)
     }
 
-    /// Returns the byte that is being written to the RAM, if a write pulse is in progress.
-    fn written_byte(&self, rom: &[u8; CHARACTER_ROM_SIZE]) -> Option<u8> {
-        if self.control & control::WRITE == 0 {
-            None
-        } else if self.control & control::ROM == 0 {
-            Some(self.data)
+    /// Returns the byte that the write pulse in progress stores in the RAM.
+    fn written_byte(&self, rom: &[u8; CHARACTER_ROM_SIZE]) -> u8 {
+        if self.control & control::ROM == 0 {
+            self.data
         } else {
-            Some(rom[RAM_START + self.ram_address()])
+            rom[BANK_SIZE + self.ram_address()]
         }
     }
 
     /// Returns the byte that the machine reads at an address of its character generator, given the contents of the ROM.
     pub(crate) fn read_character(&self, address: usize, rom: &[u8; CHARACTER_ROM_SIZE]) -> u8 {
-        let is_ram_enabled = self.is_switch_on && self.control & control::ROM == 0;
-        self.written_byte(rom).unwrap_or_else(|| match address.checked_sub(RAM_START) {
-            Some(address) if is_ram_enabled => self.ram[address],
-            _ => rom[address],
-        })
+        let half = address / BANK_SIZE;
+        match self.model {
+            Model::Pcg8100(_) if self.is_writing() => self.written_byte(rom),
+            Model::Pcg8100(_) => {
+                let is_ram_enabled = self.is_switch_on && self.control & control::ROM == 0;
+                if half == 1 && is_ram_enabled {
+                    self.ram[address - BANK_SIZE]
+                } else {
+                    rom[address]
+                }
+            }
+            Model::Pcg8200 => {
+                let selection = self.selection >> (2 * half);
+                let bank = usize::from(selection & selection::DISPLAYED_BANK);
+                if selection & selection::RAM == 0 {
+                    rom[address]
+                } else if self.is_writing() && bank == self.written_bank() {
+                    self.ram[self.ram_address()]
+                } else {
+                    self.ram[bank * BANK_SIZE + address % BANK_SIZE]
+                }
+            }
+        }
     }
 
-    /// Returns whether the switch on the front is on, which replaces characters 80 to FF with those of the RAM.
+    /// Returns whether the switch on the front of a PCG-8100 is on, which replaces characters 80 to FF with those of
+    /// the RAM. A PCG-8200 has no switch, and ignores it.
     pub fn is_switch_on(&self) -> bool {
         self.is_switch_on
     }

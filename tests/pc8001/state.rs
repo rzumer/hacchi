@@ -1,9 +1,11 @@
 //! Tests of saved states.
 
 use super::mk2::MK2;
+use super::pcg::machine_with_pcg;
 use super::*;
 use hacchi::pc8001::{StateError, KANJI_ROM_SIZE};
-use hacchi::pcg::Voices;
+use hacchi::pcg::{Model::*, Voices};
+use test_case::test_case;
 
 /// A program that keeps the machine busy: it turns the display on, then keeps changing the text and sounds the
 /// speaker.
@@ -76,13 +78,15 @@ fn printer() {
     }
 }
 
-/// The characters and the sound of a PCG-8100 are part of the state. A machine without the unit refuses it.
-#[test]
-fn pcg() {
-    let configuration = Configuration { pcg: Some(Voices::Three), ..Configuration::default() };
+/// The characters and the sound of a PCG-8100 or of a PCG-8200 are part of the state. A machine without the unit refuses
+/// it.
+#[test_case(Pcg8100(Voices::Three); "PCG-8100")]
+#[test_case(Pcg8200; "PCG-8200")]
+fn pcg(model: hacchi::pcg::Model) {
     #[rustfmt::skip]
     let program = [
-        &out(0x0F, 0x36)[..], // Counter 0, both bytes, mode 3
+        &out(0x03, 0x1C)[..], // Bank 1
+        &out(0x0F, 0x36), // Counter 0, both bytes, mode 3
         &out(0x02, 0x08),
         &[0x21, 0x00, 0xF3], // LD HL, 0xF300
         // loop: INC HL; LD A, L; OUT (0x0C), A; OUT (0x01), A; OUT (0x00), A; LD (HL), A
@@ -91,8 +95,7 @@ fn pcg() {
         &[0x18, 0xED], // JR loop
     ].concat();
     let program = [display_program(FORMAT_25_ROWS), program].concat();
-    let new_machine =
-        || machine_with_configuration(&program, &[0xAA; CHARACTER_ROM_SIZE], configuration);
+    let new_machine = || machine_with_pcg(&program, model);
     let mut machine = new_machine();
     machine.pcg().unwrap().set_switch(true);
     for steps in [1, 777, 54_321] {
@@ -111,7 +114,7 @@ fn pcg() {
         assert!(machine.save_state() == other.save_state(), "after {steps} steps");
     }
 
-    let mut other = machine_with_characters(&program, &[0xAA; CHARACTER_ROM_SIZE]);
+    let mut other = super::machine(&program);
     assert_eq!(Err(StateError::Configuration), other.load_state(&machine.save_state()));
 }
 

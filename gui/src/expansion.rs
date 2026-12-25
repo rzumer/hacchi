@@ -2,7 +2,7 @@
 
 use crate::roms::{Kind, Roms};
 use hacchi::pc8001::{
-    Expansion, Pc8011ResetMode, RamCard, RamCardJumpers, MK2_SLOTS, RAM_CARD_BANKS,
+    Expansion, Mk2Card, Pc8011ResetMode, RamCard, RamCardJumpers, MK2_SLOTS, RAM_CARD_BANKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,8 +73,8 @@ impl RamCardChoice {
     }
 
     /// Returns the cards in the slots of a PC-8001mkII, which has bank 0 itself.
-    pub fn mk2_cards(self) -> [Option<RamCard>; MK2_SLOTS] {
-        self.cards(1, 0)
+    pub fn mk2_cards(self) -> [Option<Mk2Card>; MK2_SLOTS] {
+        self.cards(1, 0).map(|card| card.map(Mk2Card::Ram))
     }
 
     /// Returns the cards in the slots, with the bank of the first PC-8012-02. The given number of these cards are left
@@ -165,7 +165,8 @@ mod tests {
         assert_eq!((Some(expected), 3), (expansion(choice), choice.max_pc8012_02()));
         // A PC-8001mkII has bank 0 itself.
         let choice = RamCardChoice { pc8012_02: 2, pc8801_02: 0 };
-        assert_eq!([small_card(1), small_card(2)], choice.mk2_cards());
+        let expected = [small_card(1), small_card(2)].map(|card| card.map(Mk2Card::Ram));
+        assert_eq!(expected, choice.mk2_cards());
     }
 
     /// A PC-8011 has up to two PC-8006, and only starts with its PROMs if they have an image.

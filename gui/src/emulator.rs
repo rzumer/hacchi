@@ -223,7 +223,7 @@ impl Emulator {
             Some(basic) => pc8001::Model::Pc8001Mk2(Mk2Configuration {
                 basic,
                 has_memory_wait: self.has_memory_wait,
-                ram_cards: self.mk2_ram_cards.mk2_cards(),
+                cards: self.mk2_ram_cards.mk2_cards(),
             }),
             None => pc8001::Model::Pc8001(self.pc8001_configuration),
         }
@@ -780,7 +780,7 @@ mod tests {
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track, BYTE_CELLS};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::SerialRate;
-    use hacchi::pc8001::{Ieee488Switches, PlotterPort, RamCard};
+    use hacchi::pc8001::{Ieee488Switches, Mk2Card, PlotterPort, RamCard};
     use hacchi::pcg::Voices;
     use hacchi::plotter::Mode;
     use hacchi::printer::Country;
@@ -894,8 +894,8 @@ mod tests {
         other.open_files([]);
         assert!(other.error.is_none());
         assert_eq!(draft, other.settings_draft());
-        let ram_cards = [Some(RamCard::Pc8801_02 { number: 0 }), None];
-        let mk2 = Mk2Configuration { basic: Basic::N, has_memory_wait: true, ram_cards };
+        let cards = [Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 0 })), None];
+        let mk2 = Mk2Configuration { basic: Basic::N, has_memory_wait: true, cards };
         assert_eq!(pc8001::Model::Pc8001Mk2(mk2), model(&other));
         let serial_rate = |emulator: &mut Emulator| {
             emulator.machine.as_mut().unwrap().serial_rate(SerialPort::Machine)
