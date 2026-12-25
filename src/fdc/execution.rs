@@ -17,8 +17,8 @@ pub(super) enum Stage {
     Index,
     /// Looking for an ID address mark, after the given number of A1 bytes with a missing clock.
     IdMark(u8),
-    /// Reading an ID field and its CRC.
-    IdField(Vec<u8>),
+    /// Reading an ID field and its CRC, of which the given number of bytes is left.
+    IdField(usize),
     /// Looking for a data address mark, for the given number of bytes so far, after the given number of A1 bytes.
     DataMark { bytes: usize, syncs: u8 },
     /// Transferring a data field and its CRC, of which the given number of bytes is left, and of which the given
@@ -437,61 +437,61 @@ impl Upd765a {
     }
 
     /// Handles a byte whose first cell passes under the head.
-    fn read_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
-        let (unit, head, density) = (execution.unit, execution.head, execution.density);
-        let byte = drives.read(unit, head, density);
+    fn read_byte(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
+        let density = execution.density;
+        let byte = drives.read(execution.unit, execution.head, density);
         let value = byte.map_or(0, |byte| byte.value);
-        let is_sync = byte.is_some_and(|byte| byte.is_mark && byte.value == mark::MFM_SYNC);
-        let is_fm_mark = density == Density::Fm && byte.is_some_and(|byte| byte.is_mark);
+        let is_mark = byte.is_some_and(|byte| byte.is_mark);
+        // Returns the byte if it is an address mark, and counts the bytes A1 with a missing clock bit that precede one
+        // in MFM.
+        let find_address_mark = |syncs: &mut u8| {
+            let is_sync = is_mark && value == mark::MFM_SYNC;
+            let is_address_mark = match density {
+                Density::Mfm => *syncs >= 3 && !is_sync,
+                Density::Fm => is_mark,
+            };
+            *syncs = if is_sync { syncs.saturating_add(1) } else { 0 };
+            is_address_mark.then_some(value)
+        };
         match &mut execution.stage {
             Stage::IdMark(syncs) => {
-                let is_id_mark = if density == Density::Mfm {
-                    *syncs >= 3 && !is_sync && value == mark::ID
-                } else {
-                    is_fm_mark && value == mark::ID
-                };
-                *syncs = if is_sync { syncs.saturating_add(1) } else { 0 };
-                if is_id_mark {
-                    execution.stage = Stage::IdField(Vec::with_capacity(6));
+                if find_address_mark(syncs) == Some(mark::ID) {
+                    execution.field = field_start(density, mark::ID);
+                    execution.stage = Stage::IdField(6);
                 }
             }
-            Stage::IdField(field) => {
-                field.push(value);
-                if field.len() == 6 {
-                    let field = std::mem::take(field);
-                    self.on_id(execution, &field);
+            Stage::IdField(left) => {
+                execution.field.push(value);
+                *left -= 1;
+                if *left == 0 {
+                    self.on_id(execution);
                 }
             }
             Stage::DataMark { bytes, syncs } => {
                 *bytes += 1;
-                let mark = if density == Density::Mfm {
-                    (*syncs >= 3 && !is_sync).then_some(value)
-                } else {
-                    is_fm_mark.then_some(value)
-                };
-                *syncs = if is_sync { syncs.saturating_add(1) } else { 0 };
-                match mark {
-                    Some(mark::DATA | mark::DELETED_DATA) => {
-                        self.on_data_mark(execution, value == mark::DELETED_DATA);
+                match find_address_mark(syncs) {
+                    Some(mark @ (mark::DATA | mark::DELETED_DATA)) => {
+                        self.on_data_mark(execution, mark);
                     }
-                    // Another ID field, or none in time, means that the sector has no data field (1984, p. 6-5).
-                    _ if mark.is_some() || *bytes > DATA_MARK_WINDOW => {
+                    None if *bytes <= DATA_MARK_WINDOW => {}
+                    // Another ID field, or no mark in time, means that the sector has no data field (1984, p. 6-5).
+                    _ => {
                         execution.st0 |= st0::ABNORMAL;
                         execution.st1 |= st1::MA;
                         execution.st2 |= st2::MD;
                         self.finish(execution, 0);
                     }
-                    _ => {}
                 }
             }
             Stage::Data { left, transferred } => {
                 execution.field.push(value);
                 *left -= 1;
-                let is_data = *left >= 2;
+                let left = *left;
+                // The last two bytes are the CRC.
+                let is_data = left >= 2;
                 if is_data && execution.command.is_scan() {
-                    return self.compare(execution, value);
-                }
-                if is_data && *transferred > 0 && !execution.has_ended {
+                    self.compare(execution, value);
+                } else if is_data && *transferred > 0 && !execution.has_ended {
                     *transferred -= 1;
                     if execution.is_waiting {
                         // The processor did not take the last byte in time.
@@ -501,7 +501,7 @@ impl Upd765a {
                         self.request(execution, true);
                     }
                 }
-                if let Stage::Data { left: 0, .. } = execution.stage {
+                if left == 0 {
                     self.end_of_sector(execution);
                 }
             }
@@ -576,15 +576,11 @@ impl Upd765a {
     }
 
     /// Handles an ID field that was just read, with its CRC.
-    fn on_id(&mut self, execution: &mut Execution, field: &[u8]) {
+    fn on_id(&mut self, execution: &mut Execution) {
         execution.has_found_id = true;
-        let prefix: &[u8] = if execution.density == Density::Mfm {
-            &[0xA1, 0xA1, 0xA1, mark::ID]
-        } else {
-            &[mark::ID]
-        };
-        let is_valid = crc(prefix.iter().chain(field).copied()) == 0;
-        let id = [field[0], field[1], field[2], field[3]];
+        let is_valid = crc(execution.field.iter().copied()) == 0;
+        let [.., c, h, r, n, _, _] = execution.field[..] else { return };
+        let id = [c, h, r, n];
         let is_match = id == execution.id;
 
         execution.stage = match execution.command {
@@ -632,9 +628,10 @@ impl Upd765a {
     }
 
     /// Handles a data address mark that follows the ID field of the sector that is looked for.
-    fn on_data_mark(&mut self, execution: &mut Execution, is_deleted: bool) {
+    fn on_data_mark(&mut self, execution: &mut Execution, mark: u8) {
         // The other mark sets CM (1982, p. 476), even if the sector is then skipped (Intel, 82077 data sheet, 1988,
         // p. 7-52) or overruns (Kevin Thacker, `fdc_read`, d_ov_dd).
+        let is_deleted = mark == mark::DELETED_DATA;
         let is_other = is_deleted != (execution.command == Command::ReadDeletedData);
         if is_other {
             execution.st2 |= st2::CM;
@@ -645,13 +642,7 @@ impl Upd765a {
             return self.next_sector(execution);
         }
         execution.is_control_mark = is_other && execution.command != Command::ReadTrack;
-        let mark = if is_deleted { mark::DELETED_DATA } else { mark::DATA };
-        execution.field = if execution.density == Density::Mfm {
-            vec![0xA1, 0xA1, 0xA1, mark]
-        } else {
-            vec![mark]
-        };
-
+        execution.field = field_start(execution.density, mark);
         execution.stage = Stage::Data {
             left: execution.sector_size() + 2,
             transferred: execution.transfer_size(),
@@ -761,6 +752,14 @@ fn gap_byte(density: Density) -> u8 {
     match density {
         Density::Mfm => 0x4E,
         Density::Fm => 0xFF,
+    }
+}
+
+/// Returns the first bytes that the CRC of a field covers: the address mark, after three bytes A1 in MFM.
+fn field_start(density: Density, mark: u8) -> Vec<u8> {
+    match density {
+        Density::Mfm => vec![mark::MFM_SYNC, mark::MFM_SYNC, mark::MFM_SYNC, mark],
+        Density::Fm => vec![mark],
     }
 }
 
