@@ -810,15 +810,42 @@ fn hfe_weak_cells() {
     assert_eq!(Err(hfe::Error::Version(1)), hfe::update(&hfe_image(&[]), &disk));
 }
 
-/// The sides of a cylinder have the same length in an HFE image, so the gap of the shorter one goes on.
+/// The tracks keep their lengths in an HFE image, even if they do not have whole bytes, so that a sector can go past
+/// the index hole.
+#[test]
+fn hfe_track_lengths() {
+    let mut disk = Disk::unformatted(80);
+    // The last tracks end with cells that look like a command.
+    let lengths = [99_997, 100_002, 100_000, 99_991, 100_008, 100_004];
+    for (index, length) in lengths.into_iter().enumerate() {
+        let mut cells =
+            cells(&Track::new(Density::Mfm, &sectors(index as u8 / 2, index as u8 % 2)));
+        cells.truncate(length);
+        cells.resize(length, false);
+        cells.rotate_left(23_995);
+        if index >= 4 {
+            cells[length - 8..].fill(true);
+        }
+        disk.tracks[index] = Some(Track::from_cells(Density::Mfm, &cells));
+    }
+    let mut weak = Track::from_cells(
+        Density::Fm,
+        &cells(&Track::new(Density::Fm, &fm_sectors(3, 1)))[..49_998],
+    );
+    weak.set_weak(49_997);
+    disk.tracks[7] = Some(weak);
+    let image = hfe::write(&disk);
+    assert_eq!(Ok(&disk), hfe::read(&image).as_ref());
+    assert_eq!(image, hfe::write(&hfe::read(&image).unwrap()));
+}
+
+/// The sides of a cylinder have the same length in version 1 of HFE images, so the gap of the shorter one goes on.
 #[test]
 fn hfe_unequal_sides() {
     let mut disk = Disk::unformatted(80);
     let tracks = [0, 1].map(|head| Some(Track::new(Density::Mfm, &sectors(0, head))));
     disk.tracks[0].clone_from(&tracks[0]);
     disk.tracks[1] = tracks[1].clone().map(|track| resized(track, 6200));
-    assert_eq!(tracks, hfe::read(&hfe::write(&disk)).unwrap().tracks[..2]);
-    // The same in version 1.
     let image = hfe::update(&hfe_image(&[]), &disk).unwrap();
     assert_eq!(tracks, hfe::read(&image).unwrap().tracks[..2]);
     assert_eq!(Ok(&image), hfe::update(&image, &disk).as_ref());
