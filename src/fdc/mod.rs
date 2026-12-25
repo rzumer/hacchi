@@ -399,7 +399,8 @@ impl Upd765a {
         let seeking = self.seeks.iter().enumerate().filter(|(unit, seek)| {
             seek.is_some() || self.interrupts[*unit].is_some_and(|st0| st0 & st0::SE != 0)
         });
-        // The bits of the drives that seek stay set until Sense Interrupt Status reads the end of their seek.
+        // The bits of the drives that seek stay set until the processor reads the end of their seek from Sense
+        // Interrupt Status.
         let drives = seeking.fold(0, |bits, (unit, _)| bits | 1 << unit);
         // The controller only takes the first byte of a command, which sets CB, at the end of a polling in progress
         // (roudoudou, episode 1).
@@ -457,6 +458,11 @@ impl Upd765a {
         match &mut self.phase {
             Phase::Result(bytes, index) => {
                 let value = bytes[*index];
+                // The first byte of Sense Interrupt Status reports its drive, whose bit in the main status register
+                // only falls then (roudoudou, episode 1).
+                if bytes.len() == 2 && *index == 0 {
+                    self.interrupts[usize::from(value & 0b11)] = None;
+                }
                 *index += 1;
                 if *index == bytes.len() {
                     self.phase = Phase::Command(Vec::new());
@@ -613,13 +619,9 @@ impl Upd765a {
             Command::SenseInterruptStatus => {
                 // The drives are reported one at a time, from the first one (roudoudou, episode 1). Without any, the
                 // command is invalid (1982, p. 474).
-                match (0..4).find(|&unit| self.interrupts[unit].is_some()) {
-                    Some(unit) => {
-                        let st0 = self.interrupts[unit].take().unwrap_or_default();
-                        self.result(vec![st0, self.cylinders[unit]]);
-                    }
-                    None => self.result(vec![st0::INVALID]),
-                }
+                let mut interrupts = self.interrupts.iter().zip(self.cylinders);
+                let result = interrupts.find_map(|(st0, cylinder)| Some(vec![(*st0)?, cylinder]));
+                self.result(result.unwrap_or(vec![st0::INVALID]));
             }
             Command::Seek | Command::Recalibrate => {
                 self.phase = Phase::Command(Vec::new());
