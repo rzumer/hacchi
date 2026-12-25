@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 struct Queue {
     samples: VecDeque<f32>,
-    /// The number of samples in the last request of the host, which is added to all the durations below.
+    /// The number of samples for each channel in the last request of the host. As they leave the queue all at once, the
+    /// reserve and the maximum durations below are counted on top of them.
     request: usize,
     /// Whether the host is being given samples, which only begins once the reserve is full.
     is_playing: bool,
@@ -42,7 +43,8 @@ impl Queue {
         let (reserve, max_length) = (length(Self::RESERVE), length(Self::MAX_DURATION));
         self.samples.extend(samples);
         // The oldest samples are dropped when more of them wait than needed. When the sound starts or turbo mode ends,
-        // all those that exceed the reserve would delay it for as long as it plays.
+        // all those that exceed the reserve are, as the speed of the machine would take about a minute to make up for
+        // them.
         let is_starting = !self.is_playing || !self.tail.is_empty();
         let limit = if is_starting { reserve } else { max_length };
         self.samples.drain(..self.samples.len().saturating_sub(limit));
@@ -50,8 +52,9 @@ impl Queue {
         self.tail.clear();
     }
 
-    /// Adds samples in turbo mode, when the machine makes more of them than the host can play. Only a part of the samples
-    /// is kept, as long as there is room for in the queue. It is the loudest part, so that short sounds are still heard.
+    /// Adds samples in turbo mode, when the machine makes more of them than the host can play. Only a part of the
+    /// samples is kept, as long as there is room for in the queue. It is the loudest part, so that short sounds are
+    /// still heard.
     fn push_compressed(&mut self, samples: &[f32], sample_rate: u32) {
         let length = |duration: f64| (duration * f64::from(sample_rate)) as usize;
         let max_length = self.request + length(Self::COMPRESSED_DURATION);
@@ -85,9 +88,9 @@ impl Queue {
     ///
     /// The host plays the sound with the clock of its sound card, which is a little slower or faster than the one that
     /// the machine follows. With a difference of 40 ppm, the delay of the sound would grow by 10 ms every 4 minutes, or
-    /// the reserve would run out as fast. The speed only changes by about 0.2% at most, as other emulators change the
-    /// pitch of their sound by up to 0.5% for the same purpose (Arntzen, Dynamic Rate Control for Retro Game
-    /// Emulators, 2012).
+    /// the reserve would run out as fast. The speed changes by about 0.2% at most. Other emulators, which change the
+    /// pitch of the sound instead, get satisfactory results with limits of 0.2% to 0.5% (Arntzen, Dynamic Rate Control
+    /// for Retro Game Emulators, 2012, p. 7).
     fn machine_speed(&self, sample_rate: u32) -> f64 {
         if self.is_lost {
             return 1.0;
@@ -192,7 +195,7 @@ impl Audio {
     }
 
     /// Plays samples of the speaker of the machine, which tell how much of the time its input was on, from 0 to 1. The
-    /// sounds of the printers, of the disk drives and of the tape may be added to them.
+    /// sounds of a PCG-8100 or a PCG-8200, of the printers, of the disk drives and of the tape may be added to them.
     ///
     /// In turbo mode, the sound is shortened to keep up with the machine, without changing its pitch. Otherwise, the
     /// machine has to run at the speed that this returns until the next call, as a factor of its original speed.

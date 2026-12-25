@@ -95,7 +95,7 @@ impl Settings {
 /// The state of a connection.
 enum State {
     Closed,
-    /// The connection is being made in a thread of its own, since finding the host and reaching it can take a while.
+    /// The connection is being made in a separate thread, since finding the host and reaching it can take a while.
     Connecting(Receiver<std::io::Result<TcpStream>>),
     Listening(TcpListener),
     Connected {
@@ -168,9 +168,9 @@ impl Connection {
         }
     }
 
-    /// Sends the bytes that the machine has sent to the other program, and returns those that it has sent, up to
-    /// the given number. The connection is made when it is ready, and a listening one waits for another program once
-    /// the current one has gone. Returns a message for the user if the connection fails or breaks.
+    /// Sends the bytes of the machine to the other program, and returns those that this program has sent, up to the
+    /// given number. The connection is made when it is ready, and a listening one waits for another program once the
+    /// current one has gone. Returns a message for the user if the connection fails or breaks.
     pub fn update(&mut self, sent: &[u8], max_received: usize) -> Result<Vec<u8>, String> {
         self.accept()?;
         let State::Connected { stream, peer, unsent, .. } = &mut self.state else {
@@ -230,8 +230,9 @@ impl Connection {
                 return Ok(());
             }
         };
-        // Characters go out one by one at the rates of the serial ports, so they are not held back to fill packets.
         let peer = stream.peer_addr().map_or_else(|_| "?".to_string(), |peer| peer.to_string());
+        // The serial ports send characters one by one, so Nagle's algorithm is disabled, as it would hold them back to
+        // fill packets.
         stream
             .set_nonblocking(true)
             .and_then(|()| stream.set_nodelay(true))

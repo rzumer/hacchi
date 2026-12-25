@@ -1,4 +1,5 @@
-//! The synchronization of the machine with real time.
+//! The machine with its peripherals, as the interface uses it: how it keeps up with real time, and how its printers,
+//! its plotter, its disk unit and its serial ports are connected and configured.
 
 use crate::roms::{Kind, Roms};
 use crate::serial::SerialPort;
@@ -48,7 +49,7 @@ fn calendar_time(time: DateTime) -> Time {
     }
 }
 
-/// A machine that runs at its original speed.
+/// A machine that keeps up with real time, or that runs as fast as the host allows in turbo mode.
 pub struct Machine {
     pub pc8001: Pc8001,
     /// When the machine was last updated, unless it has been paused since.
@@ -164,7 +165,8 @@ impl Machine {
         self.pc8001.recorder_speaker().set_sample_rate(sample_rate.into());
     }
 
-    /// Restores a state that was saved with the same ROMs. Its printers take the place of those that are connected.
+    /// Restores a state that was saved with the same ROMs and the same configuration. Its peripherals take the place of
+    /// those that are connected.
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), String> {
         self.pc8001.load_state(state).map_err(|error| error.to_string())?;
         self.are_printers_new = [true; 2];
@@ -220,8 +222,9 @@ impl Machine {
         }
     }
 
-    /// Takes the peripherals that have a power supply of their own from the machine that this one takes the place of.
-    /// They stay turned on in the meantime. The disk unit is only kept if this machine has a port for it.
+    /// Takes the disk unit, the printers and the plotter of the machine that this one replaces. They have separate
+    /// power supplies, so they stay turned on in the meantime. The disk unit is only kept if this machine has a port
+    /// for it.
     pub fn take_peripherals(&mut self, mut other: Self) {
         if let Some(unit) = other.pc8001.disconnect_disk_unit() {
             // The unit is dropped if there is no port for it.
