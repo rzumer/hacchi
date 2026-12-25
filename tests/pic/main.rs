@@ -1,3 +1,6 @@
+//! Tests of the 8214 through its pins, according to its logic diagram (Intel, 8080 Microcomputer Systems User's Manual,
+//! September 1975, p. 5-153).
+
 use hacchi::pic::{Inputs, I8214};
 
 /// A chip with ETLG, INTE and ELR active.
@@ -23,7 +26,8 @@ fn clock(chip: &mut I8214, inputs: &mut Inputs) -> bool {
     inputs.int
 }
 
-/// The chip asks for no interrupt until its current status is written, as it has no reset.
+/// The chip is assumed to ask for no interrupt until its current status is written. It has no reset input, so its state
+/// is unknown at power-on.
 #[test]
 fn power_on() {
     let mut chip = I8214::default();
@@ -46,7 +50,8 @@ fn single_interrupt() {
     assert!(clock(&mut chip, &mut inputs));
 }
 
-/// The values that 月刊マイコン gives for the PC-8011: FF and 08 accept every request, 05 those above R2, and 00 none.
+/// The values that 月刊マイコン writes to the PC-8011 (June 1981, p. 123 and 125): FF and 08 accept every request, 05
+/// those above R2, and 00 none.
 #[test]
 fn status_values() {
     for (status, accepted) in [(0xFF, 0..8), (0x08, 0..8), (0x05, 3..8), (0x00, 0..0)] {

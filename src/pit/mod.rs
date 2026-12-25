@@ -5,26 +5,30 @@
 //! 16 bits, each with a clock input, a gate input and an output. The level of the gate is taken on a rising edge of the
 //! clock, and the count changes on a falling edge.
 //!
-//! The data sheet leaves out some cases, which are settled as follows:
+//! The data sheet leaves out some cases, and contradicts itself on one. They are settled as follows, from the data
+//! sheets of NEC (µPD8253-5, 1981 Microcomputer Catalog, pp. 601 to 608) and Oki (MSM82C53-2, a CMOS version, 1990
+//! Microprocessor Data Book, pp. 304 to 314), and from Daniel Balsom's tests of a real chip
+//! (<https://github.com/dbalsom/arduino_8253>):
 //! - The mode, the count and the output of a counter are undefined until software sets its mode. The counter is taken
 //!   to be in mode 0 and to expect both bytes of a count. Its output is low, and it is stopped until software writes a
 //!   count.
-//! - A new count that is written during a half period of a square wave applies from the next one. The data sheet says
-//!   that this mode is similar to the rate generator, where it applies from the next period.
-//! - A count of 1 makes a square wave of 10001h cycles, as Oki says of its CMOS version (MSM82C53-2, 1990 Microprocessor
-//!   Data Book, p. 311): the first cycle of a half period takes 1 or 3 from it, as from any odd count, and the counter
-//!   goes past 0. The older versions are assumed to do the same. Oki also says that the rate generator cannot count 1,
-//!   and its output stays high here.
+//! - A low gate suspends the count of mode 4, which goes on from the same value once the gate rises. This follows the
+//!   table of the gate (p. 1-311) and Balsom's tests. The diagram of Intel (p. 1-312) has the counter loaded again, and
+//!   so does the text of NEC (p. 607) and Oki (p. 312), unlike their diagrams.
+//! - A new count that is written during a half period of a square wave applies from the next one (NEC, p. 607).
+//! - A count of 1 makes a square wave of 10001h cycles, as Oki says (p. 311): the first cycle of a half period takes 1
+//!   or 3 from it, as from any odd count, and the counter goes past 0. The older versions are assumed to do the same,
+//!   although MAME has 10000h cycles after an experiment on a chip that it does not name. Oki also says that the rate
+//!   generator cannot count 1, and its output stays high here.
 //! - The first of the two bytes of a count has no effect until the second one is written, except in the modes that
 //!   software triggers. It stops the counter in mode 0 (p. 1-310), and in mode 4 according to NEC, which says that
-//!   counting is inhibited while new data is loaded (1981 Microcomputer Catalog, p. 607).
-//! - The digits of a decimal count that are above 9 count down like the others, so FFFF lasts for 16,665 cycles. This
-//!   is what Daniel Balsom's tests of a real chip show (<https://github.com/dbalsom/arduino_8253>).
+//!   counting is inhibited while new data is loaded (p. 607). It has no effect in mode 4 of the later 8254 (p. 1-327).
+//! - The digits of a decimal count that are above 9 count down like the others, as in Balsom's tests, so FFFF lasts for
+//!   16,665 cycles.
 //! - Reading a counter while it runs, without latching its count first, gives its current value. The data sheet warns
 //!   that this is not reliable.
-//! - Software must read both bytes of a count (p. 1-314). Until it has, another latch command has no effect, as Intel
-//!   says of the later 8254 (p. 1-323), and writing a count makes the next read start again from the low byte, as in
-//!   Balsom's tests.
+//! - Software must read both bytes of a count (p. 1-314). Until it has, another latch command has no effect, as in the
+//!   8254 (p. 1-323), and writing a count makes the next read start again from the low byte, as in Balsom's tests.
 //!
 //! The delays of the outputs and the recovery time between two accesses, which is 1 µs, are not emulated.
 
@@ -142,8 +146,8 @@ impl Counter {
 
     /// Returns how much the next clock cycle takes from the count.
     fn step(&self) -> u32 {
-        // An odd count is only found at the beginning of a half period. The high half takes an additional cycle, and
-        // the low one does without it.
+        // An odd count is only found at the beginning of a half period, whose first cycle takes 1 from it if the output
+        // is high, and 3 if it is low (p. 1-311).
         match (self.mode, self.count % 2 != 0, self.output) {
             (Mode::SquareWave, true, false) => 3,
             (Mode::SquareWave, false, _) => 2,
@@ -284,7 +288,7 @@ impl Counter {
         }
     }
 
-    /// Returns the number of clock cycles, from the next rising edge, that change nothing else than the count.
+    /// Returns the number of clock cycles, from the next rising edge, that change nothing but the count.
     fn quiet_cycles(&self) -> u64 {
         // A strobe that has just begun ends with the next cycle.
         let is_settled = !self.clock
@@ -367,7 +371,7 @@ impl I8253 {
     }
 
     /// Runs a counter for the given number of edges of its clock, or until its output changes. Returns the number of
-    /// edges that it ran for. The first edge is a rising one.
+    /// edges that it ran for. The first edge is a rising one if the clock is low, as it is at first.
     pub fn run(&mut self, counter: usize, edges: u64) -> u64 {
         self.counters[counter].run(edges)
     }

@@ -8,15 +8,15 @@
 //!   Microcomputer Catalog, p. 6-213 to 6-219. The PC-8011B Expansion Unit Reference Manual reprints the former
 //!   (appendix E).
 //! - Mitsubishi, "M5L8255AP", 1980 LSI Data Book, p. 9-63 to 9-73, and Oki, "MSM82C55A-2", 1990 Microprocessor Data
-//!   Book, p. 329 to 343. These are compatible chips, which are only referred to where Intel and NEC are silent. The
-//!   latter is a CMOS design that clears its port latches on reset, unlike what NEC says of its own.
+//!   Book, p. 329 to 344. These are compatible chips, which are only referred to where Intel and NEC are silent. The
+//!   latter is a CMOS design.
 //! - NEC, "µPD71055 Parallel Interface Unit", 1987 data sheet, and Harris, "82C55A", 1998 data sheet. These are later
 //!   CMOS designs with the same function, which only support an assumption.
-//! - A. Osborne, "An Introduction to Microcomputers, Volume II", 1977, on the Intel 8255 that came before the 8255A.
+//! - A. Osborne, "An Introduction to Microcomputers, Volume II", 1977, p. 4-113 to 4-122, on the Intel 8255 and 8255A.
 //! - CPCWiki, "8255", on the chips of Mitsubishi, NEC and Toshiba that Amstrad CPCs have, which programs rely on.
 //!
 //! The chip has three ports of 8 bits. Group A is made of port A and the upper half of port C, and group B of port B
-//! and the lower half of port C. Each group works in a mode of its own:
+//! and the lower half of port C. Each group works in one of the following modes:
 //! - Mode 0, in which each port and each half of port C is an input or an output. Outputs are latched, inputs are not.
 //! - Mode 1, in which port A or B is an input or an output with a handshake, through 3 bits of port C. The others
 //!   remain inputs or outputs as in mode 0.
@@ -36,7 +36,7 @@
 //! | 1   | IBF B         | OBF B          |        |
 //! | 0   | INTR B        | INTR B         |        |
 //!
-//! Where the documents are silent, the following is assumed:
+//! Where the documents are silent or disagree, the following is assumed:
 //! - The interrupt enable (INTE) flip-flops are the bits of the output latch of port C at the position of the strobe
 //!   inputs, STB and ACK. Intel only says that they are set and reset through those bits, and that reads of port C
 //!   return them there, but its application note warns that "if a write to Port C is issued, the INTEA and INTEB bits
@@ -44,25 +44,27 @@
 //!   resets both (Intel, p. 1-55 and 1-56). Writes to port C therefore write every bit of its latch, which only
 //!   reaches the pins that are outputs in mode 0 or are left over by modes 1 and 2. This agrees with Intel's
 //!   instruction to set the outputs left over in the upper half with bit set/reset (p. 1-65), since a write to port C
-//!   would also change the INTE flip-flops there. Other designs differ: Osborne says that port C of the 8255 "cannot"
-//!   be written as a whole in modes 1 and 2, and NEC that the µPD71055 only lets it be in mode 0 (p. 10).
+//!   would also change the INTE flip-flops there. However, Osborne says that port C "cannot" be written as a whole in
+//!   modes 1 and 2 (p. 4-122), and NEC that the µPD71055 only lets it be in mode 0 (p. 10).
 //! - Every write of a mode resets the output latches and the handshake, even if the mode is the same. Intel says that
-//!   they are reset "whenever the mode is changed" (p. 1-55), and NEC does not mention it, but Harris says that an
-//!   output port "is initialized to all zeros when the control word is written", and CPCWiki warns that on the CPC,
-//!   "Writing to PIO Control Register (with Bit7 set), automatically resets PIO Ports A,B,C to 00h each!"
+//!   they are reset "whenever the mode is changed" (p. 1-55), NEC that OBF is high once mode 1 or 2 is set (1980,
+//!   p. 371), and Oki that every write clears the latches, except that of port B in the MSM82C55A-5 (p. 344). CPCWiki
+//!   warns that on the CPC, "Writing to PIO Control Register (with Bit7 set), automatically resets PIO Ports A,B,C to
+//!   00h each!" However, Osborne says that ports A and B can be written before they become outputs, and then output
+//!   that value (p. 4-122).
 //! - A reset does likewise, as it sets the chip to mode 0 with every port as an input. Intel does not say what
-//!   happens to the output latches, NEC only says that the input latches are not cleared, and Mitsubishi that every
-//!   register is. It does not matter: the latches only reach the pins after a write of the mode, which clears them.
+//!   happens to the output latches, NEC only says that the input latches are not cleared, and Mitsubishi and Oki that
+//!   they all are. It does not matter: the latches only reach the pins after a write of the mode, which clears them.
 //! - Reading an output port returns its latch, as Intel's application note relies on (p. 2-120), and this applies to
 //!   the bits of port C. In mode 2, reading port A returns its input latch.
 //! - Reading the control register leaves the data bus floating. Intel and Mitsubishi call it an illegal condition, and
 //!   only later CMOS designs return the control word, such as Harris's. The chips of Mitsubishi, NEC and Toshiba in
 //!   the Amstrad CPC "can give a different pattern of values that are read back" (CPCWiki), but these are not known.
-//! - INTR follows the function that every data sheet prints next to the timing of mode 2, from the levels of IBF, OBF,
-//!   INTE, STB, ACK, RD and WR, rather than the edges that their text describes. It only differs when INTE is set
-//!   while a flag is already active, in which case INTR becomes active at once. The µPD71055 describes its own as such
-//!   a level: "INT become high level when RIE [...] is 1 and STB, IBF and RD are all high" (p. 17). RD and WR only
-//!   reset INTR when they select the port of its group.
+//! - INTR follows the levels of IBF, OBF, INTE, STB, ACK, RD and WR, as in the text of Intel (p. 1-60 and 1-61), in the
+//!   function that the data sheets print next to the timing of mode 2 (Intel, p. 1-63), and in the µPD71055 (p. 17).
+//!   Mitsubishi (p. 9-66) and Oki (p. 339) say that the rising edge of STB or ACK sets it instead. This only differs
+//!   when INTE is set while a flag is already active, in which case INTR becomes active at once here. RD and WR are
+//!   assumed to only reset INTR when they select the port of its group.
 //! - IBF is set for as long as STB is low, and OBF is reset for as long as ACK is low, as Intel words it (p. 1-60 and
 //!   1-61), rather than on their falling edges as Mitsubishi and Oki word it. The input latch of a port holds the
 //!   value of its pins while STB is low, as data must only be valid around the rising edge (Intel, p. 1-69). The

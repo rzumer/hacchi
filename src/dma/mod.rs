@@ -2,8 +2,8 @@
 //!
 //! It is based on the following documents, which comments refer to by the name of their author:
 //! - Intel, "8257/8257-5 Programmable DMA Controller", MCS-85 User's Manual, September 1978, p. 5-69 to 5-85.
-//! - NEC, "µPD8257-5 Programmable DMA Controller", 1981 Microcomputer Catalog, p. 617 to 624, and the later
-//!   "µPD8257 Programmable DMA Controller" data sheet, p. 8-79 to 8-89.
+//! - NEC, "µPD8257-5 Programmable DMA Controller", 1981 Microcomputer Catalog, p. 617 to 624, and "µPD8257 Programmable
+//!   DMA Controller", 1987 Microcomputer Data Book, Vol. 2, p. 8-79 to 8-89.
 //!
 //! Their timing diagrams agree to the clock edge, but only Intel describes the registers. Some corner cases are not
 //! covered by any of them, and are noted as such where they arise. The edge that each signal refers to is listed in the
@@ -46,7 +46,8 @@ enum State {
     S4,
 }
 
-/// The levels of the output pins.
+/// The output pins, which are `true` while they are active. DACK and the read and write commands are active low on the
+/// chip.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Outputs {
@@ -104,13 +105,14 @@ pub struct I8257 {
 impl I8257 {
     /// Activates the asynchronous RESET input, which takes effect regardless of the clock.
     ///
-    /// Intel states that it clears the mode set register, the status register and the first/last flip-flop, and floats
-    /// the control lines. The channel registers are not mentioned, so they are left alone here, unlike in MAME.
+    /// Intel states that it clears the mode set register and floats the control lines (p. 5-72), and clears the status
+    /// register (p. 5-75) and the first/last flip-flop (p. 5-76). The channel registers are not mentioned, so they are
+    /// left alone here, unlike in MAME.
     pub fn reset(&mut self) {
         *self = Self { channels: self.channels, ..Self::default() };
     }
 
-    /// Returns the levels of the output pins since the last clock edge.
+    /// Returns the state of the output pins since the last clock edge.
     pub fn outputs(&self) -> &Outputs {
         &self.outputs
     }
@@ -224,12 +226,15 @@ impl I8257 {
                 State::SI
             }
             State::S0 => {
-                // Peripherals may withdraw their request as soon as HLDA is active (the minimum hold time T_QH is 0),
-                // which is before this edge. In that case, the channel that was selected last is served.
-                // Requests that are withdrawn or disabled before HLDA is active are not documented, but HLDA is
-                // the only way out of this state in the state diagrams, so we handle them in the same way.
+                // Peripherals may withdraw their request as soon as HLDA is active, which is before this edge, since
+                // the minimum hold time T_QH is 0 (Intel, p. 5-82 and 5-84). In that case, the channel that was
+                // selected last is served. The text asks for the request to be held until DACK instead (Intel, p. 5-77,
+                // and NEC, p. 622).
+                // Requests that are withdrawn or disabled before HLDA is active are not documented. They are served
+                // too, since HLDA is the only way out of this state in the state diagrams.
                 self.resolve_priorities(drq);
-                // The tables refer to the beginning of SI and S4 for HLDA, but the waveforms show this edge and S4.
+                // The tables give the setup time of HLDA (T_HS) before SI and S4, whereas the waveforms show it before
+                // S1, which begins on this edge, and S4.
                 if hlda {
                     self.outputs.aen = true;
                     State::S1
@@ -382,8 +387,9 @@ impl I8257 {
                 self.mode.disable(self.channel);
             }
         } else if self.channel == AUTO_LOAD_TARGET {
-            // The update flag is cleared after the first DMA cycle of a block, which is the one that loaded it.
-            // If this is also the last cycle of the block, the flag remains set for the next one.
+            // The update flag is cleared after the first DMA cycle of a block, which is the one that loaded it (Intel,
+            // p. 5-75). If this is also the last cycle of the block, the flag is assumed to remain set for the next
+            // one.
             self.status.set_update(false);
         }
 

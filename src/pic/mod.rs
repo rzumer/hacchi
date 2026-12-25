@@ -2,7 +2,7 @@
 //!
 //! Comments refer to the following documents by the name of their author:
 //! - Intel, "8214 Priority Interrupt Control Unit", 8080 Microcomputer Systems User's Manual, September 1975,
-//!   p. 5-153 to 5-161. Its logic diagram is the reference here (p. 5-153).
+//!   p. 5-153 to 5-162. Its logic diagram is the reference here (p. 5-153).
 //! - NEC, "µPB8214", 1981 Microcomputer Catalog, p. 553 to 559, which has the same diagram, and which the PC-8011B
 //!   Expansion Unit Reference Manual reprints (appendix C).
 //!
@@ -31,15 +31,16 @@
 //!   period, and the chip asks for no other interrupt until its current status is written again. As the line is
 //!   joined between chips, an interrupt from any of them disables all of them (NEC, p. 556).
 //!
-//! The text of both data sheets says that SGS low disables the comparison, but their diagrams have it the other way,
-//! through the inverting input and output of the current status register. 月刊マイコン, June 1981, p. 123, gives four
-//! values written to the PC-8011, whose data bits go straight to B0 to B2 and SGS (Intel's typical circuits, p. 5-157
-//! and 5-158), and only the diagram explains all four.
+//! NEC's text says that SGS low disables the comparison (p. 557), and Intel's does not say which level does (p. 5-155).
+//! In both diagrams, it is the high level, through the inverting input and output of the current status register.
+//! 月刊マイコン says the same of the PC-8011 (June 1981, p. 123), whose data bits go straight to B0 to B2 and SGS as in
+//! Intel's typical circuits (p. 5-157 and 5-158). NEC's text also requires ELR to be low for an interrupt (p. 556),
+//! which neither diagram does.
 //!
 //! The chip has no reset input, so its state is unknown at power-on. It is taken to have its interrupts disabled until
 //! software writes its current status.
 
-/// A µPB8214.
+/// An Intel 8214 or NEC µPB8214.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct I8214 {
