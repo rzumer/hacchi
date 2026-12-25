@@ -1040,8 +1040,10 @@ impl Pc8023 {
             // The 8510S, 8510SR and 8510B take an invalid margin, or one that leaves no room on the line, as 0.
             (Parameter::Margin, value) => {
                 let margin = value.unwrap_or(0) * self.character_width();
+                let is_line_start = self.line.is_empty() && self.x == self.margin;
                 self.margin = if margin < Self::LINE_WIDTH { margin } else { 0 };
-                if self.line.is_empty() {
+                // On these models, the position stays the same within a line, even if nothing waits to be printed.
+                if is_line_start {
                     self.x = self.margin;
                 }
             }
@@ -2209,6 +2211,9 @@ mod tests {
         assert_eq!(vec![79, 0], columns(b"\x1BL079A\r\x1BL080B\r"));
         // So is one with a byte that is not a digit, which ends the command.
         assert_eq!(vec![5, 0], columns(b"\x1BL005A\r\x1BL00-B\r"));
+        // The position does not change within a line, such as after a tab or in the incremental mode.
+        assert_eq!(vec![9, 5], columns(b"\x1B(010.\t\x1BL005A\rB\r\x1BL000"));
+        assert_eq!(vec![0, 1, 5], columns(b"\x1B[A\x1BL005B\rC\x1B]\r\x1BL000"));
 
         // Any error clears every stop: a column of 0, over 134 or beyond the end of the line, one that comes before the
         // previous one, too many of them, or a byte out of place.
