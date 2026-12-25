@@ -34,6 +34,8 @@ pub enum CswError {
     Unsupported,
     /// The pulses cannot be decompressed, or the last one is incomplete.
     Damaged,
+    /// The tape lasts for more than 90 minutes.
+    TooLong,
 }
 
 impl fmt::Display for CswError {
@@ -42,6 +44,7 @@ impl fmt::Display for CswError {
             CswError::Header => "it is not a CSW image",
             CswError::Unsupported => "its version or its compression is not supported",
             CswError::Damaged => "it is damaged",
+            CswError::TooLong => "it lasts for more than 90 minutes",
         })
     }
 }
@@ -112,6 +115,10 @@ impl Tape {
             is_high = !is_high;
         }
 
+        // The duration is rounded down to a second, as the end of a tape is rounded to a sample.
+        if last_edge / u64::from(Self::RATE) > Self::MAX_DURATION.into() {
+            return Err(CswError::TooLong);
+        }
         Ok(Self { intervals })
     }
 
@@ -249,6 +256,7 @@ mod tests {
         }
         assert_eq!(CswError::Damaged, read(&image[..image.len() - 1]));
         assert_eq!(CswError::Damaged, read(&self::image(1, 0, &[3, 0, 1, 0, 0])));
+        assert_eq!(CswError::TooLong, read(&self::image(1, 0, &[3, 0, 0xFF, 0xFF, 0xFF, 0xFF])));
 
         let with = |offset: usize, value: &[u8]| {
             let mut image = image.clone();

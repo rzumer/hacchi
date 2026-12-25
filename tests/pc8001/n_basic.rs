@@ -492,7 +492,7 @@ fn n_basic_cmt_image() {
     run_tape(&mut machine, &mut recorder);
     let image = recorder.tape().to_cmt();
 
-    let mut recorder = Recorder::new(Tape::from_cmt(&image));
+    let mut recorder = Recorder::new(Tape::from_cmt(&image).unwrap());
     recorder.set_mode(Mode::Play);
     let mut machine = boot();
     type_text(&mut machine, "cload \"abc\"");

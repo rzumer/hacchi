@@ -15,7 +15,10 @@ impl Tape {
     ///
     /// Either one is followed by 1.2 s of the higher tone. Bytes that are not part of such a file are recorded like
     /// those of the monitor, up to the next program.
-    pub fn from_cmt(image: &[u8]) -> Self {
+    ///
+    /// Returns `None` if the tape would last for more than 90 minutes, which hold less than 300 KB. As nothing
+    /// identifies a CMT image, this is most likely another kind of file.
+    pub fn from_cmt(image: &[u8]) -> Option<Self> {
         // The durations of the tones, in ticks.
         const PROGRAM_LEADER: [Area; 2] = [Area::Space(11568), Area::Mark(1937)];
         const PROGRAM_PAUSE: Area = Area::Mark(739);
@@ -56,7 +59,9 @@ impl Tape {
             rest = &rest[length..];
         }
 
-        Self::from_areas(&areas)
+        let ticks: u64 = areas.iter().map(Area::ticks).sum();
+        let is_valid = ticks / u64::from(Self::TICK_RATE) <= Self::MAX_DURATION.into();
+        is_valid.then(|| Self::from_areas(&areas))
     }
 
     /// Writes the tape as a CMT image, which is made of the bytes recorded on it, without the tones and silences in
@@ -109,7 +114,7 @@ mod tests {
         let other = b"other bytes";
         let image = [&program[..], &memory, other, &program].concat();
 
-        let tape = Tape::from_cmt(&image);
+        let tape = Tape::from_cmt(&image).unwrap();
         assert_eq!(image, tape.to_cmt());
         let data: Vec<_> =
             tape.areas().into_iter().filter(|area| matches!(area, Area::Data(_))).collect();

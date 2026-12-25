@@ -90,14 +90,14 @@ impl Tape {
             };
 
             // Areas give the time at which they start. Nothing is recorded in between.
-            let start = u32_at(0)?;
+            let start = u64::from(u32_at(0)?);
             if start > time {
-                areas.push(Area::Blank(start - time));
+                areas.push(Area::Blank((start - time) as u32));
             }
-            time = start.max(time).saturating_add(area.ticks());
-            // The duration in a damaged tag can be up to 10 days, whose signal does not fit in memory. The time is
-            // rounded down to a second, since a tape can be slightly longer once its intervals are rounded to ticks.
-            if time / 4800 > Self::MAX_DURATION {
+            time = start.max(time) + area.ticks();
+            // The time is rounded down to a second, since a tape can be slightly longer once its intervals are rounded
+            // to ticks.
+            if time / u64::from(Self::TICK_RATE) > Self::MAX_DURATION.into() {
                 return Err(T88Error::TooLong);
             }
             areas.push(area);
@@ -118,7 +118,7 @@ impl Tape {
 
         let mut time = 0u32;
         for area in self.areas() {
-            let ticks = area.ticks();
+            let ticks = area.ticks() as u32;
             let times = [time.to_le_bytes(), ticks.to_le_bytes()].concat();
             match area {
                 Area::Blank(_) => tag(BLANK, &times),
@@ -195,7 +195,7 @@ mod tests {
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes.
     #[test]
     fn long_silence() {
-        const MINUTE: u32 = 60 * 4800;
+        const MINUTE: u32 = 60 * Tape::TICK_RATE;
 
         let areas = [Area::Blank(20 * MINUTE), Area::Space(400), Area::Blank(30 * MINUTE)];
         let tape = Tape::from_areas(&areas);
@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(Err(T88Error::Unsupported), Tape::from_t88(&image));
 
         // Tags whose start or duration is damaged.
-        let too_long = (Tape::MAX_DURATION + 1) * 4800;
+        let too_long = (Tape::MAX_DURATION + 1) * Tape::TICK_RATE;
         for id in [BLANK, SPACE, MARK] {
             for (start, duration) in [(0, u32::MAX), (u32::MAX, 1), (0, too_long)] {
                 let mut image = HEADER.to_vec();

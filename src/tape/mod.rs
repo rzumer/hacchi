@@ -22,12 +22,14 @@ use std::fmt;
 pub use t88::T88Error;
 pub use wav::{WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
 
-/// An error in a file whose format was found from its contents. CMT images do not have any.
+/// An error in a file whose format was found from its contents.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FileError {
     T88(T88Error),
     Csw(CswError),
     Wav(WavError),
+    /// The file has no known header, and is too long to be a CMT image.
+    Cmt,
 }
 
 impl fmt::Display for FileError {
@@ -36,6 +38,7 @@ impl fmt::Display for FileError {
             FileError::T88(error) => error.fmt(f),
             FileError::Csw(error) => error.fmt(f),
             FileError::Wav(error) => error.fmt(f),
+            FileError::Cmt => f.write_str("its format is not known"),
         }
     }
 }
@@ -72,11 +75,14 @@ impl Tape {
     /// The signal of its cassette interface only changes every 832 units, or a multiple of that.
     pub const RATE: u32 = 3_993_600;
 
-    /// The maximum duration of a tape in seconds, which is that of one side of a C-180 cassette.
+    /// The maximum duration of a tape in seconds, which is that of one side of a C-180 cassette. The readers of all
+    /// formats refuse a longer one, as the signal that a damaged file describes may not fit in memory.
     const MAX_DURATION: u32 = 90 * 60;
 
-    /// The duration of a tick of the T88 format, which is half a period of 2400 Hz.
-    const TICK: u64 = Self::RATE as u64 / 4800;
+    /// The number of ticks of the T88 format in a second. A tick is half a period of 2400 Hz.
+    const TICK_RATE: u32 = 4800;
+    /// The duration of a tick.
+    const TICK: u64 = (Self::RATE / Self::TICK_RATE) as u64;
     /// The number of ticks in a bit at 600 baud, and in a byte with its start bit and 2 stop bits.
     const BIT_TICKS: usize = 8;
     const BYTE_TICKS: usize = 11 * Self::BIT_TICKS;
@@ -94,7 +100,7 @@ impl Tape {
         } else if wav::is_wav(file) {
             Self::from_wav(file, NORMAL_LOAD_LEVEL).map_err(FileError::Wav)
         } else {
-            Ok(Self::from_cmt(file))
+            Self::from_cmt(file).ok_or(FileError::Cmt)
         }
     }
 
@@ -296,11 +302,11 @@ fn read_series(
 
 impl Area {
     /// Returns the duration of the area in ticks.
-    fn ticks(&self) -> u32 {
+    fn ticks(&self) -> u64 {
         match self {
-            Area::Blank(ticks) | Area::Space(ticks) | Area::Mark(ticks) => *ticks,
-            Area::Data(bytes) => (bytes.len() * Tape::BYTE_TICKS) as u32,
-            Area::FastData(bytes) => (bytes.len() * Tape::FAST_BYTE_TICKS) as u32,
+            Area::Blank(ticks) | Area::Space(ticks) | Area::Mark(ticks) => (*ticks).into(),
+            Area::Data(bytes) => (bytes.len() * Tape::BYTE_TICKS) as u64,
+            Area::FastData(bytes) => (bytes.len() * Tape::FAST_BYTE_TICKS) as u64,
         }
     }
 }
@@ -529,7 +535,7 @@ mod tests {
                 }
             }
         }
-        let duration = |areas: &[Area]| areas.iter().map(Area::ticks).sum::<u32>();
+        let duration = |areas: &[Area]| areas.iter().map(Area::ticks).sum::<u64>();
         assert_eq!(duration(expected), duration(areas));
     }
 
@@ -619,7 +625,7 @@ mod tests {
     #[test]
     fn file_formats() {
         let tape = Tape::from_areas(&areas());
-        assert_eq!(Ok(Tape::from_cmt(b"\xD3\xD3")), Tape::from_file(b"\xD3\xD3"));
+        assert_eq!(Tape::from_cmt(b"\xD3\xD3"), Tape::from_file(b"\xD3\xD3").ok());
         assert_eq!(
             Tape::from_t88(&tape.to_t88()).unwrap(),
             Tape::from_file(&tape.to_t88()).unwrap()
@@ -635,6 +641,8 @@ mod tests {
         let header = Tape::from_file(b"Compressed Square Wave");
         assert_eq!(Err(FileError::Csw(CswError::Header)), header);
         assert_eq!(Err(FileError::Wav(WavError::Format)), Tape::from_file(b"RIFF"));
+        // More bytes than a tape can hold, which are those of another kind of file.
+        assert_eq!(Err(FileError::Cmt), Tape::from_file(&[0; 300_000]));
     }
 
     /// A recorder plays back what it has recorded, and only while the motor is on.
@@ -707,7 +715,7 @@ mod tests {
         assert_eq!(vec![0, 120, 1000], recorder.tape().intervals());
     }
 
-    /// A recording stops at the end of the tape, whose image can still be read.
+    /// A recording stops at the end of the tape, whose images can still be read.
     #[test]
     fn end_of_tape() {
         // Intervals that are rounded up to a tick.
@@ -722,6 +730,7 @@ mod tests {
         assert_eq!(end, recorder.position());
         assert_eq!(end, recorder.tape().duration());
         assert!(Tape::from_t88(&recorder.tape().to_t88()).is_ok());
+        assert!(Tape::from_csw(&recorder.tape().to_csw()).is_ok());
 
         // Nothing is recorded from there on.
         recorder.clear_modified();
