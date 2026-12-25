@@ -137,17 +137,18 @@ fn low_gate() {
     }
 }
 
-/// The output is low for a cycle once the count is over, and only goes low again with another count (p. 1-312).
+/// The output is low for a cycle once the count is over, and only goes low again with another count (p. 1-312). The
+/// gate suspends the counter, as in the table of p. 1-311 rather than the diagram of p. 1-312.
 #[test]
 fn software_triggered_strobe() {
     let mut timer = timer(4, 4);
     assert_eq!("HHHHLHHHHH", outputs(&mut timer, 10));
     write_count(&mut timer, 4);
-    assert_eq!("H", outputs(&mut timer, 1));
+    assert_eq!("HH", outputs(&mut timer, 2));
     timer.set_gate(0, false);
     assert_eq!("HHH", outputs(&mut timer, 3));
     timer.set_gate(0, true);
-    assert_eq!("HHHLH", outputs(&mut timer, 5));
+    assert_eq!("HHLH", outputs(&mut timer, 4));
 }
 
 /// In the modes that software triggers, the first byte of a count stops the counter, and the second one starts it
