@@ -113,3 +113,17 @@ fn synchronized_character_clock() {
     let expected_cycles = dots as f64 / dot_frequency * CPU_FREQUENCY as f64;
     assert!((expected_cycles - cycles as f64).abs() < 10.0, "{expected_cycles} != {cycles}");
 }
+
+/// A program that resets the counters of the CRT controller over and over keeps it from reaching the vertical retrace.
+/// The machine still runs for a limited time.
+#[test]
+fn frame_without_retrace() {
+    // LD A, 0xC0; OUT (0x51), A; JR -4
+    let mut machine = machine(&[0x3E, 0xC0, 0xD3, CRTC_COMMAND, 0x18, 0xFC]);
+    for _ in 0..2 {
+        let start = machine.elapsed_cycles();
+        machine.run_frame();
+        let cycles = machine.elapsed_cycles() - start;
+        assert!(cycles.abs_diff(CPU_FREQUENCY / 4) < 20, "{cycles}");
+    }
+}

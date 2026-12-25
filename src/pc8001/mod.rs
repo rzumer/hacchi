@@ -191,9 +191,15 @@ impl Pc8001 {
     ///
     /// This is when the vertical retrace reaches the video circuits, which follow the CRT controller by the duration of
     /// a character, so that the last one of the picture has been displayed.
+    ///
+    /// The retrace never comes if a program keeps resetting the counters of the CRT controller. The machine then only
+    /// runs for a quarter of a second, which is longer than a frame in any screen format.
     pub fn run_frame(&mut self) {
+        let end = self.elapsed_cycles() + CPU_FREQUENCY / 4;
         for is_complete in [true, false] {
-            while self.board.video.is_vertical_retrace() == is_complete {
+            while self.board.video.is_vertical_retrace() == is_complete
+                && self.elapsed_cycles() < end
+            {
                 self.step();
             }
         }
