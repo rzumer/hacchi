@@ -196,9 +196,9 @@ mod tests {
     fn plotter(commands: &[u8]) -> Wx4671 {
         let mut plotter = Wx4671::default();
         for code in commands {
-            plotter.advance(MILLISECOND, *code, false);
             plotter.advance(MILLISECOND, *code, true);
-            plotter.advance(100 * SECOND, *code, true);
+            plotter.advance(MILLISECOND, *code, false);
+            plotter.advance(100 * SECOND, *code, false);
         }
         plotter
     }
@@ -276,16 +276,16 @@ mod tests {
     fn full_sheet() {
         let mut plotter = Wx4671::new(Mode::Printer);
         for code in b"-\n".repeat(26) {
-            plotter.advance(MILLISECOND, code, false);
             plotter.advance(MILLISECOND, code, true);
-            plotter.advance(10 * SECOND, code, true);
+            plotter.advance(MILLISECOND, code, false);
+            plotter.advance(10 * SECOND, code, false);
         }
         assert!(plotter.is_waiting_for_sheet());
 
         let mut window = Harness::new_ui_state(
             |ui, (window, plotter): &mut (PlotterWindow, Wx4671)| {
                 window.update(plotter);
-                plotter.advance(SECOND, 0, true);
+                plotter.advance(SECOND, 0, false);
                 window.show(ui, plotter);
             },
             (PlotterWindow::default(), plotter),
