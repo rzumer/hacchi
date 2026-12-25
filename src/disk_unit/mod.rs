@@ -112,7 +112,7 @@
 //! Disks hold cells without the exact times of their pulses, so that every value reads them but 0 and 1.
 
 use crate::clock::{self, Clocked, Duration};
-use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
+use crate::cpu::io::{Outputs, PinSet};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk::{Density, Drive, TrackByte};
 use crate::fdc::{DriveSet, Upd765a};
@@ -327,7 +327,7 @@ pub struct Pc8031 {
     /// Whether data was sent to the printer, and it has yet to acknowledge it.
     is_printer_waiting: bool,
     printer: Option<Pc8023>,
-    previous: CpuOutputs,
+    previous: Outputs,
 }
 
 impl Pc8031 {
@@ -352,7 +352,7 @@ impl Pc8031 {
             is_printer_strobe_active: false,
             is_printer_waiting: false,
             printer: None,
-            previous: CpuOutputs::default(),
+            previous: Outputs::default(),
         }
     }
 
@@ -405,11 +405,6 @@ impl Pc8031 {
         self.printer.as_mut()
     }
 
-    /// Returns the level of BUSY. Without a printer, the input is taken to float high, as on the PC-8001.
-    fn is_printer_busy(&self) -> bool {
-        self.printer.as_ref().is_none_or(Pc8023::is_busy)
-    }
-
     /// Returns the processor.
     pub fn cpu(&self) -> &Z80 {
         &self.cpu
@@ -420,9 +415,10 @@ impl Pc8031 {
         &self.rom
     }
 
-    /// Takes the firmware of another unit, after a state was restored.
-    pub fn restore(&mut self, unit: &Pc8031) {
-        self.rom.clone_from(&unit.rom);
+    /// Sets the firmware, which saved states do not hold.
+    #[cfg(feature = "state")]
+    pub(crate) fn set_rom(&mut self, rom: &[u8]) {
+        self.rom = rom.to_vec();
     }
 
     /// Returns the levels of the pins of the 8255 on the cable to the host, with the pins that it does not drive pulled
@@ -472,11 +468,10 @@ impl Pc8031 {
         // The strobe is connected to the preset input of the flip-flop, which has priority over its clock.
         self.is_printer_waiting |= self.is_printer_strobe_active;
 
-        let outputs = CpuOutputs::from(pins);
+        let outputs = Outputs::from(pins);
         let previous = mem::replace(&mut self.previous, outputs);
-        let (io_read, was_io_read) = (outputs.is_io_read(), previous.is_io_read());
         // The 8255 is selected at ports FC to FF.
-        let ppi_access = |outputs: &CpuOutputs| Access {
+        let ppi_access = |outputs: &Outputs| Access {
             address: outputs.port(),
             data: outputs.data,
             is_read: outputs.is_io_read() && outputs.port() >= port::PPI,
@@ -488,8 +483,8 @@ impl Pc8031 {
             pins.data.set(self.read_memory(outputs.address));
         } else if outputs.mreq && outputs.wr {
             self.write_memory(outputs.address, outputs.data);
-        } else if io_read {
-            if let Some(value) = self.read_port(outputs.port(), !was_io_read) {
+        } else if outputs.is_io_read() {
+            if let Some(value) = self.read_port(outputs.port(), !previous.is_io_read()) {
                 pins.data.set(value);
             }
         } else if outputs.iorq && outputs.m1 {
@@ -536,8 +531,9 @@ impl Pc8031 {
                 Some(FLOATING_BUS)
             }
             port::PRINTER if self.model() != Model::Pc80S31 => {
-                let signals =
-                    u8::from(self.is_printer_waiting) << 1 | u8::from(self.is_printer_busy());
+                // Without a printer, BUSY is taken to float high, as on the PC-8001.
+                let is_busy = self.printer.as_ref().is_none_or(Pc8023::is_busy);
+                let signals = u8::from(self.is_printer_waiting) << 1 | u8::from(is_busy);
                 Some(FLOATING_BUS & !0b11 | signals)
             }
             port::FDC_STATUS => Some(self.fdc.status()),
