@@ -502,6 +502,23 @@ fn d88_update_overlapping_sectors() {
     }
 }
 
+/// Some images have 160 tracks rather than 164, and a header that is 16 bytes shorter.
+#[test]
+fn d88_short_header() {
+    let sectors: Vec<_> = (1..=9).map(|r| ([0, 0, r, 0], 0x00, vec![r; 128])).collect();
+    let mut image = d88_image(&sectors);
+    image[..16].copy_from_slice(b"The name, longer");
+    let mut short_image = image.clone();
+    short_image.drain(672..688);
+    let size = short_image.len() as u32;
+    short_image[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+    short_image[0x20..0x24].copy_from_slice(&672u32.to_le_bytes());
+
+    let disk = d88::read(&short_image).unwrap();
+    assert_eq!(d88::read(&image).unwrap().tracks[..160], disk.tracks);
+    assert_eq!(Ok(image), d88::update(&short_image, &disk));
+}
+
 /// Images that are cut short, or of disks that the drives cannot read, are refused.
 #[test]
 fn d88_errors() {

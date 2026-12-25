@@ -90,8 +90,9 @@ fn split_first(image: &[u8]) -> Result<(&[u8], &[u8]), Error> {
 fn track_sectors(image: &[u8]) -> Result<Vec<Vec<&[u8]>>, Error> {
     let mut offsets =
         (0..TRACKS).map(|track| u32_at(image, 0x20 + track * 4)).collect::<Result<Vec<_>, _>>()?;
-    // Older tools made images of 160 tracks, with a header of 672 bytes.
-    if offsets.iter().copied().filter(|&offset| offset != 0).min() == Some(672) {
+    // Some images have 160 tracks, and a header of 672 bytes. As in Greaseweazle, they are recognized from the offset
+    // of their first track, which begins where the other entries would be.
+    if offsets[..160].iter().filter(|offset| **offset != 0).min() == Some(&672) {
         offsets.truncate(160);
     }
     let sectors = |offset: usize| {
