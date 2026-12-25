@@ -42,10 +42,10 @@ impl Image {
     /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`. An image in a
     /// format that is only read is left alone.
     pub fn save_changes(&mut self, drive: &mut Drive, is_urgent: bool) -> Result<(), String> {
-        let Some(path) = self.path.as_ref().filter(|_| self.can_save) else { return Ok(()) };
         let is_due = self.autosave.is_due(drive.is_modified(), is_urgent);
         drive.clear_modified();
-        let Some(disk) = drive.disk().filter(|_| is_due) else { return Ok(()) };
+        let path = self.path.as_ref().filter(|_| self.can_save && is_due);
+        let (Some(path), Some(disk)) = (path, drive.disk()) else { return Ok(()) };
         let result = write(path, disk);
         self.autosave.set_saved(result.is_ok());
         result
@@ -53,7 +53,7 @@ impl Image {
 
     /// Returns whether the disk in the drive has changes that are not saved.
     pub fn has_changes(&self, drive: &Drive) -> bool {
-        drive.is_modified() || self.autosave.has_changes
+        drive.disk().is_some() && (drive.is_modified() || self.autosave.has_changes)
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -233,6 +233,11 @@ mod tests {
         image.save_changes(&mut drive, true).unwrap();
         assert!(image.has_changes(&drive));
         assert_eq!(version_3, std::fs::read(&path).unwrap());
+        // An empty drive has no changes. The disk keeps its own when it goes to the drive of another disk unit.
+        let changed = drive.eject().unwrap();
+        assert!(!image.has_changes(&drive));
+        drive.insert(changed);
+        assert!(image.has_changes(&drive));
 
         // An image in version 1 stays so, unless a disk with weak cells takes its place.
         disk.is_write_protected = false;
