@@ -1,8 +1,9 @@
 //! The sounds of a printer.
 //!
-//! They are synthesized, and tuned to videos of printers that reportedly have the same mechanism, which is that of the
-//! C.Itoh 8510: the Dot Matrix Printer of Apple (youtube.com/watch?v=lfIRywyJeH8) and its first ImageWriter
-//! (youtube.com/watch?v=x7Yz2skUFQo and others).
+//! They are synthesized, and tuned to a video of a PC-8023-C (youtube.com/watch?v=hvvIL08EoEs). What the voices and the
+//! room hide in it comes from videos of two printers of Apple that reportedly have the same mechanism, which is that of
+//! the C.Itoh 8510. The main ones show the Dot Matrix Printer (youtube.com/watch?v=jKnBcM8TsXI) and the first
+//! ImageWriter (youtube.com/watch?v=x7Yz2skUFQo, youtube.com/watch?v=RxQX5C9ZMwg).
 
 use hacchi::clock::{Duration, SECOND};
 use hacchi::printer::{Movement, Pc8023};
@@ -67,12 +68,21 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// The time in which a click fades out, in seconds, and the range of its frequencies, in Hz.
-    const CLICK_FADE: f32 = 0.005;
-    const CLICK_RANGE: [f32; 2] = [2000.0, 5500.0];
-    /// How late a pin may strike, in seconds. It is what makes the high frequencies of the strikes sound like noise and
-    /// not like a tone.
-    const PIN_DELAY: f32 = 0.000_175;
+    /// The time in which a click fades out, in seconds. The self-test of the Dot Matrix Printer prints a known text,
+    /// which makes it possible to compute the sound of a single strike from the video.
+    const CLICK_FADE: f32 = 0.002;
+    /// The time in which the reverberation of a click fades out, in seconds, and its share of the energy of a strike.
+    /// It fades out in 20 to 38 ms in four videos. Its share is a third in that of the Dot Matrix Printer, and between
+    /// a half and three quarters in that of the PC-8023-C, which was filmed from farther away. Without it, the gaps
+    /// between the characters would make the sound rougher than it is in both.
+    const REVERB_FADE: f32 = 0.03;
+    const REVERB_SHARE: f32 = 0.5;
+    /// The range of the frequencies of a click, in Hz. In the videos, the strikes are about as loud in each third of an
+    /// octave from 2.5 to 12 kHz.
+    const CLICK_RANGE: [f32; 2] = [2000.0, 12_000.0];
+    /// How late a pin may strike, in seconds. In the videos, the sound has peaks at the multiples of the rate of the
+    /// columns, up to 11 kHz, which would be weaker if the pins of a column struck less closely together.
+    const PIN_DELAY: f32 = 0.000_07;
 
     /// The number of steps in which the motor moves the head by an inch. The rates of the steps and of the columns of
     /// dots in the recordings have the ratios of 160 to the densities of the ImageWriter, from 96 to 160 per inch.
@@ -85,23 +95,29 @@ impl Sound {
     const CASE_DAMPING: f32 = 1.0;
 
     /// The loudness of a click and of the motors.
-    const CLICK: f32 = 0.02;
+    const CLICK: f32 = 0.03;
     const HEAD: f32 = 0.075;
     const PAPER: f32 = 0.06;
 
     /// Returns the sound of a printer that has yet to make any, with the given number of samples per second.
     pub fn new(sample_rate: u32) -> Self {
         let sample_rate = sample_rate as f32;
-        let mut noise = Noise(1);
+        // The seed decides how loud each frequency of the click is. Out of the first 1000, this one comes the closest
+        // to the strikes in the videos, in each third of an octave and at the multiples of the rate of the columns.
+        let mut noise = Noise(101);
 
         // A click is a burst of noise. The difference between two low-pass filters leaves the frequencies in between.
         let shares =
             Self::CLICK_RANGE.map(|frequency| 1.0 - (-TAU * frequency / sample_rate).exp());
         let mut levels = [0.0; 2];
-        let fade = Self::CLICK_FADE * sample_rate;
-        let mut click: Vec<_> = (0..(6.0 * fade) as usize)
+        let mut click: Vec<_> = (0..(4.0 * Self::REVERB_FADE * sample_rate) as usize)
             .map(|index| {
-                let input = (noise.next() - 0.5) * (-(index as f32) / fade).exp();
+                // The energies of the direct sound and of its reverberation add up.
+                let time = index as f32 / sample_rate;
+                let energy = |part: f32, fade: f32| part / fade * (-2.0 * time / fade).exp();
+                let direct = energy(1.0 - Self::REVERB_SHARE, Self::CLICK_FADE);
+                let reverb = energy(Self::REVERB_SHARE, Self::REVERB_FADE);
+                let input = (noise.next() - 0.5) * (direct + reverb).sqrt();
                 for (level, share) in levels.iter_mut().zip(shares) {
                     *level += share * (input - *level);
                 }
@@ -109,7 +125,8 @@ impl Sound {
             })
             .collect();
         // Its loudness is the same at any sample rate.
-        let power = click.iter().map(|sample| sample * sample).sum::<f32>() / fade;
+        let energy = click.iter().map(|sample| sample * sample).sum::<f32>();
+        let power = energy / (Self::CLICK_FADE * sample_rate);
         click.iter_mut().for_each(|sample| *sample *= Self::CLICK / power.sqrt());
 
         let head_rate =
@@ -209,7 +226,7 @@ mod tests {
         let (end, movement) = *output.movements.last().unwrap();
         assert_eq!(None, movement);
         let (printing, rest) = samples.split_at(sample_at(end));
-        assert!(loudness(&rest[SAMPLE_RATE as usize / 10..]) < 0.001 * loudness(printing));
+        assert!(loudness(&rest[3 * SAMPLE_RATE as usize / 20..]) < 0.001 * loudness(printing));
     }
 
     /// The sound does not depend on how its samples are grouped.
