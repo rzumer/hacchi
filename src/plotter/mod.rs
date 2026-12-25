@@ -196,14 +196,16 @@ impl Wx4671 {
     const STEP_DURATION: Duration = 2 * MILLISECOND;
     /// The time that the pen takes for 0.1 mm while a key of the panel is held, at about 20 mm/s (m&p COMPUTER, p. 43).
     const KEY_STEP_DURATION: Duration = 5 * MILLISECOND;
-    /// The time that the pen takes to go up or down. No document gives it. This estimate comes from two drawings that
-    /// the same subroutine sent from an HP-85 (MCmicrocomputer 1, September 1981, pp. 60-61): 360 rays in 20 minutes,
-    /// with 720 movements up or down, and 7 circles in 6 minutes, with 14 of them. Once the lines are drawn at the
-    /// speed of the motors, and if each code takes the same time to send in both, 0.18 s remains for each movement.
-    ///
-    /// The self-test then takes 3 min 40 s instead of about 4 minutes, and the squares of m&p COMPUTER take 24 minutes
-    /// instead of about 20 (pp. 46-47).
-    const PEN_DURATION: Duration = 200 * MILLISECOND;
+    /// The time that the pen takes to go up or down. No document gives it. This value is in the middle of those that
+    /// remain for each movement in published drawings, once the lines are drawn at the speed of the motors:
+    /// - 0.2 s for 360 rays and 7 circles that an HP-85 sent in 20 and 6 minutes with an interface in software, but
+    ///   0.3 s with one in hardware, in 16 min 50 s and 2 min 44 s (MCmicrocomputer 1, September 1981, pp. 60-61). Each
+    ///   code is taken to need the same time in both drawings.
+    /// - 0.4 s for the 15,000 marks that a program in machine language draws in about 4 hours (月刊マイコン, pp. 231 and
+    ///   235).
+    /// - Slightly more than 0.2 s for the self-test, which takes about 4 minutes (m&p COMPUTER, p. 43).
+    /// - Less than 0.2 s for the squares of m&p COMPUTER, which take about 20 minutes (pp. 46-47).
+    const PEN_DURATION: Duration = 250 * MILLISECOND;
 
     /// The codes that end a command, whichever is used (CHIP, p. 31).
     const TERMINATORS: RangeInclusive<u8> = 0x00..=0x0D;
@@ -717,7 +719,7 @@ mod tests {
         assert_eq!(b"D", &plotter.command[..]);
     }
 
-    /// The plotter is busy until the pen has made the movements of a command: 0.2 s to go down, and 1 s for 50 mm on
+    /// The plotter is busy until the pen has made the movements of a command: the time to go down, and 1 s for 50 mm on
     /// the longest axis.
     #[test]
     fn durations() {
