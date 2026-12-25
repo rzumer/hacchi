@@ -1076,10 +1076,10 @@ impl Pc8023 {
     }
 
     /// Feeds the paper as the byte that follows US tells: by a number of lines if bit 4 is set, or else to the next
-    /// line of a channel from 1 to 6 (pp. 41-42).
+    /// line of a channel from 1 to 6. The other channels are ignored (pp. 41-42).
     fn feed_by_command(&mut self, byte: u8) {
-        match (byte & 0b1_0000 != 0, byte & 0b111) {
-            (true, _) => self.feed_lines(byte & 0b1111),
+        match (byte & 0b1_0000 != 0, byte & 0b1111) {
+            (true, count) => self.feed_lines(count),
             (false, channel @ 1..=6) => self.feed_to_channel(1 << (channel - 1)),
             _ => {}
         }
@@ -2249,6 +2249,8 @@ mod tests {
         assert_eq!(16, feed(&mut printer, b"\n\n\n\n"));
         assert_eq!(18, feed(&mut printer, b"\n"));
         assert_eq!(22, feed(&mut printer, b"\x1F\x01"));
+        // Only the channels from 1 to 6 exist.
+        assert_eq!(22, feed(&mut printer, b"\x1F\x00\x1F\x07\x1F\x09\x1F\x0B\x1F\x0F"));
         // In reverse, a line feed from the top reaches the bottom of the previous form.
         assert_eq!(18, feed(&mut printer, b"\x1Br\n\n\n\n"));
         assert_eq!(16, feed(&mut printer, b"\n"));
