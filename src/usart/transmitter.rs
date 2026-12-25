@@ -103,7 +103,8 @@ impl Transmitter {
     /// It remains active when a character is written while the transmitter is disabled. NEC and
     /// Intel (1979) state that it is reset by any character regardless of the TxEN bit, but their
     /// diagrams contradict it in this case, as does the text of Intel (1986). On the 8251, its end
-    /// marks the moment when the character moves to the converter (Osborne, p. 4-78).
+    /// marks the moment when the character moves to the converter (Osborne, p. 4-78, and AMD,
+    /// p. 7-37).
     pub fn is_empty(&self) -> bool {
         let is_loading = self.buffer.is_some() && self.can_load();
         self.converter_empty && !is_loading
