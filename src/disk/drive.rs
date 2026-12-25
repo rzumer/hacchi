@@ -10,7 +10,8 @@
 //! - READY, which the FD-50 lacks (p. 14), is active while the disk turns, once it has gone past the index hole twice.
 //!   The FD-55 counts the two pulses from half its full speed, and is ready within 800 ms (p. 120), which is before the
 //!   firmware uses it.
-//! - The index pulse lasts 2 ms, from the edge of the hole.
+//! - INDEX is active for 2 ms from the edge of the hole on, the shortest pulse that TEAC gives (2 to 5.5 ms; FD-50,
+//!   p. 21; FD-55, p. 123), and as long as there is no disk (FD-50, p. 18; FD-55, p. 118).
 //! - The head stops at cylinder 0. Inward, it can go past the last track, until it stops short of the edge of the
 //!   window of the disk (FD-50, p. 66; FD-55 Maintenance Manual, 1983, p. 306). TEAC does not say how far that is,
 //!   which is taken to be two cylinders beyond the 40 that all these drives have. NEC only gives 35 for those with one
@@ -139,11 +140,10 @@ impl Drive {
         self.is_motor_on && self.disk.is_some() && self.index_pulses == READY_PULSES
     }
 
-    /// Returns whether the index pulse is active.
+    /// Returns whether light reaches the sensor of the index hole, through the hole or because there is no disk.
     pub fn index(&self) -> bool {
-        self.is_motor_on
-            && self.disk.is_some()
-            && self.angle < self.revolution * INDEX_PULSE_MS * u64::from(ROTATION_SPEED) / 60_000
+        self.disk.is_none()
+            || self.angle < self.revolution * INDEX_PULSE_MS * u64::from(ROTATION_SPEED) / 60_000
     }
 
     pub fn is_track_0(&self) -> bool {
