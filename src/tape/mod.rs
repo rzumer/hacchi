@@ -337,16 +337,21 @@ pub struct Recorder {
     /// one, and the level of the next one. The recording replaces them as it goes.
     ahead: Vec<u64>,
     is_ahead_high: bool,
-    /// While recording, the time left before the end of the tape.
-    remaining: u64,
+    /// The time that the tape takes to reach its current position from its beginning, and to reach its end. These are
+    /// sums of its intervals, of which there can be tens of millions.
+    position: u64,
+    duration: u64,
     /// Whether something was recorded since the tape was put in the recorder.
     is_modified: bool,
 }
 
 impl Recorder {
+    /// The position at which a recording stops.
+    const END: u64 = Tape::MAX_DURATION as u64 * Tape::RATE as u64;
+
     /// Returns a recorder with the given tape, at its beginning.
     pub fn new(tape: Tape) -> Self {
-        Self { tape, ..Self::default() }
+        Self { duration: tape.duration(), tape, ..Self::default() }
     }
 
     /// Returns a copy of the tape.
@@ -373,7 +378,12 @@ impl Recorder {
     /// Returns the time that the tape takes to reach its current position from its beginning, in units of
     /// [`Tape::RATE`].
     pub fn position(&self) -> u64 {
-        self.tape.intervals.iter().take(self.interval).sum::<u64>() + self.time
+        self.position
+    }
+
+    /// Returns the duration of the tape in units of [`Tape::RATE`], including what is being recorded.
+    pub fn duration(&self) -> u64 {
+        self.duration
     }
 
     /// Goes back to the beginning of the tape, and stops.
@@ -381,6 +391,7 @@ impl Recorder {
         self.set_mode(Mode::Stop);
         self.interval = 0;
         self.time = 0;
+        self.position = 0;
     }
 
     /// Returns whether something was recorded since the tape was put in the recorder, or since
@@ -420,8 +431,6 @@ impl Recorder {
             self.ahead.push(intervals[self.interval].saturating_sub(self.time));
             self.is_ahead_high = self.interval % 2 == 1;
             intervals[self.interval] = self.time;
-            let end = u64::from(Tape::MAX_DURATION) * u64::from(Tape::RATE);
-            self.remaining = end.saturating_sub(self.position());
         }
         self.mode = mode;
     }
@@ -442,6 +451,7 @@ impl Recorder {
         match self.mode {
             Mode::Stop => {}
             Mode::Play => {
+                self.position = (self.position + duration).min(self.duration);
                 self.time += duration;
                 while let Some(interval) = self.tape.intervals.get(self.interval) {
                     if self.time < *interval {
@@ -454,12 +464,13 @@ impl Recorder {
                 self.time = 0;
                 self.mode = Mode::Stop;
             }
-            Mode::Record if self.remaining == 0 => self.set_mode(Mode::Stop),
+            Mode::Record if self.position >= Self::END => self.set_mode(Mode::Stop),
             // The motor can stop at the moment when the signal changes, before anything is recorded of it.
             Mode::Record if duration == 0 => {}
             Mode::Record => {
-                let duration = duration.min(self.remaining);
-                self.remaining -= duration;
+                let duration = duration.min(Self::END - self.position);
+                self.position += duration;
+                self.duration = self.duration.max(self.position);
                 self.is_modified = true;
                 // Intervals are alternately low and high.
                 if input != (self.interval % 2 == 1) {
@@ -713,6 +724,23 @@ mod tests {
         assert_eq!(vec![0, 150, 30, 220, 100, 100], recorder.tape().intervals());
         recorder.advance(1000, true, false);
         assert_eq!(vec![0, 120, 1000], recorder.tape().intervals());
+    }
+
+    /// The position and the duration are sums of intervals, whatever the recorder does.
+    #[test]
+    fn position() {
+        let mut recorder = Recorder::new(Tape::from_intervals(vec![0, 100, 30, 250, 1, 80]));
+        let modes = [Mode::Play, Mode::Record, Mode::Play, Mode::Stop, Mode::Record];
+        for step in 0..200 {
+            if step % 67 == 66 {
+                recorder.rewind();
+            }
+            recorder.set_mode(modes[step / 7 % modes.len()]);
+            recorder.advance(step as u64 * 13 % 40, step % 5 != 0, step % 3 == 0);
+            let passed: u64 = recorder.tape.intervals[..recorder.interval].iter().sum();
+            assert_eq!(passed + recorder.time, recorder.position(), "step {step}");
+            assert_eq!(recorder.tape().duration(), recorder.duration(), "step {step}");
+        }
     }
 
     /// A recording stops at the end of the tape, whose images can still be read.

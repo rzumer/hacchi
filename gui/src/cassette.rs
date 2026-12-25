@@ -126,7 +126,7 @@ impl Cassette {
     /// Returns the position of the tape and its duration, in seconds.
     pub fn times(&self) -> (f64, f64) {
         let seconds = |time: u64| time as f64 / f64::from(Tape::RATE);
-        (seconds(self.recorder.position()), seconds(self.recorder.tape().duration()))
+        (seconds(self.recorder.position()), seconds(self.recorder.duration()))
     }
 }
 
