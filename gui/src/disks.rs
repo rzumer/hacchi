@@ -1,6 +1,6 @@
 //! The disk images that the drives of the disk unit open and save: D88 and HFE images, which are also saved, and IMD
-//! and SCP images, which are only read. HFE images in version 3 are only saved if hacchi wrote them: saving would drop
-//! the changes of speed that those of other programs can have.
+//! and SCP images, which are only read. HFE images in version 3 are only saved if hacchi wrote them, since saving would
+//! drop the changes of speed that those of other programs can have.
 
 use crate::autosave::Autosave;
 use crate::files;
@@ -45,8 +45,8 @@ impl Image {
         Ok(())
     }
 
-    /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`. An image in a
-    /// format that is only read is left alone.
+    /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`. Nothing is
+    /// written if the changes cannot be saved to the image.
     pub fn save_changes(&mut self, drive: &mut Drive, is_urgent: bool) -> Result<(), String> {
         let is_due = self.autosave.is_due(drive.is_modified(), is_urgent);
         drive.clear_modified();
@@ -84,8 +84,8 @@ impl Image {
         }
     }
 
-    /// Returns the name under which the disk is offered to be saved, as a D88 image unless it has an image in another
-    /// format that is saved.
+    /// Returns the name under which the disk is offered to be saved, as a D88 image unless its changes can be saved to
+    /// an image in another format.
     pub fn saved_name(&self) -> PathBuf {
         let name = self.path.as_deref().and_then(Path::file_name);
         let name = name.map_or("disk".into(), PathBuf::from);
@@ -127,8 +127,9 @@ fn read(path: &Path) -> Result<(Disk, bool), String> {
     Ok((disk, can_save))
 }
 
-/// Saves a disk as an image, in the format that its extension gives. If the file already is one, only the tracks that
-/// differ are written again.
+/// Saves a disk as an image, in the format that its extension gives. If the file already is a D88 image or an HFE image
+/// in version 1, only the tracks that differ are written again. Otherwise, the whole image is written, in version 3 for
+/// HFE. This is also the case for an image in version 1 if the disk has weak cells, which only version 3 can hold.
 fn write(path: &Path, disk: &Disk) -> Result<(), String> {
     let image = std::fs::read(path).ok();
     let image = if files::has_extension(path, "hfe") {

@@ -10,7 +10,7 @@ pub const EXTENSIONS: [&str; 4] = ["t88", "csw", "cmt", "wav"];
 /// The number of samples per second of the recordings that are saved.
 const SAMPLE_RATE: u32 = 44_100;
 
-/// A cassette recorder and the name of its tape.
+/// A cassette recorder, how it reads recordings, and the image of its tape.
 pub struct Cassette {
     pub recorder: Recorder,
     /// The load level, up to [`hacchi::tape::MAX_LOAD_LEVEL`]. [`Self::apply_load_level`] makes a change take effect.
@@ -52,8 +52,8 @@ impl Cassette {
         Ok(())
     }
 
-    /// Returns whether the load level can be changed. Only WAV files hold the analog signal of the tape, and reading one
-    /// again would undo what was recorded over it.
+    /// Returns whether the load level can be changed. Only WAV files hold the analog signal of the tape, and reading
+    /// one again would undo what was recorded over it.
     pub fn is_load_level_adjustable(&self) -> bool {
         let is_recording = self.path.as_ref().is_some_and(|path| files::has_extension(path, "wav"));
         is_recording && !self.has_changes()

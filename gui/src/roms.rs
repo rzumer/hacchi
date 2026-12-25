@@ -26,8 +26,8 @@ fn size(bytes: usize) -> String {
 
 /// The kinds of images: the BASIC of the PC-8001 and that of the PC-8001mkII, the character generator, the ROM in the
 /// free socket of the machine, the kanji ROM of the PC-8001mkII, the firmware of the disk unit, and the contents of the
-/// PROMs of a PC-8011 and of that of a PC-8012 or a PC-8013. All but the first three can have the same size as another
-/// image, and are only recognized when they are chosen as such.
+/// PROMs of a PC-8011 and of that of a PC-8012 or a PC-8013. Only the first three are recognized by their size. The
+/// others have to be chosen as such, since most of them can have the same size as another image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum Kind {
     NBasic,

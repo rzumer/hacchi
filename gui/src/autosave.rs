@@ -1,7 +1,7 @@
 //! Saving the changes to disks and tapes to their images, without the user having to ask for it.
 
-/// Decides when to save a disk or a tape that the machine writes to: once writing has paused, so that a series of
-/// writes only makes one.
+/// Decides when to save a disk or a tape that the machine writes to. This is once writing has paused, so that a series
+/// of writes is saved only once.
 #[derive(Clone, Copy, Default)]
 pub struct Autosave {
     /// Whether there are changes that are not saved.

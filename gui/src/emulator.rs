@@ -229,8 +229,9 @@ impl Emulator {
         }
     }
 
-    /// Applies the settings that the user has accepted. The machine starts again if its model, a ROM image, its RAM,
-    /// its expansion unit or its disk unit has changed. Returns whether all of them could be applied.
+    /// Applies the settings that the user has accepted. The machine starts again if its model or the configuration of
+    /// this model, a ROM image or the disk unit has changed. The other peripherals and the ports can change while it
+    /// runs. Returns whether all settings could be applied.
     pub fn apply_settings(&mut self, draft: &SettingsDraft) -> bool {
         let mut has_failed = false;
         let mut is_changed = false;
@@ -282,12 +283,11 @@ impl Emulator {
         !has_failed
     }
 
-    /// Opens ROM images, then starts the machine again with them. It is not affected if none of them are valid, unless
-    /// it has not started yet. N-BASIC selects the PC-8001, and N80-BASIC the PC-8001mkII.
+    /// Opens files according to their type. ROM images start the machine again, unless none of them are valid and it
+    /// has already started. N-BASIC selects the PC-8001, and N80-BASIC the PC-8001mkII.
     ///
-    /// Tape images among them go to the cassette recorder instead, disk images to the drives of the disk unit, from
-    /// the first one, and a state or a snapshot is loaded once the machine has started. Returns whether a tape and a
-    /// disk were inserted.
+    /// Tape images go to the cassette recorder, and disk images to the drives of the disk unit, from the first one. A
+    /// state or a snapshot is loaded once the machine has started. Returns whether a tape and a disk were inserted.
     pub fn open_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> (bool, bool) {
         let (mut has_tape, mut has_disk) = (false, false);
         let mut is_changed = false;
@@ -407,8 +407,8 @@ impl Emulator {
     }
 
     /// Restores the disks that were in the drives of the disk unit when the program exited, except in the drives that
-    /// already have one from the files that were given at launch. A disk whose image cannot be read anymore is ejected,
-    /// and the user is told. If the disk unit is missing along with a ROM image, the disks wait for it.
+    /// already have one from the files that were given at launch. A drive stays empty if its image cannot be read
+    /// anymore, and the user is told. If the disk unit is missing along with a ROM image, the disks wait for it.
     pub fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
         let Some(unit) = unit else {
@@ -562,8 +562,9 @@ impl Emulator {
         self.replace_machine(machine);
     }
 
-    /// Replaces the machine. The disk unit and the printers have power supplies of their own, so that they stay as they
-    /// are, with their disks and their paper. The disk unit is lost if its ROM or those of the new machine are missing.
+    /// Replaces the machine. The disk unit, the printers and the plotter have separate power supplies, so they stay
+    /// turned on, with their disks and their paper. The disk unit is lost if its ROM, a ROM of the new machine or the
+    /// port for it is missing.
     fn replace_machine(&mut self, machine: Option<Machine>) {
         let old = std::mem::replace(&mut self.machine, machine);
         if let (Some(machine), Some(old)) = (&mut self.machine, old) {
@@ -936,8 +937,8 @@ mod tests {
     }
 
     /// The image of a BASIC selects its machine. The PC-8001mkII has a port for a disk unit and more serial rates,
-    /// while each has the PCG that was made for it. The settings that are saved give the same machine, even if the images
-    /// of both are open.
+    /// while each has the PCG that was made for it. The settings that are saved give the same machine, even if the
+    /// images of both are open.
     #[test]
     fn models() {
         let directory = tempdir().unwrap();
