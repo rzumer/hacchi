@@ -822,6 +822,30 @@ fn scan_conditions() {
     }
 }
 
+/// The first byte that differs decides whether the data of the disk is lower or higher. The first three cases are the
+/// examples of トランジスタ技術 SPECIAL No.11, 1988, p. 50, table 10.
+#[test]
+fn scan_order() {
+    let mut sector = sector(0, 1);
+    let Some((data, _)) = &mut sector.data else { unreachable!() };
+    data[..6].copy_from_slice(&[0x01, 0x41, 0x50, 0x65, 0x73, 0x21]);
+    let mut system = System::with_track(&[sector]);
+    let equal = [0x01, 0x41, 0xFF, 0x65, 0x73, 0x21];
+    let higher = [0x01, 0x41, 0x56, 0x41, 0x73, 0x00];
+    let lower = [0x01, 0x41, 0x50, 0x47, 0x90, 0xFF];
+    for (command, start, st2) in [
+        (0x51, equal, 0x08),
+        (0x59, higher, 0x00),
+        (0x5D, lower, 0x00),
+        (0x59, lower, 0x04),
+        (0x5D, higher, 0x04),
+    ] {
+        system.command(&[command, 0x00, 0, 0, 0, 1, 0, 0x20, 1]);
+        system.write_execution(&[&start[..], &[0; 251]].concat(), false);
+        assert_eq!(vec![0x00, 0x00, st2, 0, 0, 0, 1], system.result(), "{command:02X}");
+    }
+}
+
 /// A scan goes on by STP until a sector meets its condition or until EOT, and fails if it steps over EOT (1982 catalog,
 /// p. 473).
 #[test]
