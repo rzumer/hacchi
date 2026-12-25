@@ -4,6 +4,12 @@ use hacchi::fdc::{DriveSet, Upd765a};
 /// The frequency of the clock of the controller and of the drives.
 const CLOCK: u64 = 4_000_000;
 
+/// The bits of the main status register (1984 catalog, p. 6-4).
+const RQM: u8 = 0x80;
+const DIO: u8 = 0x40;
+const EXM: u8 = 0x20;
+const CB: u8 = 0x10;
+
 /// Two drives, as on the PC-8031-2W, with a switch for their READY signals. Units 2 and 3 are empty.
 struct TestDrives([Drive; 2], bool);
 
@@ -133,7 +139,7 @@ impl System {
     /// Writes the bytes of a command, each once the controller asks for it.
     fn command(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            self.run_until(0.01, |system| system.fdc.status() & 0xC0 == 0x80);
+            self.run_until(0.01, |system| system.fdc.status() & (RQM | DIO) == RQM);
             self.fdc.write_data(byte);
             self.tick();
         }
@@ -142,16 +148,9 @@ impl System {
     /// Reads the bytes of a result, each once the controller has it.
     fn result(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        self.run_until(1.0, |system| {
-            system.fdc.status() & 0xC0 == 0xC0 && system.fdc.status() & 0x20 == 0
-        });
-        while self.fdc.status() & 0x10 != 0 {
-            self.run_until(0.01, |system| {
-                system.fdc.status() & 0xC0 == 0xC0 || system.fdc.status() & 0x10 == 0
-            });
-            if self.fdc.status() & 0x10 == 0 {
-                break;
-            }
+        self.run_until(1.0, |system| system.fdc.status() & (RQM | DIO | EXM) == RQM | DIO);
+        while self.fdc.status() & CB != 0 {
+            self.run_until(0.01, |system| system.fdc.status() & (RQM | DIO) == RQM | DIO);
             bytes.push(self.fdc.read_data());
             self.tick();
         }
@@ -162,12 +161,13 @@ impl System {
     fn read_execution(&mut self, tc_after: Option<usize>) -> Vec<u8> {
         let mut bytes = Vec::new();
         // The execution phase begins once the head is loaded, unless the command is refused.
-        self.run_until(1.0, |system| system.fdc.status() & 0x60 != 0);
+        self.run_until(1.0, |system| system.fdc.status() & (DIO | EXM) != 0);
         loop {
             self.run_until(1.0, |system| {
-                system.fdc.status() & 0xE0 == 0xE0 || system.fdc.status() & 0x20 == 0
+                let status = system.fdc.status();
+                status & (RQM | DIO | EXM) == RQM | DIO | EXM || status & EXM == 0
             });
-            if self.fdc.status() & 0x20 == 0 {
+            if self.fdc.status() & EXM == 0 {
                 return bytes;
             }
             bytes.push(self.fdc.read_data());
@@ -181,7 +181,7 @@ impl System {
     /// Writes bytes in an execution phase, each once the controller asks for it, then stops with TC.
     fn write_execution(&mut self, bytes: &[u8], with_tc: bool) {
         for &byte in bytes {
-            self.run_until(1.0, |system| system.fdc.status() & 0xE0 == 0xA0);
+            self.run_until(1.0, |system| system.fdc.status() & (RQM | DIO | EXM) == RQM | EXM);
             self.fdc.write_data(byte);
             self.tick();
         }
@@ -193,9 +193,9 @@ impl System {
     /// Runs a scan, for which the processor only gives the given byte, and returns its result.
     fn scan(&mut self, command: &[u8], byte: u8) -> Vec<u8> {
         self.command(command);
-        self.run_until(1.0, |system| system.fdc.status() & 0x20 != 0);
-        while self.fdc.status() & 0x20 != 0 {
-            if self.fdc.status() & 0xE0 == 0xA0 {
+        self.run_until(1.0, |system| system.fdc.status() & EXM != 0);
+        while self.fdc.status() & EXM != 0 {
+            if self.fdc.status() & (RQM | DIO | EXM) == RQM | EXM {
                 self.fdc.write_data(byte);
             }
             self.tick();
@@ -205,7 +205,7 @@ impl System {
 
     /// Waits for an interrupt and returns the result of Sense Interrupt Status.
     fn sense_interrupt(&mut self) -> Vec<u8> {
-        self.run_until(2.0, |system| system.fdc.int() && system.fdc.status() & 0x10 == 0);
+        self.run_until(2.0, |system| system.fdc.int() && system.fdc.status() & CB == 0);
         self.command(&[0x08]);
         self.result()
     }
@@ -255,13 +255,13 @@ fn polling() {
 #[test]
 fn status_register() {
     fn log(system: &mut System, byte: u8) -> Vec<u8> {
-        system.run_until(0.01, |system| system.fdc.status() & 0x80 != 0);
+        system.run_until(0.01, |system| system.fdc.status() & RQM != 0);
         system.fdc.write_data(byte);
         let mut samples = Vec::new();
         loop {
             (0..44).for_each(|_| system.tick());
             samples.push(system.fdc.status());
-            if system.fdc.status() & 0x80 != 0 {
+            if system.fdc.status() & RQM != 0 {
                 return samples;
             }
         }
@@ -303,7 +303,7 @@ fn status_register() {
         assert_eq!([&[0x10; 9][..], &[0x90]].concat(), log(&mut system, 0x4A));
         system.fdc.write_data(0x00);
         let start = system.clocks;
-        system.run_until(0.1, |system| system.fdc.status() & 0x20 != 0);
+        system.run_until(0.1, |system| system.fdc.status() & EXM != 0);
         assert_eq!(is_loaded, (360..400).contains(&(system.clocks - start)));
         let mut states = vec![0x30];
         while !system.fdc.int() {
@@ -352,7 +352,7 @@ fn head_load_and_unload_times() {
         system.run_until(0.01, |system| system.clocks % 8192 == clock);
         system.command(&[0x4A, 0x00]);
         let start = system.clocks;
-        system.run_until(0.01, |system| system.fdc.status() & 0x20 != 0);
+        system.run_until(0.01, |system| system.fdc.status() & EXM != 0);
         load_times.push(milliseconds(&system, start));
         // At least a cycle begins before the end of the result, and one counts at that time.
         system.run_until(1.0, |system| system.fdc.int());
@@ -411,9 +411,9 @@ fn data_register() {
 
     // A write while the controller holds a byte of a result only drops this byte.
     system.command(&[0x08]);
-    system.run_until(0.01, |system| system.fdc.status() & 0xC0 == 0xC0);
+    system.run_until(0.01, |system| system.fdc.status() & (RQM | DIO) == RQM | DIO);
     system.fdc.write_data(0x03);
-    system.run_until(0.01, |system| system.fdc.status() == 0x80);
+    system.run_until(0.01, |system| system.fdc.status() == RQM);
     assert_eq!(0x80, system.fdc.read_data());
     assert_eq!(vec![0x80], system.result());
 }
@@ -437,7 +437,7 @@ fn seek() {
     system.ready();
     let start = system.clocks;
     system.command(&[0x0F, 0x00, 10]);
-    system.run_until(0.01, |system| system.fdc.status() & 0x10 == 0);
+    system.run_until(0.01, |system| system.fdc.status() & CB == 0);
     // The drive is busy until its interrupt is read.
     assert_eq!(0x01, system.fdc.status() & 0x0F);
     assert_eq!(vec![0x20, 10], system.sense_interrupt());
@@ -543,11 +543,11 @@ fn ready_lost_during_command() {
         let mut system = System::new();
         system.ready();
         system.command(command);
-        system.run_until(1.0, |system| system.fdc.status() & 0x20 != 0);
+        system.run_until(1.0, |system| system.fdc.status() & EXM != 0);
         // A format takes the IDs of its two sectors.
         for byte in [0, 0, 1, 1, 0, 0, 2, 1].into_iter().cycle().take(count) {
-            system.run_until(1.0, |system| system.fdc.status() & 0xA0 == 0xA0);
-            if system.fdc.status() & 0x40 != 0 {
+            system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
+            if system.fdc.status() & DIO != 0 {
                 system.fdc.read_data();
             } else {
                 system.fdc.write_data(byte);
@@ -725,7 +725,9 @@ fn overrun() {
         system.ready();
         system.command(&[0x46, 0x00, 0, 0, r, 1, r, 0x20, 0xFF]);
         for _ in 0..count {
-            system.run_until(1.0, |system| system.fdc.status() & 0xE0 == 0xE0);
+            system.run_until(1.0, |system| {
+                system.fdc.status() & (RQM | DIO | EXM) == RQM | DIO | EXM
+            });
             system.fdc.read_data();
             system.tick();
         }
@@ -759,16 +761,16 @@ fn transfer_time() {
         let mut system = System::new();
         system.ready();
         system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
-        system.run_until(1.0, |system| system.fdc.status() & 0x20 != 0);
+        system.run_until(1.0, |system| system.fdc.status() & EXM != 0);
         let mut wait = phase;
         loop {
             (0..wait).for_each(|_| system.tick());
             wait = 7 * 4;
-            if system.fdc.status() & 0xA0 == 0xA0 {
+            if system.fdc.status() & (RQM | EXM) == RQM | EXM {
                 (0..microseconds * 4).for_each(|_| system.tick());
                 system.fdc.read_data();
                 wait = 5 * 4;
-            } else if system.fdc.status() & 0x20 == 0 {
+            } else if system.fdc.status() & EXM == 0 {
                 return system.result()[1] == 0x10;
             }
         }
@@ -871,7 +873,7 @@ fn dma() {
         system.command(command);
         let mut is_executing = false;
         system.run_until(1.0, |system| {
-            is_executing |= system.fdc.status() & 0x20 != 0;
+            is_executing |= system.fdc.status() & EXM != 0;
             system.fdc.int()
         });
         assert_eq!(has_execution, is_executing);
@@ -1055,7 +1057,7 @@ fn write_data_with_tc() {
         let mut bytes = vec![0xA5; length];
         system.command(&[0x45, 0x00, 0, 0, 5, 1, 16, 0x20, 0xFF]);
         system.write_execution(&bytes[1..], false);
-        system.run_until(1.0, |system| system.fdc.status() & 0xE0 == 0xA0);
+        system.run_until(1.0, |system| system.fdc.status() & (RQM | DIO | EXM) == RQM | EXM);
         if is_tc_first {
             system.fdc.terminal_count();
             system.fdc.write_data(0xA5);
@@ -1082,8 +1084,8 @@ fn head_load_and_write_enable() {
     // The command starts once the controller is done with its last byte.
     system.run_until(0.001, |system| system.fdc.head_load());
     let (mut bytes, mut written) = (0, 0);
-    while system.fdc.status() & 0xC0 != 0xC0 {
-        if system.fdc.status() & 0xE0 == 0xA0 {
+    while system.fdc.status() & (RQM | DIO) != RQM | DIO {
+        if system.fdc.status() & (RQM | DIO | EXM) == RQM | EXM {
             system.fdc.write_data(0);
             bytes += 1;
             if bytes == 256 {
