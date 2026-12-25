@@ -321,8 +321,7 @@ impl Emulator {
         if is_changed || self.machine.is_none() {
             self.power_on();
         }
-        let drives = self.disk_unit().map_or(0, |unit| unit.drive_count());
-        for (drive, path) in disks.iter().take(drives).enumerate() {
+        for (drive, path) in disks.iter().enumerate() {
             has_disk |= self.open_disk(drive, path);
         }
         if let Some(state) = state {
@@ -814,11 +813,22 @@ mod tests {
         emulator.disk_unit().unwrap().drive(index).unwrap()
     }
 
-    /// Each file that cannot be used has its own error.
+    /// Each file that cannot be used has its own error, as has a disk without a drive.
     #[test]
     fn errors() {
         let directory = tempdir().unwrap();
+        let mut emulator = self::emulator(&directory);
+        let disk = d88::write(&Disk::unformatted(84));
+        let disks = ["1.d88", "2.d88", "3.d88"].map(|name| file(&directory, name, &disk));
+        assert_eq!((false, false), emulator.open_files([disks[0].clone()]));
+        let expected = "A disk can only be inserted once the disk unit is connected.";
+        assert_eq!([expected], *emulator.errors);
+
         let mut emulator = emulator_with_disk_unit(&directory);
+        assert_eq!((false, true), emulator.open_files(disks));
+        assert_eq!(["The disk unit has no drive 3."], *emulator.errors);
+
+        emulator.errors.clear();
         let files = ["tape.wav", "program.rom", "first.d88", "second.d88"];
         emulator.open_files(files.map(|name| file(&directory, name, b"RIFF")));
         assert_eq!(files.len(), emulator.errors.len());
