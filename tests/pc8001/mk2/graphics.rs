@@ -73,6 +73,18 @@ fn text_in_front() {
     assert_eq!("4444444466666666", dots(&machine, LEFT_80_COLUMNS, TOP, 16));
 }
 
+/// The levels of the monochrome output are those that the equations of the nodes of its ladder give. They are within
+/// 0.02 of evenly spaced ones.
+#[test]
+fn monochrome_levels() {
+    let machine = machine_with_configuration(&[], &[0; CHARACTER_ROM_SIZE], MK2);
+    let expected = [0.0, 0.135, 0.275, 0.422, 0.556, 0.697, 0.846, 1.0];
+    for (color, expected) in (0..).zip(expected) {
+        let level = machine.monochrome_level(color);
+        assert!((level - expected).abs() < 0.001, "color {color}: {level}");
+    }
+}
+
 /// The mode changes in the middle of a line, as soon as port 31 is written. It does every 33 clock cycles here.
 #[test]
 fn mode_within_line() {
