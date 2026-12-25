@@ -7,6 +7,9 @@ use super::Variant;
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Transmitter {
+    /// Whether the TxEN bit is set and the CTS pin is active.
+    is_enabled: bool,
+
     /// The character written by the CPU that waits for the converter to be available.
     buffer: Option<u8>,
     /// Whether the buffered character is to be sent even if the transmitter is disabled.
@@ -36,6 +39,7 @@ impl Default for Transmitter {
     /// Returns the state of the transmitter following a reset, which is marking and empty.
     fn default() -> Self {
         Self {
+            is_enabled: false,
             buffer: None,
             released: false,
             converter: 0,
@@ -63,20 +67,21 @@ impl Transmitter {
         }
     }
 
-    /// Takes note of the current state of the transmitter enable signal, the combination of the
-    /// TxEN bit and the CTS pin, after a change to it or to the buffer.
+    /// Sets the transmitter enable signal, the combination of the TxEN bit and the CTS pin, after
+    /// a change to it or to the buffer.
     ///
     /// The 8251A does not stop until it has sent all of the data that was written before it was
     /// disabled, whereas the 8251 only sends data for as long as it is enabled.
-    pub fn update(&mut self, is_enabled: bool, variant: Variant) {
+    pub fn set_enabled(&mut self, is_enabled: bool, variant: Variant) {
+        self.is_enabled = is_enabled;
         if is_enabled && variant == Variant::I8251A && self.buffer.is_some() {
             self.released = true;
         }
     }
 
     /// Returns the level of the serial data, not considering breaks.
-    pub fn level(&self, is_enabled: bool, settings: &Settings) -> bool {
-        if is_enabled || settings.variant == Variant::I8251A {
+    pub fn level(&self, settings: &Settings) -> bool {
+        if self.is_enabled || settings.variant == Variant::I8251A {
             return self.level;
         }
 
@@ -98,27 +103,27 @@ impl Transmitter {
     /// It remains active when a character is written while the transmitter is disabled. NEC and Intel
     /// (1979) state that it is reset by any character regardless of the TxEN bit, but their diagrams
     /// contradict it in this case, as does the text of Intel (1986).
-    pub fn is_empty(&self, is_enabled: bool) -> bool {
-        let is_loading = self.buffer.is_some() && self.can_load(is_enabled);
+    pub fn is_empty(&self) -> bool {
+        let is_loading = self.buffer.is_some() && self.can_load();
         self.converter_empty && !is_loading
     }
 
     /// Advances to the center of a bit if it is as long as a clock period.
-    pub fn rising_edge(&mut self, is_enabled: bool, settings: &Settings) {
+    pub fn rising_edge(&mut self, settings: &Settings) {
         if self.is_last_bit && settings.mode.clock_factor() == 1 {
-            self.reach_last_center(is_enabled, settings.mode);
+            self.reach_last_center(settings.mode);
         }
     }
 
     /// Advances to the next bit or, if it is longer than a clock period, possibly to its center.
-    pub fn falling_edge(&mut self, is_enabled: bool, settings: &Settings) {
+    pub fn falling_edge(&mut self, settings: &Settings) {
         let half_bit = settings.mode.clock_factor() / 2;
 
         self.clocks = self.clocks.saturating_sub(1);
         if self.clocks == 0 {
-            self.start_bit(is_enabled, settings);
+            self.start_bit(settings);
         } else if self.is_last_bit && self.clocks == half_bit + settings.mode.extra_stop_clocks() {
-            self.reach_last_center(is_enabled, settings.mode);
+            self.reach_last_center(settings.mode);
         }
     }
 
@@ -129,9 +134,9 @@ impl Transmitter {
     /// states this for the first character that follows a reset, which may also start on the second
     /// edge on the µPD8251A. Later characters are assumed to do the same. MAME instead makes them
     /// wait for the next bit boundary of the previous character.
-    fn start_bit(&mut self, is_enabled: bool, settings: &Settings) {
-        if self.converter_length == 0 && !self.load_character(is_enabled, settings.mode) {
-            self.load_sync(is_enabled, settings);
+    fn start_bit(&mut self, settings: &Settings) {
+        if self.converter_length == 0 && !self.load_character(settings.mode) {
+            self.load_sync(settings);
         }
 
         self.is_last_bit = self.converter_length == 1;
@@ -153,22 +158,22 @@ impl Transmitter {
     ///
     /// In the diagrams of Intel and NEC, which feature two stop bits, this is the center of the
     /// first one. The second one merely delays the next character.
-    fn reach_last_center(&mut self, is_enabled: bool, mode: Mode) {
+    fn reach_last_center(&mut self, mode: Mode) {
         self.is_last_bit = false;
-        if !self.load_character(is_enabled, mode) {
+        if !self.load_character(mode) {
             self.converter_empty = true;
         }
     }
 
     /// Returns whether the buffered character can be sent.
-    fn can_load(&self, is_enabled: bool) -> bool {
-        is_enabled || self.released
+    fn can_load(&self) -> bool {
+        self.is_enabled || self.released
     }
 
     /// Moves the buffered character to the converter if possible, and returns whether it was.
-    fn load_character(&mut self, is_enabled: bool, mode: Mode) -> bool {
+    fn load_character(&mut self, mode: Mode) -> bool {
         // A pair of SYNC characters must be complete before data can resume.
-        if self.is_sync_pending || !self.can_load(is_enabled) {
+        if self.is_sync_pending || !self.can_load() {
             return false;
         }
 
@@ -188,11 +193,11 @@ impl Transmitter {
     /// They are not sent before the first character (Smith). It is not known whether they resume
     /// along with the transmitter if it is disabled then enabled again without further data. We
     /// assume that they do.
-    fn load_sync(&mut self, is_enabled: bool, settings: &Settings) {
+    fn load_sync(&mut self, settings: &Settings) {
         if self.is_sync_pending {
             self.is_sync_pending = false;
             self.load_converter(settings.sync_characters[1], settings.mode);
-        } else if settings.mode.is_synchronous() && self.has_started && is_enabled {
+        } else if settings.mode.is_synchronous() && self.has_started && self.is_enabled {
             self.is_sync_pending = settings.mode.has_double_sync();
             self.load_converter(settings.sync_characters[0], settings.mode);
         } else {

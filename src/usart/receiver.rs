@@ -23,6 +23,9 @@ enum Phase {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Receiver {
+    /// The RxE bit of the last command.
+    is_enabled: bool,
+
     phase: Phase,
     /// The number of clock periods that remain until the next bit is sampled.
     clocks: u8,
@@ -60,6 +63,7 @@ impl Receiver {
     /// marking state. This is one of its enhancements over the 8251.
     pub fn new(variant: Variant) -> Self {
         Self {
+            is_enabled: false,
             phase: match variant {
                 Variant::I8251 => Phase::Idle,
                 Variant::I8251A => Phase::Initialization,
@@ -96,12 +100,13 @@ impl Receiver {
         self.errors = 0;
     }
 
-    /// Takes note of the current state of the RxE bit after a command.
+    /// Sets the RxE bit after a command.
     ///
     /// It only masks RxRDY on the 8251, which can therefore signal a character that was received
     /// beforehand once it is enabled (Smith, hint 2; NEC calls it a faulty RxRDY). On the 8251A,
     /// RxRDY is held in the reset state instead (Intel), although NEC maintains their warning.
-    pub fn update(&mut self, is_enabled: bool, variant: Variant) {
+    pub fn set_enabled(&mut self, is_enabled: bool, variant: Variant) {
+        self.is_enabled = is_enabled;
         if !is_enabled && variant == Variant::I8251A {
             self.is_full = false;
         }
@@ -114,8 +119,8 @@ impl Receiver {
     }
 
     /// Returns whether a character is ready to be read, which is the state of the RxRDY pin.
-    pub fn is_ready(&self, is_enabled: bool) -> bool {
-        self.is_full && is_enabled
+    pub fn is_ready(&self) -> bool {
+        self.is_full && self.is_enabled
     }
 
     /// Returns the error flags, at their positions in the status register.
@@ -159,7 +164,7 @@ impl Receiver {
     }
 
     /// Samples the RxD pin.
-    pub fn rising_edge(&mut self, data: bool, is_enabled: bool, settings: &Settings) {
+    pub fn rising_edge(&mut self, data: bool, settings: &Settings) {
         if data {
             self.is_break_suspected = false;
             self.is_break_detected = false;
@@ -174,7 +179,7 @@ impl Receiver {
             Phase::Idle => {
                 // The 8251 receives characters even if it is disabled (Smith), but the 8251A must
                 // be enabled to recognize a start bit (Intel).
-                if !data && (is_enabled || settings.variant == Variant::I8251) {
+                if !data && (self.is_enabled || settings.variant == Variant::I8251) {
                     self.find_start_bit(settings);
                 }
             }
@@ -196,13 +201,13 @@ impl Receiver {
                     self.shift(data);
                     self.remaining_bits -= 1;
                     if self.remaining_bits == 0 {
-                        self.end_character(is_enabled, settings);
+                        self.end_character(settings);
                     }
                 }
             }
             Phase::Hunt => {
                 self.shift(data);
-                self.compare_bits(is_enabled, settings);
+                self.compare_bits(settings);
             }
         }
     }
@@ -250,7 +255,7 @@ impl Receiver {
     }
 
     /// Looks for the first SYNC character in the latest bits while in hunt mode.
-    fn compare_bits(&mut self, is_enabled: bool, settings: &Settings) {
+    fn compare_bits(&mut self, settings: &Settings) {
         // The detection of SYNC characters is disabled by external synchronization on the 8251A.
         // Since this is one of its enhancements, we infer that both are active at once on the 8251.
         if settings.mode.is_externally_synchronized() && settings.variant == Variant::I8251A {
@@ -263,21 +268,21 @@ impl Receiver {
             self.clocks = 1;
             self.remaining_bits = settings.mode.parity_length();
             if self.remaining_bits == 0 {
-                self.end_character(is_enabled, settings);
+                self.end_character(settings);
             }
         }
     }
 
     /// Processes a character after its last bit was received.
-    fn end_character(&mut self, is_enabled: bool, settings: &Settings) {
+    fn end_character(&mut self, settings: &Settings) {
         if settings.mode.is_synchronous() {
-            self.end_synchronous_character(is_enabled, settings);
+            self.end_synchronous_character(settings);
         } else {
-            self.end_asynchronous_character(is_enabled, settings);
+            self.end_asynchronous_character(settings);
         }
     }
 
-    fn end_asynchronous_character(&mut self, is_enabled: bool, settings: &Settings) {
+    fn end_asynchronous_character(&mut self, settings: &Settings) {
         let parity_length = settings.mode.parity_length();
         let framing_length = parity_length + 1;
         let has_stop_bit = self.converter & 0x8000 != 0;
@@ -286,7 +291,7 @@ impl Receiver {
             self.errors |= status::FRAMING_ERROR;
         }
 
-        self.store(self.bits_before(framing_length, settings), 1, is_enabled, settings);
+        self.store(self.bits_before(framing_length, settings), 1, settings);
 
         // Receive breaks as characters with framing errors (Smith, hint 5). The 8251A also detects
         // them after two contiguous characters (Intel), or even just one according to NEC (1979).
@@ -310,7 +315,7 @@ impl Receiver {
         }
     }
 
-    fn end_synchronous_character(&mut self, is_enabled: bool, settings: &Settings) {
+    fn end_synchronous_character(&mut self, settings: &Settings) {
         let character = self.bits_before(settings.mode.parity_length(), settings);
 
         // The two SYNC characters must be contiguous (Smith; Intel). Intel also counts this rule
@@ -328,7 +333,7 @@ impl Receiver {
         self.sync_detected |= is_detected && !settings.mode.is_externally_synchronized();
 
         if !self.is_hunting {
-            self.store(character, 0, is_enabled, settings);
+            self.store(character, 0, settings);
         } else if is_detected {
             // The SYNC characters that end hunt mode do not go to the buffer (Smith).
             self.is_hunting = false;
@@ -341,7 +346,7 @@ impl Receiver {
     }
 
     /// Stores a character in the buffer and updates the parity and overrun error flags.
-    fn store(&mut self, character: u8, stop_length: u8, is_enabled: bool, settings: &Settings) {
+    fn store(&mut self, character: u8, stop_length: u8, settings: &Settings) {
         let parity_bit = self.converter >> (15 - stop_length) & 1 != 0;
         if settings.mode.parity().is_some_and(|parity| parity_bit != parity.bit(character)) {
             self.errors |= status::PARITY_ERROR;
@@ -352,6 +357,6 @@ impl Receiver {
         }
 
         self.buffer = character;
-        self.is_full = is_enabled || settings.variant == Variant::I8251;
+        self.is_full = self.is_enabled || settings.variant == Variant::I8251;
     }
 }
