@@ -1,8 +1,5 @@
 //! A minimal system to test the chip with: a character clock, a memory and a DMA controller.
 
-// Each test binary only uses some of these functions.
-#![allow(dead_code)]
-
 use hacchi::crtc::{Outputs, Upd3301};
 
 /// The parameters that N-BASIC uses for 80x25 characters, with monochrome attributes.
@@ -91,7 +88,7 @@ impl System {
         self.run(2);
     }
 
-    pub fn status(&mut self) -> u8 {
+    pub fn status(&self) -> u8 {
         self.crtc.start_read(1)
     }
 

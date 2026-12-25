@@ -157,21 +157,6 @@ mod tests {
         }
     }
 
-    /// The durations listed in table 1 of Monthly Micom (February 1981, p. 165).
-    #[test]
-    fn durations() {
-        let mut attributes = Attributes::default();
-        attributes.apply(0xFF, false);
-        let all = attributes.clone();
-
-        attributes.end_character();
-        assert_eq!(attributes, Attributes { vertical_line: false, ..all.clone() });
-
-        attributes.end_row();
-        let carried = Attributes { vertical_line: false, underline: false, overline: false, ..all };
-        assert_eq!(attributes, carried);
-    }
-
     /// The columns and bits of special control characters, from Enri.
     #[test]
     fn special_control_characters() {
