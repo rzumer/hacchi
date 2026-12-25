@@ -1073,8 +1073,8 @@ fn pc8011_memory_packs() {
     assert_eq!([0xFF, 0x5A], registers(&machine)[..2]);
 }
 
-/// The PROM of a PC-8012 is at 0000-07FF, in the place of the ROM, while bit 0 of port E7 is 0. The ROM
-/// stays above it.
+/// The PROM of a PC-8012 is at 0000-07FF while bit 0 of port E7 is 0, which disables the first ROM as a whole. The bus
+/// floats at 0800-1FFF, and the second ROM stays.
 #[test]
 fn pc8012_prom() {
     #[rustfmt::skip]
@@ -1085,6 +1085,8 @@ fn pc8012_prom() {
         0x47,             // LD B, A
         0x3A, 0x00, 0x08, // LD A, (0x0800)
         0x4F,             // LD C, A
+        0x3A, 0x00, 0x20, // LD A, (0x2000)
+        0x57,             // LD D, A
         0x3E, 0x01,       // LD A, 0x01
         0xD3, 0xE7,       // OUT (0xE7), A
         0x3A, 0xFF, 0x07, // LD A, (0x07FF)
@@ -1092,6 +1094,7 @@ fn pc8012_prom() {
     ]);
     let mut rom = [0x5A; ROM_SIZE];
     rom[..program.len()].copy_from_slice(&program);
+    let second_rom = [0x5A; ROM_SIZE];
     // The machine starts with the PROM if there is one, so it has the same program.
     let mut prom = [0xA5; PROM_SIZE];
     prom[..program.len()].copy_from_slice(&program);
@@ -1105,13 +1108,14 @@ fn pc8012_prom() {
             let configuration =
                 Configuration { expansion: Some(expansion), ..Configuration::default() };
             let mut machine = Pc8001::with_configuration(
-                [Some(&rom), None, None, None],
+                [Some(&rom), Some(&second_rom), None, None],
                 &[0; CHARACTER_ROM_SIZE],
                 configuration,
             );
             machine.set_expansion_proms(prom);
             run_until_halt(&mut machine);
-            assert_eq!([0x5A, expected, 0x5A], registers(&machine));
+            assert_eq!([0x5A, expected, 0xFF], registers(&machine));
+            assert_eq!(0x5A, machine.cpu().registers[SingleRegisterType::D]);
         }
     }
 }
