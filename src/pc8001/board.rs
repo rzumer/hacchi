@@ -107,8 +107,6 @@ mod status {
 /// The board of the PC-8001, excluding the CPU.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Board {
-    /// The memory is saved apart from the rest of the state, so as to leave out the contents of the ROMs.
-    #[cfg_attr(feature = "state", serde(skip))]
     pub memory: Memory,
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
