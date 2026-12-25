@@ -5,7 +5,7 @@
 //! instead of a second clear input, and pin 9 of IC89 is its clear input instead of a clock.
 //!
 //! The monochrome video output carries the same picture as the color outputs, with a shade of gray for each color:
-//! see [`monochrome_level`].
+//! see [`monochrome_voltage`].
 
 use super::mk2::Graphics;
 use crate::crtc;
@@ -15,19 +15,19 @@ use crate::pcg::Pcg8100;
 /// The size of the character generator ROM (IC72), which holds 256 characters of 8 lines of 8 dots.
 pub const CHARACTER_ROM_SIZE: usize = 0x800;
 
-/// Returns the level of the monochrome video output for a color of the picture, from 0 for black to 1 for white.
+/// Returns the voltage that the monochrome video output follows for a color of the picture, through a transistor (TR2,
+/// p. 6).
 ///
-/// The output is the voltage of a divider, which follows it through a transistor (TR2, p. 6): R38 (240 Ω) to 5 V and
-/// R37 (430 Ω) to the ground, according to the parts list. Open-collector buffers lower it through one more resistor
-/// to the ground for each color that is off (IC50): R40 (160 Ω) for green, R42 (390 Ω) for red and R41 (820 Ω) for
-/// blue. Another one does so through R39 (200 Ω) when all three are off (IC41), which sets black apart from blue.
-/// The synchronization signals pull the divider to the ground, below black.
+/// It is that of a divider: R38 (240 Ω) to 5 V and R37 (430 Ω) to ground, according to the parts list. Open-collector
+/// buffers lower it through one more resistor to ground for each color that is off (IC50): R40 (160 Ω) for green, R42
+/// (390 Ω) for red and R41 (820 Ω) for blue. Another one does so through R39 (200 Ω) when all three are off (IC41),
+/// which sets black apart from blue. The synchronization signals pull the divider to ground, below black.
 ///
-/// This gives 3.21 V for white and 0.97 V for black, before the transistor. The buffers are taken to reach the ground,
-/// whereas real ones stay a few tenths of a volt above it. This raises the voltage of black, by 0.14 V if they stay
-/// 0.2 V above the ground, but it leaves the levels as they are, since every one of them moves in proportion between
-/// black and white. The current that the transistor draws is neglected.
-pub fn monochrome_level(color: u8) -> f32 {
+/// This gives 3.21 V for white and 0.97 V for black. The buffers are taken to reach ground, whereas real ones stay a
+/// few tenths of a volt above it. This raises the voltage of black, by 0.14 V if they stay 0.2 V above ground, but it
+/// leaves the levels as they are, since every one of them moves in proportion between black and white. The current that
+/// the transistor draws is neglected.
+pub fn monochrome_voltage(color: u8) -> f32 {
     const SUPPLY: f32 = 5.0;
     const PULL_UP: f32 = 240.0;
     const PULL_DOWN: f32 = 430.0;
@@ -35,14 +35,11 @@ pub fn monochrome_level(color: u8) -> f32 {
     // The resistors of blue, red and green, in the order of the bits of a color.
     const COLORS: [f32; 3] = [820.0, 390.0, 160.0];
 
-    let voltage = |color: u8| {
-        let is_black = color & 0b111 == 0;
-        let resistors = COLORS.iter().enumerate().filter(|(bit, _)| color >> bit & 1 == 0);
-        let conductance = resistors.map(|(_, resistor)| 1.0 / resistor).sum::<f32>()
-            + if is_black { 1.0 / BLACK } else { 0.0 };
-        SUPPLY / PULL_UP / (1.0 / PULL_UP + 1.0 / PULL_DOWN + conductance)
-    };
-    (voltage(color) - voltage(0)) / (voltage(0b111) - voltage(0))
+    let is_black = color & 0b111 == 0;
+    let resistors = COLORS.iter().enumerate().filter(|(bit, _)| color >> bit & 1 == 0);
+    let conductance = resistors.map(|(_, resistor)| 1.0 / resistor).sum::<f32>()
+        + if is_black { 1.0 / BLACK } else { 0.0 };
+    SUPPLY / PULL_UP / (1.0 / PULL_UP + 1.0 / PULL_DOWN + conductance)
 }
 
 /// Returns a character generator without contents, which stands for the real one while a state is being restored.
@@ -459,17 +456,6 @@ mod tests {
                 assert_eq!(expected, dots[..expected.len()], "{shifter:03X}, {start} to {end}");
                 assert_eq!(expected_shifter, shifter << shifts, "{shifter:03X}, {start} to {end}");
             }
-        }
-    }
-
-    /// The colors are ordered by their brightness: black, blue, red, magenta, green, cyan, yellow and white. Green
-    /// accounts for about half of the range, red for a quarter and blue for a sixth, and black is set apart.
-    #[test]
-    fn monochrome_levels() {
-        let levels: Vec<_> = (0..8).map(monochrome_level).collect();
-        let expected = [0.0, 0.175, 0.234, 0.298, 0.473, 0.594, 0.773, 1.0];
-        for (color, (level, expected)) in levels.iter().zip(expected).enumerate() {
-            assert!((level - expected).abs() < 0.001, "color {color}: {level}");
         }
     }
 }

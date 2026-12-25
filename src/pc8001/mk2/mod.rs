@@ -145,6 +145,32 @@ pub struct Configuration {
     pub cards: [Option<Card>; SLOTS],
 }
 
+/// Returns the voltage that the monochrome video output follows for a color of the picture.
+///
+/// The PC-8001mkII has an R-2R ladder in place of the divider of the PC-8001
+/// ([`video::monochrome_voltage`](super::video::monochrome_voltage)), so the levels of its colors are nearly evenly
+/// spaced. An open-collector inverter (IC79) drives the node of each color through 1 kΩ, and has a pull-up of 220 Ω to
+/// 5 V. The nodes of blue, red and green follow each other through 510 Ω. The first one also has 1 kΩ to ground,
+/// and the last one, which is the output, 910 Ω to 5 V and 510 Ω to ground.
+///
+/// PS only shows the connections at both ends of the ladder. The others are those of the PC-8801mkII (TK2 p. 319),
+/// whose resistors have the same values as R55 to R65 on the photograph, next to IC79.
+pub fn monochrome_voltage(color: u8) -> f32 {
+    const SUPPLY: f32 = 5.0;
+
+    // Each source is a voltage and the resistance through which it drives a node.
+    let inverter = |bit: u8| if color >> bit & 1 != 0 { (SUPPLY, 1220.0) } else { (0.0, 1000.0) };
+    let join = |(v1, r1): (f32, f32), (v2, r2): (f32, f32)| {
+        ((v1 * r2 + v2 * r1) / (r1 + r2), r1 * r2 / (r1 + r2))
+    };
+    let step = |(voltage, resistance): (f32, f32)| (voltage, resistance + 510.0);
+
+    let blue = join((0.0, 1000.0), inverter(0));
+    let red = join(step(blue), inverter(1));
+    let green = join(step(red), inverter(2));
+    join(green, join((SUPPLY, 910.0), (0.0, 510.0))).0
+}
+
 /// The circuits that the PC-8001mkII adds to those of the PC-8001.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Mk2 {

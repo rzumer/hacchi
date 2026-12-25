@@ -211,6 +211,20 @@ fn colors() {
     assert_eq!("7".repeat(64), dots(&monochrome, LEFT_80_COLUMNS, TOP, 64));
 }
 
+/// The levels of the monochrome output follow the order of the color codes: black, blue, red, magenta, green, cyan,
+/// yellow and white. Green accounts for about half of the range, red for a quarter and blue for a sixth, and black is
+/// set apart.
+#[test]
+fn monochrome_levels() {
+    let machine =
+        machine_with_configuration(&[], &[0; CHARACTER_ROM_SIZE], Configuration::default());
+    let expected = [0.0, 0.175, 0.234, 0.298, 0.473, 0.594, 0.773, 1.0];
+    for (color, expected) in (0..).zip(expected) {
+        let level = machine.monochrome_level(color);
+        assert!((level - expected).abs() < 0.001, "color {color}: {level}");
+    }
+}
+
 /// The character clock restarts from the horizontal retrace while it synchronizes with the CRT controller. The characters
 /// at odd positions are therefore the visible ones with 40 columns if that interval lasts for an odd number of characters.
 #[test]

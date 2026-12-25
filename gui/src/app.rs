@@ -25,8 +25,8 @@ use egui_wgpu::RenderState;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    self, monochrome_level, Basic, Pc8011ResetMode, Ram, SerialRate, MK2_SLOTS, PC8012_SLOTS,
-    PC8013_SLOTS, RAM_CARD_BANKS,
+    self, Basic, Pc8011ResetMode, Ram, SerialRate, MK2_SLOTS, PC8012_SLOTS, PC8013_SLOTS,
+    RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::{Mode, MAX_LOAD_LEVEL};
@@ -388,7 +388,8 @@ impl App {
         let colors: [Color32; 8] = std::array::from_fn(|color| {
             let color = color as u8;
             if self.crt.monitor.is_some_and(crate::crt::Model::is_monochrome) {
-                Color32::from_gray((monochrome_level(color) * 255.0).round() as u8)
+                let level = machine.pc8001.monochrome_level(color);
+                Color32::from_gray((level * 255.0).round() as u8)
             } else {
                 let level = |bit: u8| if color >> bit & 1 != 0 { 0xFF } else { 0x00 };
                 Color32::from_rgb(level(1), level(2), level(0))
