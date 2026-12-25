@@ -6,12 +6,11 @@ use std::collections::VecDeque;
 /// A speaker, which turns its input into audio samples for the host to play. Its input is the sum of one or more
 /// channels, such as the voices of a sound generator, which are each on or off.
 ///
-/// The sample of a channel is the fraction of its duration during which the channel was on, from 0 to 1. This is a
-/// matter of sampling, and not of how a speaker behaves: reading the input once per sample would miss the changes in
-/// between, and turn them into tones that the signal does not have.
+/// The sample of a channel is the fraction of its duration during which the channel was on, from 0 to 1. Averaging the
+/// input reduces the aliasing that reading it once per sample would cause, and does not model the speaker itself.
 ///
-/// The response of a real speaker is not emulated. It favors some frequencies over others, and it only reproduces
-/// the changes of its input, so removing the constant part of the samples is left to whoever plays them.
+/// The frequency response of a real speaker is not emulated. In particular, a speaker does not reproduce the DC
+/// component of its input, which is left for whoever plays the samples to remove.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Speaker {
     sample_rate: u64,

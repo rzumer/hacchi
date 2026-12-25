@@ -1,3 +1,8 @@
+//! An emulator of the NEC PC-8001 and PC-8001mkII.
+//!
+//! [`pc8001::Pc8001`] is the whole machine. Its main chips and its peripherals each have a module, and only interact
+//! through signals, as on the real machine.
+
 mod bytes;
 pub mod calendar;
 pub mod clock;
@@ -23,7 +28,7 @@ mod state;
 pub mod tape;
 pub mod usart;
 
-// Test utilities are shared between unit and integration tests.
+// Test utilities are shared between unit and integration tests. They refer to this crate by its name.
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;

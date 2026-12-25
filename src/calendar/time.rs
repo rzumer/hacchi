@@ -4,7 +4,8 @@
 /// unless noted otherwise. There is no year.
 ///
 /// The chip accepts invalid values, but how it counts from them is not documented. Here, a field
-/// above its last value rolls over as if it had reached it.
+/// above its last value rolls over as if it had reached it, and a digit from A to F counts up to F
+/// before it carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Time {
@@ -83,6 +84,9 @@ impl Time {
 
     /// Advances the date, taking the length of months into account, but not leap years. However,
     /// February 29 can be set, and is followed by March 1 (NEC, "Function specifications").
+    ///
+    /// On the PC-8001 too, February 28 is followed by March 1 (PC-Techknow 8000, 1982, p. 192),
+    /// although Morrow Designs' manual claims that all months have 31 days on the µPD1990C (p. 41).
     fn advance_date(&mut self) -> bool {
         let last_date = match self.month {
             2 => 0x28,

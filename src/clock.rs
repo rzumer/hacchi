@@ -5,8 +5,8 @@
 //! edges stay in their exact order however long the machine runs.
 //!
 //! The circuits on one oscillator form a clock domain. They only affect those of another domain through a few signals,
-//! so the scheduler does not run a [`Domain`] on every edge, but only when one of these signals matters, up to the
-//! present time.
+//! so a [`Domain`] does not run on every edge, but only when one of these signals matters, up to the present time. A
+//! sound generator is scheduled like this too, even if it runs on the clock of the CPU.
 
 /// A duration in ticks of the global clock.
 pub type Duration = u64;
@@ -52,16 +52,16 @@ impl<const PERIOD: Duration> Clock<PERIOD> {
     }
 }
 
-/// A part of a machine with a clock of its own.
+/// A part of a machine that a [`Domain`] schedules.
 pub trait Clocked {
-    /// The period of the clock, or the time between two of its edges for a part that uses both.
+    /// The period of its clock, or the time between two of its edges for a part that uses both.
     const PERIOD: Duration;
 
     /// Runs the part for the given number of periods, with constant inputs.
     fn run(&mut self, periods: u64);
 }
 
-/// The scheduler of a part of a machine with a clock of its own.
+/// The scheduler of a part of a machine, such as the circuits on one oscillator.
 ///
 /// The part is left behind as long as nothing changes its inputs or depends on its outputs, then catches up at once,
 /// which is much faster than taking turns with the rest of the machine on every edge. Its owner must access it through
@@ -100,7 +100,7 @@ impl<T: Clocked> Domain<T> {
         &mut self.part
     }
 
-    /// Brings the part up to date and returns it without its clock.
+    /// Brings the part up to date and returns it without its scheduler.
     pub fn into_part(mut self) -> T {
         self.sync();
         self.part
