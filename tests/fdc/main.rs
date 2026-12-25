@@ -301,12 +301,27 @@ fn recalibrate() {
     assert_eq!(vec![0x70, 0], system.sense_interrupt());
 }
 
+/// A drive that is not ready ends its seek at once, and one that stops being ready does so at the next step, with
+/// Equipment Check for Recalibrate (Kevin Thacker, `fdc_seek`, seek_nr, seek_rc and recal_rc).
 #[test]
 fn seek_not_ready() {
     let mut system = System::new();
     system.ready();
     system.command(&[0x0F, 0x01, 10]);
     assert_eq!(vec![0x69, 0], system.sense_interrupt());
+
+    system.command(&[0x0F, 0x00, 39]);
+    system.run_until(0.1, |system| system.drives.0[0].cylinder() == 2);
+    system.drives.0[0].set_motor(false);
+    assert_eq!(vec![0x68, 2], system.sense_interrupt());
+
+    // The change of READY is only reported once the drive is ready again.
+    system.drives.0[0].set_motor(true);
+    assert_eq!(vec![0xC0, 2], system.sense_interrupt());
+    system.command(&[0x07, 0x00]);
+    system.run_until(0.1, |system| system.drives.0[0].cylinder() == 1);
+    system.drives.0[0].set_motor(false);
+    assert_eq!(vec![0x78, 0], system.sense_interrupt());
 }
 
 /// Read Data without TC ends after the last sector with EN, and the ID register stays on it.

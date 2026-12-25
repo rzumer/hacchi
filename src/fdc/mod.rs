@@ -636,6 +636,9 @@ impl Upd765a {
         };
         if let Some(st0) = end {
             self.seeks[index] = None;
+            // This also reports a loss of READY, so that the polling does not (Kevin Thacker, `fdc_seek`, seek_rc and
+            // recal_rc).
+            self.ready[index] = is_ready;
             self.interrupt(unit, st0 | unit);
             return;
         }
