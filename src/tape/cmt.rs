@@ -32,8 +32,7 @@ impl Tape {
         let mut areas = vec![];
         let mut rest = image;
         while !rest.is_empty() {
-            let length;
-            if rest.starts_with(&PROGRAM_HEADER) {
+            let length = if rest.starts_with(&PROGRAM_HEADER) {
                 let (header, body) =
                     rest.split_at(rest.len().min(PROGRAM_HEADER.len() + PROGRAM_NAME_LENGTH));
                 // The program ends with the zeros that follow its last line, however many there are.
@@ -46,16 +45,17 @@ impl Tape {
                 areas.push(PROGRAM_PAUSE);
                 areas.push(Area::Data(body[..body_length].to_vec()));
                 areas.push(PROGRAM_TRAILER);
-                length = header.len() + body_length;
+                header.len() + body_length
             } else {
                 // The blocks of the monitor if they are well formed, and whatever precedes the next program otherwise.
                 let next_program =
-                    rest.windows(PROGRAM_HEADER.len()).position(|bytes| bytes == PROGRAM_HEADER);
-                length = Self::memory_length(rest).unwrap_or(next_program.unwrap_or(rest.len()));
+                    || rest.windows(PROGRAM_HEADER.len()).position(|bytes| bytes == PROGRAM_HEADER);
+                let length = Self::memory_length(rest).or_else(next_program).unwrap_or(rest.len());
                 areas.push(MEMORY_LEADER);
                 areas.push(Area::Data(rest[..length].to_vec()));
                 areas.push(MEMORY_TRAILER);
-            }
+                length
+            };
             rest = &rest[length..];
         }
 
