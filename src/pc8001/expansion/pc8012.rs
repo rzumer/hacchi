@@ -32,6 +32,7 @@
 use super::interrupts::InterruptController;
 use super::ram_card::{RamCard, RamCards};
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
+use crate::pc8001::ROM_SOCKETS;
 
 /// The port that enables the PROM.
 const PROM_PORT: u8 = 0xE7;
@@ -74,7 +75,7 @@ impl Device for Pc8012 {
             self.is_prom_enabled = !self.prom.is_empty();
         }
 
-        let mut rom_disable = [is_rom_killed; 4];
+        let mut rom_disable = [is_rom_killed; ROM_SOCKETS];
         let address = usize::from(bus.cpu.address);
         if self.is_prom_enabled && !is_rom_killed && address < PROM_SIZE {
             rom_disable[0] = true;

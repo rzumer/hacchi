@@ -49,6 +49,7 @@ use super::interrupts::InterruptController;
 use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
 use crate::pc8001::clock::CPU_EDGE;
 use crate::pc8001::serial::SerialRate;
+use crate::pc8001::ROM_SOCKETS;
 use crate::plotter::Wx4671;
 use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};
 use crate::usart::{Variant, I8251};
@@ -200,11 +201,11 @@ enum MemoryMode {
 
 impl MemoryMode {
     /// Returns which ROM sockets of the PC-8001 the mode turns off.
-    fn rom_disable(self) -> [bool; 4] {
+    fn rom_disable(self) -> [bool; ROM_SOCKETS] {
         match self {
-            Self::Mode0 => [false; 4],
+            Self::Mode0 => [false; ROM_SOCKETS],
             Self::Mode1 => [true, false, false, false],
-            Self::Mode2 => [true; 4],
+            Self::Mode2 => [true; ROM_SOCKETS],
             Self::Mode3 => [false, false, false, true],
         }
     }
