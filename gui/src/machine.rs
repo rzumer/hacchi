@@ -1,6 +1,6 @@
 //! The synchronization of the machine with real time.
 
-use crate::roms::Roms;
+use crate::roms::{Kind, Roms};
 use crate::serial::SerialPort;
 use hacchi::calendar::Time;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
@@ -81,17 +81,17 @@ impl Machine {
         // N-BASIC leaves the last socket of the PC-8001 free. On the PC-8001mkII, the expansion ROM has its own.
         let proms = match model {
             pc8001::Model::Pc8001(configuration) => {
-                sockets[ROM_SOCKETS - 1] = roms.expansion_rom();
+                sockets[ROM_SOCKETS - 1] = roms.image(Kind::ExpansionRom).try_into().ok();
                 roms.expansion_proms(configuration.expansion)
             }
-            pc8001::Model::Pc8001Mk2(_) => roms.expansion_rom().map_or(&[][..], |rom| rom),
+            pc8001::Model::Pc8001Mk2(_) => roms.image(Kind::ExpansionRom),
         };
 
         let mut pc8001 = Pc8001::with_configuration(sockets, characters, model);
         pc8001.set_expansion_proms(proms);
         if let pc8001::Model::Pc8001Mk2(_) = model {
             pc8001.calendar().set_time(calendar_time(ZonedDateTime::now().datetime()));
-            if let Some(kanji_rom) = roms.kanji_rom() {
+            if let Ok(kanji_rom) = roms.image(Kind::KanjiRom).try_into() {
                 pc8001.connect_kanji_rom(kanji_rom);
             }
         }
@@ -431,7 +431,7 @@ mod tests {
     /// addresses with N80-BASIC, which bit 0 of port 31 selects. The CPU reads the kanji ROM through ports.
     #[test]
     fn optional_roms() {
-        use crate::roms::{Kind, N80_BASIC_SIZE, N_BASIC_SIZE};
+        use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
         use hacchi::pc8001::{
             Configuration, Mk2Configuration, CHARACTER_ROM_SIZE, KANJI_ROM_SIZE, ROM_SIZE,
         };

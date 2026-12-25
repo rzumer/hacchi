@@ -29,7 +29,7 @@ pub struct Settings {
     /// The graphics API that draws the windows, or none if the program chooses it.
     pub renderer: Option<Backend>,
     /// The location of the ROM images.
-    pub roms: Vec<PathBuf>,
+    pub rom_images: BTreeMap<Kind, PathBuf>,
     /// Whether the pixel aspect ratio of the picture is corrected to that of a monitor, rather than 1:2.
     pub is_aspect_corrected: bool,
     /// The monitor that is emulated, if any, rather than the output of the machine displayed as it is.
@@ -68,17 +68,8 @@ pub struct Settings {
     pub has_32_kb: bool,
     /// The unit on the expansion bus of the PC-8001.
     pub expansion: ExpansionChoice,
-    /// Whether a disk unit is connected to the PC-8001mkII or to the expansion unit, and the location of its firmware.
+    /// Whether a disk unit is connected to the PC-8001mkII or to the expansion unit.
     pub has_disk_unit: bool,
-    pub disk_unit_rom: Option<PathBuf>,
-    /// The location of the ROM in the free socket of the machine.
-    pub expansion_rom: Option<PathBuf>,
-    /// The location of the kanji ROM of the PC-8001mkII.
-    pub kanji_rom: Option<PathBuf>,
-    /// The location of the contents of the PROMs of a PC-8011.
-    pub pc8011_proms: Option<PathBuf>,
-    /// The location of the contents of the PROM of a PC-8012 or a PC-8013.
-    pub pc8012_prom: Option<PathBuf>,
     /// The model of the disk unit, and whether it has the drives of its expansion.
     pub disk_unit_model: Model,
     pub has_disk_unit_expansion: bool,
@@ -126,7 +117,7 @@ impl Default for Settings {
             window_sizes: BTreeMap::new(),
             zoom: 1.0,
             renderer: None,
-            roms: Vec::new(),
+            rom_images: BTreeMap::new(),
             is_aspect_corrected: true,
             monitor: None,
             is_muted: false,
@@ -149,11 +140,6 @@ impl Default for Settings {
             has_32_kb: false,
             expansion: Default::default(),
             has_disk_unit: false,
-            disk_unit_rom: None,
-            expansion_rom: None,
-            kanji_rom: None,
-            pc8011_proms: None,
-            pc8012_prom: None,
             disk_unit_model: Default::default(),
             has_disk_unit_expansion: false,
             has_disk_unit_printer: false,
@@ -234,7 +220,7 @@ mod tests {
             .into(),
             zoom: 1.25,
             renderer: Some(Backend::Dx12),
-            roms: vec!["C:\\ROM\\漢字.rom".into()],
+            rom_images: [(Kind::KanjiRom, "C:\\ROM\\漢字.rom".into())].into(),
             key_bindings: vec![(KeyCode::KeyA, Some(((1, 2), true))), (KeyCode::KeyB, None)],
             ..Settings::default()
         };
@@ -242,7 +228,8 @@ mod tests {
         let loaded = Settings::load(&path);
         assert_eq!(settings.window_sizes, loaded.window_sizes);
         assert_eq!((1.25, Some(Backend::Dx12)), (loaded.zoom, loaded.renderer));
-        assert_eq!((settings.roms, settings.key_bindings), (loaded.roms, loaded.key_bindings));
+        assert_eq!(settings.rom_images, loaded.rom_images);
+        assert_eq!(settings.key_bindings, loaded.key_bindings);
 
         std::fs::write(&path, "(zoom: 2.0").unwrap();
         assert_eq!(1.0, Settings::load(&path).zoom);
