@@ -653,13 +653,19 @@ impl Emulator {
             machine.pause();
             return None;
         }
-        let recorder = self.peripherals.has_cassette.then_some(&mut self.cassette.recorder);
+        // The recorder is only connected while the machine runs, so that the user can reach it otherwise.
+        if self.peripherals.has_cassette {
+            machine.pc8001.connect_recorder(std::mem::take(&mut self.cassette.recorder));
+        }
         let is_updated = if self.is_turbo {
-            machine.run_turbo(recorder);
+            machine.run_turbo();
             true
         } else {
-            machine.run_until(Instant::now(), recorder)
+            machine.run_until(Instant::now())
         };
+        if let Some(recorder) = machine.pc8001.disconnect_recorder() {
+            self.cassette.recorder = recorder;
+        }
         if is_updated {
             self.lamp_levels =
                 machine.pc8001.disk_unit().map(Pc8031::take_lamp_levels).unwrap_or_default();
@@ -670,7 +676,7 @@ impl Emulator {
         // and its step pulses.
         let pcg_samples =
             machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
-        let tape_samples = machine.take_recorder_samples();
+        let tape_samples = machine.pc8001.recorder_speaker().take_samples();
         let pulses = machine.pc8001.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
         machine.speed = 1.0;
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
@@ -1213,6 +1219,30 @@ mod tests {
         assert!(!is_motor_on(&emulator));
         assert_eq!(4, emulator.disk_unit().unwrap().drive_count());
         assert!(drive(&mut emulator, 0).disk().is_some());
+    }
+
+    /// The tape moves along with the machine while the recorder is connected, and stays where it is otherwise.
+    #[test]
+    fn cassette_recorder() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator(&directory);
+        // The program turns on the motor of the recorder: LD A, 8; OUT (0x30), A; HALT
+        let mut rom = [0; N_BASIC_SIZE];
+        rom[..5].copy_from_slice(&[0x3E, 0x08, 0xD3, 0x30, 0x76]);
+        let tape = file(&directory, "tape.cmt", &[0x3A]);
+        emulator.open_files([file(&directory, "program.rom", &rom), tape]);
+        emulator.cassette.recorder.set_mode(hacchi::tape::Mode::Play);
+        emulator.is_turbo = true;
+        while emulator.cassette.recorder.position() == 0 {
+            emulator.run(Keyboard::default());
+        }
+
+        let position = emulator.cassette.recorder.position();
+        for (is_connected, is_moving) in [(false, false), (true, true)] {
+            emulator.peripherals.has_cassette = is_connected;
+            emulator.run(Keyboard::default());
+            assert_eq!(is_moving, emulator.cassette.recorder.position() > position);
+        }
     }
 
     /// The disks in the drives are restored at launch, with their protection from writes, unless their images

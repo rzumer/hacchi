@@ -9,6 +9,7 @@ use hacchi::pc8001::{
 };
 use hacchi::printer::{Pc8023, Shape};
 use hacchi::serial::{Link, SerialInputs};
+use hacchi::tape::{Mode, Recorder, Tape};
 use test_case::test_case;
 
 /// A piece of program that waits for about 4 ms, which leaves the printer the time to acknowledge a byte:
@@ -224,12 +225,13 @@ fn printer_with_its_own_power() {
     );
 }
 
-/// A byte that the USART sends through the cassette interface comes back when the output of the interface is connected
-/// to its input. Bits 4 and 5 of port 30 select the cassette interface and its rate, which the USART divides by 16.
-#[test_case(Configuration::default(), 0x00, 600)]
-#[test_case(Configuration::default(), 0x10, 300)]
-#[test_case(MK2, 0x00, 600)]
-#[test_case(MK2, 0x10, 1200)]
+/// A byte that the USART sends through the cassette interface is recorded on a tape, and comes back when the tape is
+/// played. Bit 3 of port 30 starts the motor of the recorder. Bits 4 and 5 select the cassette interface and its rate,
+/// which the USART divides by 16.
+#[test_case(Configuration::default(), 0x08, 600)]
+#[test_case(Configuration::default(), 0x18, 300)]
+#[test_case(MK2, 0x08, 600)]
+#[test_case(MK2, 0x18, 1200)]
 fn cassette_loopback(configuration: impl Into<Model>, settings: u8, baud_rate: usize) {
     const BYTE: u8 = 0x5A;
     const USART_DATA: u8 = 0x20;
@@ -246,30 +248,85 @@ fn cassette_loopback(configuration: impl Into<Model>, settings: u8, baud_rate: u
         &[0x21, 0x00, 0x10, 0x2B, 0x7C, 0xB5, 0x20, 0xFB], // LD HL, 0x1000; DEC HL; LD A, H; OR L; JR NZ, -5
         &[0xDB, USART_DATA],
         &out(USART_DATA, BYTE),
-        // Wait until a byte is received.
+        // Wait until a byte is received, which only happens while the tape plays.
         &[0xDB, USART_CONTROL, 0xE6, 0x02, 0x28, 0xFA], // IN A, (0x21); AND 2; JR Z, -6
         &[0xDB, USART_DATA, HALT],
     ]
     .concat();
 
-    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
-    let (mut last_change, mut space_intervals) = (0, 0);
-    while !machine.cpu().pins.halt.get() {
-        let level = machine.tape_output();
-        machine.step();
-        let cycles = machine.elapsed_cycles();
-        if machine.tape_output() != level {
-            // The tone of 1200 Hz changes 2400 times per second, and that of 2400 Hz twice as often.
-            space_intervals += usize::from(cycles - last_change > CPU_FREQUENCY / 3600);
-            last_change = cycles;
+    let model = configuration.into();
+    let run = |tape: Tape, mode: Mode| {
+        let mut recorder = Recorder::new(tape);
+        recorder.set_mode(mode);
+        let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], model);
+        machine.connect_recorder(recorder);
+        while !machine.cpu().pins.halt.get() && machine.elapsed_cycles() < CPU_FREQUENCY / 4 {
+            machine.step();
         }
-        machine.set_tape_input(machine.tape_output());
-        assert!(cycles < CPU_FREQUENCY, "nothing was received");
+        let is_received = machine.cpu().pins.halt.get();
+        let byte = is_received.then_some(machine.cpu().registers[SingleRegisterType::A]);
+        (byte, machine.disconnect_recorder().unwrap().tape())
+    };
+    let (byte, tape) = run(Tape::default(), Mode::Record);
+    assert_eq!(None, byte);
+    assert_eq!(Some(BYTE), run(tape.clone(), Mode::Play).0);
+
+    // The signal changes 4800 times per second for a 1, and 2400 times for a 0. The motor starts and stops in the
+    // middle of an interval. The one in which it starts can be the second one, as the first one is always low.
+    let intervals = &tape.intervals()[2..tape.intervals().len() - 1];
+    assert!(intervals.iter().all(|interval| [832, 1664].contains(interval)), "{intervals:?}");
+    // The byte has 4 bits at 0, as does its start bit.
+    let space_intervals = intervals.iter().filter(|interval| **interval == 1664).count();
+    assert_eq!(5 * 2400 / baud_rate, space_intervals);
+}
+
+/// The tape moves from the clock cycle in which bit 3 of port 30 is set to the one in which it is cleared. The
+/// instructions that clear it take 22 cycles: LD A, 0; OUT (0x30), A.
+#[test_case(Mode::Play)]
+#[test_case(Mode::Record)]
+fn tape_motor(mode: Mode) {
+    let mut machine = machine(&[&out(0x30, 0x08)[..], &out(0x30, 0x00), &[HALT]].concat());
+    let mut recorder = Recorder::new(Tape::from_intervals(vec![1000]));
+    recorder.set_mode(mode);
+    machine.connect_recorder(recorder);
+    run_until_halt(&mut machine);
+    assert_eq!(22, machine.disconnect_recorder().unwrap().position());
+}
+
+/// A change of the signal of the tape reaches the cassette interface in the clock cycle in which it takes place. The
+/// first one ends a long interval, which clears bit 2 of port 40. IN A, (0x40) samples this bit 14 cycles after the
+/// motor starts, so it only sees the changes that come before.
+#[test]
+fn tape_signal() {
+    let program = [&out(0x30, 0x08)[..], &[0xDB, 0x40, HALT]].concat();
+    for time in 1..30 {
+        let mut machine = machine(&program);
+        let mut recorder = Recorder::new(Tape::from_intervals(vec![time, 1000]));
+        recorder.set_mode(Mode::Play);
+        machine.connect_recorder(recorder);
+        assert_eq!(time >= 14, run(&mut machine) & 0x04 != 0, "{time}");
     }
-    assert_eq!(BYTE, machine.cpu().registers[SingleRegisterType::A]);
-    // The byte has 4 bits at 0, as does its start bit. The first interval of the tone is also long, as its flip-flop is
-    // low when the machine is powered on.
-    assert_eq!(1 + 5 * 2400 / baud_rate, space_intervals);
+}
+
+/// The tape is heard while it plays. The samples of the recorder have the same times as those of the machine, which goes
+/// on without a recorder.
+#[test]
+fn tape_sound() {
+    let mut machine = machine(&[&out(0x30, 0x08)[..], &[0x18, 0xFE]].concat()); // JR -2
+    for mode in [None, Some(Mode::Play)] {
+        if let Some(mode) = mode {
+            let mut recorder = Recorder::new(Tape::from_intervals(vec![1664; 1000]));
+            recorder.set_mode(mode);
+            machine.connect_recorder(recorder);
+        }
+        (0..6).for_each(|_| machine.run_frame());
+        let samples = machine.recorder_speaker().take_samples();
+        assert_eq!(machine.speaker().take_samples().len(), samples.len());
+        // A tone of 1200 Hz has 40 samples per period.
+        let periods = samples.windows(2).filter(|pair| pair[0] < 0.5 && pair[1] >= 0.5).count();
+        let expected = if mode.is_some() { samples.len() / 40 } else { 0 };
+        assert!(periods.abs_diff(expected) <= 1, "{mode:?}: {periods}");
+    }
 }
 
 /// A byte that the USART sends through the serial connector comes back when its data lines are connected to each
@@ -376,10 +433,10 @@ fn cassette_data_on_serial_connector(configuration: impl Into<Model>, is_sent: b
 /// The cassette interface of the PC-8001mkII can read a tape that is played too slowly or too fast, as long as its
 /// counter of 76.8 kHz reaches 24 to 39 between two edges of the tone of 1200 Hz, and at most 23 with that of 2400 Hz.
 /// At 1200 baud, it has to reach 28 to 35 and 12 to 19.
-#[test_case(0x00, 600, 85)]
-#[test_case(0x00, 600, 125)]
-#[test_case(0x10, 1200, 93)]
-#[test_case(0x10, 1200, 110)]
+#[test_case(0x08, 600, 85)]
+#[test_case(0x08, 600, 125)]
+#[test_case(0x18, 1200, 93)]
+#[test_case(0x18, 1200, 110)]
 fn cassette_speed(settings: u8, baud_rate: u64, speed_percentage: u64) {
     const BYTE: u64 = 0x5A;
     #[rustfmt::skip]
@@ -397,19 +454,18 @@ fn cassette_speed(settings: u8, baud_rate: u64, speed_percentage: u64) {
     // The bits from the first one, after 200 bits of idle line.
     let bits =
         (0..200).map(|_| 1).chain([0]).chain((0..8).map(|bit| BYTE >> bit & 1)).chain([1; 20]);
-    let (mut time, mut level) = (0.0, false);
-    for bit in bits {
-        let edges = if bit == 1 { 4800 } else { 2400 } / baud_rate;
-        for _ in 0..edges {
-            time += (CPU_FREQUENCY * 100) as f64 / (baud_rate * edges * speed_percentage) as f64;
-            while machine.elapsed_cycles() < time as u64 {
-                machine.step();
-            }
-            level = !level;
-            machine.set_tape_input(level);
-        }
+    let intervals = bits.flat_map(|bit| {
+        let edge_rate = if bit == 1 { 4800 } else { 2400 };
+        let interval = CPU_FREQUENCY * 100 / (edge_rate * speed_percentage);
+        std::iter::repeat_n(interval, (edge_rate / baud_rate) as usize)
+    });
+    let mut recorder = Recorder::new(Tape::from_intervals(intervals.collect()));
+    recorder.set_mode(Mode::Play);
+    machine.connect_recorder(recorder);
+    while !machine.cpu().pins.halt.get() {
+        machine.step();
+        assert!(machine.elapsed_cycles() < CPU_FREQUENCY, "nothing was received");
     }
-    assert!(machine.cpu().pins.halt.get(), "nothing was received");
     assert_eq!(BYTE as u8, machine.cpu().registers[SingleRegisterType::A]);
     let errors = 0x38;
     assert_eq!(0, machine.cpu().registers[SingleRegisterType::B] & errors);

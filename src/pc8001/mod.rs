@@ -35,6 +35,7 @@ use crate::pcg::Voices;
 use crate::printer::Pc8023;
 use crate::serial::{Link, SerialInputs, SerialOutputs};
 use crate::speaker::Speaker;
+use crate::tape::Recorder;
 use board::Board;
 pub(crate) use clock::CPU_EDGE;
 pub use clock::CPU_FREQUENCY;
@@ -190,11 +191,16 @@ impl Pc8001 {
     /// This is when the vertical retrace reaches the video circuits, which follow the CRT controller by the duration of
     /// a character, so that the last one of the picture has been displayed.
     pub fn run_frame(&mut self) {
-        self.run_frame_with(|_| {});
+        for is_complete in [true, false] {
+            while self.board.video.is_vertical_retrace() == is_complete {
+                self.step();
+            }
+        }
     }
 
     /// Returns the state of the machine, which [`Self::load_state`] restores. It holds the RAM and everything that
-    /// the components keep track of, but not the contents of the ROMs.
+    /// the components keep track of, but not the contents of the ROMs. It also leaves out the cassette recorder, which
+    /// stays connected with its tape when a state is restored.
     #[cfg(feature = "state")]
     pub fn save_state(&mut self) -> Vec<u8> {
         self.board.sync();
@@ -235,17 +241,6 @@ impl Pc8001 {
         self.cpu = cpu;
         self.board.restore(board, &ram);
         Ok(())
-    }
-
-    /// Runs the machine like [`Self::run_frame`], and calls the given function after each step. This is how something
-    /// that is connected to the machine, such as a cassette recorder, keeps up with it.
-    pub fn run_frame_with(&mut self, mut after_step: impl FnMut(&mut Self)) {
-        for is_complete in [true, false] {
-            while self.board.video.is_vertical_retrace() == is_complete {
-                self.step();
-                after_step(self);
-            }
-        }
     }
 
     /// Returns whether the CRT controller is in a vertical retrace.
@@ -399,18 +394,25 @@ impl Pc8001 {
         self.board.serial.connector_rate = rate;
     }
 
-    /// Returns the signal that the cassette interface sends to a recorder, which is high or low.
+    /// Connects a cassette recorder to the cassette interface. It plays or records its tape along with the machine, on
+    /// the same clock, whenever the machine lets its motor run.
     ///
-    /// It is a tone of 2400 Hz for a 1 and of 1200 Hz for a 0, and it is always present, whether or not data is being
-    /// saved.
-    pub fn tape_output(&self) -> bool {
-        self.board.serial.tape_output()
+    /// The machine always sends it a signal, whether or not data is being saved: a tone of 2400 Hz for a 1, and of
+    /// 1200 Hz for a 0.
+    pub fn connect_recorder(&mut self, recorder: Recorder) {
+        self.board.connect_recorder(recorder);
     }
 
-    /// Sets the signal that a cassette recorder plays back, as the comparator of the cassette interface sees it: high
-    /// or low.
-    pub fn set_tape_input(&mut self, level: bool) {
-        self.board.serial.set_tape_input(level);
+    /// Disconnects the cassette recorder, if any, and returns it. This is also how its buttons and its tape are reached
+    /// between two frames, as connecting it again goes on from there without any effect on the machine.
+    pub fn disconnect_recorder(&mut self) -> Option<Recorder> {
+        self.board.disconnect_recorder()
+    }
+
+    /// Returns the speaker of the cassette recorder, which plays the sound of the tape. Its audio samples have the same
+    /// times as those of the speaker of the machine, and are silent while no recorder is connected.
+    pub fn recorder_speaker(&mut self) -> &mut Speaker {
+        self.board.recorder_speaker()
     }
 
     /// Returns whether the machine lets the motor of the cassette recorder run, through its remote control plug.

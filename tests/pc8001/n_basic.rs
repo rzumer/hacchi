@@ -14,6 +14,7 @@ use hacchi::pc8001::{
     Basic, Mk2Configuration, Pc8011ResetMode, RamCard, RamCardJumpers, SerialRate, CPU_FREQUENCY,
     PC8012_SLOTS, SERIAL_CHANNELS,
 };
+use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 use std::{env, fs};
 use test_case::test_case;
 
@@ -291,11 +292,10 @@ fn n_basic_sway() {
     }
 }
 
-/// Presses RETURN to start a cassette command, then runs the machine until it switches the motor of the recorder off,
+/// Presses RETURN to start a cassette command, then runs the machine with a recorder until it switches the motor off,
 /// which is how the command ends. N-BASIC leaves the motor on until then when it starts.
-///
-/// Calls the given function after every instruction, with the number of clock cycles since the key was pressed.
-fn run_tape(machine: &mut Pc8001, mut on_step: impl FnMut(&mut Pc8001, u64)) {
+fn run_tape(machine: &mut Pc8001, recorder: &mut Recorder) {
+    machine.connect_recorder(std::mem::take(recorder));
     let start = machine.elapsed_cycles();
     let mut was_motor_on = false;
     let (row, column) = Keyboard::RETURN;
@@ -303,16 +303,17 @@ fn run_tape(machine: &mut Pc8001, mut on_step: impl FnMut(&mut Pc8001, u64)) {
         let time = machine.elapsed_cycles() - start;
         was_motor_on |= machine.is_tape_motor_on();
         machine.keyboard().set_key(row, column, time < CPU_FREQUENCY / 10);
-        on_step(machine, time);
         machine.step();
         assert!(time < 120 * CPU_FREQUENCY, "unexpected screen:\n{}", read_screen(machine));
     }
+    *recorder = machine.disconnect_recorder().unwrap();
 }
 
 /// A program that `CSAVE` records can be loaded back by `CLOAD` on another machine, from the signal alone.
 ///
-/// The signal is made of tones of 2400 Hz and 1200 Hz. N-BASIC begins with 1200 Hz for a count of 60000h, which is about
-/// 2.5 s according to Enri, then with 2400 Hz for a count of 10000h.
+/// The signal is made of tones of 2400 Hz and 1200 Hz, which change every 832 and 1664 clock cycles. A CSW image keeps
+/// it as it is. N-BASIC begins with 1200 Hz for a count of 60000h, which is about 2.5 s according to Enri, then with
+/// 2400 Hz for a count of 10000h.
 #[ignore]
 #[test]
 fn n_basic_cassette() {
@@ -323,39 +324,32 @@ fn n_basic_cassette() {
     let mut machine = boot();
     type_text(&mut machine, PROGRAM);
     type_text(&mut machine, "csave \"t\"");
-    // The times at which the signal changes, starting from a low level.
-    let mut edges = vec![];
-    run_tape(&mut machine, |machine, time| {
-        if machine.tape_output() != (edges.len() % 2 == 1) {
-            edges.push(time);
-        }
-    });
+    let mut recorder = Recorder::default();
+    recorder.set_mode(Mode::Record);
+    run_tape(&mut machine, &mut recorder);
 
-    // The signal is only observed in between instructions, which can last for dozens of clock cycles.
-    let intervals: Vec<u64> = edges.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    for interval in &intervals[1..] {
-        let half_periods = (*interval as f64 / HALF_PERIOD as f64).round() as u64;
-        assert!((1..=2).contains(&half_periods), "{interval}");
-        assert!(interval.abs_diff(half_periods * HALF_PERIOD) < 64, "{interval}");
-    }
-    let is_long = |interval: &u64| *interval > HALF_PERIOD * 3 / 2;
+    // The recording starts and stops in the middle of an interval. The one in which it starts can be the second one, as
+    // the first one is always low.
+    let inner = |tape: &Tape| tape.intervals()[2..tape.intervals().len() - 1].to_vec();
+    let tape = recorder.tape();
+    let intervals = inner(&tape);
+    assert!(intervals.iter().all(|interval| [HALF_PERIOD, 2 * HALF_PERIOD].contains(interval)));
+    let is_long = |interval: &u64| *interval == 2 * HALF_PERIOD;
     let leader = intervals.iter().position(is_long).unwrap();
     let mark = leader + intervals[leader..].iter().position(|interval| !is_long(interval)).unwrap();
     let data = mark + intervals[mark..].iter().position(is_long).unwrap();
-    let seconds = |from: usize, to: usize| (edges[to] - edges[from]) as f64 / CPU_FREQUENCY as f64;
-    assert!((seconds(leader, mark) - 2.5).abs() < 0.15, "{} s", seconds(leader, mark));
-    let ratio = seconds(leader, mark) / seconds(mark, data);
-    assert!((ratio - 6.0).abs() < 0.1, "{ratio}");
+    let seconds = |intervals: &[u64]| intervals.iter().sum::<u64>() as f64 / CPU_FREQUENCY as f64;
+    let (leader, mark) = (seconds(&intervals[leader..mark]), seconds(&intervals[mark..data]));
+    assert!((leader - 2.5).abs() < 0.15, "{leader} s");
+    assert!((leader / mark - 6.0).abs() < 0.1, "{leader} s and {mark} s");
 
+    let image = Tape::from_csw(&tape.to_csw()).unwrap();
+    assert!(intervals == inner(&image));
+    let mut recorder = Recorder::new(image);
+    recorder.set_mode(Mode::Play);
     let mut machine = boot();
     type_text(&mut machine, "cload \"t\"");
-    let mut next_edge = 0;
-    run_tape(&mut machine, |machine, time| {
-        while next_edge < edges.len() && edges[next_edge] <= time {
-            next_edge += 1;
-        }
-        machine.set_tape_input(next_edge % 2 == 1);
-    });
+    run_tape(&mut machine, &mut recorder);
     run_frames(&mut machine, 30);
     let screen = read_screen(&machine);
     assert!(screen.lines().any(|line| line.trim() == "Found:t"), "unexpected screen:\n{screen}");
@@ -426,14 +420,12 @@ fn n_basic_terminal() {
 #[ignore]
 #[test]
 fn n_basic_tape_image() {
-    use hacchi::tape::{Mode, Recorder, Tape};
-
     let mut machine = boot();
     type_text(&mut machine, "10 print 6*7\n");
     type_text(&mut machine, "csave \"abc\"");
     let mut recorder = Recorder::default();
     recorder.set_mode(Mode::Record);
-    run_recorder(&mut machine, &mut recorder);
+    run_tape(&mut machine, &mut recorder);
 
     let bytes = recorder.tape().to_cmt();
     assert_eq!([&[0xD3; 10][..], b"abc\0\0\0"].concat(), bytes[..16]);
@@ -444,7 +436,7 @@ fn n_basic_tape_image() {
     recorder.set_mode(Mode::Play);
     let mut machine = boot();
     type_text(&mut machine, "cload \"abc\"");
-    run_recorder(&mut machine, &mut recorder);
+    run_tape(&mut machine, &mut recorder);
 
     type_text(&mut machine, "run\n");
     run_frames(&mut machine, 30);
@@ -457,14 +449,12 @@ fn n_basic_tape_image() {
 #[ignore]
 #[test]
 fn n_basic_tape_recording() {
-    use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
-
     let mut machine = boot();
     type_text(&mut machine, "10 print 6*7\n");
     type_text(&mut machine, "csave \"abc\"");
     let mut recorder = Recorder::default();
     recorder.set_mode(Mode::Record);
-    run_recorder(&mut machine, &mut recorder);
+    run_tape(&mut machine, &mut recorder);
 
     for sample_rate in [44100, 11025] {
         let recording = recorder.tape().to_wav(sample_rate);
@@ -472,7 +462,7 @@ fn n_basic_tape_recording() {
         recorder.set_mode(Mode::Play);
         let mut machine = boot();
         type_text(&mut machine, "cload \"abc\"");
-        run_recorder(&mut machine, &mut recorder);
+        run_tape(&mut machine, &mut recorder);
 
         type_text(&mut machine, "run\n");
         run_frames(&mut machine, 30);
@@ -481,24 +471,11 @@ fn n_basic_tape_recording() {
     }
 }
 
-/// Runs a cassette command with a recorder, which is told about every instruction.
-fn run_recorder(machine: &mut Pc8001, recorder: &mut hacchi::tape::Recorder) {
-    let mut last = 0;
-    run_tape(machine, |machine, time| {
-        let (motor, output) = (machine.is_tape_motor_on(), machine.tape_output());
-        let input = recorder.advance(time - last, motor, output);
-        machine.set_tape_input(input);
-        last = time;
-    });
-}
-
 /// A tape read from a CMT image, which only has the bytes of its files, can be loaded: first a program with `CLOAD`,
 /// then memory with the `L` command of the monitor. The image is made of what `CSAVE` and the `W` command record.
 #[ignore]
 #[test]
 fn n_basic_cmt_image() {
-    use hacchi::tape::{Mode, Recorder, Tape};
-
     const ADDRESS: u16 = 0xD100;
     const VALUES: [u8; 3] = [17, 52, 65];
 
@@ -507,19 +484,19 @@ fn n_basic_cmt_image() {
     type_text(&mut machine, "csave \"abc\"");
     let mut recorder = Recorder::default();
     recorder.set_mode(Mode::Record);
-    run_recorder(&mut machine, &mut recorder);
+    run_tape(&mut machine, &mut recorder);
     for (index, value) in VALUES.into_iter().enumerate() {
         type_text(&mut machine, &format!("poke {},{value}\n", usize::from(ADDRESS) + index));
     }
     type_text(&mut machine, "mon\nwd100,d102");
-    run_recorder(&mut machine, &mut recorder);
+    run_tape(&mut machine, &mut recorder);
     let image = recorder.tape().to_cmt();
 
     let mut recorder = Recorder::new(Tape::from_cmt(&image));
     recorder.set_mode(Mode::Play);
     let mut machine = boot();
     type_text(&mut machine, "cload \"abc\"");
-    run_recorder(&mut machine, &mut recorder);
+    run_tape(&mut machine, &mut recorder);
     type_text(&mut machine, "run\n");
     run_frames(&mut machine, 30);
     let screen = read_screen(&machine);
@@ -527,7 +504,7 @@ fn n_basic_cmt_image() {
 
     assert_eq!(0, machine.peek(ADDRESS));
     type_text(&mut machine, "mon\nl");
-    run_recorder(&mut machine, &mut recorder);
+    run_tape(&mut machine, &mut recorder);
     let loaded: Vec<_> = (0..3).map(|index| machine.peek(ADDRESS + index)).collect();
     assert_eq!(VALUES.to_vec(), loaded, "unexpected screen:\n{}", read_screen(&machine));
 }
@@ -742,8 +719,6 @@ fn wait_for_disk_basic(machine: &mut Pc8001) {
 #[test]
 #[ignore]
 fn n_basic_file_transfer() {
-    use hacchi::tape::{Mode, Recorder, Tape};
-
     let configuration = Configuration {
         ram: Ram::Kb32,
         expansion: Some(Expansion::Pc8011 { reset_mode: Pc8011ResetMode::Mode0, memory_packs: 0 }),
@@ -758,7 +733,7 @@ fn n_basic_file_transfer() {
     let tape = fs::read("demos/8tx.t88").unwrap();
     let mut recorder = Recorder::new(Tape::from_t88(&tape).unwrap());
     recorder.set_mode(Mode::Play);
-    run_recorder(&mut machine, &mut recorder);
+    run_tape(&mut machine, &mut recorder);
     run_frames(&mut machine, 60);
 
     let folder = tempfile::tempdir().unwrap();

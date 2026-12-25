@@ -19,6 +19,7 @@ use crate::dma;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
 use crate::speaker::Speaker;
+use crate::tape::Recorder;
 
 /// The value read when nothing drives the data bus.
 ///
@@ -124,14 +125,18 @@ pub(super) struct Board {
 
     video_clock: VideoClock,
     speaker: Speaker,
+    /// The speaker of the cassette recorder. It also runs while there is no recorder, so that its samples always have
+    /// the same times as those of the speaker of the machine.
+    recorder_speaker: Speaker,
     pub elapsed_edges: u64,
     /// The number of clock edges after which the serial interface is updated next, which is when the value of the
     /// divider changes.
     next_serial_edge: u64,
     /// The number of clock edges between this update and the following one, if the divider becomes even or odd.
     serial_durations: [u64; 2],
-    /// The input of the speaker, and the number of clock edges that had elapsed when the speaker last received it.
+    /// The inputs of the two speakers, and the number of clock edges that had elapsed when they last received them.
     is_speaker_on: bool,
+    is_recorder_speaker_on: bool,
     last_speaker_edge: u64,
 
     /// The outputs of the CPU after the last clock edge. IC39 gates IORQ with RD and WR into IOR and IOW.
@@ -151,6 +156,13 @@ pub(super) struct Board {
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
     pub printer_port: Option<PrinterPortDevice>,
+    /// The cassette recorder, if any. Saved states leave it out, as they would hold its whole tape.
+    #[cfg_attr(feature = "state", serde(skip))]
+    recorder: Option<Recorder>,
+    /// The number of clock edges that had elapsed when the recorder was last updated, and that after which the signal
+    /// of its tape changes next.
+    last_tape_edge: u64,
+    next_tape_edge: u64,
     /// The device on the expansion bus, or the additional circuits of a PC-8001mkII, which has slots instead. Both see
     /// the same signals of the board and drive the same ones.
     pub expansion: Option<Unit>,
@@ -194,10 +206,12 @@ impl Board {
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
             speaker: Speaker::new(super::SAMPLE_RATE, 1),
+            recorder_speaker: Speaker::new(super::SAMPLE_RATE, 1),
             elapsed_edges: 0,
             next_serial_edge: serial_durations[0] - 2,
             serial_durations,
             is_speaker_on: false,
+            is_recorder_speaker_on: false,
             last_speaker_edge: 0,
             cpu: CpuOutputs::default(),
             wait: false,
@@ -208,6 +222,9 @@ impl Board {
             control: 0,
             is_printer_waiting: false,
             printer_port: None,
+            recorder: None,
+            last_tape_edge: 0,
+            next_tape_edge: u64::MAX,
             expansion: pc8001.expansion.map(Unit::new),
             mk2,
             bus_outputs: BusOutputs::default(),
@@ -296,7 +313,7 @@ impl Board {
         let is_speaker_on =
             self.control & control::SPEAKER != 0 && Divider::tone(self.elapsed_edges / 2);
         if is_speaker_on != self.is_speaker_on {
-            self.update_speaker();
+            self.update_speakers();
             self.is_speaker_on = is_speaker_on;
         }
 
@@ -376,10 +393,39 @@ impl Board {
         // Only channel 2 is used.
         self.dmac.falling_edge([false, false, self.dma_request, false], self.cpu.busack);
 
+        if self.elapsed_edges >= self.next_tape_edge {
+            self.update_recorder();
+        }
         if self.elapsed_edges == self.next_serial_edge {
+            // The signal that the recorder receives may change.
+            self.update_recorder();
             let divider = Divider::value(self.elapsed_edges / 2);
             self.next_serial_edge += self.serial_durations[(divider & 1) as usize];
             self.serial.set_divider(divider);
+        }
+    }
+
+    /// Lets the cassette recorder, if any, go through the clock cycles since the last time, and passes the signal of
+    /// its tape on to the serial interface. This is only done when the signal of the tape changes, when the motor
+    /// starts or stops, and before the signal that is recorded can change.
+    fn update_recorder(&mut self) {
+        self.next_tape_edge = u64::MAX;
+        let Some(recorder) = &mut self.recorder else {
+            return;
+        };
+        let cycles = (self.elapsed_edges - self.last_tape_edge) / 2;
+        self.last_tape_edge = self.elapsed_edges;
+        let (is_motor_on, output) = (self.serial.is_motor_on(), self.serial.tape_output());
+        let mut input = false;
+        if let Some((level, time)) = recorder.advance(cycles, is_motor_on, output) {
+            self.next_tape_edge = self.elapsed_edges + 2 * time;
+            input = level;
+        }
+
+        self.serial.set_tape_input(input);
+        if input != self.is_recorder_speaker_on {
+            self.update_speakers();
+            self.is_recorder_speaker_on = input;
         }
     }
 
@@ -508,7 +554,10 @@ impl Board {
             Port::Settings if is_mk2 && address & 1 != 0 => {}
             Port::Settings => {
                 self.settings = data;
+                // The recorder is updated both before and after, as its motor may stop or start.
+                self.update_recorder();
                 self.serial.set_settings(data);
+                self.update_recorder();
                 self.update_video();
             }
             Port::Control => {
@@ -651,7 +700,11 @@ impl Board {
         if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
             unit.set_rom(own.rom());
         }
+        let recorder = self.disconnect_recorder();
         *self = state;
+        if let Some(recorder) = recorder {
+            self.connect_recorder(recorder);
+        }
     }
 
     /// Returns the port for a mini disk unit of a PC-8001mkII or of the unit on the expansion bus, if it has one.
@@ -666,16 +719,33 @@ impl Board {
         self.disk_port().and_then(DiskPort::disk_unit)
     }
 
+    pub fn connect_recorder(&mut self, recorder: Recorder) {
+        self.recorder = Some(recorder);
+        self.last_tape_edge = self.elapsed_edges;
+        self.update_recorder();
+    }
+
+    pub fn disconnect_recorder(&mut self) -> Option<Recorder> {
+        self.update_recorder();
+        self.recorder.take()
+    }
+
     pub fn speaker(&mut self) -> &mut Speaker {
-        self.update_speaker();
+        self.update_speakers();
         &mut self.speaker
     }
 
-    /// Tells the speaker about its input since the last time. This is only done when the input changes, or when
-    /// the speaker is accessed, since it changes far less often than the clock.
-    fn update_speaker(&mut self) {
-        let edges = self.elapsed_edges - self.last_speaker_edge;
-        self.speaker.drive(0, self.is_speaker_on, edges * CPU_EDGE);
+    pub fn recorder_speaker(&mut self) -> &mut Speaker {
+        self.update_speakers();
+        &mut self.recorder_speaker
+    }
+
+    /// Tells the speakers about their inputs since the last time. This is only done when an input changes, or when
+    /// a speaker is accessed, since they change far less often than the clock.
+    fn update_speakers(&mut self) {
+        let duration = (self.elapsed_edges - self.last_speaker_edge) * CPU_EDGE;
+        self.speaker.drive(0, self.is_speaker_on, duration);
+        self.recorder_speaker.drive(0, self.is_recorder_speaker_on, duration);
         self.last_speaker_edge = self.elapsed_edges;
     }
 }
