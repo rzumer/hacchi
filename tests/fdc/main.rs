@@ -451,6 +451,26 @@ fn seek() {
     assert_eq!(0, system.drives.0[0].cylinder());
 }
 
+/// Sense Interrupt Status reports the drives one at a time. INT comes back after it if the end of a seek is left, but
+/// not for a change of READY (トランジスタ技術 SPECIAL No.11, 1988, p. 54).
+#[test]
+fn pending_interrupts() {
+    let mut system = System::new();
+    system.drives.0[1].insert(disk());
+    system.drives.0[1].set_motor(true);
+    system.ready();
+    assert!(!system.fdc.int());
+    system.command(&[0x08]);
+    assert_eq!(vec![0xC1, 0], system.result());
+
+    // Both seeks end in the same polling.
+    system.command(&[0x0F, 0x00, 5, 0x0F, 0x01, 5]);
+    assert_eq!(vec![0x20, 5], system.sense_interrupt());
+    assert!(system.fdc.int());
+    assert_eq!(vec![0x21, 5], system.sense_interrupt());
+    assert!(!system.fdc.int());
+}
+
 /// A seek of 20 cylinders lasts as long at each step rate as Kevin Thacker measured on a CPC, in interrupts that come
 /// every 3.328 ms (`fdc_seek`, specify_srt), to one interrupt and to the cycle of 2.048 ms in which the first step
 /// comes.
