@@ -72,8 +72,8 @@
 //!   latch will change" (p. 18).
 //!
 //! The NEC µPD8255, which came before the µPD8255A, takes data on the falling edge of WR instead of the rising one
-//! (NEC 1980, p. 370). It is not emulated, and neither are the delays of the outputs, which are only documented as
-//! maximums.
+//! (NEC 1980, p. 370). It is not emulated, as NEC's expansion units have a µPD8255AC-5 (月刊マイコン, May 1981, p. 128,
+//! and June 1981, p. 127). Neither are the delays of the outputs, which are only documented as maximums.
 
 /// A port of the chip.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,7 +146,9 @@ pub struct I8255 {
     mode: u8,
     /// The output latches of the ports.
     latches: [u8; 3],
-    /// The input latches of ports A and B, which strobes load in modes 1 and 2.
+    /// The input latches of ports A and B, which strobes load in modes 1 and 2. The documents give port B a single
+    /// latch for inputs and outputs (Intel, p. 1-54, and NEC 1980, p. 368), so a write to it in mode 1 may replace an
+    /// input, which is not emulated.
     input_latches: [u8; 2],
     /// The levels that the peripherals drive on the pins of the ports.
     pins: [u8; 3],

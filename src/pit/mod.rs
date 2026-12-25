@@ -19,10 +19,12 @@
 //! - A count of 1 makes a square wave of 10001h cycles, as Oki says (p. 311): the first cycle of a half period takes 1
 //!   or 3 from it, as from any odd count, and the counter goes past 0. The older versions are assumed to do the same,
 //!   although MAME has 10000h cycles after an experiment on a chip that it does not name. Oki also says that the rate
-//!   generator cannot count 1, and its output stays high here.
+//!   generator cannot count 1. Its output stays high here, whereas MAME counts 2 according to the same experiment.
 //! - The first of the two bytes of a count has no effect until the second one is written, except in the modes that
 //!   software triggers. It stops the counter in mode 0 (p. 1-310), and in mode 4 according to NEC, which says that
 //!   counting is inhibited while new data is loaded (p. 607). It has no effect in mode 4 of the later 8254 (p. 1-327).
+//! - In modes 1 and 5, the counter stays at 0 until the gate rises. On Balsom's chip, it counts down from a small
+//!   undefined value once a count is written, which can end in a strobe in mode 5.
 //! - The digits of a decimal count that are above 9 count down like the others, as in Balsom's tests, so FFFF lasts for
 //!   16,665 cycles.
 //! - Reading a counter while it runs, without latching its count first, gives its current value. The data sheet warns
@@ -168,6 +170,8 @@ impl Counter {
         self.is_loaded && (self.sampled_gate || !is_gated) && !is_stopped
     }
 
+    /// Sets the mode. This clears the count, as in Balsom's tests and according to Oki (p. 310), and is assumed to
+    /// clear the count register, a latched count and a half-written count as well.
     fn set_mode(&mut self, control: u8) {
         *self = Self {
             mode: control.into(),
