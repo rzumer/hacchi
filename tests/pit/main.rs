@@ -36,6 +36,16 @@ fn read_count(timer: &mut I8253) -> u16 {
     u16::from_le_bytes([(); 2].map(|()| timer.read(0).unwrap()))
 }
 
+/// A counter ignores the counts that software writes before it sets the mode.
+#[test]
+fn missing_mode() {
+    let mut timer = I8253::default();
+    timer.set_gate(0, true);
+    write_count(&mut timer, 2);
+    assert_eq!("LLLLLL", outputs(&mut timer, 6));
+    assert_eq!(0, read_count(&mut timer));
+}
+
 /// The first cycle loads the count, and the output rises after as many cycles as the count (p. 1-312). The gate
 /// suspends the counter.
 #[test]
