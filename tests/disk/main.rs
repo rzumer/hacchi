@@ -211,6 +211,17 @@ fn sector_gaps() {
     }
 }
 
+/// The data field of a sector has the size that its size code gives, which is the same from 8 up.
+#[test]
+fn sector_sizes() {
+    for (n, size) in [(0x00, 128), (0x07, 16384), (0x08, 32768), (0xFF, 32768)] {
+        let mut sectors = numbered_sectors(Density::Mfm, 1, 0);
+        sectors[0].id.n = n;
+        let read = Track::new(Density::Mfm, &sectors).sectors();
+        assert_eq!(size, read[0].data.as_ref().unwrap().0.len());
+    }
+}
+
 /// Returns an MFM track of a copy-protected disk, with sectors of 1024 bytes from 1 to 5. The last one goes on over the
 /// index hole into the first one. The second one has sectors 6 and 7 of 256 bytes in its data, and sector 6 is cut by
 /// sector 7. All of these start a number of cells away from the bytes of the sectors that they are in.
