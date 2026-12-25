@@ -1117,8 +1117,7 @@ fn format() {
     system.command(&[0x4D, 0x00, 0x01, 0x10, 0x33, 0xE5]);
     let ids: Vec<u8> = (1..=16).flat_map(|r| [0, 0, r, 1]).collect();
     system.write_execution(&ids, false);
-    let result = system.result();
-    assert_eq!(&[0x00, 0x00, 0x00], &result[..3]);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 16, 1], system.result());
 
     // The first byte is at the index hole, and the index address mark comes after 92 bytes.
     let track = system.drives.0[0].track(0).unwrap();
@@ -1130,6 +1129,29 @@ fn format() {
         (1..=16).collect::<Vec<u8>>(),
         sectors.iter().map(|sector| sector.id.r).collect::<Vec<_>>()
     );
+}
+
+/// After a format, C is as the last command left it, H is the number of blocks of 128 bytes in a sector, and R the
+/// number of sectors, even after an overrun, which a missing last byte does not cause (Kevin Thacker, `fdctest3`,
+/// format_sc_all, format_filler_all, format_norm_8k and format_overrun).
+#[test]
+fn format_result() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x0F, 0x00, 3]);
+    system.sense_interrupt();
+    system.command(&[0x4A, 0x00]);
+    assert_eq!(3, system.result()[3]);
+    for (n, sectors, count, result) in [
+        (1, 16, 64, [0x00, 0x00, 0x00, 3, 0x02, 16, 1]),
+        (6, 1, 4, [0x00, 0x00, 0x00, 3, 0x40, 1, 6]),
+        (2, 9, 35, [0x00, 0x00, 0x00, 3, 0x04, 9, 2]),
+        (2, 9, 34, [0x40, 0x10, 0x00, 3, 0x04, 9, 2]),
+    ] {
+        system.command(&[0x4D, 0x00, n, sectors, 0x33, 0xE5]);
+        system.write_execution(&vec![0; count], false);
+        assert_eq!(result, *system.result(), "{count} bytes for {sectors} sectors");
+    }
 }
 
 /// Read ID gives the first ID field that passes under the head.
