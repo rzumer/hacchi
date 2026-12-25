@@ -11,13 +11,10 @@
 //!   The FD-55 counts the two pulses from half its full speed, and is ready within 800 ms (p. 120), which is before the
 //!   firmware uses it.
 //! - The index pulse lasts 2 ms, from the edge of the hole.
-//! - The head stops at cylinder 0. Inward, the head of a drive with one side stops at track 34, the last of the 35
-//!   that NEC gives and that DISK BASIC allocates (PC-8001mkII User's Manual, table 8.5), as a drive of the time
-//!   could have a stop that kept its head within 35 tracks, which a user removed to use 40 (I/O, September 1985,
-//!   p. 195). That of a drive with two sides stops at cylinder 41, two beyond the last one of a 2D disk. No document
-//!   gives the inner stop of these drives, but TEAC's next drive lets its head step several tracks past the last one,
-//!   until it stops short of the edge of the window of the disk (FD-55 Maintenance Manual, 1983, p. 306), taken here
-//!   as two.
+//! - The head stops at cylinder 0. Inward, it can go past the last track, until it stops short of the edge of the
+//!   window of the disk (FD-50, p. 66; FD-55 Maintenance Manual, 1983, p. 306). TEAC does not say how far that is,
+//!   which is taken to be two cylinders beyond the 40 that all these drives have. NEC only gives 35 for those with one
+//!   side, but the firmware of the PC-8031BE-1W formats 40 (<https://gitlab.com/retroabandon/pc8001-re>).
 
 use super::{Density, Disk, Track, TrackByte, BYTE_CELLS, ROTATION_SPEED};
 
@@ -25,6 +22,8 @@ use super::{Density, Disk, Track, TrackByte, BYTE_CELLS, ROTATION_SPEED};
 const INDEX_PULSE_MS: u64 = 2;
 /// The number of index pulses after which the drive becomes ready.
 const READY_PULSES: u8 = 2;
+/// The last cylinder that the head can reach, two beyond the last one of a disk.
+const LAST_CYLINDER: u8 = 41;
 
 /// A floppy disk drive, which advances on the edges of a clock of the given frequency.
 #[derive(Clone, Debug)]
@@ -126,20 +125,10 @@ impl Drive {
     /// Moves the head by a cylinder, towards the center of the disk if `is_inward`.
     pub fn step(&mut self, is_inward: bool) {
         self.cylinder = if is_inward {
-            (self.cylinder + 1).min(self.last_cylinder())
+            (self.cylinder + 1).min(LAST_CYLINDER)
         } else {
             self.cylinder.saturating_sub(1)
         };
-    }
-
-    /// Returns the number of the last cylinder that the head can reach: 34 with one side and 41 with two (see the
-    /// module documentation).
-    fn last_cylinder(&self) -> u8 {
-        if self.heads == 1 {
-            34
-        } else {
-            41
-        }
     }
 
     pub fn cylinder(&self) -> u8 {

@@ -273,23 +273,18 @@ fn drive_weak_cells() {
 
 #[test]
 fn drive_head() {
-    let mut drive = Drive::new(1_000_000, 2);
-    assert!(drive.is_track_0());
-    drive.step(false);
-    assert_eq!(0, drive.cylinder());
-    for _ in 0..50 {
-        drive.step(true);
+    for heads in [1, 2] {
+        let mut drive = Drive::new(1_000_000, heads);
+        assert!(drive.is_track_0());
+        drive.step(false);
+        assert_eq!(0, drive.cylinder());
+        for _ in 0..50 {
+            drive.step(true);
+        }
+        assert_eq!(41, drive.cylinder());
+        drive.step(false);
+        assert_eq!(40, drive.cylinder());
     }
-    assert_eq!(41, drive.cylinder());
-    drive.step(false);
-    assert_eq!(40, drive.cylinder());
-
-    // The head of a drive with one side stops at the last of its 35 tracks.
-    let mut drive = Drive::new(1_000_000, 1);
-    for _ in 0..50 {
-        drive.step(true);
-    }
-    assert_eq!(34, drive.cylinder());
 }
 
 #[test]
