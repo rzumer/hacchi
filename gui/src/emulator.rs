@@ -735,6 +735,14 @@ impl Emulator {
             machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
         let tape_samples = machine.pc8001.recorder_speaker().take_samples();
         let pulses = machine.pc8001.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
+        if let (Some(sounds), Some(unit)) = (&mut self.drive_sounds, machine.pc8001.disk_unit()) {
+            if self.is_muted || self.drive_volume == 0 {
+                sounds.skip(unit);
+            } else {
+                let volume = f32::from(self.drive_volume) / 100.0;
+                sounds.add(unit, &pulses, volume, &mut samples);
+            }
+        }
         machine.speed = 1.0;
         if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
             let pcg_volume = f32::from(self.pcg_volume) / 100.0;
@@ -749,14 +757,6 @@ impl Emulator {
                     if let Some(printer) = machine.printer(port) {
                         sound.add(printer, volume, &mut samples);
                     }
-                }
-            }
-            if self.drive_volume > 0 {
-                let volume = f32::from(self.drive_volume) / 100.0;
-                if let (Some(sounds), Some(unit)) =
-                    (&mut self.drive_sounds, machine.pc8001.disk_unit())
-                {
-                    sounds.add(unit, &pulses, volume, &mut samples);
                 }
             }
             if self.tape_volume > 0 {
