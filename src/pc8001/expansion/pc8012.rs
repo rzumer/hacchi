@@ -4,13 +4,16 @@
 //! - Both have the port for a mini disk unit, a socket for a 2716 PROM of 2 KB, and an interrupt controller with a
 //!   real-time interrupt every 1.67 ms.
 //!
-//! The PROM takes the place of the ROM of the PC-8001 at 0000-07FF when bit 0 of port E7 enables it (月刊マイコン, June
-//! 1981, pp. 126 and 127, which calls this mode 1, and mode 0 the one with the ROM). The bit is 0 to enable it, and 1
-//! to give the ROM back, according to the list of ports on Enri's page on the PC-8001. The page on the PC-8012 has it
-//! the other way round, but two programs agree with the list, as they write 1 to port E7 and go on with the ROM in
-//! place: the loader of NEC's CP/M 2.2 for the PC-8001A, and one that copies N-BASIC to the RAM of a PC-8012-02
-//! (パソコンPCシリーズ 8001・6001 ハンドブック, p. 77). The PROM gives way to the RAM of a card, whose ROMKILL signal
-//! turns it off (Enri). The following is assumed:
+//! The PROM is at 0000-07FF when bit 0 of port E7 enables it (月刊マイコン, June 1981, pp. 126 and 127, which calls this
+//! mode 1, and mode 0 the one with the ROM). The first ROM of the PC-8001 is then disabled as a whole, at 0000-1FFF
+//! (堀口勉 of NEC, "PC-8001用拡張ユニットPC-8012の概要と使い方", インターフェース, September 1980, pp. 134-135, read in
+//! the excerpts of the National Diet Library).
+//!
+//! The bit is 0 to enable it, and 1 to give the ROM back, according to the list of ports on Enri's page on the PC-8001.
+//! The page on the PC-8012 has it the other way round, but two programs agree with the list, as they write 1 to port
+//! E7 and go on with the ROM in place: the loader of NEC's CP/M 2.2 for the PC-8001A, and one that copies N-BASIC to
+//! the RAM of a PC-8012-02 (パソコンPCシリーズ 8001・6001 ハンドブック, p. 77). The PROM gives way to the RAM of a card,
+//! whose ROMKILL signal turns it off (Enri). The following is assumed:
 //! - Power-on and a reset enable the PROM if its socket has one. According to the magazine, a switch chooses the mode
 //!   then. It is taken to be the jumper CN2, which Enri relates to the PROM, as the board has no other switch, and its
 //!   other jumpers concern interrupts (see [`super::interrupts`]). A PC-8012A with an empty socket and CN2 on pins 1
@@ -19,9 +22,8 @@
 //!   other position, on pins 2 and 3, is then the one that enables the PROM. Enri's page on the PC-8012 has this the
 //!   other way round as well. The jumper is taken to be set for what the socket holds, as a PROM at the address where
 //!   the CPU starts is there to start the machine.
-//! - The ROM of the PC-8001 stays at 0800-1FFF, as the memory map of the magazine has nothing else there, though the
-//!   signal that disables it (ROMDS0) acts on the whole of 0000-1FFF. The unit is taken to drive it for the addresses
-//!   of the PROM only.
+//! - The bus floats at 0800-1FFF while the PROM is enabled, as the memory map of the magazine has the PROM at 0000-07FF
+//!   only. No source says whether it repeats up to 1FFF.
 //!
 //! Of the cards, only those that add RAM are emulated (see [`super::ram_card`]). The interrupt controller is as well
 //! (see [`super::interrupts`]).
@@ -32,7 +34,7 @@
 
 use super::interrupts::InterruptController;
 use super::ram_card::{RamCard, RamCards};
-use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
+use super::{BusInputs, BusOutputs, Device, DiskPort};
 use crate::pc8001::ROM_SOCKETS;
 
 /// The port that enables the PROM.
@@ -77,11 +79,10 @@ impl Device for Pc8012 {
         }
 
         let mut rom_disable = [is_rom_killed; ROM_SOCKETS];
-        let address = usize::from(bus.cpu.address);
-        if self.is_prom_enabled && !is_rom_killed && address < PROM_SIZE {
+        if self.is_prom_enabled && !is_rom_killed {
             rom_disable[0] = true;
             if bus.cpu.mreq && bus.cpu.rd {
-                data = self.prom.get(address).copied();
+                data = self.prom.get(usize::from(bus.cpu.address)).copied();
             }
         }
         let (vector, int) = self.interrupts.clock_edge(bus, previous, 0);
