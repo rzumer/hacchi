@@ -248,9 +248,8 @@ impl Counter {
         // The pulse of a strobe is over, whether or not the counter goes on.
         self.output |= self.is_over
             && matches!(self.mode, Mode::SoftwareTriggeredStrobe | Mode::HardwareTriggeredStrobe);
-        if let Some(count) = self.initial_count.filter(|_| self.is_loading) {
-            self.count = count;
-            self.is_loading = false;
+        if std::mem::take(&mut self.is_loading) {
+            self.count = self.initial_count.unwrap_or_default();
             self.is_loaded = true;
             self.is_over = false;
             self.output &= self.mode != Mode::OneShot;
