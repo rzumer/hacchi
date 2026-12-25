@@ -765,32 +765,27 @@ impl Core {
 
     pub(super) fn daa(&mut self) {
         let current_value = self.registers[A];
-        let mut new_value = current_value;
+        let carry = current_value > 0x99 || self.registers.flag(Flag::CARRY);
 
-        let subtract = self.registers.flag(Flag::SUBTRACT);
-
+        let mut correction = 0x00;
         if current_value & 0x0F > 0x09 || self.registers.flag(Flag::HALF_CARRY) {
-            new_value =
-                if subtract { new_value.wrapping_sub(0x06) } else { new_value.wrapping_add(0x06) };
+            correction |= 0x06;
         }
-
-        if current_value > 0x99 || self.registers.flag(Flag::CARRY) {
-            new_value =
-                if subtract { new_value.wrapping_sub(0x60) } else { new_value.wrapping_add(0x60) };
+        if carry {
+            correction |= 0x60;
         }
+        let new_value = if self.registers.flag(Flag::SUBTRACT) {
+            current_value.wrapping_sub(correction)
+        } else {
+            current_value.wrapping_add(correction)
+        };
+        self.registers[A] = new_value;
 
-        // set the carry flag if needed, but do not clear it otherwise
-        if current_value > 0x99 {
-            self.registers.set_flag(Flag::CARRY, true);
-        }
-
+        self.registers.set_flag(Flag::CARRY, carry);
         self.registers.set_flag(
             Flag::HALF_CARRY,
             (current_value ^ new_value) & (Flag::HALF_CARRY as u8) != 0,
         );
-
-        self.registers[A] = new_value;
-
         self.set_sign_flag(new_value);
         self.set_zero_flag(new_value);
         self.set_parity_flag(new_value);
