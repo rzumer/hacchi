@@ -15,10 +15,8 @@ pub(crate) mod array {
     pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
         deserializer: D,
     ) -> Result<[T; N], D::Error> {
-        let items = Vec::<T>::deserialize(deserializer)?;
-        let length = items.len();
-        items
+        Vec::deserialize(deserializer)?
             .try_into()
-            .map_err(|_| D::Error::invalid_length(length, &"an array of another length"))
+            .map_err(|_| D::Error::custom("an array has the wrong length"))
     }
 }
