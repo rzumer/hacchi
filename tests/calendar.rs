@@ -31,12 +31,9 @@ fn time(month: u8, date: u8, day_of_week: u8, hour: u8, minute: u8, second: u8) 
     Time { second, minute, hour, date, day_of_week, month }
 }
 
-/// Returns a chip that left the test mode in which it is powered on, as software makes it do first.
+/// Returns a chip that has left the test mode in which it is powered on.
 fn chip_with_time(time: Time) -> Upd1990 {
-    let mut chip = Upd1990::default();
-    for strobe in [false, true, false] {
-        chip.set_inputs(Inputs { command: TP_64_HZ, strobe, ..INPUTS });
-    }
+    let mut chip = Upd1990::with_battery();
     chip.set_inputs(INPUTS);
     chip.set_time(time);
     chip
