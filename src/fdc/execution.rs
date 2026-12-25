@@ -582,8 +582,10 @@ impl Upd765a {
                 return true;
             }
             _ if !is_match => {
-                // A sector with the right number on another cylinder is noted (1982, p. 476).
-                if id[2] == execution.id[2] && id[0] != execution.id[0] {
+                // A sector of another cylinder sets WC, or BC if this cylinder is FF (1982, p. 476). NEC gives no
+                // condition on its number, and real machines were only measured with the one that is looked for (Kevin
+                // Thacker, `fdc_write`, d_wc and d_bc).
+                if id[0] != execution.id[0] {
                     execution.st2 |= if id[0] == 0xFF { st2::BC } else { st2::WC };
                 }
             }

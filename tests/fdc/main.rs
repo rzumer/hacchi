@@ -612,6 +612,22 @@ fn sector_not_found() {
     assert!(milliseconds > 200.0 && milliseconds < 450.0, "{milliseconds} ms");
 }
 
+/// The sectors of another cylinder than the one that is looked for set WC, or BC if they give cylinder FF (Kevin
+/// Thacker, `fdc_write`, d_wc and d_bc), whatever their numbers are (1982 catalog, p. 476).
+#[test]
+fn wrong_cylinder() {
+    for (cylinder, st2) in [(0, 0x00), (3, 0x10), (0xFF, 0x02)] {
+        let mut sector = sector(1, 1);
+        sector.id.c = cylinder;
+        let mut system = System::with_track(&[sector]);
+        for r in [1, 2] {
+            // The head does not match either.
+            system.command(&[0x46, 0x00, 0, 1, r, 1, r, 0x20, 0xFF]);
+            assert_eq!(vec![0x40, 0x04, st2, 0, 1, r, 1], system.result());
+        }
+    }
+}
+
 /// Read A Track reads the sectors in the order in which they come after the index hole, and counts them in R from 1,
 /// over several turns if EOT asks for it. ND is set unless their numbers are the same (Kevin Thacker, `fdctest3`,
 /// read_track_eot).
