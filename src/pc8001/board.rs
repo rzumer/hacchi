@@ -159,8 +159,8 @@ impl Board {
     /// Returns a board that was just powered on, with the given contents in its ROM sockets and in its character
     /// generator.
     ///
-    /// The contents of memory and the state of the output latches, which are not reset, are unknown on a real machine
-    /// until they are first written to. They start out as zeros here.
+    /// The contents of memory and the state of the output latches that a reset does not clear are unknown on a real
+    /// machine until they are first written to. They start out as zeros here.
     pub fn new(
         roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS],
         characters: &[u8; CHARACTER_ROM_SIZE],
@@ -408,7 +408,12 @@ impl Board {
     }
 
     /// Updates the reset circuit, and the peripherals that it is connected to. The CRT controller does not have
-    /// a reset input, and the output latches do not make use of theirs.
+    /// a reset input. The PC-8001 does not reset its output latches either: those of port 10 have no clear input, and
+    /// those of ports 30 and 40 have theirs pulled up (p. 4).
+    ///
+    /// On the PC-8001mkII, the reset clears the latches of ports 10 and 40 (PS, IC15 and IC16). That of port 30 keeps
+    /// its value, as its clear input is on another line (IC43). PS does not show where this line comes from, but it is
+    /// a pull-up on the PC-8801mkII (TK2 p. 312).
     fn update_reset(&mut self, is_fetch_starting: bool) {
         self.reset.clock_edge(is_fetch_starting);
 
@@ -416,6 +421,11 @@ impl Board {
             self.dmac.reset();
             self.serial.usart.reset();
             self.is_printer_waiting = false;
+            if self.mk2.is_some() && (self.printer_data, self.control) != (0, 0) {
+                (self.printer_data, self.control) = (0, 0);
+                self.update_calendar();
+                self.update_video();
+            }
             self.update_printer();
         }
     }
@@ -461,11 +471,12 @@ impl Board {
 
     /// Applies the effects of an I/O write cycle.
     ///
-    /// Most peripherals take the data at the end of the write signal. Only port 10 is made of transparent latches, which
-    /// follow the data bus for as long as it is active.
+    /// Most peripherals take the data at the end of the write signal. Only port 10 of the PC-8001 is made of
+    /// transparent latches, which follow the data bus for as long as it is active.
     fn write_port(&mut self, previous: &CpuOutputs) {
+        let is_mk2 = self.mk2.is_some();
         if self.cpu.is_io_write() {
-            if Port::new(self.cpu.port(), self.mk2.is_some()) == Port::PrinterData {
+            if !is_mk2 && Port::new(self.cpu.port(), is_mk2) == Port::PrinterData {
                 self.printer_data = self.cpu.data;
                 self.update_calendar();
             }
@@ -484,9 +495,13 @@ impl Board {
             );
             mk2.write_port(address, data);
         }
-        match Port::new(address, self.mk2.is_some()) {
+        match Port::new(address, is_mk2) {
+            Port::PrinterData => {
+                self.printer_data = data;
+                self.update_calendar();
+            }
             Port::Usart => self.serial.usart.write(address, data),
-            Port::Settings if self.mk2.is_some() && address & 1 != 0 => {}
+            Port::Settings if is_mk2 && address & 1 != 0 => {}
             Port::Settings => {
                 self.settings = data;
                 self.serial.set_settings(data);
@@ -500,7 +515,7 @@ impl Board {
             }
             Port::Crtc => self.crtc.write(address, data),
             Port::Dmac => self.dmac.write(address, data),
-            Port::Keyboard | Port::PrinterData | Port::Expansion => {}
+            Port::Keyboard | Port::Expansion => {}
         }
     }
 

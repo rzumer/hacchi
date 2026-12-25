@@ -34,6 +34,8 @@
 //! Not emulated: the other cards, and the general-purpose connector, which nothing is connected to.
 //!
 //! The sources leave out the following, which is assumed:
+//! - The reset signal has the timing of that of the PC-8001 (see [`super::reset`]), although a gate array makes it from
+//!   the button (PS, IC23).
 //! - A reset selects the ROM in place of the RAM (K2 p. 199), and the main RAM, where the ROM puts its stack without
 //!   writing to port 5F first. It also disables the interrupts of port E6. The RAM at 0000-7FFF can be written after
 //!   it, as NEC describes this RAM as bank 0 of a PC-8012-02 (UM p. 12-3), which has that state (see
