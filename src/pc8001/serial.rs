@@ -63,8 +63,7 @@ enum Channel {
     /// from the connector (PC-8801 N88-BASIC 解析マニュアル, p. 248), but the connector of the PC-8001mkII has no pin for
     /// one (User's Manual, p. 13-7).
     Connector,
-    /// 11 on the PC-8001: nothing. The inputs of the selectors are left floating, so the data is high and the clocks do
-    /// not run.
+    /// 11 on the PC-8001: nothing. The inputs of the selectors are left floating, so the data and the clocks are high.
     Unused,
 }
 
@@ -117,6 +116,8 @@ pub(super) struct SerialInterface {
     /// Bit 3 of port 30, which closes the relay that lets the motor of the recorder run (RL1).
     is_motor_on: bool,
 
+    /// The outputs of the divider that makes the clocks (IC87).
+    divider: u8,
     /// The signal sent to the cassette recorder, which is the output of the modulator (IC82).
     tape_output: bool,
     /// The signal that comes from the cassette recorder, once a comparator has made it digital (IC75).
@@ -150,6 +151,7 @@ impl SerialInterface {
             channel: Channel::Cassette(CassetteRate::Baud600),
             is_carrier_inhibited: false,
             is_motor_on: false,
+            divider: 0,
             tape_output: false,
             tape_input: false,
             interval: 0,
@@ -212,7 +214,7 @@ impl SerialInterface {
         self.is_carrier_inhibited = settings & 1 << 2 != 0;
         self.is_motor_on = settings & 1 << 3 != 0;
 
-        let was_receiver_clock_high = self.receiver_clock();
+        let clocks = self.clocks();
         self.channel = match (settings >> 4 & 0b11, self.is_mk2) {
             (0b00, _) => Channel::Cassette(CassetteRate::Baud600),
             (0b01, false) => Channel::Cassette(CassetteRate::Baud300),
@@ -220,7 +222,7 @@ impl SerialInterface {
             (0b11, false) => Channel::Unused,
             _ => Channel::Connector,
         };
-        self.update_receiver_clock(was_receiver_clock_high);
+        self.update_clocks(clocks);
         self.update_modem_inputs();
     }
 
@@ -231,22 +233,9 @@ impl SerialInterface {
 
         // The modulator samples the data on the same edge as the USART changes it, at the end of a bit.
         let was_marking = self.usart.txd();
-        let is_connector = self.channel == Channel::Connector;
-        match self.transmitter_clock().and_then(edge) {
-            Some(true) => {
-                self.usart.txc_rising_edge();
-                if is_connector {
-                    self.usart.rxc_rising_edge(self.received_data());
-                }
-            }
-            Some(false) => {
-                self.usart.txc_falling_edge();
-                if is_connector {
-                    self.usart.rxc_falling_edge(false);
-                }
-            }
-            None => {}
-        }
+        let clocks = self.clocks();
+        self.divider = value as u8;
+        self.update_clocks(clocks);
         // The connector has its own clock, whatever the USART is connected to.
         if let Some(is_rising) = edge(self.connector_rate as u32) {
             let outputs = self.connector_outputs();
@@ -298,7 +287,7 @@ impl SerialInterface {
     /// 4 periods of 76.8 kHz at 600 baud. This makes 16 periods of the clock per bit, in step with the signal and with
     /// the speed of the tape. On the PC-8001mkII, it changes every 8 periods, and each change is a pulse of the clock.
     fn set_interval(&mut self, interval: u8) {
-        let was_receiver_clock_high = self.receiver_clock();
+        let clocks = self.clocks();
         let changes = self.interval ^ interval;
         self.interval = interval;
         match self.channel {
@@ -308,37 +297,35 @@ impl SerialInterface {
                     self.usart.rxc_falling_edge(false);
                 }
             }
-            _ => self.update_receiver_clock(was_receiver_clock_high),
+            _ => self.update_clocks(clocks),
         }
     }
 
-    /// Returns the output of the divider that clocks the transmitter, and the receiver of the serial connector.
-    fn transmitter_clock(&self) -> Option<u32> {
+    /// Returns the levels of the clocks of the transmitter and of the receiver. For the cassette interface of the
+    /// PC-8001mkII, the latter is low between its pulses.
+    fn clocks(&self) -> [bool; 2] {
+        let output = |bit: u32| self.divider >> bit & 1 != 0;
         match self.channel {
-            Channel::Cassette(rate) => Some(rate.transmitter_clock()),
+            Channel::Cassette(rate) => [
+                output(rate.transmitter_clock()),
+                !self.is_mk2 && self.interval >> rate.receiver_clock() & 1 != 0,
+            ],
             // The rates are in the order of the outputs of the divider.
-            Channel::Connector => Some(self.connector_rate as u32),
-            Channel::Unused => None,
+            Channel::Connector => [output(self.connector_rate as u32); 2],
+            Channel::Unused => [true; 2],
         }
     }
 
-    /// Returns the level of the clock of the receiver, which is low between the pulses of the PC-8001mkII.
-    ///
-    /// The serial connector uses the clock of the transmitter, which [`Self::set_divider`] handles. Its level is left
-    /// out here, so selecting the connector while the clock of the cassette interface is low always gives a rising
-    /// edge, whereas a real machine only has one if the clock of the transmitter is high.
-    fn receiver_clock(&self) -> bool {
-        match self.channel {
-            Channel::Cassette(rate) => {
-                !self.is_mk2 && self.interval & 1 << rate.receiver_clock() != 0
-            }
-            Channel::Connector | Channel::Unused => true,
+    /// Passes the edges of the clocks on to the USART, given the levels that they had. Selecting another channel makes
+    /// one if its clock is at another level, since nothing synchronizes the selectors.
+    fn update_clocks(&mut self, [was_txc_high, was_rxc_high]: [bool; 2]) {
+        let [is_txc_high, is_rxc_high] = self.clocks();
+        match (was_txc_high, is_txc_high) {
+            (false, true) => self.usart.txc_rising_edge(),
+            (true, false) => self.usart.txc_falling_edge(),
+            _ => {}
         }
-    }
-
-    /// Passes an edge of the clock of the receiver on to the USART, if there was one.
-    fn update_receiver_clock(&mut self, was_high: bool) {
-        match (was_high, self.receiver_clock()) {
+        match (was_rxc_high, is_rxc_high) {
             (false, true) => self.usart.rxc_rising_edge(self.received_data()),
             (true, false) => self.usart.rxc_falling_edge(false),
             _ => {}
@@ -372,5 +359,27 @@ impl SerialInterface {
 
     pub fn is_motor_on(&self) -> bool {
         self.is_motor_on
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A character starts on the first falling edge of the clock after it is written. Selecting another channel gives
+    /// this edge if the clock goes from high to low.
+    #[test]
+    fn clock_of_selected_channel() {
+        let mut interface = SerialInterface::new(false);
+        // The transmitter is enabled, with 8 bits without parity and a 0 to send.
+        for (address, data) in [(0x21, 0x4E), (0x21, 0x01), (0x20, 0x00)] {
+            interface.usart.write(address, data);
+        }
+        // The clock of the cassette interface at 600 baud rises, while that of the connector at 300 baud is low.
+        interface.set_divider(1 << 4);
+        assert!(interface.usart.txd());
+
+        interface.set_settings(0x20);
+        assert!(!interface.usart.txd());
     }
 }
