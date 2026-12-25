@@ -30,19 +30,21 @@ pub(super) enum Stage {
     Ending(u32),
 }
 
-/// A byte that a write records, or takes from the processor.
+/// A byte that a write records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) enum Output {
-    Byte(TrackByte),
-    /// A byte from the processor, which the field that is being written goes on with.
+    Byte(u8),
+    /// A byte with missing clock bits.
+    Mark(u8),
+    /// The first byte that the CRC of a field covers, which has missing clock bits too.
+    FieldStart(u8),
+    /// A byte from the processor.
     Processor,
+    /// The next byte of the CRC of the field.
+    Crc,
     /// The time of a byte, in which the track is left as it is.
     Skip,
-    /// The beginning of the bytes that the CRC covers.
-    CrcStart,
-    /// The first and the second byte of the CRC.
-    Crc(u8),
 }
 
 /// A command that reads or writes a track, in its execution phase.
@@ -104,6 +106,48 @@ impl Execution {
             (0, Density::Fm) => self.sector_size().min(self.parameters[2].into()),
             _ => self.sector_size(),
         }
+    }
+
+    /// Returns the bytes that Write Data records after an ID field: the rest of Gap 2 is left as it is, then the data
+    /// field follows from its sync bytes (roudoudou, episode 4), with a byte of Gap 3 after its CRC (Application Note
+    /// 8, fig. 8).
+    fn data_field_outputs(&self) -> Vec<Output> {
+        let is_deleted = self.command == Command::WriteDeletedData;
+        let mark = if is_deleted { mark::DELETED_DATA } else { mark::DATA };
+        let size = self.transfer_size();
+        let gap2 = if self.density == Density::Mfm { 22 } else { 11 };
+        let mut outputs = vec![Output::Skip; gap2];
+        outputs.extend(address_mark(self.density, mark));
+        outputs.extend(vec![Output::Processor; size]);
+        // Zeros fill the rest of the sector (Intel, 82077 data sheet, 1988, p. 7-51).
+        outputs.extend(vec![Output::Byte(0); self.sector_size() - size]);
+        outputs.extend([Output::Crc, Output::Crc, Output::Byte(gap_byte(self.density))]);
+        outputs
+    }
+
+    /// Returns the bytes of a track that Format records from the index (1984, p. 6-13).
+    fn format_outputs(&self) -> Vec<Output> {
+        let [sectors, gap3, filler] = self.parameters;
+        let sectors = if sectors == 0 { 256 } else { usize::from(sectors) };
+        let gap3 = if gap3 == 0 { 256 } else { usize::from(gap3) };
+        let gap = |count| vec![Output::Byte(gap_byte(self.density)); count];
+        let (gap4a, gap1, gap2) =
+            if self.density == Density::Mfm { (80, 50, 22) } else { (40, 26, 11) };
+
+        let mut outputs = gap(gap4a);
+        outputs.extend(address_mark(self.density, mark::INDEX));
+        outputs.extend(gap(gap1));
+        for _ in 0..sectors {
+            outputs.extend(address_mark(self.density, mark::ID));
+            outputs.extend([Output::Processor; 4]);
+            outputs.extend([Output::Crc; 2]);
+            outputs.extend(gap(gap2));
+            outputs.extend(address_mark(self.density, mark::DATA));
+            outputs.extend(vec![Output::Byte(filler); self.sector_size()]);
+            outputs.extend([Output::Crc; 2]);
+            outputs.extend(gap(gap3));
+        }
+        outputs
     }
 }
 
@@ -278,7 +322,7 @@ impl Upd765a {
     fn on_index(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
         match execution.stage {
             Stage::Index if execution.command == Command::Format => {
-                execution.stage = Stage::Writing { bytes: self.format_outputs(execution), done: 0 };
+                execution.stage = Stage::Writing { bytes: execution.format_outputs(), done: 0 };
                 // The first byte starts at the next cell.
                 execution.cell = BYTE_CELLS - 1;
             }
@@ -329,69 +373,72 @@ impl Upd765a {
             }
         }
         if execution.cell == 0 {
-            self.on_byte(execution, drives);
+            match execution.stage {
+                Stage::Writing { .. } => self.write_byte(execution, drives),
+                _ => self.read_byte(execution, drives),
+            }
+        }
+    }
+
+    /// Records the next byte of the list from the cell under the head on, and requests the one after it from the
+    /// processor in time.
+    fn write_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
+        let Stage::Writing { bytes, done } = &mut execution.stage else { return };
+        let output = match bytes.get(*done) {
+            Some(&output) => output,
+            // Format fills the rest of the track until the index pulse. If its sectors go past it, they are still all
+            // written (Kevin Thacker, `fdctest3`, format_mfm_sc_all), and the command is taken to end after the last
+            // one, since this only overwrites a little of the gap at the beginning of the track (roudoudou, episode 4).
+            None if execution.command == Command::Format => {
+                if execution.index_pulses > 0 {
+                    return self.finish(execution, delay::RESULT);
+                }
+                Output::Byte(gap_byte(execution.density))
+            }
+            None => return self.next_sector(execution),
+        };
+        *done += 1;
+        let next = bytes.get(*done).copied();
+
+        let (value, is_mark) = match output {
+            Output::Byte(value) => (value, false),
+            Output::Mark(value) => (value, true),
+            Output::FieldStart(value) => {
+                execution.field.clear();
+                (value, true)
+            }
+            Output::Processor => {
+                // Zeros fill the rest of the sector after an overrun, as Intel says of the 82077 (data sheet, 1988,
+                // p. 7-40). If only the last byte is missing, which the controller does not notice, it is taken to
+                // record the last value of the register.
+                if execution.is_waiting && next == Some(Output::Processor) {
+                    self.overrun(execution);
+                    self.data = 0;
+                }
+                (self.data, false)
+            }
+            // The upper byte of the CRC comes first. The CRC that also covers this byte has the lower byte in its
+            // place.
+            Output::Crc => ((crc(execution.field.iter().copied()) >> 8) as u8, false),
+            Output::Skip => return,
+        };
+        execution.field.push(value);
+        let byte = TrackByte { value, is_mark };
+        drives.write(execution.unit, execution.head, execution.density, byte);
+
+        if next == Some(Output::Processor) {
+            if execution.has_ended {
+                // Zeros fill the rest of the field (1982, p. 471).
+                self.data = 0;
+            } else {
+                self.request(execution, false);
+            }
         }
     }
 
     /// Handles a byte whose first cell passes under the head.
-    fn on_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
+    fn read_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
         let (unit, head, density) = (execution.unit, execution.head, execution.density);
-        if let Stage::Writing { bytes, done } = &mut execution.stage {
-            let output = match bytes.get(*done) {
-                Some(&output) => output,
-                // Format fills the rest of the track until the index pulse. If its sectors go past it, they are still
-                // all written (Kevin Thacker, `fdctest3`, format_mfm_sc_all), and the command is taken to end after the
-                // last one, since this only overwrites a little of the gap at the beginning of the track (roudoudou,
-                // episode 4).
-                None if execution.command == Command::Format => {
-                    if execution.index_pulses > 0 {
-                        return self.finish(execution, delay::RESULT);
-                    }
-                    Output::Byte(gap_byte(density))
-                }
-                None => return self.next_sector(execution),
-            };
-            *done += 1;
-            let next = bytes.get(*done).copied();
-            match output {
-                Output::Byte(byte) => {
-                    execution.field.push(byte.value);
-                    drives.write(unit, head, density, byte);
-                }
-                Output::Processor => {
-                    // Zeros fill the rest of the sector after an overrun, as Intel says of the 82077 (data sheet, 1988,
-                    // p. 7-40). If only the last byte is missing, which the controller does not notice, it is taken to
-                    // record the last value of the register.
-                    if execution.is_waiting && next == Some(Output::Processor) {
-                        self.overrun(execution);
-                        self.data = 0;
-                    }
-                    let value = self.data;
-                    execution.field.push(value);
-                    drives.write(unit, head, density, TrackByte { value, is_mark: false });
-                }
-                Output::Skip => {}
-                Output::CrcStart => {
-                    execution.field.clear();
-                    return self.on_byte(execution, drives);
-                }
-                Output::Crc(index) => {
-                    let value =
-                        crc(execution.field.iter().copied()).to_be_bytes()[usize::from(index)];
-                    drives.write(unit, head, density, TrackByte { value, is_mark: false });
-                }
-            }
-            if next == Some(Output::Processor) {
-                if execution.has_ended {
-                    // Zeros fill the rest of the field (1982, p. 471).
-                    self.data = 0;
-                } else {
-                    self.request(execution, false);
-                }
-            }
-            return;
-        }
-
         let byte = drives.read(unit, head, density);
         let value = byte.map_or(0, |byte| byte.value);
         let is_sync = byte.is_some_and(|byte| byte.is_mark && byte.value == mark::MFM_SYNC);
@@ -576,7 +623,7 @@ impl Upd765a {
             command => {
                 execution.st2 &= !(st2::WC | st2::BC);
                 if command.is_write() {
-                    Stage::Writing { bytes: self.data_field_outputs(execution), done: 0 }
+                    Stage::Writing { bytes: execution.data_field_outputs(), done: 0 }
                 } else {
                     Stage::DataMark { bytes: 0, syncs: 0 }
                 }
@@ -691,70 +738,6 @@ impl Upd765a {
         execution.stage = Stage::IdMark(0);
     }
 
-    /// Returns the bytes that Write Data records after an ID field: the rest of Gap 2 is left as it is, then the data
-    /// field follows from its sync bytes (roudoudou, episode 4), with a byte of Gap 3 after its CRC (Application Note
-    /// 8, fig. 8).
-    fn data_field_outputs(&self, execution: &Execution) -> Vec<Output> {
-        let density = execution.density;
-        let mark = if execution.command == Command::WriteDeletedData {
-            mark::DELETED_DATA
-        } else {
-            mark::DATA
-        };
-        let size = execution.transfer_size();
-        let gap = if density == Density::Mfm { 22 } else { 11 };
-        let mut outputs = Vec::new();
-        outputs.extend(std::iter::repeat_n(Output::Skip, gap));
-        outputs.extend(sync_and_mark(density, mark));
-        outputs.extend(std::iter::repeat_n(Output::Processor, size));
-        // Zeros fill the rest of the sector (Intel, 82077 data sheet, 1988, p. 7-51).
-        let zero = Output::Byte(TrackByte { value: 0, is_mark: false });
-        outputs.extend(std::iter::repeat_n(zero, execution.sector_size() - size));
-        outputs.extend([Output::Crc(0), Output::Crc(1), Output::Byte(gap_byte(density))]);
-        outputs
-    }
-
-    /// Returns the bytes of a track that Format records from the index (1984, p. 6-13).
-    fn format_outputs(&self, execution: &Execution) -> Vec<Output> {
-        let density = execution.density;
-        let [sectors, gap3, filler] = execution.parameters;
-        let sectors = if sectors == 0 { 256 } else { usize::from(sectors) };
-        let gap3 = if gap3 == 0 { 256 } else { usize::from(gap3) };
-        let size = execution.sector_size();
-        let gap = |count: usize| std::iter::repeat_n(Output::Byte(gap_byte(density)), count);
-        let (gap4a, gap1, gap2) = if density == Density::Mfm { (80, 50, 22) } else { (40, 26, 11) };
-
-        let mut outputs: Vec<Output> = gap(gap4a).collect();
-        let sync = if density == Density::Mfm { 12 } else { 6 };
-        outputs.extend(std::iter::repeat_n(
-            Output::Byte(TrackByte { value: 0, is_mark: false }),
-            sync,
-        ));
-        if density == Density::Mfm {
-            outputs.extend(
-                [Output::Byte(TrackByte { value: mark::MFM_INDEX_SYNC, is_mark: true }); 3],
-            );
-            outputs.push(Output::Byte(TrackByte { value: mark::INDEX, is_mark: false }));
-        } else {
-            outputs.push(Output::Byte(TrackByte { value: mark::INDEX, is_mark: true }));
-        }
-        outputs.extend(gap(gap1));
-        for _ in 0..sectors {
-            outputs.extend(sync_and_mark(density, mark::ID));
-            outputs.extend([Output::Processor; 4]);
-            outputs.extend([Output::Crc(0), Output::Crc(1)]);
-            outputs.extend(gap(gap2));
-            outputs.extend(sync_and_mark(density, mark::DATA));
-            outputs.extend(std::iter::repeat_n(
-                Output::Byte(TrackByte { value: filler, is_mark: false }),
-                size,
-            ));
-            outputs.extend([Output::Crc(0), Output::Crc(1)]);
-            outputs.extend(gap(gap3));
-        }
-        outputs
-    }
-
     /// Ends the execution phase after the given number of clock periods.
     fn finish(&mut self, execution: &mut Execution, delay: u32) {
         execution.stage = Stage::Ending(delay);
@@ -773,26 +756,28 @@ impl Upd765a {
     }
 }
 
-/// Returns the byte that fills the gaps: 4E in MFM, FF in FM (1984, p. 6-13).
-fn gap_byte(density: Density) -> TrackByte {
-    TrackByte { value: if density == Density::Mfm { 0x4E } else { 0xFF }, is_mark: false }
+/// Returns the byte that fills the gaps (1984, p. 6-13).
+fn gap_byte(density: Density) -> u8 {
+    match density {
+        Density::Mfm => 0x4E,
+        Density::Fm => 0xFF,
+    }
 }
 
-/// Returns the sync bytes and an address mark, with the beginning of the bytes that its CRC covers.
-fn sync_and_mark(density: Density, address_mark: u8) -> Vec<Output> {
-    let zero = Output::Byte(TrackByte { value: 0, is_mark: false });
+/// Returns the bytes of an address mark, after the zeros that let the data separator synchronize.
+fn address_mark(density: Density, mark: u8) -> Vec<Output> {
     match density {
         Density::Mfm => {
-            let mut outputs = vec![zero; 12];
-            outputs.push(Output::CrcStart);
-            outputs.extend([Output::Byte(TrackByte { value: mark::MFM_SYNC, is_mark: true }); 3]);
-            outputs.push(Output::Byte(TrackByte { value: address_mark, is_mark: false }));
+            let is_index = mark == mark::INDEX;
+            let sync = if is_index { mark::MFM_INDEX_SYNC } else { mark::MFM_SYNC };
+            let mut outputs = vec![Output::Byte(0); 12];
+            outputs.extend([Output::FieldStart(sync), Output::Mark(sync), Output::Mark(sync)]);
+            outputs.push(Output::Byte(mark));
             outputs
         }
         Density::Fm => {
-            let mut outputs = vec![zero; 6];
-            outputs.push(Output::CrcStart);
-            outputs.push(Output::Byte(TrackByte { value: address_mark, is_mark: true }));
+            let mut outputs = vec![Output::Byte(0); 6];
+            outputs.push(Output::FieldStart(mark));
             outputs
         }
     }
