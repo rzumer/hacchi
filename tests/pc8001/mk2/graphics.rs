@@ -201,6 +201,27 @@ fn text_while_cpu_is_stopped() {
     }
 }
 
+/// Text at B300 comes from the main RAM, even while the graphics RAM takes its place for the CPU. It does not come from
+/// F300 as on the PC-8001.
+#[test]
+fn text_behind_graphics_ram() {
+    #[rustfmt::skip]
+    let mut program = vec![
+        0x21, 0x00, 0xF3,       // LD HL, 0xF300
+        0x11, 0x00, 0xB3,       // LD DE, 0xB300
+        0x01, 0xB8, 0x0B,       // LD BC, 25 * 120
+        0xED, 0xB0,             // LDIR
+        0xAF,                   // XOR A
+        0x32, 0x00, 0xF3,       // LD (0xF300), A
+    ];
+    program.extend([out(DMAC_CHANNEL_2_ADDRESS, 0x00), out(DMAC_CHANNEL_2_ADDRESS, 0xB3)].concat());
+    program.extend(out(GRAPHICS_RAM, 0));
+    program.push(HALT);
+    let machine =
+        display_then(MK2, &program, FORMAT_25_ROWS, COLUMNS_80 | MONOCHROME, &[SOLID], &[]);
+    assert_eq!("77777777", dots(&machine, LEFT_80_COLUMNS, TOP, 8));
+}
+
 /// N80-BASIC draws a circle and fills it, which sets as many dots as 川村清 counted on a real machine (PC-8001mkII
 /// 解析マニュアル II, p. 189).
 #[test]

@@ -461,16 +461,22 @@ impl Board {
     /// from C000-FFFF (あなたの知らないN-BASICの真実, N-BASICでのVRAMアドレスの移動). ROMs can be read as well, although the book says
     /// otherwise, since they only need the read signal and the address (IC28 and IC8, p. 4).
     ///
-    /// Transfers in the other direction are not possible, since the memory write output of the DMA controller is not
-    /// connected.
+    /// The PC-8001mkII has a single bank of 64 KB instead, which is read even while software selects the graphics RAM
+    /// (see [`super::mk2`]).
+    ///
+    /// Transfers in the other direction do nothing. The memory write output of the DMA controller is not connected on
+    /// the PC-8001 (p. 5). On the PC-8001mkII, it leads to the slots (PS, IC34), and is taken not to reach the RAM.
     fn transfer_byte(&mut self) {
         let outputs = self.dmac.outputs();
         if let Some(lower_address) = outputs.address.filter(|_| outputs.memr) {
-            let mut address = u16::from_be_bytes([self.dma_upper_address, lower_address]);
-            if self.mk2.is_none() && address >= 0x8000 {
-                address |= 0x4000;
-            }
-            self.crtc.write_dma(self.read_memory(address));
+            let address = u16::from_be_bytes([self.dma_upper_address, lower_address]);
+            let data = if address < 0x8000 {
+                self.read_memory(address)
+            } else {
+                let bank = if self.mk2.is_some() { 0x8000 } else { 0xC000 };
+                self.memory.read(address | bank).unwrap_or(FLOATING_BUS)
+            };
+            self.crtc.write_dma(data);
         }
     }
 
