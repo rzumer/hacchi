@@ -625,6 +625,31 @@ fn test_nmi_during_response(request_edge: usize, expected: bool) {
     assert_eq!(expected, cpu.nmi_ack);
 }
 
+/// Activates the NMI line right after the given clock edge of a reset that lasts for 10 edges.
+/// The edge detection is held in reset until the rising edge of the last clock cycle, so requests made before then
+/// are ignored, even if the line is still active. This is the case in simulations of the Visual 6502 project's netlist
+/// and of the model of Nuked-MD-FPGA.
+#[test_case(8, false; "before last rising edge")]
+#[test_case(9, true; "after last rising edge")]
+#[test_case(10, true; "after last falling edge")]
+fn test_nmi_during_reset(request_edge: usize, expected: bool) {
+    let mut edge = 0;
+    let mut cpu = System::default();
+    cpu.pins.reset.set(true);
+    cpu.bus.device = Box::new(move |pins| {
+        edge += 1;
+        pins.reset.set(edge < 6);
+        pins.nmi.set(edge >= request_edge);
+    });
+    cpu.step();
+    assert_eq!(10, cpu.bus.elapsed_edges);
+
+    // The first instruction is always executed.
+    cpu.step();
+    assert_eq!(0x0001, cpu.registers[RegisterPairType::PC]);
+    assert_eq!(expected, cpu.nmi_ack);
+}
+
 #[test]
 fn test_nmi_during_int_response() {
     let mut cpu = System::default();

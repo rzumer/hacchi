@@ -183,6 +183,11 @@ impl BusInterface {
     fn advance_reset(&self, pins: &PinSet, is_rising_edge: bool) -> bool {
         use MachineCycle::*;
 
+        // The NMI edge detection is held in reset until the rising edge of the last clock cycle of the reset.
+        if is_rising_edge && self.is_resetting() {
+            pins.nmi.reset();
+        }
+
         let (cycle, edge) = (self.cycle.get(), self.edge.get());
         let next_state = match self.reset_state.get() {
             // The RESET line has just been activated.
@@ -466,7 +471,7 @@ impl Core {
     /// Goes through a clock cycle of a reset.
     ///
     /// The first instruction is fetched two clock cycles after the RESET line is found to be inactive, as documented in
-    /// the Z80 CPU Product Specification. Requests on other lines are ignored in the meantime.
+    /// the Z80 CPU Product Specification. Requests on other lines are ignored up to the rising edge of the second one.
     pub(super) async fn run_reset_cycle(&mut self) {
         self.extend_machine_cycle(1).await;
 
@@ -479,8 +484,6 @@ impl Core {
         };
         self.bus.reset_state.set(next_state);
         self.bus.reset();
-        self.nmi = false;
-        self.pins.nmi.reset();
     }
 
     /// Requests a machine cycle, and waits until it is complete. Returns the last value read from the data bus.
