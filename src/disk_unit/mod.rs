@@ -203,14 +203,9 @@ impl Model {
     }
 }
 
-/// The bits of the latch of port F8, which is cleared on reset.
-mod drive_control {
-    /// The bit that turns on the motor of each drive. The second and the fourth drive share one.
-    pub const MOTORS: [u8; super::MAX_DRIVES] = [0x01, 0x02, 0x04, 0x02];
-    /// Write precompensation, for the inner cylinders, which has no effect on disk images: they hold cells without the
-    /// exact times of their pulses.
-    pub const PRECOMPENSATION: u8 = 0x08;
-}
+/// The bit of port F8 that turns on the motor of each drive. The second and the fourth drive share one. Bit 3 enables
+/// write precompensation, which has no effect here, since disk images do not give the exact times of pulses.
+const MOTORS: [u8; MAX_DRIVES] = [0x01, 0x02, 0x04, 0x02];
 
 /// The I/O ports. The board decodes A0 to A7, except A0 for port F8, which is therefore also port F9 (山内, p. 267).
 mod port {
@@ -323,8 +318,6 @@ pub struct Pc8031 {
     /// The number of clock cycles for which the lamp of each drive was lit since [`Self::take_lamp_levels`] was last
     /// called. It is lit while the disk controller selects the drive.
     lit_cycles: [u64; MAX_DRIVES],
-    /// The latch of port F8, which turns the motors on and enables write precompensation.
-    drive_control: u8,
     /// The latch of port F7, which drives the data lines of the printer.
     printer_data: u8,
     /// The flip-flop that drives /PSTB, set when the signal is active.
@@ -353,7 +346,6 @@ impl Pc8031 {
             fdc: Upd765a::default(),
             drives: UnitDrives { model, units, window: 0, time: 0, step_pulses: VecDeque::new() },
             lit_cycles: [0; MAX_DRIVES],
-            drive_control: 0,
             printer_data: 0,
             is_printer_strobe_active: false,
             is_printer_waiting: false,
@@ -394,11 +386,6 @@ impl Pc8031 {
     pub fn take_step_pulses(&mut self) -> Vec<StepPulse> {
         self.drives.time = 0;
         self.drives.step_pulses.drain(..).collect()
-    }
-
-    /// Returns whether write precompensation is enabled, which only matters for the magnetic flux on a real disk.
-    pub fn is_precompensation_enabled(&self) -> bool {
-        self.drive_control & drive_control::PRECOMPENSATION != 0
     }
 
     /// Connects a printer to the printer port, which the PC-80S31 lacks.
@@ -567,9 +554,8 @@ impl Pc8031 {
                 self.drives.window = value & 0x0F;
             }
             port::DRIVE_CONTROL..=0xF9 => {
-                self.drive_control = value & 0x0F;
-                for (index, drive) in self.drives.units.iter_mut().enumerate() {
-                    drive.set_motor(value & drive_control::MOTORS[index] != 0);
+                for (drive, motor) in self.drives.units.iter_mut().zip(MOTORS) {
+                    drive.set_motor(value & motor != 0);
                 }
             }
             port::FDC_DATA => self.fdc.write_data(value),
