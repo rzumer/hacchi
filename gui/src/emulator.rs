@@ -456,13 +456,14 @@ impl Emulator {
         }
     }
 
-    /// Saves the changes to the disks and the tape if writing has paused since the last check, or at once while the
-    /// machine is paused. The interface calls this regularly.
+    /// Saves the changes to the disks and the tape if writing has paused since the last check. The interface calls this
+    /// regularly.
     pub fn autosave(&mut self) {
         /// How long writing to a disk or a tape has to pause for its changes to be saved.
         const PAUSE: Duration = Duration::from_secs(1);
-        if self.last_autosave_check.elapsed() >= PAUSE {
-            self.save_changes(self.is_paused);
+        // The machine writes nothing while it is paused, so there is no need to wait.
+        if self.is_paused || self.last_autosave_check.elapsed() >= PAUSE {
+            self.save_changes(false);
         }
     }
 
@@ -811,6 +812,31 @@ mod tests {
 
     fn drive(emulator: &mut Emulator, index: usize) -> &mut Drive {
         emulator.disk_unit().unwrap().drive(index).unwrap()
+    }
+
+    /// Returns a track that has a sector full of the same byte.
+    fn track(value: u8) -> Track {
+        let sector = Sector {
+            id: Id { c: 0, h: 0, r: 1, n: 1 },
+            density: Density::Mfm,
+            is_deleted: false,
+            has_id_error: false,
+            data: Some((vec![value; 256], false)),
+        };
+        Track::new(Density::Mfm, &[sector])
+    }
+
+    /// Writes the whole first track of the disk in drive 1 again.
+    fn write(emulator: &mut Emulator, track: &Track) {
+        let drive = drive(emulator, 0);
+        drive.set_motor(true);
+        for _ in 0..drive.revolution() {
+            let position = drive.position(0, Density::Mfm).unwrap();
+            if position.is_multiple_of(BYTE_CELLS) {
+                drive.write(0, Density::Mfm, track.read(position));
+            }
+            drive.tick();
+        }
     }
 
     /// Each file that cannot be used has its own error, as has a disk without a drive.
@@ -1424,17 +1450,6 @@ mod tests {
     /// image that cannot be written.
     #[test]
     fn saved_changes() {
-        // A disk with a sector full of the same byte.
-        let track = |value| {
-            let sector = Sector {
-                id: Id { c: 0, h: 0, r: 1, n: 1 },
-                density: Density::Mfm,
-                is_deleted: false,
-                has_id_error: false,
-                data: Some((vec![value; 256], false)),
-            };
-            Track::new(Density::Mfm, &[sector])
-        };
         let mut disk = Disk::unformatted(84);
         disk.tracks[0] = Some(track(0x5A));
         let directory = tempdir().unwrap();
@@ -1444,19 +1459,8 @@ mod tests {
         emulator.open_disk(0, &path);
         assert_eq!(Some(track(0x5A)), drive(&mut emulator, 0).disk().unwrap().tracks[0]);
 
-        // The whole track is written again. The changes are not saved until the disk is ejected.
-        let write = |emulator: &mut Emulator, track: Track| {
-            let drive = drive(emulator, 0);
-            drive.set_motor(true);
-            for _ in 0..drive.revolution() {
-                let position = drive.position(0, Density::Mfm).unwrap();
-                if position.is_multiple_of(BYTE_CELLS) {
-                    drive.write(0, Density::Mfm, track.read(position));
-                }
-                drive.tick();
-            }
-        };
-        write(&mut emulator, track(0xA5));
+        // The changes are not saved until the disk is ejected.
+        write(&mut emulator, &track(0xA5));
         assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
         assert!(drive(&mut emulator, 0).is_modified());
         emulator.eject_disk(0);
@@ -1473,7 +1477,7 @@ mod tests {
         assert!(!drive(&mut emulator, 0).is_write_protected());
 
         // The machine is removed along with one of its ROM images. The drives are empty when it comes back.
-        write(&mut emulator, track(0x3C));
+        write(&mut emulator, &track(0x3C));
         let draft = emulator.settings_draft();
         let mut without_program = draft.clone();
         without_program.rom_paths[Kind::NBasic as usize].clear();
@@ -1493,5 +1497,34 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(&path, permissions).unwrap();
+    }
+
+    /// Changes are saved without waiting while the machine is paused, and the user is told once if they cannot be.
+    #[test]
+    fn paused_changes() {
+        let directory = tempdir().unwrap();
+        let mut disk = Disk::unformatted(84);
+        disk.tracks[0] = Some(track(0x5A));
+        let path = file(&directory, "disk.d88", &d88::write(&disk));
+        let mut emulator = emulator_with_disk_unit(&directory);
+        emulator.open_disk(0, &path);
+        emulator.is_paused = true;
+        write(&mut emulator, &track(0xA5));
+        // The first check finds the changes, and the second one that there are no others.
+        for _ in 0..2 {
+            emulator.autosave();
+        }
+        disk.tracks[0] = Some(track(0xA5));
+        assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
+        assert!(emulator.errors.is_empty());
+
+        // A file cannot take the place of a directory.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        write(&mut emulator, &track(0x3C));
+        for _ in 0..5 {
+            emulator.autosave();
+        }
+        assert_eq!(1, emulator.errors.len());
     }
 }
