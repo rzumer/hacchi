@@ -483,14 +483,16 @@ fn scp_revolutions() {
     };
     let image = scp_image(&[
         vec![flux(&[3, 4]), flux(&[]), flux(&[5])],
-        // Images can have fewer revolutions than their header gives.
+        // Images can have fewer revolutions than their header gives, or one without a transition.
         vec![flux(&[3, 4]), flux(&[5]), Vec::new()],
+        vec![vec![0; 244], flux(&[]), flux(&[3])],
     ]);
     let disk = scp::read(&image).unwrap();
     assert_eq!(sectors(0, 0), disk.track(0, 0).unwrap().sectors());
     let read = disk.track(1, 0).unwrap().sectors();
     let errors = (0..16).filter(|&sector| read[sector].data.as_ref().unwrap().1);
     assert_eq!(vec![5], errors.collect::<Vec<_>>());
+    assert_eq!(sectors(0, 0), disk.track(2, 0).unwrap().sectors());
 }
 
 /// Cells that change from one revolution to the next are weak, in the fields that are read with errors.
@@ -569,9 +571,10 @@ fn scp_errors() {
     invalid[0x2B0] = b'D';
     assert_eq!(Err(scp::Error::Header), scp::read(&invalid));
 
-    // Cells of 1 µs, as at high density, and a track without a transition.
+    // Cells of 1 µs, as at high density, and tracks without a transition, whose revolutions are empty or have intervals
+    // of 0.
     let flux = [flux.clone(), flux].concat();
-    let image = scp_image(&[vec![flux; 3], vec![Vec::new(); 3]]);
+    let image = scp_image(&[vec![flux; 3], vec![Vec::new(); 3], vec![vec![0; 244]; 3]]);
     assert_eq!(Err(scp::Error::NoSectors), scp::read(&image));
 }
 
