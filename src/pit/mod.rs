@@ -18,6 +18,8 @@
 //! - The first of the two bytes of a count has no effect until the second one is written, except in the modes that
 //!   software triggers. It stops the counter in mode 0 (p. 1-310), and in mode 4 according to NEC, which says that
 //!   counting is inhibited while new data is loaded (1981 Microcomputer Catalog, p. 607).
+//! - The digits of a decimal count that are above 9 count down like the others, so FFFF lasts for 16,665 cycles. This
+//!   is what Daniel Balsom's tests of a real chip show (<https://github.com/dbalsom/arduino_8253>).
 //! - Reading a counter while it runs, without latching its count first, gives its current value. The data sheet warns
 //!   that this is not reliable.
 //!
@@ -78,14 +80,13 @@ struct Counter {
     low_byte: Option<u8>,
     /// Whether the low byte of the count was read, and the high byte comes next.
     is_high_byte_next: bool,
-    /// The count held for software to read, in the format of the counter.
+    /// The count held for software to read.
     latched_count: Option<u16>,
 
-    /// The count register, if software has written it since it set the mode. It is a number, whatever the format of the
-    /// counter, and 0 stands for the highest count.
-    initial_count: Option<u32>,
-    /// The current count, as a number.
-    count: u32,
+    /// The count register, if software has written it since it set the mode. 0 stands for the highest count.
+    initial_count: Option<u16>,
+    /// The current count, in the format of the counter.
+    count: u16,
     /// Whether the counter was loaded since the mode was set.
     is_loaded: bool,
     /// Whether the count is over in a mode where this only happens once. The counter goes on from the highest count.
@@ -104,21 +105,35 @@ struct Counter {
 }
 
 impl Counter {
-    /// Returns the number of values that the count can have.
-    fn range(&self) -> u32 {
-        if self.is_decimal {
-            10_000
-        } else {
-            0x1_0000
+    /// Returns the number of times that the counter must be decremented to reach 0.
+    fn remaining(&self) -> u32 {
+        let count = u32::from(self.count);
+        match (self.is_decimal, count) {
+            (false, 0) => 0x1_0000,
+            (false, _) => count,
+            (true, 0) => 10_000,
+            (true, _) => {
+                let digits = [12, 8, 4, 0].map(|shift| count >> shift & 0xF);
+                digits.into_iter().fold(0, |number, digit| number * 10 + digit)
+            }
         }
     }
 
-    /// Returns the number of times that the counter must be decremented to reach 0.
-    fn remaining(&self) -> u32 {
-        if self.count == 0 {
-            self.range()
-        } else {
-            self.count
+    /// Decrements the counter the given number of times.
+    fn decrement(&mut self, times: u32) {
+        if !self.is_decimal {
+            self.count = self.count.wrapping_sub(times as u16);
+            return;
+        }
+        for _ in 0..times {
+            // The digits at 0 go to 9, and borrow from the next one.
+            self.count = match self.count {
+                0 => 0x9999,
+                count if count & 0xFFF == 0 => count - 0x667,
+                count if count & 0xFF == 0 => count - 0x67,
+                count if count & 0xF == 0 => count - 0x7,
+                count => count - 1,
+            };
         }
     }
 
@@ -165,18 +180,7 @@ impl Counter {
 
     /// Holds the current count until software has read it.
     fn latch(&mut self) {
-        self.latched_count = Some(self.formatted_count());
-    }
-
-    /// Returns the current count in the format of the counter.
-    fn formatted_count(&self) -> u16 {
-        if !self.is_decimal {
-            return self.count as u16;
-        }
-        let digit = |value: u32, position: u32| (value % 10) << (4 * position);
-        let count = self.count;
-        (digit(count, 0) | digit(count / 10, 1) | digit(count / 100, 2) | digit(count / 1000, 3))
-            as u16
+        self.latched_count = Some(self.count);
     }
 
     fn write(&mut self, data: u8) {
@@ -191,16 +195,7 @@ impl Counter {
                 }
             },
         };
-        let mut count = u32::from(u16::from_le_bytes(bytes));
-        if self.is_decimal {
-            let digits = [12, 8, 4, 0].map(|shift| count >> shift & 0xF);
-            count = digits.into_iter().fold(0, |number, digit| number * 10 + digit) % self.range();
-        }
-        self.initial_count = Some(match self.mode {
-            // The first cycle takes this count to 0 or below, which does not end the half period.
-            Mode::SquareWave if count == 1 => self.range() + 1,
-            _ => count,
-        });
+        self.initial_count = Some(u16::from_le_bytes(bytes));
 
         match self.mode {
             Mode::InterruptOnTerminalCount => {
@@ -214,8 +209,7 @@ impl Counter {
     }
 
     fn read(&mut self) -> u8 {
-        let count = self.latched_count.unwrap_or_else(|| self.formatted_count());
-        let [low_byte, high_byte] = count.to_le_bytes();
+        let [low_byte, high_byte] = self.latched_count.unwrap_or(self.count).to_le_bytes();
         let is_high_byte = self.access == Access::High || self.is_high_byte_next;
         self.is_high_byte_next = self.access == Access::Both && !is_high_byte;
         if !self.is_high_byte_next {
@@ -257,13 +251,14 @@ impl Counter {
             self.is_over = false;
             self.output &= self.mode != Mode::OneShot;
         } else if self.is_counting() {
-            self.count = self.remaining() - self.step();
-            self.update_output();
+            let step = self.step();
+            self.decrement(step);
+            self.update_output(step);
         }
     }
 
-    /// Updates the output after a change of the count.
-    fn update_output(&mut self) {
+    /// Updates the output once a clock cycle has taken the given number from the count.
+    fn update_output(&mut self, step: u32) {
         match self.mode {
             // A low gate holds the output of a periodic mode high, even if it fell too late to stop this count.
             Mode::RateGenerator => {
@@ -272,7 +267,8 @@ impl Counter {
                     self.count = self.initial_count.unwrap_or_default();
                 }
             }
-            Mode::SquareWave if self.count == 0 => {
+            // The first cycle of a count of 1 can take it to 0, but does not end the half period.
+            Mode::SquareWave if self.count == 0 && step != 1 => {
                 self.output = !self.output || !self.gate;
                 self.count = self.initial_count.unwrap_or_default();
             }
@@ -317,7 +313,7 @@ impl Counter {
                 continue;
             }
             if self.is_counting() {
-                self.count = self.remaining() - cycles as u32 * self.step();
+                self.decrement(cycles as u32 * self.step());
             }
             elapsed += 2 * cycles;
         }
@@ -620,6 +616,16 @@ mod tests {
         outputs(&mut timer, 2);
         assert_eq!(0x9999, read_count(&mut timer));
         assert_eq!(2 * 9998, timer.run(0, u64::MAX));
+
+        // The digits above 9 also go down one at a time.
+        timer.write(CONTROL, 0x31);
+        write_count(&mut timer, 0x100F);
+        outputs(&mut timer, 1 + 16);
+        assert_eq!(0x0999, read_count(&mut timer));
+        write_count(&mut timer, 0xFFFF);
+        outputs(&mut timer, 1 + 9);
+        assert_eq!(0xFFF6, read_count(&mut timer));
+        assert_eq!(2 * (16_665 - 9), timer.run(0, u64::MAX));
     }
 
     /// The counters are independent, and each one has its own control word.
@@ -641,7 +647,7 @@ mod tests {
     #[test]
     fn skipped_cycles() {
         for control in (0x30..0x3C).chain([0x16, 0x24]) {
-            for count in [0, 1, 2, 3, 7, 10, 0x99, 0x150] {
+            for count in [0, 1, 2, 3, 7, 10, 0x99, 0xAF, 0x150] {
                 let (mut slow, mut fast) = (I8253::default(), I8253::default());
                 let mut random = 1u32;
                 for _ in 0..200 {
