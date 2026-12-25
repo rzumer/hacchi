@@ -37,9 +37,11 @@ pub(crate) struct ScreenFormat {
     pub non_transparent: bool,
     /// Whether color attributes are recognized, and output on the line counter pins.
     pub color: bool,
-    /// Whether the characters of each row are followed by attributes and special control characters.
-    pub special_control: bool,
-    /// Number of attributes following the characters of each row, including special control characters.
+    /// Number of two-byte attributes that follow the characters of each row, including special control characters.
+    ///
+    /// There are none in the modes without special control characters. Sources disagree on the non-transparent mode
+    /// with special control characters: M88 does not expect any either, but CSCP does. The latter agrees with
+    /// the technical memo (p. 83), where special control characters take up memory in each row in both attribute modes.
     pub attributes: u8,
 }
 
@@ -75,8 +77,7 @@ impl ScreenFormat {
                 // Modes 011, 110 and 111 are prohibited. They are decoded like the others, bit by bit.
                 self.non_transparent = bit(7);
                 self.color = bit(6);
-                self.special_control = !bit(5);
-                self.attributes = (value & 0x1F) + 1;
+                self.attributes = if bit(5) { 0 } else { (value & 0x1F) + 1 };
             }
             _ => {}
         }
@@ -87,25 +88,12 @@ impl ScreenFormat {
         !self.spaced_rows || row % 2 == 0
     }
 
-    /// Returns the number of two-byte attributes that follow the characters of each row.
-    ///
-    /// There are none in the modes without special control characters. Sources disagree on the non-transparent mode
-    /// with special control characters: M88 does not expect any either, but CSCP does. The latter agrees with
-    /// the technical memo (p. 83), where special control characters take up memory in each row in both attribute modes.
-    pub fn attributes_per_row(&self) -> u8 {
-        if self.special_control {
-            self.attributes
-        } else {
-            0
-        }
-    }
-
     /// Returns the number of bytes transferred for each row.
     ///
     /// Emulators limit this to 20 attributes, like the data sheet, but okuyam2y measured rows of up to 32 attributes
     /// on a PC-8801FH. Attributes that do not fit in the chip are still transferred.
     pub fn bytes_per_row(&self) -> u16 {
-        u16::from(self.characters) + 2 * u16::from(self.attributes_per_row())
+        u16::from(self.characters) + 2 * u16::from(self.attributes)
     }
 }
 
@@ -126,7 +114,6 @@ impl Default for ScreenFormat {
             block_cursor: false,
             non_transparent: false,
             color: false,
-            special_control: false,
             attributes: 0,
         };
 
@@ -167,7 +154,6 @@ mod tests {
             block_cursor: true,
             non_transparent: false,
             color: false,
-            special_control: true,
             attributes: 20,
         };
         assert_eq!(format([0xCE, 0x98, 0x67, 0xDE, 0x13]), expected);
@@ -198,7 +184,7 @@ mod tests {
         assert_eq!((lowest.blink_unit, lowest.attributes), (8, 1));
         assert!(!lowest.spaced_rows && !lowest.cursor_blinks && !lowest.block_cursor);
 
-        let highest = format([0xFF; 5]);
+        let highest = format([0xFF, 0xFF, 0xFF, 0xFF, 0xDF]);
         assert_eq!((highest.rows, highest.lines), (64, 32));
         assert_eq!((highest.horizontal_retrace, highest.vertical_retrace), (33, 8));
         assert_eq!((highest.blink_unit, highest.attributes), (32, 32));
