@@ -225,8 +225,8 @@ fn invalid_command() {
     assert_eq!(vec![0x80], system.result());
 }
 
-/// A seek of 10 cylinders with a step rate of 3 takes 13 cycles of the polling per step, of 2.048 ms at 4 MHz, and
-/// ends a step period after the last one. The first step comes up to a cycle early.
+/// A seek of 10 cylinders with a step rate of 3 takes 13 cycles of the polling per step, of 2.048 ms at 4 MHz. The
+/// first step comes in the next cycle, and the seek ends a step period after the last one.
 #[test]
 fn seek() {
     let mut system = System::new();
@@ -240,11 +240,65 @@ fn seek() {
     assert_eq!(10, system.drives.0[0].cylinder());
     let milliseconds = (system.clocks - start) as f64 / 4000.0;
     let step = 13.0 * 2.048;
-    assert!((11.0 * step - 2.048..=11.0 * step + 0.1).contains(&milliseconds), "{milliseconds} ms");
+    assert!((10.0 * step..10.0 * step + 2.2).contains(&milliseconds), "{milliseconds} ms");
 
     system.command(&[0x07, 0x00]);
     assert_eq!(vec![0x20, 0], system.sense_interrupt());
     assert_eq!(0, system.drives.0[0].cylinder());
+}
+
+/// A seek of 20 cylinders lasts as long at each step rate as Kevin Thacker measured on a CPC, in interrupts that come
+/// every 3.328 ms (`fdc_seek`, specify_srt), to one interrupt and to the cycle of 2.048 ms in which the first step
+/// comes.
+#[test]
+fn step_rates() {
+    #[rustfmt::skip]
+    let interrupts = [
+        0xC5, 0xB8, 0xAC, 0xA0, 0x94, 0x87, 0x7B, 0x6E, 0x62, 0x56, 0x4A, 0x3E, 0x31, 0x25, 0x18, 0x0C,
+    ];
+    for (step_rate, interrupts) in (0..).zip(interrupts) {
+        let mut system = System::new();
+        system.ready();
+        system.command(&[0x03, step_rate << 4 | 0x0A, 0x19]);
+        let start = system.clocks;
+        system.command(&[0x0F, 0x00, 20]);
+        assert_eq!(vec![0x20, 20], system.sense_interrupt());
+        let milliseconds = (system.clocks - start) as f64 / 4000.0;
+        let difference = milliseconds - f64::from(interrupts) * 3.328;
+        assert!(
+            difference.abs() < 3.328 + 2.048,
+            "{milliseconds} ms with a step rate of {step_rate:X}"
+        );
+    }
+}
+
+/// Recalibrate ends in the next cycle at track 0. If the drive does not reach it, the command gives up after 77 step
+/// pulses, with Equipment Check (NEC, 1984, p. 6-12).
+#[test]
+fn recalibrate() {
+    let mut system = System::new();
+    system.ready();
+    // A step rate of F.
+    system.command(&[0x03, 0xFA, 0x19]);
+    let start = system.clocks;
+    system.command(&[0x07, 0x00]);
+    assert_eq!(vec![0x20, 0], system.sense_interrupt());
+    assert!(system.clocks - start < 2 * 8192);
+
+    // The head is put back on cylinder 2 after each pulse.
+    system.command(&[0x0F, 0x00, 2]);
+    assert_eq!(vec![0x20, 2], system.sense_interrupt());
+    system.command(&[0x07, 0x00]);
+    let mut pulses = 0;
+    while !system.fdc.int() {
+        system.tick();
+        if system.drives.0[0].cylinder() == 1 {
+            system.drives.0[0].step(true);
+            pulses += 1;
+        }
+    }
+    assert_eq!(77, pulses);
+    assert_eq!(vec![0x70, 0], system.sense_interrupt());
 }
 
 #[test]

@@ -14,9 +14,8 @@
 //! The controller is driven by a microprogram (roudoudou, episode 1), whose timing is only documented as a few
 //! maximums. The delays here are in periods of its clock, from the measurements at 4 MHz, and listed with the constants
 //! that hold them. The internal timers of the controller count the free-running cycles in which it polls the drives,
-//! of 1.024 ms at 8 MHz and 2.048 ms at 4 MHz, which select each unit in turn. This explains why its first step pulse
-//! can come up to a cycle early (AP-116, p. 2-161), and the spread of 2 to 4 ms that roudoudou measured for a head
-//! load time of 4 ms.
+//! of 1.024 ms at 8 MHz and 2.048 ms at 4 MHz, which select each unit in turn. This explains the spread of 2 to 4 ms
+//! that roudoudou measured for a head load time of 4 ms.
 //!
 //! The drives are seen through [`DriveSet`], which delivers the bytes that pass under the head, from any cell
 //! ([`crate::disk`]). The controller aligns them with an address mark, then takes a byte every 16 cells until the end
@@ -294,8 +293,6 @@ struct Seek {
     steps: u8,
     /// The number of cycles until the next step pulse, or until the end of the seek after the last one.
     countdown: u32,
-    /// Whether the last step pulse was sent.
-    is_done: bool,
 }
 
 /// A µPD765A, which advances on the edges of its clock (CLK).
@@ -586,8 +583,9 @@ impl Upd765a {
                 if command == Command::Recalibrate {
                     self.cylinders[unit_index] = 0;
                 }
-                self.seeks[unit_index] =
-                    Some(Seek { target, steps: 0, countdown: self.step_periods(), is_done: false });
+                // The first step pulse comes in the next window of the unit. The step rate only separates the pulses
+                // (NEC, Application Note 8, fig. 10).
+                self.seeks[unit_index] = Some(Seek { target, steps: 0, countdown: 1 });
                 // Without steps to make, the seek ends at once (AP-116, p. 2-150). How soon is not documented.
                 if target == Some(self.cylinders[unit_index]) {
                     self.seeks[unit_index] = None;
@@ -610,12 +608,6 @@ impl Upd765a {
         }
     }
 
-    /// Returns the number of cycles between step pulses: 16 minus the step rate of Specify, from 1 for F to 16 for 0
-    /// (Kevin Thacker, `fdc_seek`, specify_srt).
-    fn step_periods(&self) -> u32 {
-        16 - u32::from(self.step_rate)
-    }
-
     /// Records an interrupt to report with Sense Interrupt Status. A later one replaces the one of the same drive that
     /// was not reported yet (Kevin Thacker, `fdc_poweron`, pcn_po and `fdc_gen`, ready_change).
     fn interrupt(&mut self, unit: u8, st0: u8) {
@@ -626,50 +618,41 @@ impl Upd765a {
     /// Advances the seek of a unit by a cycle, in its window of the polling: step pulses and the end of the seek.
     fn tick_seek(&mut self, unit: u8, drives: &mut impl DriveSet) {
         let index = usize::from(unit);
-        let Some(mut seek) = self.seeks[index] else { return };
-        seek.countdown = seek.countdown.saturating_sub(1);
+        let Some(seek) = &mut self.seeks[index] else { return };
+        seek.countdown -= 1;
         if seek.countdown > 0 {
-            self.seeks[index] = Some(seek);
             return;
         }
-        // The seek ends one step period after the last pulse (okuyam2y, pull requests 154 and 157).
-        if seek.is_done {
+
+        let cylinder = &mut self.cylinders[index];
+        let is_ready = drives.is_ready(unit);
+        let end = match seek.target {
+            Some(_) if !is_ready => Some(st0::ABNORMAL | st0::SE | st0::NR),
+            None if !is_ready => Some(st0::ABNORMAL | st0::SE | st0::NR | st0::EC),
+            Some(target) if *cylinder == target => Some(st0::SE),
+            None if drives.is_track_0(unit) => Some(st0::SE),
+            None if seek.steps == RECALIBRATE_STEPS => Some(st0::ABNORMAL | st0::SE | st0::EC),
+            _ => None,
+        };
+        if let Some(st0) = end {
             self.seeks[index] = None;
-            let st0 = match seek.target {
-                None if !drives.is_track_0(unit) => st0::ABNORMAL | st0::SE | st0::EC,
-                _ => st0::SE,
-            };
-            // Recalibrate reports cylinder 0 even when it fails (roudoudou, episode 2).
-            if seek.target.is_none() {
-                self.cylinders[index] = 0;
-            }
             self.interrupt(unit, st0 | unit);
             return;
         }
-        if !drives.is_ready(unit) {
-            self.seeks[index] = None;
-            let st0 =
-                st0::ABNORMAL | st0::SE | st0::NR | if seek.target.is_none() { st0::EC } else { 0 };
-            self.interrupt(unit, st0 | unit);
-            return;
-        }
+
+        let is_inward = seek.target.is_some_and(|target| target > *cylinder);
+        drives.step(unit, is_inward);
+        // Recalibrate leaves the present cylinder number at 0, which it reports even when it fails (roudoudou, episode
+        // 2).
         match seek.target {
-            Some(target) => {
-                let cylinder = &mut self.cylinders[index];
-                let is_inward = target > *cylinder;
-                drives.step(unit, is_inward);
-                *cylinder = if is_inward { *cylinder + 1 } else { *cylinder - 1 };
-                seek.is_done = *cylinder == target;
-            }
-            None if drives.is_track_0(unit) => seek.is_done = true,
-            None => {
-                drives.step(unit, false);
-                seek.steps += 1;
-                seek.is_done = drives.is_track_0(unit) || seek.steps == RECALIBRATE_STEPS;
-            }
+            Some(_) if is_inward => *cylinder += 1,
+            Some(_) => *cylinder -= 1,
+            None => seek.steps += 1,
         }
-        seek.countdown = self.step_periods();
-        self.seeks[index] = Some(seek);
+        // The time until the next step pulse, or from the last one to the end of the seek: 1 cycle for a step rate of F
+        // to 16 for 0. A seek of 20 cylinders lasts 20 times as long at every step rate (Kevin Thacker, `fdc_seek`,
+        // specify_srt), and one of 5 cylinders lasts 30 ms with steps of 6 ms (okuyam2y, pull request 154).
+        seek.countdown = 16 - u32::from(self.step_rate);
     }
 
     /// Advances the time until the head unloads by a cycle, which only runs once the command that loaded it has ended.

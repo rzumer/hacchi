@@ -383,8 +383,8 @@ fn lamps() {
     assert_eq!([0.0, 1.0, 0.0, 0.0], levels(&read_id));
 }
 
-/// Seek sends a step pulse every 13 cycles of the polling, of 8192 clock periods each, with a step rate of 3. The unit
-/// gives the time of each one since they were last taken.
+/// Seek sends a step pulse in the next cycle of the polling, of 8192 clock periods, then every 13 cycles with a step
+/// rate of 3. The unit gives the time of each one since they were last taken.
 #[test]
 fn step_pulses() {
     // Specify with the values of the firmware, then Seek for unit 1 to cylinder 3.
@@ -401,8 +401,8 @@ fn step_pulses() {
             .collect()
     };
     // The controller steps unit 1 in its window of the polling, 120 periods after the beginning of a cycle.
-    assert_eq!(vec![(1, true, 13 * 8192 + 120)], run(20));
-    assert_eq!(vec![(1, true, 6 * 8192 + 120), (1, true, 19 * 8192 + 120)], run(40));
+    assert_eq!(vec![(1, true, 8192 + 120), (1, true, 14 * 8192 + 120)], run(20));
+    assert_eq!(vec![(1, true, 7 * 8192 + 120)], run(40));
     assert!(run(40).is_empty());
     assert_eq!(3, unit.drive(1).unwrap().cylinder());
 }
