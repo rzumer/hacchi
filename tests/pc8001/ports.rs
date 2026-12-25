@@ -746,6 +746,32 @@ fn program_in_ram(instructions: &[u8]) -> Vec<u8> {
     program
 }
 
+/// The jumpers of a PC-8012-02 can select different banks for reads and for writes. Port E2 reads 0 on the bit of the
+/// first one.
+#[test]
+fn pc8012_02_jumpers() {
+    #[rustfmt::skip]
+    let instructions = [
+        &out(0xE2, 0x40)[..],
+        &[0x32, 0x00, 0x10],    // LD (0x1000), A
+        &out(0xE2, 0x20),
+        &[0x32, 0x00, 0x10],    // LD (0x1000), A
+        &out(0xE2, 0x02),
+        &[
+            0x3A, 0x00, 0x10,   // LD A, (0x1000)
+            0x47,               // LD B, A
+            0xDB, 0xE2,         // IN A, (0xE2)
+            HALT,
+        ],
+    ].concat();
+    let mut ram_cards = [None; PC8012_SLOTS];
+    ram_cards[0] = Some(RamCard::Pc8012_02(RamCardJumpers { read_bank: 1, write_bank: 2 }));
+    let mut machine =
+        machine_with_expansion(&program_in_ram(&instructions), Expansion::Pc8012 { ram_cards });
+    run_until_halt(&mut machine);
+    assert_eq!([0xFD, 0x40], registers(&machine)[..2]);
+}
+
 /// The values of port E3 that select each bank of PC-8801-02 cards 0 and 2, then a card that is not there.
 pub const BANK_SELECTIONS: [u8; 9] = [0x00, 0x01, 0x02, 0x03, 0x08, 0x09, 0x0A, 0x0B, 0x04];
 
@@ -982,6 +1008,32 @@ fn pc8012_prom() {
     }
 }
 
+/// The PROM of a PC-8013 gives way to its RAM card while the card can be read.
+#[test]
+fn pc8013_card_over_prom() {
+    #[rustfmt::skip]
+    let program = program_in_ram(&[
+        &out(0xE7, 0x00)[..],
+        &out(0xE2, 0x11),
+        &[
+            0x32, 0xFF, 0x07,   // LD (0x07FF), A
+            0x3A, 0xFF, 0x07,   // LD A, (0x07FF)
+            0x47,               // LD B, A
+        ],
+        &out(0xE2, 0x10),
+        &[
+            0x3A, 0xFF, 0x07,   // LD A, (0x07FF)
+            HALT,
+        ],
+    ].concat());
+    let expansion =
+        Expansion::Pc8013 { ram_card: RamCardJumpers::bank(0), ram_cards: [None; PC8013_SLOTS] };
+    let mut machine = machine_with_expansion(&program, expansion);
+    machine.set_expansion_proms(&[0xA5; PROM_SIZE]);
+    run_until_halt(&mut machine);
+    assert_eq!([0xA5, 0x11], registers(&machine)[..2]);
+}
+
 /// Returns a program that counts the interrupts of a controller at C100, in mode 2 with its vector table at C000, after
 /// the given setup and after writing FF to port E4 and the given mask to port E6, and the address of the loop in which
 /// it then waits. The handler writes the given status to port E4, as N-BASIC's handlers restore the level that they
@@ -1199,28 +1251,34 @@ fn pc8011_serial_link() {
     assert!(pc8011(&mut machine).serial_link(0).is_none());
 }
 
-/// Line 8 of the parallel connector asks for an interrupt on level 7 of the first interrupt controller, whose vector
-/// is 0E.
-#[test]
-fn pc8011_parallel_interrupt() {
+/// Lines 9 and 8 of the parallel connector request interrupts on levels 6 and 7 of the first interrupt controller. The
+/// vector is twice the level.
+#[test_case(ParallelInputs { int9: true, ..ParallelInputs::default() }, 0x0C; "line 9")]
+#[test_case(ParallelInputs { int8: true, ..ParallelInputs::default() }, 0x0E; "line 8")]
+fn pc8011_parallel_interrupts(inputs: ParallelInputs, vector: u8) {
     let instructions = [&out(0xE4, 0xFF)[..], &[0xFB, 0x18, 0xFE]].concat(); // EI; JR -2
-    let program = program_with_handler(&instructions, 0x0E, &[HALT]);
+    let program = program_with_handler(&instructions, vector, &[HALT]);
     let mut machine = machine_with_expansion(&program, PC8011);
-    pc8011(&mut machine)
-        .set_parallel_inputs(ParallelInputs { int8: true, ..ParallelInputs::default() });
+    pc8011(&mut machine).set_parallel_inputs(inputs);
+    for _ in 0..100 {
+        machine.step();
+    }
     // The program only halts in the handler.
-    run_until_halt(&mut machine);
+    assert!(machine.cpu().pins.halt.get());
 }
 
-/// A byte received by the first serial channel asks for an interrupt on level 4, whose vector is 08, until it is read.
-#[test]
-fn pc8011_serial_interrupt() {
+/// A byte received by a serial channel requests an interrupt until it is read, on level 4 for the first channel and on
+/// level 5 for the second.
+#[test_case(0, 0xC0, 0x08; "first channel")]
+#[test_case(1, 0xC2, 0x0A; "second channel")]
+fn pc8011_serial_interrupts(channel: usize, data: u8, vector: u8) {
+    let control = data + 1;
     let mut instructions =
-        [out(0xE4, 0xFF), out(0xC1, 0x4E), out(0xC1, 0x37), out(0xC0, 0xA5)].concat();
+        [out(0xE4, 0xFF), out(control, 0x4E), out(control, 0x37), out(data, 0xA5)].concat();
     instructions.extend([0xFB, 0x18, 0xFE]); // EI; JR -2
-    let handler = [0xDB, 0xC0, HALT]; // IN A, (0xC0)
-    let program = program_with_handler(&instructions, 0x08, &handler);
+    let handler = [0xDB, data, HALT]; // IN A, (data)
+    let program = program_with_handler(&instructions, vector, &handler);
     let mut machine = machine_with_expansion(&program, PC8011);
-    run_loopback(&mut machine, 0);
+    run_loopback(&mut machine, channel);
     assert_eq!(0xA5, machine.cpu().registers[SingleRegisterType::A]);
 }
