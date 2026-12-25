@@ -2,11 +2,8 @@
 //! p. 5-84 and 5-85). NEC shows the same sequences in a single diagram (1981 Microcomputer Catalog, p. 621).
 //! The edge that each signal refers to is taken from the A.C. characteristics tables, p. 5-82 and 5-83.
 
-use super::{program, MODE_SET, READ, VERIFY, WRITE};
+use super::{program, EXTENDED_WRITE, MODE_SET, READ, VERIFY, WRITE};
 use hacchi::dma::{Outputs, I8257};
-
-// Mode set register bits, in addition to the enable bits for each channel.
-const EXTENDED_WRITE: u8 = 1 << 5;
 
 /// Runs the chip through a sequence drawn as in the data sheet, and validates every output after each clock edge.
 ///

@@ -1,6 +1,6 @@
 //! Validates the interaction of the chip with a CPU, based on the way that they are connected in the PC-8001.
 
-use super::{program, MODE_SET, READ};
+use super::{program, MODE_SET, READ, TC_STOP};
 use crate::common::System;
 use hacchi::{
     cpu::{io::PinSet, register::RegisterPairType},
@@ -32,7 +32,7 @@ impl DmaCircuit {
         let mut dmac = I8257::default();
         if length > 0 {
             program(&mut dmac, 2, 0xF3C8, READ | (length - 1) as u16);
-            dmac.write(MODE_SET, 0b0100_0100);
+            dmac.write(MODE_SET, TC_STOP | 0b0100);
         }
         Self { dmac, busack: false, drq2: false, upper_address: 0, transferred: vec![], length }
     }
