@@ -444,11 +444,10 @@ impl WindowManager {
             move |app: &mut App| {
                 let mut contents = Vec::new();
                 for (kind, input) in inputs {
-                    let output = context.run_ui(input, |ui| match kind {
-                        Some(kind) => {
+                    let output = context.run_ui(input, |ui| {
+                        if let Some(kind) = kind {
                             egui::CentralPanel::default().show(ui, |ui| app.show_window(ui, kind));
-                        }
-                        None => {
+                        } else {
                             // egui forgets the state of a window that is not declared each time that the main one is
                             // drawn.
                             for id in &ids {
@@ -456,6 +455,7 @@ impl WindowManager {
                             }
                             app.show(ui);
                         }
+                        app.show_errors(ui.ctx());
                     });
                     contents.push((output, app.take_file_request()));
                 }
