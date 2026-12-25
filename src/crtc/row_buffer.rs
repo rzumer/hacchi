@@ -67,7 +67,7 @@ impl RowBuffer {
 
         let position = position - characters;
         let index = position / 2;
-        let is_last = index + 1 == u16::from(format.attributes_per_row());
+        let is_last = index + 1 == u16::from(format.attributes);
 
         if position % 2 == 0 {
             // Bit 7 is ignored, as confirmed by okuyam2y on a PC-8801FH. This explains why N88-BASIC is able to mark
