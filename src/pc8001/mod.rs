@@ -274,6 +274,13 @@ impl Pc8001 {
         }
     }
 
+    /// Gives a PC-8001mkIISR the second set of characters of its generator, which has hiragana. These are the second
+    /// 2 KB of its ROM of 8 KB, whose second half repeats the first. Without them, both sets are the same. Nothing
+    /// changes on another machine, which never displays them.
+    pub fn set_hiragana(&mut self, characters: &[u8; CHARACTER_ROM_SIZE]) {
+        self.board.video.characters[1] = *characters;
+    }
+
     /// Connects a disk unit to the port of a PC-8001mkII or a PC-8001mkIISR, or to that of an expansion unit such as
     /// a PC-8033. The disk unit is given back if there is no port for it.
     pub fn connect_disk_unit(&mut self, unit: Pc8031) -> Result<(), Box<Pc8031>> {

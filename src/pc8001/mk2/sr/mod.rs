@@ -67,7 +67,7 @@
 //!   0891). They always read as released.
 //! - The second level of the kanji ROM.
 //! - DIP switch 4, which chooses between the signals of the two slots of the PC-8001mkII for the only one here (QR).
-//! - Hiragana, and the circuit that writes to several planes of the graphics RAM at once.
+//! - The circuit that writes to several planes of the graphics RAM at once.
 //!
 //! The following is assumed:
 //! - Everything that these sources do not mention works like on the PC-8001mkII, such as the levels of the monochrome
@@ -117,6 +117,7 @@ mod port {
 mod mode {
     pub const SECOND_PAGE_IN_FRONT: u8 = 1 << 2;
     pub const GRAPHICS_IN_FRONT: u8 = 1 << 3;
+    pub const HIRAGANA: u8 = 1 << 4;
     pub const N80SR: u8 = 1 << 7;
 }
 
@@ -225,6 +226,10 @@ impl Sr {
     /// Returns whether the CPU can use the graphics RAM while it is displayed, instead of stopping.
     pub fn has_high_speed(&self) -> bool {
         !self.has_standard_speed || self.mode & mode::N80SR != 0
+    }
+
+    pub fn has_hiragana(&self) -> bool {
+        self.mode & mode::HIRAGANA != 0
     }
 
     /// Updates the circuit that requests WAIT states, on a rising edge of the CPU clock, given the outputs that the CPU

@@ -1,5 +1,5 @@
-//! The graphics of N80SR mode, which the PC-8001mkIISR adds to the display, with a palette and with layers that take
-//! precedence over each other.
+//! What the PC-8001mkIISR adds to the display: the graphics of N80SR mode, with a palette and with layers that take
+//! precedence over each other, and characters with hiragana.
 //!
 //! The sources are those of the [parent module](super), and NEC's N80SR-BASIC Reference Manual (1985), RM below.
 //!
@@ -31,6 +31,9 @@
 //! Bit 0 of port 53 hides the text, and the next ones each hide a page, from the first (ROM 6152). In mode 0, BASIC
 //! leaves bits 2 to 7 set, so those of the pages that a mode does not have do nothing.
 //!
+//! Bit 4 of port 33 selects the second set of characters (ROM 1966, RM p. 2-34). It has hiragana instead of katakana at
+//! 55 codes, and slightly different drawings of 11 symbols. The characters that are already on the screen change (KK).
+//!
 //! The following is assumed:
 //! - While port 53 hides the text, the cursor and the reverse attribute have no effect in modes 1 and 3, but the
 //!   characters still give their color to the graphics. If the graphics are off as well, there is no background. The
@@ -40,8 +43,11 @@
 //! - In modes 0 and 2, nothing but the text is displayed while bit 3 of port 31 is 0, and a dot of black text hides
 //!   what is behind it, like on the PC-8001mkII.
 //! - The graphics fill the part of the screen where the CRT controller displays text, like on the PC-8001mkII.
-//! - The ports only have these effects in N80SR mode. The other versions of BASIC have the modes of the PC-8001mkII,
-//!   with the first plane.
+//! - The ports only have these effects in N80SR mode, except for the choice of characters. The other versions of BASIC
+//!   have the modes of the PC-8001mkII, with the first plane.
+//! - Bit 5 of port 33 has no effect. `CONSOLE` also sets it, but the manual does not mention these values. The ROM with
+//!   the characters has 8 KB (µPD2364, IC27, <https://posfie.com/@mucom88/p/eSimK9I?page=9>), so the bit may select its
+//!   second half. This one repeats the first, as the documentation of the j80 emulator says (release 6b4).
 //! - A reset does not change port 53 nor the palette, which BASIC sets as it starts.
 
 use super::super::super::video::{double_bits, spread_bits};

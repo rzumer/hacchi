@@ -21,6 +21,7 @@ const YELLOW: u8 = 6 << 5;
 /// The bits of port 33.
 const SECOND_PAGE_IN_FRONT: u8 = 1 << 2;
 const GRAPHICS_IN_FRONT: u8 = 1 << 3;
+const HIRAGANA: u8 = 1 << 4;
 
 /// The codes of attributes, and green for a whole row.
 const REVERSE: u8 = 0x04;
@@ -185,6 +186,57 @@ fn palette_within_line() {
     for width in &widths[1..widths.len() - 1] {
         assert!((*width as f64 - expected).abs() < 2.0, "unexpected widths: {widths:?}");
     }
+}
+
+/// Bit 4 of port 33 selects the other half of the character generator, in every mode, for the characters that are
+/// already on the screen as well.
+#[test_case(0, "7777777777777777")]
+#[test_case(HIRAGANA, "................"; "hiragana")]
+#[test_case(N80SR | HIRAGANA, "................"; "hiragana in N80SR mode")]
+fn hiragana(mode: u8, expected: &str) {
+    let program = [&out(SR_MODE, mode)[..], &[HALT]].concat();
+    let mut machine =
+        display_then(MK2SR, &program, FORMAT_25_ROWS, COLUMNS_80 | MONOCHROME, &[SOLID; 2], &[]);
+    machine.set_hiragana(&[0; CHARACTER_ROM_SIZE]);
+    machine.run_frame();
+    machine.run_frame();
+    assert_eq!(expected, first_dots(&machine));
+}
+
+/// A reset clears the choice of characters and the color of the background. The program only sets them the first time,
+/// when no key is pressed.
+#[test]
+fn reset() {
+    #[rustfmt::skip]
+    let program = [
+        &[
+            0xDB, 0x00,  // IN A, (0)
+            0x3C,        // INC A
+            0x3E, N80SR, // LD A, n
+            0x20, 0x06,  // JR NZ, 6
+        ],
+        &out(MODE, YELLOW | DISPLAY)[..],
+        &[
+            0x3E, N80SR | HIRAGANA, // LD A, n
+            0xD3, SR_MODE,          // OUT (n), A
+            HALT,
+        ],
+    ].concat();
+    let text = [SOLID, 0];
+    let mut machine =
+        display_then(MK2SR, &program, FORMAT_25_ROWS, COLUMNS_80 | MONOCHROME, &text, &[]);
+    machine.set_hiragana(&[0; CHARACTER_ROM_SIZE]);
+    machine.run_frame();
+    machine.run_frame();
+    assert_eq!("6666666666666666", first_dots(&machine));
+
+    machine.keyboard().set_key(0, 0, true);
+    machine.set_reset_button(true);
+    machine.set_reset_button(false);
+    for _ in 0..12 {
+        machine.run_frame();
+    }
+    assert_eq!("77777777........", first_dots(&machine));
 }
 
 /// Outside of N80SR mode, the graphics are those of the PC-8001mkII. The ports of the priorities, of the layers and of
