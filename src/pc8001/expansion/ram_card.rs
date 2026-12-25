@@ -23,15 +23,15 @@
 //! writes to 0000-7FFF land in every bank at once, and reads come from ROM.
 //!
 //! While a card can be read, it drives ROMKILL and answers the reads of 0000-7FFF itself. ROMKILL is a signal of the
-//! slots (UM pp. 13-15 and 13-16), which the expansion bus of the PC-8001 does not have. It disables all the ROM in a
-//! PC-8012 or a PC-8013 according to Enri's page on the PC-8001, so these units are taken to drive ROMDS0-3 while it is
-//! active. No source shows the circuit.
+//! slots (UM pp. 13-15 and 13-16), which the expansion bus of the PC-8001 does not have. In a PC-8012, it disables all
+//! the ROM and gives 0000-7FFF to the slots (堀口, pp. 134-135, see [`super::pc8012`]), so this unit and the PC-8013 are
+//! taken to drive ROMDS0-3 while it is active.
 //!
 //! The following is assumed of the PC-8801-02:
 //! - It only answers reads while port E3 selects it, as port E2 gives the state of the selected bank (TK2 p. 29). The
-//!   PC-8801MA and the PC-8801MH, which have such RAM built in, give FF on both ports when port E3 selects a bank that
-//!   is not there (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/173>,
-//!   <http://www.ceres.dti.ne.jp/tsutsui/PC8801-EXTRAM.html>).
+//!   PC-8801MA, which has such RAM built in, gives FF on both ports when port E3 selects a bank that is not there
+//!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/173>), and those of the PC-8801MH cannot be read then either
+//!   (<http://www.ceres.dti.ne.jp/tsutsui/PC8801-EXTRAM.html>).
 //! - Port E3, which can be read (TK2 p. 28), has 1 on its upper bits, as on the PC-8801MA. A photograph of the card (UM
 //!   p. 12-5) shows a 74LS175, whose 4 flip-flops can only keep the lower ones.
 //! - A reset leaves it in the state of a PC-8012-02 in bank 0, which its first bank can be used like (TK2 p. 29). The
