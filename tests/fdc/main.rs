@@ -1154,6 +1154,32 @@ fn format_result() {
     }
 }
 
+/// Format asks for the IDs of all its sectors even if they do not fit on the track (Kevin Thacker, `fdctest3`,
+/// format_mfm_sc_all), and ends after the last one. Ten sectors of 512 bytes with a Gap 3 of 48 bytes, which are 116
+/// bytes too long, thus only overwrite the gap at the beginning of the track (roudoudou, episode 4).
+#[test]
+fn format_past_index() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x4D, 0x00, 1, 40, 0x52, 0xE5]);
+    system.write_execution(&[0; 4 * 40], false);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 40, 1], system.result());
+
+    system.command(&[0x4D, 0x00, 2, 10, 48, 0xE5]);
+    let ids: Vec<u8> = (1..=10).flat_map(|r| [0, 0, r, 2]).collect();
+    system.write_execution(&ids, false);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 4, 10, 2], system.result());
+    system.command(&[0x46, 0x00, 0, 0, 1, 2, 10, 0x2A, 0xFF]);
+    assert_eq!([0xE5; 10 * 512], *system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 10, 2], system.result());
+
+    // INDEX also becomes active when the disk is removed, which ends the command.
+    system.command(&[0x4D, 0x00, 1, 16, 0x33, 0xE5]);
+    system.write_execution(&[0, 0, 1, 1], false);
+    system.drives.0[0].eject();
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 16, 1], system.result());
+}
+
 /// Read ID gives the first ID field that passes under the head.
 #[test]
 fn read_id() {

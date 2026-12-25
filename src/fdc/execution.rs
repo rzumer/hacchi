@@ -63,7 +63,8 @@ pub(super) struct Execution {
     st1: u8,
     st2: u8,
     pub(super) stage: Stage,
-    /// The index pulses seen since the search for the current sector began, and the last level of the pulse.
+    /// The index pulses seen since the format or the search for the current sector began, and the last level of the
+    /// pulse.
     pub(super) index_pulses: u8,
     pub(super) was_index: bool,
     /// The position of the last cell that was processed on the track, and within a byte. The latter gives the alignment
@@ -249,7 +250,7 @@ impl Upd765a {
         }
 
         let index = drives.index(execution.unit);
-        if index && !execution.was_index && !self.on_index(&mut execution) {
+        if index && !execution.was_index && !self.on_index(&mut execution, drives) {
             return;
         }
         execution.was_index = index;
@@ -265,7 +266,7 @@ impl Upd765a {
     }
 
     /// Handles the beginning of an index pulse. Returns whether the command goes on.
-    fn on_index(&mut self, execution: &mut Execution) -> bool {
+    fn on_index(&mut self, execution: &mut Execution, drives: &impl DriveSet) -> bool {
         match execution.stage {
             Stage::Index if execution.command == Command::Format => {
                 execution.stage = Stage::Writing { bytes: self.format_outputs(execution), done: 0 };
@@ -280,10 +281,15 @@ impl Upd765a {
                 execution.stage = Stage::IdMark(0);
                 true
             }
-            // A format ends at the next index pulse.
             Stage::Writing { .. } if execution.command == Command::Format => {
-                self.finish(execution.clone(), delay::RESULT);
-                false
+                // INDEX also becomes active when the disk is removed. No cell passes under the head afterwards, so the
+                // command is taken to end at once rather than after its last sector.
+                if drives.position(execution.unit, execution.head, execution.density).is_none() {
+                    self.finish(execution.clone(), delay::RESULT);
+                    return false;
+                }
+                execution.index_pulses = 1;
+                true
             }
             // Index pulses only count while a sector is looked for (okuyam2y, pull request 243). The search fails at
             // the second one (1984, p. 6-9).
@@ -327,8 +333,17 @@ impl Upd765a {
         if let Stage::Writing { bytes, done } = &mut execution.stage {
             let output = match bytes.get(*done) {
                 Some(&output) => output,
-                // Format fills the rest of the track until the index pulse.
-                None if execution.command == Command::Format => Output::Byte(gap_byte(density)),
+                // Format fills the rest of the track until the index pulse. If its sectors go past it, they are still
+                // all written (Kevin Thacker, `fdctest3`, format_mfm_sc_all), and the command is taken to end after the
+                // last one, since this only overwrites a little of the gap at the beginning of the track (roudoudou,
+                // episode 4).
+                None if execution.command == Command::Format => {
+                    if execution.index_pulses > 0 {
+                        self.finish(execution.clone(), delay::RESULT);
+                        return false;
+                    }
+                    Output::Byte(gap_byte(density))
+                }
                 None => return self.next_sector(execution),
             };
             *done += 1;
