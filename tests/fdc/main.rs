@@ -934,6 +934,9 @@ fn alignment() {
     let mut cells: Vec<bool> = Track::new(Density::Mfm, &sectors).cells().collect();
     let third = (146 + 2 * 369) * 16;
     cells.splice(third..third, [true, false, false]);
+    // The data field of the third sector goes from its sync bytes to its CRC. Zeros replace the gap that follows it.
+    let field = third + 44 * 16 + 3..third + 318 * 16 + 3;
+    cells[field.end..field.end + 32].copy_from_slice(&[true, false].repeat(16));
     let first = Track::from_cells(Density::Mfm, &cells).sectors().remove(0);
     disk.tracks[0] = Some(Track::from_cells(Density::Mfm, &cells));
     system.drives.0[0].insert(disk);
@@ -943,17 +946,19 @@ fn alignment() {
     assert_eq!(first.data.unwrap().0, system.read_execution(None));
     assert_eq!(vec![0x40, 0x20, 0x20, 0, 0, 1, 3], system.result());
 
-    // A write to the third sector leaves the others as they are.
+    // A write to the third sector leaves the others as they are. It ends with a byte 4E after the data field (NEC,
+    // Application Note 8, fig. 8).
     let bytes: Vec<u8> = (0..=255).rev().collect();
     system.command(&[0x45, 0x00, 0, 0, 3, 1, 16, 0x20, 0xFF]);
     system.write_execution(&bytes, true);
     assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 4, 1], system.result());
     sectors[2].data = Some((bytes, false));
     assert_eq!(sectors[1..], system.drives.0[0].track(0).unwrap().sectors()[1..]);
-    let written: Vec<bool> = system.drives.0[0].track(0).unwrap().cells().collect();
-    let field = third + 44 * 16 + 3..third + 318 * 16 + 3;
+    let track = system.drives.0[0].track(0).unwrap();
+    assert_eq!(TrackByte { value: 0x4E, is_mark: false }, track.read(field.end));
+    let written: Vec<bool> = track.cells().collect();
     assert_eq!(cells[..field.start], written[..field.start]);
-    assert_eq!(cells[field.end..], written[field.end..]);
+    assert_eq!(cells[field.end + 16..], written[field.end + 16..]);
 
     system.command(&[0x46, 0x00, 0, 0, 2, 1, 4, 0x20, 0xFF]);
     let data = sectors[1..4].iter().flat_map(|sector| sector.data.clone().unwrap().0);
@@ -997,18 +1002,22 @@ fn head_load_and_write_enable() {
     system.command(&[0x45, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
     // The command starts once the controller is done with its last byte.
     system.run_until(0.001, |system| system.fdc.head_load());
-    assert!(!system.fdc.write_enable());
-    let mut was_writing = false;
-    for _ in 0..256 {
-        system.run_until(1.0, |system| system.fdc.status() & 0xE0 == 0xA0);
-        was_writing |= system.fdc.write_enable();
-        system.fdc.write_data(0);
+    let (mut bytes, mut written) = (0, 0);
+    while system.fdc.status() & 0xC0 != 0xC0 {
+        if system.fdc.status() & 0xE0 == 0xA0 {
+            system.fdc.write_data(0);
+            bytes += 1;
+            if bytes == 256 {
+                system.fdc.terminal_count();
+            }
+        }
+        written += u64::from(system.fdc.write_enable());
         system.tick();
     }
-    system.fdc.terminal_count();
+    // 12 sync bytes, an address mark, the data, the CRC and a byte of Gap 3 (NEC, Application Note 8, fig. 8).
+    assert_eq!((12 + 4 + 256 + 2 + 1) * CLOCK * 32 / 1_000_000, written);
     // The sector is the last of the track, so that the next one is on the next cylinder.
     assert_eq!(vec![0x00, 0x00, 0x00, 1, 0, 1, 1], system.result());
-    assert!(was_writing && !system.fdc.write_enable());
 
     let start = system.clocks;
     assert!(system.fdc.head_load());

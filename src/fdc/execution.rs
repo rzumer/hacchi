@@ -321,7 +321,12 @@ impl Upd765a {
     fn on_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) -> bool {
         let (unit, head, density) = (execution.unit, execution.head, execution.density);
         if let Stage::Writing { bytes, done } = &mut execution.stage {
-            let output = bytes[*done];
+            let output = match bytes.get(*done) {
+                Some(&output) => output,
+                // Format fills the rest of the track until the index pulse.
+                None if execution.command == Command::Format => Output::Byte(gap_byte(density)),
+                None => return self.next_sector(execution),
+            };
             *done += 1;
             let next = bytes.get(*done).copied();
             match output {
@@ -364,9 +369,6 @@ impl Upd765a {
                 } else {
                     self.request(execution, false);
                 }
-            }
-            if next.is_none() {
-                return self.end_of_write(execution);
             }
             return true;
         }
@@ -689,21 +691,9 @@ impl Upd765a {
         true
     }
 
-    /// Goes on after the last byte that a write records.
-    fn end_of_write(&mut self, execution: &mut Execution) -> bool {
-        if execution.command == Command::Format {
-            // The rest of the track is filled until the index pulse.
-            execution.stage = Stage::Writing {
-                bytes: vec![Output::Byte(gap_byte(execution.density)); 8192],
-                done: 0,
-            };
-            return true;
-        }
-        self.next_sector(execution)
-    }
-
     /// Returns the bytes that Write Data records after an ID field: the rest of Gap 2 is left as it is, then the data
-    /// field follows from its sync bytes (roudoudou, episode 4).
+    /// field follows from its sync bytes (roudoudou, episode 4), with a byte of Gap 3 after its CRC (Application Note
+    /// 8, fig. 8).
     fn data_field_outputs(&self, execution: &Execution) -> Vec<Output> {
         let density = execution.density;
         let mark = if execution.command == Command::WriteDeletedData {
@@ -720,7 +710,7 @@ impl Upd765a {
         // Zeros fill the rest of the sector (Intel, 82077 data sheet, 1988, p. 7-51).
         let zero = Output::Byte(TrackByte { value: 0, is_mark: false });
         outputs.extend(std::iter::repeat_n(zero, execution.sector_size() - size));
-        outputs.extend([Output::Crc(0), Output::Crc(1)]);
+        outputs.extend([Output::Crc(0), Output::Crc(1), Output::Byte(gap_byte(density))]);
         outputs
     }
 
