@@ -56,22 +56,20 @@ impl Keyboard {
             return 0xFF;
         }
 
-        let mut low_rows = 1u16 << selected;
-        let mut low_columns = 0;
+        // The selected row pulls down the columns of all its keys, including those with a diode.
+        let mut low_columns = self.pressed[selected];
         loop {
-            let rows = (0..Self::ROWS).filter(|row| low_rows & 1 << row != 0);
-            let columns = rows.fold(low_columns, |columns, row| columns | self.pressed[row]);
-            if columns == low_columns {
-                return !low_columns;
-            }
-
-            low_columns = columns;
-            for (row, &pressed) in self.pressed.iter().enumerate() {
+            let mut columns = low_columns;
+            for (row, pressed) in self.pressed.iter().enumerate() {
                 let diodes = if row == Self::DIODES.0 { Self::DIODES.1 } else { 0 };
                 if pressed & !diodes & low_columns != 0 {
-                    low_rows |= 1 << row;
+                    columns |= pressed;
                 }
             }
+            if columns == low_columns {
+                return !columns;
+            }
+            low_columns = columns;
         }
     }
 }
