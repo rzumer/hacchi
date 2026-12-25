@@ -120,13 +120,16 @@ fn cursor_output() {
 /// read that follows the command (p. 128).
 #[test]
 fn light_pen_position() {
-    // (clocks since the beginning of a row, recorded column)
-    for (clocks, expected) in [(0, 0x80), (31, 0x80 | 31), (32, 0), (111, 79), (112, 0x80)] {
+    // (clocks between the beginning of a row and the signal, recorded column)
+    for (clocks, expected) in [(0, 0x80 | 3), (28, 0x80 | 31), (29, 0), (108, 79), (109, 0x80)] {
         let mut system = system_with_cursor(0b10, 8, 0);
         system.run_until_row(3);
         system.run(clocks);
-        assert_eq!(system.status() & 1, 0);
         system.crtc.tick(true);
+        // The position is recorded after 3 clocks.
+        system.run(2);
+        assert_eq!(system.status() & 1, 0);
+        system.run(1);
         assert_eq!(system.status() & 1, 1);
 
         system.command(READ_LIGHT_PEN);
@@ -141,24 +144,29 @@ fn light_pen_position() {
     }
 }
 
-/// The position is recorded on the rising edge of LPEN, and held until both coordinates were read
+/// A position is recorded for each rising edge of LPEN, and held until both coordinates were read
 /// (Monthly Micom, January 1981, p. 128).
 #[test]
 fn light_pen_hold() {
     let mut system = system_with_cursor(0b10, 8, 0);
     system.run_until_row(3);
     system.run(42);
+    // The delay of the second signal ends between the command and the reads.
     for level in [true, true, false, true] {
         system.crtc.tick(level);
     }
     system.command(READ_LIGHT_PEN);
-    system.crtc.tick(true);
-    assert_eq!([system.read(0), system.read(0)], [10, 3]);
+    system.run(1);
+    assert_eq!([system.read(0), system.read(0)], [13, 3]);
 
     // LPEN has to drop before another position is recorded.
-    system.crtc.tick(true);
+    let hold = |system: &mut System, level| (0..4).for_each(|_| system.crtc.tick(level));
+    system.command(READ_LIGHT_PEN);
+    hold(&mut system, true);
+    assert_eq!([system.read(0), system.read(0)], [22, 3]);
+    hold(&mut system, true);
     assert_eq!(system.status() & 1, 0);
-    system.crtc.tick(false);
-    system.crtc.tick(true);
+    hold(&mut system, false);
+    hold(&mut system, true);
     assert_eq!(system.status() & 1, 1);
 }

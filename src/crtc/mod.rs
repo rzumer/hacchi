@@ -61,6 +61,15 @@ use row_buffer::RowBuffer;
 /// as the command cycle time of 2 clocks + 200 ns suggests.
 const WRITE_DELAY: u8 = 2;
 
+/// Number of rising edges of the character clock between the one that samples a rising edge of LPEN and the one that
+/// records the position.
+///
+/// The column that NEC's light pen gives on a PC-8001 is at least 4 characters too high, due to delays in the pen and in
+/// the "internal processing" (Monthly Micom, January 1981, p. 130). N88-BASIC subtracts 6 on a PC-8801 (ASCII, February
+/// 1986, p. 179). The board accounts for 1 of the 4, since a character appears one clock after the chip outputs it. The
+/// other 3 are attributed to the chip, which verifies the signal twice (日本電気技報, October 1980, pp. 67-69).
+const LIGHT_PEN_DELAY: u8 = 3;
+
 /// Number of lines per row under which the underline cursor does not appear, according to Enri.
 const UNDERLINE_CURSOR_MIN_LINES: u8 = 14;
 
@@ -136,8 +145,8 @@ struct Cursor {
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 struct LightPen {
-    /// Last level sampled on the LPEN pin
-    level: bool,
+    /// Levels sampled on the LPEN pin, from the last one in bit 0
+    levels: u8,
     /// Character counter, along with the horizontal retrace flag (HR) in bit 7
     column: u8,
     row: u8,
@@ -469,24 +478,19 @@ impl Upd3301 {
         self.events.end_of_screen = false;
     }
 
-    /// Records the position of the beam on the rising edge of LPEN.
+    /// Records the values of the counters after a rising edge of LPEN.
     ///
-    /// It is then held for as long as LP is set (Monthly Micom, January 1981, p. 128), so a new signal cannot replace
-    /// it before the CPU has read both coordinates. The row recorded during the vertical retrace is not documented. The
-    /// one of the internal counter, which starts over, is used.
-    ///
-    /// On a real machine, the signal is verified twice to prevent mistakes (日本電気技報, October 1980, pp. 67-69), and
-    /// the column is at least 4 characters too high, due to delays in the light pen and in the "internal processing"
-    /// (Monthly Micom, January 1981, p. 130). Neither is described any further, so the position is recorded on the
-    /// first edge, without any delay.
+    /// They are then held for as long as LP is set (Monthly Micom, January 1981, p. 128), so a new signal cannot replace
+    /// them before the CPU has read both. The row recorded during the vertical retrace is not documented. The one of the
+    /// internal counter, which starts over, is used.
     fn sample_light_pen(&mut self, level: bool) {
-        if level && !self.light_pen.level && !self.events.light_pen {
+        self.light_pen.levels = self.light_pen.levels << 1 | u8::from(level);
+        if self.light_pen.levels >> LIGHT_PEN_DELAY & 0b11 == 0b01 && !self.events.light_pen {
             self.light_pen.column =
                 u8::from(self.raster.horizontal_retrace) << 7 | self.raster.character & 0x7F;
             self.light_pen.row = self.raster.row & 0x3F;
             self.events.light_pen = true;
         }
-        self.light_pen.level = level;
     }
 
     /// Handles the transition to another row, which occurs at the beginning of a horizontal retrace.
