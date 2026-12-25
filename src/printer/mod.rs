@@ -797,15 +797,18 @@ impl Pc8023 {
     /// Reads a byte from the buffer. The eighth bit of the columns of an image counts even if codes have 7 (Apple
     /// Users, p. 12).
     fn read(&mut self, byte: u8) {
-        let byte = match self.command {
-            Command::Image(_) => byte,
-            _ => self.code(byte),
+        let byte = match (&self.command, self.code(byte)) {
+            (Command::Image(_), _) => byte,
+            // The manuals do not tell what other bytes than digits do in the numbers of commands. As in the firmware of
+            // three later models of the C.Itoh 8510 (8510S, 8510SR and 8510B), a space counts as a zero, and the others
+            // end the command.
+            (Command::Number { .. } | Command::Tabs { .. }, b' ') => b'0',
+            (_, code) => code,
         };
         match std::mem::replace(&mut self.command, Command::None) {
             Command::None => self.read_code(byte),
             Command::Escape => self.read_escape(byte),
             Command::Number { letter, mut digits } => {
-                // The manual does not tell what a byte that is not a digit does. It is taken to end the command.
                 if byte.is_ascii_digit() {
                     digits.push(byte - b'0');
                     self.read_number(letter, digits);
@@ -2140,6 +2143,8 @@ mod tests {
         assert_eq!(vec![0, 79], columns(b"\x1B(080.A\tB\r"));
         assert_eq!(vec![5, 14, 24], columns(b"\x1BL005\x1B(010,020.A\tB\tC\r"));
         assert_eq!(vec![5, 24], columns(b"\x1B)010.A\tB\r"));
+        // The numbers can begin with spaces.
+        assert_eq!(vec![5, 14, 24], columns(b"\x1BL  5\x1B( 10, 20.A\tB\tC\r"));
         assert_eq!(vec![5, 6], columns(b"\x1B2A\tB\r"));
         // A margin that leaves no room on the line is 0.
         assert_eq!(vec![79, 0], columns(b"\x1BL079A\r\x1BL080B\r"));
