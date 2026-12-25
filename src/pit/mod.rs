@@ -258,14 +258,15 @@ impl Counter {
     /// Updates the output after a change of the count.
     fn update_output(&mut self) {
         match self.mode {
+            // A low gate holds the output of a periodic mode high, even if it fell too late to stop this count.
             Mode::RateGenerator => {
-                self.output = self.count != 1;
+                self.output = self.count != 1 || !self.gate;
                 if self.count == 0 {
                     self.count = self.initial_count.unwrap_or_default();
                 }
             }
             Mode::SquareWave if self.count == 0 => {
-                self.output = !self.output;
+                self.output = !self.output || !self.gate;
                 self.count = self.initial_count.unwrap_or_default();
             }
             Mode::SquareWave => {}
@@ -477,6 +478,28 @@ mod tests {
         assert_eq!("HHHH", outputs(&mut timer, 4));
         timer.set_gate(0, true);
         assert_eq!("HHHLLLH", outputs(&mut timer, 7));
+    }
+
+    /// A low gate holds the output of a periodic mode high, whatever the count and the level of the clock when it falls.
+    /// Once it rises, the period starts again with its high part (NEC, 1981 Microcomputer Catalog, pp. 606-607).
+    #[test]
+    fn low_gate() {
+        for (mode, high_cycles) in [(2, 3), (3, 2)] {
+            for edges in 0..20 {
+                let mut timer = timer(mode, 4);
+                for _ in 0..edges {
+                    timer.run(0, 1);
+                }
+                timer.set_gate(0, false);
+                assert!(timer.output(0));
+                assert_eq!(8, timer.run(0, 8), "mode {mode}, {edges} edges");
+
+                timer.set_gate(0, true);
+                // The next rising edge takes the gate, and the falling edge that follows it loads the count.
+                let load = if edges % 2 == 0 { 2 } else { 3 };
+                assert_eq!(load + 2 * high_cycles, timer.run(0, u64::MAX));
+            }
+        }
     }
 
     /// The output is low for a cycle once the count is over, and only goes low again with another count (p. 1-312).
