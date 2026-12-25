@@ -19,10 +19,11 @@
 //! for data that is all the same byte, which follows, and the same plus 2 with a deleted data address mark, plus 4 with
 //! an error in the data, and plus 6 with both.
 //!
-//! The format records the transfer rate of the controller, which is 250 kbit/s for disks of double density in a drive
-//! that turns at 300 revolutions per minute, and 300 kbit/s for the same disks in a drive that turns at 360. The
-//! track is the same, so both are read, but disks of high density, at 500 kbit/s, are refused. As in D88 images,
-//! positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
+//! Modes 0, 1 and 2 are FM at 500, 300 and 250 kbit/s, and modes 3, 4 and 5 are MFM at the same transfer rates, of
+//! which FM has half as much data. Disks of double density are at 250 kbit/s in a drive that turns at 300 revolutions
+//! per minute, and at 300 kbit/s in a drive that turns at 360. The track is the same, so both are read, but disks of
+//! high density, at 500 kbit/s, are refused. As in D88 images, positions and gaps are not part of the format, so tracks
+//! are laid out from their sectors (see [`Track::new`]).
 
 use super::{track_index, Density, Disk, Id, Sector, Track};
 
