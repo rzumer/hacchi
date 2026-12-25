@@ -163,10 +163,11 @@ impl I8257 {
         if selects_general_register(address) {
             self.set_mode(Mode(value));
         } else {
-            self.write_channel_register(address, value);
+            let channel = selected_channel(address);
+            self.write_channel_register(channel, address, value);
             // In auto load mode, the parameters of channel 2 are duplicated in channel 3 to repeat the same block.
-            if self.mode.auto_load() && selected_channel(address) == AUTO_LOAD_TARGET {
-                self.write_channel_register(address | (AUTO_LOAD_SOURCE as u8) << 1, value);
+            if self.mode.auto_load() && channel == AUTO_LOAD_TARGET {
+                self.write_channel_register(AUTO_LOAD_SOURCE, address, value);
             }
             self.upper_byte = !self.upper_byte;
         }
@@ -188,24 +189,15 @@ impl I8257 {
         }
     }
 
-    /// Returns the channel register selected by the lower 3 address lines: A1 and A2 select the channel,
-    /// and A0 selects either its address or its terminal count.
-    fn channel_register(&mut self, address: u8) -> &mut u16 {
-        let channel = &mut self.channels[selected_channel(address)];
-        if address & 1 == 0 {
-            &mut channel.address
-        } else {
-            &mut channel.terminal_count
-        }
-    }
-
-    /// Writes to the byte of a channel register that is selected by the first/last flip-flop.
-    fn write_channel_register(&mut self, address: u8, value: u8) {
-        let upper_byte = usize::from(self.upper_byte);
-        let register = self.channel_register(address);
+    /// Writes to the byte of a channel register that is selected by the first/last flip-flop. A0 selects either the
+    /// address of the channel or its terminal count.
+    fn write_channel_register(&mut self, channel: usize, address: u8, value: u8) {
+        let channel = &mut self.channels[channel];
+        let register =
+            if address & 1 == 0 { &mut channel.address } else { &mut channel.terminal_count };
 
         let mut bytes = register.to_le_bytes();
-        bytes[upper_byte] = value;
+        bytes[usize::from(self.upper_byte)] = value;
         *register = u16::from_le_bytes(bytes);
     }
 
