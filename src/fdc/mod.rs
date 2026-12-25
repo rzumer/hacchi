@@ -13,9 +13,19 @@
 //!
 //! The controller is driven by a microprogram (roudoudou, episode 1), whose timing is only documented as a few
 //! maximums. The delays here are in periods of its clock, from the measurements at 4 MHz, and listed with the constants
-//! that hold them. The internal timers of the controller count the free-running cycles in which it polls the drives,
-//! of 1.024 ms at 8 MHz and 2.048 ms at 4 MHz, which select each unit in turn. This explains the spread of 2 to 4 ms
-//! that roudoudou measured for a head load time of 4 ms.
+//! that hold them.
+//!
+//! The step rate and the head load and unload times are counted in cycles of a free-running timer, of 1.024 ms at 8 MHz
+//! and 2.048 ms at 4 MHz. The microprogram only looks at this timer between commands, when it also polls the drives,
+//! and while it waits for the head to load. A cycle that begins during the rest of a command thus counts late, which
+//! fits the following facts:
+//! - The interval between the first two step pulses can be up to a cycle too short if the processor takes long to write
+//!   the bytes of Seek (1984, p. 6-12).
+//! - A head load time of 4 ms ends 2.0 to 3.9 ms after the last byte of Read ID, and 1.8 to 3.8 ms after the last byte
+//!   of Read Data, whose command phase is longer (roudoudou, episodes 2 and 3).
+//! - A head unload time of 32 ms lasts between 28.3 and 30.3 ms (roudoudou, episode 3).
+//! - The controller does not report that a drive stops being ready during the command phase or the result phase (Kevin
+//!   Thacker, `fdc_gen`, rc_command and rc_result).
 //!
 //! The drives are seen through [`DriveSet`], which delivers the bytes that pass under the head, from any cell
 //! ([`crate::disk`]). The controller aligns them with an address mark, then takes a byte every 16 cells until the end
@@ -134,10 +144,10 @@ mod st3 {
     pub const TS: u8 = 1 << 3;
 }
 
-/// The number of clock periods in a cycle of the polling of the drives: 1.024 ms at 8 MHz (1984, p. 6-8). The
-/// internal timers count these cycles, which the data sheets round to 1 ms for the step rate and the head load and
-/// unload times: NEC's Application Note 10 places the step pulse of each drive in its window of the polling
-/// ("µPD765 Interface to CDC 9404/9406 FDDs", 1980, fig. 12).
+/// The number of clock periods in a cycle of the timer, and thus from one polling of the drives to the next: 1.024 ms
+/// at 8 MHz (1984, p. 6-8). The data sheets round it to 1 ms for the step rate and the head load and unload times:
+/// NEC's Application Note 10 places the step pulse of each drive in its window of the polling ("µPD765 Interface to CDC
+/// 9404/9406 FDDs", 1980, fig. 12).
 const CYCLE: u32 = 8192;
 /// The number of clock periods for which the polling selects each of the units 0 to 2, from the beginning of a cycle:
 /// 15 µs at 8 MHz (Application Note 10, fig. 12; Zilog, Z765A product specification, 1988, fig. 5). Unit 3 is selected
@@ -325,14 +335,18 @@ pub struct Upd765a {
     seeks: [Option<Seek>; 4],
     /// The status register 0 that Sense Interrupt Status reports for each drive, if any.
     interrupts: [Option<u8>; 4],
-    /// The state of the READY signal of each drive at the last poll, which is not ready after a reset (AP-116,
+    /// The state of the READY signal of each drive when it was last sampled, which is not ready after a reset (AP-116,
     /// p. 2-148).
     ready: [bool; 4],
-    /// The clock period within the cycle of the polling.
-    cycle: u32,
+    /// The clock period within the cycle of the timer.
+    timer: u32,
+    /// Whether a cycle began that the microprogram has not counted yet.
+    is_cycle_due: bool,
+    /// The clock period within the polling, up to the window of unit 3, which lasts until the next polling.
+    polling: u32,
     /// The unit whose head is loaded, if any.
     loaded_unit: Option<u8>,
-    /// The cycles until the head unloads, after the command that loaded it.
+    /// The number of cycles until the head unloads, after the command that loaded it.
     head_unload_countdown: u32,
     /// The last ID register of a command that reads or writes, which Read ID reports when it cannot read one.
     last_id: [u8; 4],
@@ -356,7 +370,9 @@ impl Default for Upd765a {
             ready: [false; 4],
             // Polling begins at once after a reset (AP-116, p. 2-212), so that a drive that is ready interrupts within
             // a cycle (NEC, µPD765A/B data sheet, RESET pin). The first clock period begins a cycle.
-            cycle: CYCLE - 1,
+            timer: CYCLE - 1,
+            is_cycle_due: false,
+            polling: 3 * POLL_WINDOW,
             loaded_unit: None,
             head_unload_countdown: 0,
             last_id: [0; 4],
@@ -385,7 +401,10 @@ impl Upd765a {
         });
         // The bits of the drives that seek stay set until Sense Interrupt Status reads the end of their seek.
         let drives = seeking.fold(0, |bits, (unit, _)| bits | 1 << unit);
-        self.status | drives
+        // The controller only takes the first byte of a command, which sets CB, at the end of a polling in progress
+        // (roudoudou, episode 1).
+        let status = if self.is_polling() { self.status & !msr::CB } else { self.status };
+        status | drives
     }
 
     /// Returns the INT output.
@@ -413,7 +432,7 @@ impl Upd765a {
     /// unloads (NEC, Application Note 8, fig. 7 to 9), and otherwise the one that the polling selects (Application
     /// Note 10, fig. 12).
     pub fn unit_select(&self) -> u8 {
-        self.loaded_unit.unwrap_or((self.cycle / POLL_WINDOW).min(3) as u8)
+        self.loaded_unit.unwrap_or((self.polling / POLL_WINDOW) as u8)
     }
 
     /// Returns whether the write enable output (WE) is active, while the controller writes to the disk.
@@ -486,28 +505,51 @@ impl Upd765a {
 
     /// Advances the controller by a period of its clock.
     pub fn tick(&mut self, drives: &mut impl DriveSet) {
-        self.cycle = (self.cycle + 1) % CYCLE;
-        let is_cycle_start = self.cycle == 0;
-        if is_cycle_start {
-            self.tick_head_unload();
-        }
-        // Each unit takes its step pulse and has its READY signal sampled in its window of the polling.
-        if self.cycle % POLL_WINDOW == 0 && self.cycle <= 3 * POLL_WINDOW {
-            let unit = (self.cycle / POLL_WINDOW) as u8;
-            self.tick_seek(unit, drives);
-            self.poll_drive(unit, drives);
-        }
+        self.timer = (self.timer + 1) % CYCLE;
+        self.is_cycle_due |= self.timer == 0;
 
-        if self.busy > 0 {
+        if self.is_polling() {
+            self.polling += 1;
+            if self.polling % POLL_WINDOW == 0 {
+                self.poll_drive((self.polling / POLL_WINDOW) as u8, drives);
+            }
+        } else if self.busy > 0 {
             self.busy -= 1;
             if self.busy == 0 {
                 self.continue_phase(drives);
             }
-            return;
+        } else {
+            match &self.phase {
+                Phase::Execution(_) => self.execute(drives),
+                Phase::Command(bytes) if bytes.is_empty() && self.is_cycle_due => {
+                    self.count_cycle(drives);
+                }
+                _ => {}
+            }
         }
-        if let Phase::Execution(_) = self.phase {
-            self.execute(drives, is_cycle_start);
+    }
+
+    /// Returns whether the controller polls the units 0 to 2. It is done with unit 3 at the beginning of its window.
+    fn is_polling(&self) -> bool {
+        self.polling < 3 * POLL_WINDOW
+    }
+
+    /// Counts a cycle between two commands: towards the head unload time while a head is loaded, and otherwise for a
+    /// polling of the drives.
+    ///
+    /// The controller does not poll the drives while a head is loaded, so that a change of READY is only reported once
+    /// it unloads (Intel, 82077 data sheet, 1988, p. 7-57, whose polling is that of the 8272A).
+    fn count_cycle(&mut self, drives: &mut impl DriveSet) {
+        self.is_cycle_due = false;
+        if self.loaded_unit.is_some() {
+            self.head_unload_countdown -= 1;
+            if self.head_unload_countdown > 0 {
+                return;
+            }
+            self.loaded_unit = None;
         }
+        self.polling = 0;
+        self.poll_drive(0, drives);
     }
 
     /// Goes on with the command or result phase once the controller is done with the last byte.
@@ -674,25 +716,10 @@ impl Upd765a {
         seek.countdown = 16 - u32::from(self.step_rate);
     }
 
-    /// Advances the time until the head unloads by a cycle, which only runs once the command that loaded it has ended.
-    fn tick_head_unload(&mut self) {
-        if !matches!(self.phase, Phase::Execution(_)) {
-            self.head_unload_countdown = self.head_unload_countdown.saturating_sub(1);
-            if self.head_unload_countdown == 0 {
-                self.loaded_unit = None;
-            }
-        }
-    }
-
-    /// Polls the READY signal of a drive and reports a change. Each drive has a single pending result, with its latest
-    /// state (Kevin Thacker, `fdc_poweron`, pcn_po).
-    ///
-    /// The controller does not poll the drives while a head is loaded, so that a change is only reported once it
-    /// unloads (Intel, 82077 data sheet, 1988, p. 7-57, whose polling is that of the 8272A).
-    fn poll_drive(&mut self, unit: u8, drives: &impl DriveSet) {
-        if self.head_load() {
-            return;
-        }
+    /// Polls a drive at the beginning of its window: advances its seek, and reports a change of its READY signal. Each
+    /// drive has a single pending result, with its latest state (Kevin Thacker, `fdc_poweron`, pcn_po).
+    fn poll_drive(&mut self, unit: u8, drives: &mut impl DriveSet) {
+        self.tick_seek(unit, drives);
         let index = usize::from(unit);
         let is_ready = drives.is_ready(unit);
         if is_ready != self.ready[index] && self.seeks[index].is_none() {
