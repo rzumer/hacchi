@@ -122,16 +122,12 @@ pub(super) struct Board {
     pub reset: ResetCircuit,
 
     video_clock: VideoClock,
+    divider: Divider,
     speaker: Speaker,
     /// The speaker of the cassette recorder. It also runs while there is no recorder, so that its samples always have
     /// the same times as those of the speaker of the machine.
     recorder_speaker: Speaker,
     pub elapsed_edges: u64,
-    /// The number of clock edges after which the serial interface is updated next, which is when the value of the
-    /// divider changes.
-    next_serial_edge: u64,
-    /// The number of clock edges between this update and the following one, if the divider becomes even or odd.
-    serial_durations: [u64; 2],
     /// The inputs of the two speakers, and the number of clock edges that had elapsed when they last received them.
     is_speaker_on: bool,
     is_recorder_speaker_on: bool,
@@ -188,9 +184,6 @@ impl Board {
                 calendar::Upd1990::with_battery(),
             ),
         };
-        // Bit 0 of the divider only has a use on the PC-8001mkII, so its changes are skipped on the PC-8001.
-        let [even, odd] = Divider::DURATIONS.map(|cycles| 2 * cycles);
-        let serial_durations = if mk2.is_some() { [even, odd] } else { [even + odd, 0] };
         let mut board = Self {
             memory: Memory::new(roms, pc8001.ram),
             dmac: dma::I8257::default(),
@@ -203,11 +196,10 @@ impl Board {
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
+            divider: Divider::new(mk2.is_some()),
             speaker: Speaker::new(super::SAMPLE_RATE, 1),
             recorder_speaker: Speaker::new(super::SAMPLE_RATE, 1),
             elapsed_edges: 0,
-            next_serial_edge: serial_durations[0] - 2,
-            serial_durations,
             is_speaker_on: false,
             is_recorder_speaker_on: false,
             last_speaker_edge: 0,
@@ -308,8 +300,7 @@ impl Board {
         // or more whenever the signal is high, which is enough to switch it on. The current of the speaker is
         // therefore this signal. What the transformer and the speaker make of it is not emulated, for lack of their
         // characteristics.
-        let is_speaker_on =
-            self.control & control::SPEAKER != 0 && Divider::tone(self.elapsed_edges / 2);
+        let is_speaker_on = self.control & control::SPEAKER != 0 && self.divider.tone();
         if is_speaker_on != self.is_speaker_on {
             self.update_speakers();
             self.is_speaker_on = is_speaker_on;
@@ -336,7 +327,7 @@ impl Board {
             reset: self.reset.is_active(),
             clock: pins.clk.get(),
             // SCLOCK is the first output of IC87 (p. 7).
-            sclock: Divider::sclock(self.elapsed_edges / 2),
+            sclock: self.divider.sclock(),
         };
         let inputs = if let Some(expansion) = &mut self.expansion {
             expansion.clock_edge(&self.bus_outputs, &previous)
@@ -394,13 +385,10 @@ impl Board {
         if self.elapsed_edges >= self.next_tape_edge {
             self.update_recorder();
         }
-        if self.elapsed_edges == self.next_serial_edge {
+        if let Some(value) = self.divider.falling_edge() {
             // The signal that the recorder receives may change.
             self.update_recorder();
-            let time = self.elapsed_edges / 2;
-            let divider = Divider::value(time);
-            self.next_serial_edge += self.serial_durations[(divider & 1) as usize];
-            self.serial.set_divider(divider, time);
+            self.serial.set_divider(value, self.elapsed_edges / 2);
         }
     }
 

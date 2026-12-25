@@ -35,61 +35,71 @@ pub type VideoClock = Clock<{ clock::period(4 * 315_000_000, 88) }>;
 /// array makes it, so its duty cycle is assumed to be that of the last output of IC54, which is high for 5 counts out
 /// of 13. The PC-8801 uses this same output for 9600 baud (PC-8801 N88-BASIC 解析マニュアル, p. 248).
 ///
-/// These counters are never reset, so their outputs only depend on the time elapsed since the machine was powered on.
-/// Their state is unknown at that point, and is taken to be 0 here.
-pub struct Divider;
+/// These counters are never reset. Their state is unknown when the machine is powered on, and is taken to be 0 here.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Divider {
+    /// The outputs, without a limit to their number. Bit 0 is the clock of 153.6 kHz, and the next ones are those of
+    /// IC87.
+    value: u64,
+    /// The number of CPU clock cycles until the value changes.
+    remaining_cycles: u8,
+    /// Whether the changes of bit 0 matter, which is only the case on the PC-8001mkII. They are skipped otherwise.
+    has_bit_0: bool,
+}
 
 impl Divider {
-    /// The number of CPU clock cycles for which bit 0 of the value stays at 0, then at 1.
-    pub const DURATIONS: [u64; 2] = [16, 10];
-
-    /// Returns the value of the divider after the given number of CPU clock cycles, without a limit to its bits. Bit 0
-    /// is the clock of 153.6 kHz, and the next ones are the outputs of IC87.
-    pub fn value(cpu_cycles: u64) -> u64 {
-        // IC54 counts the rising edges of φS, which take place every other cycle from the first one. IC87 counts the
-        // falling edges of its last output, which is bit 3 of a count from 0 to 12.
-        let count = cpu_cycles.div_ceil(2);
-        (count / 13) << 1 | (count % 13) >> 3
+    pub fn new(has_bit_0: bool) -> Self {
+        // IC54 counts every other cycle from the first one, so the first period is a cycle shorter.
+        Self { value: 0, remaining_cycles: if has_bit_0 { 15 } else { 25 }, has_bit_0 }
     }
 
-    /// Returns the output of the divider at 76.8 kHz after the given number of CPU clock cycles.
-    pub fn sclock(cpu_cycles: u64) -> bool {
-        Self::value(cpu_cycles) & 1 << 1 != 0
+    /// Goes through a falling edge of the CPU clock, and returns the value if it changes.
+    pub fn falling_edge(&mut self) -> Option<u64> {
+        self.remaining_cycles -= 1;
+        if self.remaining_cycles > 0 {
+            return None;
+        }
+        // Bit 0 is low for 8 counts of IC54, then high for 5.
+        (self.value, self.remaining_cycles) = match (self.has_bit_0, self.value & 1) {
+            (true, 0) => (self.value + 1, 10),
+            (true, _) => (self.value + 1, 16),
+            (false, _) => (self.value + 2, 26),
+        };
+        Some(self.value)
     }
 
-    /// Returns the output of the divider at 2400 Hz, which is the tone of the speaker, after the given number of CPU
-    /// clock cycles.
-    pub fn tone(cpu_cycles: u64) -> bool {
-        Self::value(cpu_cycles) & 1 << 6 != 0
+    /// Returns the output at 76.8 kHz.
+    pub fn sclock(&self) -> bool {
+        self.value & 1 << 1 != 0
+    }
+
+    /// Returns the output at 2400 Hz, which is the tone of the speaker.
+    pub fn tone(&self) -> bool {
+        self.value & 1 << 6 != 0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_case::test_case;
 
-    #[test]
-    fn tone_frequency() {
-        let cycles = CPU_FREQUENCY;
-        let periods =
-            (0..cycles).filter(|cycle| Divider::tone(cycle + 1) && !Divider::tone(*cycle)).count();
-        assert_eq!(2400, periods);
-        // The duty cycle is 50%.
-        assert_eq!(cycles / 2, (0..cycles).filter(|cycle| Divider::tone(*cycle)).count() as u64);
-    }
-
-    /// The clock of 153.6 kHz falls every 26 cycles, together with the change of the next output.
-    #[test]
-    fn durations() {
-        let mut next_change = Divider::DURATIONS[0] - 1;
-        for cycle in 1..CPU_FREQUENCY / 100 {
-            let value = Divider::value(cycle);
-            let has_changed = cycle == next_change;
-            assert_eq!(Divider::value(cycle - 1) + has_changed as u64, value);
-            if has_changed {
-                next_change += Divider::DURATIONS[(value & 1) as usize];
-            }
+    /// IC54 counts the rising edges of φS, which come every other cycle from the first one, and IC87 the falling edges
+    /// of its last output, which is bit 3 of a count from 0 to 12.
+    #[test_case(true)]
+    #[test_case(false)]
+    fn values(has_bit_0: bool) {
+        let mut divider = Divider::new(has_bit_0);
+        let mut tone_periods = 0;
+        for cycle in 1..=CPU_FREQUENCY {
+            let (previous, had_tone) = (divider.value, divider.tone());
+            let change = divider.falling_edge();
+            let count = cycle.div_ceil(2);
+            let bit_0 = if has_bit_0 { (count % 13) >> 3 } else { 0 };
+            assert_eq!((count / 13) << 1 | bit_0, divider.value);
+            assert_eq!((divider.value != previous).then_some(divider.value), change);
+            tone_periods += u32::from(!had_tone && divider.tone());
         }
-        assert_eq!(153_600, CPU_FREQUENCY / Divider::DURATIONS.iter().sum::<u64>());
+        assert_eq!(2400, tone_periods);
     }
 }
