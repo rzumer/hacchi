@@ -373,6 +373,40 @@ fn d88_round_trip() {
     );
 }
 
+/// The header of a sector in a D88 image has its density, the mark of its data field and a status. The data field of a
+/// sector whose ID field has an error is kept.
+#[test]
+fn d88_sector_headers() {
+    for (density, flag) in [(Density::Mfm, 0x00), (Density::Fm, 0x40)] {
+        let mut sectors = numbered_sectors(density, 6, 0);
+        sectors[1].is_deleted = true;
+        sectors[2].data.as_mut().unwrap().1 = true;
+        sectors[3].data = None;
+        sectors[4].has_id_error = true;
+        sectors[5].has_id_error = true;
+        sectors[5].data = None;
+        let mut disk = Disk::unformatted(164);
+        disk.tracks[0] = Some(Track::new(density, &sectors));
+
+        let image = d88::write(&disk);
+        let mut sectors = &image[688..];
+        for (r, mark, status, size) in [
+            (1, 0x00, 0x00, 128),
+            (2, 0x10, 0x10, 128),
+            (3, 0x00, 0xB0, 128),
+            (4, 0x00, 0xF0, 0),
+            (5, 0x00, 0xA0, 128),
+            (6, 0x00, 0xA0, 0),
+        ] {
+            let header = [0, 0, r, 0, 6, 0, flag, mark, status, 0, 0, 0, 0, 0, size, 0];
+            assert_eq!(header, sectors[..16]);
+            sectors = &sectors[16 + usize::from(size)..];
+        }
+        assert!(sectors.is_empty());
+        assert_eq!(Ok(disk), d88::read(&image));
+    }
+}
+
 /// Only the tracks that changed are replaced. The name of the disk, the other tracks and a second disk image in the same
 /// file stay as they are.
 #[test]
