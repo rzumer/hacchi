@@ -360,6 +360,9 @@ impl Emulator {
     /// Inserts the disk of an image in a drive of the disk unit. Returns whether it could.
     pub fn open_disk(&mut self, drive: usize, path: &Path) -> bool {
         self.save_changes(true);
+        if !self.is_image_free(drive, path) {
+            return false;
+        }
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
         let Some(unit) = unit else {
             self.errors.push("A disk can only be inserted once the disk unit is connected.".into());
@@ -369,12 +372,6 @@ impl Emulator {
             self.errors.push(format!("The disk unit has no drive {}.", drive + 1));
             return false;
         };
-        // Each drive would save its own changes over those of the other one.
-        let other = self.disk_images.iter().position(|image| image.path() == Some(path));
-        if let Some(other) = other.filter(|other| *other != drive) {
-            self.errors.push(format!("{} is in drive {}.", path.display(), other + 1));
-            return false;
-        }
         if let Err(error) = self.disk_images[drive].open(path, drive_state) {
             self.errors.push(files::unusable(path, error));
             return false;
@@ -382,8 +379,20 @@ impl Emulator {
         true
     }
 
+    /// Returns whether no other drive than the given one has an image, and tells the user otherwise. Each drive would
+    /// save its own changes over those of the other one.
+    fn is_image_free(&mut self, drive: usize, path: &Path) -> bool {
+        let other = self.disk_images.iter().position(|image| image.is_at(path));
+        let Some(other) = other.filter(|other| *other != drive) else { return true };
+        self.errors.push(format!("{} is in drive {}.", path.display(), other + 1));
+        false
+    }
+
     /// Saves the disk in a drive of the disk unit as an image.
     pub fn save_disk(&mut self, drive: usize, path: &Path) {
+        if !self.is_image_free(drive, path) {
+            return;
+        }
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
         let Some(unit) = unit else { return };
         let Some(drive_state) = unit.drive(drive) else { return };
@@ -407,8 +416,8 @@ impl Emulator {
         let Some(unit) = unit else { return };
         for (index, saved) in saved.into_iter().enumerate() {
             let (Some(saved), Some(drive)) = (saved, unit.drive(index)) else { continue };
-            // Each drive would save its own changes over those of the other one if both had the same image.
-            let is_open = self.disk_images.iter().any(|image| image.path() == Some(&saved.path));
+            // An image that was given at launch can be in another drive than before.
+            let is_open = self.disk_images.iter().any(|image| image.is_at(&saved.path));
             if is_open || drive.disk().is_some() {
                 continue;
             }
@@ -1300,6 +1309,46 @@ mod tests {
         assert!(emulator.errors[0].starts_with("Disk 2 could not be loaded from "));
         assert_eq!(None, emulator.disk_images[1].path());
         assert!(drive(&mut emulator, 1).disk().is_none());
+    }
+
+    /// An image is only in one drive, even if it has several paths, and the disk of another drive is not saved over it.
+    #[test]
+    fn shared_images() {
+        let directory = tempdir().unwrap();
+        let image = d88::write(&Disk::unformatted(84));
+        let first = file(&directory, "first.d88", &image);
+        let second = file(&directory, "second.d88", &d88::write(&Disk::unformatted(70)));
+        std::fs::create_dir(directory.path().join("folder")).unwrap();
+        let mut paths = vec![first.clone(), directory.path().join("folder/../first.d88")];
+        #[cfg(windows)]
+        paths.push(directory.path().join("FIRST.D88"));
+        #[cfg(unix)]
+        {
+            paths.push(directory.path().join("link.d88"));
+            std::os::unix::fs::symlink(&first, &paths[2]).unwrap();
+        }
+
+        let mut emulator = emulator_with_disk_unit(&directory);
+        assert!(emulator.open_disk(0, &first));
+        let is_refused = |emulator: &mut Emulator| {
+            emulator.errors.pop().is_some_and(|error| error.ends_with("is in drive 1."))
+        };
+        for path in &paths {
+            assert!(!emulator.open_disk(1, path) && is_refused(&mut emulator));
+            let saved = SavedDisk { path: path.clone(), is_write_protected: false };
+            emulator.restore_disks(vec![None, Some(saved)]);
+            assert!(drive(&mut emulator, 1).disk().is_none());
+        }
+        assert!(emulator.open_disk(1, &second));
+        for path in &paths {
+            emulator.save_disk(1, path);
+            assert!(is_refused(&mut emulator));
+        }
+        assert_eq!(Some(second.as_path()), emulator.disk_images[1].path());
+        assert_eq!(image, std::fs::read(&first).unwrap());
+        // A disk can still be saved to its own image, and read from it again.
+        emulator.save_disk(0, &first);
+        assert!(emulator.open_disk(0, &paths[1]) && emulator.errors.is_empty());
     }
 
     /// The files that are given at launch replace the saved ones, and the saved disks go to the drives that remain.

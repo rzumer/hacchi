@@ -60,6 +60,13 @@ impl Image {
         self.path.as_deref()
     }
 
+    /// Returns whether a path leads to this image. The same file can have several paths, through links or because the
+    /// host does not distinguish upper case from lower case.
+    pub fn is_at(&self, path: &Path) -> bool {
+        let resolve = |path: &Path| path.canonicalize().unwrap_or(path.into());
+        self.path.as_deref().is_some_and(|own| resolve(own) == resolve(path))
+    }
+
     /// Returns the name of the disk in the drive.
     pub fn name(&self, drive: &Drive) -> String {
         match (&self.path, drive.disk()) {
