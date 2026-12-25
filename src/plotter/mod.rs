@@ -136,7 +136,7 @@ pub struct Wx4671 {
     /// The strokes drawn since the last call to [`Self::take_output`].
     drawn: Vec<Stroke>,
     /// Whether an error stopped the plotter.
-    is_alarm: bool,
+    is_stopped: bool,
 
     /// Where the pen is once it has made these movements, and whether it is down.
     position: Point,
@@ -149,7 +149,7 @@ pub struct Wx4671 {
     /// The direction of the characters, in quarters of a turn counterclockwise.
     rotation: i32,
     /// The number of lines written on the sheet in printer mode.
-    line: i32,
+    line_count: i32,
 }
 
 impl Default for Wx4671 {
@@ -164,7 +164,7 @@ impl Default for Wx4671 {
             last_code: 0,
             operations: VecDeque::new(),
             drawn: vec![],
-            is_alarm: false,
+            is_stopped: false,
             position: Point::default(),
             is_pen_down: false,
             // Solid lines, and horizontal characters (月刊マイコン, p. 229). Their size is 3 (m&p COMPUTER, p. 45), and
@@ -177,7 +177,7 @@ impl Default for Wx4671 {
             // No article gives the initial length of the dashes. This is that of the MP1000 (MP2300 User's Manual,
             // p. 10-1).
             dash_length: 30,
-            line: 0,
+            line_count: 0,
         }
     }
 }
@@ -228,7 +228,7 @@ impl Wx4671 {
     pub fn new(mode: Mode) -> Self {
         let mut plotter = Self { mode, ..Self::default() };
         if mode == Mode::Printer {
-            plotter.is_alarm = plotter.begin_line().is_err();
+            plotter.is_stopped = plotter.begin_line().is_err();
             plotter.phase = Phase::Positioning;
         }
         plotter
@@ -272,7 +272,7 @@ impl Wx4671 {
     /// Returns whether the ALARM lamp is lit.
     pub fn is_alarm_lit(&self) -> bool {
         // The pen first draws what comes before the error.
-        self.is_alarm && self.operations.is_empty()
+        self.is_stopped && self.operations.is_empty()
     }
 
     /// Holds a key of the panel, or releases the one that is held.
@@ -308,7 +308,7 @@ impl Wx4671 {
                 // The keys are taken to only move the pen between two codes, and to stop with the plotter. No document
                 // says whether they also do in printer mode.
                 Phase::Ready => match self.key {
-                    Some(key) if self.mode == Mode::Plotter && !self.is_alarm => {
+                    Some(key) if self.mode == Mode::Plotter && !self.is_stopped => {
                         self.phase = Phase::Positioning;
                         self.step(key);
                     }
@@ -336,14 +336,14 @@ impl Wx4671 {
                         self.operations.pop_front();
                     }
                     None if matches!(self.phase, Phase::Positioning) => self.phase = Phase::Ready,
-                    None if self.line == Self::LINES => self.phase = Phase::WaitingForSheet,
+                    None if self.line_count == Self::LINES => self.phase = Phase::WaitingForSheet,
                     None => self.phase = Phase::Acknowledging(Self::ACK_DURATION),
                 },
                 Phase::WaitingForSheet => {
                     if self.key != Some(PositionKey::Up) {
                         return;
                     }
-                    self.line = 0;
+                    self.line_count = 0;
                     self.phase = Phase::Acknowledging(Self::ACK_DURATION);
                 }
                 Phase::Acknowledging(_) => self.phase = Phase::Ready,
@@ -365,7 +365,7 @@ impl Wx4671 {
         if (0..=Self::WIDTH).contains(&end.x) && (0..=Self::HEIGHT).contains(&end.y) {
             self.add_operation(Self::KEY_STEP_DURATION, end, false);
         } else {
-            self.is_alarm = true;
+            self.is_stopped = true;
         }
     }
 
@@ -387,13 +387,13 @@ impl Wx4671 {
             // Each terminator moves the pen to the next line (CHIP, p. 32). A line feed after a carriage return is
             // taken not to, as listings would have a blank line after each line on computers that send both.
             if (last_code, code) != (b'\r', b'\n') {
-                self.line += 1;
-                self.is_alarm = self.print(&command).and_then(|()| self.begin_line()).is_err();
+                self.line_count += 1;
+                self.is_stopped = self.print(&command).and_then(|()| self.begin_line()).is_err();
             }
         } else if let Some((letter, text)) = command.split_first() {
             // Once stopped, the plotter only reacts to H (Mikro+Kleincomputer, p. 12).
-            let is_ignored = self.is_alarm && *letter != b'H';
-            self.is_alarm = is_ignored || self.execute(*letter, text).is_err();
+            let is_ignored = self.is_stopped && *letter != b'H';
+            self.is_stopped = is_ignored || self.execute(*letter, text).is_err();
         }
     }
 
@@ -401,7 +401,7 @@ impl Wx4671 {
     fn begin_line(&mut self) -> Result<(), Alarm> {
         // Characters go up to 2 units to the left of their origin and 8 units above it, and must not leave the area.
         let x = 2 * self.scale();
-        let y = Self::HEIGHT - 8 * self.scale() - self.line % Self::LINES * Self::LINE_PITCH;
+        let y = Self::HEIGHT - 8 * self.scale() - self.line_count % Self::LINES * Self::LINE_PITCH;
         self.travel_to(Point { x, y })
     }
 
@@ -556,11 +556,12 @@ impl Wx4671 {
         };
         let mut offset = 0;
         for code in text {
+            let locate = |x, y| locate(offset + x, y);
             if self.mode == Mode::Printer && !(0x20..=0x7E).contains(code) {
-                self.draw_shape(font::character(code ^ 0x40), |x, y| locate(offset + x, y))?;
-                self.draw_shape(&[&[(0, -1), (4, -1)]], |x, y| locate(offset + x, y))?;
+                self.draw_shape(font::character(code ^ 0x40), locate)?;
+                self.draw_shape(&[&[(0, -1), (4, -1)]], locate)?;
             } else {
-                self.draw_shape(font::character(*code), |x, y| locate(offset + x, y))?;
+                self.draw_shape(font::character(*code), locate)?;
             }
             offset += Self::CHARACTER_PITCH;
         }
