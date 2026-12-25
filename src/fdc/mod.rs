@@ -47,7 +47,7 @@
 //!   fig. 11).
 
 use crate::disk::{Density, TrackByte};
-use execution::{Execution, Stage};
+use execution::{Execution, Output, Stage};
 
 mod execution;
 
@@ -191,9 +191,9 @@ mod delay {
     /// execution phase, and from DIO to RQM before the first byte of a result: about 10 µs, since the logs show nearly
     /// all of these states once.
     pub const TRANSITION: u32 = 40;
-    /// From the end of the field that a command last read or wrote to the end of EXM. The interrupt that begins the
-    /// result phase comes two transitions later, after 88 to 93 µs on the PC-8801FH (pull request 228), and about 70 to
-    /// 90 µs on a CPC.
+    /// From the last byte that a command reads or writes to the end of EXM. The interrupt that begins the result phase
+    /// comes two transitions later, after 88 to 93 µs on the PC-8801FH (pull request 228), and about 70 to 90 µs on a
+    /// CPC. Only reads were measured.
     pub const RESULT: u32 = 280;
     /// From the start of a command that reads or writes to EXM when the head is still loaded: 90 to 100 µs after the
     /// last byte of Read ID.
@@ -440,7 +440,9 @@ impl Upd765a {
 
     /// Returns whether the write enable output (WE) is active, while the controller writes to the disk.
     pub fn write_enable(&self) -> bool {
-        matches!(&self.phase, Phase::Execution(execution) if matches!(execution.stage, Stage::Writing { .. }))
+        let Phase::Execution(execution) = &self.phase else { return false };
+        matches!(&execution.stage, Stage::Writing { bytes, done }
+            if bytes.get(done.saturating_sub(1)) != Some(&Output::Skip))
     }
 
     /// Activates the TC input, which ends a transfer. It has no effect outside of the execution phase (okuyam2y,
