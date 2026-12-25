@@ -733,7 +733,10 @@ fn imd_errors() {
     assert_eq!(Err(imd::Error::Header), imd::read(b"D88"));
     assert_eq!(Err(imd::Error::Truncated), imd::read(&imd_image(&[&[5, 0, 0, 1, 1, 1, 1, 0]])));
     assert_eq!(Err(imd::Error::Mode(3)), imd::read(&imd_image(&[&[3, 0, 0, 1, 1, 1, 2, 0]])));
-    assert_eq!(Err(imd::Error::SectorSize(7)), imd::read(&imd_image(&[&[5, 0, 0, 1, 7, 1, 2, 0]])));
+    assert_eq!(Err(imd::Error::SizeCode(7)), imd::read(&imd_image(&[&[5, 0, 0, 1, 7, 1, 2, 0]])));
+    // The size code FF announces a table of sizes.
+    let small_sector = imd_image(&[&[5, 0, 0, 2, 0xFF, 1, 2, 0, 1, 64, 0, 0, 0]]);
+    assert_eq!(Err(imd::Error::SectorSize(64)), imd::read(&small_sector));
     assert_eq!(Err(imd::Error::Record(9)), imd::read(&imd_image(&[&[5, 0, 0, 1, 1, 1, 9]])));
 }
 
