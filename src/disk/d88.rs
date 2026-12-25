@@ -33,7 +33,7 @@
 //! 2HD disks are refused, as the drives cannot read them, and so are the types 30 and 40 of MAME, for disks with one
 //! side, whose table has an offset for each cylinder.
 
-use super::{track_index, Density, Disk, Id, Sector, Track};
+use super::{mark, track_index, Density, Disk, Id, Sector, Track};
 use crate::bytes;
 
 const TRACKS: usize = 164;
@@ -84,63 +84,60 @@ fn split_first(image: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok(image.split_at(u32_at(image, 0x1C)?.min(image.len())))
 }
 
-/// Returns the offset of each track in the image of a disk, or 0 if it is not formatted.
-fn track_offsets(image: &[u8]) -> Result<Vec<usize>, Error> {
+/// Returns the sectors of each track in the image of a disk, with their headers. An unformatted track has none.
+fn track_sectors(image: &[u8]) -> Result<Vec<Vec<&[u8]>>, Error> {
     let mut offsets =
         (0..TRACKS).map(|track| u32_at(image, 0x20 + track * 4)).collect::<Result<Vec<_>, _>>()?;
     // Older tools made images of 160 tracks, with a header of 672 bytes.
     if offsets.iter().copied().filter(|&offset| offset != 0).min() == Some(672) {
         offsets.truncate(160);
     }
-    offsets.iter_mut().filter(|offset| **offset >= image.len()).for_each(|offset| *offset = 0);
-    Ok(offsets)
+    let sectors = |offset: usize| {
+        let mut sectors = Vec::new();
+        if offset != 0 && offset < image.len() {
+            let mut start = offset;
+            for _ in 0..u16_at(image, offset + 4)? {
+                let end = start + SECTOR_HEADER_SIZE + u16_at(image, start + 0x0E)?;
+                sectors.push(image.get(start..end).ok_or(Error::Truncated)?);
+                start = end;
+            }
+        }
+        Ok(sectors)
+    };
+    offsets.into_iter().map(sectors).collect()
 }
 
 /// Reads the first disk of an image.
 pub fn read(image: &[u8]) -> Result<Disk, Error> {
     let (image, _) = split_first(image)?;
-    let offsets = track_offsets(image)?;
+    let tracks = track_sectors(image)?;
     let disk_type = image[0x1B];
     if !matches!(disk_type, 0x00 | 0x10) {
         return Err(Error::DiskType(disk_type));
     }
-    let mut disk = Disk::unformatted(offsets.len());
+    let mut disk = Disk::unformatted(tracks.len());
     disk.is_write_protected = image[0x1A] != 0;
-    for (track, &offset) in offsets.iter().enumerate() {
-        if offset == 0 {
-            continue;
-        }
-        let count = u16_at(image, offset + 4)?;
-        let mut sectors = Vec::with_capacity(count);
-        let mut position = offset;
-        for _ in 0..count {
-            let header =
-                image.get(position..position + SECTOR_HEADER_SIZE).ok_or(Error::Truncated)?;
-            let length = u16_at(header, 0x0E)?;
-            let data =
-                image.get(position + SECTOR_HEADER_SIZE..position + SECTOR_HEADER_SIZE + length);
-            let data = data.ok_or(Error::Truncated)?.to_vec();
-            position += SECTOR_HEADER_SIZE + length;
-
-            let status = header[8];
-            if status == status::NO_ID {
-                continue;
-            }
-            sectors.push(Sector {
-                id: Id { c: header[0], h: header[1], r: header[2], n: header[3] },
-                density: if header[6] & 0x40 != 0 { Density::Fm } else { Density::Mfm },
-                is_deleted: header[7] & 0x10 != 0 || status == status::DELETED,
-                has_id_error: status == status::ID_CRC_ERROR,
-                data: (status != status::NO_DATA && status != status::ID_CRC_ERROR)
-                    .then_some((data, status == status::DATA_CRC_ERROR)),
-            });
-        }
+    for (track, sectors) in disk.tracks.iter_mut().zip(tracks) {
+        let sectors = sectors.into_iter().filter(|sector| sector[8] != status::NO_ID);
+        let sectors: Vec<Sector> = sectors.map(read_sector).collect();
         // A track has a single density here, which is that of its first sector, as in MAME.
-        if let Some(first) = sectors.first() {
-            disk.tracks[track] = Some(Track::new(first.density, &sectors));
-        }
+        *track = sectors.first().map(|first| Track::new(first.density, &sectors));
     }
     Ok(disk)
+}
+
+/// Reads a sector of an image, from its header on.
+fn read_sector(sector: &[u8]) -> Sector {
+    let (header, data) = sector.split_at(SECTOR_HEADER_SIZE);
+    let status = header[8];
+    Sector {
+        id: Id { c: header[0], h: header[1], r: header[2], n: header[3] },
+        density: if header[6] & 0x40 != 0 { Density::Fm } else { Density::Mfm },
+        is_deleted: header[7] & 0x10 != 0 || status == status::DELETED,
+        has_id_error: status == status::ID_CRC_ERROR,
+        data: (status != status::NO_DATA && status != status::ID_CRC_ERROR)
+            .then_some((data.to_vec(), status == status::DATA_CRC_ERROR)),
+    }
 }
 
 /// Writes a disk as an image, with the sectors that a controller can find on each track. Tracks that are formatted
@@ -157,57 +154,100 @@ pub fn write(disk: &Disk) -> Vec<u8> {
     image
 }
 
-/// Returns a file in which the tracks that changed since the disk was read are replaced. The name of the disk, the other
-/// tracks and any other disk images in the file are copied as they are.
+/// Returns a file in which the sectors that were written since the disk was read are replaced. The rest is copied as it
+/// is: the header, with the write protection and the type of the disk, the other sectors, even if they are not on the
+/// tracks of the disk, and any other disk images in the file.
 pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
     let original = read(image)?;
     let (image, others) = split_first(image)?;
-    let offsets = track_offsets(image)?;
-    let mut tracks = Vec::with_capacity(TRACKS);
-    for index in 0..TRACKS {
-        let track = disk.tracks.get(index).and_then(Option::as_ref);
-        let is_same = track == original.tracks.get(index).and_then(Option::as_ref);
-        tracks.push(match offsets.get(index) {
-            Some(&offset) if is_same && offset != 0 => {
-                let mut end = offset;
-                for _ in 0..u16_at(image, offset + 4)? {
-                    end += SECTOR_HEADER_SIZE + u16_at(image, end + 0x0E)?;
-                }
-                image[offset..end].to_vec()
-            }
-            _ => track_image(track),
-        });
-    }
+    let mut tracks = track_sectors(image)?;
+    tracks.resize(TRACKS, Vec::new());
+    let tracks = tracks.iter().enumerate().map(|(index, sectors)| {
+        let [original, track] = [&original, disk].map(|disk| disk.tracks.get(index)?.as_ref());
+        update_track(sectors, original, track)
+    });
 
     let mut updated = vec![0; HEADER_SIZE];
     updated[..0x20].copy_from_slice(&image[..0x20]);
-    append_tracks(&mut updated, &tracks);
+    append_tracks(&mut updated, &tracks.collect::<Vec<_>>());
     updated.extend(others);
     Ok(updated)
 }
 
+/// Returns the records of a track of an image, where those of the sectors that were written since the disk was read are
+/// replaced. A sector that was written can lie in the data of others, whose records then change with it, as a
+/// controller that reads them gets the bytes that were written. If the ID fields are not the same as when the disk was
+/// read, the track was formatted, and all of its records are replaced.
+fn update_track(records: &[&[u8]], original: Option<&Track>, track: Option<&Track>) -> Vec<u8> {
+    if track == original {
+        return records.concat();
+    }
+    let (original, current) = (sectors_with_cells(original), sectors_with_cells(track));
+    let ids = |sectors: &[(Sector, Vec<bool>)]| -> Vec<_> {
+        sectors.iter().map(|(sector, _)| (sector.id, sector.has_id_error)).collect()
+    };
+    if ids(&original) != ids(&current) {
+        return track_image(track);
+    }
+    let mut sectors = original.iter().zip(&current).peekable();
+    let records = records.iter().flat_map(|&record| {
+        // The records without an ID field are not on the track, nor those that do not fit.
+        let id = Id { c: record[0], h: record[1], r: record[2], n: record[3] };
+        let sector = if record[8] == status::NO_ID {
+            None
+        } else {
+            sectors.next_if(|((sector, _), _)| sector.id == id)
+        };
+        let Some(((old, old_cells), (new, new_cells))) = sector else { return record.to_vec() };
+        if old_cells != new_cells {
+            return sector_image(new, records.len());
+        }
+        let mut record = record.to_vec();
+        if let (Some((old, _)), Some((new, _))) = (&old.data, &new.data) {
+            let bytes = record[SECTOR_HEADER_SIZE..].iter_mut().zip(old).zip(new);
+            bytes.filter(|((_, old), new)| old != new).for_each(|((byte, _), new)| *byte = *new);
+        }
+        record
+    });
+    records.collect()
+}
+
+/// Returns the sectors of a track, each with the cells from its ID address mark to the next one.
+fn sectors_with_cells(track: Option<&Track>) -> Vec<(Sector, Vec<bool>)> {
+    let Some(track) = track else { return Vec::new() };
+    let ids = track.address_marks().filter(|(_, mark)| *mark == mark::ID);
+    let mut starts: Vec<usize> = ids.map(|(position, _)| position).collect();
+    if let Some(first) = starts.first() {
+        starts.push(first + track.length());
+    }
+    let cells = |ends: &[usize]| (ends[0]..ends[1]).map(|position| track.cell(position)).collect();
+    track.sectors().into_iter().zip(starts.windows(2).map(cells)).collect()
+}
+
 /// Returns the sectors of a track as they are in an image, which are empty if it has none.
 fn track_image(track: Option<&Track>) -> Vec<u8> {
-    let mut image = Vec::new();
     let sectors = track.map(Track::sectors).unwrap_or_default();
-    for sector in &sectors {
-        let Id { c, h, r, n } = sector.id;
-        let (data, status) = match &sector.data {
-            _ if sector.has_id_error => (&[][..], status::ID_CRC_ERROR),
-            None => (&[][..], status::NO_DATA),
-            Some((data, true)) => (&data[..], status::DATA_CRC_ERROR),
-            Some((data, false)) if sector.is_deleted => (&data[..], status::DELETED),
-            Some((data, false)) => (&data[..], 0),
-        };
-        image.extend([c, h, r, n]);
-        image.extend((sectors.len() as u16).to_le_bytes());
-        image.push(if sector.density == Density::Fm { 0x40 } else { 0x00 });
-        image.push(if sector.is_deleted { 0x10 } else { 0x00 });
-        image.push(status);
-        image.extend([0; 5]);
-        image.extend((data.len() as u16).to_le_bytes());
-        image.extend(data);
-    }
+    sectors.iter().flat_map(|sector| sector_image(sector, sectors.len())).collect()
+}
+
+/// Returns a sector as it is in an image, on a track with the given number of sectors.
+fn sector_image(sector: &Sector, count: usize) -> Vec<u8> {
+    let Id { c, h, r, n } = sector.id;
+    let (data, status) = match &sector.data {
+        _ if sector.has_id_error => (&[][..], status::ID_CRC_ERROR),
+        None => (&[][..], status::NO_DATA),
+        Some((data, true)) => (&data[..], status::DATA_CRC_ERROR),
+        Some((data, false)) if sector.is_deleted => (&data[..], status::DELETED),
+        Some((data, false)) => (&data[..], 0),
+    };
+    let mut image = vec![c, h, r, n];
+    image.extend((count as u16).to_le_bytes());
+    image.push(if sector.density == Density::Fm { 0x40 } else { 0x00 });
+    image.push(if sector.is_deleted { 0x10 } else { 0x00 });
+    image.push(status);
+    image.extend([0; 5]);
+    image.extend((data.len() as u16).to_le_bytes());
+    image.extend(data);
     image
 }
 
