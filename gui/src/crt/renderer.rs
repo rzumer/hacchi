@@ -17,6 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use egui::epaint::ViewportInPixels;
 use egui::{ColorImage, Rect};
 use egui_wgpu::{RenderState, ScreenDescriptor};
+use std::sync::Arc;
 use std::time::Instant;
 use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
 
@@ -50,6 +51,8 @@ pub struct Renderer {
     hdr_screen: Option<Program>,
     /// The voltage of each gun for each dot.
     picture: TextureView,
+    /// The picture that the next frame uploads to this texture, if it has changed.
+    next_picture: Option<Arc<ColorImage>>,
     /// The light of the phosphors when they were last struck, and the time since, in the targets of the last frame and
     /// of the next one.
     light: [[TextureView; 2]; 2],
@@ -95,6 +98,7 @@ impl Renderer {
                 TextureFormat::Rgba8Unorm,
                 TextureUsages::COPY_DST,
             ),
+            next_picture: None,
             light: [[target(), target()], [target(), target()]],
             last: 0,
             lines: target(),
@@ -119,8 +123,11 @@ impl Renderer {
     }
 
     /// Replaces the picture, whose colors are the voltages of the guns.
-    pub fn set_picture(&self, picture: &ColorImage) {
-        write_texture(&self.queue, &self.picture, picture.as_raw());
+    ///
+    /// [`Self::prepare`] uploads it with the next frame, since wgpu keeps the data of every upload in memory until the
+    /// next submission, which does not come while the window is minimized.
+    pub fn set_picture(&mut self, picture: Arc<ColorImage>) {
+        self.next_picture = Some(picture);
     }
 
     /// Prepares the next frame of the screen, which covers the given area of the window. In SDR, [`Self::paint`] then
@@ -133,6 +140,10 @@ impl Renderer {
         uniforms: &Uniforms,
         target: Option<&PictureTarget>,
     ) {
+        if let Some(picture) = self.next_picture.take() {
+            write_texture(&self.queue, &self.picture, picture.as_raw());
+        }
+
         let now = Instant::now();
         // A frame that has never been drawn was struck long ago.
         let elapsed = self.last_time.map_or(Uniforms::LONG_AGO, |time| (now - time).as_secs_f32());

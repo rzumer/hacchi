@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::window::Window;
 
@@ -345,12 +346,13 @@ impl App {
         });
         let picture = machine.pc8001.monitor().picture();
         let pixels = picture.iter().map(|color| colors[usize::from(color & 0b111)]);
-        let image = ColorImage::new([Monitor::WIDTH, Monitor::HEIGHT], pixels.collect());
+        let size = [Monitor::WIDTH, Monitor::HEIGHT];
+        let image = Arc::new(ColorImage::new(size, pixels.collect()));
         // Dots cannot all have the same size unless they take up a whole number of pixels, so they are blended with
         // each other otherwise.
         let is_sharp = !self.is_aspect_corrected && self.picture_scale.fract() == 0.0;
         let options = if is_sharp { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
-        self.crt.set_picture(&image);
+        self.crt.set_picture(image.clone());
         self.texture.set(image, options);
     }
 
@@ -374,8 +376,8 @@ impl App {
                         self.emulator.power_off();
                         // The picture goes away until the machine is powered on again.
                         let size = [Monitor::WIDTH, Monitor::HEIGHT];
-                        let black = ColorImage::filled(size, Color32::BLACK);
-                        self.crt.set_picture(&black);
+                        let black = Arc::new(ColorImage::filled(size, Color32::BLACK));
+                        self.crt.set_picture(black.clone());
                         self.texture.set(black, TextureOptions::NEAREST);
                     }
                     ui.separator();
