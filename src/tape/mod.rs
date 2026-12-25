@@ -64,7 +64,7 @@ enum Area {
     Space(u32),
     /// The tone of a 1, for a number of ticks.
     Mark(u32),
-    /// Bytes, each with one start bit, 8 data bits and 2 stop bits at 600 baud, which is how the PC-8001 records them.
+    /// Bytes, each with one start bit, 8 data bits and 2 stop bits at 600 baud, which is how N-BASIC records them.
     Data(Vec<u8>),
     /// Bytes in the same format at 1200 baud, which is the other rate of the PC-8001mkII.
     FastData(Vec<u8>),
@@ -174,10 +174,11 @@ impl Tape {
 
     /// Splits the signal into areas, which are runs of bytes, of either tone, and of silence.
     ///
-    /// The signal is read like the PC-8001 does. It measures the interval between two changes with a counter that has 16
-    /// periods per tick. An interval of less than 24 periods is a 1, and a longer one is a 0. The receive clock of the
-    /// 8251 is derived from this counter, with a cycle every 8 periods, so it follows the speed of the tape. An interval
-    /// of 64 periods or more is silence.
+    /// The signal is read as the PC-8001 does (schematic, p. 7). It measures the interval between two changes with a
+    /// counter that has 16 periods per tick (IC77). An interval of less than 24 periods is a 1, and a longer one is a
+    /// 0. The receive clock of the 8251 is derived from this counter, with a cycle every 8 periods at 600 baud, so it
+    /// follows the speed of the tape. An interval of 64 periods or more, which is twice that of a 0, is taken for
+    /// silence here, while the machine receives a 0.
     ///
     /// Both rates have the same tones, so nothing but the bytes tells them apart. Those at 1200 baud soon lack a stop
     /// bit when they are read at 600 baud, and the other way around. A series of bytes is therefore at 1200 baud if it
@@ -328,7 +329,7 @@ pub struct Recorder {
     /// sums of its intervals, of which there can be tens of millions.
     position: u64,
     duration: u64,
-    /// Whether something was recorded since the tape was put in the recorder.
+    /// Whether something was recorded since the tape was put in the recorder, or since it was last saved.
     is_modified: bool,
 }
 
@@ -570,11 +571,12 @@ mod tests {
     fn bytes_after_dropout() {
         let tape = Tape::from_areas(&[
             Area::Mark(100),
-            Area::Data(vec![0x07, 0x4C, 0xF1]),
+            Area::Data(vec![0x05, 0x4A, 0x51]),
             Area::Mark(100),
         ]);
         let mut recording = tape.clone();
-        // The stop bits are the only runs of 16 intervals of a tick in these bytes, after the tone that precedes them.
+        // These bytes do not have two 1 bits in a row, and their last bit is a 0, so the stop bits are the only runs of
+        // 16 intervals of a tick after the tone that precedes them.
         let is_stop = |intervals: &[u64]| intervals.iter().all(|interval| *interval == Tape::TICK);
         let mut index = 101;
         let mut count = 0;
@@ -586,7 +588,7 @@ mod tests {
             index += 1;
         }
         assert_eq!(tape.duration(), recording.duration());
-        assert_eq!(b"\x07\x4C\xF1", &recording.to_cmt()[..]);
+        assert_eq!(b"\x05\x4A\x51", &recording.to_cmt()[..]);
     }
 
     /// Bytes are also found if every change of tone is spread over two intervals of 1.5 ticks, which is common in

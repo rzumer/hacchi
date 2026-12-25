@@ -6,15 +6,16 @@ impl Tape {
     /// Reads a CMT image, which is the sequence of the bytes of the files of a tape, and rebuilds the tape around them.
     ///
     /// The tones in between are those that N-BASIC 1.1 records on a PC-8001, with the same durations. They depend on
-    /// the kind of file, which Enri describes:
-    /// - A program saved by `CSAVE` begins with ten D3h and a name of 6 characters. It is preceded by 2.41 s of the
-    ///   lower tone, then 0.40 s of the higher one. The rest follows after 0.15 s, which leaves N-BASIC the time to
-    ///   display the name, and ends with a run of at least ten zeros.
+    /// the kind of file, which Enri describes (<http://cmpslv3.stars.ne.jp/Pc80/Pcsio.htm>):
+    /// - A program saved by `CSAVE` begins with ten D3h and a name of 6 characters. It is preceded by 2.41 s of
+    ///   1200 Hz, then 0.40 s of 2400 Hz. The rest follows after 0.15 s, which leaves N-BASIC the time to display the
+    ///   name, and ends with a run of at least ten zeros.
     /// - Memory saved by the `W` command of the monitor is a series of blocks that begin with 3Ah, the last of which
-    ///   is empty. It is preceded by 3.6 s of the higher tone.
+    ///   is empty. It is preceded by 3.6 s of 2400 Hz.
     ///
-    /// Either one is followed by 1.2 s of the higher tone. Bytes that are not part of such a file are recorded like
-    /// those of the monitor, up to the next program.
+    /// Either one is followed by 1.2 s of 2400 Hz. Bytes that are not part of such a file are recorded like those of
+    /// the monitor, up to the next program. This includes the files of `PRINT #-1`, which begin with six 9Ch. N-BASIC
+    /// puts the tones of a program before each of them, while they follow each other without any here.
     ///
     /// Returns `None` if the tape would last for more than 90 minutes, which hold less than 300 KB. As nothing
     /// identifies a CMT image, this is most likely another kind of file.
@@ -66,7 +67,7 @@ impl Tape {
 
     /// Writes the tape as a CMT image, which is made of the bytes recorded on it, without the tones and silences in
     /// between. Their rate is lost, as those of a CMT image are read at 600 baud. Fewer than 8 bytes in a row at 1200
-    /// baud are not recognized.
+    /// baud are not recognized, and data at 300 baud, which the PC-8001 can also record, gives wrong bytes.
     pub fn to_cmt(&self) -> Vec<u8> {
         let data = self.areas().into_iter().filter_map(|area| match area {
             Area::Data(bytes) | Area::FastData(bytes) => Some(bytes),

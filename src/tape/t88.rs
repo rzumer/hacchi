@@ -1,7 +1,7 @@
 //! T88 images, as specified by Manuke (<https://quagma.sakura.ne.jp/manuke/t88format.html>).
 //!
 //! The format describes a tape as a sequence of areas, which are data, tones without data, and silence. Its unit of
-//! time is 1/4800 s, which is half a period of the higher tone.
+//! time is 1/4800 s, which is half a period of the tone of 2400 Hz.
 
 use super::{Area, Tape};
 use crate::bytes;
@@ -44,7 +44,8 @@ const MARK: u16 = 0x0103;
 const DATA_TYPE: u16 = 0x00CC;
 /// The bit of the data type that is set at 1200 baud.
 const FAST: u16 = 0x0100;
-/// The bits of the data type that must be the same: the length of the bytes and the parity.
+/// The bits of the data type that must be the same: the length of the bytes and the parity. The number of stop bits is
+/// not checked, and is always 2 on the tape.
 const DATA_TYPE_MASK: u16 = 0x001C;
 const MAX_BYTES: usize = 32768;
 
@@ -89,7 +90,8 @@ impl Tape {
                 _ => continue,
             };
 
-            // Areas give the time at which they start. Nothing is recorded in between.
+            // An area gives the time at which it starts. The time between two areas is silence, and an area that starts
+            // before the end of the last one is recorded after it.
             let start = u64::from(u32_at(0)?);
             if start > time {
                 areas.push(Area::Blank((start - time) as u32));
@@ -173,7 +175,7 @@ mod tests {
         let image = Tape::from_areas(&areas()).to_t88();
         assert_same_areas(&areas(), &Tape::from_t88(&image).unwrap().areas());
 
-        // The example of the specification: "ABCDEF" from the fifth second, at 1200 baud.
+        // The example of the specification: "ABCDEF" after 5 s, at 1200 baud.
         let example = [
             HEADER,
             &[
