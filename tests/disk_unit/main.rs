@@ -1,11 +1,35 @@
 mod firmware;
 
-use hacchi::clock::SECOND;
+use hacchi::clock::{Clocked, SECOND};
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk::{Density, Disk, Id, Sector, Track};
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
 use hacchi::ppi::Port;
 use hacchi::printer::{Pc8023, Shape};
+
+/// The instructions that wait until the disk controller is ready for a byte, or has one.
+#[rustfmt::skip]
+const WAIT_FOR_CONTROLLER: [u8; 5] = [
+    0xDB, 0xFA, // IN A, (0xFA)
+    0x07,       // RLCA
+    0x30, 0xFB, // JR NC, -5
+];
+
+/// Returns the instructions that send the bytes of a command to the disk controller.
+fn command(bytes: &[u8]) -> Vec<u8> {
+    let send = |&byte: &u8| {
+        // LD A, byte; OUT (0xFB), A
+        [&WAIT_FOR_CONTROLLER[..], &[0x3E, byte, 0xD3, 0xFB]].concat()
+    };
+    bytes.iter().flat_map(send).collect()
+}
+
+/// Returns a unit with the given program at address 0.
+fn unit_with(model: Model, has_expansion: bool, program: &[u8]) -> Pc8031 {
+    let mut rom = [0xFF; ROM_SIZE];
+    rom[..program.len()].copy_from_slice(program);
+    Pc8031::new(&rom, model, has_expansion)
+}
 
 /// Returns a unit that runs the given program from address 0, until it reaches the end of it.
 fn run(program: &[u8]) -> Pc8031 {
@@ -14,11 +38,9 @@ fn run(program: &[u8]) -> Pc8031 {
 
 /// Does the same as [`run`] on a unit of the given model.
 fn run_on(model: Model, program: &[u8]) -> Pc8031 {
-    let mut rom = [0xFF; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(program);
-    let mut unit = Pc8031::new(&rom, model, false);
+    let mut unit = unit_with(model, false, program);
     for _ in 0..10_000 {
-        unit.clock_edge();
+        unit.run(1);
         let cpu = unit.cpu();
         if !cpu.is_running() && usize::from(cpu.registers[RegisterPairType::PC]) == program.len() {
             return unit;
@@ -60,13 +82,11 @@ fn wait_states() {
         (&[0xDD, 0xCB, 0x00, 0x46], 20 + 2), // BIT 0, (IX + 0), of which the last byte is not fetched in an M1 cycle
     ] {
         // The instruction follows a NOP, at the end of which the time is first read.
-        let mut rom = [0x00; ROM_SIZE];
-        rom[1..=instruction.len()].copy_from_slice(instruction);
-        let mut unit = Pc8031::new(&rom, Model::default(), false);
+        let mut unit = unit_with(Model::default(), false, &[&[0x00], instruction].concat());
         let mut run_to = |address: usize| {
             (1..1000)
                 .find(|_| {
-                    unit.clock_edge();
+                    unit.run(1);
                     let cpu = unit.cpu();
                     !cpu.is_running() && usize::from(cpu.registers[RegisterPairType::PC]) == address
                 })
@@ -89,37 +109,20 @@ fn disk_controller() {
 /// cycle has a WAIT state, like any other M1 cycle, so that IORQ is active for 5 clock edges instead of 3.
 #[test]
 fn interrupt_acknowledge() {
-    let wait_for_controller = [
-        0xDB, 0xFA, // IN A, (0xFA)
-        0x07, // RLCA
-        0x30, 0xFB, // JR NC, -5
-    ];
+    let mut program = command(&[0x07, 0x00]); // Recalibrate for unit 0
     #[rustfmt::skip]
-    let program = [
-        &wait_for_controller[..],
-        &[
-            0x3E, 0x07, // LD A, 0x07, which is Recalibrate
-            0xD3, 0xFB, // OUT (0xFB), A
-        ],
-        &wait_for_controller,
-        &[
-            0x3E, 0x00, // LD A, 0, which is the unit
-            0xD3, 0xFB, // OUT (0xFB), A
-            0x3E, 0x5A, // LD A, 0x5A
-            0xFB,       // EI
-            0x76,       // HALT
-            0x18, 0xFE, // JR -2
-        ],
-    ]
-    .concat();
-    let mut rom = [0x00; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
-    let mut unit = Pc8031::new(&rom, Model::default(), false);
+    program.extend([
+        0x3E, 0x5A, // LD A, 0x5A
+        0xFB,       // EI
+        0x76,       // HALT
+        0x18, 0xFE, // JR -2
+    ]);
+    let mut unit = unit_with(Model::default(), false, &program);
 
     let mut instruction = Vec::new();
     // The controller ends the command in a few cycles of its polling, as the head is already on track 0.
     for _ in 0..100 * 8192 {
-        unit.clock_edge();
+        unit.run(1);
         let pins = &unit.cpu().pins;
         if pins.iorq.get() && pins.m1.get() {
             instruction.push(pins.data.get());
@@ -127,7 +130,7 @@ fn interrupt_acknowledge() {
     }
     assert_eq!([0x7F; 5], instruction[..]);
     while unit.cpu().is_running() {
-        unit.clock_edge();
+        unit.run(1);
     }
     let registers = &unit.cpu().registers;
     assert_eq!(0x5A, registers[SingleRegisterType::A]);
@@ -171,14 +174,12 @@ fn printer() {
         ]);
     }
     program.extend_from_slice(&[0x18, 0xFE]); // JR -2
-    let mut rom = [0xFF; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
-    let mut unit = Pc8031::new(&rom, Model::default(), false);
+    let mut unit = unit_with(Model::default(), false, &program);
     unit.connect_printer(Pc8023::new(Default::default()));
     let mut shapes = Vec::new();
     // Printing the line takes well under a second.
     for _ in 0..8_000_000 {
-        unit.clock_edge();
+        unit.run(1);
         shapes.extend(unit.printer().unwrap().take_output().marks.iter().map(|mark| mark.shape));
     }
     assert_eq!(vec![Shape::Character(b'A')], shapes);
@@ -224,12 +225,10 @@ fn printer_reset() {
     let mut unit = run(&program);
     for is_resetting in [true, false] {
         unit.set_reset(is_resetting);
-        for _ in 0..100 {
-            unit.clock_edge();
-        }
+        unit.run(100);
     }
     while unit.cpu().is_running() {
-        unit.clock_edge();
+        unit.run(1);
     }
     let registers = &unit.cpu().registers;
     assert_eq!(0xFD, registers[SingleRegisterType::B]);
@@ -239,7 +238,6 @@ fn printer_reset() {
 /// expansions add a drive to the PC-8031-1V and two to the others.
 #[test]
 fn models() {
-    let rom = [0xFF; ROM_SIZE];
     for (model, drives, heads) in [
         (Model::Pc8031, [2, 4], 1),
         (Model::Pc8031_1V, [1, 2], 1),
@@ -249,8 +247,7 @@ fn models() {
     ] {
         assert_eq!(heads, model.heads());
         for (has_expansion, drives) in [false, true].into_iter().zip(drives) {
-            let unit = Pc8031::new(&rom, model, has_expansion);
-            assert_eq!(drives, unit.drive_count());
+            assert_eq!(drives, unit_with(model, has_expansion, &[]).drive_count());
         }
     }
 }
@@ -264,12 +261,8 @@ fn drive_control() {
             0x3E, 0x0A, // LD A, 0x0A
             0xD3, port, // OUT (port), A
         ];
-        let mut rom = [0xFF; ROM_SIZE];
-        rom[..program.len()].copy_from_slice(&program);
-        let mut unit = Pc8031::new(&rom, Model::Pc8031_2W, true);
-        for _ in 0..100 {
-            unit.clock_edge();
-        }
+        let mut unit = unit_with(Model::Pc8031_2W, true, &program);
+        unit.run(100);
         let motors: Vec<_> = (0..4).map(|drive| unit.drive(drive).unwrap().is_motor_on()).collect();
         assert_eq!([false, true, false, true], motors[..]);
     }
@@ -285,27 +278,14 @@ fn drive_status() {
     ];
     let start = program.len();
     // Sense Drive Status for unit 0, over and over.
-    for byte in [0x04, 0x00] {
-        #[rustfmt::skip]
-        program.extend_from_slice(&[
-            0xDB, 0xFA, // IN A, (0xFA)
-            0x07,       // RLCA
-            0x30, 0xFB, // JR NC, -5
-            0x3E, byte, // LD A, byte
-            0xD3, 0xFB, // OUT (0xFB), A
-        ]);
-    }
+    program.extend(command(&[0x04, 0x00]));
+    program.extend(WAIT_FOR_CONTROLLER);
     #[rustfmt::skip]
-    program.extend_from_slice(&[
-        0xDB, 0xFA,              // IN A, (0xFA)
-        0x07,                    // RLCA
-        0x30, 0xFB,              // JR NC, -5
+    program.extend([
         0xDB, 0xFB,              // IN A, (0xFB)
         0x47,                    // LD B, A
         0xC3, start as u8, 0x00, // JP start
     ]);
-    let mut rom = [0xFF; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
 
     const TWO_SIDED: u8 = 1 << 3;
     const TRACK_0: u8 = 1 << 4;
@@ -313,14 +293,12 @@ fn drive_status() {
     for (model, drive_ready) in
         [(Model::Pc8031, 0), (Model::Pc8031_2W, 0), (Model::Pc80S31, TWO_SIDED)]
     {
-        let mut unit = Pc8031::new(&rom, model, false);
+        let mut unit = unit_with(model, false, &program);
         // Returns the status after a number of milliseconds.
-        let status_after = |unit: &mut Pc8031, milliseconds: usize| {
-            for _ in 0..milliseconds * 8000 {
-                unit.clock_edge();
-            }
+        let status_after = |unit: &mut Pc8031, milliseconds: u64| {
+            unit.run(milliseconds * 8000);
             while unit.cpu().is_running() {
-                unit.clock_edge();
+                unit.run(1);
             }
             unit.cpu().registers[SingleRegisterType::B]
         };
@@ -349,11 +327,6 @@ fn data_separator() {
     for (value, is_readable) in
         [(0x00, false), (0x01, false), (0xF1, false), (0x02, true), (0x08, true), (0x0F, true)]
     {
-        let wait_for_controller = [
-            0xDB, 0xFA, // IN A, (0xFA)
-            0x07, // RLCA
-            0x30, 0xFB, // JR NC, -5
-        ];
         #[rustfmt::skip]
         let program = [
             &[
@@ -362,36 +335,23 @@ fn data_separator() {
                 0x3E, value, // LD A, value
                 0xD3, 0xF7,  // OUT (0xF7), A
             ][..],
-            &wait_for_controller,
-            &[
-                0x3E, 0x4A,  // LD A, 0x4A, which is Read ID
-                0xD3, 0xFB,  // OUT (0xFB), A
-            ],
-            &wait_for_controller,
-            &[
-                0xAF,        // XOR A
-                0xD3, 0xFB,  // OUT (0xFB), A
-            ],
-            &wait_for_controller,
+            &command(&[0x4A, 0x00]), // Read ID for unit 0
+            &WAIT_FOR_CONTROLLER,
             &[0xDB, 0xFB],   // IN A, (0xFB), which is ST0
             &[0x47],         // LD B, A
-            &wait_for_controller,
+            &WAIT_FOR_CONTROLLER,
             &[0xDB, 0xFB],   // IN A, (0xFB), which is ST1
             &[0x18, 0xFE],   // JR -2
         ]
         .concat();
-        let mut rom = [0xFF; ROM_SIZE];
-        rom[..program.len()].copy_from_slice(&program);
-        let mut unit = Pc8031::new(&rom, Model::default(), false);
+        let mut unit = unit_with(Model::default(), false, &program);
         let mut disk = Disk::unformatted(1);
         disk.tracks[0] = Some(track.clone());
         unit.drive(0).unwrap().insert(disk);
         // The head takes 512 ms to load without Specify, and the command then lasts at most two revolutions of 200 ms.
-        for _ in 0..5 * 200 * 8000 {
-            unit.clock_edge();
-        }
+        unit.run(5 * 200 * 8000);
         while unit.cpu().is_running() {
-            unit.clock_edge();
+            unit.run(1);
         }
         let registers = &unit.cpu().registers;
         let status = [registers[SingleRegisterType::B], registers[SingleRegisterType::A]];
@@ -407,14 +367,10 @@ fn data_separator() {
 fn lamps() {
     /// Returns the light of the lamps for 10 cycles of the polling, once the given program has run for as long.
     fn levels(program: &[u8]) -> [f32; 4] {
-        let mut rom = [0xFF; ROM_SIZE];
-        rom[..program.len()].copy_from_slice(program);
-        let mut unit = Pc8031::new(&rom, Model::default(), true);
+        let mut unit = unit_with(Model::default(), true, program);
         for _ in 0..2 {
             unit.take_lamp_levels();
-            for _ in 0..10 * 8192 * 2 {
-                unit.clock_edge();
-            }
+            unit.run(10 * 8192 * 2);
         }
         unit.take_lamp_levels()
     }
@@ -422,17 +378,8 @@ fn lamps() {
     let polling = 120.0 / 8192.0;
     // JR -2
     assert_eq!([polling, polling, polling, 1.0 - 3.0 * polling], levels(&[0x18, 0xFE]));
-    #[rustfmt::skip]
-    let read_id = [
-        0x3E, 0x4A, // LD A, 0x4A, which is Read ID
-        0xD3, 0xFB, // OUT (0xFB), A
-        0xDB, 0xFA, // IN A, (0xFA)
-        0x07,       // RLCA
-        0x30, 0xFB, // JR NC, -5
-        0x3E, 0x01, // LD A, 1, which is the unit
-        0xD3, 0xFB, // OUT (0xFB), A
-        0x18, 0xFE, // JR -2
-    ];
+    let mut read_id = command(&[0x4A, 0x01]); // Read ID for unit 1
+    read_id.extend([0x18, 0xFE]); // JR -2
     assert_eq!([0.0, 1.0, 0.0, 0.0], levels(&read_id));
 }
 
@@ -441,28 +388,13 @@ fn lamps() {
 #[test]
 fn step_pulses() {
     // Specify with the values of the firmware, then Seek for unit 1 to cylinder 3.
-    let commands = [0x03, 0x3A, 0x19, 0x0F, 0x01, 0x03];
-    let mut program = Vec::new();
-    for byte in commands {
-        #[rustfmt::skip]
-        program.extend_from_slice(&[
-            0xDB, 0xFA, // IN A, (0xFA)
-            0x07,       // RLCA
-            0x30, 0xFB, // JR NC, -5
-            0x3E, byte, // LD A, byte
-            0xD3, 0xFB, // OUT (0xFB), A
-        ]);
-    }
-    program.extend_from_slice(&[0x18, 0xFE]); // JR -2
-    let mut rom = [0xFF; ROM_SIZE];
-    rom[..program.len()].copy_from_slice(&program);
-    let mut unit = Pc8031::new(&rom, Model::default(), false);
+    let mut program = command(&[0x03, 0x3A, 0x19, 0x0F, 0x01, 0x03]);
+    program.extend([0x18, 0xFE]); // JR -2
+    let mut unit = unit_with(Model::default(), false, &program);
 
     // Runs the unit for a number of cycles, and returns the step pulses with their times in clock periods.
     let mut run = |cycles: u64| -> Vec<_> {
-        for _ in 0..cycles * 8192 * 2 {
-            unit.clock_edge();
-        }
+        unit.run(cycles * 8192 * 2);
         let pulses = unit.take_step_pulses().into_iter();
         pulses
             .map(|pulse| (pulse.drive, pulse.is_inward, pulse.time / (SECOND / 4_000_000)))

@@ -1,5 +1,6 @@
 //! Tests with the firmware of the unit, which must be given in the `DISK_UNIT_ROM` environment variable.
 
+use hacchi::clock::Clocked;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{Density, Disk, Id, Sector, Track};
 use hacchi::disk_unit::{Model, Pc8031};
@@ -35,7 +36,7 @@ impl Host {
     /// Runs the unit until its firmware is in the loop that waits for commands, at 00CC, for at most 10 seconds.
     fn wait_until_idle(&mut self) {
         for _ in 0..80_000_000 {
-            self.unit.clock_edge();
+            self.unit.run(1);
             let cpu = self.unit.cpu();
             if !cpu.is_running() && cpu.registers[RegisterPairType::PC] == 0x00CC {
                 return;
@@ -57,7 +58,7 @@ impl Host {
             if (self.unit.cable_outputs(Port::C) >> 4 & signal != 0) == is_high {
                 return;
             }
-            self.unit.clock_edge();
+            self.unit.run(1);
         }
         panic!("the unit did not answer");
     }
@@ -135,7 +136,7 @@ fn printer_from_the_host() {
     // The printer prints the line as its head moves across it, in well under a second.
     let mut shapes = Vec::new();
     for _ in 0..8_000_000 {
-        host.unit.clock_edge();
+        host.unit.run(1);
         let marks = host.unit.printer().unwrap().take_output().marks;
         shapes.extend(marks.iter().map(|mark| mark.shape));
     }

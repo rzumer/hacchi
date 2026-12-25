@@ -437,11 +437,6 @@ impl Pc8031 {
         self.cpu.pins.reset.set(is_active);
     }
 
-    /// Advances the unit past an edge of its clock.
-    pub fn clock_edge(&mut self) {
-        self.run(1);
-    }
-
     /// Advances the board after an edge of the clock, which the processor has gone through.
     fn board_edge(&mut self, pins: &PinSet) {
         // The disk controller and the drives run on the same clock as the processor.
