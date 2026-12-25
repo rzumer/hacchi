@@ -12,7 +12,7 @@ use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{Configuration, Model, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
 use crate::clock::Domain;
-use crate::cpu::io::{Outputs as CpuOutputs, PinSet};
+use crate::cpu::io::{Outputs, PinSet};
 use crate::crtc;
 use crate::disk_unit::Pc8031;
 use crate::dma;
@@ -134,7 +134,7 @@ pub(super) struct Board {
     last_speaker_edge: u64,
 
     /// The outputs of the CPU after the last clock edge. IC39 gates IORQ with RD and WR into IOR and IOW.
-    cpu: CpuOutputs,
+    cpu: Outputs,
     /// The request for a WAIT state (IC43).
     wait: bool,
     /// The DMA request of the CRT controller, in synchronization with the CPU clock (IC46).
@@ -203,7 +203,7 @@ impl Board {
             is_speaker_on: false,
             is_recorder_speaker_on: false,
             last_speaker_edge: 0,
-            cpu: CpuOutputs::default(),
+            cpu: Outputs::default(),
             wait: false,
             dma_request: false,
             dma_upper_address: 0,
@@ -257,21 +257,21 @@ impl Board {
         self.update_dma();
         // The flip-flop that requests WAIT states is held in reset outside of read cycles.
         self.wait &= self.cpu.rd;
-        let expansion = self.update_expansion(pins);
+        self.update_expansion(pins);
 
-        if pins.mreq.get() && pins.rd.get() {
+        if self.cpu.mreq && self.cpu.rd {
             // Neither the address nor the contents of memory change during a read cycle.
             if !previous.rd {
                 pins.data.set(self.read_memory(self.cpu.address) & self.bus_data());
             }
-        } else if pins.mreq.get() && pins.wr.get() {
+        } else if self.cpu.mreq && self.cpu.wr {
             let (address, data) = (self.cpu.address, self.cpu.data);
             if !self.mk2.as_mut().is_some_and(|mk2| mk2.write(address, data)) {
                 self.memory.write(address, data);
             }
         } else if self.cpu.is_io_read() {
             self.read_port(pins, !previous.is_io_read());
-        } else if pins.iorq.get() && pins.m1.get() {
+        } else if self.cpu.iorq && self.cpu.m1 {
             // The board has no source of interrupts, and leaves the vector to the expansion bus.
             pins.data.set(self.bus_data());
         }
@@ -306,20 +306,20 @@ impl Board {
             self.is_speaker_on = is_speaker_on;
         }
 
-        pins.busrq.set(self.dmac.outputs().hrq || expansion.busrq);
+        pins.busrq.set(self.dmac.outputs().hrq || self.bus_inputs.busrq);
         // The WAIT signals of the board and of the expansion bus are combined by an AND gate, as they are active low
         // (IC9).
-        pins.wait.set(self.wait || expansion.wait);
-        pins.int.set(expansion.int);
-        pins.nmi.set(expansion.nmi);
+        pins.wait.set(self.wait || self.bus_inputs.wait);
+        pins.int.set(self.bus_inputs.int);
+        pins.nmi.set(self.bus_inputs.nmi);
         pins.reset.set(self.reset.is_active());
     }
 
     /// Updates the device on the expansion bus or the additional circuits of a PC-8001mkII, if any, with the outputs of
-    /// the CPU after the last clock edge, and returns the signals that they drive.
-    fn update_expansion(&mut self, pins: &PinSet) -> BusInputs {
+    /// the CPU after the last clock edge, along with the signals that they drive.
+    fn update_expansion(&mut self, pins: &PinSet) {
         if self.expansion.is_none() && self.mk2.is_none() {
-            return BusInputs::default();
+            return;
         }
         let previous = self.bus_outputs;
         self.bus_outputs = BusOutputs {
@@ -329,7 +329,7 @@ impl Board {
             // SCLOCK is the first output of IC87 (p. 7).
             sclock: self.divider.sclock(),
         };
-        let inputs = if let Some(expansion) = &mut self.expansion {
+        self.bus_inputs = if let Some(expansion) = &mut self.expansion {
             expansion.clock_edge(&self.bus_outputs, &previous)
         } else if let Some(mk2) = &mut self.mk2 {
             let (vrtc, rxrdy) = (self.crtc.outputs().vrtc, self.serial.usart.rxrdy());
@@ -337,8 +337,6 @@ impl Board {
         } else {
             BusInputs::default()
         };
-        self.bus_inputs = inputs;
-        inputs
     }
 
     /// Returns the value that the expansion bus puts on the data bus.
@@ -505,7 +503,7 @@ impl Board {
     /// over, in [`Self::end_port_read`], whereas the USART deactivates RxRDY on the leading edge of its RD input (Oki,
     /// MSM82C51A-2).
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
-        let address = self.cpu.address as u8;
+        let address = self.cpu.port();
         let value = match Port::new(address, self.mk2.is_some()) {
             Port::Keyboard => self.keyboard.read(address),
             Port::Control => self.status(),
@@ -519,7 +517,7 @@ impl Board {
     }
 
     /// Applies the effects of an I/O read cycle that has just ended, given the outputs that the CPU had during it.
-    fn end_port_read(&mut self, previous: &CpuOutputs) {
+    fn end_port_read(&mut self, previous: &Outputs) {
         let address = previous.port();
         match Port::new(address, self.mk2.is_some()) {
             Port::Crtc => self.crtc.end_read(address),
@@ -532,7 +530,7 @@ impl Board {
     ///
     /// Most peripherals take the data at the end of the write signal. Only port 10 of the PC-8001 is made of
     /// transparent latches, which follow the data bus for as long as it is active.
-    fn write_port(&mut self, previous: &CpuOutputs) {
+    fn write_port(&mut self, previous: &Outputs) {
         let is_mk2 = self.mk2.is_some();
         if self.cpu.is_io_write() {
             if !is_mk2 && Port::new(self.cpu.port(), is_mk2) == Port::PrinterData {
@@ -810,13 +808,7 @@ mod tests {
         let outputs = &driver(&board).outputs;
         // The board is still in the reset that follows power-on.
         let expected = BusOutputs {
-            cpu: CpuOutputs {
-                address: 0xE6,
-                data: 0x01,
-                iorq: true,
-                wr: true,
-                ..Default::default()
-            },
+            cpu: Outputs { address: 0xE6, data: 0x01, iorq: true, wr: true, ..Default::default() },
             reset: true,
             ..Default::default()
         };
