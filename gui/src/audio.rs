@@ -131,8 +131,10 @@ impl Audio {
         let queue = Arc::new(Mutex::new(Queue::default()));
         let stream = match config.sample_format() {
             SampleFormat::F32 => build_stream::<f32>(&device, config.config(), queue.clone()),
+            SampleFormat::F64 => build_stream::<f64>(&device, config.config(), queue.clone()),
             SampleFormat::I16 => build_stream::<i16>(&device, config.config(), queue.clone()),
             SampleFormat::U16 => build_stream::<u16>(&device, config.config(), queue.clone()),
+            SampleFormat::I24 => build_stream::<cpal::I24>(&device, config.config(), queue.clone()),
             SampleFormat::I32 => build_stream::<i32>(&device, config.config(), queue.clone()),
             _ => None,
         }?;
