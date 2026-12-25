@@ -177,6 +177,19 @@ fn long_track() {
     }
 }
 
+/// Images can have a sector more than once, as the program that read the disk went on for more than a revolution. If
+/// there is no room for them all, only the first one of each ID is on the track.
+#[test]
+fn repeated_sectors() {
+    let sectors = numbered_sectors(Density::Mfm, 16, 1);
+    let mut repeated = sectors.clone();
+    repeated.iter_mut().for_each(|sector| sector.data = Some((vec![0xE5; 256], true)));
+    let all = [&sectors[..], &repeated[..2]].concat();
+    assert_eq!(all, Track::new(Density::Mfm, &all).sectors());
+    let all: Vec<_> = sectors.iter().cloned().zip(repeated).flat_map(<[_; 2]>::from).collect();
+    assert_eq!(sectors, Track::new(Density::Mfm, &all).sectors());
+}
+
 /// The gap after a sector is the one that NEC gives for its size (1984 Microcomputer Catalog, p. 6-11), and that of the
 /// firmware of the PC-8031-2W after 256 bytes in MFM. The sectors share the room that is left if there is less.
 #[test]

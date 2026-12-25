@@ -18,6 +18,7 @@
 
 use super::cells::{self, BYTE_CELLS};
 use super::{crc, mark, Density, Id, Sector, TrackByte};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// A cell of a track that is laid out.
@@ -281,8 +282,16 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
 
     let Layout { mut cells, mut gaps, .. } = layout;
     if cells.len() > maximum_length {
-        // The track has its usual length, and the sectors that fit on it. One that is longer than a track is cut at its
-        // end, as it fits on none.
+        // An image can have the same sectors again, as the program that read the disk went on for more than a
+        // revolution.
+        let mut ids = HashSet::new();
+        let unique: Vec<_> =
+            sectors.iter().filter(|sector| ids.insert(sector.id)).cloned().collect();
+        if unique.len() < sectors.len() {
+            return self::cells(density, &unique);
+        }
+        // Otherwise, the track has its usual length, and the sectors that fit on it. One that is longer than a track is
+        // cut at its end, as it fits on none.
         let is_inside = |&(position, _): &(usize, usize)| position <= nominal_length;
         let next = gaps.iter().find(|gap| !is_inside(gap)).map_or(cells.len(), |gap| gap.0);
         gaps.retain(is_inside);
