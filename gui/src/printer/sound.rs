@@ -39,11 +39,11 @@ impl Motor {
         Self { max_speed, acceleration, speed: 0.0, position: 0.0 }
     }
 
-    /// Turns for the duration of a sample, forward if the direction is 1 and in reverse if it is -1, or comes to a stop
-    /// if it is 0. Returns the force on the case, which changes with each step. One step out of two is a little
-    /// stronger, which adds a quiet tone an octave lower.
-    fn turn(&mut self, direction: f32) -> f32 {
-        let change = direction * self.max_speed - self.speed;
+    /// Turns for the duration of a sample at the given share of the highest speed, which is negative in reverse, or
+    /// comes to a stop if it is 0. Returns the force on the case, which changes with each step. One step out of two is
+    /// a little stronger, which adds a quiet tone an octave lower.
+    fn turn(&mut self, share: f32) -> f32 {
+        let change = share * self.max_speed - self.speed;
         self.speed += change.clamp(-self.acceleration, self.acceleration);
         self.position = (self.position + self.speed).rem_euclid(2.0);
         (TAU * self.position).sin() + 0.15 * (PI * self.position).sin()
@@ -154,8 +154,7 @@ impl Sound {
                 movement = *next;
             }
             let (head, paper) = match movement {
-                Some(Movement::HeadLeft) => (-1.0, 0.0),
-                Some(Movement::HeadRight) => (1.0, 0.0),
+                Some(Movement::Head(speed)) => (speed as f32 / Pc8023::HEAD_SPEED as f32, 0.0),
                 Some(Movement::Paper) => (0.0, 1.0),
                 None => (0.0, 0.0),
             };
@@ -238,14 +237,20 @@ mod tests {
         assert_eq!(whole, parts);
     }
 
-    /// The head makes the tone of its steps, of which there are 1600 per second.
+    /// The head makes the tone of its steps, of which there are 1600 per second in the pica pitch, and half as many in
+    /// the condensed pitch.
     #[test]
     fn tone() {
         const SAMPLE_RATE: u32 = 48_000;
-        let (_, samples) = print(b"                    .\r", SAMPLE_RATE);
-        let samples = &samples[SAMPLE_RATE as usize / 10..][..SAMPLE_RATE as usize / 20];
-        let periods = samples.windows(2).filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0).count();
-        assert!((79..=81).contains(&periods), "{periods}");
+        let periods = |bytes: &[u8]| {
+            let (_, samples) = print(bytes, SAMPLE_RATE);
+            let samples = &samples[SAMPLE_RATE as usize / 10..][..SAMPLE_RATE as usize / 20];
+            samples.windows(2).filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0).count()
+        };
+        let pica = periods(b"                    .\r");
+        assert!((79..=81).contains(&pica), "{pica}");
+        let condensed = periods(b"\x1BQ                    .\r");
+        assert!((39..=41).contains(&condensed), "{condensed}");
     }
 
     /// Strikes are louder with more pins, and the paper is quieter. The sample rate makes little difference.
