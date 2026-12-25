@@ -14,7 +14,7 @@ use hacchi::pc8001::{
     Basic, Mk2Configuration, Pc8011ResetMode, RamCard, RamCardJumpers, SerialRate, CPU_FREQUENCY,
     PC8012_SLOTS, SERIAL_CHANNELS,
 };
-use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
+use hacchi::tape::{InputCircuit, Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 use std::{env, fs};
 use test_case::test_case;
 
@@ -458,7 +458,8 @@ fn n_basic_tape_recording() {
 
     for sample_rate in [44100, 11025] {
         let recording = recorder.tape().to_wav(sample_rate);
-        let mut recorder = Recorder::new(Tape::from_wav(&recording, NORMAL_LOAD_LEVEL).unwrap());
+        let tape = Tape::from_wav(&recording, InputCircuit::PC8001, NORMAL_LOAD_LEVEL).unwrap();
+        let mut recorder = Recorder::new(tape);
         recorder.set_mode(Mode::Play);
         let mut machine = boot();
         type_text(&mut machine, "cload \"abc\"");

@@ -2,7 +2,8 @@
 //!
 //! A recording holds the analog signal of a tape, which the cassette interface of the PC-8001 converts to and from
 //! the digital signal of the machine (schematic, p. 7, see [`crate::pc8001`], with the values of the parts list in
-//! PC-8001活用研究, p. 340). Reading and writing recordings go through its input and output circuits.
+//! PC-8001活用研究, p. 340). Reading and writing recordings go through its input and output circuits. The PC-8001mkII has
+//! another input circuit, see [`InputCircuit`], but nearly the same output circuit.
 //!
 //! A WAV file does not tell the voltage of its samples, and recordings of tapes have very different levels. They are
 //! all brought to the same level, which is set by the load level, as on a data recorder. The diodes of the input (D4
@@ -28,11 +29,6 @@ const SUPPLY: f64 = 5.0;
 /// diodes).
 const DIODE_VOLTAGE: f64 = 0.6;
 
-/// The time constant of the capacitor that brings the signal to the comparator, in seconds: C106 (0.1 µF) with the
-/// two resistors that set the input halfway between the supply and the ground (R57 and R58, 8.2 kΩ each). This is a
-/// high-pass filter with a cutoff frequency of 390 Hz.
-const INPUT_TIME_CONSTANT: f64 = 0.1e-6 * 4100.0;
-
 /// The time constant of the capacitor that rounds the signal sent to the recorder, in seconds: C97 (0.1 µF) with
 /// R48 (550 Ω) and the output of IC82 on one side, and R46 and R47 (5.1 kΩ and 33 Ω) on the other. This is a low-pass
 /// filter with a cutoff frequency of 2 kHz. The two resistors then divide the signal down to the level of a
@@ -45,24 +41,59 @@ pub const OUTPUT_TIME_CONSTANT: f64 = 0.1e-6 * (950.0 * 5133.0 / (950.0 + 5133.0
 /// The share of the range of a file that a recording takes up when it is written.
 const AMPLITUDE: f64 = 0.5;
 
-/// Returns the voltages of the reference input of the comparator while its output is high and while it is low, relative
-/// to half the supply voltage (IC75, a µPC271C).
+/// The circuit that turns the signal of a cassette recorder into that of a [`Tape`].
 ///
-/// The reference comes from a divider (R53, 330 Ω, then R55 and R56, 2.2 kΩ and 2.7 kΩ), into which the output feeds
-/// back through R54 (4.3 kΩ). The output is an open collector, whose low level is taken to be 0 V. The reference is
-/// therefore about 81 mV above the middle while the output is high, and 92 mV below while it is low. This hysteresis
-/// keeps a weak or noisy signal from changing the output.
-fn thresholds() -> (f64, f64) {
-    const R53: f64 = 330.0;
-    const R54: f64 = 4300.0;
-    const R55: f64 = 2200.0;
-    const R56: f64 = 2700.0;
+/// The signal charges a capacitor through a resistor, and two diodes clip the voltage of this capacitor. Another one
+/// then brings the signal to the input of a comparator, which two resistors set halfway between the supply and the
+/// ground. The capacitors make a low-pass and a high-pass filter with these resistors.
+///
+/// The reference of the comparator comes from a divider, into which its output feeds back. This hysteresis keeps a weak
+/// or noisy signal from changing the output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputCircuit {
+    /// The time constants of the two filters, in seconds.
+    low_pass: f64,
+    high_pass: f64,
+    /// The resistors of the divider in ohms: from the supply to a node, from the output of the comparator to this node,
+    /// from there to the reference input, and from there to the ground.
+    divider: [f64; 4],
+}
 
-    let lower = R55 + R56;
-    let reference = |junction: f64| junction * R56 / lower - SUPPLY / 2.0;
-    let high = reference(SUPPLY * lower / (R53 + lower));
-    let low = reference(SUPPLY / R53 / (1.0 / R53 + 1.0 / lower + 1.0 / R54));
-    (high, low)
+impl InputCircuit {
+    /// The circuit of the PC-8001, around IC75, a µPC271C.
+    ///
+    /// C122 (0.01 µF) with R52 (110 Ω) has a cutoff frequency of 145 kHz, which no recording reaches. C106 (0.1 µF)
+    /// with R57 and R58 (8.2 kΩ each) has one of 390 Hz. The divider is made of R53 to R56.
+    pub const PC8001: Self = Self {
+        low_pass: 0.01e-6 * 110.0,
+        high_pass: 0.1e-6 * 4100.0,
+        divider: [330.0, 4300.0, 2200.0, 2700.0],
+    };
+    /// The circuit of the PC-8001mkII, around a µPC311C.
+    ///
+    /// Photographs of its board (<https://github.com/pedroskw/NEC-PC8001mkII-Schematic>) show the resistors of the
+    /// PC-8801mkII, whose capacitors it is assumed to have as well (PC-Techknow 8801mkII, p. 315). 0.1 µF with 910 Ω,
+    /// 22 kΩ and two resistors of 20 kΩ in parallel has a cutoff frequency of 2 kHz. 0.47 µF with the last two has one
+    /// of 34 Hz.
+    pub const PC8001_MK2: Self = Self {
+        low_pass: 0.1e-6 * 804.0,
+        high_pass: 0.47e-6 * 10_000.0,
+        divider: [430.0, 15_000.0, 2200.0, 2700.0],
+    };
+
+    /// Returns the voltages of the reference of the comparator while its output is high and while it is low, relative
+    /// to half the supply voltage.
+    ///
+    /// The output is an open collector, whose low level is taken to be 0 V. On the PC-8001, the reference is therefore
+    /// about 81 mV above the middle while the output is high, and 92 mV below while it is low. On the PC-8001mkII, it
+    /// is 33 mV above and 32 mV below.
+    fn thresholds(self) -> (f64, f64) {
+        let [supply, output, upper, lower] = self.divider;
+        let reference = |node: f64| node * lower / (upper + lower) - SUPPLY / 2.0;
+        let high = SUPPLY * (upper + lower) / (supply + upper + lower);
+        let low = SUPPLY / supply / (1.0 / supply + 1.0 / output + 1.0 / (upper + lower));
+        (reference(high), reference(low))
+    }
 }
 
 /// An error in a WAV file.
@@ -184,13 +215,12 @@ fn chunks(file: &[u8]) -> Result<Vec<Chunk<'_>>, WavError> {
 }
 
 impl Tape {
-    /// Reads a tape from a recording, the way the PC-8001 gets its signal from a cassette recorder with the given load
-    /// level, up to [`MAX_LOAD_LEVEL`].
+    /// Reads a tape from a recording, the way a computer gets its signal from a cassette recorder through the given
+    /// circuit and with the given load level, up to [`MAX_LOAD_LEVEL`].
     ///
-    /// The channels of the recording are mixed. The signal is clipped by the diodes, and a capacitor brings it to a
-    /// comparator with hysteresis. The signal of the tape is the output of that comparator, which is high while the
-    /// recording is low.
-    pub fn from_wav(file: &[u8], load_level: u8) -> Result<Self, WavError> {
+    /// The channels of the recording are mixed. The signal of the tape is the output of the comparator, which is high
+    /// while the recording is low.
+    pub fn from_wav(file: &[u8], circuit: InputCircuit, load_level: u8) -> Result<Self, WavError> {
         let chunks = chunks(file)?;
         let find = |id: &[u8]| chunks.iter().find(|(other, _)| *other == id).map(|(_, data)| *data);
         let encoding = Encoding::new(find(b"fmt ").ok_or(WavError::Format)?)?;
@@ -219,21 +249,25 @@ impl Tape {
         let level = peaks.get(peaks.len() * 99 / 100).copied().unwrap_or(1.0);
         let gain = f64::from(load_level) * LOAD_LEVEL_VOLTAGE / level;
 
-        let (high_threshold, low_threshold) = thresholds();
+        let (high_threshold, low_threshold) = circuit.thresholds();
         let period = 1.0 / f64::from(encoding.rate);
-        let decay = (-period / INPUT_TIME_CONSTANT).exp();
+        let [low_pass_decay, high_pass_decay] =
+            [circuit.low_pass, circuit.high_pass].map(|time| (-period / time).exp());
 
         let mut intervals = vec![0];
         let mut last_edge = 0u64;
-        // The capacitor has settled on the level that the recording begins with.
+        // The capacitors have settled on the level that the recording begins with.
         let (mut last_voltage, mut filtered) = (None, 0.0);
         for (index, frame) in data.chunks_exact(frame_length).enumerate() {
-            let voltage = mix(frame) * gain;
-            let last = last_voltage.replace(voltage).unwrap_or(voltage);
-            let [input, last_input] =
-                [voltage, last].map(|voltage| voltage.clamp(-DIODE_VOLTAGE, DIODE_VOLTAGE));
+            let sample = mix(frame) * gain;
+            let last: f64 = last_voltage.unwrap_or(sample);
+            // The first capacitor is charged from the voltage to which the diodes clipped it.
+            let last_input = last.clamp(-DIODE_VOLTAGE, DIODE_VOLTAGE);
+            let voltage = sample + (last_input - sample) * low_pass_decay;
+            last_voltage = Some(voltage);
+            let input = voltage.clamp(-DIODE_VOLTAGE, DIODE_VOLTAGE);
             let last_filtered = filtered;
-            filtered = (filtered + input - last_input) * decay;
+            filtered = (filtered + input - last_input) * high_pass_decay;
 
             // The output of the comparator is high after an odd number of edges, as the tape begins low. The comparator
             // inverts, so its output falls once its input is above the reference.
@@ -242,7 +276,7 @@ impl Tape {
             let is_edge = if is_output_high { filtered > threshold } else { filtered < threshold };
             if is_edge {
                 // The edge is where the signal crosses the reference, between this sample and the last one. The voltage
-                // of these samples is not clipped here, as it tells how fast the signal changes.
+                // is not clipped here, as it tells how fast the signal changes.
                 let position = (last_input + threshold - last_filtered - last) / (voltage - last);
                 let time = (index as f64 - 1.0 + position.clamp(0.0, 1.0)) * period;
                 let edge = (time * f64::from(Self::RATE)).round().max(0.0) as u64;
@@ -310,6 +344,8 @@ impl Tape {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
+    use test_case::test_case;
 
     /// A program and the tones that N-BASIC records around it.
     fn tape() -> Tape {
@@ -336,20 +372,44 @@ mod tests {
     }
 
     /// The reference of the comparator is on either side of the middle of the supply.
-    #[test]
-    fn comparator() {
-        let (high, low) = thresholds();
-        assert!((high - 0.081).abs() < 0.001, "{high}");
-        assert!((low + 0.092).abs() < 0.001, "{low}");
+    #[test_case(InputCircuit::PC8001, 0.081, -0.092)]
+    #[test_case(InputCircuit::PC8001_MK2, 0.033, -0.032)]
+    fn comparator(circuit: InputCircuit, expected_high: f64, expected_low: f64) {
+        let (high, low) = circuit.thresholds();
+        assert!((high - expected_high).abs() < 0.001, "{high}");
+        assert!((low - expected_low).abs() < 0.001, "{low}");
+    }
+
+    /// A weak signal is only received at the frequencies that the filters let through.
+    #[test_case(InputCircuit::PC8001, 50.0, false)]
+    #[test_case(InputCircuit::PC8001, 15_000.0, true)]
+    #[test_case(InputCircuit::PC8001_MK2, 50.0, true)]
+    #[test_case(InputCircuit::PC8001_MK2, 15_000.0, false)]
+    fn filters(circuit: InputCircuit, frequency: f32, is_received: bool) {
+        const RATE: u32 = 48_000;
+
+        // A second of a tone that sets the level, then one of a tone of 0.14 V at the normal load level.
+        let samples = (0..2 * RATE).flat_map(|index| {
+            let (amplitude, frequency) =
+                if index < RATE { (1.0, 1200.0) } else { (0.04, frequency) };
+            let phase = TAU * frequency * index as f32 / RATE as f32;
+            (amplitude * phase.sin()).to_le_bytes()
+        });
+        let mut recording = file(3, 1, 32, &samples.collect::<Vec<u8>>());
+        recording[24..28].copy_from_slice(&RATE.to_le_bytes());
+        let tape = Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL).unwrap();
+        let edges = tape.intervals().len();
+        assert_eq!(is_received, edges > 2 * 1200 + 50, "{edges}");
     }
 
     /// A tape that is written as a recording and read back has the same bytes, at several sample rates, and about the
     /// same intervals between its edges.
-    #[test]
-    fn round_trip() {
+    #[test_case(InputCircuit::PC8001)]
+    #[test_case(InputCircuit::PC8001_MK2)]
+    fn round_trip(circuit: InputCircuit) {
         let tape = tape();
         for rate in [48000, 44100, 22050, 11025] {
-            let read = Tape::from_wav(&tape.to_wav(rate), NORMAL_LOAD_LEVEL).unwrap();
+            let read = Tape::from_wav(&tape.to_wav(rate), circuit, NORMAL_LOAD_LEVEL).unwrap();
             assert_eq!(tape.to_cmt(), read.to_cmt(), "{rate} Hz");
             // The comparator inverts the signal, so the tape that is read begins with what was the first high level.
             let expected = &tape.intervals()[1..];
@@ -358,10 +418,9 @@ mod tests {
             let pairs = expected.iter().zip(read.intervals());
             let error =
                 pairs.skip(1).map(|(expected, interval)| expected.abs_diff(*interval)).max();
-            // The capacitors move each edge by a time that depends on what precedes it, by up to 60 µs or so, and the
-            // recording locates it to within a sample. Tones differ by 208 µs, which leaves a wide margin.
-            let tolerance = u64::from(Tape::RATE / rate + Tape::RATE * 6 / 100_000);
-            assert!(error.unwrap() < tolerance, "{rate} Hz: {error:?}");
+            // The capacitors move each edge by a time that depends on what precedes it, by up to 82 µs on the
+            // PC-8001mkII. Half a tick, or 104 µs, separates each tone from the limit between them.
+            assert!(error.unwrap() < Tape::TICK / 2, "{rate} Hz: {error:?}");
         }
     }
 
@@ -373,7 +432,8 @@ mod tests {
             (0..800).map(|index| if index / 4 % 2 == 0 { 0.5 } else { -0.5 }).collect();
         let floats: Vec<u8> =
             wave.iter().flat_map(|sample| (*sample as f32).to_le_bytes()).collect();
-        let read = |file: &[u8]| Tape::from_wav(file, NORMAL_LOAD_LEVEL).unwrap();
+        let read =
+            |file: &[u8]| Tape::from_wav(file, InputCircuit::PC8001, NORMAL_LOAD_LEVEL).unwrap();
         let expected = read(&file(3, 1, 32, &floats));
         assert_eq!(200, expected.intervals().len());
 
@@ -405,7 +465,7 @@ mod tests {
         };
         let read = |wave: Vec<f32>, load_level| {
             let samples: Vec<u8> = wave.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-            Tape::from_wav(&file(3, 1, 32, &samples), load_level).unwrap()
+            Tape::from_wav(&file(3, 1, 32, &samples), InputCircuit::PC8001, load_level).unwrap()
         };
         // The amplitudes are powers of 2, so that dividing them by the level gives exactly the same voltages.
         let expected = read(wave(1.0), NORMAL_LOAD_LEVEL);
@@ -437,7 +497,7 @@ mod tests {
         let length = (RATE * SECONDS) as usize;
         let mut recording = file(1, 1, 8, &[vec![0x80; length], vec![0x00; length]].concat());
         recording[24..28].copy_from_slice(&RATE.to_le_bytes());
-        let tape = Tape::from_wav(&recording, NORMAL_LOAD_LEVEL).unwrap();
+        let tape = Tape::from_wav(&recording, InputCircuit::PC8001, NORMAL_LOAD_LEVEL).unwrap();
         let duration = u64::from(SECONDS) * u64::from(Tape::RATE);
         assert_eq!(2 * duration, tape.duration());
         assert_eq!(2, tape.intervals().len());
@@ -447,7 +507,7 @@ mod tests {
 
     #[test]
     fn errors() {
-        let read = |file: &[u8]| Tape::from_wav(file, NORMAL_LOAD_LEVEL);
+        let read = |file: &[u8]| Tape::from_wav(file, InputCircuit::PC8001, NORMAL_LOAD_LEVEL);
         assert_eq!(Err(WavError::Format), read(b"RIFF"));
         assert_eq!(Err(WavError::Format), read(b"RIFF\0\0\0\0AVI fmt "));
         assert_eq!(Err(WavError::Format), read(b"RIFF\0\0\0\0WAVEdata\0\0\0\0"));

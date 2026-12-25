@@ -2,7 +2,7 @@
 
 use crate::autosave::Autosave;
 use crate::files;
-use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
+use hacchi::tape::{InputCircuit, Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 use std::path::{Path, PathBuf};
 
 /// The extensions of the tape images and recordings that can be opened.
@@ -15,6 +15,8 @@ pub struct Cassette {
     pub recorder: Recorder,
     /// The load level, up to [`hacchi::tape::MAX_LOAD_LEVEL`]. [`Self::apply_load_level`] makes a change take effect.
     pub load_level: u8,
+    /// The circuit of the machine that recordings go through.
+    circuit: InputCircuit,
     /// The image that the tape was read from or last saved to, if any.
     path: Option<PathBuf>,
     autosave: Autosave,
@@ -25,6 +27,7 @@ impl Default for Cassette {
         Self {
             recorder: Recorder::default(),
             load_level: NORMAL_LOAD_LEVEL,
+            circuit: InputCircuit::PC8001,
             path: None,
             autosave: Autosave::default(),
         }
@@ -39,9 +42,12 @@ impl Cassette {
 
     /// Puts the tape of an image in the recorder, at its beginning.
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
-        let tape =
-            files::read(path, |image| Tape::from_file(image).map_err(|error| error.to_string()))?;
-        *self = Self { recorder: Recorder::new(tape), path: Some(path.into()), ..Self::default() };
+        let circuit = self.circuit;
+        let tape = files::read(path, |image| {
+            Tape::from_file(image, circuit).map_err(|error| error.to_string())
+        })?;
+        let (recorder, path) = (Recorder::new(tape), Some(path.into()));
+        *self = Self { recorder, circuit, path, ..Self::default() };
 
         Ok(())
     }
@@ -59,7 +65,7 @@ impl Cassette {
             return Ok(());
         };
         let tape = files::read(path, |file| {
-            Tape::from_wav(file, self.load_level).map_err(|error| error.to_string())
+            Tape::from_wav(file, self.circuit, self.load_level).map_err(|error| error.to_string())
         })?;
         let (mode, position) = (self.recorder.mode(), self.recorder.position());
         self.recorder = Recorder::new(tape);
@@ -67,6 +73,16 @@ impl Cassette {
         self.recorder.advance(position, true, false);
         self.recorder.set_mode(mode);
 
+        Ok(())
+    }
+
+    /// Sets the circuit of the machine. If it is another one, a WAV recording is read again, unless something was
+    /// recorded over it.
+    pub fn set_circuit(&mut self, circuit: InputCircuit) -> Result<(), String> {
+        let is_other = std::mem::replace(&mut self.circuit, circuit) != circuit;
+        if is_other && self.is_load_level_adjustable() {
+            return self.apply_load_level();
+        }
         Ok(())
     }
 
@@ -114,7 +130,7 @@ impl Cassette {
 
     /// Replaces the tape with a blank one, which has no length until something is recorded on it.
     pub fn eject(&mut self) {
-        *self = Self::default();
+        *self = Self { circuit: self.circuit, ..Self::default() };
     }
 
     /// Returns the name of the tape.

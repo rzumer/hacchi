@@ -19,7 +19,7 @@ use hacchi::pc8001::{
 use hacchi::plotter::Wx4671;
 use hacchi::printer;
 use hacchi::serial::Link;
-use hacchi::tape::OUTPUT_TIME_CONSTANT;
+use hacchi::tape::{InputCircuit, OUTPUT_TIME_CONSTANT};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -570,6 +570,11 @@ impl Emulator {
     /// ports.
     fn connect_peripherals(&mut self) {
         let peripherals = self.peripherals;
+        let circuit =
+            if self.mk2.is_some() { InputCircuit::PC8001_MK2 } else { InputCircuit::PC8001 };
+        if let Err(error) = self.cassette.set_circuit(circuit) {
+            self.error = Some(error);
+        }
         // All expansion units have a port for a disk unit, as does the PC-8001mkII.
         let has_disk_port = self.mk2.is_some() || self.pc8001_configuration.expansion.is_some();
         let has_disk_unit = peripherals.has_disk_unit && has_disk_port;
@@ -1219,6 +1224,36 @@ mod tests {
         assert!(!is_motor_on(&emulator));
         assert_eq!(4, emulator.disk_unit().unwrap().drive_count());
         assert!(drive(&mut emulator, 0).disk().is_some());
+    }
+
+    /// A recording goes through the input circuit of the machine. It is read again when the user chooses another model,
+    /// unless something was recorded over it.
+    #[test]
+    fn cassette_input() {
+        use hacchi::tape::{Mode, Tape, NORMAL_LOAD_LEVEL};
+
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator(&directory);
+        let recording = Tape::from_cmt(&[0x3A]).unwrap().to_wav(44_100);
+        let path = file(&directory, "tape.wav", &recording);
+        let read = |circuit| Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL).unwrap();
+
+        emulator.open_tape(&path);
+        assert_eq!(read(InputCircuit::PC8001), emulator.cassette.recorder.tape());
+        emulator.mk2 = Some(Basic::default());
+        emulator.power_on();
+        assert_eq!(read(InputCircuit::PC8001_MK2), emulator.cassette.recorder.tape());
+        emulator.eject_tape();
+        emulator.open_tape(&path);
+        assert_eq!(read(InputCircuit::PC8001_MK2), emulator.cassette.recorder.tape());
+
+        let recorder = &mut emulator.cassette.recorder;
+        recorder.set_mode(Mode::Record);
+        recorder.advance(1000, true, false);
+        let tape = recorder.tape();
+        emulator.mk2 = None;
+        emulator.power_on();
+        assert_eq!(tape, emulator.cassette.recorder.tape());
     }
 
     /// The tape moves along with the machine while the recorder is connected, and stays where it is otherwise.
