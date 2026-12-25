@@ -140,10 +140,8 @@ impl System {
     /// Reads the bytes of an execution phase until it ends, and stops with TC after the given number of bytes.
     fn read_execution(&mut self, tc_after: Option<usize>) -> Vec<u8> {
         let mut bytes = Vec::new();
-        // The execution phase begins once the controller is done with the last byte of the command.
-        self.run_until(0.01, |system| {
-            system.fdc.status() & 0x20 != 0 || system.fdc.status() & 0x40 != 0
-        });
+        // The execution phase begins once the head is loaded, unless the command is refused.
+        self.run_until(1.0, |system| system.fdc.status() & 0x60 != 0);
         loop {
             self.run_until(1.0, |system| {
                 system.fdc.status() & 0xE0 == 0xE0 || system.fdc.status() & 0x20 == 0
@@ -216,6 +214,61 @@ fn polling() {
         system.tick();
     }
     assert_eq!(vec![(0, 120), (1, 120), (2, 120), (3, 7832)], windows);
+}
+
+/// The main status register goes through the states that roudoudou logged on a CPC after each byte of a command, with a
+/// sample every 11 µs until the controller is ready (episodes 1 to 3).
+#[test]
+fn status_register() {
+    fn log(system: &mut System, byte: u8) -> Vec<u8> {
+        system.run_until(0.01, |system| system.fdc.status() & 0x80 != 0);
+        system.fdc.write_data(byte);
+        let mut samples = Vec::new();
+        loop {
+            (0..44).for_each(|_| system.tick());
+            samples.push(system.fdc.status());
+            if system.fdc.status() & 0x80 != 0 {
+                return samples;
+            }
+        }
+    }
+
+    let mut system = System::new();
+    system.ready();
+    // Specify.
+    assert_eq!(vec![0x10, 0x90], log(&mut system, 0x03));
+    assert_eq!(vec![0x90], log(&mut system, 0x3A));
+    assert_eq!(vec![0x80], log(&mut system, 0x19));
+    // Sense Drive Status.
+    assert_eq!(vec![0x10, 0x10, 0x10, 0x90], log(&mut system, 0x04));
+    assert_eq!(vec![0x10, 0x10, 0x10, 0x10, 0x50, 0xD0], log(&mut system, 0x00));
+    system.result();
+
+    // Sense Interrupt Status and an invalid command, during a seek.
+    system.command(&[0x0F, 0x00, 1]);
+    assert_eq!(vec![0x11, 0x11, 0x11, 0x11, 0x11, 0x51, 0xD1], log(&mut system, 0x08));
+    system.result();
+    assert_eq!([&[0x11; 10][..], &[0x51, 0xD1]].concat(), log(&mut system, 0x00));
+    system.result();
+    system.sense_interrupt();
+
+    // Read ID, first while the head loads, then with a loaded head, which takes 90 to 100 µs.
+    for is_loaded in [false, true] {
+        assert_eq!([&[0x10; 9][..], &[0x90]].concat(), log(&mut system, 0x4A));
+        system.fdc.write_data(0x00);
+        let start = system.clocks;
+        system.run_until(0.1, |system| system.fdc.status() & 0x20 != 0);
+        assert_eq!(is_loaded, (360..400).contains(&(system.clocks - start)));
+        let mut states = vec![0x30];
+        while !system.fdc.int() {
+            system.tick();
+            if states.last() != Some(&system.fdc.status()) {
+                states.push(system.fdc.status());
+            }
+        }
+        assert_eq!(vec![0x30, 0x70, 0x10, 0x50, 0xD0], states);
+        system.result();
+    }
 }
 
 #[test]
@@ -403,10 +456,29 @@ fn overrun() {
     let mut system = System::new();
     system.ready();
     system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
-    system.run_until(1.0, |system| {
-        system.fdc.status() & 0x10 != 0 && system.fdc.status() & 0x20 == 0
-    });
     assert_eq!(vec![0x40, 0x10, 0x00, 0, 0, 1, 1], system.result());
+}
+
+/// The requests of a transfer with DMA go unanswered, so that it overruns, without EXM (Kevin Thacker, `fdc_read`,
+/// d_dma and d_dma_exec). Read ID sets EXM even so (`fdc_gen`, read_id_dma_exec).
+#[test]
+fn dma() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x03, 0x3A, 0x18]);
+    for (command, has_execution, result) in [
+        (&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF][..], false, [0x40, 0x10]),
+        (&[0x4A, 0x00], true, [0x00, 0x00]),
+    ] {
+        system.command(command);
+        let mut is_executing = false;
+        system.run_until(1.0, |system| {
+            is_executing |= system.fdc.status() & 0x20 != 0;
+            system.fdc.int()
+        });
+        assert_eq!(has_execution, is_executing);
+        assert_eq!(result, system.result()[..2]);
+    }
 }
 
 /// A sector written with Write Data reads back.
