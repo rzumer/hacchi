@@ -10,8 +10,7 @@
 //! Microprocessor Data Book, pp. 304 to 314), and from Daniel Balsom's tests of a real chip
 //! (<https://github.com/dbalsom/arduino_8253>):
 //! - The mode, the count and the output of a counter are undefined until software sets its mode. The counter is taken
-//!   to be in mode 0 and to expect both bytes of a count. Its output is low, and it is stopped until software writes a
-//!   count.
+//!   to ignore the counts that software writes until then, and its output to be low.
 //! - A low gate suspends the count of mode 4, which goes on from the same value once the gate rises. This follows the
 //!   table of the gate (p. 1-311) and Balsom's tests. The diagram of Intel (p. 1-312) has the counter loaded again, and
 //!   so does the text of NEC (p. 607) and Oki (p. 312), unlike their diagrams.
@@ -67,13 +66,12 @@ impl From<u8> for Mode {
 }
 
 /// The bytes of a count that software reads and writes (RL0 and RL1).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Access {
     Low,
     High,
     /// The low byte, then the high byte.
-    #[default]
     Both,
 }
 
@@ -83,7 +81,8 @@ struct Counter {
     mode: Mode,
     /// Whether the count has 4 decimal digits, rather than 16 bits.
     is_decimal: bool,
-    access: Access,
+    /// `None` until software sets the mode.
+    access: Option<Access>,
 
     /// The low byte of a count whose high byte has yet to be written.
     low_byte: Option<u8>,
@@ -176,11 +175,11 @@ impl Counter {
         *self = Self {
             mode: control.into(),
             is_decimal: control & 1 != 0,
-            access: match control >> 4 & 0b11 {
+            access: Some(match control >> 4 & 0b11 {
                 1 => Access::Low,
                 2 => Access::High,
                 _ => Access::Both,
-            },
+            }),
             clock: self.clock,
             gate: self.gate,
             sampled_gate: self.sampled_gate,
@@ -197,9 +196,10 @@ impl Counter {
     fn write(&mut self, data: u8) {
         self.is_high_byte_next = false;
         let bytes = match self.access {
-            Access::Low => [data, 0],
-            Access::High => [0, data],
-            Access::Both => match self.low_byte.take() {
+            None => return,
+            Some(Access::Low) => [data, 0],
+            Some(Access::High) => [0, data],
+            Some(Access::Both) => match self.low_byte.take() {
                 Some(low_byte) => [low_byte, data],
                 None => {
                     self.low_byte = Some(data);
@@ -222,8 +222,8 @@ impl Counter {
 
     fn read(&mut self) -> u8 {
         let [low_byte, high_byte] = self.latched_count.unwrap_or(self.count).to_le_bytes();
-        let is_high_byte = self.access == Access::High || self.is_high_byte_next;
-        self.is_high_byte_next = self.access == Access::Both && !is_high_byte;
+        let is_high_byte = self.access == Some(Access::High) || self.is_high_byte_next;
+        self.is_high_byte_next = self.access == Some(Access::Both) && !is_high_byte;
         if !self.is_high_byte_next {
             self.latched_count = None;
         }
