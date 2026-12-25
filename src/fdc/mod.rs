@@ -431,9 +431,10 @@ impl Upd765a {
     /// end of the seek with HALT (01CC), which only works if writing the command clears the interrupt.
     ///
     /// The results of seeks and changes of READY stay pending until Sense Interrupt Status reads them, one at a time.
-    /// The interrupt does not come back for those that are left: a single interrupt can stand for several of them,
-    /// and the processor has to repeat Sense Interrupt Status until it is refused as an invalid command to find them
-    /// all (Intel, AP-116, 1981 Peripheral Design Handbook, p. 2-150).
+    /// The interrupt comes back if the end of a seek of another drive is left (トランジスタ技術 SPECIAL No.11, 1988,
+    /// p. 54), presumably with the last byte of the result. It does not for a change of READY (same page; Intel, 82077
+    /// data sheet, 1988, p. 7-66), so that the processor has to repeat Sense Interrupt Status until it is refused as an
+    /// invalid command to find them all (Intel, AP-116, 1981 Peripheral Design Handbook, p. 2-150).
     pub fn int(&self) -> bool {
         self.int
     }
@@ -513,6 +514,8 @@ impl Upd765a {
                 }
                 *index += 1;
                 if *index == bytes.len() {
+                    self.int = bytes.len() == 2
+                        && self.interrupts.iter().flatten().any(|st0| st0 & st0::SE != 0);
                     self.phase = Phase::Command(Vec::new());
                     self.status = 0;
                 } else {
