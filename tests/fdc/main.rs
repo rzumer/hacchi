@@ -73,6 +73,17 @@ fn disk() -> Disk {
     disk
 }
 
+/// Returns a sector of the first track, all of whose bytes are its number.
+fn sector(r: u8, n: u8) -> Sector {
+    Sector {
+        id: Id { c: 0, h: 0, r, n },
+        density: Density::Mfm,
+        is_deleted: false,
+        has_id_error: false,
+        data: Some((vec![r; 128 << n], false)),
+    }
+}
+
 struct System {
     fdc: Upd765a,
     drives: TestDrives,
@@ -89,6 +100,16 @@ impl System {
         drives.0[0].set_motor(true);
         let mut system = System { fdc: Upd765a::default(), drives, clocks: 0 };
         system.command(&[0x03, 0x3A, 0x19]);
+        system
+    }
+
+    /// Returns a controller whose drive is ready, with the given sectors on the first track of its disk.
+    fn with_track(sectors: &[Sector]) -> Self {
+        let mut disk = Disk::unformatted(84);
+        disk.tracks[0] = Some(Track::new(sectors[0].density, sectors));
+        let mut system = Self::new();
+        system.drives.0[0].insert(disk);
+        system.ready();
         system
     }
 
@@ -596,6 +617,19 @@ fn dma() {
         assert_eq!(has_execution, is_executing);
         assert_eq!(result, system.result()[..2]);
     }
+}
+
+/// The number of a sector is a byte, which goes on with 0 after FF.
+#[test]
+fn sector_number_overflow() {
+    let mut system = System::with_track(&[sector(0xFF, 1), sector(0, 1)]);
+    let read = [0x46, 0x00, 0, 0, 0xFF, 1, 0, 0x20, 0xFF];
+    system.command(&read);
+    assert_eq!([[0xFF; 256], [0; 256]].concat(), system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 0, 1], system.result());
+    system.command(&read);
+    system.read_execution(Some(256));
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 0, 1], system.result());
 }
 
 /// A sector written with Write Data reads back.

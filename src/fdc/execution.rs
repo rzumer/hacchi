@@ -368,7 +368,7 @@ impl Upd765a {
                 } else {
                     is_fm_mark && value == mark::ID
                 };
-                *syncs = if is_sync { *syncs + 1 } else { 0 };
+                *syncs = if is_sync { syncs.saturating_add(1) } else { 0 };
                 if is_id_mark {
                     execution.stage = Stage::IdField(Vec::with_capacity(6));
                 }
@@ -389,7 +389,7 @@ impl Upd765a {
                 } else {
                     is_fm_mark.then_some(value)
                 };
-                *syncs = if is_sync { *syncs + 1 } else { 0 };
+                *syncs = if is_sync { syncs.saturating_add(1) } else { 0 };
                 match mark {
                     Some(mark::DATA | mark::DELETED_DATA) => {
                         self.on_data_mark(execution, value == mark::DELETED_DATA)
@@ -624,7 +624,7 @@ impl Upd765a {
                     execution.id[0] = execution.id[0].wrapping_add(1);
                 }
             } else {
-                execution.id[2] += step;
+                execution.id[2] = execution.id[2].wrapping_add(step);
             }
             self.finish(execution.clone(), delay::RESULT);
             return false;
@@ -649,7 +649,7 @@ impl Upd765a {
                 return false;
             }
         } else {
-            execution.id[2] += step;
+            execution.id[2] = execution.id[2].wrapping_add(step);
         }
         execution.index_pulses = 0;
         execution.has_found_id = false;
