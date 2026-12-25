@@ -102,7 +102,7 @@ impl Board {
     /// Takes the state of another board, and keeps its own ROMs.
     fn restore(&mut self, mut state: Self) {
         std::mem::swap(&mut state.memory.roms, &mut self.memory.roms);
-        state.video.set_characters(self.video.characters());
+        state.video.characters = self.video.characters;
         if let (Some(expansion), Some(own)) = (&mut state.expansion, &self.expansion) {
             expansion.set_proms(own.proms());
         }

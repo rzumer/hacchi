@@ -269,7 +269,7 @@ impl Board {
         let previous = std::mem::replace(&mut self.cpu, pins.into());
         if let Some(pcg) = &mut self.pcg {
             // The unit answers some read cycles itself.
-            self.cpu.rd &= !pcg.clock_edge(pins, self.video.characters());
+            self.cpu.rd &= !pcg.clock_edge(pins, &self.video.characters[0]);
         }
         self.update_reset(!previous.m1 && self.cpu.m1);
         self.update_dma();
@@ -502,6 +502,7 @@ impl Board {
             self.dmac.reset();
             self.serial.usart.reset();
             self.is_printer_waiting = false;
+            self.video.has_hiragana = false;
             if self.mk2.is_some() && (self.printer_data, self.control) != (0, 0) {
                 (self.printer_data, self.control) = (0, 0);
                 self.update_calendar();
@@ -569,6 +570,7 @@ impl Board {
             // The graphics mode changes from the current dot.
             self.video.display_elapsed_dots(Some(&mk2.graphics), &mut self.monitor);
             mk2.write_port(address, data);
+            self.video.has_hiragana = mk2.sr.as_ref().is_some_and(|sr| sr.has_hiragana());
         }
         match Port::new(address, self.mk2.as_deref()) {
             Port::PrinterData => {

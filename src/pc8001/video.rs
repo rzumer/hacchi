@@ -50,8 +50,8 @@ pub fn monochrome_voltage(color: u8) -> f32 {
 
 /// Returns a character generator without contents, which stands for the real one while a state is being restored.
 #[cfg(feature = "state")]
-fn blank_characters() -> [u8; CHARACTER_ROM_SIZE] {
-    [0; CHARACTER_ROM_SIZE]
+fn blank_characters() -> [[u8; CHARACTER_ROM_SIZE]; 2] {
+    [[0; CHARACTER_ROM_SIZE]; 2]
 }
 
 /// The first bit of each byte.
@@ -102,9 +102,12 @@ struct Latches {
 /// The video circuits, including the clock of the CRT controller.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Video {
-    /// The contents of the character generator, which are not part of a saved state.
+    /// The contents of the character generator, which are not part of a saved state. Only the PC-8001mkIISR has the
+    /// second set of characters, with hiragana.
     #[cfg_attr(feature = "state", serde(skip, default = "blank_characters"))]
-    characters: [u8; CHARACTER_ROM_SIZE],
+    pub characters: [[u8; CHARACTER_ROM_SIZE]; 2],
+    /// Whether the second set of characters is used.
+    pub has_hiragana: bool,
     settings: Settings,
 
     /// The number of dots that have elapsed since the last edge of the character clock, which is bits 0-2 of the
@@ -139,19 +142,11 @@ pub(super) struct Video {
 }
 
 impl Video {
-    /// Returns the contents of the character generator.
-    pub fn characters(&self) -> &[u8; CHARACTER_ROM_SIZE] {
-        &self.characters
-    }
-
-    #[cfg(feature = "state")]
-    pub fn set_characters(&mut self, characters: &[u8; CHARACTER_ROM_SIZE]) {
-        self.characters = *characters;
-    }
-
+    /// Returns the circuits with the given characters in both sets.
     pub fn new(characters: &[u8; CHARACTER_ROM_SIZE]) -> Self {
         Self {
-            characters: *characters,
+            characters: [*characters; 2],
+            has_hiragana: false,
             settings: Settings::default(),
             elapsed_dots: 0,
             displayed_dots: 0,
@@ -327,9 +322,10 @@ impl Video {
             u16::from((0xF0 * block(0)) | (0x0F * block(1)))
         } else {
             let address = usize::from(crtc.cc) << 3 | usize::from(self.line);
+            let characters = &self.characters[usize::from(self.has_hiragana)];
             match pcg {
-                Some(pcg) => pcg.read_character(address, &self.characters).into(),
-                None => self.characters[address].into(),
+                Some(pcg) => pcg.read_character(address, characters).into(),
+                None => characters[address].into(),
             }
         };
 
