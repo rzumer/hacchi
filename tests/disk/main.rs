@@ -311,19 +311,21 @@ fn drive_write() {
     assert!(drive.track(0).is_none() && !drive.is_modified());
 }
 
-/// A drive with one head neither reads nor writes side 1 of a disk, even one that has it.
+/// A drive with one head reads and writes side 0 whatever side is selected, even if the disk has two.
 #[test]
 fn drive_one_head() {
     let mut drive = Drive::new(1_000_000, 1);
     let mut disk = Disk::unformatted(84);
-    disk.tracks[1] = Some(Track::new(Density::Mfm, &sectors(0, 1)));
+    let side_1 = Track::new(Density::Mfm, &sectors(0, 1));
+    disk.tracks[1] = Some(side_1.clone());
     drive.insert(disk);
     drive.set_motor(true);
-    assert!(drive.track(1).is_none());
-    drive.write(1, Density::Mfm, TrackByte { value: 0xA1, is_mark: true });
-    assert!(!drive.is_modified());
-    drive.write(0, Density::Mfm, TrackByte { value: 0xA1, is_mark: true });
-    assert!(drive.is_modified() && drive.track(0).is_some());
+    assert_eq!(None, drive.read(1, Density::Mfm));
+
+    let byte = TrackByte { value: 0xA1, is_mark: true };
+    drive.write(1, Density::Mfm, byte);
+    assert_eq!([Some(byte); 2], [0, 1].map(|head| drive.read(head, Density::Mfm)));
+    assert_eq!(Some(&side_1), drive.disk().unwrap().track(0, 1));
 }
 
 /// Returns an IMD image with the given track records.
