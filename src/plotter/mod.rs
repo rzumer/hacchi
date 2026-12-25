@@ -5,11 +5,14 @@
 //!
 //! No copy of its manuals was found. The emulator follows what these articles say of it:
 //! - Interface Age, May 1981, pp. 58-62, with the circuit and the timing of the interface, the commands and the marks.
-//! - 月刊マイコン, August 1981, pp. 227-233, with the settings at power-up and the parameters that can be omitted.
+//! - 月刊マイコン, August 1981, pp. 227-236, with the settings at power-up and the parameters that can be omitted.
 //! - m&p COMPUTER 6, September 1980, pp. 42-47, which describes each command.
 //! - CHIP, January 1981, pp. 30-33, with the speed and the terminators.
 //! - Mikro+Kleincomputer 80-4, pp. 11-13, with the errors and the drawing of the self-test.
 //! - CBM/PET News 82-5, pp. 18-21, with the subroutines of the maker's manual for the computers of Commodore.
+//!
+//! Where they leave something open, it follows the MP1000, a later plotter of the same maker which has the commands of
+//! the WX4671 among others (Western Graphtec, MP2300 User's Manual, chapter 10-1).
 //!
 //! The self-test, which the four keys of the panel start at power-up, and the PEN UP switch are not emulated.
 
@@ -73,7 +76,7 @@ impl Operation {
     }
 }
 
-/// What the plotter does with the codes that it receives, which it only changes when it is turned on.
+/// What the plotter does with the codes that it receives, which is selected at power-up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Mode {
@@ -94,7 +97,7 @@ pub enum PositionKey {
     Down,
 }
 
-/// What the plotter does, mostly with the last code that it received.
+/// The step that the plotter is at, in receiving a code, in carrying out a command or in waiting for the user.
 #[derive(Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Phase {
@@ -117,7 +120,8 @@ enum Phase {
 /// plotting area.
 struct Alarm;
 
-/// The plotter, with its pen up at the origin when it is turned on.
+/// The plotter, with its pen up at the origin when it is turned on. The origin is wherever the pen is at that time (m&p
+/// COMPUTER, p. 43), which is taken to be the bottom left corner, where the user has to place it first.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Wx4671 {
     mode: Mode,
@@ -138,7 +142,7 @@ pub struct Wx4671 {
     /// Whether an error stopped the plotter.
     is_stopped: bool,
 
-    /// Where the pen is once it has made these movements, and whether it is down.
+    /// Where the pen is after [`Self::operations`], and whether it is down.
     position: Point,
     is_pen_down: bool,
     is_dashed: bool,
@@ -169,8 +173,7 @@ impl Default for Wx4671 {
             is_pen_down: false,
             // Solid lines, and horizontal characters (月刊マイコン, p. 229). Their size is 3 (m&p COMPUTER, p. 45), and
             // always so in printer mode (p. 46, although the height of 2.1 mm that it gives there is that of size 2).
-            // 月刊マイコン gives 4, but the MP1000, a later plotter of the same maker, also starts with 3 (Western
-            // Graphtec, MP2300 User's Manual, p. 10-5).
+            // 月刊マイコン gives 4, but the MP1000 also starts with 3 (MP2300 User's Manual, p. 10-5).
             is_dashed: false,
             size: 3,
             rotation: 0,
@@ -238,7 +241,9 @@ impl Wx4671 {
         self.mode
     }
 
-    /// Lets time pass, then samples the lines DB0 to DB6 and STROBE, which is active low.
+    /// Lets time pass, then samples the lines DB0 to DB6 and STROBE, which is low during the strobe of the computer.
+    /// The plotter reads the code after the end of the strobe, as its input is active high (Interface Age, figure 2, p.
+    /// 59).
     pub fn advance(&mut self, duration: Duration, data: u8, is_strobe_active: bool) {
         self.operate(duration);
 
@@ -255,7 +260,8 @@ impl Wx4671 {
     /// (Interface Age, figure 2, p. 59), and until the pen has carried out the command if the code ended one.
     pub fn is_busy(&self) -> bool {
         // No document mentions that the plotter could receive the next command while it carries one out. If it did, the
-        // drawings that give the duration of the pen would make it too slow for the self-test.
+        // codes of the drawings behind PEN_DURATION would arrive while the pen moves. This would leave far more time
+        // for each movement up or down, too much for the self-test.
         matches!(self.phase, Phase::Reading(_) | Phase::Executing | Phase::WaitingForSheet)
     }
 
@@ -478,8 +484,8 @@ impl Wx4671 {
     /// Draws a line of the selected type from the pen to the given point, where the pen stays down.
     ///
     /// Whether the dashes of a line go on from those of the previous one is not known. Each line is taken to begin with
-    /// a dash, as on the DXY-880 of Roland, which has similar commands (Operation Manual, p. 4-6). The end of a line is
-    /// a dot if a dash would begin there, as in the drawing of the self-test.
+    /// a dash, as on the MP1000 (MP2300 User's Manual, p. 10-7). The end of a line is a dot if a dash would begin
+    /// there, as in the drawing of the self-test.
     fn draw_line(&mut self, end: Point) -> Result<(), Alarm> {
         if !self.is_dashed {
             self.set_pen(true);
@@ -520,8 +526,8 @@ impl Wx4671 {
     }
 
     /// Draws a mark around the pen, which ends at the center, from where the lines go on in the drawing of the
-    /// self-test. It stays down there, as on the MP1000, a later plotter of the same maker (Western Graphtec, MP2300
-    /// User's Manual, p. 10-9), and a program for the WX4671 raises it with R after each mark (月刊マイコン, p. 235).
+    /// self-test. It stays down there, as on the MP1000 (MP2300 User's Manual, p. 10-9), and a program for the WX4671
+    /// raises it with R after each mark (月刊マイコン, p. 235).
     ///
     /// The size of the marks depends on S, but nothing says that their direction depends on Q (m&p COMPUTER, p. 46).
     fn draw_mark(&mut self, mark: i32) -> Result<(), Alarm> {
@@ -534,7 +540,7 @@ impl Wx4671 {
     }
 
     /// Draws characters from the pen, which is at the bottom left corner of the first one, and ends where the next one
-    /// would be. What the codes 0Eh to 1Fh do is not known. They are taken for spaces.
+    /// would be. The codes 0Eh to 1Fh and 7Fh leave a space, as on the MP1000 (MP2300 User's Manual, p. 10-5).
     ///
     /// In printer mode, codes without a character are written as underlined characters (CHIP, p. 32). The article does
     /// not say which ones. They are taken to be those of the caret notation: an underlined N for 0Eh, and so on.
@@ -545,7 +551,8 @@ impl Wx4671 {
         let locate = |x: i32, y: i32| {
             let (x, y) = (scale * x, scale * y);
             // The articles give angles of 0 to 270 degrees, without their direction. They are taken to be
-            // counterclockwise, as on the MP2300, a later plotter of the same maker (User's Manual, p. 7-46).
+            // counterclockwise, as on the MP2300 (User's Manual, p. 7-46). The FP-215 of Tandy, which has similar
+            // commands, turns them clockwise (Operation Manual, p. 22).
             let (x, y) = match rotation {
                 0 => (x, y),
                 1 => (-y, x),
