@@ -219,42 +219,28 @@ impl Tape {
         while position < tones.len() {
             let tone = tones[position];
             // A byte begins with a start bit once a 1 is received. This is still the case after silence that follows the
-            // tone of a 1. Each bit is read in its middle, and the first stop bit must be a 1.
-            let mut is_start = position >= data_start
+            // tone of a 1.
+            let is_start = position >= data_start
                 && tone == Some(false)
                 && (data[position - 1] || data[position]);
-            let delay = data[position..].iter().take_while(|is_mark| **is_mark).count();
-            let middle = |bit: usize| position + delay + bit * BIT_CLOCKS + BIT_CLOCKS / 2;
-            let is_mark = |bit: usize| data.get(middle(bit)) == Some(&true);
             // The rate does not change in the middle of a series of bytes.
             if is_start && !matches!(areas.last(), Some(Area::Data(_))) {
-                let (_, slow_end) = read_series(&tones, &data, position, BIT_CLOCKS);
-                let (bytes, end) = read_series(&tones, &data, position, FAST_BIT_CLOCKS);
+                let (bytes, end) = read_series(&tones, &data, position, BIT_CLOCKS);
+                let (fast_bytes, fast_end) = read_series(&tones, &data, position, FAST_BIT_CLOCKS);
                 // The last byte does not count, as it can be made of the end of one at 600 baud and of the tone after
                 // it.
-                if end > slow_end + 11 * FAST_BIT_CLOCKS {
-                    if bytes.len() >= MIN_FAST_BYTES {
-                        areas.push(Area::FastData(bytes));
-                        position = end;
+                if fast_end > end + 11 * FAST_BIT_CLOCKS {
+                    if fast_bytes.len() >= MIN_FAST_BYTES {
+                        areas.push(Area::FastData(fast_bytes));
+                        position = fast_end;
                         continue;
                     }
-                    is_start = false;
-                    data_start = end;
+                    data_start = fast_end;
+                } else if !bytes.is_empty() {
+                    areas.push(Area::Data(bytes));
+                    position = end;
+                    continue;
                 }
-            }
-            if is_start && !is_mark(0) && is_mark(9) {
-                let byte = (0..8).fold(0, |byte, bit| byte | u8::from(is_mark(bit + 1)) << bit);
-                match areas.last_mut() {
-                    Some(Area::Data(bytes)) => bytes.push(byte),
-                    _ => areas.push(Area::Data(vec![byte])),
-                }
-                // The next start bit can come a little before or after the end of the second stop bit.
-                let mut stop_bits = tones.iter().skip(middle(9)).take(2 * BIT_CLOCKS);
-                position = match stop_bits.position(|tone| *tone != Some(true)) {
-                    Some(length) => middle(9) + length,
-                    None => position + 11 * BIT_CLOCKS,
-                };
-                continue;
             }
 
             // Anything else is a tone or silence, which lasts for as long as it does not change.
@@ -282,6 +268,7 @@ fn read_series(
 ) -> (Vec<u8>, usize) {
     let mut bytes = vec![];
     while tones.get(position) == Some(&Some(false)) {
+        // Each bit is read in its middle, and the first stop bit must be a 1.
         let delay = data[position..].iter().take_while(|is_mark| **is_mark).count();
         let middle = |bit: usize| position + delay + bit * bit_clocks + bit_clocks / 2;
         let is_mark = |bit: usize| data.get(middle(bit)) == Some(&true);
