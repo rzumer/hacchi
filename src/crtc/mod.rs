@@ -266,9 +266,9 @@ impl Upd3301 {
             return;
         }
 
-        // A byte transferred while the cursor position is expected is mistaken for it (ASCII, February 1986, p. 179),
-        // which is why N-BASIC waits for the vertical retrace to write it. The byte is assumed to be stored in the
-        // row buffer as well.
+        // A byte transferred while the cursor position is expected is mistaken for it (Interface, pp. 116-117, and
+        // ASCII, February 1986, p. 179), which is why N-BASIC waits for the vertical retrace to write it. The byte is
+        // assumed to be stored in the row buffer as well.
         if matches!(self.parameter, Parameter::CursorColumn | Parameter::CursorRow) {
             self.write_parameter(value);
         }
@@ -432,9 +432,9 @@ impl Upd3301 {
             }
             // START DISPLAY
             0b001 => {
-                // It is the only command that resets the underrun flag according to Enri, who explicitly excludes it
-                // from the effects of RESET. okuyam2y mentions that it lasts "until a CRTC reset or start command", but
-                // not whether RESET was tried on its own.
+                // It is the only command that resets the underrun flag according to Enri and the technical memo
+                // (p. 85), which explicitly exclude it from the effects of RESET (p. 80). okuyam2y mentions that it
+                // lasts "until a CRTC reset or start command", but not whether RESET was tried on its own.
                 self.events.underrun = false;
                 self.reverse_screen = command & 1 != 0;
                 // The command does not disturb a display that is already running: software sends it at any time to
@@ -445,6 +445,8 @@ impl Upd3301 {
             }
             // SET INTERRUPT MASK
             0b010 => {
+                // A pending interrupt is assumed to remain, as this command is not among those that reset its flag
+                // (technical memo, p. 85).
                 self.interrupt_mask.special_control = command & 2 != 0;
                 self.interrupt_mask.end_of_screen = command & 1 != 0;
             }
@@ -459,10 +461,10 @@ impl Upd3301 {
             0b101 => self.reset_interrupts(),
             // RESET COUNTERS
             0b110 => {
-                // The counters are held in their initial state for one character, which is the one output on this
-                // clock. It corresponds to the top left corner of the screen on the Intel 8275. Since the counter of
-                // transferred bytes must be affected too, the ongoing transfer is dropped. What happens to a running
-                // display is otherwise unknown: it simply continues from there, without data for the first rows.
+                // All the counters are held in their initial state for one character, which is the one output on this
+                // clock. It corresponds to the top left corner of the screen on the Intel 8275. The ongoing transfer is
+                // dropped, since its bytes are counted as well. What happens to a running display is otherwise unknown:
+                // it simply continues from there, without data for the first rows.
                 self.raster = Raster::default();
                 self.transfer = None;
                 self.reset_interrupts();
@@ -481,8 +483,8 @@ impl Upd3301 {
     /// Records the values of the counters after a rising edge of LPEN.
     ///
     /// They are then held for as long as LP is set (Monthly Micom, January 1981, p. 128), so a new signal cannot replace
-    /// them before the CPU has read both. The row recorded during the vertical retrace is not documented. The one of the
-    /// internal counter, which starts over, is used.
+    /// them before the CPU has read both. What is recorded during the vertical retrace is not documented. The row is
+    /// taken to be that of the internal counter, which starts over, and HR to only stand for the horizontal retrace.
     fn sample_light_pen(&mut self, level: bool) {
         self.light_pen.levels = self.light_pen.levels << 1 | u8::from(level);
         if self.light_pen.levels >> LIGHT_PEN_DELAY & 0b11 == 0b01 && !self.events.light_pen {
@@ -599,10 +601,10 @@ impl Upd3301 {
         }
 
         // In the non-transparent mode, attribute codes are distinguished from characters by bit 7, and occupy a
-        // position on the screen, where VSP is active (LSI handbook). They are assumed to affect the characters that
-        // follow, like visible field attributes on the Intel 8275. CSCP only looks for them at odd columns, where
-        // software can hide them when the machine displays 40 characters per row (PC-Techknow 8801mkII, p. 91). The
-        // chip has no such mode.
+        // position on the screen, where VSP is active (LSI handbook). Their other bits are those of monochrome codes
+        // (Enri). The codes are assumed to affect the characters that follow, like visible field attributes on the
+        // Intel 8275. CSCP only looks for them at odd columns, where software can hide them when the machine displays
+        // 40 characters per row (PC-Techknow 8801mkII, p. 91). The chip has no such mode.
         let is_attribute = self.format.non_transparent && cell.character & 0x80 != 0;
 
         let attributes = &self.attributes;

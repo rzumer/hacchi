@@ -10,8 +10,8 @@
 //! transfer during the vertical retrace. okuyam2y observed it through the channel address on a PC-8801FH (PC88_MiSTer
 //! #265), and the author of "PC-8801 Programing" through the UPDATE flag of the DMA controller, which is cleared by the
 //! first transfer of a frame, and was never found to be set during the vertical retrace. Akira Kawamata found the flag
-//! too short to be polled with the INP function of N-BASIC. N-BASIC also relies on the absence of transfers at the
-//! beginning of the vertical retrace on the PC-8001, where it writes the cursor position.
+//! too short to be polled with the INP function of N-BASIC. Interface (p. 118) also states that there is no transfer
+//! during the vertical retrace of the PC-8001, and that N-BASIC waits for it to write the cursor position.
 //! 内藤時浩 found that the picture is shifted by about a row on the PC-8001 if software changes the address without
 //! stopping the DMA controller (<https://codeknowledge.livedoor.blog/archives/15456428.html>), which this explains.
 //! This differs from the Intel 8275, which waits for the last row of the vertical retrace, and from CSCP and MAME,

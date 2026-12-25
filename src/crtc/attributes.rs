@@ -91,7 +91,9 @@ impl Default for Attributes {
 /// but only in the last attribute of a row. M88 only checks the last attribute as well.
 ///
 /// The bits of its code come from Enri. okuyam2y confirmed the effect of bit 0, alone or along with bit 1 (PC88_MiSTer
-/// #273). That of bit 1 alone is less certain: the author of "PC-8801 Programing" saw the screen flicker instead.
+/// #273). That of bit 1 alone is less certain, as the author of "PC-8801 Programing" saw the screen flicker instead,
+/// and disappear with bit 0. The author of the emulator j80 saw both effects on a PC-8001mkII, rows that shift and rows
+/// that disappear, but does not say which bits cause them (<http://upd780c1.g1.xrea.com/pc-8001/j80-20.html>).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct SpecialControl {

@@ -40,7 +40,9 @@ pub(crate) struct ScreenFormat {
     ///
     /// There are none in the modes without special control characters. In the others, such a character takes up 2 bytes
     /// in each row (technical memo, p. 83). This includes the non-transparent mode, where the length of the area is
-    /// assumed to be the programmed number of attributes, as in CSCP. M88 does not expect any bytes in this mode.
+    /// assumed to be the programmed number of attributes, as in CSCP. However, PC-Techknow 8801mkII says that this mode
+    /// has no attribute area (pp. 90-91), in which case there would only be the 2 bytes of the special control
+    /// character. M88 does not expect any bytes in this mode.
     pub attributes: u8,
 }
 
@@ -100,7 +102,8 @@ impl ScreenFormat {
 
 impl Default for ScreenFormat {
     /// The format is undefined until it is programmed. The one that N-BASIC uses for 80x25 characters is chosen,
-    /// so that software waiting for the vertical retrace before programming the chip gets a realistic signal.
+    /// so that software waiting for the vertical retrace before programming the chip gets a realistic signal. The Intel
+    /// 8275 also outputs HRTC and VRTC at power-up, with a random timing (1981 data sheet, p. 1-370).
     fn default() -> Self {
         let mut format = ScreenFormat {
             dma_mode: DmaMode::Character,
