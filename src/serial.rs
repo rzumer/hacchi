@@ -80,8 +80,8 @@ impl Connector {
     }
 
     /// Passes an edge of the clock of the port on to the link, given the lines that the machine drives and the format
-    /// of its characters, if it is set. The USART goes through it first, so that the data of each one is sampled before
-    /// it changes.
+    /// of its characters, if it is set. It does not matter whether the USART or the link goes through it first, since
+    /// both sample their data on rising edges and change it on falling ones.
     pub fn clock_edge(
         &mut self,
         is_rising: bool,
@@ -144,8 +144,8 @@ pub struct Link {
     is_break: bool,
     /// The level of the data sent to the machine, which is a mark when the line is idle.
     is_marking: bool,
-    /// The number of clock periods for which the line has been idle since the link was connected, until a character is
-    /// sent.
+    /// The number of clock periods for which the line has been idle since the link was connected. It is set to the
+    /// maximum once a character is sent, so that only the first one waits.
     idle_clocks: u16,
 }
 
@@ -187,8 +187,8 @@ impl Link {
     }
 
     /// Goes through a rising edge of the clock, given the lines that the machine drives and the format of its
-    /// characters, if it is set. Each bit is sampled at its center, which is half a bit after the edge where the line
-    /// was first seen spacing, and a whole number of bits after it.
+    /// characters, if it is set. The start bit is sampled at its center, half a bit after the edge where the line was
+    /// first seen spacing, and the other bits follow at intervals of one bit.
     pub(crate) fn rising_edge(&mut self, outputs: SerialOutputs, format: Option<CharacterFormat>) {
         let is_marking = !outputs.txd;
         self.is_break &= !is_marking;
@@ -231,8 +231,8 @@ impl Link {
     /// stop bits of the last one right away, as long as RTS and DTR are active and there is a format. A character that
     /// has started goes on to its end, as with an 8251A.
     ///
-    /// The first byte only goes out once the line has been idle for as long as a character lasts. The machine sees a
-    /// space on a line that nothing drives, which a USART takes for the bits of a character, so it would otherwise
+    /// The first byte only goes out once the line has been idle for as long as a character lasts. The PC-8001 sees
+    /// a space on a line that nothing drives, which a USART takes for the bits of a character, so it would otherwise
     /// take a byte that comes right after the link is connected for the end of that character.
     pub(crate) fn falling_edge(&mut self, outputs: SerialOutputs, format: Option<CharacterFormat>) {
         if let Some(character) = &mut self.sending {

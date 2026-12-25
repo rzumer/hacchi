@@ -353,8 +353,8 @@ impl Pc8001 {
         }
     }
 
-    /// Sets the lines of the serial connector that the machine reads. They are all high until then, as when nothing is
-    /// connected. A link drives them instead while it is connected.
+    /// Sets the lines of the serial connector that the machine reads. Until then, they are as when nothing is
+    /// connected: all high, except for RxD on the PC-8001mkII. A link drives them instead while it is connected.
     pub fn set_serial_inputs(&mut self, inputs: SerialInputs) {
         self.board.serial.set_connector(inputs);
     }
