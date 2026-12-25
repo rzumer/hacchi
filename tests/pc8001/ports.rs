@@ -312,12 +312,13 @@ fn stopped_tape() {
     assert_eq!(0, run(&mut machine) & 0x04);
 }
 
-/// The tape is heard while it plays. The samples of the recorder have the same times as those of the machine, which goes
-/// on without a recorder.
+/// The tape is heard while it plays and while it is recorded. The samples of the recorder have the same times as those
+/// of the machine, which goes on without a recorder.
 #[test]
 fn tape_sound() {
-    let mut machine = machine(&[&out(0x30, 0x08)[..], &[0x18, 0xFE]].concat()); // JR -2
-    for mode in [None, Some(Mode::Play)] {
+    // Bit 2 of port 30 holds the signal that is recorded at 1200 Hz. The program then waits: JR -2.
+    let mut machine = machine(&[&out(0x30, 0x0C)[..], &[0x18, 0xFE]].concat());
+    for mode in [None, Some(Mode::Play), Some(Mode::Record)] {
         if let Some(mode) = mode {
             let mut recorder = Recorder::new(Tape::from_intervals(vec![1664; 1000]));
             recorder.set_mode(mode);

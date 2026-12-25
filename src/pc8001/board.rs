@@ -19,7 +19,7 @@ use crate::dma;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
 use crate::speaker::Speaker;
-use crate::tape::Recorder;
+use crate::tape::{Mode, Recorder};
 
 /// The value read when nothing drives the data bus.
 ///
@@ -413,17 +413,22 @@ impl Board {
         let cycles = (self.elapsed_edges - self.last_tape_edge) / 2;
         self.last_tape_edge = self.elapsed_edges;
         let (is_motor_on, output) = (self.serial.is_motor_on(), self.serial.tape_output());
-        // The comparator of the interface keeps its state while the recorder is silent, as its input then rests between
-        // its two references (IC75, p. 7).
-        let Some((input, time)) = recorder.advance(cycles, is_motor_on, output) else {
-            return;
+        let is_speaker_on = match recorder.advance(cycles, is_motor_on, output) {
+            Some((input, time)) => {
+                self.next_tape_edge = self.elapsed_edges + 2 * time;
+                self.serial.set_tape_input(input);
+                input
+            }
+            // The data recorders of NEC are heard both while loading and while saving (データレコーダ PC-DR330、PC-DR311).
+            None if is_motor_on && recorder.mode() == Mode::Record => output,
+            // The comparator of the interface keeps its state without a signal, as its input then rests between its two
+            // references (IC75, p. 7).
+            None => return,
         };
-        self.next_tape_edge = self.elapsed_edges + 2 * time;
 
-        self.serial.set_tape_input(input);
-        if input != self.is_recorder_speaker_on {
+        if is_speaker_on != self.is_recorder_speaker_on {
             self.update_speakers();
-            self.is_recorder_speaker_on = input;
+            self.is_recorder_speaker_on = is_speaker_on;
         }
     }
 

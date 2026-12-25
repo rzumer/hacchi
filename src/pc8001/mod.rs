@@ -409,8 +409,9 @@ impl Pc8001 {
         self.board.disconnect_recorder()
     }
 
-    /// Returns the speaker of the cassette recorder, which plays the sound of the tape. Its audio samples have the same
-    /// times as those of the speaker of the machine, and are silent while no recorder is connected.
+    /// Returns the speaker of the cassette recorder, which plays the sound of the tape, including while it is recorded.
+    /// Its audio samples have the same times as those of the speaker of the machine, and are silent while no recorder
+    /// is connected.
     pub fn recorder_speaker(&mut self) -> &mut Speaker {
         self.board.recorder_speaker()
     }
