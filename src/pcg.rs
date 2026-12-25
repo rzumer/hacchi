@@ -38,7 +38,10 @@
 //!   vertical retrace to avoid it (内藤時浩, <https://codeknowledge.livedoor.blog/archives/15456428.html>).
 //! - The ROM is displayed for as long as bit 5 of port 02 is set, even if the switch is on.
 //! - Software can read the 8253, and the unit then keeps the read cycle from the machine.
-//! - A reset clears port 02.
+//!
+//! An owner of the unit notes that its sound does not stop on a reset
+//! (<http://upd780c1.g1.xrea.com/n80/list3/hal/index.html>). Port 02 therefore keeps its value, although the reset
+//! clears it in the circuit of 高橋.
 //!
 //! The RAM is written at the end of the write pulse, according to Enri. 内藤 also found that characters do not change
 //! until software ends the pulse (<https://codeknowledge.livedoor.blog/archives/17896072.html>). The circuit of 高橋
@@ -252,7 +255,7 @@ impl Pcg8100 {
     pub(crate) fn clock_edge(&mut self, pins: &PinSet, rom: &[u8; CHARACTER_ROM_SIZE]) -> bool {
         self.sound.elapse(CPU_EDGE);
         let previous = std::mem::replace(&mut self.cpu, pins.into());
-        if pins.reset.get() && self.control | self.selection != 0 {
+        if self.model == Model::Pcg8200 && pins.reset.get() && self.control | self.selection != 0 {
             self.set_control(0, rom);
             self.selection = 0;
         }

@@ -361,7 +361,7 @@ fn voices(pcg: pcg::Model, counter: u8, switches: u8, is_heard: bool) {
     }
 }
 
-/// The reset button turns the sound off, and makes a PCG-8200 display the ROM.
+/// The reset button turns the sound of a PCG-8200 off, and makes it display the ROM. That of a PCG-8100 does not stop.
 #[test_case(Pcg8100(Voices::Three); "PCG-8100")]
 #[test_case(Pcg8200; "PCG-8200")]
 fn reset(pcg: pcg::Model) {
@@ -388,5 +388,5 @@ fn reset(pcg: pcg::Model) {
     machine.set_reset_button(true);
     machine.set_reset_button(false);
     assert!(picture_of_rom == picture_of(&mut machine));
-    assert!(!has_sound(&mut machine));
+    assert_eq!(pcg != Pcg8200, has_sound(&mut machine));
 }
