@@ -304,10 +304,11 @@ impl Track {
             }
             let (id, has_id_error) = field(position, 4);
             let id = Id { c: id[0], h: id[1], r: id[2], n: id[3] };
-            // The data field can be after the index hole.
+            // The data field can be after the index hole. With a size code from 8 up, the µPD765A reads 32768 bytes
+            // (roudoudou, "A la découverte du FDC", episode 5, 64nops, 2021).
             let (position, next) = marks[(index + 1) % marks.len()];
             let data = matches!(next, mark::DATA | mark::DELETED_DATA)
-                .then(|| field(position, 128 << id.n.min(7)));
+                .then(|| field(position, 128 << id.n.min(8)));
             sectors.push(Sector {
                 id,
                 density: self.density,
