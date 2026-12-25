@@ -128,7 +128,8 @@ impl Execution {
         outputs
     }
 
-    /// Returns the bytes of a track that Format records from the index (1984, p. 6-13).
+    /// Returns the bytes of a track that Format records from the index (1984, p. 6-13). An SC or a GPL of 0 stands for
+    /// 256 (Kevin Thacker, `fdctest3`, format_sc_all and format_GPL_all).
     fn format_outputs(&self) -> Vec<Output> {
         let [sectors, gap3, filler] = self.parameters;
         let sectors = if sectors == 0 { 256 } else { usize::from(sectors) };
@@ -218,7 +219,9 @@ impl Upd765a {
 
         // A drive that is not ready ends the command at once with NR, and is not reported by the polling afterwards
         // (Kevin Thacker, `fdc_gen`, rc_command). NEC's controller ends Read ID with a missing address mark and the
-        // last ID register instead (read_id_nr).
+        // last ID register instead (read_id_nr). NEC says that side 1 of a single-sided drive sets NR too (1982,
+        // p. 475), but the PC-8031-2W uses this side although its two-sided input is inactive (山内,
+        // PC-8801ディスクN88-BASIC解析マニュアル, 1983, p. 267).
         self.ready[usize::from(unit)] = drives.is_ready(unit);
         if !drives.is_ready(unit) {
             execution.st0 |= st0::ABNORMAL;
@@ -356,6 +359,7 @@ impl Upd765a {
                 }
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= if execution.has_found_id { st1::ND } else { st1::MA };
+                // Read ID adds ND to MA (1984, p. 6-10) if it only finds ID fields with errors (1982, p. 475).
                 if execution.command == Command::ReadId && execution.has_found_id {
                     execution.st1 |= st1::MA;
                 }
@@ -435,7 +439,8 @@ impl Upd765a {
 
         if next == Some(Output::Processor) {
             if execution.has_ended {
-                // Zeros fill the rest of the field (1982, p. 471).
+                // Zeros fill the rest of a data field (1982, p. 471), and are taken to fill the ID fields that a format
+                // still has to write.
                 self.data = 0;
             } else {
                 self.request(execution, false);
@@ -443,14 +448,15 @@ impl Upd765a {
         }
     }
 
-    /// Handles a byte whose first cell passes under the head.
+    /// Handles a byte whose first cell passes under the head. A real controller only has it after its last cell, so that
+    /// the requests and the end of a read come about a byte early here, but with the right times between them.
     fn read_byte(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
         let density = execution.density;
         let byte = drives.read(execution.unit, execution.head, density);
         let value = byte.map_or(0, |byte| byte.value);
         let is_mark = byte.is_some_and(|byte| byte.is_mark);
         // Returns the byte if it is an address mark, and counts the bytes A1 with a missing clock bit that precede one
-        // in MFM.
+        // in MFM, of which all three are taken to be needed.
         let find_address_mark = |syncs: &mut u8| {
             let is_sync = is_mark && value == mark::MFM_SYNC;
             let is_address_mark = match density {
@@ -618,6 +624,8 @@ impl Upd765a {
                 }
                 Stage::IdMark(0)
             }
+            // NEC says that a CRC error in one of the ID fields ends the command (1982, p. 471), which is taken to mean
+            // only that of the sector that is looked for.
             _ if !is_valid => {
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= st1::DE;
