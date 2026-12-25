@@ -317,3 +317,26 @@ fn address_change_during_vertical_retrace() {
     let expected: Vec<bool> = (0..25).map(|row| row == 0).collect();
     assert_eq!(rows, expected);
 }
+
+/// The PC-8001 has the text at F300 on its screen as well when it is set to start from B300, since the DMA controller
+/// always reads the second bank of RAM.
+#[test_case(Ram::Kb16; "16 KB")]
+#[test_case(Ram::Kb32; "32 KB")]
+fn text_in_lower_bank(ram: Ram) {
+    let [low, high] = (TEXT_ADDRESS - 0x4000).to_le_bytes();
+    let mut program =
+        [out(DMAC_CHANNEL_2_ADDRESS, low), out(DMAC_CHANNEL_2_ADDRESS, high)].concat();
+    program.push(HALT);
+    let machine = display_then(
+        Configuration { ram, ..Configuration::default() },
+        &program,
+        FORMAT_25_ROWS,
+        COLUMNS_80 | MONOCHROME,
+        &[PATTERN],
+        &[],
+    );
+    for (line, pattern) in PATTERN_LINES.into_iter().enumerate() {
+        let expected = expected_dots(pattern, '7', 1);
+        assert_eq!(expected, dots(&machine, LEFT_80_COLUMNS, TOP + line, 8), "line {line}");
+    }
+}

@@ -454,12 +454,22 @@ impl Board {
 
     /// Completes the transfer of a byte from memory to the CRT controller.
     ///
+    /// On the PC-8001, the read signal of the DMA controller only activates RAS for the second bank of RAM (IC36 and
+    /// IC19, p. 3). The first bank needs the decoder that receives A14 (IC8), and this one the MREQ output of the CPU
+    /// (IC28, p. 2), which has released the bus. Addresses 8000-BFFF are therefore read from C000-FFFF. The schematic
+    /// of ASCII (December 1980, p. 133) has the same circuit, and Akira Kawamata warns that text can only be displayed
+    /// from C000-FFFF (あなたの知らないN-BASICの真実, N-BASICでのVRAMアドレスの移動). ROMs can be read as well, although the book says
+    /// otherwise, since they only need the read signal and the address (IC28 and IC8, p. 4).
+    ///
     /// Transfers in the other direction are not possible, since the memory write output of the DMA controller is not
     /// connected.
     fn transfer_byte(&mut self) {
         let outputs = self.dmac.outputs();
         if let Some(lower_address) = outputs.address.filter(|_| outputs.memr) {
-            let address = u16::from_be_bytes([self.dma_upper_address, lower_address]);
+            let mut address = u16::from_be_bytes([self.dma_upper_address, lower_address]);
+            if self.mk2.is_none() && address >= 0x8000 {
+                address |= 0x4000;
+            }
             self.crtc.write_dma(self.read_memory(address));
         }
     }
