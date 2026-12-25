@@ -152,8 +152,12 @@ impl Upd765a {
         };
         match command {
             Command::ReadId => {}
+            // The IDs that the processor gives do not enter the ID register. C stays as the last command left it, H is
+            // the number of blocks of 128 bytes in a sector, and R the number of sectors (Kevin Thacker, `fdctest3`,
+            // format_sc_all, format_filler_all and format_norm_8k).
             Command::Format => {
-                execution.id[3] = bytes[2];
+                let (n, sectors) = (bytes[2], bytes[3]);
+                execution.id = [self.last_id[0], (1 << n.min(8)) as u8, sectors, n];
                 execution.parameters.copy_from_slice(&bytes[3..6]);
             }
             _ => {
@@ -343,11 +347,6 @@ impl Upd765a {
                         self.data = 0;
                     }
                     let value = self.data;
-                    if execution.command == Command::Format {
-                        // The bytes of the processor are C, H, R and N, after the address mark.
-                        let mark_length = if density == Density::Mfm { 4 } else { 1 };
-                        execution.id[(execution.field.len() - mark_length).min(3)] = value;
-                    }
                     execution.field.push(value);
                     drives.write(unit, head, density, TrackByte { value, is_mark: false });
                 }

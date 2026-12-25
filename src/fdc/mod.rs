@@ -350,7 +350,8 @@ pub struct Upd765a {
     loaded_unit: Option<u8>,
     /// The number of cycles until the head unloads, after the command that loaded it.
     head_unload_countdown: u32,
-    /// The last ID register of a command that reads or writes, which Read ID reports when it cannot read one.
+    /// The last ID register of a command that reads or writes, which Read ID reports when it cannot read one. Format
+    /// reports its C.
     last_id: [u8; 4],
 }
 
