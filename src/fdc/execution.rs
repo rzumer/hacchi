@@ -178,14 +178,12 @@ impl Upd765a {
             } else {
                 execution.st0 |= st0::ABNORMAL | st0::NR;
             }
-            self.finish(execution, 0);
-            return;
+            return self.end(&execution);
         }
         if (command.is_write() || command == Command::Format) && drives.is_write_protected(unit) {
             execution.st0 |= st0::ABNORMAL;
             execution.st1 |= st1::NW;
-            self.finish(execution, 0);
-            return;
+            return self.end(&execution);
         }
 
         // The head loads, unless it still is from the last command (roudoudou, episode 3). The controller does not seem
@@ -233,21 +231,19 @@ impl Upd765a {
                     execution.position =
                         drives.position(execution.unit, execution.head, execution.density);
                 }
-                self.phase = Phase::Execution(execution);
-                return;
             }
-            Stage::Ending(clocks) => {
-                *clocks = clocks.saturating_sub(1);
-                if *clocks == 0 {
-                    self.end(*execution);
-                } else {
-                    self.phase = Phase::Execution(execution);
-                }
-                return;
-            }
-            _ => {}
+            Stage::Ending(clocks) => *clocks -= 1,
+            _ => self.follow_drive(&mut execution, drives),
         }
+        if execution.stage == Stage::Ending(0) {
+            self.end(&execution);
+        } else {
+            self.phase = Phase::Execution(execution);
+        }
+    }
 
+    /// Handles the READY and INDEX signals of the drive, and the cells that pass under the head.
+    fn follow_drive(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
         // A drive that stops being ready ends the command with NR while the controller looks for a sector, but not
         // within a data field (Kevin Thacker, `fdc_read`, d_rc and d_data_rc), and Read ID goes on without an end
         // (`fdc_gen`, read_id_rc). A command that waits for the index hole is taken to end too.
@@ -262,73 +258,64 @@ impl Upd765a {
         if is_searching && !drives.is_ready(execution.unit) {
             self.ready[usize::from(execution.unit)] = false;
             execution.st0 |= st0::ABNORMAL | st0::NR;
-            self.finish(*execution, 0);
-            return;
+            return self.finish(execution, 0);
         }
 
         let index = drives.index(execution.unit);
-        if index && !execution.was_index && !self.on_index(&mut execution, drives) {
-            return;
+        if index && !execution.was_index {
+            self.on_index(execution, drives);
         }
         execution.was_index = index;
 
         let position = drives.position(execution.unit, execution.head, execution.density);
         if position.is_some() && position != execution.position {
             execution.position = position;
-            if !self.on_cell(&mut execution, drives) {
-                return;
-            }
+            self.on_cell(execution, drives);
         }
-        self.phase = Phase::Execution(execution);
     }
 
-    /// Handles the beginning of an index pulse. Returns whether the command goes on.
-    fn on_index(&mut self, execution: &mut Execution, drives: &impl DriveSet) -> bool {
+    /// Handles the beginning of an index pulse.
+    fn on_index(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
         match execution.stage {
             Stage::Index if execution.command == Command::Format => {
                 execution.stage = Stage::Writing { bytes: self.format_outputs(execution), done: 0 };
                 // The first byte starts at the next cell.
                 execution.cell = BYTE_CELLS - 1;
-                true
             }
             // A track read counts its sectors in R up to EOT, from 1 whatever R the command gives. An EOT of 0 stands
             // for 256 sectors (Kevin Thacker, `fdctest3`, read_track_eot).
             Stage::Index => {
                 execution.id[2] = 1;
                 execution.stage = Stage::IdMark(0);
-                true
             }
             Stage::Writing { .. } if execution.command == Command::Format => {
                 // INDEX also becomes active when the disk is removed. No cell passes under the head afterwards, so the
                 // command is taken to end at once rather than after its last sector.
                 if drives.position(execution.unit, execution.head, execution.density).is_none() {
-                    self.finish(execution.clone(), delay::RESULT);
-                    return false;
+                    return self.finish(execution, delay::RESULT);
                 }
                 execution.index_pulses = 1;
-                true
             }
             // Index pulses only count while a sector is looked for (okuyam2y, pull request 243). The search fails at
             // the second one (1984, p. 6-9).
             Stage::IdMark(_) | Stage::IdField(_) | Stage::DataMark { .. } => {
                 execution.index_pulses += 1;
                 if execution.index_pulses < 2 {
-                    return true;
+                    return;
                 }
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= if execution.has_found_id { st1::ND } else { st1::MA };
                 if execution.command == Command::ReadId && execution.has_found_id {
                     execution.st1 |= st1::MA;
                 }
-                self.finish(execution.clone(), 0);
-                false
+                self.finish(execution, 0);
             }
-            _ => true,
+            _ => {}
         }
     }
 
-    /// Handles a cell that passes under the head. Returns whether the command goes on.
-    fn on_cell(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) -> bool {
+    /// Handles a cell that passes under the head.
+    fn on_cell(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
         execution.cell = (execution.cell + 1) % BYTE_CELLS;
         // An address mark can start at any cell, and the bytes that follow keep its alignment. The cells of the bytes
         // C2 of the index address mark do not count, as they also occur across two bytes of data.
@@ -341,11 +328,13 @@ impl Upd765a {
                 *syncs = 0;
             }
         }
-        execution.cell != 0 || self.on_byte(execution, drives)
+        if execution.cell == 0 {
+            self.on_byte(execution, drives);
+        }
     }
 
-    /// Handles a byte whose first cell passes under the head. Returns whether the command goes on.
-    fn on_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) -> bool {
+    /// Handles a byte whose first cell passes under the head.
+    fn on_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
         let (unit, head, density) = (execution.unit, execution.head, execution.density);
         if let Stage::Writing { bytes, done } = &mut execution.stage {
             let output = match bytes.get(*done) {
@@ -356,8 +345,7 @@ impl Upd765a {
                 // episode 4).
                 None if execution.command == Command::Format => {
                     if execution.index_pulses > 0 {
-                        self.finish(execution.clone(), delay::RESULT);
-                        return false;
+                        return self.finish(execution, delay::RESULT);
                     }
                     Output::Byte(gap_byte(density))
                 }
@@ -401,7 +389,7 @@ impl Upd765a {
                     self.request(execution, false);
                 }
             }
-            return true;
+            return;
         }
 
         let byte = drives.read(unit, head, density);
@@ -419,15 +407,13 @@ impl Upd765a {
                 if is_id_mark {
                     execution.stage = Stage::IdField(Vec::with_capacity(6));
                 }
-                true
             }
             Stage::IdField(field) => {
                 field.push(value);
-                if field.len() < 6 {
-                    return true;
+                if field.len() == 6 {
+                    let field = std::mem::take(field);
+                    self.on_id(execution, &field);
                 }
-                let field = field.clone();
-                self.on_id(execution, &field)
             }
             Stage::DataMark { bytes, syncs } => {
                 *bytes += 1;
@@ -439,17 +425,16 @@ impl Upd765a {
                 *syncs = if is_sync { syncs.saturating_add(1) } else { 0 };
                 match mark {
                     Some(mark::DATA | mark::DELETED_DATA) => {
-                        self.on_data_mark(execution, value == mark::DELETED_DATA)
+                        self.on_data_mark(execution, value == mark::DELETED_DATA);
                     }
                     // Another ID field, or none in time, means that the sector has no data field (1984, p. 6-5).
                     _ if mark.is_some() || *bytes > DATA_MARK_WINDOW => {
                         execution.st0 |= st0::ABNORMAL;
                         execution.st1 |= st1::MA;
                         execution.st2 |= st2::MD;
-                        self.finish(execution.clone(), 0);
-                        false
+                        self.finish(execution, 0);
                     }
-                    _ => true,
+                    _ => {}
                 }
             }
             Stage::Data { left, transferred } => {
@@ -470,27 +455,24 @@ impl Upd765a {
                     }
                 }
                 if let Stage::Data { left: 0, .. } = execution.stage {
-                    return self.end_of_sector(execution);
+                    self.end_of_sector(execution);
                 }
-                true
             }
-            _ => true,
+            _ => {}
         }
     }
 
-    /// Compares a byte of the disk with the one that the processor gave for a scan. Returns whether the command goes
-    /// on.
+    /// Compares a byte of the disk with the one that the processor gave for a scan.
     ///
     /// TC ends a scan after the comparison of the byte in process, not after the sector (1982, p. 473). An overrun acts
     /// like TC, so it is taken to end the scan at once too.
     ///
     /// The controller asks for another byte after the last comparison of a sector, 513 in all for 512 bytes (Kevin
     /// Thacker, `fdctest3`, scan_equal_stp). Whether the processor gives it is taken to make no difference.
-    fn compare(&mut self, execution: &mut Execution, value: u8) -> bool {
+    fn compare(&mut self, execution: &mut Execution, value: u8) {
         if execution.is_waiting && !execution.has_ended {
             self.overrun(execution);
-            self.finish(execution.clone(), delay::RESULT);
-            return false;
+            return self.finish(execution, delay::RESULT);
         }
         // FF from the processor matches any byte. NEC says the same of FF from the disk (1982, p. 472), but it is
         // compared like other values (Kevin Thacker, `fdctest3`, scan_equal_fdd_ff and scan_hequal_fdd_ff).
@@ -505,22 +487,21 @@ impl Upd765a {
             };
         }
         if execution.has_ended {
-            return self.end_of_scan(execution);
+            self.end_of_scan(execution);
+        } else {
+            self.request(execution, false);
         }
-        self.request(execution, false);
-        true
     }
 
     /// Ends a scan, with SH if the data is equal, or SN if it does not meet the condition (1982, p. 473, table 4).
-    fn end_of_scan(&mut self, execution: &mut Execution) -> bool {
+    fn end_of_scan(&mut self, execution: &mut Execution) {
         let (meets, is_equal) = execution.scan;
         if is_equal {
             execution.st2 |= st2::SH;
         } else if !meets {
             execution.st2 |= st2::SN;
         }
-        self.finish(execution.clone(), delay::RESULT);
-        false
+        self.finish(execution, delay::RESULT);
     }
 
     /// Ends the transfer of a sector that the processor did not serve in time. Like after TC, the command only ends
@@ -548,7 +529,7 @@ impl Upd765a {
     }
 
     /// Handles an ID field that was just read, with its CRC.
-    fn on_id(&mut self, execution: &mut Execution, field: &[u8]) -> bool {
+    fn on_id(&mut self, execution: &mut Execution, field: &[u8]) {
         execution.has_found_id = true;
         let prefix: &[u8] = if execution.density == Density::Mfm {
             &[0xA1, 0xA1, 0xA1, mark::ID]
@@ -559,14 +540,13 @@ impl Upd765a {
         let id = [field[0], field[1], field[2], field[3]];
         let is_match = id == execution.id;
 
-        match execution.command {
+        execution.stage = match execution.command {
             // Read ID reports the first ID field without error (1982, p. 472).
             Command::ReadId if is_valid => {
                 execution.id = id;
-                self.finish(execution.clone(), delay::RESULT);
-                return false;
+                return self.finish(execution, delay::RESULT);
             }
-            Command::ReadId => {}
+            Command::ReadId => Stage::IdMark(0),
             // A track read takes every sector as it comes, and sets ND for those that are not the one of its ID
             // register (1984, p. 6-10). This is always so on a CPC, whose sector numbers begin at C1 (roudoudou,
             // episode 5).
@@ -577,8 +557,7 @@ impl Upd765a {
                 if !is_valid {
                     execution.st1 |= st1::DE;
                 }
-                execution.stage = Stage::DataMark { bytes: 0, syncs: 0 };
-                return true;
+                Stage::DataMark { bytes: 0, syncs: 0 }
             }
             _ if !is_match => {
                 // A sector of another cylinder sets WC, or BC if this cylinder is FF (1982, p. 476). NEC gives no
@@ -587,31 +566,26 @@ impl Upd765a {
                 if id[0] != execution.id[0] {
                     execution.st2 |= if id[0] == 0xFF { st2::BC } else { st2::WC };
                 }
+                Stage::IdMark(0)
             }
             _ if !is_valid => {
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= st1::DE;
-                self.finish(execution.clone(), 0);
-                return false;
+                return self.finish(execution, 0);
             }
-            command if command.is_write() => {
+            command => {
                 execution.st2 &= !(st2::WC | st2::BC);
-                execution.stage =
-                    Stage::Writing { bytes: self.data_field_outputs(execution), done: 0 };
-                return true;
+                if command.is_write() {
+                    Stage::Writing { bytes: self.data_field_outputs(execution), done: 0 }
+                } else {
+                    Stage::DataMark { bytes: 0, syncs: 0 }
+                }
             }
-            _ => {
-                execution.st2 &= !(st2::WC | st2::BC);
-                execution.stage = Stage::DataMark { bytes: 0, syncs: 0 };
-                return true;
-            }
-        }
-        execution.stage = Stage::IdMark(0);
-        true
+        };
     }
 
     /// Handles a data address mark that follows the ID field of the sector that is looked for.
-    fn on_data_mark(&mut self, execution: &mut Execution, is_deleted: bool) -> bool {
+    fn on_data_mark(&mut self, execution: &mut Execution, is_deleted: bool) {
         // The other mark sets CM (1982, p. 476), even if the sector is then skipped (Intel, 82077 data sheet, 1988,
         // p. 7-52) or overruns (Kevin Thacker, `fdc_read`, d_ov_dd).
         let is_other = is_deleted != (execution.command == Command::ReadDeletedData);
@@ -642,40 +616,36 @@ impl Upd765a {
             execution.scan = (true, true);
             self.request(execution, false);
         }
-        true
     }
 
     /// Goes on after the last byte of a sector, with its CRC.
-    fn end_of_sector(&mut self, execution: &mut Execution) -> bool {
+    fn end_of_sector(&mut self, execution: &mut Execution) {
         if crc(execution.field.iter().copied()) != 0 {
             // A CRC error takes the place of an overrun (Kevin Thacker, `fdc_read`, d_ov_de).
             execution.st1 = execution.st1 & !st1::OR | st1::DE;
             execution.st2 |= st2::DD;
             if execution.command != Command::ReadTrack {
                 execution.st0 |= st0::ABNORMAL;
-                self.finish(execution.clone(), delay::RESULT);
-                return false;
+                return self.finish(execution, delay::RESULT);
             }
         }
         // A scan ends with the first sector that meets its condition, and with a deleted one (1982, p. 473).
         let (meets, _) = execution.scan;
         let is_last = execution.is_control_mark || execution.has_ended;
         if execution.command.is_scan() && (meets || is_last) {
-            return self.end_of_scan(execution);
+            self.end_of_scan(execution);
+        } else if execution.is_control_mark {
+            self.finish(execution, delay::RESULT);
+        } else {
+            self.next_sector(execution);
         }
-        if execution.is_control_mark {
-            self.finish(execution.clone(), delay::RESULT);
-            return false;
-        }
-        self.next_sector(execution)
     }
 
     /// Goes on to the next sector, or ends the command after the last one.
-    fn next_sector(&mut self, execution: &mut Execution) -> bool {
+    fn next_sector(&mut self, execution: &mut Execution) {
         // An overrun leaves the ID register on its sector (Kevin Thacker, `fdc_read`, d_ov_d).
         if execution.st1 & st1::OR != 0 {
-            self.finish(execution.clone(), delay::RESULT);
-            return false;
+            return self.finish(execution, delay::RESULT);
         }
 
         let is_last = execution.id[2] == execution.parameters[0];
@@ -696,8 +666,7 @@ impl Upd765a {
             } else {
                 execution.id[2] = execution.id[2].wrapping_add(step);
             }
-            self.finish(execution.clone(), delay::RESULT);
-            return false;
+            return self.finish(execution, delay::RESULT);
         }
         if is_last {
             if execution.is_multitrack && execution.head == 0 {
@@ -712,8 +681,7 @@ impl Upd765a {
                 // pull request 201; Kevin Thacker, `fdc_read`, d_norm).
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= st1::EN;
-                self.finish(execution.clone(), delay::RESULT);
-                return false;
+                return self.finish(execution, delay::RESULT);
             }
         } else {
             execution.id[2] = execution.id[2].wrapping_add(step);
@@ -721,7 +689,6 @@ impl Upd765a {
         execution.index_pulses = 0;
         execution.has_found_id = false;
         execution.stage = Stage::IdMark(0);
-        true
     }
 
     /// Returns the bytes that Write Data records after an ID field: the rest of Gap 2 is left as it is, then the data
@@ -788,19 +755,14 @@ impl Upd765a {
         outputs
     }
 
-    /// Ends the execution phase with the given status after the given number of clock periods.
-    fn finish(&mut self, mut execution: Execution, delay: u32) {
+    /// Ends the execution phase after the given number of clock periods.
+    fn finish(&mut self, execution: &mut Execution, delay: u32) {
         execution.stage = Stage::Ending(delay);
-        if delay == 0 {
-            self.end(execution);
-        } else {
-            self.status = msr::CB | (self.status & (msr::EXM | msr::DIO));
-            self.phase = Phase::Execution(Box::new(execution));
-        }
+        self.status &= !msr::RQM;
     }
 
     /// Begins the result phase of a command that read or wrote a track, with an interrupt.
-    fn end(&mut self, execution: Execution) {
+    fn end(&mut self, execution: &Execution) {
         let [c, h, r, n] = execution.id;
         self.last_id = execution.id;
         // If the command loaded the head, it unloads after the head unload time, in periods of 16 ms at 8 MHz.
