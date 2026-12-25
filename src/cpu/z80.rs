@@ -220,7 +220,8 @@ mod tests {
         pins.int.set(is_active(2, 40, 8));
         pins.nmi.set(is_active(3, 10, 100));
         pins.busrq.set(is_active(4, 30, 20));
-        pins.reset.set(is_active(5, 60, 100));
+        // RESET is also released for a few edges at a time, and may be activated again before the reset is over.
+        pins.reset.set(is_active(5, 60, 100) && !is_active(6, 3, 8));
     }
 
     fn levels(pins: &PinSet) -> (Outputs, bool, bool, bool) {

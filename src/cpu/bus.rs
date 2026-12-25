@@ -69,6 +69,8 @@ enum ResetState {
     Active { is_released: bool },
     /// The CPU has noticed that the RESET line was released, and goes through one last clock cycle.
     Ending,
+    /// The RESET line was active again at the beginning of the last clock cycle, which is still part of the reset.
+    Restarting,
 }
 
 /// What an instruction receives at the end of a machine cycle.
@@ -134,7 +136,7 @@ impl BusInterface {
 
     /// Returns whether the CPU is being reset.
     pub fn is_resetting(&self) -> bool {
-        matches!(self.reset_state.get(), ResetState::Active { .. } | ResetState::Ending)
+        !matches!(self.reset_state.get(), ResetState::Inactive | ResetState::Pending(_))
     }
 
     /// Requests a machine cycle of the given type and duration in clock cycles, excluding WAIT states.
@@ -183,7 +185,8 @@ impl BusInterface {
 
         let (cycle, edge) = (self.cycle.get(), self.edge.get());
         let next_state = match self.reset_state.get() {
-            ResetState::Inactive | ResetState::Ending if is_rising_edge && pins.reset.get() => {
+            // The RESET line has just been activated.
+            ResetState::Inactive => {
                 let is_m1_cycle = matches!(cycle, OpcodeFetch | InterruptAcknowledge);
                 let is_postponed = is_m1_cycle && edge == 2 && !self.is_waiting.get();
                 ResetState::Pending(if is_postponed { 5 } else { 3 })
@@ -226,6 +229,7 @@ impl BusInterface {
                 pins.rfsh.set(false);
                 ResetState::Active { is_released: !pins.reset.get() }
             }
+            ResetState::Ending if is_rising_edge && pins.reset.get() => ResetState::Restarting,
             state => {
                 pins.mreq.set(false);
                 pins.rd.set(false);
@@ -466,21 +470,17 @@ impl Core {
     pub(super) async fn run_reset_cycle(&mut self) {
         self.extend_machine_cycle(1).await;
 
-        match self.bus.reset_state.get() {
-            ResetState::Active { is_released: true } => {
-                self.bus.reset_state.set(ResetState::Ending)
-            }
-            ResetState::Active { is_released: false } => {}
-            state => {
-                // Otherwise, the RESET line was activated again.
-                if state == ResetState::Ending {
-                    self.bus.reset_state.set(ResetState::Inactive);
-                }
-                self.bus.reset();
-                self.nmi = false;
-                self.pins.nmi.reset();
-            }
-        }
+        let next_state = match self.bus.reset_state.get() {
+            ResetState::Active { is_released: true } => ResetState::Ending,
+            ResetState::Ending => ResetState::Inactive,
+            // The line was sampled on the previous edge, so two of the three edges are left.
+            ResetState::Restarting => ResetState::Pending(2),
+            state => state,
+        };
+        self.bus.reset_state.set(next_state);
+        self.bus.reset();
+        self.nmi = false;
+        self.pins.nmi.reset();
     }
 
     /// Requests a machine cycle, and waits until it is complete. Returns the last value read from the data bus.
