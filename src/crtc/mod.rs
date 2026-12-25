@@ -473,7 +473,7 @@ impl Upd3301 {
     /// Handles the transition to another row, which occurs at the beginning of a horizontal retrace.
     fn begin_row(&mut self) {
         self.attributes.end_row();
-        self.row_attributes = self.attributes.clone();
+        self.row_attributes = self.attributes;
 
         let row = self.raster.row;
         if self.raster.vertical_retrace {
@@ -561,7 +561,7 @@ impl Upd3301 {
     fn output_character(&mut self, column: u8, line: u8, row: u8) {
         // Attributes are read again on each line of the row.
         if column == 0 {
-            self.attributes = self.row_attributes.clone();
+            self.attributes = self.row_attributes;
             self.next_code = 0;
         }
 

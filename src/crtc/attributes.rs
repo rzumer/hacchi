@@ -10,7 +10,7 @@
 ///
 /// The last point was confirmed by Koichi Yasuoka from row to row on a PC-8001, and by okuyam2y from frame to frame
 /// on a PC-8801FH (PC88_MiSTer #229). M88 agrees, but CSCP starts every frame with white characters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Attributes {
     pub vertical_line: bool,
@@ -151,9 +151,9 @@ mod tests {
 
         // Bits 2-0 of color codes have no effect (Koichi Yasuoka).
         for code in [0x58, 0x5F] {
-            let mut colored = attributes.clone();
+            let mut colored = attributes;
             colored.apply(code, true);
-            assert_eq!(colored, Attributes { color: 0b0101, ..attributes.clone() });
+            assert_eq!(colored, Attributes { color: 0b0101, ..attributes });
         }
     }
 
