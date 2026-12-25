@@ -16,9 +16,10 @@
 //! - Intel, "8251A", 1979 Peripheral Design Handbook, p. 1-25 to 1-40.
 //! - Intel, "8251A", November 1986, order number 205222-002.
 //! - Adam Osborne, "An Introduction to Microcomputers", volume II, 1977, p. 4-65 to 4-84, on the 8251.
-//! - Oki, "MSM82C51A-2", January 1998, Mitsubishi, "M5L8251AP", 1980 LSI Data Book, p. 9-39 to
-//!   9-46, and NEC, "µPD71051", p. 5C-1 to 5C-19. These are compatible chips, which are only
-//!   referred to where Intel and NEC are silent on the original ones.
+//! - AMD, "Am8251, Am9551", 1980 MOS/LSI Data Book, p. 7-36 to 7-42, Oki, "MSM82C51A-2", January
+//!   1998, Mitsubishi, "M5L8251AP", 1980 LSI Data Book, p. 9-39 to 9-46, and NEC, "µPD71051",
+//!   p. 5C-1 to 5C-19. These are compatible chips, which are only referred to where Intel and NEC
+//!   are silent on the original ones.
 //!
 //! The transmitter and the receiver each have their own clock, whose edges the system signals by
 //! calling one of the methods of [`I8251`] after which the outputs reflect the effects of the edge:
@@ -153,7 +154,8 @@ impl I8251 {
     /// Activates the RESET input, or performs the equivalent internal reset.
     ///
     /// The chip remains idle until it is programmed with a mode instruction and, in synchronous
-    /// mode, SYNC characters.
+    /// mode, SYNC characters. The internal reset is assumed to deactivate DTR and RTS as well, like
+    /// that of the µPD71051 (p. 5C-19).
     pub fn reset(&mut self) {
         *self = Self {
             clear_to_send: self.clear_to_send,

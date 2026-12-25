@@ -225,8 +225,9 @@ impl Receiver {
 
     /// Handles a low level on the line while waiting for a start bit.
     ///
-    /// The level is what matters rather than the transition (Smith), so that a continuous break
-    /// is received as a series of characters.
+    /// The level is what matters rather than the transition on the 8251 (Smith), so that a
+    /// continuous break is received as a series of characters. This is assumed of the 8251A as
+    /// well, although its documents mention a falling edge (Intel 1986; Mitsubishi, p. 9-42).
     ///
     /// The center of the start bit comes 8 clock periods after the transition with a clock factor of
     /// 16 (Intel; NEC). Since the line is only sampled on rising edges, they are counted from the
@@ -293,10 +294,13 @@ impl Receiver {
 
         self.store(self.bits_before(framing_length, settings), 1, settings);
 
+        // The search for a start bit is assumed to resume at once, in the center of the stop bit.
+        // This only matters if the latter is low, as in a break.
+        self.phase = Phase::Idle;
+
         // Receive breaks as characters with framing errors (Smith, hint 5). The 8251A also detects
         // them after two contiguous characters (Intel), or even just one according to NEC (1979).
         // NEC (1984) lists the latter as a defect of the µPD8251A, corrected in the µPD8251AF.
-        self.phase = Phase::Idle;
         if settings.variant == Variant::I8251A && !has_stop_bit {
             let received_bits = settings.mode.character_length() + framing_length;
             let is_spacing = self.converter >> (16 - received_bits) == 0;

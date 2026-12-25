@@ -49,9 +49,9 @@ impl Mode {
 
     /// Returns the number of clock periods by which stop bits exceed the length of a bit.
     ///
-    /// Since characters start on a falling edge of the clock, 1.5 stop bits can only be rounded up
-    /// with a clock factor of 1. The documents do not mention this, nor what happens with the
-    /// invalid setting (00), which gives a single stop bit here.
+    /// AMD only allows 1.5 stop bits with a clock factor of 16 or 64 (p. 7-39). With a factor of 1,
+    /// they are rounded up here, since characters start on a falling edge of the clock. The invalid
+    /// setting (00) gives a single stop bit. What the chip does in either case is not documented.
     pub fn extra_stop_clocks(self) -> u8 {
         match self.0 >> 6 {
             _ if self.is_synchronous() => 0,
