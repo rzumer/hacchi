@@ -71,7 +71,7 @@ const STATE_HEADER: [u8; 8] = *b"hacchi\0\x01";
 #[cfg(feature = "state")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StateError {
-    /// It is not a state of this version of the emulator, or it is damaged.
+    /// It is not a state of this version of the emulator, or it is incomplete.
     Format,
     /// It was saved with other ROMs than those of the machine.
     Roms,
@@ -235,8 +235,11 @@ impl Pc8001 {
         if header != Some(&STATE_HEADER[..]) {
             return Err(StateError::Format);
         }
-        let (_, rom_checksum, model, ram, cpu, mut board): State =
-            postcard::from_bytes(state).map_err(|_| StateError::Format)?;
+        let ((_, rom_checksum, model, ram, cpu, mut board), rest): (State, &[u8]) =
+            postcard::take_from_bytes(state).map_err(|_| StateError::Format)?;
+        if !rest.is_empty() {
+            return Err(StateError::Format);
+        }
         // Machines with other hardware also have other ROMs, which would be a misleading reason.
         if model != self.model || board.disk_unit().is_some() != self.board.disk_unit().is_some() {
             return Err(StateError::Configuration);

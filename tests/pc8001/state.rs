@@ -158,6 +158,7 @@ fn refused_states() {
     assert_eq!(Err(StateError::Roms), other.load_state(&state));
     assert_eq!(Err(StateError::Format), other.load_state(b"hacchi"));
     assert_eq!(Err(StateError::Format), other.load_state(&state[..state.len() / 2]));
+    assert_eq!(Err(StateError::Format), other.load_state(&[&state[..], &[0]].concat()));
     let mut damaged = state.clone();
     damaged[7] ^= 0xFF;
     assert_eq!(Err(StateError::Format), other.load_state(&damaged));
