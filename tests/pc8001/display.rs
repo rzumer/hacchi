@@ -27,7 +27,7 @@ const LEFT_40_COLUMNS: usize = 39;
 pub const TOP: usize = 10;
 
 /// A character whose lines are all different from each other, and are not symmetric.
-const PATTERN: u8 = b'A';
+pub const PATTERN: u8 = b'A';
 #[rustfmt::skip]
 const PATTERN_LINES: [u8; 8] = [
     0b1000_0000, 0b0100_0001, 0b0010_0010, 0b0001_0011, 0b0000_1100, 0b0000_0101, 0b1111_0110, 0b1010_0111,

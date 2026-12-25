@@ -112,14 +112,13 @@ impl Graphics {
         }
     }
 
-    /// Returns the colors of the current 8 dots from the left, given that of the text.
-    pub fn colors(&self, text_color: u8) -> [u8; 8] {
-        let Some(byte) = self.byte.filter(|_| self.mode & mode::DISPLAY != 0) else {
-            return [0; 8];
-        };
+    /// Returns the colors of the current 8 dots from the left, given that of the text, or `None` if no graphics are
+    /// displayed.
+    pub fn colors(&self, text_color: u8) -> Option<[u8; 8]> {
+        let byte = self.byte.filter(|_| self.mode & mode::DISPLAY != 0)?;
         let selected = self.mode >> mode::COLOR_SHIFT;
         let has_color_set = self.mode & mode::COLOR_SET != 0;
-        if self.mode & mode::FOUR_COLORS != 0 {
+        Some(if self.mode & mode::FOUR_COLORS != 0 {
             let colors = if has_color_set {
                 [BLUE, MAGENTA, CYAN, selected]
             } else {
@@ -129,6 +128,6 @@ impl Graphics {
         } else {
             let colors = if has_color_set { [0, selected] } else { [selected, text_color] };
             std::array::from_fn(|dot| colors[usize::from(byte >> (7 - dot) & 1)])
-        }
+        })
     }
 }
