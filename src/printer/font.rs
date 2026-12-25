@@ -13,9 +13,13 @@
 //! is taken for a dot that failed to print there, since nothing else differs.
 
 use super::{CharacterSet, Model, Pc8023, Script};
+use std::ops::RangeInclusive;
 
 /// The first code that has a shape. Codes F8h to FFh print nothing.
-pub(super) const FIRST: u8 = 0x20;
+const FIRST: u8 = 0x20;
+
+/// The codes that have a shape and a width of their own in the proportional mode.
+pub(super) const PROPORTIONAL_CODES: RangeInclusive<u8> = FIRST..=0x7F;
 
 /// The columns of each character from [`FIRST`], from left to right. Bit 0 is the top pin.
 ///
@@ -404,8 +408,7 @@ const DASHED_LINES: [[u16; 8]; 7] = [
     [0x010, 0x000, 0x010, 0x000, 0x055, 0x000, 0x010, 0x000], // F7 dashed ┼
 ];
 
-/// The columns of each character from [`FIRST`] to 7Fh in the proportional mode, in which they have other shapes
-/// and widths of their own, from 6 to 18 columns of 1/160 inch.
+/// The columns of each of the [`PROPORTIONAL_CODES`], which are from 6 to 18 columns of 1/160 inch wide.
 ///
 /// The widths are those of the manual (PC-8023A-C User's Manual, pp. 61-62). The shapes were read from three prints:
 /// the enlarged proportional characters in the PC-8023A-C's User's Manual for Apple Users (1982, sample pages), the
@@ -623,7 +626,7 @@ pub(super) fn fixed(character_set: CharacterSet, code: u8) -> &'static [u16; 8] 
     }
 }
 
-/// Returns the columns of the given code from [`FIRST`] to 7Fh in the proportional mode.
+/// Returns the columns of one of the [`PROPORTIONAL_CODES`] in the proportional mode.
 pub(super) fn proportional(character_set: CharacterSet, code: u8) -> &'static [u16] {
     let shape = switched(character_set, code).map(|(_, shape)| shape);
     shape.unwrap_or(PROPORTIONAL[usize::from(code - FIRST)])
