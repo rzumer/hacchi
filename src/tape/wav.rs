@@ -135,7 +135,15 @@ impl Encoding {
     /// Returns a sample from -1 to 1.
     fn sample(&self, bytes: &[u8]) -> f64 {
         match (self.is_float, bytes.len()) {
-            (true, _) => f32::from_le_bytes(bytes.try_into().unwrap()).into(),
+            (true, _) => {
+                let sample = f32::from_le_bytes(bytes.try_into().unwrap());
+                // A damaged sample can be infinite or not be a number, which would affect all those after it.
+                if sample.is_finite() {
+                    sample.into()
+                } else {
+                    0.0
+                }
+            }
             // Samples of 8 bits are not signed.
             (false, 1) => (f64::from(bytes[0]) - 128.0) / 128.0,
             (false, length) => {
@@ -400,6 +408,14 @@ mod tests {
         let mut click = wave(1.0 / 128.0);
         click[40_000..40_004].fill(1.0);
         assert_eq!(20_000, read(click, NORMAL_LOAD_LEVEL).intervals().len());
+
+        // This is also the case around a damaged sample, which precedes an edge here.
+        for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut damaged = wave(1.0);
+            damaged[40_003] = sample;
+            let intervals = read(damaged, NORMAL_LOAD_LEVEL).intervals().len();
+            assert_eq!(20_000, intervals, "{sample}");
+        }
     }
 
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes, before and after an edge.
