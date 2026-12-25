@@ -295,7 +295,12 @@ impl Upd3301 {
 
         match &mut self.parameter {
             Parameter::LightPen(index @ 0) => *index += 1,
-            Parameter::LightPen(_) => self.parameter = Parameter::None,
+            Parameter::LightPen(_) => {
+                // The second read resets LP, according to Monthly Micom (January 1981, p. 128). The technical memo
+                // (p. 84) only states that it is reset after the execution of the command.
+                self.events.light_pen = false;
+                self.parameter = Parameter::None;
+            }
             _ => {}
         }
     }
@@ -410,10 +415,7 @@ impl Upd3301 {
                 self.interrupt_mask.end_of_screen = command & 1 != 0;
             }
             // READ LIGHT PEN
-            0b011 => {
-                self.events.light_pen = false;
-                self.parameter = Parameter::LightPen(0);
-            }
+            0b011 => self.parameter = Parameter::LightPen(0),
             // LOAD CURSOR POSITION
             0b100 => {
                 self.cursor.enabled = command & 1 != 0;
@@ -444,8 +446,9 @@ impl Upd3301 {
 
     /// Records the position of the beam on the rising edge of LPEN.
     ///
-    /// It is then held until the CPU requests it, according to Monthly Micom (January 1981, p. 128). The row recorded
-    /// during the vertical retrace is not documented. The one of the internal counter, which starts over, is used.
+    /// It is then held for as long as LP is set (Monthly Micom, January 1981, p. 128), so a new signal cannot replace
+    /// it before the CPU has read both coordinates. The row recorded during the vertical retrace is not documented. The
+    /// one of the internal counter, which starts over, is used.
     fn sample_light_pen(&mut self, level: bool) {
         if level && !self.light_pen.level && !self.events.light_pen {
             self.light_pen.column =

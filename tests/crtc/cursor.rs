@@ -116,7 +116,8 @@ fn cursor_output() {
 }
 
 /// The light pen registers hold the character and row counters, and bit 7 of the former is set during the horizontal
-/// retrace, where the count restarts from 0 (Enri, and Monthly Micom, January 1981, p. 130).
+/// retrace, where the count restarts from 0 (Enri, and Monthly Micom, January 1981, p. 130). LP is reset by the second
+/// read that follows the command (p. 128).
 #[test]
 fn light_pen_position() {
     // (clocks since the beginning of a row, recorded column)
@@ -129,16 +130,18 @@ fn light_pen_position() {
         assert_eq!(system.status() & 1, 1);
 
         system.command(READ_LIGHT_PEN);
-        assert_eq!(system.status() & 1, 0);
         // The parameter does not change until the read is over.
         assert_eq!([system.crtc.start_read(0), system.crtc.start_read(0)], [expected; 2]);
-        assert_eq!([system.read(0), system.read(0)], [expected, 3]);
+        assert_eq!(system.read(0), expected);
+        assert_eq!(system.status() & 1, 1);
+        assert_eq!(system.read(0), 3);
+        assert_eq!(system.status() & 1, 0);
         // There is nothing more to read.
         assert_eq!(system.read(0), 0);
     }
 }
 
-/// The position is recorded on the rising edge of LPEN, and held until it is requested
+/// The position is recorded on the rising edge of LPEN, and held until both coordinates were read
 /// (Monthly Micom, January 1981, p. 128).
 #[test]
 fn light_pen_hold() {
@@ -149,13 +152,13 @@ fn light_pen_hold() {
         system.crtc.tick(level);
     }
     system.command(READ_LIGHT_PEN);
+    system.crtc.tick(true);
     assert_eq!([system.read(0), system.read(0)], [10, 3]);
 
     // LPEN has to drop before another position is recorded.
     system.crtc.tick(true);
-    system.crtc.write(1, READ_LIGHT_PEN);
-    for _ in 0..10 {
-        system.crtc.tick(true);
-    }
     assert_eq!(system.status() & 1, 0);
+    system.crtc.tick(false);
+    system.crtc.tick(true);
+    assert_eq!(system.status() & 1, 1);
 }
