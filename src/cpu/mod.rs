@@ -18,15 +18,16 @@ use std::{
     future::Future,
     pin::{pin, Pin},
     rc::Rc,
-    task::{Context, Poll, Waker},
+    task::{Context, Waker},
 };
 use storage::*;
 pub use z80::Z80;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Z80Variant {
     /// Most Zilog and compatible NMOS-based CPUs
+    #[default]
     NMOS,
     /// Later Zilog CMOS-based CPUs, such as the Z84C0006PEC. SCF and CCF set the undocumented flags as on NMOS
     /// models, and consistently so on chips made from 1990 to 2019 according to David Banks:
@@ -47,7 +48,7 @@ pub enum Z80Variant {
 /// affects the bit flags set by those instructions. Since we do not delay flag-setting
 /// due to the design complexity this would entail, we track the state of the flags register
 /// to determine whether to ignore flags when executing an SCF or CCF instructions.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum FlagState {
     /// Flags are assigned as part of an instruction, but have not yet been processed.
@@ -55,6 +56,7 @@ enum FlagState {
     /// Flags were assigned a value in the previous instruction cycle and are being processed.
     Processing,
     /// Flags were untouched in the last instruction cycle.
+    #[default]
     Stable,
 }
 
@@ -63,6 +65,7 @@ enum FlagState {
 /// To stop in the middle of an instruction, the [`Z80`] holds its future, which needs the registers. A struct cannot
 /// hold a future that borrows its own fields, so the registers are in this one, which the future owns until the
 /// instruction is complete.
+#[derive(Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Core {
     flag_state: FlagState,
@@ -80,26 +83,6 @@ pub struct Core {
     pub iff2: bool,         // Maskable interrupts enabled flip-flop IFF2
     pub interrupt_mode: u8, // Affected by the IM instruction, valid at 0..=2
     pub variant: Z80Variant,
-}
-
-impl Default for Core {
-    fn default() -> Self {
-        Core {
-            flag_state: FlagState::Stable,
-            bus: Default::default(),
-            int: false,
-            nmi: false,
-            registers: Default::default(),
-            pins: Default::default(),
-            instruction: Default::default(),
-            nmi_ack: false,
-            int_ack: false,
-            iff1: false,
-            iff2: false,
-            interrupt_mode: 0,
-            variant: Z80Variant::NMOS,
-        }
-    }
 }
 
 impl Core {
@@ -465,22 +448,18 @@ impl Core {
 
 /// Drives an operation of the CPU to completion, while toggling the CLK line and calling the given
 /// function on every clock edge.
-fn drive<T>(
+fn drive(
     bus: &BusInterface,
     pins: &PinSet,
-    mut operation: Pin<&mut impl Future<Output = T>>,
+    mut operation: Pin<&mut impl Future<Output = ()>>,
     mut on_clock_edge: impl FnMut(&PinSet),
-) -> T {
+) {
     // The operation is resumed as needed, so it does not have to be woken up.
     let mut context = Context::from_waker(Waker::noop());
 
     // Operations begin by requesting a machine cycle, unless they do not take any time.
     let mut state = operation.as_mut().poll(&mut context);
-    loop {
-        if let Poll::Ready(output) = state {
-            return output;
-        }
-
+    while state.is_pending() {
         pins.clk.set(!pins.clk.get());
         if bus.clock_edge(pins) {
             state = operation.as_mut().poll(&mut context);
