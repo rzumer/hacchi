@@ -85,10 +85,25 @@ pub(super) struct Execution {
     pub(super) scan: (bool, bool),
 }
 
-/// Returns the size of the data field of a sector from its size code, which goes up to 32768 bytes (roudoudou,
-/// episode 5).
-fn sector_size(n: u8) -> usize {
-    128 << n.min(8)
+impl Execution {
+    /// Returns the size of the data field of a sector, which goes up to 32768 bytes (roudoudou, episode 5). NEC does
+    /// not allow N = 0 in MFM (1984, p. 6-11). The controller then reads 80 bytes (roudoudou, episode 5; Kevin Thacker,
+    /// `fdctest3`, read_track_dtl), and is taken to write as many.
+    fn sector_size(&self) -> usize {
+        match (self.id[3], self.density) {
+            (0, Density::Mfm) => 80,
+            (n, _) => 128 << n.min(8),
+        }
+    }
+
+    /// Returns the number of bytes of a sector that the processor reads or writes. If N is 0, DTL can make it smaller
+    /// (1984, p. 6-9), except in MFM (roudoudou, episode 5).
+    fn transfer_size(&self) -> usize {
+        match (self.id[3], self.density) {
+            (0, Density::Fm) => self.sector_size().min(self.parameters[2].into()),
+            _ => self.sector_size(),
+        }
+    }
 }
 
 /// Returns the number of cycles of the timer that a value of Specify gives for one of its units, in which 0 counts as
@@ -581,12 +596,10 @@ impl Upd765a {
             vec![mark]
         };
 
-        let n = execution.id[3];
-        let size = sector_size(n);
-        // With N = 0, DTL bytes go to the processor, and the rest of the sector is read for its CRC (1984, p. 6-7).
-        let transferred =
-            if n == 0 { usize::from(execution.parameters[2]).min(size) } else { size };
-        execution.stage = Stage::Data { left: size + 2, transferred };
+        execution.stage = Stage::Data {
+            left: execution.sector_size() + 2,
+            transferred: execution.transfer_size(),
+        };
         // An overrun on the last byte of a sector is only reported by scans (NEC, µPD765A/B data sheet, p. 5-7; Kevin
         // Thacker, `fdc_read` and `fdc_write`, d_data_rc).
         execution.is_waiting = false;
@@ -698,12 +711,15 @@ impl Upd765a {
         } else {
             mark::DATA
         };
-        let size = sector_size(execution.id[3]);
+        let size = execution.transfer_size();
         let gap = if density == Density::Mfm { 22 } else { 11 };
         let mut outputs = Vec::new();
         outputs.extend(std::iter::repeat_n(Output::Skip, gap));
         outputs.extend(sync_and_mark(density, mark));
         outputs.extend(std::iter::repeat_n(Output::Processor, size));
+        // Zeros fill the rest of the sector (Intel, 82077 data sheet, 1988, p. 7-51).
+        let zero = Output::Byte(TrackByte { value: 0, is_mark: false });
+        outputs.extend(std::iter::repeat_n(zero, execution.sector_size() - size));
         outputs.extend([Output::Crc(0), Output::Crc(1)]);
         outputs
     }
@@ -714,7 +730,7 @@ impl Upd765a {
         let [sectors, gap3, filler] = execution.parameters;
         let sectors = if sectors == 0 { 256 } else { usize::from(sectors) };
         let gap3 = if gap3 == 0 { 256 } else { usize::from(gap3) };
-        let size = sector_size(execution.id[3]);
+        let size = execution.sector_size();
         let gap = |count: usize| std::iter::repeat_n(Output::Byte(gap_byte(density)), count);
         let (gap4a, gap1, gap2) = if density == Density::Mfm { (80, 50, 22) } else { (40, 26, 11) };
 
