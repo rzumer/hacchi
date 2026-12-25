@@ -106,21 +106,8 @@ impl Emulator {
     /// are opened, even if there are none.
     pub fn new(settings: &Settings, audio: Option<Audio>) -> Self {
         let mut roms = Roms::default();
-        let mut errors: Vec<_> =
-            settings.roms.iter().filter_map(|path| roms.open(path, None).err()).collect();
-        // The size of these images does not tell which kind they are of.
-        let images = [
-            (Kind::DiskUnit, &settings.disk_unit_rom),
-            (Kind::ExpansionRom, &settings.expansion_rom),
-            (Kind::KanjiRom, &settings.kanji_rom),
-            (Kind::Pc8011Proms, &settings.pc8011_proms),
-            (Kind::Pc8012Prom, &settings.pc8012_prom),
-        ];
-        errors.extend(
-            images
-                .into_iter()
-                .filter_map(|(kind, path)| roms.open(path.as_ref()?, Some(kind)).err()),
-        );
+        let open = |(kind, path): (&Kind, &PathBuf)| roms.open(path, Some(*kind)).err();
+        let errors = settings.rom_images.iter().filter_map(open).collect();
         let pc8001_configuration = Configuration {
             ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
             expansion: settings.expansion.expansion(&roms),
@@ -185,9 +172,8 @@ impl Emulator {
 
     /// Returns the settings to save, where those of the interface have their default values.
     pub fn settings(&mut self) -> Settings {
-        let path = |kind| self.roms.path(kind).map(Into::into);
         Settings {
-            roms: self.roms.paths().map(Into::into).collect(),
+            rom_images: self.roms.paths(),
             is_muted: self.is_muted,
             printer_volume: self.printer_volume,
             drive_volume: self.drive_volume,
@@ -207,11 +193,6 @@ impl Emulator {
             has_32_kb: self.pc8001_configuration.ram == Ram::Kb32,
             expansion: self.expansion,
             has_disk_unit: self.peripherals.has_disk_unit,
-            disk_unit_rom: path(Kind::DiskUnit),
-            expansion_rom: path(Kind::ExpansionRom),
-            kanji_rom: path(Kind::KanjiRom),
-            pc8011_proms: path(Kind::Pc8011Proms),
-            pc8012_prom: path(Kind::Pc8012Prom),
             disk_unit_model: self.peripherals.disk_unit_model,
             has_disk_unit_expansion: self.peripherals.has_disk_unit_expansion,
             has_disk_unit_printer: self.peripherals.has_disk_unit_printer,
@@ -627,7 +608,8 @@ impl Emulator {
         // All expansion units have a port for a disk unit, as does the PC-8001mkII.
         let has_disk_port = self.mk2.is_some() || self.pc8001_configuration.expansion.is_some();
         let has_disk_unit = peripherals.has_disk_unit && has_disk_port;
-        let firmware = self.roms.disk_unit().filter(|_| has_disk_unit);
+        let firmware = self.roms.image(Kind::DiskUnit).try_into().ok();
+        let firmware = firmware.filter(|_| has_disk_unit);
         let Some(machine) = &mut self.machine else {
             self.disk_images = Default::default();
             return;

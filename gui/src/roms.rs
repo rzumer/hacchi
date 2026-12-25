@@ -5,46 +5,14 @@ use hacchi::pc8001::{
     self, Expansion, CHARACTER_ROM_SIZE, KANJI_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE,
     ROM_SIZE, ROM_SOCKETS,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The size of N-BASIC, which fills the first three ROM sockets of the PC-8001.
 pub const N_BASIC_SIZE: usize = 3 * ROM_SIZE;
 /// The size of the ROM of the PC-8001mkII, which holds N80-BASIC and N-BASIC.
 pub const N80_BASIC_SIZE: usize = ROM_SOCKETS * ROM_SIZE;
-
-/// The contents of a ROM image.
-#[derive(Debug, PartialEq)]
-enum Image {
-    /// N-BASIC, from address 0.
-    NBasic(Box<[u8; N_BASIC_SIZE]>),
-    /// N80-BASIC and N-BASIC, from address 0.
-    N80Basic(Box<[u8; N80_BASIC_SIZE]>),
-    /// The contents of the character generator.
-    Characters(Box<[u8; CHARACTER_ROM_SIZE]>),
-}
-
-impl Image {
-    /// Identifies the contents of an image, which only depends on its size.
-    fn new(contents: &[u8]) -> Option<Self> {
-        if let Ok(characters) = contents.try_into() {
-            return Some(Self::Characters(Box::new(characters)));
-        }
-        if let Ok(basic) = contents.try_into() {
-            return Some(Self::NBasic(Box::new(basic)));
-        }
-        contents.try_into().ok().map(|basic| Self::N80Basic(Box::new(basic)))
-    }
-
-    /// Returns whether the image can be of the given kind.
-    fn is_kind(&self, kind: Kind) -> bool {
-        matches!(
-            (self, kind),
-            (Self::NBasic(_), Kind::NBasic)
-                | (Self::N80Basic(_), Kind::N80Basic)
-                | (Self::Characters(_), Kind::Characters | Kind::DiskUnit)
-        )
-    }
-}
 
 /// Returns a size in bytes, in kilobytes if it is a whole number of them.
 fn size(bytes: usize) -> String {
@@ -59,7 +27,7 @@ fn size(bytes: usize) -> String {
 /// free socket of the machine, the kanji ROM of the PC-8001mkII, the firmware of the disk unit, and the contents of the
 /// PROMs of a PC-8011 and of that of a PC-8012 or a PC-8013. All but the first three can have the same size as another
 /// image, and are only recognized when they are chosen as such.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum Kind {
     NBasic,
     N80Basic,
@@ -82,6 +50,8 @@ impl Kind {
         Self::Pc8011Proms,
         Self::Pc8012Prom,
     ];
+    /// The kinds that are recognized by the size of the image.
+    const RECOGNIZED: [Self; 3] = [Self::NBasic, Self::N80Basic, Self::Characters];
 
     /// Returns the name of the image.
     pub fn description(self) -> &'static str {
@@ -123,6 +93,22 @@ impl Kind {
         }
     }
 
+    /// Returns whether an image of this kind can have the given size, in bytes.
+    fn accepts(self, size: usize) -> bool {
+        match self {
+            Self::NBasic => size == N_BASIC_SIZE,
+            Self::N80Basic => size == N80_BASIC_SIZE,
+            Self::Characters => size == CHARACTER_ROM_SIZE,
+            Self::ExpansionRom => size == ROM_SIZE,
+            Self::KanjiRom => size == KANJI_ROM_SIZE,
+            Self::DiskUnit => size == disk_unit::ROM_SIZE,
+            Self::Pc8011Proms => {
+                (PROM_SIZE..=PC8011_PROM_AREA_SIZE).contains(&size) && size % PROM_SIZE == 0
+            }
+            Self::Pc8012Prom => size == PROM_SIZE,
+        }
+    }
+
     /// Returns whether the PC-8001mkII or the PC-8001 can use an image of this kind.
     pub fn is_for(self, is_mk2: bool) -> bool {
         match self {
@@ -133,17 +119,16 @@ impl Kind {
     }
 }
 
-/// The images that the machine runs, along with their location.
+/// A ROM image and its location.
+struct Image {
+    path: PathBuf,
+    contents: Vec<u8>,
+}
+
+/// The images that the machine runs.
 #[derive(Default)]
 pub struct Roms {
-    n_basic: Option<(PathBuf, Box<[u8; N_BASIC_SIZE]>)>,
-    n80_basic: Option<(PathBuf, Box<[u8; N80_BASIC_SIZE]>)>,
-    characters: Option<(PathBuf, Box<[u8; CHARACTER_ROM_SIZE]>)>,
-    expansion_rom: Option<(PathBuf, Box<[u8; ROM_SIZE]>)>,
-    kanji_rom: Option<(PathBuf, Box<[u8; KANJI_ROM_SIZE]>)>,
-    disk_unit: Option<(PathBuf, Box<[u8; disk_unit::ROM_SIZE]>)>,
-    pc8011_proms: Option<(PathBuf, Vec<u8>)>,
-    pc8012_prom: Option<(PathBuf, Vec<u8>)>,
+    images: BTreeMap<Kind, Image>,
 }
 
 impl Roms {
@@ -152,130 +137,68 @@ impl Roms {
     pub fn open(&mut self, path: &Path, expected: Option<Kind>) -> Result<Kind, String> {
         let contents = std::fs::read(path)
             .map_err(|error| format!("{} cannot be read: {error}.", path.display()))?;
-        if expected == Some(Kind::Pc8011Proms)
-            && (PROM_SIZE..=PC8011_PROM_AREA_SIZE).contains(&contents.len())
-            && contents.len() % PROM_SIZE == 0
-        {
-            self.pc8011_proms = Some((path.into(), contents));
-            return Ok(Kind::Pc8011Proms);
-        }
-        if expected == Some(Kind::Pc8012Prom) && contents.len() == PROM_SIZE {
-            self.pc8012_prom = Some((path.into(), contents));
-            return Ok(Kind::Pc8012Prom);
-        }
-        if expected == Some(Kind::ExpansionRom) {
-            if let Ok(rom) = contents.as_slice().try_into() {
-                self.expansion_rom = Some((path.into(), Box::new(rom)));
-                return Ok(Kind::ExpansionRom);
-            }
-        }
-        if expected == Some(Kind::KanjiRom) && contents.len() == KANJI_ROM_SIZE {
-            self.kanji_rom = contents.try_into().ok().map(|rom| (path.into(), rom));
-            return Ok(Kind::KanjiRom);
-        }
-        let image = Image::new(&contents)
-            .filter(|image| expected.is_none_or(|kind| image.is_kind(kind)))
-            .ok_or_else(|| {
-                let (name, sizes) = match expected {
-                    Some(kind) => (kind.name(), kind.sizes()),
-                    None => (
-                        "ROM",
-                        "24 KB for N-BASIC, 32 KB for N80-BASIC, or 2 KB for the character generator",
-                    ),
-                };
-                format!(
-                    "Invalid {name}: {} has {}, expected {sizes}.",
-                    path.display(),
-                    size(contents.len())
-                )
-            })?;
-        Ok(match image {
-            Image::NBasic(basic) => {
-                self.n_basic = Some((path.into(), basic));
-                Kind::NBasic
-            }
-            Image::N80Basic(basic) => {
-                self.n80_basic = Some((path.into(), basic));
-                Kind::N80Basic
-            }
-            Image::Characters(contents) if expected == Some(Kind::DiskUnit) => {
-                self.disk_unit = Some((path.into(), contents));
-                Kind::DiskUnit
-            }
-            Image::Characters(characters) => {
-                self.characters = Some((path.into(), characters));
-                Kind::Characters
-            }
-        })
+        let is_valid = |kind: &Kind| kind.accepts(contents.len());
+        let kind = match expected {
+            Some(kind) => Some(kind).filter(is_valid),
+            None => Kind::RECOGNIZED.into_iter().find(is_valid),
+        };
+        let kind = kind.ok_or_else(|| {
+            let (name, sizes) = match expected {
+                Some(kind) => (kind.name(), kind.sizes()),
+                None => (
+                    "ROM",
+                    "24 KB for N-BASIC, 32 KB for N80-BASIC, or 2 KB for the character generator",
+                ),
+            };
+            format!(
+                "Invalid {name}: {} has {}, expected {sizes}.",
+                path.display(),
+                size(contents.len())
+            )
+        })?;
+        self.images.insert(kind, Image { path: path.into(), contents });
+        Ok(kind)
     }
 
     /// Closes the image of the given kind, if it is open.
     pub fn close(&mut self, kind: Kind) {
-        match kind {
-            Kind::NBasic => self.n_basic = None,
-            Kind::N80Basic => self.n80_basic = None,
-            Kind::Characters => self.characters = None,
-            Kind::ExpansionRom => self.expansion_rom = None,
-            Kind::KanjiRom => self.kanji_rom = None,
-            Kind::DiskUnit => self.disk_unit = None,
-            Kind::Pc8011Proms => self.pc8011_proms = None,
-            Kind::Pc8012Prom => self.pc8012_prom = None,
-        }
+        self.images.remove(&kind);
     }
 
     /// Returns the location of the image of the given kind, if it is open.
     pub fn path(&self, kind: Kind) -> Option<&Path> {
-        match kind {
-            Kind::NBasic => self.n_basic.as_ref().map(|(path, _)| path.as_path()),
-            Kind::N80Basic => self.n80_basic.as_ref().map(|(path, _)| path.as_path()),
-            Kind::Characters => self.characters.as_ref().map(|(path, _)| path.as_path()),
-            Kind::ExpansionRom => self.expansion_rom.as_ref().map(|(path, _)| path.as_path()),
-            Kind::KanjiRom => self.kanji_rom.as_ref().map(|(path, _)| path.as_path()),
-            Kind::DiskUnit => self.disk_unit.as_ref().map(|(path, _)| path.as_path()),
-            Kind::Pc8011Proms => self.pc8011_proms.as_ref().map(|(path, _)| path.as_path()),
-            Kind::Pc8012Prom => self.pc8012_prom.as_ref().map(|(path, _)| path.as_path()),
-        }
+        self.images.get(&kind).map(|image| image.path.as_path())
     }
 
-    /// Returns the ROM in the free socket of the machine, if it is open.
-    pub fn expansion_rom(&self) -> Option<&[u8; ROM_SIZE]> {
-        self.expansion_rom.as_ref().map(|(_, contents)| &**contents)
+    /// Returns the location of all images.
+    pub fn paths(&self) -> BTreeMap<Kind, PathBuf> {
+        self.images.iter().map(|(kind, image)| (*kind, image.path.clone())).collect()
     }
 
-    /// Returns the kanji ROM, if it is open.
-    pub fn kanji_rom(&self) -> Option<&[u8; KANJI_ROM_SIZE]> {
-        self.kanji_rom.as_ref().map(|(_, contents)| &**contents)
-    }
-
-    /// Returns the firmware of the disk unit, if it is open.
-    pub fn disk_unit(&self) -> Option<&[u8; disk_unit::ROM_SIZE]> {
-        self.disk_unit.as_ref().map(|(_, contents)| &**contents)
+    /// Returns the contents of the image of the given kind, which are empty if it is not open.
+    pub fn image(&self, kind: Kind) -> &[u8] {
+        self.images.get(&kind).map_or(&[], |image| &image.contents)
     }
 
     /// Returns the contents of the PROMs of an expansion unit, which are empty if it has none or if no image is open.
     pub fn expansion_proms(&self, expansion: Option<Expansion>) -> &[u8] {
-        let proms = match expansion {
-            Some(Expansion::Pc8011 { .. }) => &self.pc8011_proms,
-            Some(Expansion::Pc8012 { .. } | Expansion::Pc8013 { .. }) => &self.pc8012_prom,
-            Some(Expansion::Pc8033) | None => return &[],
-        };
-        proms.as_ref().map_or(&[], |(_, contents)| contents)
+        match expansion {
+            Some(Expansion::Pc8011 { .. }) => self.image(Kind::Pc8011Proms),
+            Some(Expansion::Pc8012 { .. } | Expansion::Pc8013 { .. }) => {
+                self.image(Kind::Pc8012Prom)
+            }
+            Some(Expansion::Pc8033) | None => &[],
+        }
     }
 
     /// Returns the BASIC of a machine and the contents of its character generator, if both are available.
     pub fn contents(&self, model: pc8001::Model) -> Option<(&[u8], &[u8; CHARACTER_ROM_SIZE])> {
-        let basic = match model {
-            pc8001::Model::Pc8001(_) => &self.n_basic.as_ref()?.1[..],
-            pc8001::Model::Pc8001Mk2(_) => &self.n80_basic.as_ref()?.1[..],
-        };
-        let (_, characters) = self.characters.as_ref()?;
-        Some((basic, characters))
-    }
-
-    /// Returns the location of the images that are recognized by their size.
-    pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        let kinds = [Kind::NBasic, Kind::N80Basic, Kind::Characters];
-        kinds.into_iter().filter_map(|kind| self.path(kind))
+        let basic = self.image(match model {
+            pc8001::Model::Pc8001(_) => Kind::NBasic,
+            pc8001::Model::Pc8001Mk2(_) => Kind::N80Basic,
+        });
+        let characters = self.image(Kind::Characters).try_into().ok()?;
+        (!basic.is_empty()).then_some((basic, characters))
     }
 }
 
@@ -283,16 +206,22 @@ impl Roms {
 mod tests {
     use super::*;
 
+    /// Each BASIC and the character generator are recognized by the size of their image.
     #[test]
     fn identification() {
-        assert_eq!(Some(Image::Characters(Box::new([1; 0x800]))), Image::new(&[1; 0x800]));
-
-        assert_eq!(Some(Image::NBasic(Box::new([1; 0x6000]))), Image::new(&[1; 0x6000]));
-
-        assert_eq!(Some(Image::N80Basic(Box::new([1; 0x8000]))), Image::new(&[1; 0x8000]));
-
-        for size in [0, 0x801, 0x1000, 0x2000, 0x6001, 0x8001] {
-            assert!(Image::new(&vec![0; size]).is_none(), "{size} bytes");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.rom");
+        let kinds = [(0x800, Kind::Characters), (0x6000, Kind::NBasic), (0x8000, Kind::N80Basic)];
+        let sizes = kinds.map(|(size, kind)| (size, Some(kind)));
+        let invalid_sizes = [0, 0x801, 0x1000, 0x2000, 0x6001, 0x8001].map(|size| (size, None));
+        for (size, kind) in sizes.into_iter().chain(invalid_sizes) {
+            std::fs::write(&path, vec![1; size]).unwrap();
+            let mut roms = Roms::default();
+            assert_eq!(kind, roms.open(&path, None).ok(), "{size} bytes");
+            for other in Kind::ALL {
+                let length = if Some(other) == kind { size } else { 0 };
+                assert_eq!(length, roms.image(other).len());
+            }
         }
     }
 
@@ -352,7 +281,7 @@ mod tests {
             file.write_all(&vec![0x5A; size]).unwrap();
             let mut roms = Roms::default();
             assert_eq!(is_valid, roms.open(file.path(), Some(Kind::ExpansionRom)).is_ok());
-            assert_eq!(is_valid, roms.expansion_rom().is_some());
+            assert_eq!(is_valid, !roms.image(Kind::ExpansionRom).is_empty());
             assert_eq!(None, roms.path(Kind::NBasic));
         }
     }
@@ -366,7 +295,7 @@ mod tests {
             file.write_all(&vec![0x5A; size]).unwrap();
             let mut roms = Roms::default();
             assert_eq!(is_valid, roms.open(file.path(), Some(Kind::KanjiRom)).is_ok());
-            assert_eq!(is_valid, roms.kanji_rom().is_some());
+            assert_eq!(is_valid, !roms.image(Kind::KanjiRom).is_empty());
             assert_eq!(is_valid.then_some(file.path()), roms.path(Kind::KanjiRom));
         }
     }
@@ -390,11 +319,12 @@ mod tests {
         // The firmware of the disk unit has the same size, and is only taken as such when it is chosen.
         assert_eq!(Ok(Kind::DiskUnit), roms.open(file.path(), Some(Kind::DiskUnit)));
         assert_eq!(Some(file.path()), roms.path(Kind::DiskUnit));
-        assert_eq!(Some(&[0; 0x800]), roms.disk_unit());
-        assert_eq!(1, roms.paths().filter(|path| *path == file.path()).count());
+        assert_eq!([0; 0x800], roms.image(Kind::DiskUnit));
+        let paths = [Kind::Characters, Kind::DiskUnit].map(|kind| (kind, file.path().into()));
+        assert_eq!(BTreeMap::from(paths), roms.paths());
 
         roms.close(Kind::DiskUnit);
-        assert_eq!(None, roms.disk_unit());
+        assert!(roms.image(Kind::DiskUnit).is_empty());
         assert_eq!(Some(file.path()), roms.path(Kind::Characters));
     }
 }
