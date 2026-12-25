@@ -55,6 +55,10 @@ impl DriveSounds {
     const FADE: f64 = 0.002;
     /// What the recordings are multiplied by. Their steps are then about as loud as the speaker of the machine.
     const GAIN: f32 = 3.0;
+    /// What the recordings of the motor are multiplied by as well, which makes the steps 28 to 33 dB louder than it. In
+    /// two videos of a PC-80S31 (youtube.com/watch?v=cFo9aV07_u8, youtube.com/watch?v=NC9pBv6sDzc), they are at least
+    /// 28 dB louder than anything between them. A phone can suppress a steady noise, so the real motor may be louder.
+    const MOTOR_GAIN: f32 = 0.25;
     /// The number of steps in the recording of a seek, and the time between them in seconds. Each one begins with a
     /// quiet part, the first one after 5 ms (`src/ddnoise.js` in jsbeeb).
     const STEPS: usize = 35;
@@ -89,6 +93,9 @@ impl DriveSounds {
             seeks: [read_seek("seek-outward.wav")?, read_seek("seek-inward.wav")?],
             drives: Default::default(),
         };
+        for motor in [&mut sounds.motor_start, &mut sounds.motor_run, &mut sounds.motor_stop] {
+            motor.iter_mut().for_each(|sample| *sample *= Self::MOTOR_GAIN);
+        }
         let fade = (Self::FADE * sounds.sample_rate) as usize;
         fade_in(&mut sounds.motor_start, fade);
         fade_in(&mut sounds.motor_stop, fade);
@@ -280,6 +287,9 @@ mod tests {
     use hound::{SampleFormat, WavSpec, WavWriter};
     use tempfile::tempdir;
 
+    /// What the recordings of the motor are multiplied by in all.
+    const MOTOR_GAIN: f32 = DriveSounds::GAIN * DriveSounds::MOTOR_GAIN;
+
     const SAMPLE_RATE: u32 = 10_000;
 
     /// Returns sounds with recordings that are easy to recognize. The motor alternates between two opposite levels,
@@ -401,11 +411,11 @@ mod tests {
             }
             let stop = [(run_time + 25, 0.3), (run_time + 60, 0.0)];
             for (time, level) in ends.into_iter().chain(stop) {
-                let sample = samples[time * 10].abs() / DriveSounds::GAIN;
+                let sample = samples[time * 10].abs() / MOTOR_GAIN;
                 assert!((sample - level).abs() < 0.001, "{time} ms: {sample} instead of {level}");
             }
             let peak = samples.iter().fold(0.0, |peak: f32, sample| peak.max(sample.abs()));
-            assert!(peak < 0.301 * DriveSounds::GAIN, "{peak}");
+            assert!(peak < 0.301 * MOTOR_GAIN, "{peak}");
         }
     }
 
@@ -432,7 +442,7 @@ mod tests {
             } else {
                 sounds.skip(&mut unit);
             }
-            let sample = samples[50].abs() / DriveSounds::GAIN;
+            let sample = samples[50].abs() / MOTOR_GAIN;
             assert!((sample - level).abs() < 0.001, "{sample} instead of {level}");
         }
     }
