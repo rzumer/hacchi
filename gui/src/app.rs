@@ -1045,7 +1045,12 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn show_errors(&mut self, ctx: &Context) {
+    /// Shows the errors in front of the contents of a window. All windows show them, since any of them can be hidden
+    /// behind another one. If the window is too small for all of the errors, they scroll above the button.
+    pub fn show_errors(&mut self, ctx: &Context) {
+        /// The space around the text for the margins and the button.
+        const MARGINS: Vec2 = vec2(20.0, 50.0);
+
         let errors = &mut self.emulator.errors;
         if errors.is_empty() {
             return;
@@ -1053,8 +1058,13 @@ impl App {
         // The same error can occur again while it is shown, such as when a disk cannot be saved.
         let mut seen = BTreeSet::new();
         errors.retain(|error| seen.insert(error.clone()));
+        let text_size = ctx.content_rect().size() - MARGINS;
         let is_closed = egui::Modal::new(egui::Id::unique("errors")).show(ctx, |ui| {
-            ui.label(errors.join("\n"));
+            // The dialog would otherwise keep the width that it had in a larger window.
+            ui.set_max_width(text_size.x.min(ui.spacing().default_area_size.x));
+            let area = egui::ScrollArea::vertical().max_height(text_size.y);
+            let area = area.min_scrolled_height(0.0);
+            area.show(ui, |ui| ui.label(errors.join("\n")));
             ui.add_space(8.0);
             ui.vertical_centered(|ui| ui.button("Close").clicked()).inner
         });
@@ -1100,7 +1110,6 @@ impl App {
                 }
             },
         );
-        self.show_errors(ui.ctx());
 
         // The machine has the keyboard while this window has the focus, unless a menu or an error is open.
         let is_interface_active = !self.emulator.errors.is_empty()
@@ -1500,6 +1509,7 @@ mod tests {
                     .min_size(min_size)
                     .show(ui.ctx(), |ui| app.show_window(ui, window));
             }
+            app.show_errors(ui.ctx());
         };
         let app = App::new(&Context::default(), None, Settings::default(), None, files);
         // The harness has a context of its own, which needs the same fonts, and adds a margin of 8 points.
@@ -1576,6 +1586,31 @@ mod tests {
         window.get_by_label_contains("has 100 bytes, expected");
         click(&mut window, "Close");
         assert!(window.query_by_label_contains("has 100 bytes, expected").is_none());
+    }
+
+    /// Errors are shown in every window, and can be closed even once it is as small as possible, where a long text
+    /// scrolls above the button. An error that has occurred several times is only shown once.
+    #[test]
+    fn errors() {
+        for kind in [SecondaryWindow::CassetteRecorder, SecondaryWindow::DiskUnit] {
+            let mut app = App::new(&Context::default(), None, Settings::default(), None, vec![]);
+            let errors: Vec<_> = (1..=10).map(|disk| format!("Disk {disk} is missing.")).collect();
+            app.emulator.errors = [errors.clone(), errors].concat();
+            let (_, size) = app.window_size(kind);
+            let show = move |ui: &mut Ui, app: &mut App| {
+                app.show_window(ui, kind);
+                app.show_errors(ui.ctx());
+            };
+            let mut window = Harness::builder().with_size(2.0 * size).build_ui_state(show, app);
+            window.run_steps(5);
+            assert_eq!(10, window.state().emulator.errors.len());
+            window.set_size(size);
+            window.run_steps(5);
+            let button = window.get_by_label("Close").rect();
+            assert!(Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(button), "{button}");
+            click(&mut window, "Close");
+            assert!(window.state().emulator.errors.is_empty());
+        }
     }
 
     /// Chooses a value in the first list that has the given one.
