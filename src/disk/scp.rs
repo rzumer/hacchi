@@ -29,6 +29,9 @@
 //!
 //! The revolution with the most sectors without errors is kept, as programs try again after an error. The others tell
 //! which of its cells are weak (see `weak.rs`). A track on which no ID field can be read is unformatted.
+//!
+//! The revolutions are taken to start at the index hole. If bit 0 of the byte at 08 is clear, they can start anywhere
+//! on the track. The sectors are then the same, but the index hole is not in its place.
 
 use super::{weak, Density, Disk, Track, BYTE_CELLS};
 use crate::bytes;
@@ -93,7 +96,8 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
             let intervals = data.get(offset..).and_then(|flux| flux.get(..count * 2));
             flux.push(intervals.ok_or(Error::Truncated)?.as_chunks().0);
         }
-        // A revolution has no transition if the track is blank, or if the image has fewer of them than its header gives.
+        // A revolution has no transition if the track is blank, or if the image has fewer revolutions than its header
+        // gives.
         flux.retain(|intervals| intervals.iter().any(|interval| *interval != [0, 0]));
         *track = read_track(Density::Mfm, &flux).or_else(|| read_track(Density::Fm, &flux));
     }

@@ -6,8 +6,9 @@
 //!
 //! Weak cells are read differently at each revolution. Copy protections use them, as a copy always reads the same.
 //!
-//! Disk images in the D88 format ([`d88`]) only hold the fields that a controller reads from each sector, so their
-//! tracks are laid out again (see `layout.rs`).
+//! Disk images in the HFE ([`hfe`]) and SCP ([`scp`]) formats have the cells of each track, or the flux transitions
+//! that give them. Those in the D88 ([`d88`]) and IMD ([`imd`]) formats only have the fields that a controller reads
+//! from each sector, so their tracks are laid out again (see `layout.rs`).
 
 mod cells;
 pub mod d88;
@@ -21,7 +22,8 @@ mod weak;
 pub use cells::BYTE_CELLS;
 pub use drive::Drive;
 
-/// The number of revolutions of a disk per minute, in the drives of the PC-8031 family, as in other drives of 5¼ inch.
+/// The number of revolutions of a disk per minute, in the drives of the PC-8031 family, as in other drives of 5¼ inch
+/// except those for high density, which turn at 360.
 pub const ROTATION_SPEED: u32 = 300;
 
 /// The recording density of a track.
@@ -74,8 +76,8 @@ pub struct Track {
     cells: Vec<u8>,
     /// The number of cells.
     length: usize,
-    /// Whether each cell is weak, in the same way as `cells`, where weak cells have no transition. It is empty when
-    /// there are none.
+    /// The mask of the weak cells, in the order of `cells`, where they have no transition. It is empty when there are
+    /// none.
     weak_cells: Vec<u8>,
 }
 
@@ -114,7 +116,7 @@ pub struct Id {
     pub n: u8,
 }
 
-/// A sector as a controller reads it, which is what disk images hold.
+/// A sector as a controller reads it, which is what D88 and IMD images hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sector {
     pub id: Id,
@@ -144,15 +146,17 @@ pub fn crc(bytes: impl IntoIterator<Item = u8>) -> u16 {
     })
 }
 
-/// The address marks, which are preceded by three bytes A1 with a missing clock in MFM, or are themselves recorded with
-/// missing clocks in FM (µPD765A, 1984 Microcomputer Catalog, p. 6-13).
+/// The address marks (µPD765A, 1984 Microcomputer Catalog, p. 6-13). In MFM, they follow three bytes with a missing
+/// clock bit, which are C2 before the index address mark and A1 before the others. In FM, clock bits are missing in the
+/// marks themselves.
 pub mod mark {
     pub const INDEX: u8 = 0xFC;
     pub const ID: u8 = 0xFE;
     pub const DATA: u8 = 0xFB;
     pub const DELETED_DATA: u8 = 0xF8;
-    /// The bytes that precede address marks in MFM, and the index address mark in particular.
+    /// The byte that precedes ID and data address marks in MFM.
     pub const MFM_SYNC: u8 = 0xA1;
+    /// The byte that precedes the index address mark in MFM.
     pub const MFM_INDEX_SYNC: u8 = 0xC2;
 }
 
@@ -278,8 +282,9 @@ impl Track {
     }
 
     /// Returns the sectors that a controller can find on the track, in their order from the index. The data field of
-    /// a sector is the one that follows its ID field before the next ID field, and it is read with the size that the ID
-    /// field gives, from the track as it turns. Weak cells have no transition.
+    /// a sector is the one that follows its ID field before the next ID field, even if it comes too late for the
+    /// µPD765A (see `fdc/execution.rs`). It is read with the size that the ID field gives, from the track as it turns.
+    /// Weak cells have no transition.
     pub fn sectors(&self) -> Vec<Sector> {
         let marks: Vec<_> = self.address_marks().collect();
         let mut sectors = Vec::new();
@@ -316,7 +321,8 @@ impl Track {
         (bytes[mark_length..][..length].to_vec(), has_error)
     }
 
-    /// Returns the position and the value of each address mark. In MFM, it starts with three bytes A1.
+    /// Returns the position and the value of each ID and data address mark. In MFM, the position is that of the first
+    /// of the three bytes A1 before the mark.
     fn address_marks(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
         let sync = cells::encode(Density::Mfm, TrackByte::mark(mark::MFM_SYNC), false);
         let mut last_cells: u64 = 0;

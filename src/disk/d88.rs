@@ -1,8 +1,8 @@
 //! Disk images in the D88 format, which emulators of the PC-8801 and the PC-8001 use.
 //!
 //! The format comes from the emulator P88SR, and has no official specification. This follows the description in
-//! the documentation of QUASI88 (`doc/format.txt`), which agrees with the implementations of the Common Source Code
-//! Project and MAME. A file starts with a header of 688 bytes:
+//! the documentation of QUASI88 (`document/FORMAT.TXT`), which agrees with the implementations of the Common Source
+//! Code Project and MAME. A file starts with a header of 688 bytes:
 //!
 //! | Offset | Size    | Contents                                                                              |
 //! |--------|---------|---------------------------------------------------------------------------------------|
@@ -80,8 +80,7 @@ fn u32_at(data: &[u8], offset: usize) -> Result<usize, Error> {
     bytes::u32_at(data, offset).map(|number| number as usize).ok_or(Error::Truncated)
 }
 
-/// Splits a file after its first disk image. A file usually has only one, but the images of several disks can be joined
-/// in the same file, such as those of a game. Only the first one is used.
+/// Splits a file after its first disk image.
 fn split_first(image: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok(image.split_at(u32_at(image, 0x1C)?.min(image.len())))
 }

@@ -15,11 +15,12 @@
 //! | 11     | 1      | Reserved, 01 in the files of HxC's software                                               |
 //! | 12     | 2      | The offset of the track list, in blocks of 512 bytes                                      |
 //! | 14     | 1      | 00 if the disk is write-protected, FF otherwise                                           |
+//! | 15     | 1      | The step mode, which is not used: FF for single steps, 00 for double ones                 |
 //! | 16     | 2 each | 00 and the encoding of each track of cylinder 0, or FF and FF if it is that of the others |
 //!
-//! The track list has the offset of each cylinder, in blocks of 512 bytes, and its length in bytes, as numbers of 16
-//! bits. The first half of each block belongs to side 0 and the second one to side 1. Each bit is a cell, from the
-//! least significant one of each byte.
+//! The track list has the offset of each cylinder, in blocks of 512 bytes, and the length of both sides together, in
+//! bytes, as numbers of 16 bits. The first half of each block belongs to side 0 and the second one to side 1. Each bit
+//! is a cell, from the least significant one of each byte.
 //!
 //! The cells of FM tracks last twice as long as those of MFM ones, so each of them takes two cells of the image, and
 //! the transitions are in the second one (`bintofm` in HxC's `libhxcfe`). Images at 125 kbit/s, which only suit FM,
@@ -30,7 +31,8 @@
 //! the shorter side instead, and leave out the cells after the end of a track in its last byte.
 //!
 //! Version 3 adds commands between the cells, with the most significant bit first, that mark weak cells and follow the
-//! speed of the disk that was dumped:
+//! speed of the disk that was dumped. F2 and F4 are given here as HxC's software and Greaseweazle read them, since the
+//! specification (p. 7) describes them as a rate and as a command that does nothing:
 //!
 //! | Command      | Meaning                                                                                        |
 //! |--------------|------------------------------------------------------------------------------------------------|
@@ -40,10 +42,10 @@
 //! | F3, a number | That many cells are left out of the next byte or command, from the first one                   |
 //! | F4           | 8 weak cells                                                                                   |
 //!
-//! Disks are written in version 3, the only one that has weak cells. The specification calls it experimental, but HxC's
-//! software, Greaseweazle and the FlashFloppy firmware of floppy emulators read it. MAME only reads version 1. The
-//! changes to a disk can also be written to an existing image in version 1, but not to one in version 3, as it can have
-//! other speeds than this module. Version 2 has other commands, and even HxC's software does not read it.
+//! Disks are written in version 3, which has weak cells. The specification calls it experimental, but HxC's software,
+//! Greaseweazle and the FlashFloppy firmware of floppy emulators read it. MAME only reads version 1. The changes to a
+//! disk can also be written to an existing image in version 1, but not to one in version 3, since the durations of its
+//! cells are not kept when it is read. Version 2 has other commands, and even HxC's software does not read it.
 //!
 //! A track without an ID field is unformatted.
 
@@ -221,7 +223,8 @@ pub fn write(disk: &Disk) -> Vec<u8> {
 }
 
 /// Returns an image in version 1 in which the tracks that changed since the disk was read are replaced. The rest of the
-/// image stays as it is.
+/// image stays as it is, with its write protection. An image in another version, or a disk with weak cells, gives an
+/// error.
 pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
     let version = version(image).ok_or(Error::Header)?;
     if version != 1 || disk.tracks.iter().flatten().any(Track::has_weak_cells) {
@@ -339,8 +342,8 @@ fn encodings(disk: &Disk) -> [u8; 5] {
     fields
 }
 
-/// Returns the bytes of a side that has the given track, those that tell in the same way which cells are weak, and the
-/// number of cells.
+/// Returns the bytes of a side that has the given track, the mask of its weak cells, which is empty if it has none, and
+/// its number of cells.
 fn track_bytes(track: &Track, fm_cell_length: usize) -> (Vec<u8>, Vec<u8>, usize) {
     let cell_length = if track.density == Density::Fm { fm_cell_length } else { 1 };
     let bytes = |mut cells: Vec<bool>| -> Vec<u8> {
@@ -359,8 +362,8 @@ fn track_bytes(track: &Track, fm_cell_length: usize) -> (Vec<u8>, Vec<u8>, usize
     (bytes(cells.collect()), weak_cells, track.length() * cell_length)
 }
 
-/// Returns the sides of a cylinder in version 3, from those of version 1, from the bytes that tell which of their cells
-/// are weak, if any, and from their numbers of cells.
+/// Returns the sides of a cylinder in version 3, from those of version 1, the masks of their weak cells, which can be
+/// empty, and their numbers of cells.
 fn add_commands(
     sides: &[Vec<u8>; 2],
     weak_sides: &[Vec<u8>; 2],

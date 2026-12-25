@@ -100,8 +100,8 @@ fn crc_check_value() {
     assert_eq!(0x29B1, crc(*b"123456789"));
 }
 
-/// A track of 16 sectors of 256 bytes takes 5904 bytes with the gaps of the PC-8031-2W, which leaves 200 bytes of Gap 4b
-/// in a revolution of 6250 bytes.
+/// The 16 sectors of 256 bytes of a track take 5904 bytes with the gaps of the PC-8031-2W. They follow 146 bytes, which
+/// leaves 200 bytes of Gap 4b in a revolution of 6250 bytes.
 #[test]
 fn track_layout() {
     let sectors = sectors(3, 1);
@@ -448,8 +448,8 @@ fn d88_sector_headers() {
     }
 }
 
-/// Only the tracks that changed are replaced. The name of the disk, the other tracks and a second disk image in the same
-/// file stay as they are.
+/// A track that was formatted again is replaced. The name of the disk, the other tracks and a second disk image in the
+/// same file stay as they are.
 #[test]
 fn d88_update() {
     let mut disk = Disk::unformatted(84);
@@ -816,7 +816,7 @@ fn scp_tracks() {
     let mfm = Track::new(Density::Mfm, &mfm);
     let fm = Track::new(Density::Fm, &fm_sectors(1, 0));
 
-    // Cells of 2 µs at 300 revolutions per minute, and of 4 µs at 360, in units of 25 ns.
+    // Cells of 2 µs, and cells of 4 µs that a drive reads in 3.33 µs at 360 revolutions per minute, in units of 25 ns.
     let flux = [intervals(&mfm, 80.0), intervals(&fm, 160.0 * 300.0 / 360.0)];
     let disk = scp::read(&scp_image(&flux.map(|flux| vec![flux; 3]))).unwrap();
     for (cylinder, track) in [mfm, fm].iter().enumerate() {
