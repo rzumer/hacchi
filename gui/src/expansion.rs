@@ -72,11 +72,6 @@ impl RamCardChoice {
         usize::from(RAM_CARD_BANKS - self.first_bank())
     }
 
-    /// Returns the cards in the slots of a PC-8001mkII, which has bank 0 itself.
-    pub fn mk2_cards(self) -> [Option<Mk2Card>; MK2_SLOTS] {
-        self.cards(1, 0).map(|card| card.map(Mk2Card::Ram))
-    }
-
     /// Returns the cards in the slots, with the bank of the first PC-8012-02. The given number of these cards are left
     /// out, from the first one.
     fn cards<const SLOTS: usize>(self, first_bank: u8, skipped: usize) -> [Option<RamCard>; SLOTS] {
@@ -84,6 +79,24 @@ impl RamCardChoice {
         let small_cards = banks.map(|bank| RamCard::Pc8012_02(RamCardJumpers::bank(bank)));
         let numbers = (0..RAM_CARD_BANKS).take(self.pc8801_02);
         let mut cards = small_cards.chain(numbers.map(|number| RamCard::Pc8801_02 { number }));
+        std::array::from_fn(|_| cards.next())
+    }
+}
+
+/// The cards in the slots of a PC-8001mkII.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Mk2CardChoice {
+    pub ram: RamCardChoice,
+    pub has_pcg: bool,
+}
+
+impl Mk2CardChoice {
+    /// Returns the card in each slot. The machine has bank 0 itself.
+    pub fn cards(self) -> [Option<Mk2Card>; MK2_SLOTS] {
+        let ram_cards: [_; MK2_SLOTS] = self.ram.cards(1, 0);
+        let ram_cards = ram_cards.into_iter().flatten().map(Mk2Card::Ram);
+        let mut cards = self.has_pcg.then_some(Mk2Card::Pcg8200).into_iter().chain(ram_cards);
         std::array::from_fn(|_| cards.next())
     }
 }
@@ -163,10 +176,17 @@ mod tests {
         let expected = Expansion::Pc8013 { ram_card: RamCardJumpers::bank(1), ram_cards };
         let choice = RamCardChoice { pc8012_02: 3, pc8801_02: 4 };
         assert_eq!((Some(expected), 3), (expansion(choice), choice.max_pc8012_02()));
-        // A PC-8001mkII has bank 0 itself.
-        let choice = RamCardChoice { pc8012_02: 2, pc8801_02: 0 };
-        let expected = [small_card(1), small_card(2)].map(|card| card.map(Mk2Card::Ram));
-        assert_eq!(expected, choice.mk2_cards());
+    }
+
+    /// A PC-8001mkII has bank 0 itself. A PCG-8200 takes one of its slots.
+    #[test]
+    fn mk2_cards() {
+        let small_card = |bank| Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(bank))));
+        let ram = RamCardChoice { pc8012_02: 2, pc8801_02: 0 };
+        assert_eq!([small_card(1), small_card(2)], Mk2CardChoice { ram, has_pcg: false }.cards());
+        let ram = RamCardChoice { pc8012_02: 1, pc8801_02: 0 };
+        let expected = [Some(Mk2Card::Pcg8200), small_card(1)];
+        assert_eq!(expected, Mk2CardChoice { ram, has_pcg: true }.cards());
     }
 
     /// A PC-8011 has up to two PC-8006, and only starts with its PROMs if they have an image.
