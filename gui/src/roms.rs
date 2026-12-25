@@ -7,6 +7,7 @@ use hacchi::pc8001::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// The size of N-BASIC, which fills the first three ROM sockets of the PC-8001.
@@ -53,8 +54,8 @@ impl Kind {
     /// The kinds that are recognized by the size of the image.
     const RECOGNIZED: [Self; 3] = [Self::NBasic, Self::N80Basic, Self::Characters];
 
-    /// Returns the name of the image.
-    pub fn description(self) -> &'static str {
+    /// Returns the name of the image as a label.
+    pub fn label(self) -> &'static str {
         match self {
             Self::NBasic => "N-BASIC ROM",
             Self::N80Basic => "N80-BASIC ROM",
@@ -64,20 +65,6 @@ impl Kind {
             Self::DiskUnit => "Disk unit ROM",
             Self::Pc8011Proms => "PC-8011 PROMs",
             Self::Pc8012Prom => "PC-8012/PC-8013 PROM",
-        }
-    }
-
-    /// Returns the name of the image within a sentence.
-    fn name(self) -> &'static str {
-        match self {
-            Self::NBasic => "N-BASIC ROM",
-            Self::N80Basic => "N80-BASIC ROM",
-            Self::Characters => "character generator ROM",
-            Self::ExpansionRom => "expansion ROM",
-            Self::KanjiRom => "kanji ROM",
-            Self::DiskUnit => "disk unit ROM",
-            Self::Pc8011Proms => "image of the PC-8011 PROMs",
-            Self::Pc8012Prom => "image of the PC-8012 or PC-8013 PROM",
         }
     }
 
@@ -119,6 +106,22 @@ impl Kind {
     }
 }
 
+/// The name of the image within a sentence.
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::NBasic => "N-BASIC ROM",
+            Self::N80Basic => "N80-BASIC ROM",
+            Self::Characters => "character generator ROM",
+            Self::ExpansionRom => "expansion ROM",
+            Self::KanjiRom => "kanji ROM",
+            Self::DiskUnit => "disk unit ROM",
+            Self::Pc8011Proms => "image of the PC-8011 PROMs",
+            Self::Pc8012Prom => "image of the PC-8012 or PC-8013 PROM",
+        })
+    }
+}
+
 /// A ROM image and its location.
 struct Image {
     path: PathBuf,
@@ -157,9 +160,9 @@ impl Roms {
         };
         let kind = kind.ok_or_else(|| {
             let (name, sizes) = match expected {
-                Some(kind) => (kind.name(), kind.sizes()),
+                Some(kind) => (kind.to_string(), kind.sizes()),
                 None => (
-                    "ROM",
+                    "ROM".to_string(),
                     "24 KB for N-BASIC, 32 KB for N80-BASIC, or 2 KB for the character generator",
                 ),
             };
