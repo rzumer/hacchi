@@ -163,6 +163,36 @@ fn refused_states() {
     assert!(!state.windows(rom.len()).any(|bytes| bytes == rom));
 }
 
+/// The PROMs of an expansion unit are not in the state. The machine keeps its own, and a machine with others refuses the
+/// state.
+#[test]
+fn expansion_proms() {
+    let units = [
+        Expansion::Pc8011 { reset_mode: Default::default(), memory_packs: 0 },
+        Expansion::Pc8012 { ram_cards: Default::default() },
+    ];
+    for expansion in units {
+        let configuration =
+            Configuration { expansion: Some(expansion), ..Configuration::default() };
+        let new_machine = |prom: u8| {
+            let mut machine = busy_machine_with(configuration);
+            machine.set_expansion_proms(&[prom; hacchi::pc8001::PROM_SIZE]);
+            machine
+        };
+        let mut machine = new_machine(0x5A);
+        run(&mut machine, 1000);
+        let state = machine.save_state();
+
+        let mut other = new_machine(0x5A);
+        // The state is only accepted twice if the machine still has its PROMs after the first time.
+        for _ in 0..2 {
+            assert_eq!(Ok(()), other.load_state(&state));
+        }
+        assert!(state == other.save_state());
+        assert_eq!(Err(StateError::Roms), new_machine(0x00).load_state(&state));
+    }
+}
+
 /// The state of a PC-8001mkII holds its additional RAM, but neither its expansion ROM nor its kanji ROM.
 #[test]
 fn mk2() {
