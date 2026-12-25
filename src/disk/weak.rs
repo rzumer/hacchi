@@ -5,8 +5,8 @@
 //! ones inside, whose bytes are then no longer aligned in the same way. The cells of two revolutions are therefore
 //! compared from one address mark to the next, and lined up again after each difference.
 //!
-//! Only the fields that are read with errors have weak cells here. A field without errors in the revolution that is kept
-//! stays as it is: its differences are taken for wear, which a program would get past by reading it again.
+//! Only the fields that are read with errors have weak cells here. A field without errors in the revolution that is
+//! kept stays as it is: its differences are taken for wear, which a program would get past by reading it again.
 //!
 //! The dumps of 13 disks of the PC-8801 were compared in this way. Those without such protections have no weak cell.
 //! One of the others has about 630 in each protected sector, of which 45% have a transition on average, taken here as
@@ -19,12 +19,12 @@ const MIN_RUN: usize = 64;
 /// The largest number of cells by which a revolution is moved to line it up with another one.
 const MAX_SHIFT: usize = 64;
 /// The largest number of cells by which an address mark can be closer or farther from the last one than in another
-/// revolution. It is less than half the length of an ID field with its sync bytes, so that marks are not mistaken for
-/// one another.
+/// revolution. In MFM, it is less than half the length of an ID field with its sync bytes, so that marks are not
+/// mistaken for one another.
 const MAX_MARK_SHIFT: usize = 160;
 
 /// Returns whether a weak cell has a transition in the given revolution, from the function that mixes the bits of the
-/// SplitMix64 generator (Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators", 2014, fig. 17).
+/// SplitMix64 generator (Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators", 2014, fig. 16).
 pub fn noise(revolution: u64, position: usize) -> bool {
     let seed = (revolution << 32 | position as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let seed = (seed ^ seed >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);

@@ -1377,8 +1377,8 @@ fn configure_printer_options(
     });
 }
 
-/// Shows the access lamp of a drive of the disk unit with the given level of light, from 0 to 1. It is assumed to be
-/// red, as the indicator of TEAC's FD-55 drives is (Mini Flexible Disk Drive Specification, fig. 101, p. 103).
+/// Shows the access lamp of a drive of the disk unit with the given level of light, from 0 to 1. It is red (NEC,
+/// PC-8031B/32B Mini Disk Unit Reference Manual, inserted sheet).
 fn show_drive_lamp(ui: &mut Ui, drive: usize, level: f32) {
     const OFF: Color32 = Color32::from_rgb(24, 8, 8);
     const ON: Color32 = Color32::from_rgb(255, 60, 44);

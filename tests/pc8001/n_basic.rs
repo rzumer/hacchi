@@ -685,8 +685,8 @@ fn mk2_disk_basic(basic: Basic, image: &str) {
 }
 
 /// The same with a single-sided PC-8031 and a single-sided system disk, whose image must be given in the
-/// `SINGLE_SIDED_DISK_IMAGE` environment variable. The firmware of the single-sided units was not dumped, so the
-/// test runs with that of the PC-8031-2W.
+/// `SINGLE_SIDED_DISK_IMAGE` environment variable. The firmware of the Japanese single-sided units was not dumped, so
+/// the test runs with that of the PC-8031-2W.
 #[test]
 #[ignore]
 fn n_basic_single_sided_disk_basic() {

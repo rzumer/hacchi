@@ -10,7 +10,7 @@ pub const BYTE_CELLS: usize = 16;
 /// Microsystems, FDC176X, 1983 Data Catalog, p. 352).
 fn marks(density: Density) -> &'static [(u8, u16)] {
     match density {
-        // The clock bit between two of the bits 0 is missing.
+        // The clock bits between bits 3 and 2 of A1 and between bits 4 and 3 of C2 are missing.
         Density::Mfm => &[(mark::MFM_SYNC, 0x4489), (mark::MFM_INDEX_SYNC, 0x5224)],
         // The clock bits are D7 for the index address mark and C7 for the others, rather than FF.
         Density::Fm => &[
