@@ -462,14 +462,16 @@ pub struct Pc8023 {
     tabs: Vec<u32>,
     /// The channels of each line of the form, from channel 1 in bit 0 to channel 6 in bit 5.
     format: Vec<u8>,
+    /// The line spacing when the format was loaded, and the position of the paper then, which is the top of a form, in
+    /// [`Self::FEED_UNITS_PER_INCH`].
+    format_spacing: u32,
+    form_top: i32,
 
     /// The marks of the line that has yet to be printed, and where the next one goes.
     line: Vec<Mark>,
     x: u32,
-    /// The positions of the paper and of the head once all of [`Self::operations`] are done, that of the paper in
-    /// [`Self::FEED_UNITS_PER_INCH`] and in lines of the form.
+    /// The positions of the paper and of the head once all of [`Self::operations`] are done.
     y: i32,
-    form_line: usize,
     head: u32,
     operations: VecDeque<Operation>,
     output: Output,
@@ -580,10 +582,11 @@ impl Pc8023 {
             margin: 0,
             tabs: vec![],
             format: Self::default_format(configuration.form_length),
+            format_spacing: Self::LINE_SPACING,
+            form_top: 0,
             line: vec![],
             x: 0,
             y: 0,
-            form_line: 0,
             head: 0,
             operations: VecDeque::new(),
             output: Output::default(),
@@ -1049,36 +1052,34 @@ impl Pc8023 {
     /// is that of the next form (pp. 41-44).
     fn read_format(&mut self, byte: u8, mut bytes: Vec<u8>) {
         const MARKER: u8 = 1 << 6;
-        let is_top = |byte: u8| byte & Pc8023::CHANNELS == Pc8023::TOP;
-        let form_length = self.configuration.form_length;
-        let is_first_valid = !bytes.is_empty() || (byte & MARKER != 0 && is_top(byte));
-
-        if byte == Self::FORMAT_END {
-            let lines: Vec<_> = bytes.iter().step_by(2).map(|line| line & Self::CHANNELS).collect();
-            let is_complete = bytes.len() % 2 == 0 && lines.len() >= 2;
-            let is_valid = is_complete
-                && lines.last().copied().is_some_and(is_top)
-                && lines.len() - 1 <= form_length as usize;
-            self.format = match is_valid {
-                true => lines[..lines.len() - 1].to_vec(),
-                false => Self::default_format(form_length),
-            };
-            self.form_line = 0;
-        } else if byte & MARKER != 0 && is_first_valid {
+        if byte & MARKER != 0 {
             bytes.push(byte);
-            self.command = Command::Format(bytes);
-        } else {
-            // Any other byte cancels the command, and the printer goes back to its own format.
-            self.format = Self::default_format(form_length);
-            self.form_line = 0;
+            if bytes[0] & Self::CHANNELS == Self::TOP {
+                self.command = Command::Format(bytes);
+                return;
+            }
         }
+
+        // Any byte but the end code cancels the command, and the printer goes back to its own format.
+        let form_length = self.configuration.form_length;
+        let mut lines: Vec<_> = bytes.iter().step_by(2).map(|line| line & Self::CHANNELS).collect();
+        let is_valid = byte == Self::FORMAT_END
+            && bytes.len() % 2 == 0
+            && (2..=form_length as usize + 1).contains(&lines.len())
+            && lines.pop() == Some(Self::TOP);
+        (self.format, self.format_spacing) = if is_valid {
+            (lines, self.line_spacing)
+        } else {
+            (Self::default_format(form_length), Self::LINE_SPACING)
+        };
+        self.form_top = self.y;
     }
 
     /// Feeds the paper as the byte that follows US tells: by a number of lines if bit 4 is set, or else to the next
     /// line of a channel from 1 to 6 (pp. 41-42).
     fn feed_by_command(&mut self, byte: u8) {
         match (byte & 0b1_0000 != 0, byte & 0b111) {
-            (true, _) => self.feed_lines(usize::from(byte & 0b1111)),
+            (true, _) => self.feed_lines(byte & 0b1111),
             (false, channel @ 1..=6) => self.feed_to_channel(1 << (channel - 1)),
             _ => {}
         }
@@ -1209,58 +1210,70 @@ impl Pc8023 {
         self.operations.back_mut().unwrap()
     }
 
+    /// Returns the position of the paper in the form and the length of the form, in [`Self::FEED_UNITS_PER_INCH`]. In
+    /// reverse, the top of a form is the end of the previous one.
+    ///
+    /// The length of the form depends on the line spacing (C.Itoh 8510A User's Manual, 1982, p. 41), but the printer
+    /// does not lose the top of the form when the spacing changes (Apple Users, p. 34). The spacing that counts is thus
+    /// taken to be that at the time when the format was loaded, as in the firmware of the 8510S, a later model.
+    fn form_position(&self) -> (u32, u32) {
+        let length = self.format.len() as i32 * self.format_spacing as i32;
+        // The line spacing can be 0 (p. 48).
+        let position = (self.y - self.form_top).checked_rem_euclid(length).unwrap_or(0);
+        let position = if self.is_reverse && position == 0 { length } else { position };
+        (position as u32, length as u32)
+    }
+
     /// Feeds the paper by the given number of lines, in the current direction.
     ///
-    /// Going forward, the paper does not stop at the bottom of the form, and goes on to the top of the next one
-    /// (p. 38). What the manual says of the reverse direction is unclear, so the bottom is an ordinary line then.
-    fn feed_lines(&mut self, count: usize) {
-        let length = self.format.len();
-        let mut lines = 0;
+    /// The bottom of the form is the last line that is printed on (p. 26). A line feed from there goes on to the top of
+    /// the next form. In reverse, one that reaches the area below the bottom goes on to it (p. 38; C.Itoh 8510A User's
+    /// Manual, 1982, p. 41). If the line spacing is no longer that of the format, the end of the bottom line is the
+    /// limit, as in the firmware of the 8510S, a later model.
+    fn feed_lines(&mut self, count: u8) {
+        let bottom = self.format.iter().position(|line| *line == Self::BOTTOM);
         for _ in 0..count {
-            let step = if self.is_reverse { length - 1 } else { 1 };
-            self.form_line = (self.form_line + step) % length;
-            lines += 1;
-            while !self.is_reverse && self.format[self.form_line] == Self::BOTTOM {
-                lines += length - self.form_line;
-                self.form_line = 0;
+            self.feed(self.line_spacing);
+            let (position, length) = self.form_position();
+            let end = bottom.map_or(length, |line| (line as u32 + 1) * self.format_spacing);
+            if (end..length).contains(&position) {
+                if self.is_reverse {
+                    self.feed(position - end + self.line_spacing);
+                } else {
+                    self.feed_to_top();
+                }
             }
         }
-        self.feed(lines);
     }
 
     /// Feeds the paper to the next line of the given channel, or to the top of the next form if there is none
     /// before it (pp. 38-39, 41-42). The bottom of the form is a line of channels 1 and 2.
     fn feed_to_channel(&mut self, channel: u8) {
-        let length = self.format.len();
-        let step = if self.is_reverse { length - 1 } else { 1 };
-        let mut lines = 0;
-        loop {
-            self.form_line = (self.form_line + step) % length;
-            lines += 1;
-            if self.form_line == 0 || self.format[self.form_line] & channel != 0 {
-                break;
-            }
+        let (position, _) = self.form_position();
+        let lines = self.format.iter().enumerate().filter(|(_, line)| *line & channel != 0);
+        let mut lines = lines.map(|(index, _)| index as u32 * self.format_spacing);
+        let line = if self.is_reverse {
+            lines.rfind(|line| *line < position)
+        } else {
+            lines.find(|line| *line > position)
+        };
+        match line {
+            Some(line) => self.feed(line.abs_diff(position)),
+            None => self.feed_to_top(),
         }
-        self.feed(lines);
     }
 
     /// Feeds the paper to the top of the next form, without stopping at the bottom of this one (p. 39).
     fn feed_to_top(&mut self) {
-        let length = self.format.len();
-        let lines = match (self.is_reverse, self.form_line) {
-            (false, line) => length - line,
-            (true, 0) => length,
-            (true, line) => line,
-        };
-        self.form_line = 0;
-        self.feed(lines);
+        let (position, length) = self.form_position();
+        self.feed(if self.is_reverse { position } else { length - position });
     }
 
-    /// Moves the paper by the given number of lines of the current spacing, in the current direction.
-    fn feed(&mut self, lines: usize) {
-        let distance = lines as u64 * u64::from(self.line_spacing);
-        let duration = distance * Self::LINE_FEED_DURATION / u64::from(Self::LINE_SPACING);
-        let distance = i32::try_from(distance).unwrap_or(i32::MAX);
+    /// Feeds the paper by the given distance, in the current direction.
+    fn feed(&mut self, distance: u32) {
+        let duration =
+            u64::from(distance) * Self::LINE_FEED_DURATION / u64::from(Self::LINE_SPACING);
+        let distance = distance as i32;
         let y = self.y + if self.is_reverse { -distance } else { distance };
         self.add_operation(duration, (self.head, y));
     }
@@ -1322,6 +1335,14 @@ mod tests {
         }
         printer.advance(100 * SECOND, 0, false);
         printer.take_output().marks
+    }
+
+    /// Sends the given bytes, and returns the line of 1/6 inch where the paper is once the printer is done.
+    fn feed(printer: &mut Pc8023, bytes: &[u8]) -> i32 {
+        print(printer, bytes);
+        let (_, y) = printer.position();
+        assert_eq!(0, y % 24);
+        y / 24
     }
 
     /// Returns the codes and the positions of the given marks, the latter in characters of the pica pitch and in
@@ -2118,7 +2139,6 @@ mod tests {
         assert_eq!(24 + 18 + 5, y(&mut printer, b"\x1BT05\n"));
         assert_eq!(24 + 18, y(&mut printer, b"\x1Br\n"));
         assert_eq!(24 + 18 + 3 * 24, y(&mut printer, b"\x1Bf\x1BA\x1F\x13"));
-        assert_eq!(5, printer.form_line);
     }
 
     /// While a line waits to be printed, the codes that feed the paper are ignored.
@@ -2154,19 +2174,40 @@ mod tests {
     }
 
     /// The vertical tab feeds the paper to the next line that is a multiple of 6, and the form feed to the top of
-    /// the next form of 66 lines.
+    /// the next form of 66 lines. In reverse, they go back to the previous ones.
     #[test]
     fn form() {
         let mut printer = printer();
-        print(&mut printer, b"\n\x0B");
-        assert_eq!((6, 6 * 24), (printer.form_line, printer.y));
-        print(&mut printer, b"\x0B\x1F\x02");
-        assert_eq!((18, 18 * 24), (printer.form_line, printer.y));
-        print(&mut printer, b"\x0C");
-        assert_eq!((0, 66 * 24), (printer.form_line, printer.y));
-        print(&mut printer, &[b'\n'; 61]);
-        print(&mut printer, b"\x0B");
-        assert_eq!((0, 132 * 24), (printer.form_line, printer.y));
+        assert_eq!(6, feed(&mut printer, b"\n\x0B"));
+        assert_eq!(18, feed(&mut printer, b"\x0B\x1F\x02"));
+        assert_eq!(66, feed(&mut printer, b"\x0C"));
+        assert_eq!(132, feed(&mut printer, &[[b'\n'; 61].as_slice(), b"\x0B"].concat()));
+
+        assert_eq!(126, feed(&mut printer, b"\x1Br\x0B"));
+        assert_eq!(120, feed(&mut printer, b"\n\x0B"));
+        assert_eq!(66, feed(&mut printer, b"\x0C"));
+        assert_eq!(0, feed(&mut printer, b"\x0C"));
+    }
+
+    /// The top of the form stays where it is when the line spacing changes (Apple Users, p. 34). The length of a format
+    /// depends on the spacing when it is loaded.
+    #[test]
+    fn line_spacing_in_form() {
+        for spacing in [b"\x1BB".as_slice(), b"\x1BT16", b"\x1BT99"] {
+            let mut printer = printer();
+            let line_feeds = [b'\n'; 7];
+            let bytes = [&line_feeds, spacing, &line_feeds, b"\x0C"].concat();
+            assert_eq!(66, feed(&mut printer, &bytes));
+            assert_eq!(66 + 6, feed(&mut printer, b"\x0B"));
+        }
+
+        // 8 lines of 1/8 inch, with the bottom on the seventh one.
+        let mut printer = printer();
+        let format = [b"\x1BB\x1DA@".as_slice(), &[b'@'; 10], b"C@@@A@\x1E\x1BA"].concat();
+        assert_eq!(6, feed(&mut printer, &[&format, b"\x0C".as_slice()].concat()));
+        // The end of the bottom line is 7/8 inch below the top, which the sixth line feed of 1/6 inch goes past.
+        assert_eq!(6 + 5, feed(&mut printer, b"\n\n\n\n\n"));
+        assert_eq!(12, feed(&mut printer, b"\n"));
     }
 
     /// The form is as long as its switch says, with a vertical tab every 6 lines, and a format can be as long.
@@ -2174,24 +2215,23 @@ mod tests {
     fn form_length() {
         for (form_length, lines) in [(FormLength::Lines66, 66), (FormLength::Lines72, 72)] {
             let mut printer = printer_of(Configuration { form_length, ..Default::default() });
-            print(&mut printer, b"\n\x0C");
-            assert_eq!((0, lines * 24), (printer.form_line, printer.y));
-            print(&mut printer, &vec![b'\x0B'; lines as usize / 6]);
-            assert_eq!((0, 2 * lines * 24), (printer.form_line, printer.y));
+            assert_eq!(lines, feed(&mut printer, b"\n\x0C"));
+            assert_eq!(2 * lines, feed(&mut printer, &vec![b'\x0B'; lines as usize / 6]));
 
-            // The format has channel 3 on its last line, which comes after that of the default one if it is too long.
-            for count in [lines, lines + 1] {
+            // The format has channel 3 on its last line. If it is too long, the printer goes back to its own format,
+            // which does not have this channel, so the paper goes to the top of the next form.
+            for (count, expected) in [(lines, 3 * lines - 1), (lines + 1, 4 * lines - 1)] {
                 let mut bytes = vec![Pc8023::FORMAT_START, 0x41, 0x40];
                 bytes.extend([0x40; 2].repeat(count as usize - 2));
                 bytes.extend([0x44, 0x40, 0x41, 0x40, Pc8023::FORMAT_END]);
-                print(&mut printer, &bytes);
-                print(&mut printer, b"\x1F\x03");
-                assert_eq!(if count == lines { lines as usize - 1 } else { 0 }, printer.form_line);
+                bytes.extend(b"\x1F\x03");
+                assert_eq!(expected, feed(&mut printer, &bytes));
             }
         }
     }
 
-    /// A format gives the length of the form, its bottom, which line feeds skip, and the lines of each channel.
+    /// A format gives the length of the form, its bottom, after which line feeds go on to the next form, and the lines
+    /// of each channel.
     #[test]
     fn format() {
         let mut printer = printer();
@@ -2200,25 +2240,36 @@ mod tests {
         let mut bytes = vec![Pc8023::FORMAT_START];
         bytes.extend(lines.iter().flat_map(|line| [0x40 | line, 0x40]));
         bytes.push(Pc8023::FORMAT_END);
-        print(&mut printer, &bytes);
-        assert_eq!(lines[..6].to_vec(), printer.format);
-
-        print(&mut printer, b"\x1F\x03");
-        assert_eq!(1, printer.form_line);
+        bytes.extend(b"\x1F\x03");
+        assert_eq!(1, feed(&mut printer, &bytes));
         // The bottom is the only line of channel 2, and the form feed does not stop there.
-        print(&mut printer, b"\x0B");
-        assert_eq!((4, 4 * 24), (printer.form_line, printer.y));
-        print(&mut printer, b"\x1F\x03\x0C");
-        assert_eq!((0, 12 * 24), (printer.form_line, printer.y));
-        // The fourth line feed reaches the bottom and goes on to the top, while US with channel 1 stops there.
-        print(&mut printer, b"\n\n\n\n");
-        assert_eq!((0, 18 * 24), (printer.form_line, printer.y));
-        print(&mut printer, b"\x1F\x01");
-        assert_eq!(4, printer.form_line);
+        assert_eq!(4, feed(&mut printer, b"\x0B"));
+        assert_eq!(12, feed(&mut printer, b"\x1F\x03\x0C"));
+        // The fourth line feed reaches the bottom, and the fifth one the top. US with channel 1 stops at the bottom.
+        assert_eq!(16, feed(&mut printer, b"\n\n\n\n"));
+        assert_eq!(18, feed(&mut printer, b"\n"));
+        assert_eq!(22, feed(&mut printer, b"\x1F\x01"));
+        // In reverse, a line feed from the top reaches the bottom of the previous form.
+        assert_eq!(18, feed(&mut printer, b"\x1Br\n\n\n\n"));
+        assert_eq!(16, feed(&mut printer, b"\n"));
+        assert_eq!(10, feed(&mut printer, b"\x1F\x15"));
 
-        // A format that does not begin with the top of the form is refused.
-        print(&mut printer, &[Pc8023::FORMAT_START, 0x42, 0x40, 0x41, 0x40, Pc8023::FORMAT_END]);
-        assert_eq!(Pc8023::default_format(FormLength::Lines66), printer.format);
+        // A format that does not begin with the top of the form is refused, and the printer goes back to its own.
+        assert_eq!(10 + 6, feed(&mut printer, b"\x1Bf\x1DB\x0B"));
+        assert_eq!(10 + 66, feed(&mut printer, b"\x0C"));
+    }
+
+    /// With NEC's program for listings, 60 lines are printed on each form of 66 lines (p. 30). The program ends with a
+    /// vertical tab to the bottom of the form and a line feed.
+    #[test]
+    fn bottom() {
+        let mut printer = printer();
+        let format = [b"\x1DA".as_slice(), &[b'@'; 117], b"C", &[b'@'; 13], b"A@\x1E\r\n"].concat();
+        print(&mut printer, &[b"\x1BL010\x1BP", format.as_slice()].concat());
+        assert_eq!(66, feed(&mut printer, b"\x0B\r\n"));
+        let marks = print(&mut printer, &b"A\r\n".repeat(61));
+        assert_eq!(66 + 59, marks[59].y / 24);
+        assert_eq!(132, marks[60].y / 24);
     }
 
     /// The printer stays busy once its buffer is full, until its mechanism has caught up.
