@@ -42,7 +42,7 @@ pub enum SnapshotError {
     Size,
     /// The machine does not have 32 KB of RAM. A snapshot always covers all of it, even from a machine with 16 KB.
     Ram,
-    /// The ROMs of the machine do not start N-BASIC.
+    /// The machine does not start N-BASIC, because of its ROMs or because it is set to another BASIC.
     NBasic,
 }
 
@@ -63,9 +63,10 @@ impl std::error::Error for SnapshotError {}
 impl Pc8001 {
     /// Loads a snapshot of the RAM in the N80 format, whose program runs from then on.
     ///
-    /// The machine should have just been powered on. It first runs until N-BASIC has started, which takes 0.4 seconds,
-    /// or 4 seconds with an expansion unit, as N-BASIC waits for a disk unit. A disk unit should only be connected
-    /// afterwards, since N-BASIC would start the program on its disk instead.
+    /// The machine should have just been powered on. It first runs until N-BASIC has started, which takes 0.4 to 0.6
+    /// seconds depending on the settings of the display, and about 4 more with an expansion unit, as N-BASIC waits for
+    /// a disk unit. A disk unit should only be connected afterwards, since N-BASIC would start the program on its disk
+    /// instead.
     pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), SnapshotError> {
         /// The time that N-BASIC has to start before the snapshot is refused, in clock cycles.
         const TIMEOUT: u64 = 10 * CPU_FREQUENCY;
@@ -81,7 +82,7 @@ impl Pc8001 {
             _ => {}
         }
 
-        // N-BASIC selects interrupt mode 2 and enables interrupts (ROM 0090) once it has set up the other chips.
+        // N-BASIC selects interrupt mode 2 and enables interrupts (ROM 182C) once it has set up the other chips.
         let start = self.elapsed_cycles();
         while self.cpu.interrupt_mode != 2 || !self.cpu.iff1 {
             if self.elapsed_cycles() - start > TIMEOUT {
@@ -103,9 +104,10 @@ impl Pc8001 {
             u16::from_le_bytes([address, address.wrapping_add(1)].map(|a| self.peek(a)))
         };
         let stack_pointer = word(STACK_POINTER);
-        // An emulator takes a snapshot at the prompt while N-BASIC waits for the vertical retrace (ROM 03D9), with the
-        // position of the cursor in HL, which X88000 restores as well. The program for a real machine is called from
-        // the monitor instead, and returns to the BASIC interpreter, which has its position in HL.
+        // If an emulator took the snapshot at the prompt, N-BASIC was waiting for the vertical retrace (ROM 03D9, which
+        // returns to 03B2), with the position of the cursor in HL, which X88000 restores as well. The program for a
+        // real machine is called from the monitor instead, and returns to the BASIC interpreter, which has its position
+        // in HL.
         let is_at_prompt = word(stack_pointer) == 0x03B2;
         let hl = word(if is_at_prompt { CURSOR } else { INTERPRETER_POSITION });
         let registers = &mut self.cpu.registers;

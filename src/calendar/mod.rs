@@ -4,16 +4,21 @@
 //! the data sheet, p. 792 to 804, and the application manual "How to use µPD1990AC", p. 1106 to 1127,
 //! which is referred to as the manual.
 //!
-//! These describe the µPD1990AC, whereas the PC-8001 has its predecessor, the µPD1990C ("PC-8001
-//! 活用研究", 1981, p. 340), whose data sheet was not found. Monthly Micom (October 1979, p. 141)
-//! reproduces its pins, commands and block diagram, which are the same.
+//! These describe the µPD1990AC, which the PC-8001mkII has. The PC-8001 has its predecessor, the
+//! µPD1990C ("PC-8001活用研究", 1982, p. 340), whose data sheet was not found. Monthly Micom (October
+//! 1979, p. 141) reproduces its pins, commands and block diagram. The only difference is that CS also
+//! gates OUT ENBL, which is not emulated, since both are always active in the PC-8001.
+//!
+//! The manual of a board with a µPD1990C also says that this chip ignores the commands of its shift
+//! register in test mode (Morrow Designs, "Wunderbus I/O Controller Technical Reference", 1981,
+//! p. 37). This is not emulated either, as no other source confirms it.
 //!
 //! The chip keeps time with a crystal oscillator, which the system drives by calling
 //! [`Upd1990::tick`]. The CPU communicates with it one bit at a time through input and output ports:
 //!
 //! - Commands are set on C0-C2 and latched by STB. Those of group 0 (C2 = 0) control a 40-bit shift
-//!   register, and those of group 1 (C2 = 1) select the frequency of the timing pulse output (TP).
-//!   The last command of each group remains in effect.
+//!   register, and those of group 1 (C2 = 1) select the frequency of the timing pulse output (TP) or
+//!   the test mode. The last command of each group remains in effect.
 //! - The shift register exchanges the time with the time counter as a whole, and with the CPU
 //!   serially through DATA IN and DATA OUT, in synchronization with CLK.
 //!
@@ -48,8 +53,9 @@ enum RegisterMode {
 
 /// The timing pulse output, as controlled by commands of group 1.
 ///
-/// Enri associates a pulse of 32 Hz with the register shift, time set and time read commands. This
-/// is only the case in test mode according to NEC.
+/// Enri (<http://cmpslv3.stars.ne.jp/Pc80/Pcrtc.htm>) gives a pulse of 32 Hz for the register shift,
+/// time set and time read commands. According to NEC, this is only the case in test mode (manual,
+/// section 2-2).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum PulseMode {
@@ -73,7 +79,7 @@ pub struct Inputs {
     pub strobe: bool,
     /// Clock of the shift register (CLK).
     pub clock: bool,
-    /// Data to shift in the shift register (DATA IN).
+    /// Data to shift into the shift register (DATA IN).
     pub data: bool,
     /// Chip select (CS), without which the strobe and the clock are ignored.
     pub chip_select: bool,
@@ -81,7 +87,7 @@ pub struct Inputs {
     pub output_enable: bool,
 }
 
-/// An NEC µPD1990AC calendar clock.
+/// An NEC µPD1990C or µPD1990AC calendar clock.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Upd1990 {
@@ -100,9 +106,10 @@ impl Default for Upd1990 {
     /// Returns a chip that was just powered on.
     ///
     /// The µPD1990C is then in test mode, which a timing pulse command must end (Monthly Micom,
-    /// October 1979, p. 141). It is the first command that N-BASIC gives. The rest of its state is
-    /// not documented. Here, everything is zero, which is not a valid date, and the shift register is
-    /// held.
+    /// October 1979, p. 141; Morrow Designs, p. 37). Such a command is the first one that N-BASIC
+    /// gives (ROM 164C). The rest of the state of the chip is not documented. Here, everything is
+    /// zero, which is not a valid date, and the shift register is held, although the command for it
+    /// would end the test mode.
     fn default() -> Self {
         Self {
             inputs: Inputs::default(),
@@ -118,7 +125,8 @@ impl Default for Upd1990 {
 
 impl Upd1990 {
     /// Returns a chip that a battery has kept running since a program last used it, so that it is not
-    /// in test mode. [`Upd1990::set_time`] gives it its time.
+    /// in test mode. [`Upd1990::set_time`] gives it its time. The other modes that the program left
+    /// it in are not known, but the ROM of the PC-8001mkII selects them again when it starts (164C).
     pub fn with_battery() -> Self {
         Self { pulse_mode: PulseMode::Hz64, ..Self::default() }
     }
@@ -137,10 +145,12 @@ impl Upd1990 {
         self.transfer_time();
     }
 
-    /// Sets the levels of the input pins, and applies their effects.
+    /// Sets the levels of the input pins, which can change at any time, independently from the
+    /// oscillator.
     ///
-    /// These are independent from the oscillator, and can happen at any time. The data must be set
-    /// no later than the rising edge of the clock that shifts it in.
+    /// They take effect at once, except for a command that ends the time read mode, which waits for
+    /// [`Upd1990::tick`]. The data must be set no later than the rising edge of the clock that shifts
+    /// it in.
     pub fn set_inputs(&mut self, inputs: Inputs) {
         // CS gates both signals (NEC, block diagram), so that it can cause clock edges as well.
         let is_clock_rising =
@@ -168,7 +178,8 @@ impl Upd1990 {
     pub fn tick(&mut self) {
         // A command that ends the time read mode takes up to 40 µs to do so, as it is synchronized
         // with the oscillator (manual, section 2-1). We assume that it waits for the next period, or
-        // 30.5 µs at most. This precedes the time counter, whose next value is not copied anymore.
+        // 30.5 µs at most, and takes effect before the time counter advances, so that the shift
+        // register keeps the previous time.
         if self.register_mode != self.next_register_mode {
             self.set_register_mode(self.next_register_mode);
         }
@@ -208,9 +219,8 @@ impl Upd1990 {
 
     /// Returns the level of the timing pulse (TP) output, which has a duty cycle of 50%.
     ///
-    /// It is not affected by the time set mode, as it comes from the stages of the divider that keep
-    /// running. This includes the test mode, where MAME disables it, unlike NEC (manual, section
-    /// 2-2). Its phase relative to the seconds is inferred from this structure.
+    /// The time set mode does not affect it, even in test mode (manual, section 2-2), as it comes
+    /// from the stages of the divider that keep running.
     pub fn timing_pulse(&self) -> bool {
         self.divider_output(match self.pulse_mode {
             PulseMode::Hz64 => 9,
@@ -221,7 +231,11 @@ impl Upd1990 {
     }
 
     /// Returns the output of a stage of the divider, counting from 1. Each one divides the frequency
-    /// by two, and a second starts when the last one goes low.
+    /// by two.
+    ///
+    /// The time set mode resets the last stage, and time is counted from the end of this mode (manual,
+    /// section 3-2), so a second starts when this stage goes low. NEC does not give the levels of TP
+    /// and of the 1 Hz signal at that time, which are assumed to be those of the stages.
     fn divider_output(&self, stage: u32) -> bool {
         self.divider >> (stage - 1) & 1 != 0
     }
