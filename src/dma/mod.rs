@@ -25,6 +25,16 @@ const AUTO_LOAD_TARGET: usize = 2;
 /// The channel that holds the parameters of the next block in auto load mode.
 const AUTO_LOAD_SOURCE: usize = 3;
 
+/// The address of the mode set register, for writes, and of the status register, for reads. The channel registers are
+/// at 0 to 7.
+///
+/// Intel only says that A3 selects these two registers and that A0-A2 are 0 in that case (p. 5-76). The other addresses
+/// are taken to select nothing, as Intel's firmware for the I/O controller of the Intellec Series II requires of A, B,
+/// D and F (version 1.5, ROMs 104692-001 to -004). For instance, it takes the chip for an 8237 if address D reads as
+/// 0, like the status register after a reset, and it writes 0 to address F after the mode, which would disable every
+/// channel. NEC's chip is assumed to be the same.
+const GENERAL_REGISTER: u8 = 0b1000;
+
 /// The states of the DMA operation state diagram. Each one lasts a clock cycle, from a falling edge to the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -118,21 +128,24 @@ impl I8257 {
     }
 
     /// Begins the read of a register, as selected by address lines A0-A3, and returns its contents. The chip outputs
-    /// them for as long as it is selected and I/OR is active.
+    /// them for as long as it is selected and I/OR is active. `None` means that it leaves the data bus floating.
     ///
     /// This does not change anything by itself: [`Self::end_read`] applies the effects of the read once it is over.
-    pub fn start_read(&self, address: u8) -> u8 {
-        // The chip deselects itself while it is in control of the system bus, which leaves the data bus floating.
+    pub fn start_read(&self, address: u8) -> Option<u8> {
+        // The chip deselects itself while it is in control of the system bus.
         if self.outputs.aen {
-            return 0xFF;
+            return None;
         }
 
-        if selects_general_register(address) {
-            self.status.0
-        } else {
-            let channel = &self.channels[selected_channel(address)];
-            let register = if address & 1 == 0 { channel.address } else { channel.terminal_count };
-            register.to_le_bytes()[usize::from(self.upper_byte)]
+        match address & 0b1111 {
+            0..GENERAL_REGISTER => {
+                let channel = &self.channels[selected_channel(address)];
+                let register =
+                    if address & 1 == 0 { channel.address } else { channel.terminal_count };
+                Some(register.to_le_bytes()[usize::from(self.upper_byte)])
+            }
+            GENERAL_REGISTER => Some(self.status.0),
+            _ => None,
         }
     }
 
@@ -147,10 +160,10 @@ impl I8257 {
             return;
         }
 
-        if selects_general_register(address) {
-            self.status.clear_terminal_counts();
-        } else {
-            self.upper_byte = !self.upper_byte;
+        match address & 0b1111 {
+            0..GENERAL_REGISTER => self.upper_byte = !self.upper_byte,
+            GENERAL_REGISTER => self.status.clear_terminal_counts(),
+            _ => {}
         }
     }
 
@@ -162,16 +175,18 @@ impl I8257 {
             return;
         }
 
-        if selects_general_register(address) {
-            self.set_mode(Mode(value));
-        } else {
-            let channel = selected_channel(address);
-            self.write_channel_register(channel, address, value);
-            // In auto load mode, the parameters of channel 2 are duplicated in channel 3 to repeat the same block.
-            if self.mode.auto_load() && channel == AUTO_LOAD_TARGET {
-                self.write_channel_register(AUTO_LOAD_SOURCE, address, value);
+        match address & 0b1111 {
+            0..GENERAL_REGISTER => {
+                let channel = selected_channel(address);
+                self.write_channel_register(channel, address, value);
+                // In auto load mode, the parameters of channel 2 are duplicated in channel 3 to repeat the same block.
+                if self.mode.auto_load() && channel == AUTO_LOAD_TARGET {
+                    self.write_channel_register(AUTO_LOAD_SOURCE, address, value);
+                }
+                self.upper_byte = !self.upper_byte;
             }
-            self.upper_byte = !self.upper_byte;
+            GENERAL_REGISTER => self.set_mode(Mode(value)),
+            _ => {}
         }
     }
 
@@ -403,15 +418,6 @@ impl I8257 {
     fn is_auto_loaded(&self) -> bool {
         self.channel == AUTO_LOAD_TARGET && self.mode.auto_load()
     }
-}
-
-/// Returns whether an address selects the mode set register (for writes) or the status register (for reads).
-///
-/// Intel states that A3 makes this distinction, and that A0-A2 are 0 in that case. Other addresses are undocumented,
-/// so we ignore A0-A2. Emulators disagree on this: the Common Source Code Project accesses the channel registers,
-/// and MAME does nothing.
-fn selects_general_register(address: u8) -> bool {
-    address & 0b1000 != 0
 }
 
 /// Returns the channel selected by A1 and A2.

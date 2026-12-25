@@ -24,7 +24,9 @@ use crate::speaker::Speaker;
 ///
 /// The CPU reads the bus through a buffer (IC21), whose inputs are joined by those of the output latches (IC14, IC15,
 /// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply current
-/// themselves, and are only low when something draws it. No measurement on a real machine was found to confirm it.
+/// themselves, and are only low when something draws it. The PC-8001mkII has such inputs on the data bus of its CPU as
+/// well (PS, see [`super::mk2`], IC28 and IC31). No measurement on either machine was found to confirm it, but unused
+/// ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>).
 ///
 /// When a device on the expansion bus drives the data bus at the same time as the board, which working hardware never
 /// does, the result is taken to be the AND of both. A low output wins, as LS-TTL outputs sink more current at a low
@@ -35,8 +37,9 @@ pub(super) const FLOATING_BUS: u8 = 0xFF;
 /// The peripheral selected by an I/O address.
 ///
 /// A7 tells internal ports from those of the expansion bus (IC16), and a decoder selects a peripheral from A4-A6 (IC17).
-/// Each one occupies a block of 16 addresses as a result, where its registers are repeated. PC-Techknow 8000 (p. 246)
-/// and PC-8001活用研究 (p. 326) list these addresses as images of the documented ones.
+/// Each one occupies a block of 16 addresses as a result, where its registers are repeated, except for the keyboard and
+/// the DMA controller, which decode A0-A3. PC-8001活用研究 (p. 326) lists all these images of the documented addresses,
+/// and PC-Techknow 8000 (p. 245 and 246) those of ports 10 to 40.
 #[derive(Clone, Copy, PartialEq)]
 enum Port {
     /// 00-0F: the rows of the keyboard, for reads.
@@ -453,7 +456,7 @@ impl Board {
             Port::Control => self.status(),
             Port::Usart if is_starting => self.serial.usart.read(address),
             Port::Crtc if is_starting => self.crtc.start_read(address),
-            Port::Dmac if is_starting => self.dmac.start_read(address),
+            Port::Dmac if is_starting => self.dmac.start_read(address).unwrap_or(FLOATING_BUS),
             Port::Usart | Port::Crtc | Port::Dmac => return,
             Port::PrinterData | Port::Settings | Port::Expansion => FLOATING_BUS,
         };
