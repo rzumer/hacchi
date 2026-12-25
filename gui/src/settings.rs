@@ -1,7 +1,7 @@
 //! The settings, which are saved in a file, and those that the user changes in the Settings window.
 
 use crate::app::SecondaryWindow;
-use crate::expansion::{ExpansionChoice, ExpansionUnit, RamCardChoice};
+use crate::expansion::{ExpansionChoice, ExpansionUnit, Mk2CardChoice};
 use crate::roms::Kind;
 use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
@@ -42,8 +42,8 @@ pub struct Settings {
     pub drive_volume: u8,
     /// The volume of the sound of the tapes in percent, which is 0 if it is left out.
     pub tape_volume: u8,
-    /// The volume of the PCG-8100 in percent, which has its own amplifier and volume control. A voice is as loud as the
-    /// speaker of the machine at 100%.
+    /// The volume of the PCG-8100 or of the PCG-8200 in percent, which have their own amplifier and volume control.
+    /// A voice is as loud as the speaker of the machine at 100%.
     pub pcg_volume: u8,
     /// Whether a printer is connected to the machine, and its configuration.
     pub has_printer: bool,
@@ -63,7 +63,7 @@ pub struct Settings {
     /// Whether the memory wait of the PC-8001mkII is on.
     pub has_memory_wait: bool,
     /// The cards in the slots of the PC-8001mkII.
-    pub mk2_ram_cards: RamCardChoice,
+    pub mk2_cards: Mk2CardChoice,
     /// Whether the PC-8001 has 32 KB of RAM, rather than 16 KB.
     pub has_32_kb: bool,
     /// The unit on the expansion bus of the PC-8001.
@@ -145,7 +145,7 @@ impl Default for Settings {
             has_cassette: false,
             mk2: None,
             has_memory_wait: false,
-            mk2_ram_cards: RamCardChoice::default(),
+            mk2_cards: Mk2CardChoice::default(),
             has_32_kb: false,
             expansion: Default::default(),
             has_disk_unit: false,
@@ -194,7 +194,7 @@ pub struct SettingsDraft {
     /// are those of the PC-8001.
     pub mk2: Option<Basic>,
     pub has_memory_wait: bool,
-    pub mk2_ram_cards: RamCardChoice,
+    pub mk2_cards: Mk2CardChoice,
     pub ram: Ram,
     pub expansion: ExpansionChoice,
     pub pcg: Option<Voices>,

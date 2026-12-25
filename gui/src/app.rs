@@ -410,12 +410,12 @@ impl App {
                 });
                 let has_sound = self.emulator.audio.is_some() && !self.emulator.is_muted;
                 let has_drive_sound = has_sound && self.emulator.drive_sounds.is_some();
-                let has_pcg_sound = has_sound && self.emulator.has_pcg();
+                let has_pcg_sound = has_sound && self.emulator.model().pcg().is_some();
                 let sounds = [
                     ("Printer sound", has_sound, &mut self.emulator.printer_volume),
                     ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
                     ("Tape sound", has_sound, &mut self.emulator.tape_volume),
-                    ("PCG-8100 sound", has_pcg_sound, &mut self.emulator.pcg_volume),
+                    ("PCG sound", has_pcg_sound, &mut self.emulator.pcg_volume),
                 ];
                 for (name, is_enabled, volume) in sounds {
                     ui.add_enabled_ui(is_enabled, |ui| {
@@ -477,7 +477,9 @@ impl App {
                         self.open_window(ui.ctx(), SecondaryWindow::Plotter);
                     }
                 });
-                ui.add_enabled_ui(self.emulator.has_pcg(), |ui| {
+                let pcg = self.emulator.model().pcg();
+                let has_pcg_switch = matches!(pcg, Some(hacchi::pcg::Model::Pcg8100(_)));
+                ui.add_enabled_ui(has_pcg_switch, |ui| {
                     ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
                 });
                 ui.add_enabled_ui(self.emulator.peripherals.has_cassette, |ui| {
@@ -1167,7 +1169,10 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
     });
     if draft.mk2.is_some() {
         ui.checkbox(&mut draft.has_memory_wait, "Memory wait");
-        configure_ram_cards(ui, &mut draft.mk2_ram_cards, 0, MK2_SLOTS);
+        let cards = &mut draft.mk2_cards;
+        configure_ram_cards(ui, &mut cards.ram, 0, MK2_SLOTS - usize::from(cards.has_pcg));
+        let has_free_slot = cards.ram.pc8012_02 + cards.ram.pc8801_02 < MK2_SLOTS;
+        ui.add_enabled(has_free_slot, egui::Checkbox::new(&mut cards.has_pcg, "PCG-8200"));
     }
 }
 
@@ -1849,17 +1854,26 @@ mod tests {
         window.run_steps(5);
         let labels = ["N-BASIC ROM", "PC-8011 PROMs", "32 KB", "PC-8033", "PCG-8100"];
         assert!(labels.iter().all(|label| window.query_by_label(label).is_some()));
+        assert!(window.query_by_label("PCG-8200").is_none());
 
         click(&mut window, "PC-8001mkII");
         assert!(labels.iter().all(|label| window.query_by_label(label).is_none()));
         window.get_by_label("N80-BASIC ROM");
         window.get_by_label("Memory wait");
         window.get_by_label("PC-8801-02 RAM cards");
+        // A PCG-8200 needs one of the two slots, which RAM cards can both take.
+        let draft = |window: &Harness<App>| window.state().settings_draft.clone().unwrap();
+        for (ram_cards, has_pcg) in [(2, false), (1, true)] {
+            let cards = &mut window.state_mut().settings_draft.as_mut().unwrap().mk2_cards;
+            cards.ram.pc8801_02 = ram_cards;
+            window.run_steps(5);
+            click(&mut window, "PCG-8200");
+            assert_eq!(has_pcg, draft(&window).mk2_cards.has_pcg);
+        }
         click(&mut window, "N-BASIC");
         window.get_by_value("300 baud").click();
         window.run_steps(5);
         click(&mut window, "9600 baud");
-        let draft = |window: &Harness<App>| window.state().settings_draft.clone().unwrap();
         assert_eq!(Some(Basic::N), draft(&window).mk2);
         assert_eq!(SerialRate::Baud9600, draft(&window).peripherals.serial_rates[0]);
 
