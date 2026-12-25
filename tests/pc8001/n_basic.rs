@@ -107,6 +107,7 @@ pub fn read_screen_at(machine: &Pc8001, address: u16) -> String {
 fn key(character: char) -> ((usize, usize), bool) {
     let offset_from = |first: char| character as usize - first as usize;
     match character {
+        '@' => ((2, 0), false),
         'a'..='z' => {
             let position = offset_from('a') + 1;
             ((2 + position / 8, position % 8), false)
@@ -654,7 +655,7 @@ fn n_basic_expansion_proms() {
 /// Returns a disk unit of the given model, with the disk of the image in the given environment variable in its first
 /// drive. The firmware is in the `PC_80S31_ROM` environment variable for the PC-80S31, and in `DISK_UNIT_ROM` for the
 /// others. The image is in the IMD format if its name ends with `.imd`, and in the D88 format otherwise.
-fn disk_unit(model: Model, image: &str) -> Pc8031 {
+pub fn disk_unit(model: Model, image: &str) -> Pc8031 {
     let path = |name| env::var(name).unwrap_or_else(|_| panic!("{name} must be set"));
     let firmware = if model == Model::Pc80S31 { "PC_80S31_ROM" } else { "DISK_UNIT_ROM" };
     let rom = fs::read(path(firmware)).unwrap();

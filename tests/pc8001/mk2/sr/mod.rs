@@ -1,6 +1,8 @@
 //! Tests of what the PC-8001mkIISR has in addition to the PC-8001mkII.
 
+mod alu;
 mod display;
+mod n80sr_basic;
 
 use super::count_interrupts;
 use super::graphics::{count_loops, display_without_text};
@@ -31,6 +33,11 @@ const N80SR: u8 = 1 << 7;
 
 fn mk2sr(program: &[u8]) -> Pc8001 {
     machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], MK2SR)
+}
+
+/// Returns instructions that turn the ALU on, given the value of port 35.
+fn turn_alu_on(alu_mode: u8) -> Vec<u8> {
+    [out(alu::MODE, alu_mode), out(SR_MODE, alu::ON)].concat()
 }
 
 /// Returns a program that copies the given instructions to C000 and runs them there, as they change what is below 8000.
@@ -82,14 +89,14 @@ fn registers() {
     let read = [SR_MODE, ROM, BLUE_PLANE].map(|port| [0xDB, port, 0x77, 0x23]).concat();
     let mut instructions = [0x21, 0x00, 0xD0].to_vec(); // LD HL, 0xD000
     instructions.extend(&read);
-    instructions.extend([out(SR_MODE, 0xA5), out(ROM, 0x00), out(GREEN_PLANE, 0x00)].concat());
+    instructions.extend([out(SR_MODE, 0xE5), out(ROM, 0x00), out(GREEN_PLANE, 0x00)].concat());
     instructions.extend(&read);
     instructions.push(HALT);
     let mut machine = mk2sr(&run_from_ram(&instructions));
     for _ in 0..2 {
         run_until_halt(&mut machine);
         let values: [u8; 6] = std::array::from_fn(|i| machine.peek(0xD000 + i as u16));
-        assert_eq!([0x00, 0xFF, 0xF8, 0xA5, 0xFE, 0xFC], values);
+        assert_eq!([0x00, 0xFF, 0xF8, 0xE5, 0xFE, 0xFC], values);
         machine.set_reset_button(true);
         machine.set_reset_button(false);
         machine.step();
@@ -168,18 +175,22 @@ fn wait_states(instruction: &[u8], duration: u64, wait_states: u64) {
 }
 
 /// Every access to the graphics RAM has two WAIT states while graphics are displayed, except during the vertical
-/// retrace.
-#[test_case(DISPLAY, GREEN_PLANE, 2; "graphics RAM")]
-#[test_case(DISPLAY, MAIN_RAM, 0; "main RAM")]
-#[test_case(0, GREEN_PLANE, 0; "hidden graphics")]
-fn graphics_wait_states(mode: u8, ram: u8, wait_states: u64) {
+/// retrace. The ALU has them with the speed of the PC-8001mkII as well.
+#[test_case(false, DISPLAY, &out(GREEN_PLANE, 0), 2; "graphics RAM")]
+#[test_case(false, DISPLAY, &out(MAIN_RAM, 0), 0; "main RAM")]
+#[test_case(false, 0, &out(GREEN_PLANE, 0), 0; "hidden graphics")]
+#[test_case(false, DISPLAY, &turn_alu_on(alu::GRAPHICS_RAM), 2; "ALU")]
+#[test_case(true, DISPLAY, &turn_alu_on(alu::GRAPHICS_RAM), 2; "ALU with standard speed")]
+#[test_case(false, DISPLAY, &turn_alu_on(0), 0; "main RAM with the ALU on")]
+fn graphics_wait_states(has_standard_speed: bool, mode: u8, setup: &[u8], wait_states: u64) {
     let mut program = display_without_text(mode);
-    program.extend(out(ram, 0));
+    program.extend(setup);
     program.extend([0x21, 0x00, 0x80]); // LD HL, 0x8000
     let start = program.len() as u64;
     program.extend([0x7E, 0x77, 0x34]); // LD A, (HL); LD (HL), A; INC (HL)
     program.extend([0xC3, start as u8, 0x00]); // JP start
-    let mut machine = mk2sr(&program);
+    let configuration = Mk2SrConfiguration { has_standard_speed, ..MK2SR };
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     run_frames(&mut machine, 2);
     for is_vertical_retrace in [false, true] {
         while machine.is_vertical_retrace() != is_vertical_retrace {
@@ -200,17 +211,19 @@ fn graphics_wait_states(mode: u8, ram: u8, wait_states: u64) {
     }
 }
 
-/// The CPU only stops while graphics are displayed with the speed of the PC-8001mkII, and never in N80SR mode.
+/// The CPU only stops while graphics are displayed with the speed of the PC-8001mkII, and never in N80SR mode or while
+/// the ALU is on.
 #[test]
 fn cpu_stop() {
     let count_loops = |has_standard_speed, sr_mode| {
         let configuration = Mk2SrConfiguration { has_standard_speed, ..MK2SR };
-        let setup = out(SR_MODE, sr_mode);
+        let setup = [out(alu::MODE, alu::GRAPHICS_RAM), out(SR_MODE, sr_mode)].concat();
         let graphics = count_loops(configuration, &setup, DISPLAY, GREEN_PLANE);
-        graphics as f64 / count_loops(configuration, &setup, DISPLAY, MAIN_RAM) as f64
+        graphics as f64 / count_loops(configuration, &setup, 0, GREEN_PLANE) as f64
     };
     assert_eq!(1.0, count_loops(false, 0));
     assert_eq!(1.0, count_loops(true, N80SR));
+    assert_eq!(1.0, count_loops(true, alu::ON));
     let ratio = count_loops(true, 0);
     let expected = 1.0 - (200.0 * 89.0) / (256.0 * 112.0);
     assert!((ratio - expected).abs() < 0.02, "{ratio}");
