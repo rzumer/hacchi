@@ -215,7 +215,7 @@ fn n_basic_display_cost() {
 }
 
 /// The update flag of the DMA controller is set from the end of a frame until the first transfer of the next one. Akira
-/// Kawamata waits for it to rise then fall in order to change the display in between, which he verified on a PC-8001
+/// Kawamata waits for it to rise then fall in order to change the display in between, which was verified on a PC-8001
 /// (あなたの知らないN-BASICの真実, VSYNCに同期する).
 #[ignore]
 #[test]

@@ -1,4 +1,4 @@
-//! Tests of the picture, for which 1 dot is a character of text.
+//! Tests of the picture, whose dots are compared as text, with one character for each.
 
 use super::*;
 use hacchi::monitor::Monitor;
@@ -225,8 +225,9 @@ fn monochrome_levels() {
     }
 }
 
-/// The character clock restarts from the horizontal retrace while it synchronizes with the CRT controller. The characters
-/// at odd positions are therefore the visible ones with 40 columns if that interval lasts for an odd number of characters.
+/// The character clock restarts from the horizontal retrace while it synchronizes with the CRT controller. The
+/// characters at odd positions are therefore the visible ones with 40 columns if that interval lasts for an odd number
+/// of characters.
 #[test]
 fn odd_horizontal_retrace() {
     let mut format = FORMAT_25_ROWS;

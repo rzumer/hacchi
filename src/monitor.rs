@@ -30,7 +30,7 @@
 /// 25 rows, and those of 40 columns are 1 dot to the left of those of 80 columns.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Monitor {
-    /// The colors of the picture, from left to right, then from top to bottom
+    /// The colors of the picture, from left to right, then from top to bottom.
     picture: Vec<u8>,
     hsync: bool,
     vsync: bool,
@@ -49,7 +49,8 @@ pub struct Monitor {
 
     /// The number of lines displayed since the beginning of the vertical retrace.
     line: usize,
-    /// The number of dots since the beginning of the vertical retrace, which is the position of the vertical oscillator.
+    /// The number of dots since the beginning of the vertical retrace, which is the position of the vertical
+    /// oscillator.
     frame_dots: u32,
 }
 
@@ -80,7 +81,7 @@ impl Monitor {
     const LEFT: usize = 134;
     const TOP: usize = 31;
 
-    /// The frequency of dots in Hz.
+    /// The frequency of the dot clock in Hz.
     const DOT_FREQUENCY: f64 = 4.0 * 315_000_000.0 / 88.0;
 
     /// The frequency of the horizontal oscillator when it is left to itself, in Hz. NEC specifies its color monitors
@@ -367,7 +368,7 @@ mod tests {
         display_frames(&mut monitor, LOCK_FRAMES, FRAME_LINES);
         let mut tops = vec![];
         for _ in 0..6 {
-            // Only the first line after VSYNC has a white dot.
+            // Only one line has a white dot, near the top of the picture.
             for line in 0..lines {
                 let mut colors = vec![0; LINE_DOTS];
                 colors[MARK] = if line == 40 { 7 } else { 0 };

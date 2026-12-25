@@ -4,6 +4,11 @@
 //! IC60 at pin 6 is QD rather than QB, that of IC71 at pin 14 is the complement of 4Q, pin 1 of IC65 is its clock
 //! instead of a second clear input, and pin 9 of IC89 is its clear input instead of a clock.
 //!
+//! The signals have the timing that NEC gives for the PC-8001mkII (PC-8001mkII User's Manual, p. 13-4). HSYNC lasts for
+//! 4.47 µs (64 dots), VSYNC for 0.5 ms (8 lines), a line for 62.6 µs (896 dots), and its text for 44.7 µs (640 dots).
+//! NEC gives 16.2 ms for a frame, which lies between the frames of N-BASIC with 25 rows (256 lines, 16.0 ms) and with
+//! 20 rows (260 lines, 16.3 ms).
+//!
 //! The monochrome video output carries the same picture as the color outputs, with a shade of gray for each color:
 //! see [`monochrome_voltage`].
 
@@ -21,7 +26,8 @@ pub const CHARACTER_ROM_SIZE: usize = 0x800;
 /// It is that of a divider: R38 (240 Ω) to 5 V and R37 (430 Ω) to ground, according to the parts list. Open-collector
 /// buffers lower it through one more resistor to ground for each color that is off (IC50): R40 (160 Ω) for green, R42
 /// (390 Ω) for red and R41 (820 Ω) for blue. Another one does so through R39 (200 Ω) when all three are off (IC41),
-/// which sets black apart from blue. The synchronization signals pull the divider to ground, below black.
+/// which sets black apart from blue. The synchronization signals pull the divider to ground, below black. An exclusive
+/// OR combines them (IC34), so HSYNC is inverted during VSYNC.
 ///
 /// This gives 3.21 V for white and 0.97 V for black. The buffers are taken to reach ground, whereas real ones stay a
 /// few tenths of a volt above it. This raises the voltage of black, by 0.14 V if they stay 0.2 V above ground, but it
@@ -73,9 +79,9 @@ fn double_bits(bits: u8) -> u16 {
 pub(super) struct Settings {
     /// 80/40, which selects the width of characters.
     pub has_80_columns: bool,
-    /// COLOR, which selects the source of the color and general purpose attributes.
+    /// /COLOR, which selects the source of the color and general purpose attributes.
     pub has_color: bool,
-    /// /CLDS, which lets the character clock synchronize with the CRT controller.
+    /// /CLDS, which lets the character clock synchronize with the CRT controller while it is high.
     pub is_synchronizing: bool,
 }
 
@@ -101,28 +107,28 @@ pub(super) struct Video {
     characters: [u8; CHARACTER_ROM_SIZE],
     settings: Settings,
 
-    /// The number of dots that have elapsed since the last edge of the character clock, which is bits 0-2 of the counter
-    /// that generates it (IC65).
+    /// The number of dots that have elapsed since the last edge of the character clock, which is bits 0-2 of the
+    /// counter that generates it (IC65).
     elapsed_dots: u8,
     /// The number of dots that were sent to the monitor since then. Nothing else depends on them, so this is only done
-    /// once the character is over, or when the settings change.
+    /// once the character is over, or before their colors change.
     displayed_dots: u8,
     /// Whether this is the second half of a wide character (bit 3 of IC65).
     is_second_half: bool,
-    /// Whether a horizontal retrace was in progress on the last edge of the character clock, if the counter synchronizes
-    /// with it (IC64).
+    /// Whether a horizontal retrace was in progress on the last edge of the character clock, if the counter
+    /// synchronizes with it (IC64).
     is_synchronized: bool,
     /// The number of dots that the counter has yet to miss while it is held in reset by the synchronization.
     missed_dots: u8,
 
     /// The line displayed within the row (IC71).
     line: u8,
-    /// The shift register (IC89), with its output in bit 8. It shifts right after being loaded, so that the first dot
-    /// appears on the same edge.
+    /// The shift register (IC89), with its output in bit 8. Its first shift comes immediately after it is loaded, so
+    /// that the first dot appears on the same edge.
     shifter: u16,
     latches: Latches,
 
-    /// The number of characters since the beginning of the horizontal retrace (IC66).
+    /// The number of character clocks since the beginning of the horizontal retrace (IC66).
     retrace_characters: u8,
     /// Whether the latches already held HRTC on the last edge of the character clock, which lets this counter run.
     is_retrace_counted: bool,
@@ -162,8 +168,8 @@ impl Video {
         }
     }
 
-    /// Returns whether the vertical retrace has reached the latches, which is when the last character that the CRT
-    /// controller outputs before it has been displayed.
+    /// Returns whether the vertical retrace has reached the latches. This happens once the last character that precedes
+    /// the retrace has been displayed.
     pub fn is_vertical_retrace(&self) -> bool {
         self.latches.vrtc
     }
@@ -187,8 +193,8 @@ impl Video {
 
     /// Advances by a number of dots, along with the CRT controller at the end of each character.
     ///
-    /// The oscillator sets the frequency of dots in the mode with 80 columns. They last twice as long with 40 columns,
-    /// but always count as narrow ones here. The PCG-8100, if there is one, takes the place of the character generator.
+    /// The oscillator is the dot clock of the mode with 80 columns. Dots last twice as long with 40 columns, but always
+    /// count as narrow ones here. A PCG-8100 or PCG-8200, if there is one, takes the place of the character generator.
     /// The graphics are those of a PC-8001mkII.
     pub fn advance(
         &mut self,
@@ -242,8 +248,8 @@ impl Video {
         self.displayed_dots = end;
     }
 
-    /// Returns the dots that the shift register outputs up to the given position, with one in each byte from the lowest,
-    /// and the number of times that it shifts. The bytes that follow those of the dots are meaningless.
+    /// Returns the dots that the shift register outputs up to the given position, with one in each byte from the
+    /// lowest, and the number of times that it shifts. The bytes that follow those of the dots are meaningless.
     fn next_dots(&self, end: u8) -> (u64, u8) {
         let start = self.displayed_dots;
         let (bits, shifts) = if self.settings.has_80_columns {
@@ -285,7 +291,8 @@ impl Video {
         }
     }
 
-    /// Returns the vertical synchronization signal, which lasts for 8 lines after the first 16 of the vertical retrace.
+    /// Returns the vertical synchronization signal, which lasts for 8 lines from the end of the 16th horizontal retrace
+    /// of the vertical one (IC60).
     fn vsync(&self) -> bool {
         self.retrace_lines & 0b0011_1000 == 0b0001_0000
     }
@@ -332,16 +339,17 @@ impl Video {
 
     /// Counts the characters of the horizontal retrace, on an edge of the character clock.
     ///
-    /// The counter is held in reset until the latches hold HRTC. With 80 columns, they change on an edge of the character
-    /// clock, and release the counter about 30 ns after its clock given the typical delays of the chips in between, so
-    /// that edge does not count. With 40 columns, they change a dot earlier, but through a clock that two inverters
-    /// delay, which releases the counter about 15 ns before the next edge. A 74LS393 is only guaranteed to count from
-    /// 25 ns, and the chips in between slow down as they warm up, so real machines may go either way.
+    /// The counter is held in reset until the latches hold HRTC. With 80 columns, they change on an edge of the
+    /// character clock, and release the counter about 30 ns after its clock given the typical delays of the chips in
+    /// between, so that edge does not count. With 40 columns, they change a dot earlier, but through a clock that two
+    /// inverters delay, which releases the counter about 15 ns before the next edge. A 74LS393 is only guaranteed to
+    /// count from 25 ns, and the chips in between slow down as they warm up, so real machines may go either way.
     ///
     /// The edge does not count here either, which puts the picture 1 dot to the left of the one with 80 columns. If it
     /// did, HSYNC would start a character earlier, and the picture would be 7 dots to the right. The author of the j80
-    /// emulator reports both on real machines, as a picture that either hardly moves between the two modes or moves by
-    /// nearly a character of 80 columns (<http://upd780c1.g1.xrea.com/pc-8001/note.html>, release 6.45).
+    /// emulator saw the picture either hardly move between the two modes or move by nearly a character of 80 columns,
+    /// but attributes this to the monitor and does not say in which direction it moves
+    /// (<http://upd780c1.g1.xrea.com/pc-8001/note.html>, release 6.45).
     fn count_retrace_character(&mut self, crtc: &crtc::Outputs) {
         if self.latches.hrtc && self.is_retrace_counted {
             self.set_retrace_characters(self.retrace_characters.wrapping_add(1));
@@ -356,8 +364,8 @@ impl Video {
 
     /// Updates the counter of characters, which starts HSYNC at the 10th one.
     ///
-    /// The signal is a flip-flop, whose clock is the end of a condition on the outputs of the counter. Therefore, it also
-    /// starts if the counter is cleared at the 8th or 9th character.
+    /// The signal is a flip-flop, whose clock is the end of a condition on the outputs of the counter. Therefore, it
+    /// also starts if the counter is cleared at the 8th or 9th character.
     fn set_retrace_characters(&mut self, count: u8) {
         let is_preceding_hsync = |count: u8| count & 0b0001_1010 == 0b0000_1000;
         self.hsync |= is_preceding_hsync(self.retrace_characters) && !is_preceding_hsync(count);
@@ -368,9 +376,9 @@ impl Video {
     ///
     /// A flip-flop notices the retrace on an edge of the character clock, and another one turns it into a short pulse
     /// (IC64). Given the typical delays of these chips, the pulse reaches the counter about a dot after that edge, when
-    /// its value is still 0, and holds it there for 45 ns or so. The counter therefore misses a dot, which makes the line
-    /// a dot longer for as long as the synchronization is on. Slower chips could make it miss a second one. N-BASIC only
-    /// turns it on twice for about 28 ms when it starts.
+    /// its value is still 0, and holds it there for 45 ns or so. The counter therefore misses a dot, which makes the
+    /// line a dot longer for as long as the synchronization is on. Slower chips could make it miss a second one.
+    /// N-BASIC only turns it on twice for about 28 ms when it starts.
     ///
     /// The pulse also clears the upper bit of the counter, which determines the characters that are displayed with 40
     /// columns: those in even positions, as long as the horizontal retrace lasts for an even number of characters.
