@@ -486,8 +486,9 @@ impl Emulator {
         }
     }
 
-    /// Restores the state of the machine from a file. The peripherals that the state has are connected, and the serial
-    /// ports have its rates.
+    /// Restores the state of the machine from a file. The printers and the plotter that the state has are connected,
+    /// and the serial ports have its rates. A disk unit must be connected already if the state has one, as its firmware
+    /// is not in the state.
     pub fn load_state(&mut self, path: &Path) {
         let Some(machine) = &mut self.machine else {
             self.errors.push("A state can only be loaded once the ROM images are open.".into());
