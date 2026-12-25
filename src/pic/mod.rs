@@ -33,9 +33,9 @@
 //!
 //! NEC's text says that SGS low disables the comparison (p. 557), and Intel's does not say which level does (p. 5-155).
 //! In both diagrams, it is the high level, through the inverting input and output of the current status register.
-//! 月刊マイコン says the same of the PC-8011 (June 1981, p. 123), whose data bits go straight to B0 to B2 and SGS as in
-//! Intel's typical circuits (p. 5-157 and 5-158). NEC's text also requires ELR to be low for an interrupt (p. 556),
-//! which neither diagram does.
+//! 月刊マイコン says the same of the PC-8011 (June 1981, p. 122 and 123), whose data bits go straight to B0 to B2 and SGS
+//! as in Intel's typical circuits (p. 5-157 and 5-158). NEC's text also requires ELR to be low for an interrupt
+//! (p. 556), whereas in both diagrams it only enables A0 to A2, as Intel's text says (p. 5-156).
 //!
 //! The chip has no reset input, so its state is unknown at power-on. It is taken to have its interrupts disabled until
 //! software writes its current status.
