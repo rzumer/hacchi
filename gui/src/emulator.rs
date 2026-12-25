@@ -693,54 +693,57 @@ impl Emulator {
             self.lamp_levels =
                 machine.pc8001.disk_unit().map(Pc8031::take_lamp_levels).unwrap_or_default();
         }
-        // The speaker keeps what it has played, which has to be taken from it whether it is heard or not.
+        self.play_sound();
+        self.update_serial_ports();
+        Some(is_updated)
+    }
+
+    /// Plays the sound that the machine and its peripherals have made since the last call. The speed of the machine
+    /// then follows the clock of the output device.
+    fn play_sound(&mut self) {
+        let Some(machine) = &mut self.machine else { return };
+        // The speakers keep what they have played, and the disk unit its step pulses. All of them have to be taken,
+        // whether they are heard or not.
         let mut samples = machine.pc8001.speaker().take_samples();
-        // The same goes for the speakers of a PCG-8100 or a PCG-8200 and of the cassette recorder, and for the disk unit
-        // and its step pulses.
         let pcg_samples =
             machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
         let tape_samples = machine.pc8001.recorder_speaker().take_samples();
         let pulses = machine.pc8001.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
+
+        let level = |percent: u8| f32::from(percent) / 100.0;
         if let (Some(sounds), Some(unit)) = (&mut self.drive_sounds, machine.pc8001.disk_unit()) {
             if self.is_muted || self.drive_volume == 0 {
                 sounds.skip(unit);
             } else {
-                let volume = f32::from(self.drive_volume) / 100.0;
-                sounds.add(unit, &pulses, volume, &mut samples);
+                sounds.add(unit, &pulses, level(self.drive_volume), &mut samples);
             }
         }
         machine.speed = 1.0;
-        if let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) {
-            let pcg_volume = f32::from(self.pcg_volume) / 100.0;
-            for (sample, pcg_sample) in samples.iter_mut().zip(pcg_samples) {
-                *sample += pcg_volume * pcg_sample;
-            }
-            if self.printer_volume > 0 {
-                let volume = f32::from(self.printer_volume) / 100.0;
-                for (port, sound) in
-                    PrinterPort::ALL.into_iter().zip(self.printer_sounds.iter_mut().flatten())
-                {
-                    if let Some(printer) = machine.printer(port) {
-                        sound.add(printer, volume, &mut samples);
-                    }
-                }
-            }
-            if self.tape_volume > 0 {
-                // An ordinary recorder is silent while its earphone output is connected to the machine, but the data
-                // recorders of NEC play the tape at the same time (PC-8001mkII User's Manual, p. 2-5). Its signal is
-                // rounded by the output circuit of the machine when it is recorded.
-                let volume = f32::from(self.tape_volume) / 100.0;
-                let period = 1.0 / f64::from(audio.sample_rate());
-                let share = 1.0 - (-period / OUTPUT_TIME_CONSTANT).exp() as f32;
-                for (sample, tape_sample) in samples.iter_mut().zip(tape_samples) {
-                    self.last_tape_sample += share * (tape_sample - self.last_tape_sample);
-                    *sample += volume * self.last_tape_sample;
-                }
-            }
-            machine.speed = audio.play(&samples, self.is_turbo);
+        let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) else { return };
+        for (sample, pcg_sample) in samples.iter_mut().zip(pcg_samples) {
+            *sample += level(self.pcg_volume) * pcg_sample;
         }
-        self.update_serial_ports();
-        Some(is_updated)
+        if self.printer_volume > 0 {
+            for (port, sound) in
+                PrinterPort::ALL.into_iter().zip(self.printer_sounds.iter_mut().flatten())
+            {
+                if let Some(printer) = machine.printer(port) {
+                    sound.add(printer, level(self.printer_volume), &mut samples);
+                }
+            }
+        }
+        if self.tape_volume > 0 {
+            // An ordinary recorder is silent while its earphone output is connected to the machine, but the data
+            // recorders of NEC play the tape at the same time (PC-8001mkII User's Manual, p. 2-5). Its signal is
+            // rounded by the output circuit of the machine when it is recorded.
+            let period = 1.0 / f64::from(audio.sample_rate());
+            let share = 1.0 - (-period / OUTPUT_TIME_CONSTANT).exp() as f32;
+            for (sample, tape_sample) in samples.iter_mut().zip(tape_samples) {
+                self.last_tape_sample += share * (tape_sample - self.last_tape_sample);
+                *sample += level(self.tape_volume) * self.last_tape_sample;
+            }
+        }
+        machine.speed = audio.play(&samples, self.is_turbo);
     }
 
     /// Returns when the machine has to run again, or `None` if there is none or if it is paused.
