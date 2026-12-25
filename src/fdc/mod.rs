@@ -46,9 +46,9 @@
 //! - The VCO Sync output, which blanks out the write splices for the data separator, for 24 bytes after an ID field in
 //!   MFM and 12 in FM, and after a data field for as many bytes as GPL gives (Application Note 8, fig. 7 and p. 16). A
 //!   real controller misses the address marks in these bytes, so that a track read with a GPL of C0 skips sectors
-//!   (roudoudou, episode 5). Only Format uses GPL here, because [`crate::disk::Track::new`] lays out a Gap 3 of 51
-//!   bytes at most. NEC suggests a GPL of 80 to C8 for MFM sectors of 1024 bytes or more (1984, p. 6-11), with which
-//!   reads of such tracks would miss sectors that they find on a real disk.
+//!   (roudoudou, episode 5). Only Format uses GPL here, because images in the D88 and IMD formats do not have the
+//!   length of Gap 3. The one that [`crate::disk::Track::new`] lays out can be shorter than on the original disk, so
+//!   that reads would miss sectors that they find there.
 //! - The time that the controller skips after an index pulse, with VCO Sync inactive, about 1.2 ms at 4 MHz (NEC, 1987
 //!   Microcomputer Products Data Book, Vol. 2, p. 6-54; トランジスタ技術 SPECIAL No.11, 1988, p. 66). It misses the
 //!   sectors that begin in the first 37 bytes or so of a track in MFM, in which Format records a gap.

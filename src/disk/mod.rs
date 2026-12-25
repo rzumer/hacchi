@@ -8,7 +8,7 @@
 //!
 //! Disk images in the D88 format ([`d88`]) only hold the fields that a controller reads from each sector. Their tracks
 //! are laid out again here with the format of IBM's System 34, which NEC's µPD765A writes in MFM (1984 Microcomputer
-//! Catalog, p. 6-13), and the gaps that the firmware of the PC-8031-2W formats disks with.
+//! Catalog, p. 6-13), and the gaps that NEC and the firmware of the PC-8031-2W use on disks of 5¼ inch.
 
 mod cells;
 pub mod d88;
@@ -170,8 +170,8 @@ struct Gaps {
     first: usize,
     /// The gap between the ID and data fields of a sector (Gap 2).
     id: usize,
-    /// The gap after the data field of a sector (Gap 3).
-    data: usize,
+    /// The gap after a sector, by its size code from 0 to 4 (Gap 3).
+    data: [usize; 5],
     /// The bytes of zeros (MFM) or ones (FM) before an address mark.
     sync: usize,
     /// The byte that fills the gaps.
@@ -179,12 +179,20 @@ struct Gaps {
 }
 
 impl Gaps {
-    /// Returns the gaps of the µPD765A (1984 Microcomputer Catalog, p. 6-13), with the Gap 3 that the firmware of
-    /// the PC-8031-2W writes, 51 bytes in MFM (its Format routine at 01E7). FM tracks take half as much in every gap.
+    /// Returns the gaps of the µPD765A (1984 Microcomputer Catalog, p. 6-13). Gap 3 is the one that NEC gives for disks
+    /// of 5¼ inch (p. 6-11), except for sectors of 256 bytes in MFM, between which the firmware of the PC-8031-2W
+    /// writes 51 bytes (its Format routine at 01E7). NEC gives none for sectors of 128 bytes in MFM, for which this one
+    /// is assumed too.
     fn new(density: Density) -> Self {
         match density {
-            Density::Mfm => Gaps { index: 80, first: 50, id: 22, data: 51, sync: 12, filler: 0x4E },
-            Density::Fm => Gaps { index: 40, first: 26, id: 11, data: 27, sync: 6, filler: 0xFF },
+            Density::Mfm => {
+                let data = [51, 51, 80, 240, 255];
+                Gaps { index: 80, first: 50, id: 22, data, sync: 12, filler: 0x4E }
+            }
+            Density::Fm => {
+                let data = [25, 48, 135, 255, 255];
+                Gaps { index: 40, first: 26, id: 11, data, sync: 6, filler: 0xFF }
+            }
         }
     }
 }
@@ -192,24 +200,21 @@ impl Gaps {
 impl Track {
     /// Lays out a track with the given sectors, in their order.
     ///
-    /// When they do not fit in one revolution, Gap 3 is shortened down to nothing, and what does not fit after that is
+    /// Gap 3 is at most an equal share of the room on the track, down to nothing, and what does not fit after that is
     /// left out. Disk images do not tell where the sectors are, so tracks that only work with sectors that overlap, as
     /// some copy protections have, are not laid out as they are on the original disks.
     pub fn new(density: Density, sectors: &[Sector]) -> Self {
-        let mut gaps = Gaps::new(density);
+        let gaps = Gaps::new(density);
         let length = density.track_length();
-        let sector_length = |sector: &Sector, gaps: &Gaps| {
-            let data = sector.data.as_ref().map_or(0, |(data, _)| gaps.sync + 4 + data.len() + 2);
-            gaps.sync + 4 + 4 + 2 + gaps.id + data + gaps.data
+        let mark = if density == Density::Mfm { 4 } else { 1 };
+        let sector_length = |sector: &Sector| {
+            let data =
+                sector.data.as_ref().map_or(0, |(data, _)| gaps.sync + mark + data.len() + 2);
+            gaps.sync + mark + 4 + 2 + gaps.id + data
         };
-        let fixed = gaps.index + gaps.sync + 4 + gaps.first;
-        let total = |gaps: &Gaps| {
-            fixed + sectors.iter().map(|sector| sector_length(sector, gaps)).sum::<usize>()
-        };
-        if total(&gaps) > length && !sectors.is_empty() {
-            let excess = total(&gaps) - length;
-            gaps.data = gaps.data.saturating_sub(excess.div_ceil(sectors.len()));
-        }
+        let start = gaps.index + gaps.sync + mark + gaps.first;
+        let room = length.saturating_sub(start + sectors.iter().map(sector_length).sum::<usize>());
+        let share = room / sectors.len().max(1);
 
         let cells = Vec::with_capacity(length * BYTE_CELLS / 8);
         let mut track = Track { density, cells, length: 0, weak_cells: Vec::new() };
@@ -233,7 +238,8 @@ impl Track {
                 let mark = if sector.is_deleted { mark::DELETED_DATA } else { mark::DATA };
                 track.field(mark, data, *has_error);
             }
-            track.gap(gaps.data, gaps.filler);
+            let gap = gaps.data[usize::from(sector.id.n.min(4))];
+            track.gap(gap.min(share), gaps.filler);
         }
         track.gap(length.saturating_sub(track.length / BYTE_CELLS), gaps.filler);
         track.cells.truncate(length * BYTE_CELLS / 8);
