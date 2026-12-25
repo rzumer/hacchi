@@ -580,14 +580,14 @@ fn read_track() {
         let expected: Vec<u8> =
             sectors.iter().cycle().take(eot.into()).flat_map(|sector| [sector.id.r; 512]).collect();
         assert_eq!(expected, system.read_execution(None));
-        let result = system.result();
-        assert_eq!([0x40, 0x84], result[..2]);
-        assert_eq!([0, 0, eot, 2], result[3..]);
+        // The second sector is deleted.
+        let st2 = if eot == 1 { 0x00 } else { 0x40 };
+        assert_eq!(vec![0x40, 0x84, st2, 0, 0, eot, 2], system.result());
     }
     // The sectors that SK skips count too (read_track_sk).
     system.command(&[0x62, 0x00, 0, 0, 0xC1, 2, 9, 0x2A, 0xFF]);
     assert_eq!(5 * 512, system.read_execution(None).len());
-    assert_eq!(9, system.result()[5]);
+    assert_eq!(vec![0x40, 0x84, 0x40, 0, 0, 9, 2], system.result());
     // TC ends the command after its sector.
     system.command(&[0x42, 0x00, 0, 0, 0xC1, 2, 9, 0x2A, 0xFF]);
     assert_eq!([0xC1; 512], *system.read_execution(Some(512)));
@@ -601,18 +601,27 @@ fn read_track() {
     assert_eq!(vec![0x40, 0xA0, 0x20, 0, 0, 3, 1], system.result());
 }
 
-/// A deleted sector ends Read Data with CM after it, or is skipped with SK.
+/// A sector with the other data address mark sets CM. It ends Read Data and Read Deleted Data after it, or is skipped
+/// with SK (Intel, 82077 data sheet, 1988, tables 5-4 and 5-5).
 #[test]
 fn deleted_data() {
     let mut system = System::new();
     system.ready();
-    system.command(&[0x46, 0x00, 0, 0, 9, 1, 10, 0x20, 0xFF]);
-    assert_eq!(data(0, 0, 9), system.read_execution(None));
-    assert_eq!(vec![0x00, 0x00, 0x40, 0, 0, 9, 1], system.result());
+    let sector = |r| data(0, 0, r);
+    for (command, r, bytes, result) in [
+        (0x46, 9, sector(9), [0x00, 0x00, 0x40, 0, 0, 9, 1]),
+        (0x4C, 8, sector(8), [0x00, 0x00, 0x40, 0, 0, 8, 1]),
+        (0x66, 8, [sector(8), sector(10)].concat(), [0x40, 0x80, 0x40, 0, 0, 10, 1]),
+        (0x6C, 8, sector(9), [0x40, 0x80, 0x40, 0, 0, 10, 1]),
+    ] {
+        system.command(&[command, 0x00, 0, 0, r, 1, 10, 0x20, 0xFF]);
+        assert_eq!(bytes, system.read_execution(None));
+        assert_eq!(result, *system.result());
+    }
 
-    system.command(&[0x66, 0x00, 0, 0, 8, 1, 10, 0x20, 0xFF]);
-    assert_eq!([data(0, 0, 8), data(0, 0, 10)].concat(), system.read_execution(None));
-    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 10, 1], system.result());
+    // An overrun keeps CM (Kevin Thacker, `fdc_read`, d_ov_dd).
+    system.command(&[0x46, 0x00, 0, 0, 9, 1, 9, 0x20, 0xFF]);
+    assert_eq!(vec![0x40, 0x10, 0x40, 0, 0, 9, 1], system.result());
 }
 
 #[test]
