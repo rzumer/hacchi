@@ -9,19 +9,14 @@
 //! (堀口勉 of NEC, "PC-8001用拡張ユニットPC-8012の概要と使い方", インターフェース, September 1980, pp. 134-135, read in
 //! the excerpts of the National Diet Library).
 //!
-//! The bit is 0 to enable it, and 1 to give the ROM back, according to the list of ports on Enri's page on the PC-8001.
-//! The page on the PC-8012 has it the other way round, but two programs agree with the list, as they write 1 to port
-//! E7 and go on with the ROM in place: the loader of NEC's CP/M 2.2 for the PC-8001A, and one that copies N-BASIC to
-//! the RAM of a PC-8012-02 (パソコンPCシリーズ 8001・6001 ハンドブック, p. 77). The PROM gives way to the RAM of a card,
-//! whose ROMKILL signal turns it off (Enri). The following is assumed:
-//! - Power-on and a reset enable the PROM if its socket has one. According to the magazine, a switch chooses the mode
-//!   then. It is taken to be the jumper CN2, which Enri relates to the PROM, as the board has no other switch, and its
-//!   other jumpers concern interrupts (see [`super::interrupts`]). A PC-8012A with an empty socket and CN2 on pins 1
-//!   and 2 starts N-BASIC, so that this position leaves the PROM disabled
-//!   (<https://forum.vcfed.org/index.php?threads/searching-for-nec-pc-8001a-software-hardware.36037/>, post 16). Its
-//!   other position, on pins 2 and 3, is then the one that enables the PROM. Enri's page on the PC-8012 has this the
-//!   other way round as well. The jumper is taken to be set for what the socket holds, as a PROM at the address where
-//!   the CPU starts is there to start the machine.
+//! The bit is 0 to enable it, and 1 to give the ROM back, as the listing of a program for the PC-8012 says
+//! (インターフェース, July 1981, frame 95 at the same library, read in its excerpts). The loader of NEC's CP/M 2.2 for the
+//! PC-8001A writes 1 as well. Enri's page on the PC-8001 agrees, unlike the one on the PC-8012. The PROM gives way to
+//! the RAM of a card, whose ROMKILL signal turns it off (Enri).
+//!
+//! Jumper CN2 chooses whether power-on and a reset select the ROM, on pins 1 and 2, or the PROM, on pins 2 and 3 (堀口,
+//! pp. 132-133). The following is assumed:
+//! - CN2 is set for what the socket holds, as a PROM at the address where the CPU starts is there to start the machine.
 //! - The bus floats at 0800-1FFF while the PROM is enabled, as the memory map of the magazine has the PROM at 0000-07FF
 //!   only. No source says whether it repeats up to 1FFF.
 //!

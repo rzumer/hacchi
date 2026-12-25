@@ -23,8 +23,8 @@
 //! and 42 (17A1). Versions 1.01 and 1.02 meant to do so, but compare the first byte twice, and never call it.
 //!
 //! The serial and parallel ports are those of the manual (chapters 3 and 4):
-//! - Two µPD8251C, at ports C0 and C1 for the first channel and C2 and C3 for the second, which 月刊マイコン shows
-//!   decoded from the whole lower byte (June 1981, p. 82, figure 1). Switch SW2 gives each channel a clock for
+//! - Two µPD8251C, at ports C0 and C1 for the first channel and C2 and C3 for the second. 月刊マイコン gives
+//!   these addresses with all 8 bits (June 1981, p. 82, figure 1). Switch SW2 gives each channel a clock for
 //!   transmission and reception at one of 5 rates, 4800 to 300 baud with a factor of 16 (tables 3-3 and 3-4). The clock
 //!   for 4800 baud has the frequency of SCLOCK, 76.8 kHz, and the others are taken to come from a binary counter of its
 //!   periods. The connector has TxD, RxD, RTS, CTS, DSR and DTR (月刊マイコン, p. 82, table 1), and no clock, so that
