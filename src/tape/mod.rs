@@ -175,7 +175,8 @@ impl Tape {
     ///
     /// Both rates have the same tones, so nothing but the bytes tells them apart. Those at 1200 baud soon lack a stop
     /// bit when they are read at 600 baud, and the other way around. A series of bytes is therefore at 1200 baud if it
-    /// goes on for longer at this rate.
+    /// goes on for longer at this rate. If it is too short to be sure of that, its tones are returned instead, which
+    /// describe its signal as well.
     fn areas(&self) -> Vec<Area> {
         const COUNTER_PERIOD: u64 = Tape::TICK / 16;
         const BIT_CLOCKS: usize = 2 * Tape::BIT_TICKS;
@@ -207,12 +208,15 @@ impl Tape {
 
         let mut areas = vec![];
         let mut position = 0;
+        // Bytes are only read from this position on. It is past the first cycle and past each series of unknown rate.
+        let mut data_start = 1;
         while position < tones.len() {
             let tone = tones[position];
             // A byte begins with a start bit once a 1 is received. This is still the case after silence that follows the
             // tone of a 1. Each bit is read in its middle, and the first stop bit must be a 1.
-            let is_start =
-                tone == Some(false) && position > 0 && (data[position - 1] || data[position]);
+            let mut is_start = position >= data_start
+                && tone == Some(false)
+                && (data[position - 1] || data[position]);
             let delay = data[position..].iter().take_while(|is_mark| **is_mark).count();
             let middle = |bit: usize| position + delay + bit * BIT_CLOCKS + BIT_CLOCKS / 2;
             let is_mark = |bit: usize| data.get(middle(bit)) == Some(&true);
@@ -222,10 +226,14 @@ impl Tape {
                 let (bytes, end) = read_series(&tones, &data, position, FAST_BIT_CLOCKS);
                 // The last byte does not count, as it can be made of the end of one at 600 baud and of the tone after
                 // it.
-                if bytes.len() >= MIN_FAST_BYTES && end > slow_end + 11 * FAST_BIT_CLOCKS {
-                    areas.push(Area::FastData(bytes));
-                    position = end;
-                    continue;
+                if end > slow_end + 11 * FAST_BIT_CLOCKS {
+                    if bytes.len() >= MIN_FAST_BYTES {
+                        areas.push(Area::FastData(bytes));
+                        position = end;
+                        continue;
+                    }
+                    is_start = false;
+                    data_start = end;
                 }
             }
             if is_start && !is_mark(0) && is_mark(9) {
