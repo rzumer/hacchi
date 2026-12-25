@@ -13,9 +13,35 @@ fn sectors(cylinder: u8, head: u8) -> Vec<Sector> {
         .collect()
 }
 
+/// Returns sectors of 128 << n bytes, numbered from 1.
+fn numbered_sectors(density: Density, count: u8, n: u8) -> Vec<Sector> {
+    (1..=count)
+        .map(|r| Sector {
+            id: Id { c: 0, h: 0, r, n },
+            density,
+            is_deleted: false,
+            has_id_error: false,
+            data: Some((vec![r; 128 << n], false)),
+        })
+        .collect()
+}
+
 /// Returns the bytes of a track, from the first cell on.
 fn bytes(track: &Track) -> Vec<TrackByte> {
     (0..track.length()).step_by(16).map(|position| track.read(position)).collect()
+}
+
+/// Returns the positions of the ID address marks of a track, in cells.
+fn id_marks(track: &Track) -> Vec<usize> {
+    let mark = |value| TrackByte { value, is_mark: true };
+    let is_id = |&position: &usize| match track.density {
+        Density::Mfm => {
+            let bytes = [0, 16, 32].map(|offset| track.read(position + offset));
+            bytes == [mark(0xA1); 3] && track.read(position + 48).value == 0xFE
+        }
+        Density::Fm => track.read(position) == mark(0xFE),
+    };
+    (0..track.length()).filter(is_id).collect()
 }
 
 /// Returns a track with another number of bytes, whose last gap is cut short or goes on.
@@ -62,42 +88,42 @@ fn errors_and_marks() {
     assert_eq!(sectors, track.sectors());
 }
 
+/// 16 sectors of 128 bytes take 2976 bytes in FM, where an address mark is a single byte. They follow 73 bytes of gaps
+/// and the index address mark.
 #[test]
 fn fm_track() {
-    let sectors: Vec<Sector> = (1..=8)
-        .map(|r| Sector {
-            id: Id { c: 0, h: 0, r, n: 1 },
-            density: Density::Fm,
-            is_deleted: false,
-            has_id_error: false,
-            data: Some((vec![r; 256], false)),
-        })
-        .collect();
+    let sectors = numbered_sectors(Density::Fm, 16, 0);
     let track = Track::new(Density::Fm, &sectors);
     assert_eq!(3125 * 16, track.length());
     assert_eq!(sectors, track.sectors());
+    let ids: Vec<_> = (0..16).map(|sector| (73 + sector * 186 + 6) * 16).collect();
+    assert_eq!(ids, id_marks(&track));
 }
 
 /// The fields of a track can start at any cell. A sector that contains others is read with its own alignment.
 #[test]
 fn alignment() {
-    // The first sector has 1024 bytes, up to the fourth one. A sector takes 369 bytes from its sync bytes, and the
-    // first one follows 146 bytes.
+    // The first sector has 1024 bytes, up to the fourth one.
     let mut sectors = sectors(0, 0);
     sectors[0].id.n = 3;
-    let mut cells = cells(&Track::new(Density::Mfm, &sectors));
+    let track = Track::new(Density::Mfm, &sectors);
+    let ids = id_marks(&track);
+    let mut cells = cells(&track);
     // The third sector is a bit late, and the data field of the last one is 5 cells early.
-    cells.splice((146 + 15 * 369 + 30) * 16..(146 + 15 * 369 + 30) * 16 + 5, []);
-    cells.splice((146 + 2 * 369) * 16..(146 + 2 * 369) * 16, [true, false]);
+    let gap = ids[15] + 18 * 16;
+    cells.splice(gap..gap + 5, []);
+    let sync = ids[2] - 12 * 16;
+    cells.splice(sync..sync, [true, false]);
     let read = Track::from_cells(Density::Mfm, &cells).sectors();
     assert_eq!(sectors[1..], read[1..]);
 
     let data = &read[0].data.as_ref().unwrap().0;
     let data_of = |sector: usize| &sectors[sector].data.as_ref().unwrap().0;
+    let distance = |sector: usize| (ids[sector] - ids[0]) / 16;
     assert_eq!(data_of(0)[..], data[..256]);
-    assert_eq!(data_of(1)[..], data[369..][..256]);
+    assert_eq!(data_of(1)[..], data[distance(1)..][..256]);
     let shifted = data_of(2).windows(2).map(|bytes| bytes[0] << 7 | bytes[1] >> 1);
-    assert_eq!(shifted.collect::<Vec<_>>(), data[2 * 369 + 1..][..255]);
+    assert_eq!(shifted.collect::<Vec<_>>(), data[distance(2) + 1..][..255]);
 }
 
 /// A D88 image has the whole data of a sector that goes past the index hole.
@@ -116,21 +142,25 @@ fn d88_index_hole() {
     }
 }
 
-/// Gap 3 is shortened when the sectors do not fit otherwise.
+/// The gap after a sector is the one that NEC gives for its size (1984 Microcomputer Catalog, p. 6-11), and that of the
+/// firmware of the PC-8031-2W after 256 bytes in MFM. The sectors share the room that is left if there is less.
 #[test]
-fn long_track() {
-    let sectors: Vec<Sector> = (1..=5)
-        .map(|r| Sector {
-            id: Id { c: 0, h: 0, r, n: 3 },
-            density: Density::Mfm,
-            is_deleted: false,
-            has_id_error: false,
-            data: Some((vec![r; 1024], false)),
-        })
-        .collect();
-    let track = Track::new(Density::Mfm, &sectors);
-    assert_eq!(6250 * 16, track.length());
-    assert_eq!(sectors, track.sectors());
+fn sector_gaps() {
+    // Without its data and its gap, a sector takes 62 bytes in MFM and 33 in FM. The start of the track and 5 sectors
+    // of 1024 bytes leave 674 bytes.
+    for (density, count, n, distance) in [
+        (Density::Mfm, 16, 1, 62 + 256 + 51),
+        (Density::Mfm, 8, 2, 62 + 512 + 80),
+        (Density::Mfm, 4, 3, 62 + 1024 + 240),
+        (Density::Mfm, 5, 3, 62 + 1024 + 134),
+        (Density::Fm, 16, 0, 33 + 128 + 25),
+        (Density::Fm, 8, 1, 33 + 256 + 48),
+        (Density::Fm, 4, 2, 33 + 512 + 135),
+    ] {
+        let ids = id_marks(&Track::new(density, &numbered_sectors(density, count, n)));
+        let distances: Vec<_> = ids.windows(2).map(|ids| ids[1] - ids[0]).collect();
+        assert_eq!(vec![distance * 16; usize::from(count) - 1], distances);
+    }
 }
 
 #[test]
