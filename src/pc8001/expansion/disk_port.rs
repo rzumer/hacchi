@@ -1,7 +1,7 @@
 //! The port of NEC's expansion units for a mini disk unit such as the PC-8031: a µPD8255A at ports FC to FF, whose
-//! ports A, B and C go to the cable of the disk unit (PC-8011B Expansion Unit Reference Manual, p. A-8). The PC-8033
-//! is this port alone, and the PC-8011, PC-8012 and PC-8013 have it as well (NEC catalogues of the PC-8011, PC-8012
-//! and PC-8013).
+//! ports A, B and C go to the cable of the disk unit (PC-8011B Expansion Unit Reference Manual, p. A-8). The PC-8033 is
+//! this port alone, and the PC-8011, PC-8012 and PC-8013 have it as well (NEC catalogs of the PC-8011, PC-8012 and
+//! PC-8013). The PC-8001mkII has it on its board (see [`crate::pc8001::mk2`]).
 //!
 //! The disk unit has its own CPU, which exchanges commands and data with N-BASIC through the 8255, with a handshake on
 //! port C. The cable also passes the RESET signal of the PC-8001 to it.
@@ -18,7 +18,8 @@ const PORTS: u8 = 0xFC;
 /// The 8255 of the port, with the disk unit on its cable, if any.
 ///
 /// The disk unit runs on its own clock, and only affects the PC-8001 through this 8255. The reverse is also true, so it
-/// only has to catch up with the PC-8001 when the latter accesses the 8255 or is reset.
+/// only has to catch up with the PC-8001 during I/O cycles and resets. In modes 1 and 2, where the signals of the disk
+/// unit change the state of the 8255, it does so on every edge.
 #[derive(Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiskPort {
@@ -43,8 +44,8 @@ impl DiskPort {
         self.disk_unit.as_mut().map(Domain::sync)
     }
 
-    /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after it
-    /// and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
+    /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after
+    /// it and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
         let is_accessed = bus.cpu.iorq || previous.cpu.iorq || self.ppi.has_handshake();
         if !is_accessed && !bus.reset && !previous.reset {

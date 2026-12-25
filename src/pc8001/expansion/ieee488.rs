@@ -2,16 +2,18 @@
 //!
 //! The pages of NEC's manual that describe the ports (appendix A) are missing from the only known scan. They come from
 //! the following articles, which agree with each other:
+//! - 月刊マイコン, June 1981, with the ports (p. 127, table 3) and the levels of the interrupts (p. 123, table 2).
 //! - 石井 et al., 水産工学研究所技報 漁船工学 6, March 1985, pp. 71-109, with a block diagram (p. 92). The unit is a
 //!   GS-8011, which runs NEC's PROMs for the interface.
 //! - 木下, インターフェース, April 1981, from p. 146, with the ports, the main parts of the circuit and the switches.
 //! - 宮島, 固体物理 16(4), April 1981, pp. 22-23, with the bits of the control signals.
 //! - 三枝, インターフェース, January 1983, from p. 272, with routines for the same ports.
 //!
-//! Only the first was read in full, and the others in the excerpts that the National Diet Library shows for a search.
+//! Only the first two were read in full, and the others in the excerpts that the National Diet Library shows for a
+//! search.
 //!
 //! The ports are the following. A0 is only connected to the 8255 (石井, p. 92), so each of the last four is repeated at
-//! the next address.
+//! the next address, as 月刊マイコン also has them.
 //!
 //! | Port | Use                                                               |
 //! |------|-------------------------------------------------------------------|
@@ -25,23 +27,25 @@
 //! | DE   | Output that enables the interrupts of ATN (bit 0) and SRQ (bit 1) |
 //!
 //! A bit is 1 when its line is active. The interface behaves as follows:
-//! - The falling edges of ATN and SRQ each set a flip-flop that asks for an interrupt, on levels 0 and 1. The
-//!   acknowledge of the interrupt clears it, and it stays clear while port DE disables it (石井, p. 98). A reset
-//!   disables both (p. 92).
+//! - The falling edges of ATN and SRQ each set a flip-flop that requests an interrupt, on levels 0 and 1. The interrupt
+//!   acknowledge cycle clears it, and it stays clear while port DE disables it (石井, p. 98). A reset disables both
+//!   (p. 92).
 //! - A device has 200 ns to activate NRFD after ATN, which is too short for a program. The falling edge of ATN sets a
-//!   flip-flop that does it, and port DC clears it. It stays clear while the interrupt of ATN is disabled, as a
-//!   program only enables it when the unit is not the controller (木下, pp. 148-149; 石井, p. 92).
-//! - The drivers are 7406 (木下, pp. 148-149). A reset makes the ports of the 8255 inputs, which leaves the inputs of the
-//!   drivers floating. They are taken to read high, as for any TTL chip, so that all the lines are active until a
-//!   program sets up the 8255. This would explain the IFC that 石井 et al. saw while N-BASIC starts (p. 98), as N-BASIC
-//!   does not write to these ports.
-//! - Bits 6 and 7 of port DA read high (p. 97). 木下 calls them general-purpose switch inputs.
+//!   flip-flop that does it, and port DC clears it. It stays clear while the interrupt of ATN is disabled, as a program
+//!   only enables it when the unit is not the controller (木下, pp. 148-149; 石井, p. 92, whose figure counts the bits
+//!   of ports from 1).
+//! - The drivers are 7406 (木下, pp. 148-149). A reset makes the ports of the 8255 inputs, which leaves the inputs of
+//!   the drivers floating. They are taken to read high, as for any TTL chip, so that all the lines are active until a
+//!   program sets up the 8255. This could explain the IFC that 石井 et al. saw while N-BASIC starts (p. 98), as N-BASIC
+//!   does not write to these ports, though NEC's PROMs may also have sent it.
+//! - Bits 6 and 7 of port DA are general-purpose switches (木下; 月刊マイコン, p. 127). They are taken to read high, as
+//!   on the unit of 石井 et al. (p. 97).
 
 use super::BusOutputs;
 use crate::ieee488::Lines;
 use crate::ppi::{Port, I8255};
 
-/// The bits of port DE, and of the requests for an interrupt.
+/// The bits of port DE, and of the interrupt requests.
 const ATN: u8 = 1 << 0;
 const SRQ: u8 = 1 << 1;
 
@@ -74,6 +78,8 @@ impl Ieee488 {
     /// Updates the interface and the bus after an edge of the clock of the PC-8001, given the state of the expansion
     /// bus after it and after the previous one. Returns the value that the interface drives on the data bus, if any.
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
+        // No device is connected to the bus, so its lines only change when the CPU accesses the interface and during a
+        // reset. A write takes effect once it ends, so the edge after an I/O cycle counts as well.
         let is_accessed = bus.cpu.iorq || previous.cpu.iorq || bus.reset;
         if !is_accessed {
             return None;

@@ -1,4 +1,4 @@
-//! The PC-8012 and the PC-8013, NEC's I/O units with slots for cards. NEC's catalogues give their contents
+//! The PC-8012 and the PC-8013, NEC's I/O units with slots for cards. NEC's catalogs give their contents
 //! (PC-8012, Cat. No. J74009; PC-8013, June 1982):
 //! - The PC-8012 has 7 free slots. The PC-8013 has 6, beside a PC-8012-02 card of 32 KB of RAM that comes with it.
 //! - Both have the port for a mini disk unit, a socket for a 2716 PROM of 2 KB, and an interrupt controller with a
@@ -11,13 +11,14 @@
 //! place: the loader of NEC's CP/M 2.2 for the PC-8001A, and one that copies N-BASIC to the RAM of a PC-8012-02
 //! (パソコンPCシリーズ 8001・6001 ハンドブック, p. 77). The PROM gives way to the RAM of a card, whose ROMKILL signal
 //! turns it off (Enri). The following is assumed:
-//! - A power-up or a reset enables the PROM if its socket has one. According to the magazine, a switch chooses the mode
+//! - Power-on and a reset enable the PROM if its socket has one. According to the magazine, a switch chooses the mode
 //!   then. It is taken to be the jumper CN2, which Enri relates to the PROM, as the board has no other switch, and its
 //!   other jumpers concern interrupts (see [`super::interrupts`]). A PC-8012A with an empty socket and CN2 on pins 1
 //!   and 2 starts N-BASIC, so that this position leaves the PROM disabled
 //!   (<https://forum.vcfed.org/index.php?threads/searching-for-nec-pc-8001a-software-hardware.36037/>, post 16). Its
-//!   other position, on pins 2 and 3, is then the one that enables the PROM. The jumper is taken to be set for what the
-//!   socket holds, as a PROM at the address where the CPU starts is there to start the machine.
+//!   other position, on pins 2 and 3, is then the one that enables the PROM. Enri's page on the PC-8012 has this the
+//!   other way round as well. The jumper is taken to be set for what the socket holds, as a PROM at the address where
+//!   the CPU starts is there to start the machine.
 //! - The ROM of the PC-8001 stays at 0800-1FFF, as the memory map of the magazine has nothing else there, though the
 //!   signal that disables it (ROMDS0) acts on the whole of 0000-1FFF. The unit is taken to drive it for the addresses
 //!   of the PROM only.
@@ -25,9 +26,9 @@
 //! Of the cards, only those that add RAM are emulated (see [`super::ram_card`]). The interrupt controller is as well
 //! (see [`super::interrupts`]).
 //!
-//! Both units ground EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198, which names
-//! the PC-8012). No schematic of either was found, so the 8255 of the disk port is taken to be selected as in the
-//! PC-8033.
+//! The port for a disk unit is the circuit of the PC-8033 (月刊マイコン, May 1981, p. 127; see [`super::pc8033`]). It
+//! grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198). Both sources name
+//! the PC-8012, and the PC-8013 is taken to be the same.
 
 use super::interrupts::InterruptController;
 use super::ram_card::{RamCard, RamCards};

@@ -3,14 +3,15 @@
 //! It is made for a PC-8001 without an expansion unit, as the PC-8011 has the same interface (PC-8031B/32B Mini Disk
 //! Unit Reference Manual, section 2.1).
 //!
-//! No schematic of the PC-8033 was found. Its circuit follows an open-hardware clone by barbeque
-//! (<https://github.com/barbeque/pc8033-clone-interface>), whose schematic has the 8255, a 74LS30 that selects it when
-//! A2-A7 are high, 74LS32 gates that pass RD and WR during I/O cycles, an inverter for RESET, and a jumper that ties
-//! EXTON to ground. Only the lower byte of the address is decoded, so that the ports are repeated in every block of 256
-//! addresses. A real PC-8033 has the same chips, "8255、LS04、LS30、LS32", and passes RESET through the inverter to the
-//! 8255, and through it again to the disk unit (Ryo Mukai, "PC-8033の中身", 2020, with a photograph of its board). Its
-//! ports have pull-up resistors of 5.1 kΩ, where the clone has 4.7 kΩ, so that the inputs read high without a disk
-//! unit.
+//! Its schematic is in 月刊マイコン (May 1981, p. 128):
+//! - A 74LS30 selects the µPD8255A when A2-A7 are high. Only the lower byte of the address is decoded, so that the
+//!   ports are repeated in every block of 256 addresses. 74LS32 gates pass RD and WR during I/O cycles.
+//! - RESET goes through an inverter to the 8255, and through a second one to the disk unit (74LS04).
+//! - The three ports have pull-up resistors of 5.1 kΩ, so that the inputs read high without a disk unit.
+//! - EXTON is grounded.
+//!
+//! The board of a real PC-8033 has the same chips and resistors (Ryo Mukai, "PC-8033の中身", 2020,
+//! <https://web.archive.org/web/20211107030655/https://blog.goo.ne.jp/tk-80/e/6ac4226f93ae2f80224ee7fcf31cb796>).
 
 use super::{BusInputs, BusOutputs, Device, DiskPort};
 

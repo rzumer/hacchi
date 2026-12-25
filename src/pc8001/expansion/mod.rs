@@ -47,9 +47,9 @@ pub const PC8013_SLOTS: usize = 6;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Expansion {
-    /// An I/O port for a floppy disk unit, without the disk unit.
+    /// An I/O port for a mini disk unit, without the disk unit.
     Pc8033,
-    /// An expansion unit with serial and parallel ports, with the memory mode that a power-up or a reset gives, and a
+    /// An expansion unit with serial and parallel ports, with its memory mode at power-on and after a reset, and a
     /// number of optional PC-8006 memory packs of 16 KB, up to [`PC8011_MAX_MEMORY_PACKS`].
     Pc8011 { reset_mode: Pc8011ResetMode, memory_packs: usize },
     /// An I/O unit with expansion card slots, which only support RAM cards for now.
@@ -64,8 +64,9 @@ pub enum Expansion {
 /// so devices do not take part in its transfers.
 ///
 /// The bus also carries the timing signals of the dynamic RAM of the board (RAS0, RAS1, MUX and WE, p. 3), for
-/// additional memory to share. They are left out, as no source describes how an expansion unit uses them, and a device
-/// can find the cycles that they time from the other signals.
+/// additional memory to share. The PC-8012 passes them to its slots for RAM cards (PC-8001mkII User's Manual, pp. 13-15
+/// and 13-16; I/O, October 1984, p. 238). They are left out, as a device can find the cycles that they time from the
+/// other signals.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct BusOutputs {
@@ -102,15 +103,15 @@ impl BusOutputs {
 pub struct BusInputs {
     /// The value that a device puts on DB0-DB7, during a read cycle or an interrupt acknowledge cycle.
     pub data: Option<u8>,
-    /// INT, which goes straight to the CPU. The board has no source of interrupts of its own.
+    /// INT, which goes straight to the CPU. The board has no source of interrupts.
     pub int: bool,
     /// NMI, which goes straight to the CPU.
     pub nmi: bool,
     /// WAIT, which is combined with the WAIT signal of the board (IC9). NEC warns that the dynamic RAM is not refreshed
     /// during WAIT states, and may lose its contents if they last too long (PC-8011B manual, p. 6-4).
     pub wait: bool,
-    /// BUSRQ, which takes the bus away from the CPU once its machine cycle ends. Only the graphics of the PC-8001mkII
-    /// use it.
+    /// BUSRQ, which takes the bus away from the CPU once its machine cycle ends. The connector has no pin for it, and
+    /// only the graphics of the PC-8001mkII use it.
     pub busrq: bool,
     /// EXTON, which expansion units activate to tell N-BASIC that they are there. It is read from bit 3 of port 40.
     pub exton: bool,
@@ -127,9 +128,7 @@ pub(super) trait Device {
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs;
 }
 
-/// A device on the expansion bus, with its state. [`Expansion`] only names the units that a machine can be configured
-/// with, as a value that its configuration holds, while the board holds the unit itself, which tests can replace with
-/// a device that drives the bus.
+/// A device on the expansion bus, with its state. [`Expansion`] is the configuration that it is made from.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Unit {
     Pc8033(Pc8033),
