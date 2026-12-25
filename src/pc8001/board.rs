@@ -656,69 +656,6 @@ impl Board {
         self.crtc.outputs().vrtc
     }
 
-    /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
-    #[cfg(feature = "state")]
-    pub fn ram(&self) -> Vec<u8> {
-        self.memory.ram_contents()
-    }
-
-    /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
-    /// the ROMs that it was made with. It is an FNV-1a hash of the contents of each socket in turn.
-    #[cfg(feature = "state")]
-    pub fn rom_checksum(&mut self) -> u64 {
-        let mut checksum = 0xCBF2_9CE4_8422_2325u64;
-        let mut add =
-            |byte: u8| checksum = (checksum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
-        for rom in &self.memory.roms {
-            match rom {
-                Some(rom) => rom.iter().for_each(|byte| add(*byte)),
-                None => add(0),
-            }
-        }
-        // The PROMs of the expansion unit and the firmware of the disk unit are ROMs as well.
-        if let Some(expansion) = &self.expansion {
-            expansion.proms().iter().for_each(|byte| add(*byte));
-        }
-        if let Some(mk2) = &self.mk2 {
-            mk2.expansion_rom.iter().chain(&mk2.kanji_rom.contents).for_each(|byte| add(*byte));
-        }
-        if let Some(unit) = self.disk_unit() {
-            unit.rom().iter().for_each(|byte| add(*byte));
-        }
-        checksum
-    }
-
-    /// Brings the scheduled parts up to date before the state is saved. The disk unit could not catch up when it is
-    /// restored, as it does not have its firmware yet.
-    #[cfg(feature = "state")]
-    pub fn sync(&mut self) {
-        self.calendar.sync();
-        self.disk_unit();
-    }
-
-    /// Takes the state of another board and the given contents of the RAM, and keeps its own ROMs.
-    #[cfg(feature = "state")]
-    pub fn restore(&mut self, mut state: Self, ram: &[u8]) {
-        std::mem::swap(&mut state.memory, &mut self.memory);
-        state.video.set_characters(self.video.characters());
-        state.memory.set_ram_contents(ram);
-        if let (Some(expansion), Some(own)) = (&mut state.expansion, &self.expansion) {
-            expansion.set_proms(own.proms());
-        }
-        if let (Some(mk2), Some(own)) = (&mut state.mk2, &mut self.mk2) {
-            std::mem::swap(&mut mk2.expansion_rom, &mut own.expansion_rom);
-            std::mem::swap(&mut mk2.kanji_rom.contents, &mut own.kanji_rom.contents);
-        }
-        if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
-            unit.set_rom(own.rom());
-        }
-        let recorder = self.disconnect_recorder();
-        *self = state;
-        if let Some(recorder) = recorder {
-            self.connect_recorder(recorder);
-        }
-    }
-
     /// Returns the port for a mini disk unit of a PC-8001mkII or of the unit on the expansion bus, if it has one.
     pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
         match &mut self.mk2 {
