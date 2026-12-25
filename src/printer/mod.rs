@@ -368,27 +368,40 @@ enum CodeSet {
 }
 
 /// What the printer expects after the bytes that begin a command of several bytes.
-#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Command {
     None,
     Escape,
-    /// The decimal digits that follow ESC and the given letter, with those received so far.
+    /// The digits that are left of a decimal number, with the value of the previous ones.
     Number {
-        letter: u8,
-        digits: Vec<u8>,
+        parameter: Parameter,
+        digits_left: u8,
+        value: u32,
     },
     /// The given number of bytes of an image.
-    Image(usize),
-    /// The list of tab stops to set or to clear, with the digits of the current one received so far.
+    Image(u32),
+    /// The list of tab stops to set or to clear, with the number of digits of the current one received so far, and
+    /// their value.
     Tabs {
         is_setting: bool,
-        digits: Vec<u8>,
+        digits: u8,
+        column: u32,
     },
     /// The lines of a format, with the bytes received so far.
     Format(Vec<u8>),
     /// The byte that tells how far US feeds the paper.
     Feed,
+}
+
+/// What the decimal number after ESC and a letter sets.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum Parameter {
+    /// The number of bytes of the image that follows ESC S and this number (p. 47).
+    ImageLength,
+    /// The line spacing in 1/144 inch, with ESC T (p. 48).
+    LineSpacing,
+    /// The left margin in characters, with ESC L (p. 51).
+    Margin,
 }
 
 /// A movement of the head or of the paper, or a stop of the head, and what the head makes at the end of it.
@@ -816,10 +829,15 @@ impl Pc8023 {
         match std::mem::replace(&mut self.command, Command::None) {
             Command::None => self.read_code(byte),
             Command::Escape => self.read_escape(byte),
-            Command::Number { letter, mut digits } => {
+            Command::Number { parameter, digits_left, value } => {
                 if byte.is_ascii_digit() {
-                    digits.push(byte - b'0');
-                    self.read_number(letter, digits);
+                    let value = value * 10 + u32::from(byte - b'0');
+                    match digits_left - 1 {
+                        0 => self.set_parameter(parameter, value),
+                        digits_left => {
+                            self.command = Command::Number { parameter, digits_left, value };
+                        }
+                    }
                 }
             }
             Command::Image(count) => {
@@ -828,7 +846,9 @@ impl Pc8023 {
                     self.command = Command::Image(count - 1);
                 }
             }
-            Command::Tabs { is_setting, digits } => self.read_tabs(byte, is_setting, digits),
+            Command::Tabs { is_setting, digits, column } => {
+                self.read_tabs(byte, is_setting, digits, column);
+            }
             Command::Format(bytes) => self.read_format(byte, bytes),
             Command::Feed => self.read_feed(|printer| printer.feed_by_command(byte)),
         }
@@ -953,6 +973,7 @@ impl Pc8023 {
     /// p. 32), so it stays ready. As in the firmware of the 8510S, a later model, it then only reads these codes and
     /// DC3, and keeps the line that waits.
     fn read_escape(&mut self, byte: u8) {
+        let number = |parameter, digits_left| Command::Number { parameter, digits_left, value: 0 };
         match byte {
             b'`' if self.configuration.device_number.is_some() => self.is_addressed = false,
             b'a'..=b'd' if self.configuration.device_number == Some(byte - b'a') => {
@@ -993,39 +1014,28 @@ impl Pc8023 {
             b'f' => self.is_reverse = false,
             b'r' => self.is_reverse = true,
             b'2' => self.tabs.clear(),
-            b'S' | b'T' | b'L' => self.command = Command::Number { letter: byte, digits: vec![] },
+            b'S' => self.command = number(Parameter::ImageLength, 4),
+            b'T' => self.command = number(Parameter::LineSpacing, 2),
+            b'L' => self.command = number(Parameter::Margin, 3),
             b'(' => {
                 self.tabs.clear();
-                self.command = Command::Tabs { is_setting: true, digits: vec![] };
+                self.command = Command::Tabs { is_setting: true, digits: 0, column: 0 };
             }
-            b')' => self.command = Command::Tabs { is_setting: false, digits: vec![] },
+            b')' => self.command = Command::Tabs { is_setting: false, digits: 0, column: 0 },
             // The other codes do nothing.
             _ => {}
         }
     }
 
-    /// Reads a digit of the number that follows ESC and a letter, and carries the command out after the last one.
-    fn read_number(&mut self, letter: u8, digits: Vec<u8>) {
-        let length = match letter {
-            b'S' => 4,
-            b'T' => 2,
-            _ => 3,
-        };
-        if digits.len() < length {
-            self.command = Command::Number { letter, digits };
-            return;
-        }
-        let number = digits.iter().fold(0, |number, digit| number * 10 + u32::from(*digit));
-        match letter {
-            // The number of bytes of the image that follows (p. 47).
-            b'S' if number > 0 => self.command = Command::Image(number as usize),
-            b'S' => {}
-            // The line spacing in 1/144 inch (p. 48).
-            b'T' => self.line_spacing = number,
-            // The left margin in characters (p. 51). The firmware of the 8510S, a later model, takes a margin that
-            // leaves no room on the line as 0.
-            _ => {
-                let margin = number * self.character_width();
+    /// Sets a parameter to the number that a command has for it.
+    fn set_parameter(&mut self, parameter: Parameter, value: u32) {
+        match parameter {
+            Parameter::ImageLength if value > 0 => self.command = Command::Image(value),
+            Parameter::ImageLength => {}
+            Parameter::LineSpacing => self.line_spacing = value,
+            // The firmware of the 8510S, a later model, takes a margin that leaves no room on the line as 0.
+            Parameter::Margin => {
+                let margin = value * self.character_width();
                 self.margin = if margin < Self::LINE_WIDTH { margin } else { 0 };
                 if self.line.is_empty() {
                     self.x = self.margin;
@@ -1041,15 +1051,14 @@ impl Pc8023 {
     /// The manuals do not tell more, so the rest follows the firmware of three later models of the C.Itoh 8510 (8510S,
     /// 8510SR and 8510B). There, the columns are counted from the left margin, ESC ( clears the previous stops, the new
     /// ones have to be in order and before the end of the line, and an error after ESC ) clears every stop too.
-    fn read_tabs(&mut self, byte: u8, is_setting: bool, mut digits: Vec<u8>) {
-        match byte {
-            b'0'..=b'9' if digits.len() < 3 => digits.push(byte - b'0'),
-            b',' if digits.len() == 3 => digits.clear(),
-            b'.' if digits.len() == 3 => return,
+    fn read_tabs(&mut self, byte: u8, is_setting: bool, digits: u8, column: u32) {
+        let (digits, column) = match (digits, byte) {
+            (0..=2, b'0'..=b'9') => (digits + 1, column * 10 + u32::from(byte - b'0')),
+            (3, b',') => (0, 0),
+            (3, b'.') => return,
             _ => return self.tabs.clear(),
-        }
-        if digits.len() == 3 {
-            let column = digits.iter().fold(0, |column, digit| column * 10 + u32::from(*digit));
+        };
+        if digits == 3 {
             let stop = self.margin + column.saturating_sub(1) * self.character_width();
             let is_on_line = (1..135).contains(&column) && stop < Self::LINE_WIDTH;
             let can_be_added = self.tabs.len() < Self::MAX_TABS && self.tabs.last() <= Some(&stop);
@@ -1062,7 +1071,7 @@ impl Pc8023 {
                 self.tabs.retain(|tab| *tab != stop);
             }
         }
-        self.command = Command::Tabs { is_setting, digits };
+        self.command = Command::Tabs { is_setting, digits, column };
     }
 
     /// Reads a byte of a format, which has 2 bytes per line: the channels of the line with bit 6 set, then a byte
