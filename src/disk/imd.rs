@@ -112,11 +112,8 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
         let sizes: Vec<usize> = match size {
             0..=6 => vec![128 << size; count],
             0xFF => {
-                let table = reader.bytes(count * 2)?;
-                table
-                    .chunks(2)
-                    .map(|size| usize::from(u16::from_le_bytes([size[0], size[1]])))
-                    .collect()
+                let table = reader.bytes(count * 2)?.as_chunks().0.iter();
+                table.map(|&size| usize::from(u16::from_le_bytes(size))).collect()
             }
             _ => return Err(Error::SizeCode(size)),
         };
@@ -150,7 +147,7 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
             });
         }
 
-        let index = track_index(cylinder, head & 1);
+        let index = track_index(cylinder, head);
         if index >= disk.tracks.len() {
             disk.tracks.resize(index + 1, None);
         }

@@ -72,7 +72,7 @@ pub enum Error {
     /// The image is in a version of the format that is not read, or to which the disk cannot be written.
     Version(u8),
     /// The image has a bit rate that the drives do not have, such as that of high density.
-    BitRate(u16),
+    BitRate(usize),
     /// The image ends before the data that its headers announce.
     Truncated,
 }
@@ -122,7 +122,7 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     let header = image.get(..0x1A).ok_or(Error::Truncated)?;
     // Double density is at 250 kbit/s, or 300 kbit/s if the drive turns at 360 revolutions per minute, and single
     // density at half as much.
-    let bit_rate = u16::from_le_bytes([header[0x0C], header[0x0D]]);
+    let bit_rate = u16_at(image, 0x0C)?;
     if !(100..400).contains(&bit_rate) {
         return Err(Error::BitRate(bit_rate));
     }
