@@ -294,7 +294,12 @@ impl WindowManager {
             }
             WindowEvent::CloseRequested => match window.kind {
                 Some(kind) => self.app.call(move |app| app.close_window(kind)),
-                None => event_loop.exit(),
+                None if self.app.call(App::quit) => event_loop.exit(),
+                None => {
+                    // The user has to see the question that comes first.
+                    window.window.set_minimized(false);
+                    window.window.focus_window();
+                }
             },
             WindowEvent::Occluded(is_occluded) => window.info.occluded = Some(*is_occluded),
             WindowEvent::Resized(_) => {
@@ -459,10 +464,10 @@ impl WindowManager {
                     });
                     contents.push((output, app.take_file_request()));
                 }
-                (contents, app.open_windows.clone())
+                (contents, app.open_windows.clone(), app.has_quit)
             }
         };
-        let (contents, open_windows) = self.app.call(make_contents);
+        let (contents, open_windows, has_quit) = self.app.call(make_contents);
 
         for (index, (output, file_request)) in indices.into_iter().zip(contents) {
             let window = &mut self.windows[index];
@@ -486,7 +491,7 @@ impl WindowManager {
                 }
             }
         }
-        if self.windows[0].info.close_requested() {
+        if has_quit || self.windows[0].info.close_requested() && self.app.call(App::quit) {
             event_loop.exit();
         }
         open_windows

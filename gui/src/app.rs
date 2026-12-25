@@ -1,9 +1,9 @@
 //! The contents of the windows: the picture of the machine under a menu, the settings, and the peripherals.
 
 use crate::audio::Audio;
-use crate::cassette;
+use crate::cassette::{self, Cassette};
 use crate::disks;
-use crate::emulator::{Emulator, SNAPSHOT_EXTENSION, STATE_EXTENSION};
+use crate::emulator::{Emulator, Medium, SNAPSHOT_EXTENSION, STATE_EXTENSION};
 use crate::expansion::{ExpansionUnit, RamCardChoice};
 use crate::files;
 use crate::graphics;
@@ -99,6 +99,9 @@ impl SecondaryWindow {
 /// What to do with the file that the user chooses in a dialog.
 type FileAction = Box<dyn FnOnce(&mut App, PathBuf)>;
 
+/// What to do once the user accepts that changes are discarded.
+type PendingAction = Box<dyn FnOnce(&mut App)>;
+
 /// A dialog that a window has to open.
 pub enum FileRequest {
     /// For the user to choose a file to open.
@@ -159,6 +162,11 @@ pub struct App {
     settings_draft: Option<SettingsDraft>,
     /// The file dialog that is open, if any. The windows cannot be used until it is closed.
     file_dialog: Option<FileDialog>,
+    /// What to do if the user accepts to discard the changes that the errors name, if anything. The windows cannot be
+    /// used until the user has answered.
+    pending_action: Option<PendingAction>,
+    /// Whether the program has to end.
+    pub has_quit: bool,
     has_keycaps: bool,
     keycaps: Keycaps,
     /// The keyboard of [`SecondaryWindow::KeyboardLayout`].
@@ -199,6 +207,8 @@ impl App {
             picture_scale: 1.0,
             settings_draft: None,
             file_dialog: None,
+            pending_action: None,
+            has_quit: false,
             has_keycaps: settings.has_keycaps,
             keycaps: Keycaps::new(),
             layout_keycaps: Keycaps::new(),
@@ -211,12 +221,47 @@ impl App {
         app
     }
 
+    /// Does something that removes the tape or some of the disks, once their changes are saved. The user is asked first
+    /// if some of these changes cannot be saved.
+    fn remove_media(
+        &mut self,
+        is_removed: impl Fn(Medium) -> bool,
+        action: impl FnOnce(&mut Self) + 'static,
+    ) {
+        self.emulator.save_changes(true);
+        let mut media = self.emulator.unsaved_media();
+        media.retain(|medium| is_removed(*medium));
+        if media.is_empty() {
+            return action(self);
+        }
+        let changes = media.iter().map(|medium| format!("{medium} has unsaved changes."));
+        self.emulator.errors.extend(changes);
+        self.pending_action = Some(Box::new(action));
+    }
+
+    /// Ends the program, or asks the user first if some changes cannot be saved. Returns whether it ends.
+    pub fn quit(&mut self) -> bool {
+        self.remove_media(|_| true, |app| app.has_quit = true);
+        self.has_quit
+    }
+
     /// Opens files, and shows the windows of the cassette recorder and of the disk unit if they take any of them.
     fn open_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
-        let (has_tape, has_disk) = self.emulator.open_files(paths);
-        self.open_windows.extend(has_tape.then_some(SecondaryWindow::CassetteRecorder));
-        self.open_windows.extend(has_disk.then_some(SecondaryWindow::DiskUnit));
-        self.update_keycaps();
+        let paths: Vec<_> = paths.into_iter().collect();
+        let has_tape = paths.iter().any(|path| Cassette::is_image(path));
+        let disks = paths.iter().filter(|path| disks::is_image(path)).count();
+        // A state comes with its own disks.
+        let has_state = paths.iter().any(|path| files::has_extension(path, STATE_EXTENSION));
+        let is_removed = |medium| match medium {
+            Medium::Tape => has_tape,
+            Medium::Disk(drive) => has_state || drive < disks,
+        };
+        self.remove_media(is_removed, |app| {
+            let (has_tape, has_disk) = app.emulator.open_files(paths);
+            app.open_windows.extend(has_tape.then_some(SecondaryWindow::CassetteRecorder));
+            app.open_windows.extend(has_disk.then_some(SecondaryWindow::DiskUnit));
+            app.update_keycaps();
+        });
     }
 
     /// Gives the model of the machine and its characters to the pictures of its keyboard.
@@ -284,11 +329,16 @@ impl App {
             SecondaryWindow::DiskUnit => self.emulator.disk_unit().is_some(),
             SecondaryWindow::SerialPorts => self.emulator.machine.is_some(),
         });
-        self.emulator.next_run()
+        self.emulator.next_run().filter(|_| self.pending_action.is_none())
     }
 
-    /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter.
+    /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter. It
+    /// is paused while the user is asked about unsaved changes, as it could make others in the meantime.
     fn run_machine(&mut self) {
+        if self.pending_action.is_some() {
+            self.emulator.machine.iter_mut().for_each(Machine::pause);
+            return;
+        }
         let is_updated = self.emulator.run(self.keyboard.state(self.keycaps.pressed()));
         if is_updated.is_some() {
             self.update_printouts();
@@ -358,7 +408,7 @@ impl App {
 
     fn show_menu(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            if self.file_dialog.is_some() {
+            if self.has_dialog() {
                 ui.disable();
             }
             ui.menu_button("Machine", |ui| {
@@ -602,9 +652,14 @@ impl App {
         });
     }
 
+    /// Returns whether a dialog has to be closed before the windows can be used.
+    fn has_dialog(&self) -> bool {
+        self.file_dialog.is_some() || self.pending_action.is_some()
+    }
+
     /// Shows the contents of a secondary window.
     pub fn show_window(&mut self, ui: &mut Ui, window: SecondaryWindow) {
-        if self.file_dialog.is_some() {
+        if self.has_dialog() {
             ui.disable();
         }
         match window {
@@ -751,19 +806,32 @@ impl App {
             });
         });
 
-        // The window stays open if a ROM image could not be used, so that the user can correct it.
-        let is_done = is_cancelled || is_accepted && self.emulator.apply_settings(&draft);
+        let drives = is_accepted.then(|| self.emulator.drive_count(&draft));
         self.settings_draft = Some(draft);
-        if is_accepted {
-            self.update_keycaps();
-            // The disk unit may have more drives than before.
-            let window = SecondaryWindow::DiskUnit;
-            let (_, min_size) = self.window_size(window);
-            ui.ctx().send_viewport_cmd_to(window.id(), ViewportCommand::MinInnerSize(min_size));
+        if let Some(drives) = drives {
+            let ctx = ui.ctx().clone();
+            self.remove_media(
+                |medium| matches!(medium, Medium::Disk(drive) if drive >= drives),
+                move |app| app.apply_settings(&ctx),
+            );
         }
-        if is_done {
+        if is_cancelled {
             self.close_window(SecondaryWindow::Settings);
         }
+    }
+
+    /// Applies the settings that the user has accepted. Their window stays open if a ROM image cannot be used, so that
+    /// the user can correct it.
+    fn apply_settings(&mut self, ctx: &Context) {
+        let Some(draft) = &self.settings_draft else { return };
+        if self.emulator.apply_settings(draft) {
+            self.close_window(SecondaryWindow::Settings);
+        }
+        self.update_keycaps();
+        // The disk unit may have more drives than before.
+        let window = SecondaryWindow::DiskUnit;
+        let (_, min_size) = self.window_size(window);
+        ctx.send_viewport_cmd_to(window.id(), ViewportCommand::MinInnerSize(min_size));
     }
 
     /// Shows a keyboard to choose a key from, the keys of the host that stand for it, and a button to undo all changes.
@@ -837,15 +905,18 @@ impl App {
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_recorder(&mut self, ui: &mut Ui) {
-        let emulator = &mut self.emulator;
         ui.horizontal(|ui| {
-            let modified = if emulator.cassette.has_changes() { " *" } else { "" };
-            ui.strong(format!("{}{modified}", emulator.cassette.name()));
+            let cassette = &self.emulator.cassette;
+            let modified = if cassette.has_changes() { " *" } else { "" };
+            ui.strong(format!("{}{modified}", cassette.name()));
             if ui.button("Open…").clicked() {
                 let dialog = AsyncFileDialog::new().set_title("Open a tape");
                 let dialog = dialog.add_filter("Tape images and recordings", &cassette::EXTENSIONS);
                 self.file_dialog = Some(FileDialog::new(FileRequest::Open(dialog), |app, path| {
-                    app.emulator.open_tape(&path);
+                    let open = move |app: &mut Self| {
+                        app.emulator.open_tape(&path);
+                    };
+                    app.remove_media(|medium| medium == Medium::Tape, open);
                 }));
             }
             if ui.button("Save as…").clicked() {
@@ -860,11 +931,12 @@ impl App {
                 }));
             }
             if ui.button("New tape").clicked() {
-                emulator.eject_tape();
+                self.remove_media(|medium| medium == Medium::Tape, |app| app.emulator.eject_tape());
             }
         });
         ui.separator();
 
+        let emulator = &mut self.emulator;
         ui.horizontal(|ui| {
             let recorder = &mut emulator.cassette.recorder;
             if ui.button("Rewind").clicked() {
@@ -993,7 +1065,10 @@ impl App {
                 let dialog = dialog.add_filter("Disk images", &disks::EXTENSIONS);
                 self.file_dialog =
                     Some(FileDialog::new(FileRequest::Open(dialog), move |app, path| {
-                        app.emulator.open_disk(drive, &path);
+                        let open = move |app: &mut Self| {
+                            app.emulator.open_disk(drive, &path);
+                        };
+                        app.remove_media(|medium| medium == Medium::Disk(drive), open);
                     }));
             }
             DiskAction::Save => {
@@ -1011,7 +1086,10 @@ impl App {
                     app.emulator.save_disk(drive, &path);
                 }));
             }
-            DiskAction::Eject => self.emulator.eject_disk(drive),
+            DiskAction::Eject => {
+                let eject = move |app: &mut Self| app.emulator.eject_disk(drive);
+                self.remove_media(|medium| medium == Medium::Disk(drive), eject);
+            }
             DiskAction::Protect(is_protected) => {
                 if let Some(drive) = self.emulator.disk_unit().and_then(|unit| unit.drive(drive)) {
                     drive.set_write_protected(is_protected);
@@ -1045,10 +1123,11 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Shows the errors in front of the contents of a window. All windows show them, since any of them can be hidden
-    /// behind another one. If the window is too small for all of the errors, they scroll above the button.
+    /// Shows the errors in front of the contents of a window, with the choice to discard the changes that are not saved
+    /// if something waits for it. All windows show them, since any of them can be hidden behind another one. If the
+    /// window is too small for all of the errors, they scroll above the buttons.
     pub fn show_errors(&mut self, ctx: &Context) {
-        /// The space around the text for the margins and the button.
+        /// The space around the text for the margins and the buttons.
         const MARGINS: Vec2 = vec2(20.0, 50.0);
 
         let errors = &mut self.emulator.errors;
@@ -1058,18 +1137,32 @@ impl App {
         // The same error can occur again while it is shown, such as when a disk cannot be saved.
         let mut seen = BTreeSet::new();
         errors.retain(|error| seen.insert(error.clone()));
+        let can_discard = self.pending_action.is_some();
         let text_size = ctx.content_rect().size() - MARGINS;
-        let is_closed = egui::Modal::new(egui::Id::unique("errors")).show(ctx, |ui| {
+        let response = egui::Modal::new(egui::Id::unique("errors")).show(ctx, |ui| {
             // The dialog would otherwise keep the width that it had in a larger window.
             ui.set_max_width(text_size.x.min(ui.spacing().default_area_size.x));
             let area = egui::ScrollArea::vertical().max_height(text_size.y);
             let area = area.min_scrolled_height(0.0);
             area.show(ui, |ui| ui.label(errors.join("\n")));
             ui.add_space(8.0);
-            ui.vertical_centered(|ui| ui.button("Close").clicked()).inner
+            let buttons = |ui: &mut Ui| {
+                if ui.button(if can_discard { "Cancel" } else { "Close" }).clicked() {
+                    ui.close();
+                }
+                can_discard && ui.button("Discard").clicked()
+            };
+            let (_, is_discarded) = egui::Sides::new().show(ui, |_| (), buttons);
+            is_discarded
         });
-        if is_closed.inner || is_closed.should_close() {
-            errors.clear();
+        let is_discarded = response.inner;
+        if !is_discarded && !response.should_close() {
+            return;
+        }
+        let action = self.pending_action.take().filter(|_| is_discarded);
+        self.emulator.errors.clear();
+        if let Some(action) = action {
+            action(self);
         }
     }
 
@@ -2185,6 +2278,96 @@ mod tests {
         // The lamp of each drive is in the menu bar and beside its disk.
         assert_eq!(2, window.query_all_by_label("Lamp of drive 4").count());
         assert!(window.state_mut().emulator.has_printer(PrinterPort::DiskUnit));
+    }
+
+    /// A disk or a tape whose changes cannot be saved stays until the user accepts to discard them. The program does
+    /// not end before either.
+    #[test]
+    fn unsaved_changes() {
+        use hacchi::disk::{d88, Density, Disk, TrackByte};
+        use hacchi::tape::Tape;
+
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
+        let emulator = &mut window.state_mut().emulator;
+        let mut draft = emulator.settings_draft();
+        draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
+        draft.expansion.unit = ExpansionUnit::Pc8033;
+        draft.peripherals.has_disk_unit = true;
+        assert!(emulator.apply_settings(&draft));
+        emulator.is_paused = true;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("system.d88");
+        std::fs::write(&path, d88::write(&Disk::unformatted(84))).unwrap();
+        window.state_mut().open_files([path.clone()]);
+        let has_disk = |window: &mut Harness<App>| {
+            let unit = window.state_mut().emulator.disk_unit();
+            unit.is_some_and(|unit| unit.drive(0).unwrap().disk().is_some())
+        };
+        assert!(has_disk(&mut window));
+
+        // A file cannot take the place of a directory.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let drive = window.state_mut().emulator.disk_unit().unwrap().drive(0).unwrap();
+        drive.write(0, Density::Mfm, TrackByte::default());
+        window.run_steps(5);
+        window.get_by_label_contains("cannot be written");
+        click(&mut window, "Close");
+        window.query_all_by_label("Eject").next().unwrap().click();
+        window.run_steps(5);
+        window.get_by_label_contains("Disk 1 has unsaved changes.");
+        // The machine waits for the answer.
+        let cycles = |window: &mut Harness<App>| {
+            window.state().emulator.machine.as_ref().unwrap().pc8001.elapsed_cycles()
+        };
+        let start = cycles(&mut window);
+        window.state_mut().emulator.is_paused = false;
+        window.run_steps(5);
+        assert_eq!(start, cycles(&mut window));
+        window.state_mut().emulator.is_paused = true;
+        click(&mut window, "Cancel");
+        assert!(window.query_by_label_contains("unsaved").is_none() && has_disk(&mut window));
+
+        // The settings can remove the disk unit, and even the machine if one of its ROM images is missing.
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        let draft = window.state().settings_draft.clone().unwrap();
+        let mut without_unit = draft.clone();
+        without_unit.peripherals.has_disk_unit = false;
+        let mut without_basic = draft.clone();
+        without_basic.mk2 = Some(Basic::default());
+        without_basic.rom_paths[Kind::N80Basic as usize] = path.display().to_string();
+        for draft in [without_unit, without_basic] {
+            window.state_mut().settings_draft = Some(draft);
+            window.run_steps(5);
+            click(&mut window, "OK");
+            window.key_press(Key::Escape);
+            window.run_steps(5);
+            assert!(window.query_by_label_contains("unsaved").is_none() && has_disk(&mut window));
+        }
+        window.state_mut().settings_draft = Some(draft);
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.rom_paths[Kind::NBasic as usize].clear();
+        click(&mut window, "OK");
+        assert!(has_disk(&mut window));
+        click(&mut window, "Discard");
+        assert!(window.state().emulator.machine.is_none());
+        assert!(
+            window.state().settings_draft.is_none() && window.state().emulator.errors.is_empty()
+        );
+
+        // A blank tape has no image that a recording could be saved to.
+        let recorder = &mut window.state_mut().emulator.cassette.recorder;
+        recorder.set_mode(Mode::Record);
+        recorder.advance(u64::from(Tape::RATE), true, true);
+        for answer in ["Cancel", "Discard"] {
+            assert!(!window.state_mut().quit());
+            window.run_steps(5);
+            window.get_by_label("The tape has unsaved changes.");
+            click(&mut window, answer);
+        }
+        assert!(window.state().has_quit);
     }
 
     /// A serial port that listens takes a connection from another program, which then exchanges bytes with the machine,

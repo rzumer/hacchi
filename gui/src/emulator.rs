@@ -20,6 +20,7 @@ use hacchi::plotter::Wx4671;
 use hacchi::printer;
 use hacchi::serial::Link;
 use hacchi::tape::{InputCircuit, OUTPUT_TIME_CONSTANT};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,22 @@ pub const SNAPSHOT_EXTENSION: &str = "n80";
 /// The number of bytes that a link holds for the machine at most. The others wait in its connection, which holds back
 /// the other program once it is full.
 const LINK_QUEUE: usize = 64;
+
+/// The tape in the cassette recorder, or the disk in the drive of the disk unit with the given index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Medium {
+    Tape,
+    Disk(usize),
+}
+
+impl fmt::Display for Medium {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Tape => f.write_str("The tape"),
+            Self::Disk(drive) => write!(f, "Disk {}", drive + 1),
+        }
+    }
+}
 
 /// The machine with its ROMs, its peripherals, and how it runs.
 pub struct Emulator {
@@ -229,6 +246,26 @@ impl Emulator {
         }
     }
 
+    /// Returns the number of drives that the disk unit has once the given settings are applied. It is 0 if the unit is
+    /// not connected, or if the machine cannot start.
+    pub fn drive_count(&self, draft: &SettingsDraft) -> usize {
+        let basic = if draft.mk2.is_some() { Kind::N80Basic } else { Kind::NBasic };
+        let has_rom = |kind: Kind| {
+            let path = draft.rom_paths[kind as usize].trim();
+            // An open image stays open if the new one is not valid.
+            let is_open = self.roms.path(kind).is_some();
+            let can_open = || Roms::default().open(path.as_ref(), Some(kind)).is_ok();
+            !path.is_empty() && (is_open || can_open())
+        };
+        let has_roms = [basic, Kind::Characters, Kind::DiskUnit].into_iter().all(has_rom);
+        let peripherals = &draft.peripherals;
+        if has_roms && peripherals.has_disk_unit && draft.missing_for_disk_unit().is_none() {
+            peripherals.disk_unit_model.drives(peripherals.has_disk_unit_expansion)
+        } else {
+            0
+        }
+    }
+
     /// Applies the settings that the user has accepted. The machine starts again if its model, a ROM image, its RAM,
     /// its expansion unit or its disk unit has changed. Returns whether all of them could be applied.
     pub fn apply_settings(&mut self, draft: &SettingsDraft) -> bool {
@@ -336,7 +373,6 @@ impl Emulator {
 
     /// Puts the tape of an image in the cassette recorder, which is connected if it was not. Returns whether it could.
     pub fn open_tape(&mut self, path: &Path) -> bool {
-        self.save_changes(true);
         if let Err(error) = self.cassette.open(path) {
             self.errors.push(error);
             return false;
@@ -347,7 +383,6 @@ impl Emulator {
 
     /// Replaces the tape with a blank one.
     pub fn eject_tape(&mut self) {
-        self.save_changes(true);
         self.cassette.eject();
     }
 
@@ -358,7 +393,6 @@ impl Emulator {
 
     /// Inserts the disk of an image in a drive of the disk unit. Returns whether it could.
     pub fn open_disk(&mut self, drive: usize, path: &Path) -> bool {
-        self.save_changes(true);
         if !self.is_image_free(drive, path) {
             return false;
         }
@@ -400,7 +434,6 @@ impl Emulator {
 
     /// Ejects the disk in a drive of the disk unit.
     pub fn eject_disk(&mut self, drive: usize) {
-        self.save_changes(true);
         if let Some(drive_state) = self.disk_unit().and_then(|unit| unit.drive(drive)) {
             drive_state.eject();
         }
@@ -445,6 +478,7 @@ impl Emulator {
     }
 
     /// Saves the changes to the disks and the tape to their images once writing has paused, or at once if `is_urgent`.
+    /// Nothing else saves them, so this has to be called before any of them is removed.
     pub fn save_changes(&mut self, is_urgent: bool) {
         self.last_autosave_check = Instant::now();
         self.errors.extend(self.cassette.save_changes(is_urgent).err());
@@ -454,6 +488,22 @@ impl Emulator {
                 self.errors.extend(image.save_changes(drive, is_urgent).err());
             }
         }
+    }
+
+    /// Returns the tape and the disks that have changes that are not saved.
+    pub fn unsaved_media(&mut self) -> Vec<Medium> {
+        let mut media = Vec::new();
+        if self.cassette.has_changes() {
+            media.push(Medium::Tape);
+        }
+        if let Some(unit) = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit()) {
+            for (index, image) in self.disk_images.iter().enumerate() {
+                if unit.drive(index).is_some_and(|drive| image.has_changes(drive)) {
+                    media.push(Medium::Disk(index));
+                }
+            }
+        }
+        media
     }
 
     /// Saves the changes to the disks and the tape if writing has paused since the last check. The interface calls this
@@ -470,7 +520,6 @@ impl Emulator {
     /// Restores the state of the machine from a file. The peripherals that the state has are connected, and the serial
     /// ports have its rates.
     pub fn load_state(&mut self, path: &Path) {
-        self.save_changes(true);
         let Some(machine) = &mut self.machine else {
             self.errors.push("A state can only be loaded once the ROM images are open.".into());
             return;
@@ -546,10 +595,8 @@ impl Emulator {
     }
 
     /// Replaces the machine. The disk unit and the printers have power supplies of their own, so that they stay as they
-    /// are, with their disks and their paper. The changes to the disks are saved first, as the disk unit is lost if its
-    /// ROM or those of the new machine are missing.
+    /// are, with their disks and their paper. The disk unit is lost if its ROM or those of the new machine are missing.
     fn replace_machine(&mut self, machine: Option<Machine>) {
-        self.save_changes(true);
         let old = std::mem::replace(&mut self.machine, machine);
         if let (Some(machine), Some(old)) = (&mut self.machine, old) {
             machine.take_peripherals(old);
@@ -1446,8 +1493,7 @@ mod tests {
         assert_eq!([Some(first), Some(second)], paths(&emulator));
     }
 
-    /// Changes made to a disk are saved to its image when it is ejected or when the machine is removed, and not to an
-    /// image that cannot be written.
+    /// Changes made to a disk are saved to its image, unless it cannot be written.
     #[test]
     fn saved_changes() {
         let mut disk = Disk::unformatted(84);
@@ -1459,10 +1505,12 @@ mod tests {
         emulator.open_disk(0, &path);
         assert_eq!(Some(track(0x5A)), drive(&mut emulator, 0).disk().unwrap().tracks[0]);
 
-        // The changes are not saved until the disk is ejected.
         write(&mut emulator, &track(0xA5));
         assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
         assert!(drive(&mut emulator, 0).is_modified());
+        assert_eq!([Medium::Disk(0)], *emulator.unsaved_media());
+        emulator.save_changes(true);
+        assert!(emulator.unsaved_media().is_empty());
         emulator.eject_disk(0);
         assert!(drive(&mut emulator, 0).disk().is_none());
 
@@ -1477,14 +1525,11 @@ mod tests {
         assert!(!drive(&mut emulator, 0).is_write_protected());
 
         // The machine is removed along with one of its ROM images. The drives are empty when it comes back.
-        write(&mut emulator, &track(0x3C));
         let draft = emulator.settings_draft();
         let mut without_program = draft.clone();
         without_program.rom_paths[Kind::NBasic as usize].clear();
         assert!(emulator.apply_settings(&without_program));
         assert!(emulator.machine.is_none());
-        disk.tracks[0] = Some(track(0x3C));
-        assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
         assert!(emulator.apply_settings(&draft));
         emulator.open_disk(1, &path);
         assert!(emulator.errors.is_empty());
