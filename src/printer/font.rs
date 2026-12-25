@@ -1,10 +1,9 @@
 //! The shapes of the characters of the PC-8023 and of the PC-8023A-C.
 //!
-//! No copy of its character generator is known, and its manuals do not draw the characters. The shapes were read
+//! No copy of their character generators is known, and their manuals do not draw the characters. The shapes were read
 //! from a page that a PC-8023 printed with every character of the PC-8001 from 20h to F7h, which is reproduced in
 //! PC-Techknow 8000 (System Soft, 1982, p. 108). The dots of the scan were sampled where the head can strike: 8
-//! columns of 1/80 inch for 9 pins of 1/72 inch. This is the only page with
-//! the shapes of 円年月日時分秒.
+//! columns of 1/80 inch for 9 pins of 1/72 inch. This is the only page with the shapes of 円年月日時分秒.
 //!
 //! Two other prints agree with this page, dot for dot, on all of the characters in common but z. One is the print
 //! sample of the C.Itoh 8510A (User's Manual, November 1982, p. 62), a printer with the same commands. The other is a
@@ -15,10 +14,13 @@
 use super::{CharacterSet, Model, Pc8023, Script};
 use std::ops::RangeInclusive;
 
-/// The first code that has a shape. Codes F8h to FFh print nothing.
+/// The first code that prints a character. Codes 7Fh, A0h and F8h to FFh print a blank, as the empty cells in the table
+/// of NEC's later printers do (201PL Reference Manual, p. 125). The manual of the C.Itoh 8510A says that 7Fh is ignored
+/// (November 1982, p. 43), but its print sample has a blank for it (p. 62).
 const FIRST: u8 = 0x20;
 
-/// The codes that have a shape and a width of their own in the proportional mode.
+/// The codes whose characters have another shape and width in the proportional mode. The others print as in the pica
+/// pitch.
 pub(super) const PROPORTIONAL_CODES: RangeInclusive<u8> = FIRST..=0x7F;
 
 /// The columns of each character from [`FIRST`], from left to right. Bit 0 is the top pin.
@@ -259,14 +261,14 @@ const SHAPES: [[u16; 8]; 224] = [
 ///
 /// They were read from the print sample of the C.Itoh 8510A (User's Manual, November 1982, p. 62), whose pica lines
 /// have every code from 20h to FFh in that table. Along each row of pins of a scan at 600 dots per inch, the ends of
-/// each stretch of ink give the columns of its first and last dots. [`DASHED_LINES`] and the backslash were read in the
-/// same way, and all the other codes have the same dots there as in [`SHAPES`].
+/// each stretch of ink give the columns of its first and last dots. [`DASHED_LINES`] and the backslash come from the
+/// same lines, where all the other codes have the same dots as in [`SHAPES`].
 ///
-/// The elite and enhanced lines of the same sample, read in the same way, agree with these shapes but where dots that
-/// are close together merge, and they have two dots that are faint in the pica line, which were added: the top right
-/// one of ⁹ and the lowest one on the right of ⁰. The PC-8023A-C's own print of codes 20h to 7Eh, of the graphic
-/// characters and of these Greek characters, enlarged (User's Manual for Apple Users, 1982, sample pages), has the same
-/// dots, those two included, but for the backslash, which is a yen sign there as its switches were set for Japan.
+/// The elite and enhanced lines of the same sample agree with these shapes but where dots that are close together
+/// merge, and they have two dots that are faint in the pica line, which were added: the top right one of ⁹ and the
+/// lowest one on the right of ⁰. The PC-8023A-C's own print of codes 20h to 7Eh, of the graphic characters and of these
+/// Greek characters, enlarged (User's Manual for Apple Users, 1982, sample pages), has the same dots, those two
+/// included, but for the backslash, which is a yen sign there as its switches were set for Japan.
 #[rustfmt::skip]
 const GREEK: [[u16; 8]; 63] = [
     [0x000, 0x000, 0x000, 0x051, 0x04A, 0x044, 0x000, 0x000], // A1 ≥
@@ -598,8 +600,8 @@ const HIRAGANA: [[u16; 8]; 56] = [
     [0x0E0, 0x018, 0x016, 0x011, 0x060, 0x080, 0x040, 0x020], // DD ん (drawn)
 ];
 
-/// Returns the columns of the character that the switches have a code print in place of its own, with a fixed width and
-/// in the proportional mode, if there is one.
+/// Returns the columns of the plain zero or of the national character that the switches put in place of a code, with a
+/// fixed width and in the proportional mode, or `None` if the code keeps its ordinary character.
 fn switched(character_set: CharacterSet, code: u8) -> Option<(&'static [u16; 8], &'static [u16])> {
     if code == b'0' && !character_set.has_slashed_zero {
         return Some((&PLAIN_ZERO.0, &PLAIN_ZERO.1));
