@@ -3,12 +3,15 @@
 //! Comments refer to the following documents:
 //! - NEC, "µPD765A/7265", 1984 Microcomputer Catalog, p. 6-1 to 6-14, and "µPD765A", 1982 Microcomputer Catalog,
 //!   p. 459 to 477. They describe the commands, the status registers and the format of tracks.
+//! - NEC, Application Notes 8, "µPD765 Single/Double Density Floppy Disk Controller" (1979), and 10, "Considerations
+//!   for Interfacing the NEC765 to the CDC 9404 and 9406-2, -3 Flexible Disk Drives" (1980), for the timing of the
+//!   signals.
 //! - Intel, "8272A", 1983 Microprocessors and Peripherals Handbook, p. 6-224 to 6-242, and its application note AP-116
 //!   in the 1981 Peripheral Design Handbook, p. 2-132 and following.
-//! - Measurements on real machines, which the data sheets do not replace: Kevin Thacker's test suite for the Amstrad CPC
-//!   (Arnold "acid" tests, whose expected results come from CPCs with NEC, Zilog and UMC controllers), roudoudou's
+//! - Measurements on real machines, which the data sheets do not replace: Kevin Thacker's test suite for the Amstrad
+//!   CPC (Arnold "acid" tests, whose expected results come from CPCs with NEC, Zilog and UMC controllers), roudoudou's
 //!   logs of the main status register on a CPC ("A la découverte du FDC", 64nops, 2021), and okuyam2y's measurements of
-//!   the disk subsystem of the PC-8801FH and MA, a descendant of the PC-8031, in pull requests 116 to 243 of
+//!   the disk subsystem of the PC-8801FH and MA, a descendant of the PC-8031, in pull requests 154 to 243 of
 //!   MiSTer-devel/PC88_MiSTer. All three run the controller at 4 MHz with drives of 250 kbit/s, like the PC-8031-2W.
 //!
 //! The controller is driven by a microprogram (roudoudou, episode 1), whose timing is only documented as a few
@@ -38,11 +41,16 @@
 //! its requests go unanswered and every transfer overruns, as Kevin Thacker measured on a CPC without a Specify
 //! command (`fdc_poweron`, dma_po).
 //!
-//! The unit select, head load and write enable outputs are given, though they only time the drives. The following parts
-//! are left out:
-//! - The other outputs that only time the drives: precompensation, and VCO Sync, which is inactive for a few bytes
-//!   after each field (Application Note 8, fig. 7). Address marks in these bytes are found here, while a real
-//!   controller may miss them.
+//! The following parts are left out:
+//! - The low current and precompensation outputs, which make no difference to the tracks of [`crate::disk`].
+//! - The VCO Sync output, which blanks out the write splices for the data separator, for 24 bytes after an ID field in
+//!   MFM and 12 in FM, and after a data field for as many bytes as GPL gives (Application Note 8, fig. 7 and p. 16). A
+//!   real controller misses the address marks in these bytes, so that a track read with a GPL of C0 skips sectors
+//!   (roudoudou, episode 5). Only Format uses GPL here, because [`crate::disk::Track::new`] lays out a Gap 3 of 51
+//!   bytes at most. NEC suggests a GPL of 80 to C8 for MFM sectors of 1024 bytes or more (1984, p. 6-11), with which
+//!   reads of such tracks would miss sectors that they find on a real disk.
+//! - The FAULT input, which Sense Drive Status reports and which ends a write with EC (1984, p. 6-10), and the output
+//!   that resets the fault.
 //! - The unit select outputs during Sense Drive Status, which selects its drive for a few µs (NEC, Application Note 8,
 //!   fig. 11).
 //! - The bytes that a real controller goes on reading if the disk stops in the middle of a field, since a
@@ -111,7 +119,7 @@ mod st1 {
     pub const ND: u8 = 1 << 2;
     /// Not Writable: the disk is protected from writes.
     pub const NW: u8 = 1 << 1;
-    /// Missing Address Mark: no ID address mark was found.
+    /// Missing Address Mark: no ID address mark was found, or no data address mark after an ID field, with MD.
     pub const MA: u8 = 1 << 0;
 }
 
@@ -147,23 +155,22 @@ mod st3 {
 }
 
 /// The number of clock periods in a cycle of the timer, and thus from one polling of the drives to the next: 1.024 ms
-/// at 8 MHz (1984, p. 6-8). The data sheets round it to 1 ms for the step rate and the head load and unload times:
-/// NEC's Application Note 10 places the step pulse of each drive in its window of the polling ("µPD765 Interface to CDC
-/// 9404/9406 FDDs", 1980, fig. 12).
+/// at 8 MHz (1984, p. 6-8). The data sheets round it to 1 ms for the step rate and the head load and unload times, but
+/// the step pulse of each drive comes in its window of the polling (Application Note 10, fig. 12).
 const CYCLE: u32 = 8192;
 /// The number of clock periods for which the polling selects each of the units 0 to 2, from the beginning of a cycle:
-/// 15 µs at 8 MHz (Application Note 10, fig. 12; Zilog, Z765A product specification, 1988, fig. 5). Unit 3 is selected
-/// for the rest of the cycle.
+/// 15 µs at 8 MHz (1984, p. 6-9, fig. 1; Application Note 10, fig. 12). Unit 3 is selected for the rest of the cycle.
+/// The figure of the catalog gives it 760 µs, but the windows then only add up to 805 µs, while the text gives 1.024
+/// ms.
 ///
 /// Intel's data sheet of the 8272A gives about 220 µs for each of the units 0 to 2 and 440 µs for unit 3 instead (1983,
-/// table 6), without a clock, and they add up to 1.1 ms rather than the period of 1.024 ms. The windows of NEC, who
-/// designed the controller, and of Zilog, who drew them independently with the same figures, are taken. A window of
-/// 15 µs also holds what the controller does in it, a step pulse of 6 to 8 µs and the 5 µs for which the unit stays
-/// selected after it (Zilog, #36 and #37).
+/// table 6), without a clock, and they add up to 1.1 ms. The windows of NEC, who designed the controller, are taken.
+/// One of 15 µs also holds what the controller does in it, a step pulse of 6 to 8 µs and the 5 µs for which the unit
+/// stays selected after it (Zilog, Z765A product specification, 1988, #36 and #37).
 ///
-/// No source says when in its window the READY signal of a drive is sampled. The windows of the units 0 to 2 are only
-/// as long as that work, and the one of unit 3 lasts until the next cycle, so that the work is taken to happen at the
-/// beginning of each window, and the rest of the window of unit 3 to be the wait for the next cycle.
+/// The controller checks READY as soon as it selects a unit, before the step pulse (Application Note 8, fig. 10). Both
+/// happen at the beginning of the window here. The rest of the window of unit 3 is taken to be the wait for the next
+/// cycle, in which the controller takes commands.
 const POLL_WINDOW: u32 = 120;
 
 /// The delays after which the controller can take the next byte of a command or give the next byte of a result, in
@@ -194,8 +201,9 @@ mod delay {
     /// all of these states once.
     pub const TRANSITION: u32 = 40;
     /// From the last byte that a command reads or writes to the end of EXM. The interrupt that begins the result phase
-    /// comes two transitions later, after 88 to 93 µs on the PC-8801FH (pull request 228), and about 70 to 90 µs on a
-    /// CPC. Only reads were measured.
+    /// comes two transitions later, which makes about 90 µs, as on the PC-8801FH (pull request 228) and on a CPC (Kevin
+    /// Thacker, `fdc_time`, rd_after_sector_timing). Only reads were measured, and the same is assumed of the other
+    /// commands.
     pub const RESULT: u32 = 280;
     /// From the start of a command that reads or writes to EXM when the head is still loaded: 90 to 100 µs after the
     /// last byte of Read ID.
@@ -373,7 +381,8 @@ impl Default for Upd765a {
             seeks: [None; 4],
             interrupts: [None; 4],
             ready: [false; 4],
-            // Polling begins at once after a reset (AP-116, p. 2-212), so that a drive that is ready interrupts within
+            // Polling begins at once after a reset (Intel, "Software Design and Implementation of Floppy Disk
+            // Subsystems", 1981 Peripheral Design Handbook, p. 2-212), so that a drive that is ready interrupts within
             // a cycle (NEC, µPD765A/B data sheet, RESET pin). The first clock period begins a cycle.
             timer: CYCLE - 1,
             is_cycle_due: false,
@@ -386,8 +395,9 @@ impl Default for Upd765a {
 }
 
 impl Upd765a {
-    /// Resets the controller. Specify keeps its values (1982, p. 461), and the drives are taken to be not ready, so that
-    /// those that are ready interrupt at the next poll.
+    /// Resets the controller. The values of Specify stay (1982, p. 461), and so do the cylinder numbers, which only
+    /// Recalibrate clears (1984, p. 6-11). The drives are taken to be not ready, so that those that are ready interrupt
+    /// at the next poll.
     pub fn reset(&mut self) {
         *self = Self {
             step_rate: self.step_rate,
@@ -663,9 +673,9 @@ impl Upd765a {
         // Application Note 8, fig. 10).
         self.seeks[index] = Some(Seek { target, steps: 0, countdown: 1 });
         // The head unloads during a seek, so that the next command that reads or writes waits for the head load time
-        // again (NEC, Application Note 10, p. 7 and 8). This matches a PC-8801FH, where such a command takes 48 ms
-        // longer after a seek of 1 or 2 cylinders (okuyam2y, pull request 213, who attributes it to the drive), since
-        // its firmware sets a head load time of 12 units of 4 ms (pull request 209).
+        // again (NEC, Application Note 10, p. 7 and 8). This matches a PC-8801FH, where such a command takes 47 to 51
+        // ms longer after a seek of 1 or 2 cylinders (okuyam2y, pull request 213, who attributes it to the drive),
+        // since its firmware sets a head load time of 12 units of 4 ms (pull request 209).
         //
         // A seek without steps to make is taken to leave it loaded, since the reads that take no longer in the same
         // measurement seem to follow seeks of 0 cylinders. Two things are not documented and only taken to be so: the
@@ -691,6 +701,8 @@ impl Upd765a {
 
         let cylinder = &mut self.cylinders[index];
         let is_ready = drives.is_ready(unit);
+        // A drive that stops being ready ends the seek, with EC for a recalibration only, and the polling does not
+        // report it again (Kevin Thacker, `fdc_seek`, seek_rc and recal_rc).
         let end = match seek.target {
             Some(_) if !is_ready => Some(st0::ABNORMAL | st0::SE | st0::NR),
             None if !is_ready => Some(st0::ABNORMAL | st0::SE | st0::NR | st0::EC),
@@ -701,8 +713,6 @@ impl Upd765a {
         };
         if let Some(st0) = end {
             self.seeks[index] = None;
-            // This also reports a loss of READY, so that the polling does not (Kevin Thacker, `fdc_seek`, seek_rc and
-            // recal_rc).
             self.ready[index] = is_ready;
             self.interrupt(unit, st0 | unit);
             return;
