@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 
 /// The lines of a serial connector that the machine reads, as their levels on the connector. By default, they are all
 /// high, as on a PC-8001 with nothing connected: it pulls up CTS, DSR and CD (R49, R45 and R73), and leaves RxD
-/// floating. The PC-8001mkII takes RxD as low instead.
+/// floating. The PC-8001mkII and the PC-8011 take RxD as low instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct SerialInputs {

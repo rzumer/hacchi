@@ -32,6 +32,9 @@
 //! - RxRDY of each channel asks for an interrupt on levels 4 and 5, for as long as it is active: N-BASIC's handlers do
 //!   nothing else than read the data to clear the request. A reset of the PC-8001 is taken to reset the chips, though
 //!   N-BASIC does not program them until a program asks (p. 3-4).
+//! - The channels have the levels of RS-232C (table 3-2). While nothing is connected, RxD is taken to be low, which is
+//!   idle, and CTS and DSR high, as the resistors at the receivers of the PC-8801 set them (川村清, PC-8801 N88-BASIC
+//!   解析マニュアル, 1982, p. 248).
 //! - Port B0 reads 8 inputs, and port B1 writes 8 outputs. Port B2 reads 4 inputs on bits 0 to 3, and the others are
 //!   taken to read high, as nothing is said to drive them. Port B3 writes 4 outputs from bits 0 to 3, inverted, and a
 //!   reset sets them all high (pp. 4-2 to 4-4).
@@ -100,9 +103,10 @@ struct SerialChannel {
 
 impl SerialChannel {
     fn new() -> Self {
+        let lines = SerialInputs { rxd: false, ..SerialInputs::default() };
         let mut channel = Self {
             usart: I8251::new(Variant::I8251),
-            connector: Connector::default(),
+            connector: Connector { lines, link: None },
             rate: SerialRate::default(),
             clock: false,
         };
