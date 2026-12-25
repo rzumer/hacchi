@@ -254,6 +254,10 @@ impl<'a> Layout<'a> {
 pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
     let format = Format::new(density);
     let nominal_length = density.track_length() * BYTE_CELLS;
+    // Some disks have longer tracks, which hold more sectors. The firmware of the PC-8031-2W reads a byte in 115 clock
+    // periods (from 02FE to 0316), and a byte of an MFM track of the usual length passes in 128, so it can read tracks
+    // that are up to 128 / 115 times longer. The same limit is assumed in FM.
+    let maximum_length = nominal_length * 128 / 115;
     let start =
         [format.gap(format.index), format.address_mark(mark::INDEX), format.gap(format.first)];
     let usual_start = format.encode(None, &start.concat());
@@ -262,7 +266,7 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
         let mut layout = Layout::new(&format, start);
         for sector in sectors {
             layout.push(sector);
-            if layout.mark_end > nominal_length {
+            if layout.mark_end > maximum_length {
                 break;
             }
         }
@@ -270,15 +274,21 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
         (layout, start)
     };
     let (mut layout, start) = lay_out(usual_start);
-    if let Some(start) = start {
+    if let Some(start) = start.filter(|_| layout.cells.len() <= maximum_length) {
         // The first sectors are laid out again over what the last ones give after the index hole.
         (layout, _) = lay_out(start);
     }
 
     let Layout { mut cells, mut gaps, .. } = layout;
-    // What does not fit is left out.
-    gaps.retain(|&(position, _)| position <= nominal_length);
-    cells.truncate(nominal_length);
+    if cells.len() > maximum_length {
+        // The track has its usual length, and the sectors that fit on it. One that is longer than a track is cut at its
+        // end, as it fits on none.
+        let is_inside = |&(position, _): &(usize, usize)| position <= nominal_length;
+        let next = gaps.iter().find(|gap| !is_inside(gap)).map_or(cells.len(), |gap| gap.0);
+        gaps.retain(is_inside);
+        let end = gaps.last().map_or(0, |gap| gap.0);
+        cells.truncate(if next - end > nominal_length { nominal_length } else { end });
+    }
 
     // The gaps share the room that is left, and the last one takes the rest.
     let share = nominal_length.saturating_sub(cells.len()) / BYTE_CELLS / gaps.len().max(1);

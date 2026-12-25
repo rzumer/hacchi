@@ -154,6 +154,29 @@ fn d88_index_hole() {
     }
 }
 
+/// When the sectors do not fit, Gap 3 is shortened down to one byte, then the track is made longer, up to 6956 bytes. A
+/// sector of 256 bytes takes 319 bytes with this byte, and the first one follows 146 bytes.
+#[test]
+fn long_track() {
+    for (count, length) in [(17, 6250), (19, 6250), (20, 6526), (21, 6845)] {
+        let sectors = numbered_sectors(Density::Mfm, count, 1);
+        let track = Track::new(Density::Mfm, &sectors);
+        assert_eq!(length * 16, track.length());
+        assert_eq!(sectors, track.sectors());
+    }
+    // Otherwise, it keeps its usual length and the sectors that fit on it. The others have no effect on them, even if
+    // one has the ID field of the first sector in its data.
+    let mut sectors = numbered_sectors(Density::Mfm, 23, 1);
+    sectors[22].id.n = 6;
+    sectors[22].data =
+        Some(([&[0xA1, 0xA1, 0xA1, 0xFE, 0, 0, 1, 1], &[0; 8184][..]].concat(), true));
+    for sectors in [&sectors[..22], &sectors] {
+        let track = Track::new(Density::Mfm, sectors);
+        assert_eq!(6250 * 16, track.length());
+        assert_eq!(sectors[..19], track.sectors());
+    }
+}
+
 /// The gap after a sector is the one that NEC gives for its size (1984 Microcomputer Catalog, p. 6-11), and that of the
 /// firmware of the PC-8031-2W after 256 bytes in MFM. The sectors share the room that is left if there is less.
 #[test]

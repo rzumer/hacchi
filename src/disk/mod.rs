@@ -165,8 +165,9 @@ impl Track {
     /// Lays out a track with the given sectors, in their order. They overlap where the data of one has the ID field of
     /// another, as on copy-protected disks (see `layout.rs`).
     ///
-    /// Gap 3 is at most an equal share of the room on the track, down to a byte, and what does not fit after that is
-    /// left out.
+    /// Gap 3 is at most an equal share of the room on the track, down to a byte. If the sectors do not fit then, the
+    /// track is made longer, up to what the PC-8031-2W can read. If this is not enough, it has its usual length, and
+    /// the sectors that do not fit are left out.
     pub fn new(density: Density, sectors: &[Sector]) -> Self {
         Self::from_cells(density, &layout::cells(density, sectors))
     }
