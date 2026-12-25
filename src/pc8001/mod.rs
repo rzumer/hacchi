@@ -25,6 +25,8 @@ mod plotter;
 mod reset;
 mod serial;
 mod snapshot;
+#[cfg(feature = "state")]
+mod state;
 mod video;
 
 use crate::calendar::Upd1990;
@@ -54,6 +56,8 @@ use plotter::PrinterPortDevice;
 pub use serial::SerialRate;
 pub(crate) use serial::RESET_DURATION;
 pub use snapshot::SnapshotError;
+#[cfg(feature = "state")]
+pub use state::StateError;
 pub use video::CHARACTER_ROM_SIZE;
 
 /// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.
@@ -63,36 +67,6 @@ pub const ROM_SIZE: usize = 0x2000;
 
 /// The rate of the audio samples in Hz, until [`Speaker::set_sample_rate`] changes it.
 pub const SAMPLE_RATE: u64 = 48_000;
-
-/// What saved states begin with: a name, and a number that changes with their format.
-#[cfg(feature = "state")]
-const STATE_HEADER: [u8; 8] = *b"hacchi\0\x01";
-
-/// The reason for which a saved state cannot be restored.
-#[cfg(feature = "state")]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum StateError {
-    /// It is not a state of this version of the emulator, or it is incomplete.
-    Format,
-    /// It was saved with other ROMs than those of the machine.
-    Roms,
-    /// It was saved by a machine with another configuration, or only one of the two machines has a disk unit.
-    Configuration,
-}
-
-#[cfg(feature = "state")]
-impl std::fmt::Display for StateError {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(match self {
-            StateError::Format => "it is not a state of this version of the emulator",
-            StateError::Roms => "it was saved with other ROM images",
-            StateError::Configuration => "it was saved by a machine with another configuration",
-        })
-    }
-}
-
-#[cfg(feature = "state")]
-impl std::error::Error for StateError {}
 
 /// The amount of RAM of a PC-8001.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -203,55 +177,6 @@ impl Pc8001 {
                 self.step();
             }
         }
-    }
-
-    /// Returns the state of the machine, which [`Self::load_state`] restores. It holds the RAM and everything that
-    /// the components keep track of, but not the contents of the ROMs. It also leaves out the cassette recorder, which
-    /// stays connected with its tape when a state is restored.
-    #[cfg(feature = "state")]
-    pub fn save_state(&mut self) -> Vec<u8> {
-        self.board.sync();
-        let state = (
-            STATE_HEADER,
-            self.board.rom_checksum(),
-            self.model,
-            self.board.ram(),
-            &self.cpu,
-            &self.board,
-        );
-        postcard::to_stdvec(&state).expect("the state of the machine can always be written")
-    }
-
-    /// Restores a state that was saved by a machine with the same ROMs and the same configuration, which then goes on
-    /// from where that one was.
-    /// The machine is left as it is if the state cannot be used.
-    ///
-    /// The format of states follows the inner workings of the emulator, so one that was saved by another version of
-    /// it may be refused.
-    #[cfg(feature = "state")]
-    pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
-        type State = ([u8; 8], u64, Model, Vec<u8>, Z80, Board);
-
-        let header = state.get(..STATE_HEADER.len());
-        if header != Some(&STATE_HEADER[..]) {
-            return Err(StateError::Format);
-        }
-        let ((_, rom_checksum, model, ram, cpu, mut board), rest): (State, &[u8]) =
-            postcard::take_from_bytes(state).map_err(|_| StateError::Format)?;
-        if !rest.is_empty() {
-            return Err(StateError::Format);
-        }
-        // Machines with other hardware also have other ROMs, which would be a misleading reason.
-        if model != self.model || board.disk_unit().is_some() != self.board.disk_unit().is_some() {
-            return Err(StateError::Configuration);
-        }
-        if rom_checksum != self.board.rom_checksum() {
-            return Err(StateError::Roms);
-        }
-
-        self.cpu = cpu;
-        self.board.restore(board, &ram);
-        Ok(())
     }
 
     /// Returns whether the CRT controller is in a vertical retrace.
