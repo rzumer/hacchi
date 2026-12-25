@@ -48,6 +48,10 @@
 //!   at 0000-7FFF, whatever port 31 says. A card that can only be written does not drive this signal, so the RAM of the
 //!   machine also receives the writes that port E2 or port 31 allows. The PC-8801 (川村清, PC-8801 N88-BASIC
 //!   解析マニュアル, 1982, pp. 239 and 241) and the PC-8801mkII (TK2 pp. 27-28) work this way.
+//! - The DMA controller reads the text from the main RAM even while port 5C selects the graphics RAM for the CPU. The
+//!   first PC-8801 works this way, as the AEN output of the controller prevents this selection (川村清, PC-8801 N88-BASIC
+//!   解析マニュアル, 1982, p. 239). The gate array that selects the memory has the same pins as that of the PC-8801mkII, as
+//!   far as PS shows them (IC32; TK2 p. 311, GF-2), and AEN is one of them.
 //! - The interrupt controller works like the µPB8214 of the PC-8012, which TK2 also describes for the PC-8801mkII
 //!   (pp. 270-271 and 340), although the board has no such chip.
 //! - The interrupt of the vertical retrace comes at its start, as on the PC-8801mkII, where it comes each time that the
