@@ -83,7 +83,8 @@ impl Default for ParallelInputs {
 }
 
 /// The lines of the parallel connector that the unit drives, as their levels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct ParallelOutputs {
     /// DO0 to DO7, which port B1 writes.
     pub data: u8,
@@ -241,9 +242,7 @@ pub struct Pc8011 {
     /// The count of the periods of SCLOCK that makes the clocks of the serial channels.
     sclock_periods: u8,
     parallel_inputs: ParallelInputs,
-    /// The latches of ports B1 and B3.
-    parallel_data: u8,
-    parallel_outputs: u8,
+    parallel_outputs: ParallelOutputs,
     /// The plotter on the parallel port, if any. It is boxed so that the unit does not take much more space when there
     /// is none.
     pub(in crate::pc8001) plotter: Option<Box<Wx4671>>,
@@ -267,8 +266,7 @@ impl Pc8011 {
             serial: std::array::from_fn(|_| SerialChannel::new()),
             sclock_periods: 0,
             parallel_inputs: ParallelInputs::default(),
-            parallel_data: 0,
-            parallel_outputs: 0,
+            parallel_outputs: ParallelOutputs { data: 0, outputs: 0x0F },
             plotter: None,
             ieee488: Ieee488::default(),
             usart_data: 0,
@@ -325,7 +323,7 @@ impl Pc8011 {
     }
 
     pub fn parallel_outputs(&self) -> ParallelOutputs {
-        ParallelOutputs { data: self.parallel_data, outputs: !self.parallel_outputs & 0x0F }
+        self.parallel_outputs
     }
 
     /// Returns the address and the mode of the IEEE-488 interface.
@@ -361,8 +359,8 @@ impl Pc8011 {
 
     fn write_port(&mut self, port: u8, value: u8) {
         match port {
-            0xB1 => self.parallel_data = value,
-            0xB3 => self.parallel_outputs = value & 0x0F,
+            0xB1 => self.parallel_outputs.data = value,
+            0xB3 => self.parallel_outputs.outputs = !value & 0x0F,
             0xC0..=0xC3 => self.serial[usize::from(port >> 1 & 1)].usart.write(port, value),
             0xE0 => self.mode = MemoryMode::Mode0,
             0xE1 => self.mode = MemoryMode::Mode1,
@@ -377,7 +375,7 @@ impl Device for Pc8011 {
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> BusInputs {
         if bus.reset {
             self.mode = self.reset_mode.into();
-            self.parallel_outputs = 0;
+            self.parallel_outputs.outputs = 0x0F;
             for channel in &mut self.serial {
                 channel.usart.reset();
             }
@@ -385,9 +383,9 @@ impl Device for Pc8011 {
         if let Some((port, data)) = bus.cpu.ended_io_write(&previous.cpu) {
             self.write_port(port, data);
         }
-        let ParallelOutputs { data, outputs } = self.parallel_outputs();
         if let Some(plotter) = &mut self.plotter {
             // STROBE is connected to /OUT0.
+            let ParallelOutputs { data, outputs } = self.parallel_outputs;
             plotter.advance(CPU_EDGE, data, outputs & 1 != 0);
         }
         let mut data = if bus.cpu.is_io_read() {
