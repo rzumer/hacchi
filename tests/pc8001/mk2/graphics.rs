@@ -2,8 +2,8 @@
 
 use super::MK2;
 use crate::display::{
-    display_then, dots, COLOR, COLOR_ATTRIBUTES, COLUMNS_80, LEFT_80_COLUMNS, MONOCHROME, SOLID,
-    TOP,
+    display_then, dots, COLOR, COLOR_ATTRIBUTES, COLUMNS_80, LEFT_80_COLUMNS, MONOCHROME, PATTERN,
+    SOLID, TOP,
 };
 use crate::n_basic::{boot_with_configuration, run_frames, type_text};
 use crate::*;
@@ -69,8 +69,8 @@ fn modes(mode: u8, expected: &str, background: &str) {
 #[test]
 fn text_in_front() {
     let bytes = [(0x8000, 0xFF), (0x8001, 0xFF)];
-    let machine = display_graphics(YELLOW | DISPLAY | COLOR_SET, &[SOLID, 0], &bytes);
-    assert_eq!("4444444466666666", dots(&machine, LEFT_80_COLUMNS, TOP, 16));
+    let machine = display_graphics(YELLOW | DISPLAY | COLOR_SET, &[SOLID, PATTERN], &bytes);
+    assert_eq!("4444444446666666", dots(&machine, LEFT_80_COLUMNS, TOP, 16));
 }
 
 /// The levels of the monochrome output are those that the equations of the nodes of its ladder give. They are within
@@ -85,11 +85,19 @@ fn monochrome_levels() {
     }
 }
 
-/// The mode changes in the middle of a line, as soon as port 31 is written. It does every 33 clock cycles here.
+/// The mode changes in the middle of a line, as soon as port 31 is written. It does every 33 clock cycles here, and the
+/// dots of the graphics RAM stay in place.
 #[test]
 fn mode_within_line() {
     #[rustfmt::skip]
     let program = [
+        0xD3, GRAPHICS_RAM,     // OUT (n), A
+        0x21, 0x30, 0x82,       // LD HL, 0x8230, the beginning of the 8th line
+        0x11, 0x31, 0x82,       // LD DE, 0x8231
+        0x01, 0x4F, 0x00,       // LD BC, 79
+        0x36, 0x01,             // LD (HL), 1
+        0xED, 0xB0,             // LDIR
+        0xD3, MAIN_RAM,         // OUT (n), A
         0x3E, YELLOW | DISPLAY, // LD A, n
         0xD3, MODE,             // OUT (n), A
         0xEE, YELLOW,           // XOR n
@@ -98,8 +106,14 @@ fn mode_within_line() {
     let machine = display_then(MK2, &program, FORMAT_25_ROWS, COLUMNS_80 | MONOCHROME, &[], &[]);
     // DMA transfers are over by the last line of the row.
     let line = dots(&machine, LEFT_80_COLUMNS, TOP + 7, 640);
-    let widths: Vec<_> = line.as_bytes().chunk_by(|a, b| a == b).map(<[u8]>::len).collect();
-    let expected = 33.0 * 14.31818 / 3.9936;
+    let mut colors = line.bytes().enumerate();
+    assert!(
+        colors.all(|(dot, color)| (color == b'7') == (dot % 8 == 7)),
+        "unexpected line: {line}"
+    );
+    let background = line.replace('7', "");
+    let widths: Vec<_> = background.as_bytes().chunk_by(|a, b| a == b).map(<[u8]>::len).collect();
+    let expected = 33.0 * 14.31818 / 3.9936 * 7.0 / 8.0;
     assert!(widths.len() > 4, "unexpected line: {line}");
     for width in &widths[1..widths.len() - 1] {
         assert!((*width as f64 - expected).abs() < 2.0, "unexpected widths: {widths:?}");

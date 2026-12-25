@@ -210,7 +210,8 @@ impl Video {
         let missed_dots = self.missed_dots.min(dots);
         self.missed_dots -= missed_dots;
         for _ in 0..missed_dots {
-            monitor.display(&[self.color(false)], self.hsync, self.vsync());
+            let color = if self.is_text(false) { self.text_color() } else { 0 };
+            monitor.display(&[color], self.hsync, self.vsync());
         }
 
         self.elapsed_dots += dots - missed_dots;
@@ -248,29 +249,16 @@ impl Video {
         let (dots, shifts) = self.next_dots(end);
         self.shifter <<= shifts;
 
-        // Every dot is a byte, so this gives it the color for a 1 or for a 0.
-        let (off, on) = (u64::from(self.color(false)), u64::from(self.color(true)));
-        let colors = (off * FIRST_BITS) ^ (dots * (off ^ on));
-        let mut colors = colors.to_le_bytes();
-        if let Some(graphics) = graphics {
-            self.add_graphics(&mut colors, dots, graphics);
+        // Every dot is a byte, which is 1 here if it belongs to the text. The graphics fill the others.
+        let (off, on) = (u64::from(self.is_text(false)), u64::from(self.is_text(true)));
+        let text = (off * FIRST_BITS) ^ (dots * (off ^ on));
+        let mut colors = text * u64::from(self.text_color());
+        if let Some(behind) = graphics.and_then(|graphics| graphics.colors(self.text_color())) {
+            colors |= u64::from_le_bytes(behind) >> (8 * self.displayed_dots) & !(text * 0xFF);
         }
         let count = usize::from(end - self.displayed_dots);
-        monitor.display(&colors[..count], self.hsync, self.vsync());
+        monitor.display(&colors.to_le_bytes()[..count], self.hsync, self.vsync());
         self.displayed_dots = end;
-    }
-
-    /// Replaces the colors of the dots that do not belong to the text with those of the graphics.
-    ///
-    /// This is not inlined, as it slows down the PC-8001, which has no graphics.
-    #[inline(never)]
-    fn add_graphics(&self, colors: &mut [u8; 8], dots: u64, graphics: &Graphics) {
-        let behind = &graphics.colors(self.text_color())[usize::from(self.displayed_dots)..];
-        for ((color, dot), behind) in colors.iter_mut().zip(dots.to_le_bytes()).zip(behind) {
-            if !self.is_text(dot != 0) {
-                *color = *behind;
-            }
-        }
     }
 
     /// Returns the dots that the shift register outputs up to the given position, with one in each byte from the lowest,
@@ -299,15 +287,6 @@ impl Video {
         self.is_second_half = !self.is_second_half;
         self.synchronize(crtc.outputs());
         crtc.tick(false);
-    }
-
-    /// Returns the color that results from an output of the shift register.
-    fn color(&self, dot: bool) -> u8 {
-        if self.is_text(dot) {
-            self.text_color()
-        } else {
-            0
-        }
     }
 
     /// Returns whether an output of the shift register becomes a dot of the text, once its attributes are applied.
