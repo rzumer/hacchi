@@ -44,7 +44,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `ieee488` | Lines of the IEEE-488 bus |
 | `monitor` | Color monitor |
 | `pc8001` | PC-8001 and PC-8001mkII main boards, and expansion units |
-| `pcg` | PCG-8100 programmable character generator |
+| `pcg` | PCG-8100 and PCG-8200 programmable character generators |
 | `pic` | µPB8214 interrupt controller |
 | `pit` | 8253 interval timer |
 | `plotter` | WX4671 pen plotter |

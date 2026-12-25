@@ -9,12 +9,14 @@ use super::*;
 use hacchi::calendar::Time;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{self, Pc8031};
-use hacchi::pc8001::{Basic, Mk2Configuration, RamCard, RamCardJumpers, KANJI_ROM_SIZE, MK2_SLOTS};
+use hacchi::pc8001::{
+    Basic, Mk2Card, Mk2Configuration, RamCard, RamCardJumpers, KANJI_ROM_SIZE, MK2_SLOTS,
+};
 use hacchi::serial::SerialInputs;
 use test_case::test_case;
 
 pub const MK2: Mk2Configuration =
-    Mk2Configuration { basic: Basic::N80, has_memory_wait: false, ram_cards: [None; MK2_SLOTS] };
+    Mk2Configuration { basic: Basic::N80, has_memory_wait: false, cards: [None; MK2_SLOTS] };
 
 fn mk2(program: &[u8]) -> Pc8001 {
     machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], MK2)
@@ -131,9 +133,9 @@ fn reset() {
 #[test_case(0; "card 0")]
 #[test_case(1; "card 1")]
 fn ram_cards(number: u8) {
-    let ram_cards =
-        [Some(RamCard::Pc8801_02 { number }), Some(RamCard::Pc8012_02(RamCardJumpers::bank(1)))];
-    let results = read_ram_banks(Mk2Configuration { ram_cards, ..MK2 });
+    let small_card = RamCard::Pc8012_02(RamCardJumpers::bank(1));
+    let cards = [RamCard::Pc8801_02 { number }, small_card].map(|card| Some(Mk2Card::Ram(card)));
+    let results = read_ram_banks(Mk2Configuration { cards, ..MK2 });
     // A reset selects card 0.
     assert_eq!([0xEF, if number == 0 { 0xF0 } else { 0xFF }], results[..2]);
     let last = BANK_SELECTIONS[BANK_SELECTIONS.len() - 1];
@@ -162,8 +164,8 @@ fn ram_card_priority() {
     program.extend(out(0xE2, 0x00));
     program.extend([0x3A, 0x00, 0x10, HALT]); // LD A, (0x1000)
 
-    let ram_cards = [Some(RamCard::Pc8012_02(RamCardJumpers::bank(1))), None];
-    let configuration = Mk2Configuration { ram_cards, ..MK2 };
+    let cards = [Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(1)))), None];
+    let configuration = Mk2Configuration { cards, ..MK2 };
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     assert_eq!(0x34, run(&mut machine));
     assert_eq!(0x5A, machine.cpu().registers[SingleRegisterType::B]);

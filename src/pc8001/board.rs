@@ -109,7 +109,8 @@ pub(super) struct Board {
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
     pub video: Video,
-    /// The PCG-8100, if any. It is between the CPU and the board, and takes the place of the character generator.
+    /// The PCG-8100, which is between the CPU and the board, or the PCG-8200 in a slot of a PC-8001mkII, if any. It takes
+    /// the place of the character generator.
     pub pcg: Option<Box<Pcg8100>>,
     pub monitor: Monitor,
     pub serial: SerialInterface,
@@ -182,7 +183,7 @@ impl Board {
             dmac: dma::I8257::default(),
             crtc: crtc::Upd3301::default(),
             video: Video::new(characters),
-            pcg: pc8001.pcg.map(|voices| Box::new(Pcg8100::new(voices))),
+            pcg: model.pcg().map(|model| Box::new(Pcg8100::new(model))),
             monitor: Monitor::default(),
             serial: SerialInterface::new(mk2.is_some()),
             calendar: Domain::new(calendar),
@@ -239,7 +240,7 @@ impl Board {
 
         let previous = std::mem::replace(&mut self.cpu, pins.into());
         if let Some(pcg) = &mut self.pcg {
-            // The PCG-8100 answers some read cycles itself.
+            // The unit answers some read cycles itself.
             self.cpu.rd &= !pcg.clock_edge(pins, self.video.characters());
         }
         self.update_reset(!previous.m1 && self.cpu.m1);

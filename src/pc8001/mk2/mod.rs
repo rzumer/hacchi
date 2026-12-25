@@ -31,7 +31,8 @@
 //! and port 30 only at the even addresses of 30-3F for writes (PS, IC19 and IC25 to IC27). Reads from any of 30-3F give
 //! the state of the DIP switches.
 //!
-//! Not emulated: the other cards, and the general-purpose connector, which nothing is connected to.
+//! A slot can also take a PCG-8200 (see [`crate::pcg`]). Not emulated: the other cards, and the general-purpose
+//! connector, which nothing is connected to.
 //!
 //! The sources leave out the following, which is assumed:
 //! - The reset signal has the timing of that of the PC-8001 (see [`super::reset`]), although a gate array makes it from
@@ -122,6 +123,16 @@ pub enum Basic {
     N,
 }
 
+/// A card for a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Card {
+    /// A PC-8012-02 must not be in bank 0, which the machine has.
+    Ram(RamCard),
+    /// HAL Laboratory's PCG-8200, which is also connected to the socket of the character generator.
+    Pcg8200,
+}
+
 /// The hardware of a PC-8001mkII that stays the same while it runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -130,8 +141,8 @@ pub struct Configuration {
     /// Whether all reads from memory have a WAIT state, for slow ROMs, instead of opcode fetches only. This is DIP
     /// switch 2.
     pub has_memory_wait: bool,
-    /// The RAM card in each slot, if any. A PC-8012-02 must not be in bank 0, which the machine has.
-    pub ram_cards: [Option<RamCard>; SLOTS],
+    /// The card in each slot, if any.
+    pub cards: [Option<Card>; SLOTS],
 }
 
 /// The circuits that the PC-8001mkII adds to those of the PC-8001.
@@ -160,6 +171,10 @@ pub(super) struct Mk2 {
 
 impl Mk2 {
     pub fn new(configuration: Configuration) -> Self {
+        let ram_cards = configuration.cards.into_iter().filter_map(|card| match card? {
+            Card::Ram(card) => Some(card),
+            Card::Pcg8200 => None,
+        });
         Self {
             basic: configuration.basic,
             has_memory_wait: configuration.has_memory_wait,
@@ -174,7 +189,7 @@ impl Mk2 {
             was_vertical_retrace: false,
             is_retrace_requesting: false,
             disk_port: DiskPort::default(),
-            ram_cards: RamCards::new(configuration.ram_cards.into_iter().flatten()),
+            ram_cards: RamCards::new(ram_cards),
             kanji_rom: KanjiRom::default(),
         }
     }
