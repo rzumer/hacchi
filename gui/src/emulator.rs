@@ -126,13 +126,7 @@ impl Emulator {
             expansion: settings.expansion.expansion(&roms),
             pcg: settings.pcg,
         };
-        let printer_sounds =
-            audio.as_ref().map(|audio| [(); 2].map(|()| Sound::new(audio.sample_rate())));
-        let drive_sounds = audio.as_ref().and_then(|audio| {
-            let sounds = DriveSounds::open(&DriveSounds::folder()?, audio.sample_rate());
-            sounds.map_err(|error| errors.push(error)).ok()
-        });
-        Self {
+        let mut emulator = Self {
             roms,
             machine: None,
             mk2: settings.mk2,
@@ -160,9 +154,9 @@ impl Emulator {
             audio,
             is_muted: settings.is_muted,
             printer_volume: settings.printer_volume,
-            printer_sounds,
+            printer_sounds: None,
             drive_volume: settings.drive_volume,
-            drive_sounds,
+            drive_sounds: None,
             tape_volume: settings.tape_volume,
             last_tape_sample: 0.0,
             pcg_volume: settings.pcg_volume,
@@ -173,7 +167,20 @@ impl Emulator {
             last_autosave_check: Instant::now(),
             serial_connections: settings.serial_connections.clone().map(Connection::new),
             errors,
-        }
+        };
+        emulator.prepare_sounds();
+        emulator
+    }
+
+    /// Prepares the sounds of the printers and of the disk drives for the sample rate of the output device, if there is
+    /// one.
+    fn prepare_sounds(&mut self) {
+        let Some(sample_rate) = self.audio.as_ref().map(Audio::sample_rate) else { return };
+        self.printer_sounds = Some([(); 2].map(|()| Sound::new(sample_rate)));
+        self.drive_sounds = DriveSounds::folder().and_then(|folder| {
+            let sounds = DriveSounds::open(&folder, sample_rate);
+            sounds.map_err(|error| self.errors.push(error)).ok()
+        });
     }
 
     /// Returns the settings to save, where those of the interface have their default values.
@@ -556,9 +563,7 @@ impl Emulator {
         // The disks of the state come without the names of their images.
         self.disk_images = Default::default();
         // The state has the sample rate of the host that saved it.
-        if let Some(audio) = &self.audio {
-            machine.set_sample_rate(audio.sample_rate());
-        }
+        self.set_sample_rate();
         self.is_paused = false;
     }
 
@@ -601,10 +606,15 @@ impl Emulator {
         if let (Some(machine), Some(old)) = (&mut self.machine, old) {
             machine.take_peripherals(old);
         }
+        self.set_sample_rate();
+        self.connect_peripherals();
+    }
+
+    /// Makes the machine produce sound at the sample rate of the output device, if there is one.
+    fn set_sample_rate(&mut self) {
         if let (Some(machine), Some(audio)) = (&mut self.machine, &self.audio) {
             machine.set_sample_rate(audio.sample_rate());
         }
-        self.connect_peripherals();
     }
 
     /// Connects the peripherals that the user has chosen to the machine, disconnects the others, and configures the
@@ -685,6 +695,10 @@ impl Emulator {
             }
             self.power_on_time = None;
             self.power_on();
+        }
+        if self.audio.as_mut().is_some_and(Audio::reopen) {
+            self.prepare_sounds();
+            self.set_sample_rate();
         }
 
         let machine = self.machine.as_mut()?;

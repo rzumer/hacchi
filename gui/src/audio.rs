@@ -1,9 +1,10 @@
 //! The sound of the machine, which is played on the default output device of the host.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
+use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The samples that wait to be played.
 ///
@@ -18,6 +19,8 @@ struct Queue {
     is_playing: bool,
     /// The tail of the last sound added in turbo mode, which fades out as the next one starts to avoid clicking.
     tail: Vec<f32>,
+    /// Whether the stream that plays the samples is lost. See [`Audio::reopen`].
+    is_lost: bool,
 }
 
 impl Queue {
@@ -86,6 +89,9 @@ impl Queue {
     /// pitch of their sound by up to 0.5% for the same purpose (Arntzen, Dynamic Rate Control for Retro Game
     /// Emulators, 2012).
     fn machine_speed(&self, sample_rate: u32) -> f64 {
+        if self.is_lost {
+            return 1.0;
+        }
         let length = self.samples.len() as f64 - self.request as f64;
         let excess = length / f64::from(sample_rate) - Self::RESERVE;
         1.0 - Self::SPEED_CORRECTION * excess
@@ -105,6 +111,8 @@ pub struct Audio {
     _stream: cpal::Stream,
     queue: Arc<Mutex<Queue>>,
     sample_rate: u32,
+    /// When the device was last opened, or when it last could not be.
+    last_attempt: Instant,
     /// The last sample of the speaker, and the last one that was played, for the filter that links them.
     last_input: f32,
     last_output: f32,
@@ -134,9 +142,26 @@ impl Audio {
             _stream: stream,
             queue,
             sample_rate: config.sample_rate(),
+            last_attempt: Instant::now(),
             last_input: 0.0,
             last_output: 0.0,
         })
+    }
+
+    /// Opens the default output device again if the stream is lost. The stream ends when its device is unplugged, and
+    /// on Windows it does not move to another device that becomes the default one. Returns whether the sample rate has
+    /// changed.
+    pub fn reopen(&mut self) -> bool {
+        /// The time between two attempts, since there may be no device until the user connects one.
+        const INTERVAL: Duration = Duration::from_secs(1);
+
+        if !self.queue.lock().unwrap().is_lost || self.last_attempt.elapsed() < INTERVAL {
+            return false;
+        }
+        self.last_attempt = Instant::now();
+        let Some(audio) = Self::new() else { return false };
+        let lost = std::mem::replace(self, audio);
+        lost.sample_rate != self.sample_rate
     }
 
     /// Returns the number of samples that the device plays per second.
@@ -177,6 +202,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
     config: StreamConfig,
     queue: Arc<Mutex<Queue>>,
 ) -> Option<cpal::Stream> {
+    let error_queue = queue.clone();
     let channels = usize::from(config.channels);
     let play = move |output: &mut [T], _: &cpal::OutputCallbackInfo| {
         let mut queue = queue.lock().unwrap();
@@ -185,8 +211,16 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             frame.fill(T::from_sample(queue.pop()));
         }
     };
-    // Errors of the device only interrupt the sound, which the machine does not depend on.
-    device.build_output_stream(config, play, |_| {}, None).ok()
+    let report = move |error: cpal::Error| {
+        // The stream goes on after an underrun, once the host has moved it to another device, or without the priority
+        // of a real-time thread. Any other error can end it, or asks for a new one.
+        let is_running = matches!(
+            error.kind(),
+            ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+        );
+        error_queue.lock().unwrap().is_lost |= !is_running;
+    };
+    device.build_output_stream(config, play, report, None).ok()
 }
 
 #[cfg(test)]
@@ -248,6 +282,18 @@ mod tests {
                 assert!(difference <= FRAME, "{host_speed}: {difference}");
             }
         }
+    }
+
+    /// The machine keeps its original speed while nothing plays the samples that wait.
+    #[test]
+    fn lost_stream() {
+        let mut queue = Queue::default();
+        for _ in 0..10 {
+            queue.push(&[1.0; 17], 1000);
+        }
+        assert!(queue.machine_speed(1000) < 1.0);
+        queue.is_lost = true;
+        assert_eq!(1.0, queue.machine_speed(1000));
     }
 
     /// The oldest samples are dropped when too many are waiting.
