@@ -76,7 +76,7 @@ pub enum StateError {
     Format,
     /// It was saved with other ROMs than those of the machine.
     Roms,
-    /// It was saved by a machine with another configuration.
+    /// It was saved by a machine with another configuration, or only one of the two machines has a disk unit.
     Configuration,
 }
 
@@ -236,13 +236,14 @@ impl Pc8001 {
         if header != Some(&STATE_HEADER[..]) {
             return Err(StateError::Format);
         }
-        let (_, rom_checksum, model, ram, cpu, board): State =
+        let (_, rom_checksum, model, ram, cpu, mut board): State =
             postcard::from_bytes(state).map_err(|_| StateError::Format)?;
+        // Machines with other hardware also have other ROMs, which would be a misleading reason.
+        if model != self.model || board.disk_unit().is_some() != self.board.disk_unit().is_some() {
+            return Err(StateError::Configuration);
+        }
         if rom_checksum != self.board.rom_checksum() {
             return Err(StateError::Roms);
-        }
-        if model != self.model {
-            return Err(StateError::Configuration);
         }
 
         self.cpu = cpu;

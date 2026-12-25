@@ -175,6 +175,10 @@ fn refused_states() {
     assert_eq!(Ok(()), large.load_state(&large_state));
     assert!(large_state == large.save_state());
 
+    // So does a machine of another model, whose ROMs also differ.
+    let mut mk2 = machine_with_configuration(&[HALT], &[0; CHARACTER_ROM_SIZE], MK2);
+    assert_eq!(Err(StateError::Configuration), mk2.load_state(&state));
+
     // So does a machine with another expansion unit.
     let mut expanded = busy_machine_with(Configuration {
         expansion: Some(Expansion::Pc8033),
@@ -251,8 +255,8 @@ fn mk2() {
     }
 }
 
-/// A state saved with a disk unit holds it, without its firmware, and is refused without the same firmware. It can be
-/// saved in the middle of an instruction of the unit.
+/// A state saved with a disk unit holds it, without its firmware, and is refused without a unit with the same firmware.
+/// It can be saved in the middle of an instruction of the unit.
 #[test]
 fn disk_unit() {
     let firmware = |byte| {
@@ -297,7 +301,10 @@ fn disk_unit() {
     assert!(unfinished_instructions > 100, "{unfinished_instructions}");
     let state = machine.save_state();
 
-    // Another firmware is refused.
+    // Another firmware is refused, and so is a machine without a disk unit, as well as the other way around.
     let mut different = new_machine(0xFF);
     assert_eq!(Err(StateError::Roms), different.load_state(&state));
+    different.disconnect_disk_unit();
+    assert_eq!(Err(StateError::Configuration), different.load_state(&state));
+    assert_eq!(Err(StateError::Configuration), machine.load_state(&different.save_state()));
 }
