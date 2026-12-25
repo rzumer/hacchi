@@ -81,7 +81,7 @@ pub(super) struct Execution {
     /// Whether the data address mark of the current sector is not the one that the command reads, which ends it after
     /// the sector (control mark).
     pub(super) is_control_mark: bool,
-    /// Whether the data of the current sector meets the condition of a scan so far, and whether it is equal.
+    /// Whether the data of the last sector that a scan compared meets its condition so far, and whether it is equal.
     pub(super) scan: (bool, bool),
 }
 
@@ -133,7 +133,7 @@ impl Upd765a {
             has_ended: false,
             has_found_id: false,
             is_control_mark: false,
-            scan: (true, true),
+            scan: (false, false),
         };
         match command {
             Command::ReadId => {}
@@ -408,10 +408,19 @@ impl Upd765a {
                 execution.field.push(value);
                 *left -= 1;
                 let is_data = *left >= 2;
+                if is_data && execution.command.is_scan() {
+                    let has_more = *left > 2;
+                    return self.compare(execution, value, has_more);
+                }
                 if is_data && *transferred > 0 && !execution.has_ended {
                     *transferred -= 1;
-                    let has_more = *transferred > 0;
-                    self.transfer(execution, value, has_more);
+                    if execution.is_waiting {
+                        // The processor did not take the last byte in time.
+                        self.overrun(execution);
+                    } else {
+                        self.data = value;
+                        self.request(execution, true);
+                    }
                 }
                 if let Stage::Data { left: 0, .. } = execution.stage {
                     return self.end_of_sector(execution);
@@ -422,32 +431,47 @@ impl Upd765a {
         }
     }
 
-    /// Gives a byte to the processor, or compares it with one from the processor for a scan.
-    fn transfer(&mut self, execution: &mut Execution, value: u8, has_more: bool) {
-        // The processor did not take the last byte, or give the byte to compare, in time.
-        if execution.is_waiting {
+    /// Compares a byte of the disk with the one that the processor gave for a scan. Returns whether the command goes
+    /// on.
+    ///
+    /// TC ends a scan after the comparison of the byte in process, not after the sector (1982, p. 473). An overrun acts
+    /// like TC, so it is taken to end the scan at once too.
+    fn compare(&mut self, execution: &mut Execution, value: u8, has_more: bool) -> bool {
+        if execution.is_waiting && !execution.has_ended {
             self.overrun(execution);
-            return;
+            self.finish(execution.clone(), delay::RESULT);
+            return false;
         }
-        if execution.command.is_scan() {
-            // The byte from the processor was asked for with the last one. FF on either side matches (1982, p. 472).
-            let other = self.data;
-            if value != 0xFF && other != 0xFF {
-                let (meets, is_equal) = &mut execution.scan;
-                *is_equal &= value == other;
-                *meets &= match execution.command {
-                    Command::ScanEqual => value == other,
-                    Command::ScanLowOrEqual => value <= other,
-                    _ => value >= other,
-                };
-            }
-            if has_more {
-                self.request(execution, false);
-            }
-        } else {
-            self.data = value;
-            self.request(execution, true);
+        // FF on either side matches (1982, p. 472).
+        let other = self.data;
+        if !execution.is_waiting && value != 0xFF && other != 0xFF {
+            let (meets, is_equal) = &mut execution.scan;
+            *is_equal &= value == other;
+            *meets &= match execution.command {
+                Command::ScanEqual => value == other,
+                Command::ScanLowOrEqual => value <= other,
+                _ => value >= other,
+            };
         }
+        if execution.has_ended {
+            return self.end_of_scan(execution);
+        }
+        if has_more {
+            self.request(execution, false);
+        }
+        true
+    }
+
+    /// Ends a scan, with SH if the data is equal, or SN if it does not meet the condition (1982, p. 473, table 4).
+    fn end_of_scan(&mut self, execution: &mut Execution) -> bool {
+        let (meets, is_equal) = execution.scan;
+        if is_equal {
+            execution.st2 |= st2::SH;
+        } else if !meets {
+            execution.st2 |= st2::SN;
+        }
+        self.finish(execution.clone(), delay::RESULT);
+        false
     }
 
     /// Ends the transfer of a sector that the processor did not serve in time. Like after TC, the command only ends
@@ -544,7 +568,7 @@ impl Upd765a {
             execution.st2 |= st2::CM;
         }
         // SK skips such a sector. Without it, the sector is read whole and ends the command, except for a track read
-        // (okuyam2y, pull request 201). A scan takes it as its last sector (1982, p. 473).
+        // (okuyam2y, pull request 201).
         if is_other && execution.is_skipping {
             return self.next_sector(execution);
         }
@@ -565,8 +589,8 @@ impl Upd765a {
         // An overrun on the last byte of a sector is only reported by scans (NEC, µPD765A/B data sheet, p. 5-7; Kevin
         // Thacker, `fdc_read` and `fdc_write`, d_data_rc).
         execution.is_waiting = false;
-        execution.scan = (true, true);
-        if execution.command.is_scan() {
+        if execution.command.is_scan() && !execution.has_ended {
+            execution.scan = (true, true);
             self.request(execution, false);
         }
         true
@@ -584,13 +608,11 @@ impl Upd765a {
                 return false;
             }
         }
-        if execution.command.is_scan() {
-            let (meets, is_equal) = execution.scan;
-            if meets {
-                execution.st2 |= if is_equal { st2::SH } else { 0 };
-                self.finish(execution.clone(), delay::RESULT);
-                return false;
-            }
+        // A scan ends with the first sector that meets its condition, and with a deleted one (1982, p. 473).
+        let (meets, _) = execution.scan;
+        let is_last = execution.is_control_mark || execution.has_ended;
+        if execution.command.is_scan() && (meets || is_last) {
+            return self.end_of_scan(execution);
         }
         if execution.is_control_mark {
             self.finish(execution.clone(), delay::RESULT);
@@ -607,13 +629,10 @@ impl Upd765a {
             return false;
         }
 
-        let eot = execution.parameters[0];
-        let step = if execution.command.is_scan() { execution.parameters[2].max(1) } else { 1 };
-        let is_last = if execution.command.is_scan() {
-            execution.id[2].saturating_add(step) > eot
-        } else {
-            execution.id[2] == eot
-        };
+        let is_last = execution.id[2] == execution.parameters[0];
+        // A scan advances by STP. It fails if this steps over EOT, as it then looks for a sector that the track does
+        // not have (1982, p. 473), and never ends if STP is 0 (Kevin Thacker, `fdctest3`, scan_equal_stp).
+        let step = if execution.command.is_scan() { execution.parameters[2] } else { 1 };
 
         if execution.has_ended {
             // After TC, the ID register points at the next sector (1984, p. 6-9).
@@ -637,16 +656,13 @@ impl Upd765a {
                 execution.st0 |= st0::HD;
                 execution.id[1] ^= 1;
                 execution.id[2] = 1;
+            } else if execution.command.is_scan() {
+                return self.end_of_scan(execution);
             } else {
                 // Without TC, the last sector ends the command with EN, and the ID register stays on it (okuyam2y,
-                // pull request 201; Kevin Thacker, `fdc_read`, d_norm). A scan that found nothing reports SN.
+                // pull request 201; Kevin Thacker, `fdc_read`, d_norm).
                 execution.st0 |= st0::ABNORMAL;
-                if execution.command.is_scan() {
-                    execution.st0 &= !st0::ABNORMAL;
-                    execution.st2 |= st2::SN;
-                } else {
-                    execution.st1 |= st1::EN;
-                }
+                execution.st1 |= st1::EN;
                 self.finish(execution.clone(), delay::RESULT);
                 return false;
             }
