@@ -1,6 +1,7 @@
 //! Functions that read and write files, with error messages for the user.
 
 use std::fmt::Display;
+use std::fs::Permissions;
 use std::path::Path;
 
 /// Returns whether the name of a file has the given extension, in lower or upper case.
@@ -24,15 +25,26 @@ pub fn read<T>(
         .map_err(|error| unusable(path, error))
 }
 
-/// Writes a file. The previous one stays whole if the program stops in the meantime. Returns a message for the user if
-/// it fails.
+/// Writes a file. The previous one stays whole if the program stops in the meantime, and the new one has its
+/// permissions. Returns a message for the user if it fails.
 pub fn write(path: &Path, contents: &[u8]) -> Result<(), String> {
     // A link stays one, and its target is written.
     let target = path.canonicalize().unwrap_or(path.into());
+    let permissions = std::fs::metadata(&target).map(|metadata| metadata.permissions()).ok();
+    // Unix lets a new file take the place of a read-only one, since this only changes the directory.
+    if permissions.as_ref().is_some_and(Permissions::readonly) {
+        return Err(format!("{} cannot be written: it is read-only.", path.display()));
+    }
     let mut temporary = target.clone().into_os_string();
     temporary.push(".tmp");
     std::fs::write(&temporary, contents)
-        .and_then(|()| std::fs::rename(&temporary, &target))
+        .and_then(|()| {
+            if let Some(permissions) = permissions {
+                // Some file systems have no permissions that could be changed, but the contents can still be saved.
+                let _ = std::fs::set_permissions(&temporary, permissions);
+            }
+            std::fs::rename(&temporary, &target)
+        })
         .map_err(|error| {
             let _ = std::fs::remove_file(&temporary);
             format!("{} cannot be written: {error}.", path.display())
@@ -71,5 +83,31 @@ mod tests {
         let error = write(&taken, &[]).unwrap_err();
         assert!(error.starts_with(&format!("{} cannot be written: ", taken.display())), "{error}");
         assert_eq!(2, directory.path().read_dir().unwrap().count());
+    }
+
+    /// A read-only file is not written, and any other one keeps its permissions.
+    #[test]
+    fn permissions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file");
+        std::fs::write(&path, [1]).unwrap();
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let error = format!("{} cannot be written: it is read-only.", path.display());
+        assert_eq!(Err(error), write(&path, &[2]));
+        assert_eq!([1], *std::fs::read(&path).unwrap());
+
+        std::fs::set_permissions(&path, writable).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(Ok(()), write(&path, &[2]));
+            assert_eq!(0o600, std::fs::metadata(&path).unwrap().permissions().mode() & 0o777);
+        }
+        assert_eq!(Ok(()), write(&path, &[3]));
+        assert_eq!([3], *std::fs::read(&path).unwrap());
     }
 }
