@@ -162,25 +162,32 @@ mod delay {
     pub const SPECIFY: u32 = 66;
     /// After the first byte of Recalibrate, Seek and Sense Drive Status: 33 to 44 µs.
     pub const SHORT_COMMAND: u32 = 154;
-    /// After the first byte of Sense Interrupt Status, until its result: 55 to 66 µs.
+    /// After the first byte of Sense Interrupt Status, until DIO announces its result: 55 to 66 µs.
     pub const SENSE_INTERRUPT: u32 = 242;
+    /// After an invalid command, until DIO announces its result: 110 to 121 µs.
+    pub const INVALID: u32 = 462;
     /// After the first byte of the commands that read or write sectors: 55 to 66 µs for Read Data. The others were not
     /// measured, and are taken to be the same.
     pub const DATA_COMMAND: u32 = 242;
     /// After the first byte of Read ID: 99 to 110 µs.
     pub const READ_ID: u32 = 418;
-    /// After the byte that selects the drive and the head: 22 to 33 µs, or 44 to 55 µs until the result of Sense Drive
-    /// Status.
+    /// After the byte that selects the drive and the head: 22 to 33 µs, or 44 to 55 µs until DIO announces the result
+    /// of Sense Drive Status.
     pub const UNIT: u32 = 110;
     pub const DRIVE_STATUS: u32 = 198;
     /// After the other bytes of a command, and the bytes of a result: less than 11 µs.
     pub const BYTE: u32 = 22;
-    /// From the end of the field that a command last read or wrote to the interrupt that begins its result phase:
-    /// 88 to 93 µs on the PC-8801FH (pull request 228), and about 70 to 90 µs on a CPC.
-    pub const RESULT: u32 = 360;
-    /// From the end of a command to the beginning of its execution when the head is still loaded: 90 to 100 µs on a CPC
-    /// (roudoudou, episode 3).
-    pub const LOADED_HEAD: u32 = 380;
+    /// From EXM to DIO at the beginning of the execution phase of a read, from the end of both to DIO at the end of an
+    /// execution phase, and from DIO to RQM before the first byte of a result: about 10 µs, since the logs show nearly
+    /// all of these states once.
+    pub const TRANSITION: u32 = 40;
+    /// From the end of the field that a command last read or wrote to the end of EXM. The interrupt that begins the
+    /// result phase comes two transitions later, after 88 to 93 µs on the PC-8801FH (pull request 228), and about 70 to
+    /// 90 µs on a CPC.
+    pub const RESULT: u32 = 280;
+    /// From the start of a command that reads or writes to EXM when the head is still loaded: 90 to 100 µs after the
+    /// last byte of Read ID.
+    pub const LOADED_HEAD: u32 = 270;
 }
 
 /// The number of step pulses after which Recalibrate gives up (1984, p. 6-12).
@@ -266,7 +273,7 @@ impl Command {
             }
             Command::SenseInterruptStatus => delay::SENSE_INTERRUPT,
             Command::ReadId => delay::READ_ID,
-            Command::Invalid => delay::BYTE,
+            Command::Invalid => delay::INVALID,
             _ => delay::DATA_COMMAND,
         }
     }
@@ -463,7 +470,7 @@ impl Upd765a {
                 self.busy = match bytes.len() {
                     1 => command.first_delay(),
                     2 if command == Command::SenseDriveStatus => delay::DRIVE_STATUS,
-                    2 => delay::UNIT,
+                    2 if command != Command::Specify => delay::UNIT,
                     _ => delay::BYTE,
                 };
                 self.status = msr::CB;
@@ -516,7 +523,15 @@ impl Upd765a {
                     self.start(command, &bytes, drives);
                 }
             }
-            Phase::Result(..) => self.status = msr::RQM | msr::DIO | msr::CB,
+            Phase::Result(..) if self.status & msr::DIO == 0 => {
+                self.status |= msr::DIO;
+                self.busy = delay::TRANSITION;
+            }
+            Phase::Result(bytes, index) => {
+                self.status |= msr::RQM;
+                // The results of the commands that read or write tracks, of 7 bytes, begin with an interrupt.
+                self.int |= bytes.len() == 7 && *index == 0;
+            }
             Phase::Execution(_) => {}
         }
     }
@@ -524,7 +539,8 @@ impl Upd765a {
     /// Starts the result phase with the given bytes.
     fn result(&mut self, bytes: Vec<u8>) {
         self.phase = Phase::Result(bytes, 0);
-        self.status = msr::RQM | msr::DIO | msr::CB;
+        self.status = msr::DIO | msr::CB;
+        self.busy = delay::TRANSITION;
     }
 
     /// Starts a command once all of its bytes are received.

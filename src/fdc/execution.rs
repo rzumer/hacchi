@@ -174,11 +174,8 @@ impl Upd765a {
         // drive to another (1982, p. 470). The head load time counts periods of 2 ms at 8 MHz.
         let is_loaded = self.loaded_unit.replace(unit).is_some();
         let periods = if is_loaded { 0 } else { periods(self.head_load, 2, 128) };
-        execution.stage = Stage::HeadLoad { periods, clocks: delay::LOADED_HEAD };
-        self.status = msr::CB | if self.is_non_dma { msr::EXM } else { 0 };
-        if !command.is_write() && command != Command::Format && !command.is_scan() {
-            self.status |= msr::DIO;
-        }
+        execution.stage =
+            Stage::HeadLoad { periods, clocks: delay::LOADED_HEAD + delay::TRANSITION };
         self.phase = Phase::Execution(Box::new(execution));
     }
 
@@ -197,8 +194,20 @@ impl Upd765a {
                     *periods -= u32::from(is_cycle_start);
                 } else if *clocks > 0 {
                     *clocks -= 1;
+                    // The status only shows the execution phase once the head is loaded (roudoudou, episodes 2 and
+                    // 3). With DMA, EXM stays clear, except for Read ID (Kevin Thacker, `fdc_read`, d_dma_exec, and
+                    // `fdc_gen`, read_id_dma_exec).
+                    if *clocks == delay::TRANSITION
+                        && (self.is_non_dma || execution.command == Command::ReadId)
+                    {
+                        self.status |= msr::EXM;
+                    }
                 } else {
-                    execution.stage = match execution.command {
+                    let command = execution.command;
+                    if !command.is_write() && command != Command::Format && !command.is_scan() {
+                        self.status |= msr::DIO;
+                    }
+                    execution.stage = match command {
                         Command::Format | Command::ReadTrack => Stage::Index,
                         _ => Stage::IdMark(0),
                     };
@@ -737,7 +746,8 @@ impl Upd765a {
         // If the command loaded the head, it unloads after the head unload time, in periods of 16 ms at 8 MHz.
         self.head_unload_countdown = periods(self.head_unload, 16, 16);
         self.result(vec![execution.st0, execution.st1, execution.st2, c, h, r, n]);
-        self.int = true;
+        // EXM and DIO fall before DIO announces the result.
+        self.status = msr::CB;
     }
 }
 
