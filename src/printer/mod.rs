@@ -519,8 +519,9 @@ impl Pc8023 {
     /// The delay between the beginning of the strobe of the byte that fills the buffer and the time when the
     /// printer shows it. The manual gives it as 0.2 to 1 ms (p. 59), of which this is the middle.
     const FULL_DELAY: Duration = 600 * MICROSECOND;
-    /// The size of the buffer in bytes. NEC's manual does not give it, so it is that of the 8510A (p. 21).
-    const BUFFER_SIZE: usize = 1024;
+    /// The size of the buffer in bytes, from an advertisement of NEC for the PC-8023A (Popular Computing, July 1983,
+    /// p. 162), since the manual does not give it. The 8510A only has 1 KB, or 3 KB as an option (pp. 19, 21).
+    const BUFFER_SIZE: usize = 2048;
 
     /// The speed of the head in the pica pitch, in [`Self::UNITS_PER_INCH`] per second. The printer prints 100 ordinary
     /// characters per second (p. 1), which are 10 inches at 10 characters per inch.
@@ -2392,7 +2393,7 @@ mod tests {
         assert_eq!(132, marks[60].y / 24);
     }
 
-    /// The printer stays busy once its buffer is full, until its mechanism has caught up.
+    /// The printer stays busy once its buffer of 2 KB is full, until its mechanism has caught up.
     #[test]
     fn full_buffer() {
         let mut printer = printer();
@@ -2404,10 +2405,10 @@ mod tests {
             longest = send(&mut printer, b'\n');
             sent += 1;
         }
-        assert!(sent > Pc8023::BUFFER_SIZE, "{sent}");
+        assert!(sent > 2048, "{sent}");
         // The buffer has room again once 2 line feeds are done, as it holds one byte more than its size.
         assert!(longest <= 2 * RATE / 240 + 1000, "{longest}");
         print(&mut printer, b"");
-        assert_eq!(sent as i32, printer.y);
+        assert_eq!(sent, printer.y);
     }
 }
