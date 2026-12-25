@@ -44,6 +44,18 @@ fn id_marks(track: &Track) -> Vec<usize> {
     (0..track.length()).filter(is_id).collect()
 }
 
+/// Records a field with its sync bytes from the given cell of an MFM track on, as a disk controller does.
+fn write_field(track: &mut Track, position: usize, mark: u8, data: &[u8]) {
+    let field = [&[mark], data].concat();
+    let crc = crc([&[0xA1; 3][..], &field].concat()).to_be_bytes();
+    let sync = [TrackByte { value: 0x00, is_mark: false }; 12];
+    let mark = [TrackByte { value: 0xA1, is_mark: true }; 3];
+    let field = field.into_iter().chain(crc).map(|value| TrackByte { value, is_mark: false });
+    for (index, byte) in sync.into_iter().chain(mark).chain(field).enumerate() {
+        track.write(position + index * 16, byte);
+    }
+}
+
 /// Returns a track with another number of bytes, whose last gap is cut short or goes on.
 fn resized(track: Track, length: usize) -> Track {
     let mut cells = cells(&track);
@@ -161,6 +173,126 @@ fn sector_gaps() {
         let distances: Vec<_> = ids.windows(2).map(|ids| ids[1] - ids[0]).collect();
         assert_eq!(vec![distance * 16; usize::from(count) - 1], distances);
     }
+}
+
+/// Returns an MFM track of a copy-protected disk, with sectors of 1024 bytes from 1 to 5. The last one goes on over the
+/// index hole into the first one. The second one has sectors 6 and 7 of 256 bytes in its data, and sector 6 is cut by
+/// sector 7. All of these start a number of cells away from the bytes of the sectors that they are in.
+fn overlapping_track(shift: usize) -> Track {
+    let mut track = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 4, 3));
+    let ids = id_marks(&track);
+    let mut write_sector = |position: usize, r: u8, n: u8| {
+        write_field(&mut track, position, 0xFE, &[0, 0, r, n]);
+        write_field(&mut track, position + 44 * 16, 0xFB, &vec![r; 128 << n]);
+    };
+    write_sector(5600 * 16 + shift, 5, 3);
+    write_sector(ids[0] - 12 * 16 + 5 * shift, 1, 3);
+    write_sector(ids[1] + 300 * 16 + shift, 6, 1);
+    write_sector(ids[1] + 500 * 16 + 3 * shift, 7, 1);
+    track
+}
+
+/// Sectors can start in the data of another one, at any cell, or the last one can go on over the index hole into the
+/// first one. The data that a controller reads from the outer sectors gives the place of the inner ones. Images often
+/// have no CRC error for the outer sectors, which have one on the disk.
+#[test]
+fn overlapping_sectors() {
+    for shift in 0..16 {
+        let disk = overlapping_track(shift);
+        let sectors = disk.sectors();
+        let errors = sectors.iter().map(|sector| (sector.id.r, sector.data.as_ref().unwrap().1));
+        let expected =
+            [(1, false), (2, true), (6, true), (7, false), (3, false), (4, false), (5, true)];
+        assert_eq!(expected.to_vec(), errors.collect::<Vec<_>>());
+
+        let mut image = sectors.clone();
+        image.iter_mut().for_each(|sector| sector.data.as_mut().unwrap().1 = false);
+        let track = Track::new(Density::Mfm, &image);
+        assert_eq!(sectors, track.sectors());
+        assert_eq!(6250, track.length().div_ceil(16));
+        // The distances from sector 2 to sectors 6 and 7, and from the last sector to the first one.
+        let distances = |track: &Track| {
+            let ids = id_marks(track);
+            [ids[2] - ids[1], ids[3] - ids[1], track.length() + ids[0] - ids[6]]
+        };
+        assert_eq!(distances(&disk), distances(&track));
+    }
+}
+
+/// The data field of an inner sector can be some cells late, as it was written after its ID field. Its place is known
+/// if the data of the outer sector ends after its address mark, by 14 cells here.
+#[test]
+fn overlapping_data_mark() {
+    let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+    let position = id_marks(&disk)[0] + (48 + 1024 - 1 - 60) * 16;
+    write_field(&mut disk, position, 0xFE, &[0, 0, 2, 1]);
+    write_field(&mut disk, position + 44 * 16 + 2, 0xFB, &[2; 256]);
+    let sectors = disk.sectors();
+    assert_eq!(sectors, Track::new(Density::Mfm, &sectors).sectors());
+}
+
+/// The data of the outer sector also gives what follows an inner one on the disk. It is not its CRC here, as this
+/// sector has 512 bytes on the disk rather than the 256 of its ID field. Of a sector with N = 0, some images only have
+/// the first 40 bytes, and the others are not from the disk.
+#[test]
+fn overlapping_field_sizes() {
+    for (n, known) in [(1, 256), (0, 40)] {
+        let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+        let position = id_marks(&disk)[0] + 300 * 16 + 8;
+        write_field(&mut disk, position, 0xFE, &[0, 0, 2, n]);
+        write_field(&mut disk, position + 44 * 16, 0xFB, &[2; 512]);
+        let sectors = disk.sectors();
+
+        let mut image = sectors.clone();
+        let (data, has_error) = image[1].data.as_mut().unwrap();
+        data[known..].fill(0xE5);
+        *has_error = false;
+        assert_eq!(sectors, Track::new(Density::Mfm, &image).sectors());
+    }
+}
+
+/// A sector can be longer than the track, and its end is then read from the start of the track again.
+#[test]
+fn sector_longer_than_track() {
+    let mut disk = Track::new(Density::Mfm, &sectors(0, 0));
+    // The first sector, which is at 158 bytes, lies in the data of one of 8192 bytes.
+    write_field(&mut disk, 60 * 16, 0xFE, &[0, 0, 17, 6]);
+    write_field(&mut disk, 104 * 16 + 3, 0xFB, &[]);
+    let sectors = disk.sectors();
+    let track = Track::new(Density::Mfm, &sectors);
+    assert_eq!(sectors, track.sectors());
+    assert_eq!(disk.length(), track.length());
+}
+
+/// Several sectors of a disk can have the same ID. If an image only has one of them, with the next one in its data, the
+/// track still has its usual length.
+#[test]
+fn sector_with_own_id() {
+    let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 4));
+    let position = id_marks(&disk)[0] + 600 * 16;
+    write_field(&mut disk, position, 0xFE, &[0, 0, 1, 4]);
+    let sectors = disk.sectors();
+    let track = Track::new(Density::Mfm, &sectors[..1]);
+    assert_eq!(6250 * 16, track.length());
+    assert_eq!(sectors[0], track.sectors()[0]);
+}
+
+/// The last sector goes on over the start of the track if it does not have the first one in its data. Its data begins
+/// 842 bytes after the start of the track.
+#[test]
+fn sector_past_end() {
+    let mut sectors = numbered_sectors(Density::Mfm, 3, 1);
+    sectors[2].id.n = 6;
+    sectors[2].data = Some((vec![3; 8192], true));
+    let track = Track::new(Density::Mfm, &sectors);
+    assert_eq!(6250 * 16, track.length());
+    let read = track.sectors();
+    assert_eq!(sectors[..2], read[..2]);
+    let (data, has_error) = read[2].data.as_ref().unwrap();
+    let length = 6250 - (146 + 2 * 319 + 60);
+    assert!(*has_error && data[..length].iter().all(|&byte| byte == 3));
+    let start: Vec<u8> = bytes(&track).iter().map(|byte| byte.value).collect();
+    assert_eq!(start[..8192 - length], data[length..]);
 }
 
 #[test]

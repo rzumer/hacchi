@@ -27,7 +27,7 @@
 //! error in the ID field, B0 for a CRC error in the data field, E0 for a sector whose ID field cannot be found, which
 //! leaves it out, and F0 for a sector without a data field. 10 means that the data address mark is deleted.
 //!
-//! Positions and gaps are not part of the format, so tracks are laid out with the standard ones (see [`Track::new`]).
+//! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
 //!
 //! 2HD disks are refused, as the drives cannot read them, and so are the types 30 and 40 of MAME, for disks with one
