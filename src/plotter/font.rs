@@ -33,7 +33,7 @@ pub(super) const MARKS: [&[(i32, i32)]; 6] = [
     ],
 ];
 
-/// Returns the shape of a character, from its bottom left corner. The codes of the space and of DEL have none.
+/// Returns the shape of a character, from its bottom left corner. The control codes, the space and DEL have none.
 pub(super) fn character(code: u8) -> Shape {
     let index = usize::from(code).checked_sub(FIRST);
     index.and_then(|index| CHARACTERS.get(index)).copied().unwrap_or_default()

@@ -14,9 +14,9 @@ pub enum PlotterPort {
     /// The parallel port of a PC-8011.
     ///
     /// The data lines are connected to DO0 to DO6, STROBE to /OUT0 and BUSY to DI0, as a terminal program expects of a
-    /// plotter that it does not name (大坪, 大阪大学大型計算機センターニュース 63, 1986, pp. 105-123). The other
-    /// inputs are assumed to read high, as without a cable. The program supports it, since it waits for one of DI0 to
-    /// DI7 to be high before it ends the strobe, which is when this plotter activates BUSY.
+    /// plotter that it does not name (大坪, 大阪大学大型計算機センターニュース 63, 1986, p. 112, and its code on pp.
+    /// 119-123). The other inputs are assumed to read high, as without a cable. The program supports it, since it waits
+    /// for one of DI0 to DI7 to be high before it ends the strobe, which is when this plotter activates BUSY.
     Pc8011,
 }
 
