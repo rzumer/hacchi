@@ -154,11 +154,6 @@ impl Drive {
         self.disk.as_ref().is_some_and(|disk| disk.is_write_protected)
     }
 
-    /// Returns the number of clock periods since the index hole.
-    pub fn angle(&self) -> u64 {
-        self.angle
-    }
-
     /// Returns the number of clock periods in a revolution.
     pub fn revolution(&self) -> u64 {
         self.revolution

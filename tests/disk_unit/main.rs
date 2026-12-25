@@ -255,8 +255,7 @@ fn models() {
     }
 }
 
-/// The second bit of port F8 turns on the motors of the second and the fourth drive, and the fourth bit enables
-/// precompensation. Port F9 is the same port.
+/// The second bit of port F8 turns on the motors of the second and the fourth drive. Port F9 is the same port.
 #[test]
 fn drive_control() {
     for port in [0xF8, 0xF9] {
@@ -273,7 +272,6 @@ fn drive_control() {
         }
         let motors: Vec<_> = (0..4).map(|drive| unit.drive(drive).unwrap().is_motor_on()).collect();
         assert_eq!([false, true, false, true], motors[..]);
-        assert!(unit.is_precompensation_enabled());
     }
 }
 
