@@ -1,16 +1,11 @@
 //! Validates the sequence of DMA cycles according to Intel's MCS-85 User's Manual, September 1978, p. 5-70 to 5-77.
 
-use super::{program, MODE_SET, READ, STATUS, WRITE};
+use super::{
+    program, read_register, AUTO_LOAD, MODE_SET, READ, ROTATING_PRIORITY, STATUS, TC_STOP, UPDATE,
+    WRITE,
+};
 use hacchi::dma::{Outputs, I8257};
 use test_case::test_case;
-
-// Mode set register bits, in addition to the enable bits for each channel.
-const ROTATING_PRIORITY: u8 = 1 << 4;
-const TC_STOP: u8 = 1 << 6;
-const AUTO_LOAD: u8 = 1 << 7;
-
-// Status register bits, in addition to the terminal count bits for each channel.
-const UPDATE: u8 = 1 << 4;
 
 /// A DMA cycle, as seen by the memory and the peripheral at the end of the write command.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,11 +18,7 @@ struct Cycle {
 
 /// Reads the address and terminal count registers of a channel.
 fn read_channel(chip: &mut I8257, channel: u8) -> (u16, u16) {
-    let mut read = |register| {
-        let lower = super::read(chip, register);
-        u16::from_le_bytes([lower, super::read(chip, register)])
-    };
-    (read(2 * channel), read(2 * channel + 1))
+    (read_register(chip, 2 * channel), read_register(chip, 2 * channel + 1))
 }
 
 /// Runs the chip until the end of the next transfer, or returns `None` if it remains idle.
