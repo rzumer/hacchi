@@ -200,12 +200,11 @@ impl Upd765a {
 
     /// Advances the execution phase by a clock period.
     pub(super) fn execute(&mut self, drives: &mut impl DriveSet) {
-        let Phase::Execution(execution) =
+        let Phase::Execution(mut execution) =
             std::mem::replace(&mut self.phase, Phase::Command(Vec::new()))
         else {
             return;
         };
-        let mut execution = *execution;
 
         match &mut execution.stage {
             Stage::HeadLoad { periods, clocks } => {
@@ -234,15 +233,15 @@ impl Upd765a {
                     execution.position =
                         drives.position(execution.unit, execution.head, execution.density);
                 }
-                self.phase = Phase::Execution(Box::new(execution));
+                self.phase = Phase::Execution(execution);
                 return;
             }
             Stage::Ending(clocks) => {
                 *clocks = clocks.saturating_sub(1);
                 if *clocks == 0 {
-                    self.end(execution);
+                    self.end(*execution);
                 } else {
-                    self.phase = Phase::Execution(Box::new(execution));
+                    self.phase = Phase::Execution(execution);
                 }
                 return;
             }
@@ -263,7 +262,7 @@ impl Upd765a {
         if is_searching && !drives.is_ready(execution.unit) {
             self.ready[usize::from(execution.unit)] = false;
             execution.st0 |= st0::ABNORMAL | st0::NR;
-            self.finish(execution, 0);
+            self.finish(*execution, 0);
             return;
         }
 
@@ -280,7 +279,7 @@ impl Upd765a {
                 return;
             }
         }
-        self.phase = Phase::Execution(Box::new(execution));
+        self.phase = Phase::Execution(execution);
     }
 
     /// Handles the beginning of an index pulse. Returns whether the command goes on.
