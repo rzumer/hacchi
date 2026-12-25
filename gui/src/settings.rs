@@ -102,7 +102,7 @@ impl Settings {
 }
 
 /// A disk that was in a drive when the program exited.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct SavedDisk {
     /// The image that the disk was read from or last saved to.
     pub path: PathBuf,

@@ -642,8 +642,8 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 3.0);
             ui.heading(match self.emulator.model() {
-                pc8001::Model::Pc8001(_) => "The ROM images of the PC-8001 are not set",
-                pc8001::Model::Pc8001Mk2(_) => "The ROM images of the PC-8001mkII are not set",
+                pc8001::Model::Pc8001(_) => "The ROM images of the PC-8001 are missing",
+                pc8001::Model::Pc8001Mk2(_) => "The ROM images of the PC-8001mkII are missing",
             });
             ui.add_space(12.0);
             if ui.button("Settings…").clicked() {
@@ -1667,11 +1667,11 @@ mod tests {
     fn open_roms() {
         let mut window = window(&[N_BASIC_SIZE]);
         assert!(window.state().emulator.machine.is_none());
-        window.get_by_label("The ROM images of the PC-8001 are not set");
+        window.get_by_label("The ROM images of the PC-8001 are missing");
 
         open_rom(&mut window, CHARACTER_ROM_SIZE);
         assert!(window.state().emulator.machine.is_some());
-        assert!(window.query_by_label("The ROM images of the PC-8001 are not set").is_none());
+        assert!(window.query_by_label("The ROM images of the PC-8001 are missing").is_none());
 
         window.state_mut().emulator.is_paused = true;
         open_rom(&mut window, 100);
@@ -2017,7 +2017,7 @@ mod tests {
         click(&mut window, "PC-8001mkII");
         click(&mut window, "OK");
         assert!(window.state().emulator.machine.is_none());
-        window.get_by_label("The ROM images of the PC-8001mkII are not set");
+        window.get_by_label("The ROM images of the PC-8001mkII are missing");
     }
 
     /// The machine keeps running while a file dialog is open, but the windows cannot be used. The file is then given to

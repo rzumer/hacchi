@@ -91,6 +91,8 @@ pub struct Emulator {
     pub is_pcg_switch_on: bool,
     /// The image of the disk in each drive of the disk unit.
     pub disk_images: [disks::Image; MAX_DRIVES],
+    /// The disks that wait for the disk unit since launch, when a ROM image that it needs was not available.
+    waiting_disks: Vec<Option<SavedDisk>>,
     /// How much light the lamp of each drive gave during the last frame, from 0 to 1.
     pub lamp_levels: [f32; MAX_DRIVES],
     /// When the disks and the tape were last checked for changes to save.
@@ -105,9 +107,7 @@ impl Emulator {
     /// Returns an emulator with the hardware and the ROM images of the given settings. The machine starts once files
     /// are opened, even if there are none.
     pub fn new(settings: &Settings, audio: Option<Audio>) -> Self {
-        let mut roms = Roms::default();
-        let open = |(kind, path): (&Kind, &PathBuf)| roms.open(path, Some(*kind)).err();
-        let errors = settings.rom_images.iter().filter_map(open).collect();
+        let (roms, errors) = Roms::restore(&settings.rom_images);
         let pc8001_configuration = Configuration {
             ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
             expansion: settings.expansion.expansion(&roms),
@@ -150,6 +150,7 @@ impl Emulator {
             cassette: Cassette::default(),
             is_pcg_switch_on: settings.is_pcg_switch_on,
             disk_images: Default::default(),
+            waiting_disks: Vec::new(),
             lamp_levels: [0.0; MAX_DRIVES],
             last_autosave_check: Instant::now(),
             serial_connections: settings.serial_connections.clone().map(Connection::new),
@@ -241,7 +242,7 @@ impl Emulator {
         let has_rom = |kind: Kind| {
             let path = draft.rom_paths[kind as usize].trim();
             // An open image stays open if the new one is not valid.
-            let is_open = self.roms.path(kind).is_some();
+            let is_open = !self.roms.image(kind).is_empty();
             let can_open = || Roms::default().open(path.as_ref(), Some(kind)).is_ok();
             !path.is_empty() && (is_open || can_open())
         };
@@ -261,12 +262,15 @@ impl Emulator {
         let mut is_changed = false;
         for (kind, path) in Kind::ALL.into_iter().zip(&draft.rom_paths) {
             let path = Path::new(path.trim());
-            if self.roms.path(kind) == Some(path) {
+            let is_open = !self.roms.image(kind).is_empty();
+            // An image that was not available at launch is tried again if the machine can use it.
+            let can_skip = is_open || !kind.is_for(draft.mk2.is_some());
+            if can_skip && self.roms.path(kind) == Some(path) {
                 continue;
             }
             // An empty field removes the image.
             if path.as_os_str().is_empty() {
-                is_changed |= self.roms.path(kind).is_some();
+                is_changed |= is_open;
                 self.roms.close(kind);
                 continue;
             }
@@ -430,10 +434,13 @@ impl Emulator {
 
     /// Restores the disks that were in the drives of the disk unit when the program exited, except in the drives that
     /// already have one from the files that were given at launch. A disk whose image cannot be read anymore is ejected,
-    /// and the user is told.
+    /// and the user is told. If the disk unit is missing along with a ROM image, the disks wait for it.
     pub fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
-        let Some(unit) = unit else { return };
+        let Some(unit) = unit else {
+            self.waiting_disks = if self.peripherals.has_disk_unit { saved } else { Vec::new() };
+            return;
+        };
         for (index, saved) in saved.into_iter().enumerate() {
             let (Some(saved), Some(drive)) = (saved, unit.drive(index)) else { continue };
             // An image that was given at launch can be in another drive than before.
@@ -455,7 +462,7 @@ impl Emulator {
     /// Returns the disk in each drive of the disk unit, if it came from an image, to be restored at launch.
     fn saved_disks(&mut self) -> Vec<Option<SavedDisk>> {
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
-        let Some(unit) = unit else { return Vec::new() };
+        let Some(unit) = unit else { return self.waiting_disks.clone() };
         (0..unit.drive_count())
             .map(|drive| {
                 let path = self.disk_images[drive].path()?.into();
@@ -543,6 +550,7 @@ impl Emulator {
         }
         // The disks of the state come without the names of their images.
         self.disk_images = Default::default();
+        self.waiting_disks.clear();
         // The state has the sample rate of the host that saved it.
         self.set_sample_rate();
         self.is_paused = false;
@@ -634,6 +642,8 @@ impl Emulator {
             machine.set_serial_rate(port, peripherals.serial_rates[port.index()]);
         }
         self.is_paused = false;
+        let disks = std::mem::take(&mut self.waiting_disks);
+        self.restore_disks(disks);
     }
 
     /// Returns whether a printer is connected to a port.
@@ -1487,6 +1497,40 @@ mod tests {
         let emulator = launch(&file(&directory, "tape.cmt", &[0x3A]));
         assert_eq!("tape.cmt", emulator.cassette.name());
         assert_eq!([Some(first), Some(second)], paths(&emulator));
+    }
+
+    /// The ROM images that are not available at launch stay in the settings, as do the disks if this includes the ROM
+    /// of the disk unit. The machine starts with all of them once they are, when the user accepts the settings again.
+    /// An image that the machine does not use may stay missing.
+    #[test]
+    fn unavailable_images() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        let disk = file(&directory, "disk.d88", &d88::write(&Disk::unformatted(84)));
+        emulator.open_disk(1, &disk);
+        let mut settings = emulator.settings();
+        settings.rom_images.insert(Kind::KanjiRom, directory.path().join("kanji.rom"));
+
+        let disconnected = directory.path().with_extension("disconnected");
+        std::fs::rename(directory.path(), &disconnected).unwrap();
+        let mut emulator = Emulator::new(&settings, None);
+        emulator.open_files([]);
+        emulator.restore_disks(settings.disks);
+        assert!(emulator.machine.is_none());
+        assert_eq!(4, emulator.errors.len());
+        let draft = emulator.settings_draft();
+        assert!(!emulator.apply_settings(&draft));
+        let saved = emulator.settings();
+        assert_eq!(settings.rom_images, saved.rom_images);
+        assert_eq!(Some(&disk), saved.disks[1].as_ref().map(|disk| &disk.path));
+
+        std::fs::rename(&disconnected, directory.path()).unwrap();
+        emulator.errors.clear();
+        assert!(emulator.apply_settings(&draft) && emulator.errors.is_empty());
+        assert!(emulator.machine.is_some());
+        assert_eq!(Some(disk.as_path()), emulator.disk_images[1].path());
+        assert!(drive(&mut emulator, 1).disk().is_some());
+        assert_eq!(settings.rom_images, emulator.settings().rom_images);
     }
 
     /// Changes made to a disk are saved to its image, unless it cannot be written.
