@@ -546,7 +546,8 @@ impl Board {
     }
 
     /// Updates the inputs of the calendar, which shares the data lines of the printer (IC33, p. 4).
-    /// It is always selected, and its output is always enabled.
+    /// It is always selected, and its output is always enabled. On the PC-8001mkII, a transistor
+    /// selects it while the 5 V supply is on (PS, IC24 and TR1).
     fn update_calendar(&mut self) {
         self.calendar.sync().set_inputs(calendar::Inputs {
             command: self.printer_data & 0b0111,

@@ -2,7 +2,8 @@
 //!
 //! A machine and its devices have several independent oscillators, at frequencies whose ratios are not simple. The
 //! frequency of the global clock is a multiple of all of theirs, so every period is a whole number of its ticks, and
-//! edges stay in their exact order however long the machine runs.
+//! edges stay in their exact order however long the machine runs. The oscillators have their nominal frequencies here,
+//! and begin a period when the machine or the device is powered on, although the phases of real ones are random.
 //!
 //! The circuits on one oscillator form a clock domain. They only affect those of another domain through a few signals,
 //! so a [`Domain`] does not run on every edge, but only when one of these signals matters, up to the present time. A

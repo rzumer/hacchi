@@ -11,7 +11,8 @@
 //!
 //! The manual of a board with a µPD1990C also says that this chip ignores the commands of its shift
 //! register in test mode (Morrow Designs, "Wunderbus I/O Controller Technical Reference", 1981,
-//! p. 37). This is not emulated either, as no other source confirms it.
+//! p. 37). This is not emulated either, since N-BASIC reads the time with these commands (ROM 1602)
+//! and TIME$ follows the accelerated time of the test mode on a PC-8001 (I/O, April 1982, p. 228).
 //!
 //! The chip keeps time with a crystal oscillator, which the system drives by calling
 //! [`Upd1990::tick`]. The CPU communicates with it one bit at a time through input and output ports:
@@ -161,7 +162,7 @@ impl Upd1990 {
             self.shift_register = self.shift_register >> 1 | u64::from(inputs.data) << 39;
         }
 
-        // The command must remain stable until STB is released, although it is in effect as soon as
+        // The command must remain stable until STB is released, although it takes effect at most
         // 4 µs after its activation (NEC, "Timing diagram for setting commands"). This suggests that
         // the latch is transparent for as long as STB is active.
         if inputs.strobe && inputs.chip_select {
@@ -235,7 +236,8 @@ impl Upd1990 {
     ///
     /// The time set mode resets the last stage, and time is counted from the end of this mode (manual,
     /// section 3-2), so a second starts when this stage goes low. NEC does not give the levels of TP
-    /// and of the 1 Hz signal at that time, which are assumed to be those of the stages.
+    /// and of the 1 Hz signal at that time, which are assumed to be those of the stages. On the
+    /// µPD4990A, TP is low while its stage is reset (NEC, data sheet IC-1755, 1997, p. 7 and 10).
     fn divider_output(&self, stage: u32) -> bool {
         self.divider >> (stage - 1) & 1 != 0
     }
@@ -270,7 +272,8 @@ impl Upd1990 {
     fn set_register_mode(&mut self, mode: RegisterMode) {
         self.register_mode = mode;
 
-        // The register hold mode also ends the test mode, which turns into the 64 Hz mode.
+        // The register hold mode also ends the test mode, which turns into the 64 Hz mode (NEC,
+        // p. 798). A reader of I/O suggests the same of the µPD1990C (April 1982, p. 228 and 229).
         if mode == RegisterMode::Hold && self.pulse_mode == PulseMode::Test {
             self.pulse_mode = PulseMode::Hz64;
         }
