@@ -707,13 +707,13 @@ impl App {
                     let model = peripherals.disk_unit_model;
                     ui.horizontal(|ui| {
                         egui::ComboBox::from_id_salt("disk unit model")
-                            .selected_text(model.name())
+                            .selected_text(model.to_string())
                             .show_ui(ui, |ui| {
                                 for model in Model::ALL {
                                     ui.selectable_value(
                                         &mut peripherals.disk_unit_model,
                                         model,
-                                        model.name(),
+                                        model.to_string(),
                                     );
                                 }
                             });
