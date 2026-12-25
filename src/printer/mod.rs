@@ -380,10 +380,9 @@ enum Command {
     },
     /// The given number of bytes of an image.
     Image(usize),
-    /// The list of tab stops to set or to clear, with the stops received so far and the digits of the next one.
+    /// The list of tab stops to set or to clear, with the digits of the current one received so far.
     Tabs {
         is_setting: bool,
-        stops: Vec<u32>,
         digits: Vec<u8>,
     },
     /// The lines of a format, with the bytes received so far.
@@ -815,9 +814,7 @@ impl Pc8023 {
                     self.command = Command::Image(count - 1);
                 }
             }
-            Command::Tabs { is_setting, stops, digits } => {
-                self.read_tabs(byte, is_setting, stops, digits)
-            }
+            Command::Tabs { is_setting, digits } => self.read_tabs(byte, is_setting, digits),
             Command::Format(bytes) => self.read_format(byte, bytes),
             Command::Feed => self.read_feed(|printer| printer.feed_by_command(byte)),
         }
@@ -976,10 +973,11 @@ impl Pc8023 {
             b'r' => self.is_reverse = true,
             b'2' => self.tabs.clear(),
             b'S' | b'T' | b'L' => self.command = Command::Number { letter: byte, digits: vec![] },
-            b'(' | b')' => {
-                self.command =
-                    Command::Tabs { is_setting: byte == b'(', stops: vec![], digits: vec![] };
+            b'(' => {
+                self.tabs.clear();
+                self.command = Command::Tabs { is_setting: true, digits: vec![] };
             }
+            b')' => self.command = Command::Tabs { is_setting: false, digits: vec![] },
             // The other codes do nothing.
             _ => {}
         }
@@ -1003,9 +1001,11 @@ impl Pc8023 {
             b'S' => {}
             // The line spacing in 1/144 inch (p. 48).
             b'T' => self.line_spacing = number,
-            // The left margin in characters (p. 51).
+            // The left margin in characters (p. 51). The firmware of the 8510S, a later model, takes a margin that
+            // leaves no room on the line as 0.
             _ => {
-                self.margin = (number * self.character_width()).min(Self::LINE_WIDTH);
+                let margin = number * self.character_width();
+                self.margin = if margin < Self::LINE_WIDTH { margin } else { 0 };
                 if self.line.is_empty() {
                     self.x = self.margin;
                 }
@@ -1014,36 +1014,34 @@ impl Pc8023 {
     }
 
     /// Reads a byte of a list of tab stops: numbers of 3 digits with commas in between and a period at the end
-    /// (pp. 49-50).
-    fn read_tabs(&mut self, byte: u8, is_setting: bool, mut stops: Vec<u32>, mut digits: Vec<u8>) {
+    /// (pp. 49-50). A stop is the number of a column, the first of which is 1 (Apple Users, p. 23). Any error clears
+    /// every stop.
+    ///
+    /// The manuals do not tell more, so the rest follows the firmware of three later models of the C.Itoh 8510 (8510S,
+    /// 8510SR and 8510B). There, the columns are counted from the left margin, ESC ( clears the previous stops, the new
+    /// ones have to be in order and before the end of the line, and an error after ESC ) clears every stop too.
+    fn read_tabs(&mut self, byte: u8, is_setting: bool, mut digits: Vec<u8>) {
         match byte {
-            b'0'..=b'9' if digits.len() < 3 => {
-                digits.push(byte - b'0');
-                self.command = Command::Tabs { is_setting, stops, digits };
-            }
-            b',' | b'.' if digits.len() == 3 => {
-                let column = digits.iter().fold(0, |column, digit| column * 10 + u32::from(*digit));
-                stops.push(column);
-                if byte == b',' {
-                    self.command = Command::Tabs { is_setting, stops, digits: vec![] };
-                    return;
-                }
-
-                // The stops are greater than 0 and less than 135. Any error clears every stop.
-                let is_valid = stops.iter().all(|column| (1..135).contains(column));
-                let stops: Vec<_> =
-                    stops.iter().map(|column| column * self.character_width()).collect();
-                if !is_setting {
-                    self.tabs.retain(|stop| !stops.contains(stop));
-                } else if is_valid && self.tabs.len() + stops.len() <= Self::MAX_TABS {
-                    self.tabs.extend(stops);
-                } else {
-                    self.tabs.clear();
-                }
-            }
-            _ if is_setting => self.tabs.clear(),
-            _ => {}
+            b'0'..=b'9' if digits.len() < 3 => digits.push(byte - b'0'),
+            b',' if digits.len() == 3 => digits.clear(),
+            b'.' if digits.len() == 3 => return,
+            _ => return self.tabs.clear(),
         }
+        if digits.len() == 3 {
+            let column = digits.iter().fold(0, |column, digit| column * 10 + u32::from(*digit));
+            let stop = self.margin + column.saturating_sub(1) * self.character_width();
+            let is_on_line = (1..135).contains(&column) && stop < Self::LINE_WIDTH;
+            let can_be_added = self.tabs.len() < Self::MAX_TABS && self.tabs.last() <= Some(&stop);
+            if !is_on_line || (is_setting && !can_be_added) {
+                return self.tabs.clear();
+            }
+            if is_setting {
+                self.tabs.push(stop);
+            } else {
+                self.tabs.retain(|tab| *tab != stop);
+            }
+        }
+        self.command = Command::Tabs { is_setting, digits };
     }
 
     /// Reads a byte of a format, which has 2 bytes per line: the channels of the line with bit 6 set, then a byte
@@ -2054,23 +2052,42 @@ mod tests {
         assert_eq!(others.to_vec(), sizes(false, Country::Japan));
     }
 
-    /// The left margin and the tab stops are counted in characters, and a wrong list clears the stops.
+    /// The left margin is a number of characters, and the tab stops are columns from there on, the first of which is 1.
     #[test]
     fn margin_and_tabs() {
         let mut printer = printer();
-        let marks = print(&mut printer, b"\x1BL005\x1B(010,020.A\tB\tC\tD\r");
-        assert_eq!(
-            vec![(b'A', 5, 0), (b'B', 10, 0), (b'C', 20, 0), (b'D', 21, 0)],
-            characters(&marks)
-        );
+        let mut columns = |bytes: &[u8]| {
+            let mut characters = characters(&print(&mut printer, bytes));
+            characters.sort();
+            characters.iter().map(|(_, column, _)| *column).collect::<Vec<_>>()
+        };
+        // With these stops, a PC-8023A-C printed above the 10th and the 30th digit of a ruler (Apple Users, p. 23).
+        assert_eq!(vec![0, 9, 29, 30], columns(b"\x1B(010,030.A\tB\tC\tD\r"));
+        assert_eq!(vec![0, 79], columns(b"\x1B(080.A\tB\r"));
+        assert_eq!(vec![5, 14, 24], columns(b"\x1BL005\x1B(010,020.A\tB\tC\r"));
+        assert_eq!(vec![5, 24], columns(b"\x1B)010.A\tB\r"));
+        assert_eq!(vec![5, 6], columns(b"\x1B2A\tB\r"));
+        // A margin that leaves no room on the line is 0.
+        assert_eq!(vec![79, 0], columns(b"\x1BL079A\r\x1BL080B\r"));
 
-        let marks = print(&mut printer, b"\x1B)010.A\tB\r\x1B(030,200.A\tB\r");
-        assert_eq!(
-            vec![(b'B', 20, 0), (b'A', 5, 0), (b'A', 5, 0), (b'B', 6, 0)],
-            characters(&marks)
-        );
-        let marks = print(&mut printer, b"\x1B(030.\x1B2\x1BL000A\tB\r");
-        assert_eq!(vec![(b'B', 1, 0), (b'A', 0, 0)], characters(&marks));
+        // Any error clears every stop: a column of 0, over 134 or beyond the end of the line, one that comes before the
+        // previous one, too many of them, or a byte out of place.
+        let too_many = ["(010", &",020".repeat(16)].concat();
+        for list in [
+            "(010,000",
+            "(010,081",
+            "Q\x1B(010,135",
+            "(020,010",
+            &too_many,
+            "(010,02,",
+            "(0100",
+            "(010.\x1B)000",
+        ] {
+            let bytes = ["\x1B", list, "\rA\tB\r\x1BN"].concat();
+            let mut marks = print(&mut printer, bytes.as_bytes());
+            marks.sort_by_key(|mark| mark.x);
+            assert_eq!(marks[0].x + marks[0].width(), marks[1].x, "{list}");
+        }
     }
 
     /// In the incremental mode, characters are printed as they come, and the backspace moves back by one. Those that do
