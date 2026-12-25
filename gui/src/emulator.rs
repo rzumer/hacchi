@@ -704,8 +704,8 @@ impl Emulator {
             }
             if self.tape_volume > 0 {
                 // An ordinary recorder is silent while its earphone output is connected to the machine, but the data
-                // recorders of NEC play the tape at the same time (PC-8001mkII User's Manual, p. 2-5). Its signal was
-                // rounded by the output circuit of the machine when it was recorded.
+                // recorders of NEC play the tape at the same time (PC-8001mkII User's Manual, p. 2-5). Its signal is
+                // rounded by the output circuit of the machine when it is recorded.
                 let volume = f32::from(self.tape_volume) / 100.0;
                 let period = 1.0 / f64::from(audio.sample_rate());
                 let share = 1.0 - (-period / OUTPUT_TIME_CONSTANT).exp() as f32;
