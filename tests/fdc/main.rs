@@ -565,6 +565,42 @@ fn sector_not_found() {
     assert!(milliseconds > 200.0 && milliseconds < 450.0, "{milliseconds} ms");
 }
 
+/// Read A Track reads the sectors in the order in which they come after the index hole, and counts them in R from 1,
+/// over several turns if EOT asks for it. ND is set unless their numbers are the same (Kevin Thacker, `fdctest3`,
+/// read_track_eot).
+#[test]
+fn read_track() {
+    // The sectors of a CPC, some of which are deleted.
+    let sectors: Vec<Sector> = [0xC1, 0xC6, 0xC2, 0xC7, 0xC3, 0xC8, 0xC4, 0xC9, 0xC5]
+        .map(|r| Sector { is_deleted: r > 0xC5, ..sector(r, 2) })
+        .to_vec();
+    let mut system = System::with_track(&sectors);
+    for eot in [1, 2, 20] {
+        system.command(&[0x42, 0x00, 0, 0, 0xC1, 2, eot, 0x2A, 0xFF]);
+        let expected: Vec<u8> =
+            sectors.iter().cycle().take(eot.into()).flat_map(|sector| [sector.id.r; 512]).collect();
+        assert_eq!(expected, system.read_execution(None));
+        let result = system.result();
+        assert_eq!([0x40, 0x84], result[..2]);
+        assert_eq!([0, 0, eot, 2], result[3..]);
+    }
+    // The sectors that SK skips count too (read_track_sk).
+    system.command(&[0x62, 0x00, 0, 0, 0xC1, 2, 9, 0x2A, 0xFF]);
+    assert_eq!(5 * 512, system.read_execution(None).len());
+    assert_eq!(9, system.result()[5]);
+    // TC ends the command after its sector.
+    system.command(&[0x42, 0x00, 0, 0, 0xC1, 2, 9, 0x2A, 0xFF]);
+    assert_eq!([0xC1; 512], *system.read_execution(Some(512)));
+    assert_eq!([0x00, 0x04, 0x00], system.result()[..3]);
+
+    // The numbers of these sectors match, and a CRC error does not end the command (1984, p. 6-10).
+    let sectors = [1, 2, 3].map(|r| Sector { data: Some((vec![r; 256], r == 2)), ..sector(r, 1) });
+    let mut system = System::with_track(&sectors);
+    system.command(&[0x42, 0x00, 0, 0, 9, 1, 3, 0x20, 0xFF]);
+    assert_eq!([[1; 256], [2; 256], [3; 256]].concat(), system.read_execution(None));
+    assert_eq!(vec![0x40, 0xA0, 0x20, 0, 0, 3, 1], system.result());
+}
+
 /// A deleted sector ends Read Data with CM after it, or is skipped with SK.
 #[test]
 fn deleted_data() {

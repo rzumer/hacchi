@@ -81,8 +81,6 @@ pub(super) struct Execution {
     /// Whether the data address mark of the current sector is not the one that the command reads, which ends it after
     /// the sector (control mark).
     pub(super) is_control_mark: bool,
-    /// The number of sectors that a track read has gone through.
-    pub(super) sectors: u16,
     /// Whether the data of the current sector meets the condition of a scan so far, and whether it is equal.
     pub(super) scan: (bool, bool),
 }
@@ -135,7 +133,6 @@ impl Upd765a {
             has_ended: false,
             has_found_id: false,
             is_control_mark: false,
-            sectors: 0,
             scan: (true, true),
         };
         match command {
@@ -257,7 +254,10 @@ impl Upd765a {
                 execution.cell = BYTE_CELLS - 1;
                 true
             }
+            // A track read counts its sectors in R up to EOT, from 1 whatever R the command gives. An EOT of 0 stands
+            // for 256 sectors (Kevin Thacker, `fdctest3`, read_track_eot).
             Stage::Index => {
+                execution.id[2] = 1;
                 execution.stage = Stage::IdMark(0);
                 true
             }
@@ -489,7 +489,9 @@ impl Upd765a {
                 return false;
             }
             Command::ReadId => {}
-            // A track read takes every sector as it comes, and notes those that are not the one of its ID register.
+            // A track read takes every sector as it comes, and sets ND for those that are not the one of its ID
+            // register (1984, p. 6-10). This is always so on a CPC, whose sector numbers begin at C1 (roudoudou,
+            // episode 5).
             Command::ReadTrack => {
                 if !is_match {
                     execution.st1 |= st1::ND;
@@ -572,20 +574,6 @@ impl Upd765a {
                 self.finish(execution.clone(), delay::RESULT);
                 return false;
             }
-        }
-        if execution.command == Command::ReadTrack {
-            execution.sectors += 1;
-            execution.id[2] = execution.id[2].wrapping_add(1);
-            let eot =
-                if execution.parameters[0] == 0 { 256 } else { u16::from(execution.parameters[0]) };
-            if execution.sectors == eot {
-                execution.st0 |= st0::ABNORMAL;
-                execution.st1 |= st1::EN;
-                self.finish(execution.clone(), delay::RESULT);
-                return false;
-            }
-            execution.stage = Stage::IdMark(0);
-            return true;
         }
         if execution.command.is_scan() {
             let (meets, is_equal) = execution.scan;
