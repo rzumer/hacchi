@@ -119,7 +119,7 @@ use crate::fdc::{DriveSet, Upd765a};
 use crate::ppi::{Access, Port, I8255};
 use crate::printer::Pc8023;
 use std::collections::VecDeque;
-use std::mem;
+use std::{fmt, mem};
 
 /// The size of the firmware.
 pub const ROM_SIZE: usize = 0x800;
@@ -164,16 +164,6 @@ impl Model {
     pub const ALL: [Self; 5] =
         [Self::Pc8031, Self::Pc8031_1V, Self::Pc8031_1W, Self::Pc8031_2W, Self::Pc80S31];
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Pc8031 => "PC-8031",
-            Self::Pc8031_1V => "PC-8031-1V",
-            Self::Pc8031_1W => "PC-8031-1W",
-            Self::Pc8031_2W => "PC-8031-2W",
-            Self::Pc80S31 => "PC-80S31",
-        }
-    }
-
     /// Returns the name of what adds drives to the unit.
     pub fn expansion_name(self) -> &'static str {
         match self {
@@ -200,6 +190,18 @@ impl Model {
             Self::Pc8031_2W | Self::Pc80S31 => 2,
             _ => 1,
         }
+    }
+}
+
+impl fmt::Display for Model {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pc8031 => "PC-8031",
+            Self::Pc8031_1V => "PC-8031-1V",
+            Self::Pc8031_1W => "PC-8031-1W",
+            Self::Pc8031_2W => "PC-8031-2W",
+            Self::Pc80S31 => "PC-80S31",
+        })
     }
 }
 
