@@ -108,38 +108,16 @@ pub struct Access {
     pub is_write: bool,
 }
 
-/// The bits of port C that carry a handshake in one direction: a strobe input, which is STB for an input and ACK for
-/// an output, and a flag output, which is IBF for an input and OBF for an output.
-#[derive(Clone, Copy)]
+/// The bits of port C that carry the handshake of port A or B, with 0 for the signals that it does not have.
+#[derive(Clone, Copy, Default)]
 struct Handshake {
-    strobe: u8,
-    flag: u8,
-}
-
-/// The handshake of a group in mode 1 or 2.
-#[derive(Clone, Copy)]
-struct Group {
-    /// The port of the group, as an index.
-    port: usize,
-    input: Option<Handshake>,
-    output: Option<Handshake>,
-    /// The bit of port C that carries INTR.
+    /// The strobe inputs, which are active low.
+    stb: u8,
+    ack: u8,
+    /// The flags, which are outputs. OBF is active low.
+    ibf: u8,
+    obf: u8,
     intr: u8,
-}
-
-impl Group {
-    /// Returns the bits of port C that are outputs of the handshake.
-    fn outputs(&self) -> u8 {
-        let flags =
-            [self.input, self.output].into_iter().flatten().map(|handshake| 1 << handshake.flag);
-        flags.fold(1 << self.intr, |bits, flag| bits | flag)
-    }
-
-    /// Returns the bits of port C that are inputs of the handshake.
-    fn inputs(&self) -> u8 {
-        let strobes = [self.input, self.output].into_iter().flatten();
-        strobes.fold(0, |bits, handshake| bits | 1 << handshake.strobe)
-    }
 }
 
 /// The bits of the mode word (Intel, p. 1-55).
@@ -252,10 +230,17 @@ impl I8255 {
     /// Returns the value that the chip drives on the data bus during a read cycle. Inputs are not latched in mode 0,
     /// so it follows them.
     pub fn read(&self, address: u8) -> Option<u8> {
-        match address & 0b11 {
-            0 => Some(self.read_port(Port::A)),
-            1 => Some(self.read_port(Port::B)),
-            2 => Some(self.read_port_c()),
+        match usize::from(address & 0b11) {
+            port @ (0 | 1) if self.handshake(port).stb != 0 => Some(self.input_latches[port]),
+            port @ (0 | 1) if self.is_input(port) => Some(self.pins[port]),
+            port @ (0 | 1) => Some(self.latches[port]),
+            2 => {
+                // The bits of the strobe inputs give the INTE flip-flops instead (Intel, p. 1-65).
+                let [a, b] = [0, 1].map(|port| self.handshake(port));
+                let strobes = a.stb | a.ack | b.stb | b.ack;
+                let PortOutputs { levels, driven } = self.outputs[2];
+                Some(levels | self.latches[2] & strobes | self.pins[2] & !(driven | strobes))
+            }
             _ => None,
         }
     }
@@ -277,30 +262,7 @@ impl I8255 {
     /// Returns whether a group is in mode 1 or 2, where the state of the chip depends on its inputs. In mode 0, they
     /// only matter while they are read.
     pub fn has_handshake(&self) -> bool {
-        self.groups().next().is_some()
-    }
-
-    /// Works out what the chip drives on the pins of a port from its state.
-    fn drive(&self, port: Port) -> PortOutputs {
-        let (levels, driven) = match port {
-            Port::A | Port::B => {
-                let index = port as usize;
-                let is_driven = match self.group(index) {
-                    // In mode 2, port A only drives its pins while ACK is low (Intel, p. 1-62).
-                    Some(group) if group.input.is_some() && group.output.is_some() => {
-                        !self.is_high(group.output.map_or(0, |handshake| handshake.strobe))
-                    }
-                    Some(group) => group.output.is_some(),
-                    None => !self.is_input(index),
-                };
-                (self.latches[index], if is_driven { 0xFF } else { 0 })
-            }
-            Port::C => {
-                let (handshake, levels) = self.handshake_outputs();
-                (levels | self.latches[2] & !handshake, handshake | self.port_c_outputs())
-            }
-        };
-        PortOutputs { levels: levels & driven, driven }
+        self.mode & (mode::GROUP_A | mode::GROUP_B_MODE_1) != 0
     }
 
     /// Returns whether port A (0) or B (1) is an input, which has no meaning for port A in mode 2.
@@ -308,108 +270,67 @@ impl I8255 {
         self.mode & [mode::PORT_A_INPUT, mode::PORT_B_INPUT][port] != 0
     }
 
-    /// Returns the handshake of the group of port A (0) or B (1), or nothing in mode 0.
-    fn group(&self, port: usize) -> Option<Group> {
+    /// Returns the handshake of port A (0) or B (1).
+    fn handshake(&self, port: usize) -> Handshake {
+        let none = Handshake::default();
         let is_input = self.is_input(port);
-        if port == 0 {
-            let group_mode = self.mode & mode::GROUP_A;
-            let is_bidirectional = group_mode > mode::GROUP_A_MODE_1;
-            (group_mode != 0).then_some(Group {
-                port,
-                input: (is_bidirectional || is_input).then_some(Handshake { strobe: 4, flag: 5 }),
-                output: (is_bidirectional || !is_input).then_some(Handshake { strobe: 6, flag: 7 }),
-                intr: 3,
-            })
-        } else {
-            let handshake = Handshake { strobe: 2, flag: 1 };
-            (self.mode & mode::GROUP_B_MODE_1 != 0).then_some(Group {
-                port,
-                input: is_input.then_some(handshake),
-                output: (!is_input).then_some(handshake),
-                intr: 0,
-            })
+        match (port, self.mode & [mode::GROUP_A, mode::GROUP_B_MODE_1][port]) {
+            (_, 0) => none,
+            (0, mode::GROUP_A_MODE_1) if is_input => {
+                Handshake { stb: 1 << 4, ibf: 1 << 5, intr: 1 << 3, ..none }
+            }
+            (0, mode::GROUP_A_MODE_1) => {
+                Handshake { ack: 1 << 6, obf: 1 << 7, intr: 1 << 3, ..none }
+            }
+            (0, _) => {
+                Handshake { stb: 1 << 4, ack: 1 << 6, ibf: 1 << 5, obf: 1 << 7, intr: 1 << 3 }
+            }
+            _ if is_input => Handshake { stb: 1 << 2, ibf: 1 << 1, intr: 1 << 0, ..none },
+            _ => Handshake { ack: 1 << 2, obf: 1 << 1, intr: 1 << 0, ..none },
         }
     }
 
-    fn groups(&self) -> impl Iterator<Item = Group> {
-        [self.group(0), self.group(1)].into_iter().flatten()
-    }
-
-    fn is_high(&self, bit: u8) -> bool {
-        self.pins[2] & 1 << bit != 0
-    }
-
-    fn is_inte(&self, handshake: Option<Handshake>) -> bool {
-        handshake.is_some_and(|handshake| self.latches[2] & 1 << handshake.strobe != 0)
-    }
-
-    /// Returns the INTR output of a group.
-    fn intr(&self, group: &Group) -> bool {
-        let port = Some(group.port);
-        let is_input_full = group.input.is_some_and(|handshake| {
-            self.ibf[group.port] && self.is_high(handshake.strobe) && self.reading != port
-        });
-        let is_output_empty = group.output.is_some_and(|handshake| {
-            !self.obf[group.port] && self.is_high(handshake.strobe) && self.writing != port
-        });
-        is_input_full && self.is_inte(group.input) || is_output_empty && self.is_inte(group.output)
-    }
-
-    /// Returns the bits of port C that the handshakes drive, and their levels. OBF is active low.
-    fn handshake_outputs(&self) -> (u8, u8) {
-        self.groups().fold((0, 0), |(bits, levels), group| {
-            let mut levels = levels;
-            if let Some(handshake) = group.input {
-                levels |= u8::from(self.ibf[group.port]) << handshake.flag;
-            }
-            if let Some(handshake) = group.output {
-                levels |= u8::from(!self.obf[group.port]) << handshake.flag;
-            }
-            (bits | group.outputs(), levels | u8::from(self.intr(&group)) << group.intr)
-        })
-    }
-
-    /// Returns the bits of port C that are outputs of mode 0, or left over by the handshakes as outputs.
-    fn port_c_outputs(&self) -> u8 {
-        let upper = if self.mode & mode::UPPER_C_INPUT != 0 { 0 } else { 0xF0 };
-        let lower = if self.mode & mode::LOWER_C_INPUT != 0 { 0 } else { 0x0F };
-        let handshakes =
-            self.groups().fold(0, |bits, group| bits | group.outputs() | group.inputs());
-        (upper | lower) & !handshakes
-    }
-
-    fn read_port(&self, port: Port) -> u8 {
-        let index = port as usize;
-        match self.group(index) {
-            Some(group) if group.input.is_some() => self.input_latches[index],
-            Some(_) => self.latches[index],
-            None if self.is_input(index) => self.pins[index],
-            None => self.latches[index],
-        }
-    }
-
-    /// Returns the value of port C. The bits of the handshakes give their state, with those of the strobe inputs giving
-    /// the INTE flip-flops instead (Intel, p. 1-65).
-    fn read_port_c(&self) -> u8 {
-        let (handshake, levels) = self.handshake_outputs();
-        let inte = self.groups().fold(0, |bits, group| bits | group.inputs());
-        let outputs = self.port_c_outputs();
-        let inputs = !(handshake | inte | outputs);
-        levels | self.latches[2] & (inte | outputs) | self.pins[2] & inputs
-    }
-
-    /// Updates the handshakes and the outputs after a change of the state or of the inputs of the chip. While STB is
-    /// low, IBF is set and the input latch follows the pins of its port. While ACK is low, OBF is reset.
+    /// Updates the handshakes and the outputs after a change of the state or of the inputs of the chip.
     fn update(&mut self) {
-        for group in self.groups() {
-            if group.input.is_some_and(|handshake| !self.is_high(handshake.strobe)) {
-                self.ibf[group.port] = true;
-                self.input_latches[group.port] = self.pins[group.port];
+        let upper_c = if self.mode & mode::UPPER_C_INPUT != 0 { 0 } else { 0xF0 };
+        let lower_c = if self.mode & mode::LOWER_C_INPUT != 0 { 0 } else { 0x0F };
+        let (mut levels, mut driven) = (self.latches[2], upper_c | lower_c);
+
+        for port in [0, 1] {
+            let Handshake { stb, ack, ibf, obf, intr } = self.handshake(port);
+            // While STB is low, IBF is set and the input latch follows the pins of the port.
+            if !self.pins[2] & stb != 0 {
+                self.ibf[port] = true;
+                self.input_latches[port] = self.pins[port];
             }
-            if group.output.is_some_and(|handshake| !self.is_high(handshake.strobe)) {
-                self.obf[group.port] = false;
+            // While ACK is low, OBF is reset. In mode 2, port A only drives its pins then (Intel, p. 1-62).
+            let is_acknowledged = !self.pins[2] & ack != 0;
+            if is_acknowledged {
+                self.obf[port] = false;
             }
+            let is_driven =
+                if stb != 0 && ack != 0 { is_acknowledged } else { !self.is_input(port) };
+            self.outputs[port] = if is_driven {
+                PortOutputs { levels: self.latches[port], driven: 0xFF }
+            } else {
+                PortOutputs::default()
+            };
+
+            // INTR needs a high strobe input and the INTE flip-flop, which is at its position in the latch of port C.
+            // RD or WR resets it.
+            let enabled = self.pins[2] & self.latches[2];
+            let is_input_full = self.ibf[port] && self.reading != Some(port) && enabled & stb != 0;
+            let is_output_empty =
+                !self.obf[port] && self.writing != Some(port) && enabled & ack != 0;
+            let is_interrupting = is_input_full || is_output_empty;
+
+            let outputs = [(ibf, self.ibf[port]), (obf, !self.obf[port]), (intr, is_interrupting)];
+            for (bit, is_high) in outputs {
+                driven |= bit;
+                levels = if is_high { levels | bit } else { levels & !bit };
+            }
+            driven &= !(stb | ack);
         }
-        self.outputs = [Port::A, Port::B, Port::C].map(|port| self.drive(port));
+        self.outputs[2] = PortOutputs { levels: levels & driven, driven };
     }
 }
