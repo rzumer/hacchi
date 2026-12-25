@@ -2,8 +2,17 @@
 //! images made of dots, and of the PC-8023A-C, its export model.
 //!
 //! It follows the manual of the latter (PC-8023A-C Dot Matrix Printer User's Manual, NEC, Computer History Museum
-//! 102803203), whose pages are the ones given here. The Japanese model has the same codes and switches
-//! (PC-Techknow 8000, System Soft, 1982, pp. 113-115).
+//! 102803203), whose pages are the ones given without a title. The Japanese model has the same codes and switches
+//! (PC-Techknow 8000, System Soft, 1982, pp. 113-115). Other sources complete this manual or correct it:
+//! - "Apple Users" is the PC-8023A-C User's Manual for Apple Users (1982), whose author tried the commands and shows
+//!   what the printer made of them.
+//! - "8510A" is the User's Manual of the C.Itoh 8510A (November 1982), a printer with the same mechanism and commands.
+//! - The 8510S, 8510SR and 8510B are later models of the 8510A. Where the manuals are silent, the printer is taken to
+//!   work as their firmware does (dumps on bitsavers, `pdf/citoh/printer/C.Itoh_TEC_8510`), since no dump of the
+//!   PC-8023 or of the 8510A is known.
+//!
+//! The paper never runs out and the cover is never open (pp. 8-9). The self-test (pp. 15-16) and the signals that the
+//! PC-8001 and its disk units do not use (pp. 53-58) are not emulated.
 
 use crate::clock::{Duration, MICROSECOND, MILLISECOND, SECOND};
 use std::cmp::Ordering;
@@ -56,8 +65,8 @@ impl Country {
 
     /// Returns the character that a code prints in place of that of ASCII, if it is another one (p. 64).
     ///
-    /// The table does not have Japan, whose yen sign is in that of the C.Itoh 8510A (User's Manual, 1982, p. 55). The
-    /// latter has the pound sign at 24h, but is the same for the other countries.
+    /// The table does not have Japan, whose yen sign is in that of the 8510A (p. 55). The latter has the pound sign at
+    /// 24h, but is the same for the other countries.
     pub fn character(self, code: u8) -> Option<char> {
         Some(match (self, code) {
             (Self::Japan, b'\\') => '¥',
@@ -105,9 +114,8 @@ pub enum FormLength {
 }
 
 /// What a printer is and how its switches are set. They are taken to have an effect only when the printer is turned on,
-/// as the firmware of the 8510S, a later model of the C.Itoh 8510, reads them then. It also reads them when INPUT PRIME
-/// resets the printer (p. 55), which the PC-8001 does not do, as it only pulls up the PRESET line of its printer
-/// connector (schematic, p. 4).
+/// since the 8510S only reads them then and when it is reset. INPUT PRIME resets a printer (p. 55), but the PC-8001
+/// only pulls up this line of its printer connector, which its schematic calls PRESET (p. 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Configuration {
@@ -194,10 +202,9 @@ pub struct CharacterSet {
 impl From<Configuration> for CharacterSet {
     /// Returns the character set that a printer has when it is turned on.
     ///
-    /// The PC-8023A-C has katakana when it is set for Japan, like the C.Itoh 8510A (User's Manual, 1982, p. 54). NEC's
-    /// table for Japan has the Greek letters instead (p. 63), but also a backslash, where a PC-8023A-C that was set for
-    /// Japan printed a yen sign (User's Manual for Apple Users, 1982, sample pages). The firmware of the 8510S, a later
-    /// model, prints the katakana as well.
+    /// The PC-8023A-C has katakana when it is set for Japan, like the 8510A (p. 54) and the 8510S. NEC's table for
+    /// Japan has the Greek letters instead (p. 63), but also a backslash, where a PC-8023A-C that was set for Japan
+    /// printed a yen sign (Apple Users, sample pages).
     ///
     /// What the PC-8023 prints for another country is not documented. It is given the katakana.
     fn from(configuration: Configuration) -> Self {
@@ -233,7 +240,8 @@ pub struct Mark {
     /// gives the position of the top pin. It is negative above the line where the paper was when the printer was
     /// turned on, which a reverse line feed can reach.
     pub y: i32,
-    /// The distance between two columns of dots, in [`Pc8023::UNITS_PER_INCH`].
+    /// The distance between two columns of dots in the pitch of the mark, in [`Pc8023::UNITS_PER_INCH`]. The columns
+    /// of an enlarged mark are twice as far apart.
     pub dot_width: u32,
     pub is_enlarged: bool,
     pub is_enhanced: bool,
@@ -244,7 +252,7 @@ pub struct Mark {
 
 impl Mark {
     /// The number of columns of dots in a character. The printer has 10, 12 and 17 characters per inch (p. 2) for
-    /// 80, 96 and 136 dots (PC-8023A-C User's Manual for Apple Users, 1982, p. 11), which is 8 dots per character.
+    /// 80, 96 and 136 dots (Apple Users, p. 11), which is 8 dots per character.
     const CHARACTER_COLUMNS: u32 = 8;
     /// The pin that underlines, which is the ninth one (p. 50).
     const UNDERLINE: u16 = 1 << 8;
@@ -267,12 +275,12 @@ impl Mark {
 
     /// Returns the strikes of the head that make the mark, from left to right.
     ///
-    /// The manuals do not tell where the dots of enlarged and enhanced characters go, so this follows what the
-    /// printer prints in its manual for Apple users, where single dots can be measured. The columns of an enlarged
-    /// character are struck once each, twice as far apart (p. 16). The enhanced mode prints each dot twice with a
-    /// slight horizontal offset (p. 18), which makes vertical strokes wider by 0.47 of the distance between two
-    /// columns there, and by 0.43 of it in the print sample of the C.Itoh 8510A (User's Manual, November 1982,
-    /// p. 62). The offset is taken to be half of that distance, and to the right, which the samples do not tell.
+    /// The manuals do not tell where the dots of enlarged and enhanced characters go, so this follows the prints of
+    /// Apple Users, where single dots can be measured. The columns of an enlarged character are struck once each, twice
+    /// as far apart (Apple Users, p. 16). The enhanced mode prints each dot twice with a slight horizontal offset
+    /// (Apple Users, p. 18), which makes vertical strokes wider by 0.47 of the distance between two columns there, and
+    /// by 0.43 of it in the print sample of the 8510A (p. 62). The offset is taken to be half of that distance, and to
+    /// the right, which the samples do not tell.
     pub fn strikes(&self) -> Vec<Strike> {
         let columns = self.columns();
         let spacing = self.dot_width * (1 + u32::from(self.is_enlarged));
@@ -357,7 +365,7 @@ impl Pitch {
 }
 
 /// The characters that 7-bit codes print (pp. 64-65). 8-bit codes have them all, so this does not change what they
-/// print (C.Itoh 8510A User's Manual, 1982, p. 54).
+/// print (8510A, p. 54).
 #[derive(Clone, Copy)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum CodeSet {
@@ -508,21 +516,21 @@ impl Pc8023 {
     /// The delay between the beginning of the strobe of the byte that fills the buffer and the time when the
     /// printer shows it. The manual gives it as 0.2 to 1 ms (p. 59), of which this is the middle.
     const FULL_DELAY: Duration = 600 * MICROSECOND;
-    /// The size of the buffer in bytes. NEC's manual does not give it, so it is that of the C.Itoh 8510A, a printer
-    /// with the same commands and mechanism (User's Manual, November 1982, p. 21).
+    /// The size of the buffer in bytes. NEC's manual does not give it, so it is that of the 8510A (p. 21).
     const BUFFER_SIZE: usize = 1024;
 
     /// The speed of the head, in [`Self::UNITS_PER_INCH`] per second. The printer prints 100 ordinary characters
     /// per second (p. 1), which are 10 inches at 10 characters per inch. The head is taken to move at this speed for
-    /// every pitch, and when it passes over blank paper.
+    /// every pitch, and when it passes over blank paper. This may be too fast for the other pitches and for enhanced
+    /// characters, which the 8510B prints at about half the speed of the pica pitch or less.
     pub const HEAD_SPEED: u64 = 10 * Self::UNITS_PER_INCH as u64;
     /// How long the head stands still once it has printed a line, before the line feed.
     ///
     /// In a recording of a PC-8023-C that prints a listing (川俣晶, <https://www.youtube.com/watch?v=hvvIL08EoEs>), each
     /// line begins 0.35 s after the end of the previous one, plus the time that the head needs to go back over blank
-    /// paper at [`Self::HEAD_SPEED`]. The line feed is taken to last 0.1 s of it. The C.Itoh 8510A loses about as much
-    /// time, as it prints 120 characters per second but only 63 lines of 80 characters per minute (User's Manual, 1982,
-    /// p. 60), which leaves 0.29 s per line.
+    /// paper at [`Self::HEAD_SPEED`]. The line feed is taken to last 0.1 s of it. The 8510A loses about as much time,
+    /// as it prints 120 characters per second but only 63 lines of 80 characters per minute (p. 60), which leaves
+    /// 0.29 s per line.
     ///
     /// The time that the head needs to stop and to turn in the incremental mode is not known, and is neglected.
     const HEAD_STOP_DURATION: Duration = 250 * MILLISECOND;
@@ -630,16 +638,14 @@ impl Pc8023 {
     /// Presses the SEL switch, which selects the printer or deselects it (p. 57). The printer sends an ACK pulse
     /// when it becomes selected (p. 55).
     ///
-    /// The switches work as the firmware of the 8510S and 8510SR, two later models of the C.Itoh 8510 on which the
-    /// PC-8023 is built, has them (dumps on bitsavers, `pdf/citoh/printer/C.Itoh_TEC_8510`; no dump of the PC-8023
-    /// or of the 8510A is known). The schematic of the M-8510CP has SEL toggle a flip-flop that the firmware reads
-    /// (Howard W. Sams Photofact, p. 9), and it reads requests from the LF and TOF switches at any time:
+    /// The switches are taken to work as on the 8510S and the 8510SR. SEL toggles a flip-flop (schematic of the
+    /// M-8510CP, Howard W. Sams Photofact, p. 9), and the firmware reads it and the LF and TOF switches at any time:
     /// - A deselected printer stops receiving data at once, but goes on printing what it has received, until it is
     ///   done or until an LF request pauses it (routine 1D7Ch of the 8510S). It also prints the line that waits for a
     ///   print command, and its head stops at the end of it (p. 52). The press that pauses it does not feed the paper.
     ///   This is how both manuals stop the printing "temporarily": NEC's has LF pressed after SEL (p. 8), and C.Itoh's
-    ///   has SEL pressed while LF is held (8510A User's Manual, section 3-1). The printer first finishes the line that
-    ///   it is printing (C.Itoh 1550S/SC EP Users Manual, p. 18).
+    ///   has SEL pressed while LF is held (8510A, p. 14). The printer first finishes the line that it is printing
+    ///   (C.Itoh 1550S/SC EP Users Manual, p. 18).
     /// - Once the printer is done or paused, LF feeds a line and TOF feeds the paper to the top of the next form, as
     ///   the codes LF and FF do (p. 8). Requests that come earlier are dropped then, but for the one that pauses.
     /// - SEL makes the printer go on printing and receiving.
@@ -675,7 +681,7 @@ impl Pc8023 {
         self.configuration
     }
 
-    /// Returns whether the printer is selected, which its SELECT lamp shows.
+    /// Returns whether the printer is selected, which its SEL lamp shows.
     pub fn is_selected(&self) -> bool {
         self.is_selected
     }
@@ -697,8 +703,8 @@ impl Pc8023 {
 
         let was_strobe_active = self.is_strobe_active.replace(is_strobe_active);
         if was_strobe_active == Some(false) && is_strobe_active {
-            // A printer that is not selected only accepts the code that selects it (p. 56). A byte that is sent
-            // although the printer is busy otherwise is lost.
+            // A printer that is not selected only accepts the code that selects it (p. 56). A byte that is sent while
+            // the printer is busy for another reason is lost.
             let is_select =
                 self.code(data) == Self::SELECT && self.configuration.has_selection_codes;
             if !self.is_selected && is_select {
@@ -770,7 +776,8 @@ impl Pc8023 {
         }
     }
 
-    /// Runs the mechanism for the given time. The printer reads its buffer whenever the mechanism has nothing left to do.
+    /// Runs the mechanism for the given time. The printer is taken to read its buffer once the mechanism is done. The
+    /// 8510S already prepares the next lines while it prints, so its buffer has room again earlier.
     fn operate(&mut self, mut duration: Duration) {
         self.output.duration += duration;
         loop {
@@ -818,9 +825,8 @@ impl Pc8023 {
     fn read(&mut self, byte: u8) {
         let byte = match (&self.command, self.code(byte)) {
             (Command::Image(_), _) => byte,
-            // The manuals do not tell what other bytes than digits do in the numbers of commands. As in the firmware of
-            // three later models of the C.Itoh 8510 (8510S, 8510SR and 8510B), a space counts as a zero, and the others
-            // end the command.
+            // The manuals do not say what bytes other than digits do in the numbers of commands. On the 8510S, 8510SR
+            // and 8510B, a space counts as a zero, and the others end the command.
             (Command::Number { .. } | Command::Tabs { .. }, b' ') => b'0',
             (_, code) => code,
         };
@@ -866,8 +872,8 @@ impl Pc8023 {
                 if self.is_incremental {
                     self.move_head(self.margin);
                 }
-                // This code also works without print data (p. 38), so it is taken to feed the paper then too, as the
-                // firmware of the 8510S does.
+                // This code also works without print data (p. 38), so it is taken to feed the paper then too, as on the
+                // 8510S.
                 if self.configuration.has_return_feed {
                     self.feed_lines(1);
                 }
@@ -884,15 +890,15 @@ impl Pc8023 {
             }
             // In the 7-bit codes of Japan, SO and SI select the katakana and ASCII, and DC2 and DC4 take their place
             // for enlarged characters. The manual has SO and SI change the width as well (pp. 39-40), but they don't in
-            // a page that a PC-8023A-C printed (Apple Users, p. 10), nor in the firmware of the C.Itoh 8510S.
+            // a page that a PC-8023A-C printed (Apple Users, p. 10), nor on the 8510S.
             Self::SHIFT_OUT if is_japanese_7_bit => self.select_characters(CodeSet::Script),
             Self::SHIFT_IN if is_japanese_7_bit => self.select_characters(CodeSet::Ascii),
             Self::ENLARGE if is_japanese_7_bit => self.is_enlarged = true,
             Self::SHRINK if is_japanese_7_bit => self.is_enlarged = false,
             Self::SHIFT_OUT => self.is_enlarged = true,
             Self::SHIFT_IN => self.is_enlarged = false,
-            // Once deselected, the printer only accepts the code that selects it (p. 56). As in the firmware of the
-            // 8510S, 8510SR and 8510B, three later models, this also applies to the bytes that it already has.
+            // Once deselected, the printer only accepts the code that selects it (p. 56). As on the 8510S, 8510SR and
+            // 8510B, this also applies to the bytes that it already has.
             Self::DESELECT if self.configuration.has_selection_codes => {
                 if self.is_selected {
                     self.press_select();
@@ -924,8 +930,8 @@ impl Pc8023 {
         }
     }
 
-    /// Selects the characters that the codes print: those of the configuration, of which 7-bit codes print the given
-    /// set.
+    /// Selects the set that 7-bit codes print. This also ends the effect of ESC & on 8-bit codes, which then print the
+    /// script of the configuration again.
     fn select_characters(&mut self, code_set: CodeSet) {
         self.character_set = self.configuration.into();
         self.code_set = code_set;
@@ -933,9 +939,9 @@ impl Pc8023 {
 
     /// Returns the 8-bit code of the character that a code prints.
     ///
-    /// The tables of the manual only give what 7-bit codes from 20h to 5Fh print in each set (pp. 64-65). A page that a
-    /// PC-8023A-C printed shows the others, up to 7Eh: they still print ASCII with the graphic characters, but the last
-    /// graphic characters with the katakana and with the Greek letters (Apple Users, p. 10).
+    /// For the graphic characters and the Greek letters, the manual only has the 7-bit codes from 20h to 5Fh (p. 65).
+    /// On a page that a PC-8023A-C printed, those from 60h to 7Eh still print ASCII when the graphic characters are
+    /// selected, but the last graphic characters when the Greek letters or the katakana are (Apple Users, p. 10).
     fn character_code(&self, code: u8) -> u8 {
         match (self.code_set, code) {
             _ if !self.configuration.has_7_bit_codes => code,
@@ -949,11 +955,10 @@ impl Pc8023 {
     /// Reads a code that feeds the paper: LF (line feed), VT (vertical tab), FF (form feed) or US (unit separator).
     ///
     /// In the logical-seeking mode, a switch makes these codes print the line first (pp. 38-39). NEC's manual does not
-    /// name US among them, but that of the C.Itoh 8510A does (User's Manual, 1982, p. 43).
+    /// name US among them, but that of the 8510A does (p. 43).
     ///
-    /// Otherwise, they are ignored while a line waits for its print command, according to the manual for Apple users
-    /// for FF (p. 34), to that of the 8510A for VT, FF and US (pp. 41-43), and to the firmware of the 8510S, a later
-    /// model, for LF.
+    /// Otherwise, they are ignored while a line waits for its print command, according to Apple Users for FF (p. 34),
+    /// to the manual of the 8510A for VT, FF and US (pp. 41-43), and to the firmware of the 8510S for LF.
     fn read_feed(&mut self, feed: impl FnOnce(&mut Self)) {
         if self.configuration.are_feeds_print_commands && !self.is_incremental {
             self.print_line();
@@ -968,8 +973,8 @@ impl Pc8023 {
     ///
     /// ESC a to ESC d select the printer with the number 0 to 3, and ESC ` ends the selection of every printer (pp.
     /// 50-51). Until its number is selected, a printer that has one receives data without printing them (Apple Users,
-    /// p. 32), so it stays ready. As in the firmware of the 8510S, a later model, it then only reads these codes and
-    /// DC3, and keeps the line that waits.
+    /// p. 32), so it stays ready, although NEC's manual calls this the deselected state (p. 51). As on the 8510S, it
+    /// then only reads these codes and DC3, and keeps the line that waits.
     fn read_escape(&mut self, byte: u8) {
         let number = |parameter, digits_left| Command::Number { parameter, digits_left, value: 0 };
         match byte {
@@ -1031,7 +1036,7 @@ impl Pc8023 {
             Parameter::ImageLength if value > 0 => self.command = Command::Image(value),
             Parameter::ImageLength => {}
             Parameter::LineSpacing => self.line_spacing = value,
-            // The firmware of the 8510S, a later model, takes a margin that leaves no room on the line as 0.
+            // The 8510S takes a margin that leaves no room on the line as 0.
             Parameter::Margin => {
                 let margin = value * self.character_width();
                 self.margin = if margin < Self::LINE_WIDTH { margin } else { 0 };
@@ -1046,9 +1051,9 @@ impl Pc8023 {
     /// (pp. 49-50). A stop is the number of a column, the first of which is 1 (Apple Users, p. 23). Any error clears
     /// every stop.
     ///
-    /// The manuals do not tell more, so the rest follows the firmware of three later models of the C.Itoh 8510 (8510S,
-    /// 8510SR and 8510B). There, the columns are counted from the left margin, ESC ( clears the previous stops, the new
-    /// ones have to be in order and before the end of the line, and an error after ESC ) clears every stop too.
+    /// The rest follows the firmware of the 8510S, 8510SR and 8510B: the columns are counted from the left margin,
+    /// ESC ( clears the previous stops, the new ones have to be in order and before the end of the line, and an error
+    /// after ESC ) clears every stop too.
     fn read_tabs(&mut self, byte: u8, is_setting: bool, digits: u8, column: u32) {
         let (digits, column) = match (digits, byte) {
             (0..=2, b'0'..=b'9') => (digits + 1, column * 10 + u32::from(byte - b'0')),
@@ -1085,7 +1090,7 @@ impl Pc8023 {
             }
         }
 
-        // Any byte but the end code cancels the command, and the printer goes back to its own format.
+        // Any byte but the end code cancels the command, and the printer goes back to its default format.
         let form_length = self.configuration.form_length;
         let mut lines: Vec<_> = bytes.iter().step_by(2).map(|line| line & Self::CHANNELS).collect();
         let is_valid = byte == Self::FORMAT_END
@@ -1100,8 +1105,8 @@ impl Pc8023 {
         self.form_top = self.y;
     }
 
-    /// Feeds the paper as the byte that follows US tells: by a number of lines if bit 4 is set, or else to the next
-    /// line of a channel from 1 to 6. The other channels are ignored (pp. 41-42).
+    /// Feeds the paper for the byte that follows US, by a number of lines if bit 4 is set, or else to the next line of
+    /// a channel from 1 to 6. The other channels are ignored (pp. 41-42).
     fn feed_by_command(&mut self, byte: u8) {
         match (byte & 0b1_0000 != 0, byte & 0b1111) {
             (true, count) => self.feed_lines(count),
@@ -1111,14 +1116,15 @@ impl Pc8023 {
     }
 
     /// Returns the width of a character of the current pitch that is not enlarged, in [`Self::UNITS_PER_INCH`],
-    /// which is the unit of the left margin and of the tab stops. In the proportional mode, the printer counts the
-    /// width of the pica pitch for them (Apple Users, pp. 21-23).
+    /// which is the unit of the left margin and of the tab stops. NEC's manual says that neither can be set in the
+    /// proportional mode (pp. 50-51), but a printer that was tried accepts them, and counts the width of the pica pitch
+    /// for them (Apple Users, pp. 21, 23).
     fn character_width(&self) -> u32 {
         Mark::CHARACTER_COLUMNS * self.fixed_pitch().dot_width()
     }
 
-    /// Returns the pitch of the characters that have no shape of their own in the proportional mode, which the
-    /// printer prints as in the pica pitch: the katakana and the graphic characters.
+    /// Returns the pitch of the katakana and of the graphic characters, which the proportional mode prints as in the
+    /// pica pitch.
     fn fixed_pitch(&self) -> Pitch {
         match self.pitch {
             Pitch::Proportional => Pitch::Pica,
@@ -1154,7 +1160,8 @@ impl Pc8023 {
     /// printed have no additional line feed after such lines (Apple Users, sample pages).
     ///
     /// The manual says that images cannot be printed in the incremental mode, nor in the elite and condensed pitches
-    /// (pp. 18, 47), but a printer that was tried prints them (Apple Users, pp. 15-16, 30).
+    /// (pp. 18, 47), and that condensed characters cannot be enhanced (pp. 18, 22), but a printer that was tried does
+    /// all of this (Apple Users, pp. 15-16, 18, 30).
     fn print(&mut self, shape: Shape) {
         let mut mark = self.mark(shape);
         let width = mark.width();
@@ -1180,7 +1187,8 @@ impl Pc8023 {
     }
 
     /// Prints the line that was waiting. The head begins at the end of the line that is nearest to it, and prints
-    /// in either direction (p. 2).
+    /// in either direction (p. 2). On a printer that was tried, every other line is one dot off to the side for this
+    /// reason (Apple Users, p. 30), which is neglected.
     fn print_line(&mut self) {
         let mut line = std::mem::take(&mut self.line);
         let (Some(first), Some(last)) = (line.first(), line.last()) else { return };
@@ -1238,9 +1246,9 @@ impl Pc8023 {
     /// Returns the position of the paper in the form and the length of the form, in [`Self::FEED_UNITS_PER_INCH`]. In
     /// reverse, the top of a form is the end of the previous one.
     ///
-    /// The length of the form depends on the line spacing (C.Itoh 8510A User's Manual, 1982, p. 41), but the printer
-    /// does not lose the top of the form when the spacing changes (Apple Users, p. 34). The spacing that counts is thus
-    /// taken to be that at the time when the format was loaded, as in the firmware of the 8510S, a later model.
+    /// The length of the form depends on the line spacing (8510A, p. 41), but the printer does not lose the top of the
+    /// form when the spacing changes (Apple Users, p. 34). The spacing that counts is thus taken to be that at the time
+    /// when the format was loaded, as on the 8510S.
     fn form_position(&self) -> (u32, u32) {
         let length = self.format.len() as i32 * self.format_spacing as i32;
         // The line spacing can be 0 (p. 48).
@@ -1252,9 +1260,8 @@ impl Pc8023 {
     /// Feeds the paper by the given number of lines, in the current direction.
     ///
     /// The bottom of the form is the last line that is printed on (p. 26). A line feed from there goes on to the top of
-    /// the next form. In reverse, one that reaches the area below the bottom goes on to it (p. 38; C.Itoh 8510A User's
-    /// Manual, 1982, p. 41). If the line spacing is no longer that of the format, the end of the bottom line is the
-    /// limit, as in the firmware of the 8510S, a later model.
+    /// the next form. In reverse, one that reaches the area below the bottom goes on to it (p. 38; 8510A, p. 41). If
+    /// the line spacing is no longer that of the format, the end of the bottom line is the limit, as on the 8510S.
     fn feed_lines(&mut self, count: u8) {
         let bottom = self.format.iter().position(|line| *line == Self::BOTTOM);
         for _ in 0..count {
@@ -1309,7 +1316,7 @@ mod tests {
     use super::*;
     use crate::clock;
 
-    /// The sampling rate of the inputs in Hz.
+    /// The sample rate of the inputs in Hz.
     const RATE: u64 = 1_000_000;
     const PERIOD: Duration = clock::period(RATE, 1);
     const PICA: u32 = Pc8023::UNITS_PER_INCH / 10;
@@ -1575,8 +1582,8 @@ mod tests {
         assert!(pauses.iter().zip(expected).all(is_close), "{pauses:?}");
     }
 
-    /// The printer tells when its head and its paper start and stop, and what was already moving when its output was last
-    /// taken.
+    /// The output gives the times when the head and the paper start and stop, and begins with what was already moving
+    /// when it was last taken.
     #[test]
     fn movements() {
         let mut printer = printer();
@@ -1839,8 +1846,8 @@ mod tests {
         }
     }
 
-    /// In the proportional mode, letters, digits and signs have widths of their own in dots of 1/160 inch, and
-    /// spaces of 1 to 6 dots can be added. The katakana stay as wide as in the pica pitch.
+    /// In the proportional mode, the widths of letters, digits and signs differ, in dots of 1/160 inch, and spaces of 1
+    /// to 6 dots can be added. The katakana stay as wide as in the pica pitch.
     #[test]
     fn proportional() {
         let mut printer = printer();
@@ -1897,8 +1904,8 @@ mod tests {
         assert_eq!((0, 16), (marks[640].x, marks[640].y));
     }
 
-    /// The strikes of a mark are those of its columns, twice for an enlarged or an enhanced one, with the ninth pin
-    /// for an underlined one.
+    /// The strikes of a mark are those of its columns, twice as far apart for an enlarged one, twice each for an
+    /// enhanced one, and with the ninth pin for an underlined one.
     #[test]
     fn strikes() {
         // The exclamation mark is a single column: 4 dots, a gap of 2, and a dot.
@@ -2012,7 +2019,7 @@ mod tests {
         assert_eq!(vec![0x001, 0x002, 0x004, 0x008, 0x010, 0x020, 0x040], pins);
     }
 
-    /// The country replaces some characters of ASCII on both models, with shapes of their own in each pitch.
+    /// The country replaces some characters of ASCII on both models, in the proportional mode too.
     #[test]
     fn national_characters() {
         // The table of the manual (p. 64), with the yen sign of Japan.
@@ -2291,8 +2298,8 @@ mod tests {
             assert_eq!(lines, feed(&mut printer, b"\n\x0C"));
             assert_eq!(2 * lines, feed(&mut printer, &vec![b'\x0B'; lines as usize / 6]));
 
-            // The format has channel 3 on its last line. If it is too long, the printer goes back to its own format,
-            // which does not have this channel, so the paper goes to the top of the next form.
+            // The format has channel 3 on its last line. If it is too long, the printer goes back to its default
+            // format, which does not have this channel, so the paper goes to the top of the next form.
             for (count, expected) in [(lines, 3 * lines - 1), (lines + 1, 4 * lines - 1)] {
                 let mut bytes = vec![Pc8023::FORMAT_START, 0x41, 0x40];
                 bytes.extend([0x40; 2].repeat(count as usize - 2));
@@ -2329,7 +2336,8 @@ mod tests {
         assert_eq!(16, feed(&mut printer, b"\n"));
         assert_eq!(10, feed(&mut printer, b"\x1F\x15"));
 
-        // A format that does not begin with the top of the form is refused, and the printer goes back to its own.
+        // A format that does not begin with the top of the form is refused, and the printer goes back to its default
+        // one.
         assert_eq!(10 + 6, feed(&mut printer, b"\x1Bf\x1DB\x0B"));
         assert_eq!(10 + 66, feed(&mut printer, b"\x0C"));
     }
