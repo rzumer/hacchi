@@ -28,11 +28,11 @@ pub(super) enum PrinterPortDevice {
 }
 
 impl PrinterPortDevice {
-    /// Lets time pass, then samples the data lines and the level of the strobe line, which is low during a strobe.
-    pub fn advance(&mut self, duration: Duration, data: u8, strobe: bool) {
+    /// Lets time pass, then samples the data lines and the strobe line.
+    pub fn advance(&mut self, duration: Duration, data: u8, is_strobe_active: bool) {
         match self {
-            Self::Printer(printer) => printer.advance(duration, data, !strobe),
-            Self::Plotter(plotter) => plotter.advance(duration, data, strobe),
+            Self::Printer(printer) => printer.advance(duration, data, is_strobe_active),
+            Self::Plotter(plotter) => plotter.advance(duration, data, is_strobe_active),
         }
     }
 

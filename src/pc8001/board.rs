@@ -271,8 +271,8 @@ impl Board {
 
         if let Some(device) = &mut self.printer_port {
             let was_acknowledging = device.is_acknowledging();
-            let strobe = self.control & control::PRINTER_STROBE != 0;
-            device.advance(CPU_EDGE, self.printer_data, strobe);
+            let is_strobe_active = self.control & control::PRINTER_STROBE == 0;
+            device.advance(CPU_EDGE, self.printer_data, is_strobe_active);
             // The flip-flop is cleared when the ACK signal begins, unless the strobe signal is still active.
             if device.is_acknowledging() && !was_acknowledging {
                 self.is_printer_waiting = false;

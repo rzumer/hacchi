@@ -1073,10 +1073,10 @@ mod tests {
             let plotter = machine.pc8001.plotter()?;
             let was_on = plotter.is_alarm_lit();
             for code in *b"?\n" {
-                plotter.advance(MILLISECOND, code, false);
                 plotter.advance(MILLISECOND, code, true);
+                plotter.advance(MILLISECOND, code, false);
             }
-            plotter.advance(MILLISECOND, 0, true);
+            plotter.advance(MILLISECOND, 0, false);
             assert!(plotter.is_alarm_lit());
             Some(was_on)
         };

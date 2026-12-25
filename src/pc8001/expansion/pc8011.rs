@@ -383,7 +383,7 @@ impl Device for Pc8011 {
         if let Some(plotter) = &mut self.plotter {
             // STROBE is connected to /OUT0.
             let ParallelOutputs { data, outputs } = self.parallel_outputs;
-            plotter.advance(CPU_EDGE, data, outputs & 1 != 0);
+            plotter.advance(CPU_EDGE, data, outputs & 1 == 0);
         }
         let mut data = if bus.cpu.is_io_read() {
             self.read_port(bus.cpu.port(), !previous.cpu.is_io_read())

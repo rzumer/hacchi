@@ -1762,10 +1762,10 @@ mod tests {
 
         let plotter = window.state_mut().emulator.plotter().unwrap();
         for code in *b"D100,0\n" {
-            plotter.advance(hacchi::clock::MILLISECOND, code, false);
             plotter.advance(hacchi::clock::MILLISECOND, code, true);
+            plotter.advance(hacchi::clock::MILLISECOND, code, false);
         }
-        plotter.advance(hacchi::clock::SECOND, 0, true);
+        plotter.advance(hacchi::clock::SECOND, 0, false);
         window.run_steps(5);
         window.get_by_label("ALARM");
     }

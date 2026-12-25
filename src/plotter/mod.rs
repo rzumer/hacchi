@@ -121,9 +121,9 @@ struct Alarm;
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Wx4671 {
     mode: Mode,
-    /// The levels of the data lines and of STROBE when they were last sampled.
+    /// The levels of the data lines, and whether STROBE was active, when they were last sampled.
     data: u8,
-    strobe: Option<bool>,
+    is_strobe_active: Option<bool>,
     phase: Phase,
     /// The key of the panel that is held, if any.
     key: Option<PositionKey>,
@@ -155,7 +155,7 @@ impl Default for Wx4671 {
         Self {
             mode: Mode::Plotter,
             data: 0,
-            strobe: None,
+            is_strobe_active: None,
             phase: Phase::Ready,
             key: None,
             command: vec![],
@@ -234,14 +234,15 @@ impl Wx4671 {
         self.mode
     }
 
-    /// Lets time pass, then samples the lines DB0 to DB6 and the level of STROBE.
-    pub fn advance(&mut self, duration: Duration, data: u8, strobe: bool) {
+    /// Lets time pass, then samples the lines DB0 to DB6 and STROBE, which is active low.
+    pub fn advance(&mut self, duration: Duration, data: u8, is_strobe_active: bool) {
         self.operate(duration);
 
         // The rising edge of STROBE sets the flip-flop that drives BUSY, and has no effect while it is already set
         // (Interface Age, figure 3, p. 59).
         self.data = data & 0x7F;
-        if self.strobe.replace(strobe) == Some(false) && strobe && !self.is_busy() {
+        let was_strobe_active = self.is_strobe_active.replace(is_strobe_active);
+        if was_strobe_active == Some(true) && !is_strobe_active && !self.is_busy() {
             self.phase = Phase::Reading(Self::READ_DURATION);
         }
     }
@@ -280,9 +281,9 @@ impl Wx4671 {
         self.operations.front().map_or(self.position, Operation::pen_position)
     }
 
-    /// Returns the plotter without its cable. It stays turned on, but no longer knows the level of STROBE.
+    /// Returns the plotter without its cable. It stays turned on, but no longer knows the state of STROBE.
     pub(crate) fn unplugged(self) -> Self {
-        Self { strobe: None, ..self }
+        Self { is_strobe_active: None, ..self }
     }
 
     /// Removes and returns the strokes drawn since the last call, in order.
@@ -645,14 +646,14 @@ mod tests {
     fn send(plotter: &mut Wx4671, codes: &[u8]) -> Duration {
         let mut duration = 0;
         for code in codes {
-            plotter.advance(0, *code, false);
             plotter.advance(0, *code, true);
+            plotter.advance(0, *code, false);
             duration = 0;
             while plotter.is_busy() {
                 // The movements of the pen do not need as much precision as the handshake.
                 let is_moving = !plotter.operations.is_empty();
                 let step = if is_moving { MILLISECOND } else { MICROSECOND };
-                plotter.advance(step, *code, true);
+                plotter.advance(step, *code, false);
                 duration += step;
             }
         }
@@ -683,22 +684,22 @@ mod tests {
     fn handshake() {
         let mut plotter = Wx4671::default();
         // The level that STROBE has when the plotter is connected is not an edge.
-        plotter.advance(0, b'H', true);
-        assert!(!plotter.is_busy());
         plotter.advance(0, b'H', false);
         assert!(!plotter.is_busy());
-
         plotter.advance(0, b'H', true);
+        assert!(!plotter.is_busy());
+
+        plotter.advance(0, b'H', false);
         assert!(plotter.is_busy() && !plotter.is_acknowledging());
-        plotter.advance(Wx4671::READ_DURATION - 1, b'D', false);
+        plotter.advance(Wx4671::READ_DURATION - 1, b'D', true);
         assert!(plotter.is_busy() && plotter.command.is_empty());
-        plotter.advance(1, 0, false);
+        plotter.advance(1, 0, true);
         assert!(!plotter.is_busy() && plotter.is_acknowledging());
         assert_eq!(b"D", &plotter.command[..]);
 
-        plotter.advance(Wx4671::ACK_DURATION - 1, 0, false);
+        plotter.advance(Wx4671::ACK_DURATION - 1, 0, true);
         assert!(plotter.is_acknowledging());
-        plotter.advance(1, 0, false);
+        plotter.advance(1, 0, true);
         assert!(!plotter.is_busy() && !plotter.is_acknowledging());
     }
 
@@ -706,10 +707,10 @@ mod tests {
     #[test]
     fn strobe_while_busy() {
         let mut plotter = Wx4671::default();
-        for strobe in [false, true, false, true] {
-            plotter.advance(MICROSECOND, b'D', strobe);
+        for is_strobe_active in [true, false, true, false] {
+            plotter.advance(MICROSECOND, b'D', is_strobe_active);
         }
-        plotter.advance(MILLISECOND, 0, true);
+        plotter.advance(MILLISECOND, 0, false);
         assert!(!plotter.is_busy());
         assert_eq!(b"D", &plotter.command[..]);
     }
@@ -734,20 +735,20 @@ mod tests {
     fn current_stroke() {
         let mut plotter = Wx4671::default();
         send(&mut plotter, b"D500,250");
-        plotter.advance(0, b'\r', false);
         plotter.advance(0, b'\r', true);
-        plotter.advance(Wx4671::READ_DURATION, b'\r', true);
+        plotter.advance(0, b'\r', false);
+        plotter.advance(Wx4671::READ_DURATION, b'\r', false);
         assert_eq!(None, plotter.current_stroke());
 
-        plotter.advance(Wx4671::PEN_DURATION, 0, true);
+        plotter.advance(Wx4671::PEN_DURATION, 0, false);
         let start = Point::default();
         assert_eq!(Some(Stroke { start, end: start }), plotter.current_stroke());
-        plotter.advance(SECOND / 5, 0, true);
+        plotter.advance(SECOND / 5, 0, false);
         let end = Point { x: 100, y: 50 };
         assert_eq!(Some(Stroke { start, end }), plotter.current_stroke());
         assert!(plotter.take_output().is_empty());
 
-        plotter.advance(SECOND, 0, true);
+        plotter.advance(SECOND, 0, false);
         assert_eq!(None, plotter.current_stroke());
         assert_eq!(vec![Stroke { start, end: Point { x: 500, y: 250 } }], plotter.take_output());
     }
@@ -959,11 +960,11 @@ mod tests {
         let mut plotter = Wx4671::default();
         send(&mut plotter, b"I100,0");
         plotter.set_key(Some(PositionKey::Right));
-        plotter.advance(MILLISECOND, b'\n', false);
+        plotter.advance(MILLISECOND, b'\n', true);
         plotter.set_key(None);
-        plotter.advance(0, b'\n', true);
+        plotter.advance(0, b'\n', false);
         assert!(plotter.is_busy());
-        plotter.advance(SECOND, b'\n', true);
+        plotter.advance(SECOND, b'\n', false);
         assert!(!plotter.is_busy());
         let stroke = Stroke { start: Point { x: 1, y: 0 }, end: Point { x: 101, y: 0 } };
         assert_eq!(vec![stroke], plotter.take_output());
@@ -1042,19 +1043,19 @@ mod tests {
             draw_with(&mut plotter, "_{g");
         }
         for code in *b"L\n" {
-            plotter.advance(MILLISECOND, code, false);
             plotter.advance(MILLISECOND, code, true);
+            plotter.advance(MILLISECOND, code, false);
         }
-        plotter.advance(100 * SECOND, 0, true);
+        plotter.advance(100 * SECOND, 0, false);
         assert_eq!(2, plotter.take_output().len());
         assert!(plotter.is_waiting_for_sheet() && plotter.is_busy());
         assert_eq!(Point { x: 8, y: 2568 }, plotter.pen_position());
 
         plotter.set_key(Some(PositionKey::Down));
-        plotter.advance(SECOND, 0, true);
+        plotter.advance(SECOND, 0, false);
         assert!(plotter.is_waiting_for_sheet());
         plotter.set_key(Some(PositionKey::Up));
-        plotter.advance(SECOND, 0, true);
+        plotter.advance(SECOND, 0, false);
         assert!(!plotter.is_waiting_for_sheet() && !plotter.is_busy() && !plotter.is_alarm_lit());
         assert_eq!([(8, 2596), (8, 2568)], draw_with(&mut plotter, "L")[0]);
     }

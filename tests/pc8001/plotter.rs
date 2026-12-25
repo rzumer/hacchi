@@ -91,10 +91,10 @@ fn busy_during_read() {
         machine.connect_plotter(PlotterPort::Pc8011, Default::default());
         // BUSY lasts for 100 µs from the rising edge of STROBE.
         let plotter = machine.plotter().unwrap();
-        plotter.advance(0, b'D', false);
         plotter.advance(0, b'D', true);
+        plotter.advance(0, b'D', false);
         let clock_edge = period(2 * CPU_FREQUENCY, 1);
-        plotter.advance(100 * MICROSECOND - busy_edges * clock_edge, b'D', true);
+        plotter.advance(100 * MICROSECOND - busy_edges * clock_edge, b'D', false);
         machine.step();
         assert_eq!(expected, machine.cpu().registers[SingleRegisterType::A]);
     }
@@ -190,10 +190,10 @@ fn state(port: PlotterPort) {
     machine.connect_plotter(port, Default::default());
     let plotter = machine.plotter().unwrap();
     for code in *b"D2000,100\n" {
-        plotter.advance(MILLISECOND, code, false);
         plotter.advance(MILLISECOND, code, true);
+        plotter.advance(MILLISECOND, code, false);
     }
-    plotter.advance(SECOND, 0, true);
+    plotter.advance(SECOND, 0, false);
     let stroke = plotter.current_stroke();
     assert!(stroke.is_some());
 
