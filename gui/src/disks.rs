@@ -32,10 +32,16 @@ impl Image {
     /// Saves the disk in the drive, if there is one, as an image.
     pub fn save(&mut self, path: &Path, drive: &mut Drive) -> Result<(), String> {
         let Some(disk) = drive.disk() else { return Ok(()) };
+        if !has_saved_extension(path) {
+            let extensions = SAVED_EXTENSIONS.join(" or .");
+            return Err(format!(
+                "{} cannot be written: its extension has to be .{extensions}.",
+                path.display()
+            ));
+        }
         write(path, disk)?;
         drive.clear_modified();
-        let can_save = has_saved_extension(path);
-        *self = Self { path: Some(path.into()), can_save, autosave: Autosave::default() };
+        *self = Self { path: Some(path.into()), can_save: true, autosave: Autosave::default() };
         Ok(())
     }
 
@@ -163,24 +169,30 @@ mod tests {
         assert!(super::read(&directory.path().join("missing.d88")).is_err());
     }
 
-    /// IMD images are read, and saved as D88 images.
+    /// IMD images are read, and saved as D88 images. No other image takes their place, since it could not be read under
+    /// their name.
     #[test]
     fn imd_images() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("disk.IMD");
         assert!(is_image(&path));
         // A track of a sector of 256 bytes, all 5A.
-        let image =
+        let contents =
             [&b"IMD 1.20: 01/01/2026 00:00:00\x1A"[..], &[5, 0, 0, 1, 1, 1, 2, 0x5A]].concat();
-        std::fs::write(&path, image).unwrap();
-        let (disk, _) = read(&path).unwrap();
-        assert_eq!(
-            Some((vec![0x5A; 256], false)),
-            disk.tracks[0].as_ref().unwrap().sectors()[0].data
-        );
-        let image = Image { path: Some(path), ..Image::default() };
+        std::fs::write(&path, &contents).unwrap();
+        let mut drive = Drive::new(1_000_000, 2);
+        let mut image = Image::default();
         assert_eq!(PathBuf::from("disk.d88"), image.saved_name());
-        assert_eq!(PathBuf::from("disk.d88"), Image::default().saved_name());
+        image.open(&path, &mut drive).unwrap();
+        assert_eq!(PathBuf::from("disk.d88"), image.saved_name());
+        let track = drive.disk().unwrap().tracks[0].as_ref().unwrap();
+        assert_eq!(Some((vec![0x5A; 256], false)), track.sectors()[0].data);
+
+        let error = image.save(&path, &mut drive).unwrap_err();
+        assert!(error.ends_with("its extension has to be .d88 or .hfe."), "{error}");
+        assert_eq!(contents, std::fs::read(&path).unwrap());
+        image.save(&directory.path().join("disk.d88"), &mut drive).unwrap();
+        assert_eq!(PathBuf::from("disk.d88"), image.saved_name());
     }
 
     /// Changes to a disk are saved to its HFE image, which can be write-protected.
