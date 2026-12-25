@@ -1,21 +1,35 @@
-use hacchi::ppi::{Port, PortOutputs, I8255};
+use hacchi::ppi::{Access, Port, PortOutputs, I8255};
 
 const PORT_A: u8 = 0;
 const PORT_B: u8 = 1;
 const PORT_C: u8 = 2;
 const CONTROL: u8 = 3;
 
-/// Reads a port from start to end.
+/// The bus while the chip is not selected.
+const IDLE: Access = Access { address: 0, data: 0, is_read: false, is_write: false };
+
+/// Returns the state of the bus while a register is read.
+fn reading(address: u8) -> Access {
+    Access { address, is_read: true, ..IDLE }
+}
+
+/// Returns the state of the bus while a register is written.
+fn writing(address: u8, data: u8) -> Access {
+    Access { address, data, is_write: true, ..IDLE }
+}
+
+/// Reads a register from start to end.
 fn read(chip: &mut I8255, address: u8) -> Option<u8> {
-    chip.start_read(address);
+    chip.follow_bus(reading(address), IDLE);
     let value = chip.read(address);
-    chip.end_read(address);
+    chip.follow_bus(IDLE, reading(address));
     value
 }
 
-fn write(chip: &mut I8255, address: u8, value: u8) {
-    chip.start_write(address);
-    chip.write(address, value);
+/// Writes a register from start to end.
+fn write(chip: &mut I8255, address: u8, data: u8) {
+    chip.follow_bus(writing(address, data), IDLE);
+    chip.follow_bus(IDLE, writing(address, data));
 }
 
 fn floating() -> PortOutputs {
@@ -61,11 +75,11 @@ fn mode_0() {
 
     // Inputs are not latched.
     chip.set_inputs(Port::A, 0x3C);
-    chip.start_read(PORT_A);
+    chip.follow_bus(reading(PORT_A), IDLE);
     assert_eq!(Some(0x3C), chip.read(PORT_A));
     chip.set_inputs(Port::A, 0xC3);
     assert_eq!(Some(0xC3), chip.read(PORT_A));
-    chip.end_read(PORT_A);
+    chip.follow_bus(IDLE, reading(PORT_A));
 
     // Each half of port C reads its latch or its pins.
     chip.set_inputs(Port::C, 0xFA);
@@ -125,10 +139,10 @@ fn mode_1_input() {
     assert_eq!(Some(IBF_A | INTR_A | STB_A), read(&mut chip, PORT_C).map(|value| value & 0x38));
 
     // RD resets INTR when it begins, and IBF when it ends.
-    chip.start_read(PORT_A);
+    chip.follow_bus(reading(PORT_A), IDLE);
     assert_eq!(IBF_A, chip.outputs(Port::C).levels & (IBF_A | INTR_A));
     assert_eq!(Some(0x24), chip.read(PORT_A));
-    chip.end_read(PORT_A);
+    chip.follow_bus(IDLE, reading(PORT_A));
     assert_eq!(0, chip.outputs(Port::C).levels & (IBF_A | INTR_A));
 }
 
@@ -156,9 +170,9 @@ fn mode_1_output() {
     assert_eq!(OBF_A | INTR_A, chip.outputs(Port::C).levels & (OBF_A | INTR_A));
 
     // The falling edge of WR resets INTR, and the rising edge sets OBF.
-    chip.start_write(PORT_A);
+    chip.follow_bus(writing(PORT_A, 0x77), IDLE);
     assert_eq!(OBF_A, chip.outputs(Port::C).levels & (OBF_A | INTR_A));
-    chip.write(PORT_A, 0x77);
+    chip.follow_bus(IDLE, writing(PORT_A, 0x77));
     assert_eq!(PortOutputs { levels: 0x77, driven: 0xFF }, chip.outputs(Port::A));
     assert_eq!(0, chip.outputs(Port::C).levels & (OBF_A | INTR_A));
 
