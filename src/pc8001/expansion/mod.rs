@@ -22,6 +22,7 @@ mod pc8033;
 mod ram_card;
 
 use crate::cpu::io::Outputs;
+use crate::ppi::Access;
 
 pub use disk_port::DiskPort;
 pub use ieee488::Ieee488Switches;
@@ -77,6 +78,20 @@ pub struct BusOutputs {
     /// SCLOCK, a clock of 76.8 kHz with a duty cycle of 50%, which NEC suggests for baud rates (PC-8011B manual,
     /// p. 6-5). Its expansion units divide it down to 600 Hz for interrupts (月刊マイコン, June 1981, p. 123).
     pub sclock: bool,
+}
+
+impl BusOutputs {
+    /// Returns the access of the CPU to an 8255 whose four ports start at the given address.
+    fn ppi_access(&self, first_port: u8) -> Access {
+        let port = self.cpu.port();
+        let is_selected = port & 0xFC == first_port;
+        Access {
+            address: port,
+            data: self.cpu.data,
+            is_read: is_selected && self.cpu.is_io_read(),
+            is_write: is_selected && self.cpu.is_io_write(),
+        }
+    }
 }
 
 /// The signals that devices on the expansion bus drive, with active signals as `true` whatever their level.
