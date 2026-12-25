@@ -43,7 +43,7 @@ fn read_register(chip: &mut I8257, address: u8) -> u16 {
 
 /// Reads a register from start to end.
 fn read(chip: &mut I8257, address: u8) -> u8 {
-    let value = chip.start_read(address);
+    let value = chip.start_read(address).unwrap();
     chip.end_read(address);
     value
 }

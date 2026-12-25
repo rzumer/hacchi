@@ -69,7 +69,7 @@ fn keyboard(port: u8, expected: u8) {
 /// The printer is busy and the expansion unit is absent when nothing is connected, and unused bits are floating.
 /// The strobe signal of the printer sets bit 1 for as long as it is active, which is the case of a latch full of zeros.
 /// Bit 2 is the data that the cassette interface receives, which is high until a tone of 1200 Hz comes in.
-/// The registers of every peripheral are repeated within a block of 16 ports.
+/// Port 40 is repeated up to port 4F.
 #[test_case(0x40)]
 #[test_case(0x4F)]
 fn status(port: u8) {
@@ -124,6 +124,14 @@ fn dmac_register() {
     let mut machine = machine(&program);
     assert_eq!(0x12, run(&mut machine));
     assert_eq!(0x34, machine.peek(0xC000));
+}
+
+/// The DMA controller has no register above port 68, so nothing drives the data bus while these ports are read.
+#[test_case(0x68, 0x00)]
+#[test_case(0x69, 0xFF)]
+#[test_case(0x6F, 0xFF)]
+fn dmac_ports(port: u8, expected: u8) {
+    assert_eq!(expected, run(&mut machine(&[0xDB, port, HALT])));
 }
 
 /// Bit 5 of port 40 lets a tone of 2400 Hz reach the speaker. Its duty cycle is 50%.

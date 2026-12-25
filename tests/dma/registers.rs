@@ -65,9 +65,9 @@ fn read_completion() {
     let mut chip = I8257::default();
     chip.write(0, 0x11);
     chip.write(0, 0x22);
-    assert_eq!([0x11, 0x11], [chip.start_read(0), chip.start_read(0)]);
+    assert_eq!([Some(0x11); 2], [chip.start_read(0), chip.start_read(0)]);
     chip.end_read(0);
-    assert_eq!(0x22, chip.start_read(0));
+    assert_eq!(Some(0x22), chip.start_read(0));
     chip.end_read(0);
 
     // Channel 1 reaches its terminal count after a single cycle.
@@ -75,9 +75,9 @@ fn read_completion() {
     chip.write(3, 0);
     chip.write(MODE_SET, 0b0010);
     run_cycle(&mut chip);
-    assert_eq!([0b0010; 2], [chip.start_read(STATUS), chip.start_read(STATUS)]);
+    assert_eq!([Some(0b0010); 2], [chip.start_read(STATUS), chip.start_read(STATUS)]);
     chip.end_read(STATUS);
-    assert_eq!(0, chip.start_read(STATUS));
+    assert_eq!(Some(0), chip.start_read(STATUS));
 }
 
 #[test]
@@ -133,6 +133,31 @@ fn update_flag_after_mode_set(mode: u8, expected: u8) {
 
     chip.write(MODE_SET, mode);
     assert_eq!(expected, read(&mut chip, STATUS));
+}
+
+/// Addresses 9 to F do not select any register. Intel's firmware for the I/O controller of the Intellec Series II
+/// relies on it for reads of D, and for writes to A, B and F.
+#[test]
+fn unused_addresses() {
+    let mut chip = I8257::default();
+    write_register(&mut chip, 0, 0x2211);
+    chip.write(MODE_SET, 0b0010);
+    run_cycle(&mut chip);
+
+    // Neither reads nor writes toggle the first/last flip-flop.
+    for address in 0x9..=0xF {
+        assert_eq!(None, chip.start_read(address));
+        chip.end_read(address);
+    }
+    assert_eq!(0x11, read(&mut chip, 0));
+    for address in 0x9..=0xF {
+        chip.write(address, 0);
+    }
+    assert_eq!(0x22, read(&mut chip, 0));
+
+    // The terminal count bit is still set, and the channel is still enabled.
+    assert_eq!(0b0010, read(&mut chip, STATUS));
+    run_cycle(&mut chip);
 }
 
 #[test]
@@ -195,7 +220,8 @@ fn deselected_during_dma_cycles() {
 
     chip.write(0, 0x33);
     chip.write(MODE_SET, 0);
-    assert_eq!(0xFF, read(&mut chip, 0));
+    assert_eq!(None, chip.start_read(0));
+    chip.end_read(0);
 
     // Neither the registers nor the first/last flip-flop have changed, and the channel is still enabled.
     release_bus(&mut chip);
