@@ -3,6 +3,7 @@
 use super::n_basic::{boot, run_frames, type_text};
 use super::ports::{machine_with_pc8011, run, WAIT};
 use super::*;
+use hacchi::clock::{period, MICROSECOND};
 use hacchi::cpu::register::SingleRegisterType;
 use hacchi::pc8001::PlotterPort;
 use hacchi::plotter::{Mode, Point, Stroke, Wx4671};
@@ -76,6 +77,24 @@ fn parallel_port() {
     assert_eq!(0xFE, machine.cpu().registers[SingleRegisterType::A]);
     machine.disconnect_plotter().unwrap();
     assert_eq!(0xFF, run(&mut machine));
+}
+
+/// A read of port B0 gives the state of BUSY when the CPU takes the data, on the last of the 26 clock edges of the
+/// instruction, and not at the beginning of the cycle.
+#[test]
+fn busy_during_read() {
+    for (busy_edges, expected) in [(25, 0xFE), (26, 0xFF)] {
+        let mut machine = machine_with_pc8011(&[0xDB, 0xB0, HALT]); // IN A, (0xB0)
+        machine.connect_plotter(PlotterPort::Pc8011, Default::default());
+        // BUSY lasts for 100 µs from the rising edge of STROBE.
+        let plotter = machine.plotter().unwrap();
+        plotter.advance(0, b'D', false);
+        plotter.advance(0, b'D', true);
+        let clock_edge = period(2 * CPU_FREQUENCY, 1);
+        plotter.advance(100 * MICROSECOND - busy_edges * clock_edge, b'D', true);
+        machine.step();
+        assert_eq!(expected, machine.cpu().registers[SingleRegisterType::A]);
+    }
 }
 
 /// The machine has a single plotter, which can only be connected to the ports that the machine has.

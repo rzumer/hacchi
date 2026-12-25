@@ -248,8 +248,8 @@ pub struct Pc8011 {
     /// is none.
     pub(in crate::pc8001) plotter: Option<Box<Wx4671>>,
     ieee488: Ieee488,
-    /// The value of the port that the read cycle under way reads, if it reads one of the serial or parallel ports.
-    read_value: Option<u8>,
+    /// The value that a USART drives during the read cycle under way.
+    usart_data: u8,
 }
 
 impl Pc8011 {
@@ -271,7 +271,7 @@ impl Pc8011 {
             parallel_outputs: 0,
             plotter: None,
             ieee488: Ieee488::default(),
-            read_value: None,
+            usart_data: 0,
         }
     }
 
@@ -336,12 +336,19 @@ impl Pc8011 {
         self.ieee488.switches = switches;
     }
 
-    /// Returns the value of a serial or parallel port, and applies the effects of reading it.
-    fn read_port(&mut self, port: u8) -> Option<u8> {
+    /// Returns the value that a serial or parallel port drives on the data bus after an edge of the clock in a read
+    /// cycle. The parallel inputs can change until the CPU takes the data (figure 4-4), whereas a USART is read once,
+    /// at the beginning of the cycle.
+    fn read_port(&mut self, port: u8, is_starting: bool) -> Option<u8> {
         match port {
             0xB0 => Some(self.parallel_inputs.data),
             0xB2 => Some(self.parallel_inputs.inputs | 0xF0),
-            0xC0..=0xC3 => Some(self.serial[usize::from(port >> 1 & 1)].usart.read(port)),
+            0xC0..=0xC3 => {
+                if is_starting {
+                    self.usart_data = self.serial[usize::from(port >> 1 & 1)].usart.read(port);
+                }
+                Some(self.usart_data)
+            }
             _ => None,
         }
     }
@@ -378,12 +385,11 @@ impl Device for Pc8011 {
             plotter.advance(CPU_EDGE, data, outputs & 1 != 0);
             self.parallel_inputs.data = 0xFE | u8::from(plotter.is_busy());
         }
-        // Ports are read at the beginning of a read cycle.
-        if bus.cpu.is_io_read() && !previous.cpu.is_io_read() {
-            self.read_value = self.read_port(bus.cpu.port());
-        } else if !bus.cpu.is_io_read() {
-            self.read_value = None;
-        }
+        let mut data = if bus.cpu.is_io_read() {
+            self.read_port(bus.cpu.port(), !previous.cpu.is_io_read())
+        } else {
+            None
+        };
 
         if bus.sclock && !previous.sclock {
             self.sclock_periods = self.sclock_periods.wrapping_add(1);
@@ -392,7 +398,7 @@ impl Device for Pc8011 {
             channel.tick(bus.sclock, self.sclock_periods);
         }
 
-        let mut data = self.disk_port.clock_edge(bus, previous).or(self.read_value);
+        data = self.disk_port.clock_edge(bus, previous).or(data);
         data = self.ieee488.clock_edge(bus, previous).or(data);
         let address = usize::from(bus.cpu.address);
         if bus.cpu.mreq {
