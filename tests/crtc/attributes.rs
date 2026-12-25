@@ -1,14 +1,19 @@
 //! Tests of attributes, and of the pins that they affect.
 
 use crate::common::*;
-use hacchi::crtc::{Color, Outputs};
+use hacchi::crtc::Outputs;
 
 const MONOCHROME: u8 = 0b000;
 const COLOR: u8 = 0b010;
 const NON_TRANSPARENT: u8 = 0b101;
 
-const WHITE: Color = Color { green: true, red: true, blue: true, general_purpose: false };
-const BLUE: Color = Color { green: false, red: false, blue: true, general_purpose: false };
+// Color attributes in the order of LC3-0: green, red, blue, and the general purpose color, with which the PC-8001
+// selects semigraphic characters.
+const WHITE: u8 = 0b1110;
+const BLUE: u8 = 0b0010;
+const BLACK_GRAPHICS: u8 = 0b0001;
+const BLUE_GRAPHICS: u8 = 0b0011;
+const YELLOW_GRAPHICS: u8 = 0b1101;
 
 /// Returns whether a character is secret. Unlike blinking, it does not depend on the frame.
 fn secret(outputs: &Outputs) -> bool {
@@ -76,15 +81,13 @@ fn equivalent_columns() {
         let mut system = System::with_attributes(COLOR, &[&[0x00, 0x28], &attributes]);
         let row = system.next_rows().swap_remove(1);
 
-        let blue_graphics = Color { general_purpose: true, ..BLUE };
-        let yellow_graphics = Color { green: true, red: true, blue: false, general_purpose: true };
         for (column, outputs) in row.iter().enumerate() {
             let expected = match column {
                 0 => BLUE,
-                39 | 40 => yellow_graphics,
-                _ => blue_graphics,
+                39 | 40 => YELLOW_GRAPHICS,
+                _ => BLUE_GRAPHICS,
             };
-            assert_eq!(outputs.color(), expected, "column {column}");
+            assert_eq!(outputs.lc, expected, "column {column}");
         }
     }
 }
@@ -141,15 +144,12 @@ fn frame_start() {
     let mut system = System::with_attributes(COLOR, &rows);
     // The first frame starts with white characters. The attributes at the end of its last row extend to the next one.
     let first = system.next_frame();
-    assert!(first[0]
-        .iter()
-        .all(|outputs| outputs.color() == WHITE && !outputs.vsp && !outputs.rvv));
+    assert!(first[0].iter().all(|outputs| outputs.lc == WHITE && !outputs.vsp && !outputs.rvv));
 
-    let black_graphics = Color { green: false, red: false, blue: false, general_purpose: true };
     let second = system.next_frame();
     assert!(second[0]
         .iter()
-        .all(|outputs| outputs.color() == black_graphics && outputs.vsp && outputs.rvv));
+        .all(|outputs| outputs.lc == BLACK_GRAPHICS && outputs.vsp && outputs.rvv));
     assert!(second[7].iter().all(|outputs| !outputs.sl12));
 
     // Replace the last row to observe the reset.
@@ -160,9 +160,7 @@ fn frame_start() {
     system.address = 0;
     system.run_until_frame();
     let frame = system.next_frame();
-    assert!(frame[0]
-        .iter()
-        .all(|outputs| outputs.color() == WHITE && !outputs.vsp && !outputs.rvv));
+    assert!(frame[0].iter().all(|outputs| outputs.lc == WHITE && !outputs.vsp && !outputs.rvv));
 }
 
 /// Colors and other attributes do not reset each other ("PC-8801 Programing").
@@ -171,7 +169,7 @@ fn color_independence() {
     let mut system = System::with_attributes(COLOR, &[&[0x00, 0x04, 0x0A, 0x28, 0x14, 0x00]]);
     let rows = system.next_rows();
     assert_eq!(columns(&rows[0], reverse), (0..20).collect::<Vec<_>>());
-    assert_eq!(columns(&rows[0], |outputs| outputs.color() == BLUE), (10..80).collect::<Vec<_>>());
+    assert_eq!(columns(&rows[0], |outputs| outputs.lc == BLUE), (10..80).collect::<Vec<_>>());
 }
 
 /// In color mode, LC0-3 hold color attributes next to each character, and the line counter during the horizontal
