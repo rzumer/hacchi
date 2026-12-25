@@ -530,9 +530,9 @@ impl Pc8023 {
     ///
     /// In a recording of a PC-8023-C that prints a listing (川俣晶, <https://www.youtube.com/watch?v=hvvIL08EoEs>), each
     /// line begins 0.35 s after the end of the previous one, plus the time that the head needs to go back over blank
-    /// paper at [`Self::HEAD_SPEED`]. The line feed is taken to last 0.1 s of it. The 8510A loses about as much time,
-    /// as it prints 120 characters per second but only 63 lines of 80 characters per minute (p. 60), which leaves
-    /// 0.29 s per line.
+    /// paper at [`Self::HEAD_SPEED`]. The line feed is taken to last 0.1 s of it. For lines of 80 characters, NEC gives
+    /// 44 lines per minute (PC-6001A User's Guide, p. 87), which leaves 0.56 s per line. C.Itoh gives 63 at 120
+    /// characters per second for the 8510A (p. 60), which leaves 0.29 s.
     ///
     /// The time that the head needs to stop and to turn in the incremental mode is not known, and is neglected.
     const HEAD_STOP_DURATION: Duration = 250 * MILLISECOND;
@@ -884,7 +884,9 @@ impl Pc8023 {
                 self.read_feed(|printer| printer.feed_to_channel(Self::VERTICAL_TAB_CHANNEL))
             }
             Self::FORM_FEED => self.read_feed(Self::feed_to_top),
-            // The cancel code only exists where a line waits to be printed.
+            // The cancel code only exists where a line waits to be printed. It returns to the margin here, while the
+            // 8510S goes back to where the line began, which differs after DC3, after the incremental mode, or if the
+            // margin has changed since.
             Self::CANCEL if !self.is_incremental => {
                 self.line.clear();
                 self.x = self.margin;
@@ -1190,8 +1192,8 @@ impl Pc8023 {
     }
 
     /// Prints the line that was waiting. The head begins at the end of the line that is nearest to it, and prints
-    /// in either direction (p. 2). On a printer that was tried, every other line is one dot off to the side for this
-    /// reason (Apple Users, p. 30), which is neglected.
+    /// in either direction (p. 2; Apple Users, p. 30). Every other line is one dot off to the side for this reason
+    /// (same page), which is neglected.
     fn print_line(&mut self) {
         let mut line = std::mem::take(&mut self.line);
         let (Some(first), Some(last)) = (line.first(), line.last()) else { return };
