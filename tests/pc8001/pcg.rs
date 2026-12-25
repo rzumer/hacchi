@@ -83,9 +83,10 @@ fn picture(
     let configuration = Configuration { pcg, ..Configuration::default() };
     let program = text_program(instructions);
     let mut machine = machine_with_configuration(&program, characters, configuration);
-    if let Some(pcg) = machine.pcg() {
+    if let Some(is_on) = switch {
+        let pcg = machine.pcg().unwrap();
         assert!(!pcg.is_switch_on());
-        pcg.set_switch(switch.unwrap());
+        pcg.set_switch(is_on);
     }
     picture_of(&mut machine)
 }
