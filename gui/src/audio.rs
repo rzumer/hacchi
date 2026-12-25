@@ -105,6 +105,31 @@ impl Queue {
     }
 }
 
+/// The filter that removes the constant part of the sound. A speaker only reproduces the changes of its input, whereas
+/// the samples of the machine stay at 1 for as long as it is on.
+#[derive(Default)]
+struct Filter {
+    last_input: f32,
+    last_output: f32,
+}
+
+impl Filter {
+    /// The time constant with which the output returns to 0, in seconds. The filter keeps the frequencies above about
+    /// 40 Hz, which is a choice, as the response of the speaker is not known.
+    const TIME_CONSTANT: f32 = 0.0042;
+
+    /// Returns the samples that follow the ones of the last call, without their constant part.
+    fn apply(&mut self, samples: &[f32], sample_rate: u32) -> Vec<f32> {
+        let decay = (-1.0 / (Self::TIME_CONSTANT * sample_rate as f32)).exp();
+        let filter = |sample: &f32| {
+            self.last_output = sample - self.last_input + decay * self.last_output;
+            self.last_input = *sample;
+            self.last_output
+        };
+        samples.iter().map(filter).collect()
+    }
+}
+
 /// The output device of the host.
 pub struct Audio {
     /// The stream stops when it is dropped.
@@ -113,16 +138,12 @@ pub struct Audio {
     sample_rate: u32,
     /// When the device was last opened, or when it last could not be.
     last_attempt: Instant,
-    /// The last sample of the speaker, and the last one that was played, for the filter that links them.
-    last_input: f32,
-    last_output: f32,
+    filter: Filter,
 }
 
 impl Audio {
     /// How much of the range of the host the sound takes up.
     const VOLUME: f32 = 0.5;
-    /// The share of the last sample that the next one keeps. See [`Self::play`].
-    const DECAY: f32 = 0.995;
 
     /// Opens the default output device, if there is one that can be used.
     pub fn new() -> Option<Self> {
@@ -145,8 +166,7 @@ impl Audio {
             queue,
             sample_rate: config.sample_rate(),
             last_attempt: Instant::now(),
-            last_input: 0.0,
-            last_output: 0.0,
+            filter: Filter::default(),
         })
     }
 
@@ -174,20 +194,11 @@ impl Audio {
     /// Plays samples of the speaker of the machine, which tell how much of the time its input was on, from 0 to 1. The
     /// sounds of the printers, of the disk drives and of the tape may be added to them.
     ///
-    /// A speaker only reproduces the changes of its input, whereas these samples stay at 1 for as long as it is on.
-    /// Their constant part is removed by a filter that lets them return to 0 over a few milliseconds.
-    ///
     /// In turbo mode, the sound is shortened to keep up with the machine, without changing its pitch. Otherwise, the
     /// machine has to run at the speed that this returns until the next call, as a factor of its original speed.
     pub fn play(&mut self, samples: &[f32], is_turbo: bool) -> f64 {
-        let filtered: Vec<_> = samples
-            .iter()
-            .map(|sample| {
-                self.last_output = sample - self.last_input + Self::DECAY * self.last_output;
-                self.last_input = *sample;
-                self.last_output * Self::VOLUME
-            })
-            .collect();
+        let mut filtered = self.filter.apply(samples, self.sample_rate);
+        filtered.iter_mut().for_each(|sample| *sample *= Self::VOLUME);
         let mut queue = self.queue.lock().unwrap();
         if is_turbo {
             queue.push_compressed(&filtered, self.sample_rate);
@@ -283,6 +294,19 @@ mod tests {
                 let difference = queue.samples.len().abs_diff(reserve);
                 assert!(difference <= FRAME, "{host_speed}: {difference}");
             }
+        }
+    }
+
+    /// A constant input fades out at the same speed at any sample rate.
+    #[test]
+    fn constant_part() {
+        for sample_rate in [44_100, 48_000, 192_000] {
+            let mut filter = Filter::default();
+            let count = (Filter::TIME_CONSTANT * sample_rate as f32) as usize;
+            let samples = filter.apply(&vec![1.0; count], sample_rate);
+            assert_eq!(1.0, samples[0]);
+            let last = samples[count - 1];
+            assert!((last - (-1.0_f32).exp()).abs() < 0.01, "{sample_rate} Hz: {last}");
         }
     }
 
