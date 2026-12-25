@@ -224,7 +224,8 @@ impl Machine {
     /// They stay turned on in the meantime. The disk unit is only kept if this machine has a port for it.
     pub fn take_peripherals(&mut self, mut other: Self) {
         if let Some(unit) = other.pc8001.disconnect_disk_unit() {
-            self.connect_disk_unit(unit);
+            // The unit is dropped if there is no port for it.
+            let _ = self.pc8001.connect_disk_unit(unit);
         }
         if let Some(printer) = other.pc8001.disconnect_printer() {
             self.pc8001.connect_printer(printer);
@@ -236,14 +237,9 @@ impl Machine {
         self.are_printers_new = other.are_printers_new;
     }
 
-    /// Connects a disk unit, which only works if the machine has a port for it. Returns whether it did.
-    fn connect_disk_unit(&mut self, unit: Pc8031) -> bool {
-        self.pc8001.connect_disk_unit(unit).is_ok()
-    }
-
     /// Connects a disk unit of the given model with the given firmware, or disconnects it if there is none. A unit
     /// with other firmware, of another model or with other drives is replaced by a new one, which takes its printer,
-    /// and its disks where it has the same drives.
+    /// and its disks where it has the same drives. Nothing is connected if the machine has no port for a disk unit.
     pub fn set_disk_unit(
         &mut self,
         firmware: Option<&[u8; DISK_UNIT_ROM_SIZE]>,
@@ -275,7 +271,7 @@ impl Machine {
                 }
             }
         }
-        self.connect_disk_unit(unit);
+        let _ = self.pc8001.connect_disk_unit(unit);
     }
 
     /// Connects a printer of the given configuration to the disk unit, or disconnects it if there is none, as
