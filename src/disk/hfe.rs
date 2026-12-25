@@ -25,8 +25,9 @@
 //! the transitions are in the second one (`bintofm` in HxC's `libhxcfe`). Images at 125 kbit/s, which only suit FM,
 //! have them once.
 //!
-//! Both sides of a cylinder have the same length. When their tracks do not, the end of the shorter one is repeated, as
-//! HxC's software does.
+//! Both sides of a cylinder have the same length. When their tracks do not, the end of the shorter one is repeated in
+//! version 1, as HxC's software does, which breaks a sector that goes past the index hole. In version 3, commands fill
+//! the shorter side instead, and leave out the cells after the end of a track in its last byte.
 //!
 //! Version 3 adds commands between the cells, with the most significant bit first, that mark weak cells and follow the
 //! speed of the disk that was dumped:
@@ -269,11 +270,13 @@ fn replace_tracks(
         }
         let mut sides = [Vec::new(), Vec::new()];
         let mut weak_sides = [Vec::new(), Vec::new()];
+        // The number of cells of each side. Without a track, it goes on until the end of the other one.
+        let mut cell_counts = [usize::MAX; 2];
         for (head, side) in sides.iter_mut().enumerate() {
             if is_same[head] {
                 *side = read_side(&image, entry, head)?;
             } else if let Some(track) = tracks[head] {
-                (*side, weak_sides[head]) = track_bytes(track, fm_cell_length);
+                (*side, weak_sides[head], cell_counts[head]) = track_bytes(track, fm_cell_length);
             }
         }
 
@@ -294,7 +297,7 @@ fn replace_tracks(
             fill(side, length);
         }
         if version(&image) == Some(3) {
-            sides = add_commands(&sides, &weak_sides);
+            sides = add_commands(&sides, &weak_sides, cell_counts);
             length = sides[0].len().min(usize::from(u16::MAX) / 2);
         }
         let blocks = length.div_ceil(BLOCK_SIZE / 2);
@@ -335,8 +338,9 @@ fn encodings(disk: &Disk) -> [u8; 5] {
     fields
 }
 
-/// Returns the bytes of a side that has the given track, and those that tell in the same way which cells are weak.
-fn track_bytes(track: &Track, fm_cell_length: usize) -> (Vec<u8>, Vec<u8>) {
+/// Returns the bytes of a side that has the given track, those that tell in the same way which cells are weak, and the
+/// number of cells.
+fn track_bytes(track: &Track, fm_cell_length: usize) -> (Vec<u8>, Vec<u8>, usize) {
     let cell_length = if track.density == Density::Fm { fm_cell_length } else { 1 };
     let bytes = |mut cells: Vec<bool>| -> Vec<u8> {
         // The last byte is filled with the cells of the gap.
@@ -350,12 +354,16 @@ fn track_bytes(track: &Track, fm_cell_length: usize) -> (Vec<u8>, Vec<u8>) {
     };
     let cells = track.cells().flat_map(|cell| repeat_n(false, cell_length - 1).chain([cell]));
     let weak_cells = track.weak_cells().flat_map(|is_weak| repeat_n(is_weak, cell_length));
-    (bytes(cells.collect()), bytes(weak_cells.collect()))
+    (bytes(cells.collect()), bytes(weak_cells.collect()), track.length() * cell_length)
 }
 
-/// Returns the sides of a cylinder in version 3, from those of version 1 and from the bytes that tell which of their
-/// cells are weak, if any.
-fn add_commands(sides: &[Vec<u8>; 2], weak_sides: &[Vec<u8>; 2]) -> [Vec<u8>; 2] {
+/// Returns the sides of a cylinder in version 3, from those of version 1, from the bytes that tell which of their cells
+/// are weak, if any, and from their numbers of cells.
+fn add_commands(
+    sides: &[Vec<u8>; 2],
+    weak_sides: &[Vec<u8>; 2],
+    cell_counts: [usize; 2],
+) -> [Vec<u8>; 2] {
     // Cells of 2 µs, and the index pulse.
     let start = [command::CELL_DURATION, 72, command::INDEX];
     let mut output = [start.to_vec(), start.to_vec()];
@@ -364,9 +372,10 @@ fn add_commands(sides: &[Vec<u8>; 2], weak_sides: &[Vec<u8>; 2]) -> [Vec<u8>; 2]
         let bytes = sides[head].iter().zip(weak_cells);
         bytes.map(|(cells, weak_cells)| (cells.reverse_bits(), weak_cells.reverse_bits()))
     };
-    for (side_0, side_1) in bytes(0).zip(bytes(1)) {
-        for (output, (cells, weak_cells)) in output.iter_mut().zip([side_0, side_1]) {
-            add_cells(output, cells, weak_cells);
+    for (index, (side_0, side_1)) in bytes(0).zip(bytes(1)).enumerate() {
+        for (head, (cells, weak_cells)) in [side_0, side_1].into_iter().enumerate() {
+            let count = cell_counts[head].saturating_sub(index * 8).min(8);
+            add_cells(&mut output[head], cells, weak_cells, count);
         }
         let length = output[0].len().max(output[1].len());
         output.iter_mut().for_each(|side| side.resize(length, command::NOTHING));
@@ -374,19 +383,19 @@ fn add_commands(sides: &[Vec<u8>; 2], weak_sides: &[Vec<u8>; 2]) -> [Vec<u8>; 2]
     output.map(|side| side.into_iter().map(u8::reverse_bits).collect())
 }
 
-/// Adds 8 cells, of which some can be weak, to a side in version 3.
-fn add_cells(side: &mut Vec<u8>, cells: u8, weak_cells: u8) {
-    match weak_cells {
-        0xFF => return side.push(command::WEAK),
-        0x00 if cells < command::NOTHING => return side.push(cells),
+/// Adds the first cells of a byte, of which some can be weak, to a side in version 3.
+fn add_cells(side: &mut Vec<u8>, cells: u8, weak_cells: u8, count: usize) {
+    match (count, weak_cells) {
+        (8, 0xFF) => return side.push(command::WEAK),
+        (8, 0x00) if cells < command::NOTHING => return side.push(cells),
         _ => {}
     }
     // Each part of the byte is weak or not. A byte of cells that would be read as a command has two parts.
     let is_weak = |cell: usize| weak_cells & 0x80 >> cell != 0;
     let part = |cell: usize| if weak_cells == 0 { cell < 4 } else { is_weak(cell) };
     let mut start = 0;
-    while start < 8 {
-        let length = (start..8).take_while(|&cell| part(cell) == part(start)).count();
+    while start < count {
+        let length = (start..count).take_while(|&cell| part(cell) == part(start)).count();
         let skipped_cells = 8 - length;
         let byte = if is_weak(start) { command::WEAK } else { cells << start >> skipped_cells };
         side.extend([command::SKIP, skipped_cells as u8, byte]);
