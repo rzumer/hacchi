@@ -206,8 +206,35 @@ fn mode_2() {
     assert_eq!(0xF8 & !(STB_A | ACK_A) | 0x07, chip.outputs(Port::C).driven);
 }
 
+/// Both directions of mode 2 share INTR, but each one has an INTE flip-flop.
 #[test]
-fn group_b_mode_1() {
+fn mode_2_handshakes() {
+    let mut chip = I8255::default();
+    let handshake = |chip: &I8255| chip.outputs(Port::C).levels & (OBF_A | IBF_A | INTR_A);
+    write(&mut chip, CONTROL, 0xC0);
+    chip.set_inputs(Port::C, 0xFF);
+    // The INTE of the input is set through bit 4.
+    write(&mut chip, CONTROL, 0x09);
+    assert_eq!(OBF_A, handshake(&chip));
+    write(&mut chip, PORT_A, 0x55);
+    assert_eq!(0, handshake(&chip));
+
+    chip.set_inputs(Port::C, !STB_A);
+    chip.set_inputs(Port::C, 0xFF);
+    assert_eq!(IBF_A | INTR_A, handshake(&chip));
+    read(&mut chip, PORT_A);
+    assert_eq!(0, handshake(&chip));
+
+    chip.set_inputs(Port::C, !ACK_A);
+    chip.set_inputs(Port::C, 0xFF);
+    assert_eq!(OBF_A, handshake(&chip));
+    // The INTE of the output is set through bit 6.
+    write(&mut chip, CONTROL, 0x0D);
+    assert_eq!(OBF_A | INTR_A, handshake(&chip));
+}
+
+#[test]
+fn group_b_mode_1_input() {
     let mut chip = I8255::default();
     // Group B in mode 1 with port B as an input, and group A in mode 0 with port C as inputs.
     write(&mut chip, CONTROL, 0x9F);
@@ -218,4 +245,24 @@ fn group_b_mode_1() {
     assert_eq!(PortOutputs { levels: 0x03, driven: 0x03 }, chip.outputs(Port::C));
     assert_eq!(Some(0x81), read(&mut chip, PORT_B));
     assert_eq!(0, chip.outputs(Port::C).levels);
+}
+
+#[test]
+fn group_b_mode_1_output() {
+    let mut chip = I8255::default();
+    // Group B in mode 1 with port B as an output, and group A in mode 0 with port C as inputs.
+    write(&mut chip, CONTROL, 0x9D);
+    write(&mut chip, CONTROL, 0x05);
+    chip.set_inputs(Port::C, 0xFF);
+    // OBF is bit 1 and INTR bit 0.
+    assert_eq!(PortOutputs { levels: 0x03, driven: 0x03 }, chip.outputs(Port::C));
+
+    write(&mut chip, PORT_B, 0x3C);
+    assert_eq!(PortOutputs { levels: 0x3C, driven: 0xFF }, chip.outputs(Port::B));
+    assert_eq!(0, chip.outputs(Port::C).levels);
+    // ACK is bit 2.
+    chip.set_inputs(Port::C, !0x04);
+    assert_eq!(0x02, chip.outputs(Port::C).levels);
+    chip.set_inputs(Port::C, 0xFF);
+    assert_eq!(0x03, chip.outputs(Port::C).levels);
 }
