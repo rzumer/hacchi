@@ -158,15 +158,6 @@ impl Connection {
         matches!(self.state, State::Connected { .. })
     }
 
-    /// Returns the port that the connection listens on, which the host chooses if that of the settings is 0.
-    #[cfg(test)]
-    pub fn listening_port(&self) -> Option<u16> {
-        match &self.state {
-            State::Listening(listener) => Some(listener.local_addr().unwrap().port()),
-            _ => None,
-        }
-    }
-
     /// Describes the state of the connection.
     pub fn status(&self) -> String {
         match &self.state {
@@ -209,43 +200,42 @@ impl Connection {
 
     /// Takes the connection that is ready, if any.
     fn accept(&mut self) -> Result<(), String> {
-        let (stream, is_listening) = match &mut self.state {
+        // The connection is closed if there is an error.
+        let (stream, listener) = match std::mem::replace(&mut self.state, State::Closed) {
             State::Connecting(receiver) => match receiver.try_recv() {
-                Ok(Ok(stream)) => (stream, false),
+                Ok(Ok(stream)) => (stream, None),
                 Ok(Err(error)) => {
-                    self.close();
                     let address = self.settings.socket_address();
                     return Err(format!("Cannot connect to {address}: {error}."));
                 }
-                Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Disconnected) => {
-                    self.close();
+                Err(TryRecvError::Empty) => {
+                    self.state = State::Connecting(receiver);
                     return Ok(());
                 }
+                Err(TryRecvError::Disconnected) => return Ok(()),
             },
             State::Listening(listener) => match listener.accept() {
-                Ok((stream, _)) => (stream, true),
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Ok((stream, _)) => (stream, Some(listener)),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    self.state = State::Listening(listener);
+                    return Ok(());
+                }
                 Err(error) => {
-                    self.close();
                     let address = self.settings.socket_address();
                     return Err(format!("Cannot listen on {address}: {error}."));
                 }
             },
-            State::Closed | State::Connected { .. } => return Ok(()),
-        };
-
-        let listener = match std::mem::replace(&mut self.state, State::Closed) {
-            State::Listening(listener) if is_listening => Some(listener),
-            _ => None,
+            state => {
+                self.state = state;
+                return Ok(());
+            }
         };
         // Characters go out one by one at the rates of the serial ports, so they are not held back to fill packets.
         let peer = stream.peer_addr().map_or_else(|_| "?".to_string(), |peer| peer.to_string());
-        let result = stream.set_nonblocking(true).and_then(|()| stream.set_nodelay(true));
-        if let Err(error) = result {
-            self.close();
-            return Err(format!("The connection to {peer} cannot be used: {error}."));
-        }
+        stream
+            .set_nonblocking(true)
+            .and_then(|()| stream.set_nodelay(true))
+            .map_err(|error| format!("The connection to {peer} cannot be used: {error}."))?;
         self.state = State::Connected { stream, peer, unsent: Vec::new(), listener };
         Ok(())
     }
@@ -293,6 +283,16 @@ fn read_some(stream: &mut TcpStream, buffer: &mut [u8]) -> std::io::Result<Optio
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    impl Connection {
+        /// Returns the port that the connection listens on, which the host chooses if that of the settings is 0.
+        pub fn listening_port(&self) -> Option<u16> {
+            match &self.state {
+                State::Listening(listener) => Some(listener.local_addr().unwrap().port()),
+                _ => None,
+            }
+        }
+    }
 
     /// Updates a connection until the given condition holds, and returns what it has received.
     fn update_until(
