@@ -1,8 +1,9 @@
 //! The serial interface, which the cassette interface shares with the serial connector (schematic, p. 7).
 //!
 //! A µPD8251C sends and receives the data (IC70). Bits 4 and 5 of port 30 select what it is connected to, and where its
-//! clocks come from (IC85 and IC86). PC-8001マシン語活用ハンドブック and PC-Techknow 8000 describe these bits in the
-//! same way as the schematic.
+//! clocks come from (IC85 and IC86). PC-8001マシン語活用ハンドブック (p. 187) and PC-Techknow 8000 (p. 236) agree with the
+//! schematic, and call the setting that connects nothing prohibited. The numbers of the parts are those of the PC-8001,
+//! except in the list below.
 //!
 //! The PC-8001mkII has the same interface, with the differences below. They come from its schematic (PS, see
 //! [`super::mk2`]). For the resistors that PS lacks, they come from that of the PC-8801mkII, which has nearly the same
@@ -85,7 +86,7 @@ pub enum SerialRate {
 }
 
 impl SerialRate {
-    /// The rates of the PC-8001 and of the PC-8011.
+    /// The rates of the PC-8001 (schematic, p. 7, CN8) and of the PC-8011 (its manual, p. 3-5).
     pub const PC8001: &[Self] =
         &[Self::Baud300, Self::Baud600, Self::Baud1200, Self::Baud2400, Self::Baud4800];
     /// The rates of the PC-8001mkII (PC-8001mkII User's Manual, p. 9-4).
@@ -104,7 +105,8 @@ impl SerialRate {
 /// The USART, and the circuits that connect it to a cassette recorder and to the serial connector.
 ///
 /// Data is recorded on tape as a tone of 2400 Hz for a 1, and of 1200 Hz for a 0. The lines of the connector go through
-/// inverters, at the levels of the logic chips of the machine (IC53, IC58 and IC62).
+/// inverters. On the PC-8001, these are logic chips (IC53, IC58 and IC62), so the connector does not have the levels of
+/// RS-232C.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct SerialInterface {
     pub usart: I8251,
@@ -113,7 +115,8 @@ pub(super) struct SerialInterface {
     channel: Channel,
     /// CINH, bit 2 of port 30, which holds the tone at 1200 Hz regardless of the data.
     is_carrier_inhibited: bool,
-    /// Bit 3 of port 30, which closes the relay that lets the motor of the recorder run (RL1).
+    /// Bit 3 of port 30, which closes the relay that lets the motor of the recorder run (RL1). 解析マニュアル II has it
+    /// the other way around for the PC-8001mkII (p. 178), but a 1 turns the transistor of the relay on (PS, TR3).
     is_motor_on: bool,
 
     /// The outputs of the divider that makes the clocks (IC87).
@@ -124,7 +127,7 @@ pub(super) struct SerialInterface {
     tape_input: bool,
     /// The counter that measures the time since the last edge of the tape input, in periods of 76.8 kHz (IC77).
     interval: u8,
-    /// Whether this time has exceeded 24 periods, or 312.5 µs (IC83, pin 1). The tone of 2400 Hz has an edge every
+    /// Whether this time has reached 24 periods, or 312.5 µs (IC83, pin 1). The tone of 2400 Hz has an edge every
     /// 208 µs, and that of 1200 Hz every 417 µs.
     is_interval_long: bool,
     /// Whether the interval between the last two edges was short, which is the data that is received (IC83, pin 12).

@@ -16,8 +16,9 @@
 //! - Intel, "8251A", 1979 Peripheral Design Handbook, p. 1-25 to 1-40.
 //! - Intel, "8251A", November 1986, order number 205222-002.
 //! - Adam Osborne, "An Introduction to Microcomputers", volume II, 1977, p. 4-65 to 4-84, on the 8251.
-//! - Oki, "MSM82C51A-2", January 1998, and Mitsubishi, "M5L8251AP", 1980 LSI Data Book, p. 9-39 to
-//!   9-46. These are compatible chips, which are only referred to where Intel and NEC are silent.
+//! - Oki, "MSM82C51A-2", January 1998, Mitsubishi, "M5L8251AP", 1980 LSI Data Book, p. 9-39 to
+//!   9-46, and NEC, "µPD71051", p. 5C-1 to 5C-19. These are compatible chips, which are only
+//!   referred to where Intel and NEC are silent on the original ones.
 //!
 //! The transmitter and the receiver each have their own clock, whose edges the system signals by
 //! calling one of the methods of [`I8251`] after which the outputs reflect the effects of the edge:
@@ -30,11 +31,11 @@
 //! | RxC falling | [`I8251::rxc_falling_edge`] | Samples SYNDET when it is an input                 |
 //!
 //! The following aspects are left out:
-//! - The CLK input, which only serves internal timing. No input or output is referenced to it, but it
-//!   delays some outputs and the status by up to 16 periods on the µPD8251 and 28 periods on the
-//!   µPD8251A (NEC 1979), and bounds the minimum time between writes. The delays are only documented
-//!   as maximums by every manufacturer, without their actual values or what they depend on, and are
-//!   nil here.
+//! - The CLK input, which only serves internal timing. No input or output is referenced to it, but
+//!   it delays the outputs by up to 25 periods (NEC 1979, p. 334) and the status by up to 16
+//!   periods on the µPD8251 and 28 periods on the µPD8251A (p. 345), and bounds the minimum time
+//!   between writes. The delays are only documented as maximums by every manufacturer, without
+//!   their actual values or what they depend on, and are nil here.
 //! - The defects that NEC (1984) lists for the µPD8251A, which is taken to work as Intel documents it.
 //! - The disturbances that commands can cause while the 8251 sends SYNC characters (Smith, hint 1),
 //!   and the glitches of its TxEMPTY output (Smith, hint 4), since they are not specified further.
@@ -132,8 +133,11 @@ pub struct I8251 {
 impl I8251 {
     /// Returns a chip in the state that follows a reset.
     ///
-    /// Real ones power on in an unknown state, which is the purpose of initialization sequences such
-    /// as writing three zeros then 40h to the control register (Intel 1986; NEC).
+    /// Real ones power on in an unknown state, which is the purpose of initialization sequences
+    /// such as writing three zeros then 40h to the control register (Intel 1986; NEC). The status
+    /// of a PC-8801FH reads 00 from power-on until the first command
+    /// (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/235>). This is left out, since this
+    /// machine may not have either version of the chip.
     pub fn new(variant: Variant) -> Self {
         Self {
             settings: Settings { variant, mode: Mode::RESET, sync_characters: [0; 2] },
@@ -345,8 +349,9 @@ impl I8251 {
             self.receiver.reset_errors();
         }
 
-        // This has no effect in asynchronous mode. In synchronous mode, it is taken as a trigger, so
-        // that further commands do not interrupt the hunt if they omit it, unlike in MAME.
+        // This has no effect in asynchronous mode. In synchronous mode, it sets a flag that lasts
+        // until the SYNC characters are detected (Osborne, p. 4-84), so further commands do not
+        // interrupt the hunt if they omit it, unlike in MAME.
         if self.has_command(command::ENTER_HUNT) && self.settings.mode.is_synchronous() {
             self.receiver.hunt(self.settings.variant);
         }

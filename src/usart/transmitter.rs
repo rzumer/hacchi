@@ -100,9 +100,10 @@ impl Transmitter {
 
     /// Returns whether there is nothing to send, which is the state of the TxEMPTY pin.
     ///
-    /// It remains active when a character is written while the transmitter is disabled. NEC and Intel
-    /// (1979) state that it is reset by any character regardless of the TxEN bit, but their diagrams
-    /// contradict it in this case, as does the text of Intel (1986).
+    /// It remains active when a character is written while the transmitter is disabled. NEC and
+    /// Intel (1979) state that it is reset by any character regardless of the TxEN bit, but their
+    /// diagrams contradict it in this case, as does the text of Intel (1986). On the 8251, its end
+    /// marks the moment when the character moves to the converter (Osborne, p. 4-78).
     pub fn is_empty(&self) -> bool {
         let is_loading = self.buffer.is_some() && self.can_load();
         self.converter_empty && !is_loading
@@ -190,9 +191,12 @@ impl Transmitter {
 
     /// Fills a gap between characters in synchronous mode with SYNC characters.
     ///
-    /// They are not sent before the first character (Smith). It is not known whether they resume
-    /// along with the transmitter if it is disabled then enabled again without further data. We
-    /// assume that they do.
+    /// They are not sent before the first character (Smith). We assume that they resume along with
+    /// the transmitter if it is disabled then enabled again without further data, as Osborne has
+    /// them sent whenever it is enabled with nothing else to send (p. 4-84). NEC states that
+    /// enabling the transmitter of the µPD71051 does not send them (p. 5C-17), which we take to be
+    /// about the first character, as Mitsubishi puts it for the M5M82C51AP (1990 Microprocessors
+    /// and Peripheral Circuits, p. 4-48).
     fn load_sync(&mut self, settings: &Settings) {
         if self.is_sync_pending {
             self.is_sync_pending = false;

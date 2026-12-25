@@ -1,6 +1,6 @@
 //! Tests of the USART through its pins and registers, as the system sees it.
 //!
-//! Documents are referred to in the same way as in the documentation of the module.
+//! Documents are referred to as in the documentation of the module.
 
 mod loopback;
 mod programming;
