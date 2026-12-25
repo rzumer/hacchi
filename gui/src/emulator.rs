@@ -589,9 +589,8 @@ impl Emulator {
             && peripherals.disk_unit_model != disk_unit::Model::Pc80S31;
         machine
             .set_disk_unit_printer(has_disk_unit_printer.then_some(peripherals.disk_unit_printer));
-        if machine.pc8001.disk_unit().is_none() {
-            self.disk_images = Default::default();
-        }
+        let drives = machine.pc8001.disk_unit().map_or(0, |unit| unit.drive_count());
+        self.disk_images[drives..].fill_with(Default::default);
         for port in SerialPort::ALL {
             machine.set_serial_rate(port, peripherals.serial_rates[port.index()]);
         }
@@ -1198,8 +1197,8 @@ mod tests {
         assert_eq!(without_expansion, emulator.settings_draft());
     }
 
-    /// The machine starts again when the drives of the disk unit change, with the disks that were in them, but not when
-    /// a printer is connected.
+    /// The machine starts again when the drives of the disk unit change, but not when a printer is connected. The disks
+    /// stay in the drives that remain, and the other ones can be inserted there.
     #[test]
     fn restart() {
         let directory = tempdir().unwrap();
@@ -1225,6 +1224,13 @@ mod tests {
         assert!(!is_motor_on(&emulator));
         assert_eq!(4, emulator.disk_unit().unwrap().drive_count());
         assert!(drive(&mut emulator, 0).disk().is_some());
+
+        let other = file(&directory, "other.d88", &d88::write(&Disk::unformatted(84)));
+        assert!(emulator.open_disk(3, &other));
+        draft.peripherals.has_disk_unit_expansion = false;
+        assert!(emulator.apply_settings(&draft));
+        assert!(drive(&mut emulator, 0).disk().is_some());
+        assert!(emulator.open_disk(1, &other));
     }
 
     /// A recording goes through the input circuit of the machine. It is read again when the user chooses another model,
