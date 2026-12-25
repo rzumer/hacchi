@@ -43,7 +43,7 @@ pub struct Divider {
     value: u64,
     /// The number of CPU clock cycles until the value changes.
     remaining_cycles: u8,
-    /// Whether the changes of bit 0 matter, which is only the case on the PC-8001mkII. They are skipped otherwise.
+    /// Whether the changes of bit 0 matter, which is not the case on the PC-8001. They are skipped there.
     has_bit_0: bool,
 }
 

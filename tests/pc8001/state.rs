@@ -1,11 +1,12 @@
 //! Tests of saved states.
 
 use super::expansion::PC8011;
-use super::mk2::MK2;
+use super::mk2::{sr::MK2SR, MK2};
 use super::pcg::machine_with_pcg;
 use super::*;
 use hacchi::pc8001::{
-    ExpansionUnit, Mk2Card, Mk2Configuration, PlotterPort, RamCard, StateError, KANJI_ROM_SIZE,
+    ExpansionUnit, Mk2Card, Mk2Configuration, Mk2SrConfiguration, PlotterPort, RamCard, StateError,
+    KANJI_ROM_SIZE,
 };
 use hacchi::pcg::{Model::*, Voices};
 use hacchi::printer::Pc8023;
@@ -78,6 +79,9 @@ fn restored_machine() {
 #[test_case(Mk2Configuration {
     cards: [Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 1 })), Some(Mk2Card::Pcg8200)], ..MK2
 }; "PC-8001mkII")]
+#[test_case(Mk2SrConfiguration {
+    ram_card: Some(RamCard::Pc8801_02 { number: 1 }), ..MK2SR
+}; "PC-8001mkIISR")]
 fn random_ports(configuration: impl Into<Model>) {
     let model = configuration.into();
     let mut seed = 1u32;
@@ -86,7 +90,8 @@ fn random_ports(configuration: impl Into<Model>) {
         (seed >> 16) as usize
     };
     let mut program = display_program(FORMAT_25_ROWS);
-    // The program runs from RAM, as the ports may disable the ROM. The random bytes follow it, at C100-DFFF.
+    // The program runs from RAM, as the ports may disable the ROM. The random bytes follow it, at C100-DFFF. It only
+    // writes to random addresses at 0000-3FFF and 8000-BFFF, so as not to change itself.
     #[rustfmt::skip]
     program.extend([
         0x21, 0x00, 0x00,       // LD HL, 0
@@ -106,7 +111,7 @@ fn random_ports(configuration: impl Into<Model>) {
         0x0A,                   // LD A, (BC)
         0x12,                   // LD (DE), A
         0x1C,                   // INC E
-        0xCB, 0xB8,             // RES 7, B
+        0xCB, 0xB0,             // RES 6, B
         0x02,                   // LD (BC), A
         0xCB, 0x6C,             // BIT 5, H
         0x28, 0xEC,             // JR Z, -20
@@ -328,6 +333,30 @@ fn mk2() {
     for mut machine in [new_machine(&program, &[], 0x5A), new_machine(&program, expansion_rom, 0)] {
         assert_eq!(Err(StateError::Roms), machine.load_state(&state));
     }
+}
+
+/// The state of a PC-8001mkIISR holds the planes of its graphics RAM, but not the ROM of N80SR-BASIC.
+#[test]
+fn mk2_sr() {
+    // OUT (0x5E), A; LD A, 0x5A; LD (0x9234), A; HALT
+    let program = [0xD3, 0x5E, 0x3E, 0x5A, 0x32, 0x34, 0x92, HALT];
+    let new_machine = |rom: u8| {
+        let mut machine = machine_with_configuration(&program, &[0xAA; CHARACTER_ROM_SIZE], MK2SR);
+        machine.set_n80sr_rom(&[rom; N80SR_ROM_SIZE]);
+        machine
+    };
+    let mut machine = new_machine(0x5A);
+    run_until_halt(&mut machine);
+    let state = machine.save_state();
+
+    let mut other = new_machine(0x5A);
+    // The machine keeps its own ROM.
+    for _ in 0..2 {
+        assert_eq!(Ok(()), other.load_state(&state));
+        assert_eq!(0x5A, other.peek(0x9234));
+        assert!(state == other.save_state());
+    }
+    assert_eq!(Err(StateError::Roms), new_machine(0x00).load_state(&state));
 }
 
 /// A state saved with a disk unit holds it, without its firmware, and is refused without a unit with the same firmware.

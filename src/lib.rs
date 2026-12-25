@@ -1,4 +1,4 @@
-//! An emulator of the NEC PC-8001 and PC-8001mkII.
+//! An emulator of the NEC PC-8001, PC-8001mkII and PC-8001mkIISR.
 //!
 //! [`pc8001::Pc8001`] is the whole machine. Its main chips and its peripherals each have a module, and only interact
 //! through signals, as on the real machine.

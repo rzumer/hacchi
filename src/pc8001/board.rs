@@ -29,7 +29,8 @@ use crate::tape::{Mode, Recorder};
 /// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply current
 /// themselves, and are only low when something draws it. The PC-8001mkII has such inputs on the data bus of its CPU as
 /// well (PS, see [`super::mk2`], IC28 and IC31). No measurement on either machine was found to confirm it, but unused
-/// ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>).
+/// ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>). The PC-8001mkIISR has pull-up
+/// resistors on this bus (TM, see [`super::mk2::sr`], MR24).
 ///
 /// When a device on the expansion bus drives the data bus at the same time as the board, which working hardware never
 /// does, the result is taken to be the AND of both. A low output wins, as LS-TTL outputs sink more current at a low
@@ -64,17 +65,20 @@ enum Port {
 }
 
 impl Port {
-    /// Returns the port at an address. On the PC-8001mkII, the settings are only at the even addresses of 30-3F, and
-    /// the CRT controller at 50-57.
-    fn new(address: u8, is_mk2: bool) -> Self {
+    /// Returns the port at an address, given the additional circuits of a PC-8001mkII, if any. The settings are only at
+    /// the even addresses of 30-3F on this machine, and the CRT controller at 50-57. The PC-8001mkIISR does not repeat
+    /// ports 30, 40, 50 and 51 (see [`super::mk2::sr`]).
+    fn new(address: u8, mk2: Option<&Mk2>) -> Self {
+        let is_sr = mk2.is_some_and(|mk2| mk2.sr.is_some());
         match address >> 4 {
             0x0 => Port::Keyboard,
             0x1 => Port::PrinterData,
             0x2 => Port::Usart,
-            0x3 if is_mk2 && address & 0x1 != 0 => Port::Expansion,
+            0x3..=0x5 if is_sr && !matches!(address, 0x30 | 0x40 | 0x50 | 0x51) => Port::Expansion,
+            0x3 if mk2.is_some() && address & 0x1 != 0 => Port::Expansion,
             0x3 => Port::Settings,
             0x4 => Port::Control,
-            0x5 if is_mk2 && address & 0x8 != 0 => Port::Expansion,
+            0x5 if mk2.is_some() && address & 0x8 != 0 => Port::Expansion,
             0x5 => Port::Crtc,
             0x6 => Port::Dmac,
             _ => Port::Expansion,
@@ -111,7 +115,7 @@ mod status {
     pub const UNUSED: u8 = 0b1100_0000;
 }
 
-/// The board of a PC-8001 or of a PC-8001mkII, excluding the CPU.
+/// The board of a PC-8001, of a PC-8001mkII or of a PC-8001mkIISR, excluding the CPU.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Board {
     pub memory: Memory,
@@ -144,6 +148,8 @@ pub(super) struct Board {
     cpu: Outputs,
     /// The request for a WAIT state (IC43).
     wait: bool,
+    /// Whether writes can also have WAIT states, which only happens on the PC-8001mkIISR.
+    has_write_wait: bool,
     /// The DMA request of the CRT controller, in synchronization with the CPU clock (IC46).
     dma_request: bool,
     /// The upper byte of the DMA address, which latches hold once the address strobe is over (IC23 and IC24).
@@ -183,11 +189,15 @@ impl Board {
         characters: &[u8; CHARACTER_ROM_SIZE],
         model: Model,
     ) -> Self {
-        let (pc8001, mk2, calendar) = match model {
-            Model::Pc8001(pc8001) => (pc8001, None, calendar::Upd1990::default()),
-            Model::Pc8001Mk2(mk2) => (
+        let mk2 = match model {
+            Model::Pc8001(_) => None,
+            Model::Pc8001Mk2(configuration) => Some(Box::new(Mk2::new(configuration))),
+            Model::Pc8001Mk2Sr(configuration) => Some(Box::new(Mk2::with_sr(configuration))),
+        };
+        let (pc8001, calendar) = match model {
+            Model::Pc8001(configuration) => (configuration, calendar::Upd1990::default()),
+            Model::Pc8001Mk2(_) | Model::Pc8001Mk2Sr(_) => (
                 Configuration { ram: Ram::Kb32, expansion: None, pcg: None },
-                Some(Box::new(Mk2::new(mk2))),
                 calendar::Upd1990::with_battery(),
             ),
         };
@@ -198,7 +208,7 @@ impl Board {
             video: Video::new(characters),
             pcg: model.pcg().map(|model| Box::new(Pcg8100::new(model))),
             monitor: Monitor::default(),
-            serial: SerialInterface::new(mk2.is_some()),
+            serial: SerialInterface::new(model),
             calendar: Domain::new(calendar),
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),
@@ -212,6 +222,7 @@ impl Board {
             last_speaker_edge: 0,
             cpu: Outputs::default(),
             wait: false,
+            has_write_wait: mk2.as_ref().is_some_and(|mk2| mk2.sr.is_some()),
             dma_request: false,
             dma_upper_address: 0,
             printer_data: 0,
@@ -262,8 +273,8 @@ impl Board {
         }
         self.update_reset(!previous.m1 && self.cpu.m1);
         self.update_dma();
-        // The flip-flop that requests WAIT states is held in reset outside of read cycles.
-        self.wait &= self.cpu.rd;
+        // The flip-flop that requests WAIT states is held in reset outside of read cycles, except on the PC-8001mkIISR.
+        self.wait &= self.cpu.rd | self.has_write_wait;
         self.update_expansion(pins);
 
         if self.cpu.mreq && self.cpu.rd {
@@ -366,7 +377,7 @@ impl Board {
         //
         // The PC-8001mkII inserts one in opcode fetches, but not in other reads from memory, unless DIP switch 2 adds
         // it for the sake of slow ROMs (UM p. 12-3). The durations of a program on a real one confirm this, 54.23 s in
-        // machine code and 1930 s in BASIC, against 54.24 s and 1930.7 s here
+        // machine code and 1930 s in BASIC, as here (54.239 s and 1930.7 s), since the page cuts off the last digits
         // (<http://web.archive.org/web/20040705001521/http://cdlmaster.ld.infoseek.co.jp:80/data88/bench88.htm>, 1-b
         // and 1-a).
         // With the switch on, opcode fetches are assumed to keep a single one, and I/O reads, which the manual does not
@@ -374,12 +385,14 @@ impl Board {
         // and the same WAIT state in opcode fetches (<http://www7b.biglobe.ne.jp/~crazyunit/pc88.html>). On the first
         // PC-8801, opcode fetches do not get a second one either, but I/O reads would get one, as its circuit receives
         // the RD output of the CPU like that of the PC-8001 (K88 p. 239).
-        let has_wait_state = self.cpu.m1
-            || match &self.mk2 {
-                None => self.cpu.address & 0x8000 == 0,
-                Some(mk2) => mk2.has_memory_wait && self.cpu.mreq,
-            };
-        self.wait = !self.wait && self.cpu.rd && has_wait_state;
+        //
+        // The PC-8001mkIISR has another circuit instead.
+        let can_wait = !self.wait && self.cpu.rd;
+        self.wait = match &mut self.mk2 {
+            None => can_wait && (self.cpu.m1 || self.cpu.address & 0x8000 == 0),
+            Some(mk2) if mk2.sr.is_some() => mk2.rising_edge(&self.cpu, self.crtc.outputs().vrtc),
+            Some(mk2) => can_wait && (self.cpu.m1 || mk2.has_memory_wait && self.cpu.mreq),
+        };
 
         self.dma_request = self.crtc.drq();
         // READY is always active.
@@ -456,8 +469,8 @@ impl Board {
     /// from C000-FFFF (あなたの知らないN-BASICの真実, N-BASICでのVRAMアドレスの移動). ROMs can be read as well, although the book says
     /// otherwise, since they only need the read signal and the address (IC28 and IC8, p. 4).
     ///
-    /// The PC-8001mkII has a single bank of 64 KB instead, which is read even while software selects the graphics RAM
-    /// (see [`super::mk2`]).
+    /// The PC-8001mkII and the PC-8001mkIISR have a single bank of 64 KB instead, which is read even while software
+    /// selects the graphics RAM (see [`super::mk2`]).
     ///
     /// Transfers in the other direction do nothing. The memory write output of the DMA controller is not connected on
     /// the PC-8001 (p. 5). On the PC-8001mkII, it leads to the slots (PS, IC34), and is taken not to reach the RAM.
@@ -515,7 +528,7 @@ impl Board {
     /// MSM82C51A-2).
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
         let address = self.cpu.port();
-        let value = match Port::new(address, self.mk2.is_some()) {
+        let value = match Port::new(address, self.mk2.as_deref()) {
             Port::Keyboard => self.keyboard.read(address),
             Port::Control => self.status(),
             Port::Usart if is_starting => self.serial.usart.read(address),
@@ -530,7 +543,7 @@ impl Board {
     /// Applies the effects of an I/O read cycle that has just ended, given the outputs that the CPU had during it.
     fn end_port_read(&mut self, previous: &Outputs) {
         let address = previous.port();
-        match Port::new(address, self.mk2.is_some()) {
+        match Port::new(address, self.mk2.as_deref()) {
             Port::Crtc => self.crtc.end_read(address),
             Port::Dmac => self.dmac.end_read(address),
             _ => {}
@@ -542,9 +555,8 @@ impl Board {
     /// Most peripherals take the data at the end of the write signal. Only port 10 of the PC-8001 is made of
     /// transparent latches, which follow the data bus for as long as it is active.
     fn write_port(&mut self, previous: &Outputs) {
-        let is_mk2 = self.mk2.is_some();
         if self.cpu.is_io_write() {
-            if !is_mk2 && Port::new(self.cpu.port(), is_mk2) == Port::PrinterData {
+            if self.mk2.is_none() && Port::new(self.cpu.port(), None) == Port::PrinterData {
                 self.printer_data = self.cpu.data;
                 self.update_calendar();
             }
@@ -558,7 +570,7 @@ impl Board {
             self.video.display_elapsed_dots(Some(&mk2.graphics), &mut self.monitor);
             mk2.write_port(address, data);
         }
-        match Port::new(address, is_mk2) {
+        match Port::new(address, self.mk2.as_deref()) {
             Port::PrinterData => {
                 self.printer_data = data;
                 self.update_calendar();

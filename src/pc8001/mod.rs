@@ -1,4 +1,4 @@
-//! An emulator of the NEC PC-8001 and of the PC-8001mkII.
+//! An emulator of the NEC PC-8001, of the PC-8001mkII and of the PC-8001mkIISR.
 //!
 //! It is based on the schematic of the PC-8001, which comments refer to through the numbers of its parts, such as IC22
 //! for the CPU, and on the parts list that comes with it. Both were published in the December 1980 issue of I/O, then
@@ -8,7 +8,8 @@
 //! a µPD8257C-5 DMA controller, a µPD3301D CRT controller, a µPD8251C USART and a µPD1990C calendar. The documentation
 //! of Enri (<http://www43.tok2.com/home/cmpslv/>) describes the I/O ports from the point of view of software.
 //!
-//! The PC-8001mkII has most of the same circuits. The `mk2` module holds those that it adds, and lists its sources.
+//! The PC-8001mkII and the PC-8001mkIISR have most of the same circuits. The `mk2` module holds those that they add,
+//! and lists their sources.
 //!
 //! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well, and
 //! so does the device on its expansion bus, if any.
@@ -50,6 +51,7 @@ pub use expansion::{
     PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
+pub use mk2::sr::{Basic as Mk2SrBasic, Configuration as Mk2SrConfiguration, N80SR_ROM_SIZE};
 pub use mk2::{
     Basic, Card as Mk2Card, Configuration as Mk2Configuration, KANJI_ROM_SIZE, SLOTS as MK2_SLOTS,
 };
@@ -102,6 +104,8 @@ pub enum Model {
     Pc8001(Configuration),
     /// A PC-8001mkII, whose ROM of 32 KB fills all sockets.
     Pc8001Mk2(Mk2Configuration),
+    /// A PC-8001mkIISR, whose ROM of N80-BASIC and N-BASIC fills all sockets. [`Pc8001::set_n80sr_rom`] adds the other.
+    Pc8001Mk2Sr(Mk2SrConfiguration),
 }
 
 impl From<Configuration> for Model {
@@ -116,7 +120,13 @@ impl From<Mk2Configuration> for Model {
     }
 }
 
-/// A NEC PC-8001 or PC-8001mkII.
+impl From<Mk2SrConfiguration> for Model {
+    fn from(configuration: Mk2SrConfiguration) -> Self {
+        Model::Pc8001Mk2Sr(configuration)
+    }
+}
+
+/// A NEC PC-8001, PC-8001mkII or PC-8001mkIISR.
 pub struct Pc8001 {
     cpu: Z80,
     board: Board,
@@ -211,7 +221,7 @@ impl Pc8001 {
     pub fn monochrome_level(&self, color: u8) -> f32 {
         let voltage = match self.model {
             Model::Pc8001(_) => video::monochrome_voltage,
-            Model::Pc8001Mk2(_) => mk2::monochrome_voltage,
+            Model::Pc8001Mk2(_) | Model::Pc8001Mk2Sr(_) => mk2::monochrome_voltage,
         };
         (voltage(color) - voltage(0)) / (voltage(0b111) - voltage(0))
     }
@@ -233,8 +243,8 @@ impl Pc8001 {
     /// they do not fill are left empty. A PC-8011 takes up to [`PC8011_PROM_AREA_SIZE`] bytes, and a PC-8012 or a
     /// PC-8013 up to [`PROM_SIZE`]. Nothing changes with a unit that has no such sockets.
     ///
-    /// A PC-8001mkII has a socket for a ROM of up to [`ROM_SIZE`] bytes on its board, at the addresses of the last 8 KB
-    /// of its own ROM.
+    /// A PC-8001mkII or a PC-8001mkIISR has a socket for a ROM of up to [`ROM_SIZE`] bytes on its board, at the
+    /// addresses of the last 8 KB of its own ROM.
     ///
     /// # Panics
     ///
@@ -248,16 +258,24 @@ impl Pc8001 {
         }
     }
 
-    /// Connects a kanji ROM board to a PC-8001mkII, with the upper byte of each word first in the contents of the ROM.
-    /// Nothing changes on a PC-8001, which has no connector for it.
+    /// Connects a kanji ROM board to a PC-8001mkII or a PC-8001mkIISR, with the upper byte of each word first in the
+    /// contents of the ROM. Nothing changes on a PC-8001, which has no connector for it.
     pub fn connect_kanji_rom(&mut self, contents: &[u8; KANJI_ROM_SIZE]) {
         if let Some(mk2) = &mut self.board.mk2 {
             mk2.kanji_rom.contents = contents.to_vec();
         }
     }
 
-    /// Connects a disk unit to the port of a PC-8001mkII, or to that of an expansion unit such as a PC-8033. The disk
-    /// unit is given back if there is no port for it.
+    /// Gives a PC-8001mkIISR the ROM of N80SR-BASIC: the 32 KB at 0000-7FFF, then the 8 KB of the graphics routines.
+    /// Without it, these addresses read as FF while software selects this ROM. Nothing changes on another machine.
+    pub fn set_n80sr_rom(&mut self, contents: &[u8; N80SR_ROM_SIZE]) {
+        if let Some(sr) = self.board.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
+            sr.rom = contents.to_vec();
+        }
+    }
+
+    /// Connects a disk unit to the port of a PC-8001mkII or a PC-8001mkIISR, or to that of an expansion unit such as
+    /// a PC-8033. The disk unit is given back if there is no port for it.
     pub fn connect_disk_unit(&mut self, unit: Pc8031) -> Result<(), Box<Pc8031>> {
         match self.board.disk_port() {
             Some(port) => {
@@ -374,8 +392,8 @@ impl Pc8001 {
         self.board.serial.is_motor_on()
     }
 
-    /// Returns the calendar clock, in order to set its time. That of the PC-8001mkII has a battery, which keeps it
-    /// running while the machine is powered off (PC-8001mkII User's Manual, p. 3-6).
+    /// Returns the calendar clock, in order to set its time. That of the PC-8001mkII and of the PC-8001mkIISR has
+    /// a battery, which keeps it running while the machine is powered off (PC-8001mkII User's Manual, p. 3-6).
     pub fn calendar(&mut self) -> &mut Upd1990 {
         self.board.calendar.sync()
     }

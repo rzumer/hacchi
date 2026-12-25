@@ -1,10 +1,12 @@
 //! Tests that run N-BASIC. The path to an image of its ROM must be set in the `N_BASIC_ROM` environment variable, and
-//! that of the ROM of a PC-8001mkII, which also holds N80-BASIC, in `N80_BASIC_ROM`.
+//! that of the ROM of a PC-8001mkII, which also holds N80-BASIC, in `N80_BASIC_ROM`. A PC-8001mkIISR has another
+//! version of the latter, in `SR_N80_BASIC_ROM`, and the ROM of N80SR-BASIC, in `N80SR_BASIC_ROM`.
 //!
 //! Durations are compared with those of a real PC-8001 according to PC-Techknow 8000 (System Soft, 1982).
 
 use super::expansion::pc8011;
 use super::*;
+use hacchi::calendar::Time;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
@@ -44,23 +46,32 @@ pub fn boot_with_configuration(
 }
 
 /// Returns a machine with BASIC and the given configuration, which was just powered on.
-fn power_on(
+pub fn power_on(
     characters: &[u8; CHARACTER_ROM_SIZE],
     configuration: impl Into<pc8001::Model>,
 ) -> Pc8001 {
     let model = configuration.into();
-    let variable = match model {
+    let read_rom = |variable| {
+        let path = env::var(variable)
+            .unwrap_or_else(|_| panic!("{variable} must be set to the path of a ROM image"));
+        fs::read(path).unwrap()
+    };
+    let image = read_rom(match model {
         pc8001::Model::Pc8001(_) => "N_BASIC_ROM",
         pc8001::Model::Pc8001Mk2(_) => "N80_BASIC_ROM",
-    };
-    let path = env::var(variable)
-        .unwrap_or_else(|_| panic!("{variable} must be set to the path of a ROM image"));
-    let image = fs::read(path).unwrap();
+        pc8001::Model::Pc8001Mk2Sr(_) => "SR_N80_BASIC_ROM",
+    });
     let mut roms = [None; ROM_SOCKETS];
     for (socket, rom) in roms.iter_mut().zip(image.chunks(ROM_SIZE)) {
         *socket = Some(rom.try_into().unwrap());
     }
-    Pc8001::with_configuration(roms, characters, model)
+    let mut machine = Pc8001::with_configuration(roms, characters, model);
+    if let pc8001::Model::Pc8001Mk2Sr(_) = model {
+        machine.set_n80sr_rom(&read_rom("N80SR_BASIC_ROM").try_into().unwrap());
+        // N80SR-BASIC only starts once the calendar clock gives a month other than 0 (1385).
+        machine.calendar().set_time(Time { month: 12, ..Time::default() });
+    }
+    machine
 }
 
 pub fn run_frames(machine: &mut Pc8001, frames: usize) {
@@ -72,10 +83,15 @@ pub fn run_frames(machine: &mut Pc8001, frames: usize) {
 /// Returns the contents of the screen, where characters that are not in ASCII are replaced with dots.
 /// N-BASIC starts in the mode with 40 columns, which only displays every other character.
 pub fn read_screen(machine: &Pc8001) -> String {
+    read_screen_at(machine, TEXT_ADDRESS)
+}
+
+/// Returns the contents of the screen like [`read_screen`], given the address of the text.
+pub fn read_screen_at(machine: &Pc8001, address: u16) -> String {
     let row = |row: u16| -> String {
         (0..80)
             .step_by(2)
-            .map(|column| machine.peek(TEXT_ADDRESS + row * 120 + column))
+            .map(|column| machine.peek(address + row * 120 + column))
             .map(|code| match code {
                 0x00 => ' ',
                 0x20..=0x7E => code.into(),

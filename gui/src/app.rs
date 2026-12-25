@@ -645,6 +645,7 @@ impl App {
             ui.heading(match self.emulator.model() {
                 pc8001::Model::Pc8001(_) => "The ROM images of the PC-8001 are missing",
                 pc8001::Model::Pc8001Mk2(_) => "The ROM images of the PC-8001mkII are missing",
+                pc8001::Model::Pc8001Mk2Sr(_) => "The ROM images of the PC-8001mkIISR are missing",
             });
             ui.add_space(12.0);
             if ui.button("Settings…").clicked() {

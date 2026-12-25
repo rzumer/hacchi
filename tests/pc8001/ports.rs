@@ -1,7 +1,7 @@
 //! Tests of the memory map, of the I/O ports, of the serial links and of the reset button.
 
 use super::expansion::{pc8011, PC8011};
-use super::mk2::MK2;
+use super::mk2::{sr::MK2SR, MK2};
 use super::*;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::pc8001::SerialRate;
@@ -231,6 +231,8 @@ fn printer_with_its_own_power() {
 #[test_case(Configuration::default(), 0x18, 300)]
 #[test_case(MK2, 0x08, 600)]
 #[test_case(MK2, 0x18, 1200)]
+#[test_case(MK2SR, 0x08, 600)]
+#[test_case(MK2SR, 0x18, 600)]
 fn cassette_loopback(configuration: impl Into<Model>, settings: u8, baud_rate: usize) {
     const BYTE: u8 = 0x5A;
     const USART_DATA: u8 = 0x20;

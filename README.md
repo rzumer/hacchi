@@ -2,13 +2,13 @@
 
 <img src="gui/icon.svg" alt="Hacchi icon" width="96" align="right">
 
-NEC PC-8001 and PC-8001mkII emulator written in Rust, with support for a large part of NEC's PC-8000 line of expansion units and peripherals.
+NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with support for a large part of NEC's PC-8000 line of expansion units and peripherals.
 
 ## Supported hardware
 
 | Type | Models |
 |---|---|
-| Computers | PC-8001 with 16 or 32 KB of RAM, and PC-8001mkII with an optional kanji ROM, each with an optional expansion ROM |
+| Computers | PC-8001 with 16 or 32 KB of RAM, and PC-8001mkII and PC-8001mkIISR with an optional kanji ROM, each with an optional expansion ROM |
 | Expansion units of the PC-8001 | PC-8033, PC-8011, PC-8012 and PC-8013, including their PROMs, interrupt controller and real-time interrupt |
 | Memory | PC-8006 memory packs, and PC-8012-02 and PC-8801-02 RAM cards (up to 608 KB) |
 | Disk units | PC-8031, PC-8031-1V, PC-8031-1W, PC-8031-2W and PC-80S31, with up to 4 drives |
@@ -19,7 +19,7 @@ NEC PC-8001 and PC-8001mkII emulator written in Rust, with support for a large p
 
 Disks are read from D88, HFE, IMD and SCP (flux) images and written to D88 and HFE (version 3) images. Tapes are read and written as T88 images, CSW images, CMT images and WAV recordings.
 
-The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards and the PCG-8200 for now, and its general-purpose connector is not yet supported.
+The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards and the PCG-8200 for now, and its general-purpose connector is not yet supported. The PC-8001mkIISR is not in the graphical interface yet, and its graphics, hiragana and YM2203 sound chip are not yet supported.
 
 ## Design
 
@@ -43,7 +43,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `fdc` | µPD765A floppy disk controller |
 | `ieee488` | Lines of the IEEE-488 bus |
 | `monitor` | Color monitor |
-| `pc8001` | PC-8001 and PC-8001mkII main boards, and expansion units |
+| `pc8001` | PC-8001, PC-8001mkII and PC-8001mkIISR main boards, and expansion units |
 | `pcg` | PCG-8100 and PCG-8200 programmable character generators |
 | `pic` | µPB8214 interrupt controller |
 | `pit` | 8253 interval timer |

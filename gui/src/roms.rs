@@ -212,6 +212,8 @@ impl Roms {
         let basic = self.image(match model {
             pc8001::Model::Pc8001(_) => Kind::NBasic,
             pc8001::Model::Pc8001Mk2(_) => Kind::N80Basic,
+            // The settings have neither this machine nor its ROM images yet.
+            pc8001::Model::Pc8001Mk2Sr(_) => return None,
         });
         let characters = self.image(Kind::Characters).try_into().ok()?;
         (!basic.is_empty()).then_some((basic, characters))
