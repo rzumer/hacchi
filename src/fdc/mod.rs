@@ -628,49 +628,49 @@ impl Upd765a {
                 let result = interrupts.find_map(|(st0, cylinder)| Some(vec![(*st0)?, cylinder]));
                 self.result(result.unwrap_or(vec![st0::INVALID]));
             }
-            Command::Seek | Command::Recalibrate => {
-                self.phase = Phase::Command(Vec::new());
-                self.status = msr::RQM;
-                let unit_index = usize::from(unit);
-                // The command takes the place of an interrupt that the drive had pending, and of the change of READY
-                // that the polling would report next. Kevin Thacker found that a seek right after the motor started
-                // only reported its end (`fdc_gen`, ready_change), and the firmware of the PC-8031-2W only works if the
-                // change is not reported while the seek runs: it waits for an interrupt with HALT after Recalibrate,
-                // then expects the end of the seek from Sense Interrupt Status (01CC).
-                self.interrupts[unit_index] = None;
-                self.ready[unit_index] = drives.is_ready(unit);
-                // A drive that is not ready ends the command at once (Kevin Thacker, `fdc_seek`, seek_nr).
-                if !drives.is_ready(unit) {
-                    self.interrupt(unit, st0::ABNORMAL | st0::SE | st0::NR | unit);
-                    return;
-                }
-                let target = (command == Command::Seek).then(|| bytes[2]);
-                if command == Command::Recalibrate {
-                    self.cylinders[unit_index] = 0;
-                }
-                // The first step pulse comes in the next window of the unit. The step rate only separates the pulses
-                // (NEC, Application Note 8, fig. 10).
-                self.seeks[unit_index] = Some(Seek { target, steps: 0, countdown: 1 });
-                // Without steps to make, the seek ends at once (AP-116, p. 2-150). How soon is not documented.
-                if target == Some(self.cylinders[unit_index]) {
-                    self.seeks[unit_index] = None;
-                    self.interrupt(unit, st0::SE | unit);
-                } else {
-                    // The head unloads during a seek, so that the next command that reads or writes waits for the head
-                    // load time again (NEC, Application Note 10, p. 7 and 8). This matches a PC-8801FH, where such a
-                    // command takes 48 ms longer after a seek of 1 or 2 cylinders (okuyam2y, pull request 213, who
-                    // attributes it to the drive), since its firmware sets a head load time of 12 units of 4 ms (pull
-                    // request 209).
-                    //
-                    // A seek without steps to make is taken to leave it loaded, since the reads that take no longer in
-                    // the same measurement seem to follow seeks of 0 cylinders. Two things are not documented and only
-                    // taken to be so: the head unloads as soon as the command starts, and Recalibrate unloads it even
-                    // if it is already at track 0.
-                    self.loaded_unit = None;
-                }
-            }
+            Command::Seek => self.start_seek(unit, Some(bytes[2]), drives),
+            Command::Recalibrate => self.start_seek(unit, None, drives),
             _ => self.start_execution(command, bytes, drives),
         }
+    }
+
+    /// Starts a seek to a cylinder, or a recalibration without one.
+    fn start_seek(&mut self, unit: u8, target: Option<u8>, drives: &impl DriveSet) {
+        self.phase = Phase::Command(Vec::new());
+        self.status = msr::RQM;
+        let index = usize::from(unit);
+        let is_ready = drives.is_ready(unit);
+        // The command takes the place of an interrupt that the drive had pending, and of the change of READY that the
+        // polling would report next. Kevin Thacker found that a seek right after the motor started only reported its
+        // end (`fdc_gen`, ready_change), and the firmware of the PC-8031-2W only works if the change is not reported
+        // while the seek runs: it waits for an interrupt with HALT after Recalibrate, then expects the end of the seek
+        // from Sense Interrupt Status (01CC).
+        self.interrupts[index] = None;
+        self.ready[index] = is_ready;
+        // A drive that is not ready ends the command at once (Kevin Thacker, `fdc_seek`, seek_nr).
+        if !is_ready {
+            return self.interrupt(unit, st0::ABNORMAL | st0::SE | st0::NR | unit);
+        }
+        // Without steps to make, the seek ends at once (AP-116, p. 2-150). How soon is not documented.
+        if target == Some(self.cylinders[index]) {
+            self.seeks[index] = None;
+            return self.interrupt(unit, st0::SE | unit);
+        }
+        if target.is_none() {
+            self.cylinders[index] = 0;
+        }
+        // The first step pulse comes in the next window of the unit. The step rate only separates the pulses (NEC,
+        // Application Note 8, fig. 10).
+        self.seeks[index] = Some(Seek { target, steps: 0, countdown: 1 });
+        // The head unloads during a seek, so that the next command that reads or writes waits for the head load time
+        // again (NEC, Application Note 10, p. 7 and 8). This matches a PC-8801FH, where such a command takes 48 ms
+        // longer after a seek of 1 or 2 cylinders (okuyam2y, pull request 213, who attributes it to the drive), since
+        // its firmware sets a head load time of 12 units of 4 ms (pull request 209).
+        //
+        // A seek without steps to make is taken to leave it loaded, since the reads that take no longer in the same
+        // measurement seem to follow seeks of 0 cylinders. Two things are not documented and only taken to be so: the
+        // head unloads as soon as the command starts, and Recalibrate unloads it even if it is already at track 0.
+        self.loaded_unit = None;
     }
 
     /// Records an interrupt to report with Sense Interrupt Status. A later one replaces the one of the same drive that
