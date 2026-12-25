@@ -15,7 +15,6 @@
 //! PC-8001 and its disk units do not use (pp. 53-58) are not emulated.
 
 use crate::clock::{Duration, MICROSECOND, MILLISECOND, SECOND};
-use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -257,6 +256,20 @@ impl Mark {
     /// The pin that underlines, which is the ninth one (p. 50).
     const UNDERLINE: u16 = 1 << 8;
 
+    /// Returns the highest speed at which the head can make the mark, in [`Pc8023::UNITS_PER_INCH`] per second.
+    ///
+    /// NEC only gives that of the pica pitch. The others are taken to be in the same ratio to it as in the firmware of
+    /// the 8510B (1D6Ah, 2259h).
+    fn head_speed(&self) -> u64 {
+        // The speeds of the 8510B for ordinary and for enhanced marks, in hundredths of an inch per second.
+        let [ordinary, enhanced] = match self.dot_width {
+            width if width == Pitch::Pica.dot_width() => [1200, 600],
+            width if width == Pitch::Elite.dot_width() => [675, 300],
+            _ => [600, 300],
+        };
+        Pc8023::HEAD_SPEED * if self.is_enhanced { enhanced } else { ordinary } / 1200
+    }
+
     /// Returns the columns of dots of the mark, from left to right.
     fn columns(&self) -> std::borrow::Cow<'static, [u16]> {
         match self.shape {
@@ -320,8 +333,8 @@ impl Strike {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Movement {
-    HeadLeft,
-    HeadRight,
+    /// The head, with its speed in [`Pc8023::UNITS_PER_INCH`] per second, which is negative to the left.
+    Head(i64),
     Paper,
 }
 
@@ -420,21 +433,11 @@ struct Operation {
     /// The positions of the head over the paper before and after the movement (see [`Pc8023::position`]).
     start: (u32, i32),
     end: (u32, i32),
+    /// What moves, which is nothing if the head stands still or is already where it has to strike.
+    movement: Option<Movement>,
     strike: Option<Strike>,
     /// The mark that is complete then.
     mark: Option<Mark>,
-}
-
-impl Operation {
-    /// Returns what moves, which is nothing if the head stands still or is already where it has to strike.
-    fn movement(&self) -> Option<Movement> {
-        let ((start_x, start_y), (end_x, end_y)) = (self.start, self.end);
-        match end_x.cmp(&start_x) {
-            Ordering::Less => Some(Movement::HeadLeft),
-            Ordering::Greater => Some(Movement::HeadRight),
-            Ordering::Equal => (start_y != end_y).then_some(Movement::Paper),
-        }
-    }
 }
 
 /// A PC-8023 or a PC-8023A-C. The former prints the character set of the PC-8001 from 8-bit codes.
@@ -519,10 +522,8 @@ impl Pc8023 {
     /// The size of the buffer in bytes. NEC's manual does not give it, so it is that of the 8510A (p. 21).
     const BUFFER_SIZE: usize = 1024;
 
-    /// The speed of the head, in [`Self::UNITS_PER_INCH`] per second. The printer prints 100 ordinary characters
-    /// per second (p. 1), which are 10 inches at 10 characters per inch. The head is taken to move at this speed for
-    /// every pitch, and when it passes over blank paper. This may be too fast for the other pitches and for enhanced
-    /// characters, which the 8510B prints at about half the speed of the pica pitch or less.
+    /// The speed of the head in the pica pitch, in [`Self::UNITS_PER_INCH`] per second. The printer prints 100 ordinary
+    /// characters per second (p. 1), which are 10 inches at 10 characters per inch.
     pub const HEAD_SPEED: u64 = 10 * Self::UNITS_PER_INCH as u64;
     /// How long the head stands still once it has printed a line, before the line feed.
     ///
@@ -783,7 +784,7 @@ impl Pc8023 {
         loop {
             while let Some(operation) = self.operations.front() {
                 if operation.duration > 0 {
-                    self.set_movement(operation.movement(), duration);
+                    self.set_movement(operation.movement, duration);
                 }
                 let operation = &mut self.operations[0];
                 if operation.time_left > duration {
@@ -870,7 +871,7 @@ impl Pc8023 {
                 self.x = self.margin;
                 // In the incremental mode, the head itself returns.
                 if self.is_incremental {
-                    self.move_head(self.margin);
+                    self.move_head(self.margin, Self::HEAD_SPEED);
                 }
                 // This code also works without print data (p. 38), so it is taken to feed the paper then too, as on the
                 // 8510S.
@@ -1169,7 +1170,7 @@ impl Pc8023 {
             // Characters that do not fit are printed at the end of the line, over one another (p. 47).
             mark.x = mark.x.min(Self::LINE_WIDTH - width);
             self.x = mark.x + width;
-            self.strike(mark, false);
+            self.strike(mark, false, mark.head_speed());
             return;
         }
 
@@ -1197,39 +1198,50 @@ impl Pc8023 {
         if is_leftward {
             line.reverse();
         }
+        // The 8510B prints the whole line at the speed of its slowest part (2009h).
+        let slowest = |speed: u64, mark: &Mark| speed.min(mark.head_speed());
+        let speed = line.iter().fold(Self::HEAD_SPEED, slowest);
         for mut mark in line {
             mark.y = self.y;
-            self.strike(mark, is_leftward);
+            self.strike(mark, is_leftward, speed);
         }
-        self.add_operation(Self::HEAD_STOP_DURATION, (self.head, self.y));
+        self.add_operation(Self::HEAD_STOP_DURATION, (self.head, self.y), None);
     }
 
-    /// Moves the head over the given mark, to the left or to the right, which makes it.
-    fn strike(&mut self, mark: Mark, is_leftward: bool) {
+    /// Moves the head over the given mark, to the left or to the right, at the given speed, which makes it.
+    fn strike(&mut self, mark: Mark, is_leftward: bool, speed: u64) {
         let (left, right) = (mark.x, mark.x + mark.width());
         let (start, end) = if is_leftward { (right, left) } else { (left, right) };
         let mut strikes = mark.strikes();
         if is_leftward {
             strikes.reverse();
         }
-        self.move_head(start);
+        self.move_head(start, speed);
         for strike in strikes {
-            self.move_head(strike.x).strike = Some(strike);
+            self.move_head(strike.x, speed).strike = Some(strike);
         }
         let is_blank = mark.shape == Shape::Character(b' ') && !mark.is_underlined;
-        self.move_head(end).mark = (!is_blank).then_some(mark);
+        self.move_head(end, speed).mark = (!is_blank).then_some(mark);
     }
 
-    /// Moves the head to the given position. Returns this operation, for what the head makes at the end of it.
-    fn move_head(&mut self, x: u32) -> &mut Operation {
+    /// Moves the head to the given position at the given speed. Returns this operation, for what the head makes at the
+    /// end of it.
+    fn move_head(&mut self, x: u32, speed: u64) -> &mut Operation {
         // The difference between two rounded times makes a movement last as long in several parts as in one.
-        let time = |x: u32| u64::from(x) * SECOND / Self::HEAD_SPEED;
+        let time = |x: u32| u64::from(x) * SECOND / speed;
         let duration = time(self.head).abs_diff(time(x));
-        self.add_operation(duration, (x, self.y))
+        let speed = if x < self.head { -(speed as i64) } else { speed as i64 };
+        let movement = (x != self.head).then_some(Movement::Head(speed));
+        self.add_operation(duration, (x, self.y), movement)
     }
 
     /// Adds an operation that ends with the head at the given position over the paper.
-    fn add_operation(&mut self, duration: Duration, end: (u32, i32)) -> &mut Operation {
+    fn add_operation(
+        &mut self,
+        duration: Duration,
+        end: (u32, i32),
+        movement: Option<Movement>,
+    ) -> &mut Operation {
         let start = (self.head, self.y);
         (self.head, self.y) = end;
         self.operations.push_back(Operation {
@@ -1237,6 +1249,7 @@ impl Pc8023 {
             time_left: duration,
             start,
             end,
+            movement,
             strike: None,
             mark: None,
         });
@@ -1307,7 +1320,8 @@ impl Pc8023 {
             u64::from(distance) * Self::LINE_FEED_DURATION / u64::from(Self::LINE_SPACING);
         let distance = distance as i32;
         let y = self.y + if self.is_reverse { -distance } else { distance };
-        self.add_operation(duration, (self.head, y));
+        let movement = (y != self.y).then_some(Movement::Paper);
+        self.add_operation(duration, (self.head, y), movement);
     }
 }
 
@@ -1559,6 +1573,28 @@ mod tests {
         assert_eq!(vec![(b'E', 0, 1)], characters(&marks));
     }
 
+    /// The head is slower in the other pitches and for enhanced characters. The slowest part of a line sets the speed
+    /// of the whole line.
+    #[test]
+    fn head_speeds() {
+        // The speed in hundredths of an inch per second.
+        let speed = |line: &[u8]| {
+            let mut printer = printer();
+            line.iter().for_each(|byte| _ = send(&mut printer, *byte));
+            printer.advance(SECOND, 0, false);
+            let movements = printer.take_output().movements;
+            let [(_, Some(Movement::Head(speed))), (_, None)] = movements[..] else {
+                panic!("{movements:?}")
+            };
+            speed * 100 / i64::from(Pc8023::UNITS_PER_INCH)
+        };
+        let pitches = [b"\x1BNA\r", b"\x1BEA\r", b"\x1BQA\r", b"\x1BPA\r"];
+        assert_eq!([1000, 562, 500, 500], pitches.map(|line| speed(line)));
+        let enhanced = pitches.map(|line| speed(&[b"\x1B!", line.as_slice()].concat()));
+        assert_eq!([500, 250, 250, 250], enhanced);
+        assert_eq!(562, speed(b"AB\x1BEC\x1BND\r"));
+    }
+
     /// The pauses between the strikes of two lines are those of a recorded PC-8023-C, which printed 6 lines from the
     /// same column, to the right and to the left in turn (see [`Pc8023::HEAD_STOP_DURATION`]).
     #[test]
@@ -1603,11 +1639,12 @@ mod tests {
         // A character takes 10 ms. The second line is printed from its right end, which is nearer.
         let start = movements[0].0;
         let paper_start = start + 20 * MILLISECOND + Pc8023::HEAD_STOP_DURATION;
+        let speed = Pc8023::HEAD_SPEED as i64;
         let expected = [
-            (start, Some(Movement::HeadRight)),
+            (start, Some(Movement::Head(speed))),
             (start + 20 * MILLISECOND, None),
             (paper_start, Some(Movement::Paper)),
-            (paper_start + 100 * MILLISECOND, Some(Movement::HeadLeft)),
+            (paper_start + 100 * MILLISECOND, Some(Movement::Head(-speed))),
             (paper_start + 120 * MILLISECOND, None),
         ];
         assert_eq!(expected.as_slice(), movements);
