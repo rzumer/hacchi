@@ -185,11 +185,15 @@ fn d88_update() {
     assert_eq!(disk.tracks, d88::read(&updated).unwrap().tracks[..84]);
 }
 
+/// Images that are cut short, or of disks that the drives cannot read, are refused.
 #[test]
-fn d88_truncated() {
+fn d88_errors() {
     let mut image = d88::write(&Disk::unformatted(84));
-    image.truncate(100);
-    assert_eq!(Err(d88::Error::Truncated), d88::read(&image));
+    assert_eq!(Err(d88::Error::Truncated), d88::read(&image[..100]));
+    for disk_type in [0x20, 0x30, 0x40] {
+        image[0x1B] = disk_type;
+        assert_eq!(Err(d88::Error::DiskType(disk_type)), d88::read(&image));
+    }
 }
 
 /// A clock of 1 MHz gives 200000 periods per revolution.
