@@ -674,7 +674,16 @@ impl Pc8023 {
     pub fn advance(&mut self, duration: Duration, data: u8, is_strobe_active: bool) {
         self.ack_time_left = self.ack_time_left.saturating_sub(duration);
         self.full_time_left = self.full_time_left.saturating_sub(duration);
-        self.operate(duration);
+        // The mechanism is only run when it has something to do, since this is called on every clock edge. A deselected
+        // printer may still have a line to print until it stops.
+        let is_idle = self.operations.is_empty()
+            && self.buffer.is_empty()
+            && (self.is_selected || self.is_stopped);
+        if is_idle {
+            self.output.duration += duration;
+        } else {
+            self.operate(duration);
+        }
 
         let was_strobe_active = self.is_strobe_active.replace(is_strobe_active);
         if was_strobe_active == Some(false) && is_strobe_active {
@@ -692,10 +701,9 @@ impl Pc8023 {
                     self.full_time_left = Self::FULL_DELAY;
                 }
             }
+            // The printer can read a new byte right away.
+            self.operate(0);
         }
-
-        // The printer can read a new byte right away.
-        self.operate(0);
     }
 
     /// Returns whether the printer is busy for a reason other than the strobe itself.
