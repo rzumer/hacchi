@@ -20,7 +20,15 @@
 //! - The connector has the levels of RS-232C (IC53 and IC61), and the CD line is inverted as well. While nothing is
 //!   connected, resistors to -12 V and +12 V make the receivers take RxD as low, and CTS, DSR and CD as high.
 //!   Accordingly, TK2 connects CD to the ground to keep it active (p. 257).
+//!
+//! The PC-8001mkIISR only reads tapes at 600 baud, the rate that its three versions of BASIC use (PiO, April 1985,
+//! p. 36; 月刊マイコン, March 1985, p. 237; I/O, October 1985, p. 245). No source tells what bit 4 of port 30 does there,
+//! so it is taken to have no effect. The rest of the interface is taken to work like that of the PC-8001mkII, but its
+//! cassette circuit has other parts. A photograph of the board shows a module next to the relay instead of the chips
+//! (IC89, <https://posfie.com/@mucom88/p/eSimK9I?page=9>). No schematic of it was found, and マイコンBASICマガジン suspects
+//! a difference, because some tapes for the PC-8001mkII with a loader of their own do not load (March 1985, p. 33).
 
+use super::Model;
 use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};
 use crate::usart::{Variant, I8251};
 
@@ -65,7 +73,8 @@ impl CassetteRate {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Channel {
     /// 00: the cassette interface at 600 baud, the only rate that BASIC uses. 01: the same at 300 baud on the PC-8001,
-    /// and at 1200 baud on the PC-8001mkII (PC-8001mkII 解析マニュアル II, pp. 170 and 178).
+    /// at 1200 baud on the PC-8001mkII (PC-8001mkII 解析マニュアル II, pp. 170 and 178), and still at 600 baud on the
+    /// PC-8001mkIISR.
     Cassette(CassetteRate),
     /// 10: the serial connector, at the rate set by a jumper (CN8). On the PC-8001mkII, 11 has the same effect.
     /// 解析マニュアル II describes it as synchronous transmission (p. 178). On the PC-8801, it lets the USART use a clock
@@ -121,6 +130,8 @@ pub(super) struct SerialInterface {
     pub usart: I8251,
     /// Whether the interface has the circuits of the PC-8001mkII.
     is_mk2: bool,
+    /// The rate of the cassette interface while bit 4 of port 30 is set.
+    second_rate: CassetteRate,
     channel: Channel,
     /// CINH, bit 2 of port 30, which holds the tone at 1200 Hz regardless of the data.
     is_carrier_inhibited: bool,
@@ -159,12 +170,18 @@ impl SerialInterface {
     /// it lasts until the cassette recorder sends a signal, or the PC-8001mkII itself. Here, it starts as if a tone of
     /// 2400 Hz had been received. This is a 1, which is the level of a serial line at rest, so the USART does not see
     /// the beginning of a byte before a tape is played.
-    pub fn new(is_mk2: bool) -> Self {
+    pub fn new(model: Model) -> Self {
+        let (is_mk2, second_rate) = match model {
+            Model::Pc8001(_) => (false, CassetteRate::Baud300),
+            Model::Pc8001Mk2(_) => (true, CassetteRate::Baud1200),
+            Model::Pc8001Mk2Sr(_) => (true, CassetteRate::Baud600),
+        };
         let lines = SerialInputs { rxd: !is_mk2, ..SerialInputs::default() };
         let mut interface = Self {
             // The parts list calls for a µPD8251C, which precedes the µPD8251AC.
             usart: I8251::new(Variant::I8251),
             is_mk2,
+            second_rate,
             channel: Channel::Cassette(CassetteRate::Baud600),
             is_carrier_inhibited: false,
             is_motor_on: false,
@@ -224,11 +241,10 @@ impl SerialInterface {
         self.is_motor_on = settings & 1 << 3 != 0;
 
         let clocks = self.clocks();
-        self.channel = match (settings >> 4 & 0b11, self.is_mk2) {
-            (0b00, _) => Channel::Cassette(CassetteRate::Baud600),
-            (0b01, false) => Channel::Cassette(CassetteRate::Baud300),
-            (0b01, true) => Channel::Cassette(CassetteRate::Baud1200),
-            (0b11, false) => Channel::Unused,
+        self.channel = match settings >> 4 & 0b11 {
+            0b00 => Channel::Cassette(CassetteRate::Baud600),
+            0b01 => Channel::Cassette(self.second_rate),
+            0b11 if !self.is_mk2 => Channel::Unused,
             _ => Channel::Connector,
         };
         self.update_clocks(clocks);
@@ -389,6 +405,7 @@ impl SerialInterface {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Configuration;
     use super::*;
     use crate::pc8001::clock::Divider;
     use crate::tape::{InputCircuit, Tape};
@@ -399,7 +416,7 @@ mod tests {
     /// this edge if the clock goes from high to low.
     #[test]
     fn clock_of_selected_channel() {
-        let mut interface = SerialInterface::new(false);
+        let mut interface = SerialInterface::new(Model::Pc8001(Configuration::default()));
         // The transmitter is enabled, with 8 bits without parity and a 0 to send.
         for (address, data) in [(0x21, 0x4E), (0x21, 0x01), (0x20, 0x00)] {
             interface.usart.write(address, data);
@@ -452,7 +469,11 @@ mod tests {
                 }
             }
 
-            let mut interface = SerialInterface::new(is_mk2);
+            let mut interface = SerialInterface::new(if is_mk2 {
+                Model::Pc8001Mk2(Default::default())
+            } else {
+                Model::Pc8001(Default::default())
+            });
             interface.usart.write(USART_CONTROL, 0xCE);
             interface.usart.write(USART_CONTROL, 0x14);
             interface.set_settings(settings, 0);

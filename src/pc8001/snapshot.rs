@@ -11,7 +11,10 @@
 //! have the settings that it has after the machine is powered on, but some snapshots were taken with others, which are
 //! found in the work area of N-BASIC.
 
-use super::{Basic, Configuration, Mk2Configuration, Model, Pc8001, Ram, CPU_FREQUENCY};
+use super::{
+    Basic, Configuration, Mk2Configuration, Mk2SrBasic, Mk2SrConfiguration, Model, Pc8001, Ram,
+    CPU_FREQUENCY,
+};
 use dez80::register::RegisterPairType;
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -76,10 +79,10 @@ impl Pc8001 {
         }
         match self.model {
             Model::Pc8001(Configuration { ram: Ram::Kb16, .. }) => return Err(SnapshotError::Ram),
-            Model::Pc8001Mk2(Mk2Configuration { basic: Basic::N80, .. }) => {
-                return Err(SnapshotError::NBasic)
-            }
-            _ => {}
+            Model::Pc8001(_)
+            | Model::Pc8001Mk2(Mk2Configuration { basic: Basic::N, .. })
+            | Model::Pc8001Mk2Sr(Mk2SrConfiguration { basic: Mk2SrBasic::N, .. }) => {}
+            _ => return Err(SnapshotError::NBasic),
         }
 
         // N-BASIC selects interrupt mode 2 and enables interrupts (ROM 182C) once it has set up the other chips.

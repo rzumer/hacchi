@@ -12,6 +12,7 @@ impl Model {
             Self::Pc8001Mk2(configuration) => {
                 configuration.cards.contains(&Some(Card::Pcg8200)).then_some(pcg::Model::Pcg8200)
             }
+            Self::Pc8001Mk2Sr(_) => None,
         }
     }
 }

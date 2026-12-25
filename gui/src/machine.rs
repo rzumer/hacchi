@@ -79,13 +79,15 @@ impl Machine {
         for (socket, rom) in sockets.iter_mut().zip(basic.as_chunks().0) {
             *socket = Some(rom);
         }
-        // N-BASIC leaves the last socket of the PC-8001 free. On the PC-8001mkII, the expansion ROM has its own.
+        // N-BASIC leaves the last socket of the PC-8001 free. On the other machines, the expansion ROM has its own.
         let proms = match model {
             pc8001::Model::Pc8001(configuration) => {
                 sockets[ROM_SOCKETS - 1] = roms.image(Kind::ExpansionRom).try_into().ok();
                 roms.expansion_proms(configuration.expansion)
             }
-            pc8001::Model::Pc8001Mk2(_) => roms.image(Kind::ExpansionRom),
+            pc8001::Model::Pc8001Mk2(_) | pc8001::Model::Pc8001Mk2Sr(_) => {
+                roms.image(Kind::ExpansionRom)
+            }
         };
 
         let mut pc8001 = Pc8001::with_configuration(sockets, characters, model);

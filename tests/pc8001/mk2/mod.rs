@@ -1,6 +1,7 @@
 //! Tests of what the PC-8001mkII has in addition to the PC-8001.
 
 mod graphics;
+pub mod sr;
 
 use super::display::{dots, COLOR, COLUMNS_80, LEFT_80_COLUMNS, TOP};
 use super::expansion::{interrupt_counter, read_ram_banks, BANK_SELECTIONS};
@@ -292,13 +293,14 @@ fn disk_unit_detection() {
 }
 
 /// Returns the number of interrupts with the given vector in a tenth of a second, while the display runs, given the
-/// value of port E6. Their handler then writes `status` to port E4.
-fn count_interrupts(vector: u8, mask: u8, status: u8) -> u8 {
+/// value of port E6. Their handler then writes `status` to port E4. The configuration is that of a PC-8001mkII or of
+/// a PC-8001mkIISR.
+fn count_interrupts(configuration: impl Into<Model>, vector: u8, mask: u8, status: u8) -> u8 {
     let mut setup = display_program(FORMAT_25_ROWS);
     // The USART receives the byte that it sends, and nothing reads it.
     setup.extend([out(0x30, 0x20), out(0x21, 0x4E), out(0x21, 0x37), out(0x20, 0x5A)].concat());
     let (program, idle) = interrupt_counter(&setup, vector, mask, status);
-    let mut machine = mk2(&program);
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     while machine.cpu().registers[RegisterPairType::PC] != idle {
         machine.step();
     }
@@ -315,16 +317,16 @@ fn count_interrupts(vector: u8, mask: u8, status: u8) -> u8 {
 /// vector 02. Each one has its own bit of port E6.
 #[test]
 fn interrupts() {
-    assert_eq!(60, count_interrupts(0x04, 0b001, 0xFF));
-    assert_eq!(6, count_interrupts(0x02, 0b010, 0xFF));
-    assert_eq!(0, count_interrupts(0x04, 0b000, 0xFF));
+    assert_eq!(60, count_interrupts(MK2, 0x04, 0b001, 0xFF));
+    assert_eq!(6, count_interrupts(MK2, 0x02, 0b010, 0xFF));
+    assert_eq!(0, count_interrupts(MK2, 0x04, 0b000, 0xFF));
 }
 
 /// A byte that the USART has received asks for an interrupt with vector 00 until it is read. Its handler stops its
 /// level and those below, so that it is only taken once.
 #[test]
 fn serial_interrupt() {
-    assert_eq!(1, count_interrupts(0x00, 0b100, 0x00));
+    assert_eq!(1, count_interrupts(MK2, 0x00, 0b100, 0x00));
 }
 
 /// The interrupt of the vertical retrace comes when it begins.

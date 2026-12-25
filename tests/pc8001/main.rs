@@ -15,7 +15,7 @@ mod timing;
 
 use hacchi::pc8001::{
     Configuration, Expansion, Keyboard, Model, Pc8001, Ram, CHARACTER_ROM_SIZE, CPU_FREQUENCY,
-    ROM_SIZE, ROM_SOCKETS,
+    N80SR_ROM_SIZE, ROM_SIZE, ROM_SOCKETS,
 };
 
 const CRTC_PARAMETER: u8 = 0x50;
@@ -51,6 +51,10 @@ fn machine_with_configuration(
     rom[..program.len()].copy_from_slice(program);
     let roms = [Some(&rom), None, None, None];
     let mut machine = Pc8001::with_configuration(roms, characters, configuration);
+    // A PC-8001mkIISR can then select its other ROM while the program runs.
+    let mut n80sr_rom = [0; N80SR_ROM_SIZE];
+    n80sr_rom[..program.len()].copy_from_slice(program);
+    machine.set_n80sr_rom(&n80sr_rom);
     // The power-on reset is followed by a short reset pulse, which the first opcode fetch triggers.
     machine.step();
     machine.step();

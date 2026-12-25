@@ -72,15 +72,20 @@
 //!   is active.
 //! - Ports 31, 5C and 5F are not repeated, and writes to 5D and 5E have no effect. These select other graphics RAMs on
 //!   the PC-8801mkII (TK2 p. 103).
+//!
+//! The PC-8001mkIISR has these circuits as well, along with those of [`sr`].
 
 mod graphics;
 mod kanji_rom;
+pub mod sr;
 
 use super::board::FLOATING_BUS;
 use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, RamCard, RamCards};
+use crate::cpu::io::Outputs;
 pub use graphics::Graphics;
 use kanji_rom::KanjiRom;
 pub use kanji_rom::SIZE as KANJI_ROM_SIZE;
+use sr::Sr;
 
 /// The number of slots.
 pub const SLOTS: usize = 2;
@@ -95,6 +100,7 @@ mod port {
     /// The DIP switches, for reads, up to 3F. Writes go to the settings of the display and of the cassette interface.
     pub const SWITCHES: u8 = 0x30;
     pub const MODE: u8 = 0x31;
+    /// The first plane of the graphics RAM, followed by the others.
     pub const GRAPHICS_RAM: u8 = 0x5C;
     pub const MAIN_RAM: u8 = 0x5F;
     pub const LOWER_RAM: u8 = 0xE2;
@@ -187,7 +193,9 @@ pub fn monochrome_voltage(color: u8) -> f32 {
 /// The circuits that the PC-8001mkII adds to those of the PC-8001.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Mk2 {
-    basic: Basic,
+    /// The value of port 30, which gives the state of the DIP switches.
+    switches: u8,
+    /// Whether DIP switch 2 is on. The PC-8001mkIISR has another circuit instead.
     pub has_memory_wait: bool,
     /// The contents of the expansion ROM, which are empty without one.
     #[cfg_attr(feature = "state", serde(skip))]
@@ -197,7 +205,10 @@ pub(super) struct Mk2 {
     /// The last values written to ports E2 and E6.
     lower_ram_access: u8,
     interrupt_mask: u8,
-    is_graphics_ram_selected: bool,
+    /// The plane of the graphics RAM that takes the place of the main RAM at 8000-BFFF for the CPU, if any.
+    plane: Option<usize>,
+    /// Whether the display stops the CPU while it uses the graphics RAM.
+    can_stop_cpu: bool,
     interrupts: InterruptController,
     was_vertical_retrace: bool,
     /// The flip-flop that holds the interrupt of the vertical retrace until it is acknowledged.
@@ -205,6 +216,8 @@ pub(super) struct Mk2 {
     pub disk_port: DiskPort,
     ram_cards: RamCards,
     pub kanji_rom: KanjiRom,
+    /// The circuits that only a PC-8001mkIISR has.
+    pub sr: Option<Sr>,
 }
 
 impl Mk2 {
@@ -214,20 +227,36 @@ impl Mk2 {
             Card::Pcg8200 => None,
         });
         Self {
-            basic: configuration.basic,
+            // Bits 0 to 5 are those of DIP switches 8 to 3, which are 0 when they are on. Only switch 8 has a use. The
+            // last two bits are inputs of the general-purpose connector, and read as 1 when nothing is connected
+            // (K2 pp. 175-177).
+            switches: !u8::from(configuration.basic == Basic::N),
             has_memory_wait: configuration.has_memory_wait,
             expansion_rom: Vec::new(),
             lower_ram: vec![0; LOWER_RAM_SIZE],
-            graphics: Graphics::default(),
+            graphics: Graphics::new(1),
             lower_ram_access: lower_ram::WRITE,
             interrupt_mask: 0,
-            is_graphics_ram_selected: false,
+            plane: None,
+            can_stop_cpu: false,
             interrupts: InterruptController::new(1, 2),
             was_vertical_retrace: false,
             is_retrace_requesting: false,
             disk_port: DiskPort::default(),
             ram_cards: RamCards::new(ram_cards),
             kanji_rom: KanjiRom::default(),
+            sr: None,
+        }
+    }
+
+    /// Returns the circuits of a PC-8001mkIISR.
+    pub fn with_sr(configuration: sr::Configuration) -> Self {
+        Self {
+            switches: configuration.basic.switches(),
+            graphics: Graphics::new(sr::PLANES),
+            ram_cards: RamCards::new(configuration.ram_card),
+            sr: Some(Sr::new(configuration)),
+            ..Self::new(Configuration::default())
         }
     }
 
@@ -235,12 +264,30 @@ impl Mk2 {
     pub fn write_port(&mut self, address: u8, data: u8) {
         match address {
             port::MODE => self.graphics.mode = data,
-            port::GRAPHICS_RAM => self.is_graphics_ram_selected = true,
-            port::MAIN_RAM => self.is_graphics_ram_selected = false,
+            port::GRAPHICS_RAM..port::MAIN_RAM => {
+                let plane = usize::from(address - port::GRAPHICS_RAM);
+                if plane < self.graphics.planes.len() {
+                    self.plane = Some(plane);
+                }
+            }
+            port::MAIN_RAM => self.plane = None,
             port::LOWER_RAM => self.lower_ram_access = data,
             port::INTERRUPT_MASK => self.interrupt_mask = data,
             _ => self.kanji_rom.write_port(address, data),
         }
+        if let Some(sr) = &mut self.sr {
+            sr.write_port(address, data);
+        }
+        let has_high_speed = self.sr.as_ref().is_some_and(|sr| sr.has_high_speed());
+        self.can_stop_cpu = self.plane.is_some() && !has_high_speed;
+    }
+
+    /// Updates the circuits of a PC-8001mkIISR on a rising edge of the CPU clock, given the outputs that the CPU had
+    /// before it. Returns whether they request a WAIT state.
+    pub fn rising_edge(&mut self, cpu: &Outputs, is_vertical_retrace: bool) -> bool {
+        let is_displaying = self.graphics.is_on() && !is_vertical_retrace;
+        let is_sharing_graphics_ram = self.plane.is_some() && is_displaying;
+        self.sr.as_mut().is_some_and(|sr| sr.update_wait(cpu, is_sharing_graphics_ram))
     }
 
     /// Returns the value of a byte if these circuits hold the memory at its address, or `None` if the rest of the board
@@ -258,17 +305,16 @@ impl Mk2 {
             if self.lower_ram_access & lower_ram::READ != 0 || mode & mode::LOWER_RAM != 0 {
                 return Some(self.lower_ram[offset]);
             }
+            if let Some(byte) = self.sr.as_ref().and_then(|sr| sr.read_rom(address)) {
+                return Some(byte);
+            }
             if address >= EXPANSION_ROM && mode & mode::N80_BASIC_ROM == 0 {
                 let offset = usize::from(address - EXPANSION_ROM);
                 return Some(self.expansion_rom.get(offset).copied().unwrap_or(FLOATING_BUS));
             }
             return None;
         }
-        if self.is_graphics_ram_selected {
-            self.graphics.ram.get(offset - LOWER_RAM_SIZE).copied()
-        } else {
-            None
-        }
+        self.graphics.planes[self.plane?].get(offset - LOWER_RAM_SIZE).copied()
     }
 
     /// Writes a byte if these circuits hold the memory at its address, and returns whether they do.
@@ -283,12 +329,15 @@ impl Mk2 {
             }
             return true;
         }
-        match self.graphics.ram.get_mut(offset - LOWER_RAM_SIZE) {
-            Some(byte) if self.is_graphics_ram_selected => {
+        let Some(plane) = self.plane else {
+            return false;
+        };
+        match self.graphics.planes[plane].get_mut(offset - LOWER_RAM_SIZE) {
+            Some(byte) => {
                 *byte = value;
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 
@@ -306,19 +355,24 @@ impl Mk2 {
             self.graphics.mode = 0;
             self.lower_ram_access = lower_ram::WRITE;
             self.interrupt_mask = 0;
-            self.is_graphics_ram_selected = false;
+            self.plane = None;
+            self.can_stop_cpu = false;
+            if let Some(sr) = &mut self.sr {
+                sr.reset();
+            }
         }
 
-        let data = match bus.cpu.port() {
+        let data = match (bus.cpu.port(), &self.sr) {
             _ if !bus.cpu.is_io_read() => None,
-            // Bits 0 to 5 are those of DIP switches 8 to 3, which are 0 when they are on. Only switch 8 has a use. The
-            // last two bits are inputs of the general-purpose connector, and read as 1 when nothing is connected
-            // (K2 pp. 175-177).
-            address if address & 0xF0 == port::SWITCHES => Some(!u8::from(self.basic == Basic::N)),
-            port::LOWER_RAM => {
+            (port::SWITCHES, _) => Some(self.switches),
+            (address, None) if address & 0xF0 == port::SWITCHES => Some(self.switches),
+            (port::LOWER_RAM, _) => {
                 Some(!(self.lower_ram_access & (lower_ram::READ | lower_ram::WRITE)))
             }
-            address => self.kanji_rom.read_port(address),
+            (address, sr) => {
+                let data = sr.as_ref().and_then(|sr| sr.read_port(address, self.plane));
+                data.or_else(|| self.kanji_rom.read_port(address))
+            }
         };
         let card_data = self.ram_cards.clock_edge(bus, previous);
         // The machine and the cards both answer reads of port E2, where a low output wins.
@@ -340,7 +394,7 @@ impl Mk2 {
         BusInputs {
             data: vector.or(data),
             int,
-            busrq: self.is_graphics_ram_selected && self.graphics.is_using_ram(),
+            busrq: self.can_stop_cpu && self.graphics.is_using_ram(),
             exton: self.disk_port.disk_unit.is_some(),
             ..BusInputs::default()
         }

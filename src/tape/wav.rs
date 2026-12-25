@@ -78,7 +78,7 @@ impl InputCircuit {
         divider: [330.0, 4300.0, 2200.0, 2700.0],
         has_clock_pulses: false,
     };
-    /// The circuit of the PC-8001mkII, around a µPC311C.
+    /// The circuit of the PC-8001mkII, around a µPC311C. The PC-8001mkIISR is assumed to have the same one.
     ///
     /// Photographs of its board (<https://github.com/pedroskw/NEC-PC8001mkII-Schematic>) show the resistors of the
     /// PC-8801mkII, whose capacitors it is assumed to have as well (PC-Techknow 8801mkII, p. 315). 0.1 µF with 910 Ω,

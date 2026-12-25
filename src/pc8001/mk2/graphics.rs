@@ -47,8 +47,8 @@
 
 use crate::crtc;
 
-/// The size of the graphics RAM.
-pub const RAM_SIZE: usize = 0x4000;
+/// The size of a plane of the graphics RAM. The PC-8001mkII has one, and the PC-8001mkIISR has three.
+const PLANE_SIZE: usize = 0x4000;
 /// The number of character clocks for which the CPU can use the graphics RAM in each horizontal retrace.
 const CPU_CHARACTERS: u8 = 23;
 
@@ -73,7 +73,7 @@ const CYAN: u8 = 0b101;
 /// The graphics RAM and the circuit that displays it.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Graphics {
-    pub ram: Vec<u8>,
+    pub planes: Vec<Vec<u8>>,
     /// The value of port 31, whose two lower bits belong to the memory map (see the parent module).
     pub mode: u8,
     /// The address of the next byte to display.
@@ -84,17 +84,21 @@ pub struct Graphics {
     retrace_characters: u8,
 }
 
-impl Default for Graphics {
-    fn default() -> Self {
-        Self { ram: vec![0; RAM_SIZE], mode: 0, address: 0, byte: None, retrace_characters: 0 }
-    }
-}
-
 impl Graphics {
+    /// Returns the circuit with the given number of planes, of which it displays the first.
+    pub fn new(planes: usize) -> Self {
+        let planes = vec![vec![0; PLANE_SIZE]; planes];
+        Self { planes, mode: 0, address: 0, byte: None, retrace_characters: 0 }
+    }
+
+    /// Returns whether the graphics are displayed, outside of the retraces.
+    pub fn is_on(&self) -> bool {
+        self.mode & mode::DISPLAY != 0
+    }
+
     /// Returns whether graphics are displayed or about to be, which stops the CPU while the graphics RAM is selected.
     pub fn is_using_ram(&self) -> bool {
-        let is_reserved = self.byte.is_some() || self.retrace_characters > CPU_CHARACTERS;
-        self.mode & mode::DISPLAY != 0 && is_reserved
+        self.is_on() && (self.byte.is_some() || self.retrace_characters > CPU_CHARACTERS)
     }
 
     /// Proceeds to the next 8 dots, on an edge of the character clock of the CRT controller.
@@ -107,7 +111,7 @@ impl Graphics {
             self.retrace_characters = self.retrace_characters.saturating_add(1);
         } else {
             self.retrace_characters = 0;
-            self.byte = Some(self.ram[usize::from(self.address) % RAM_SIZE]);
+            self.byte = Some(self.planes[0][usize::from(self.address) % PLANE_SIZE]);
             self.address = self.address.wrapping_add(1);
         }
     }
@@ -115,7 +119,7 @@ impl Graphics {
     /// Returns the colors of the current 8 dots from the left, given that of the text, or `None` if no graphics are
     /// displayed.
     pub fn colors(&self, text_color: u8) -> Option<[u8; 8]> {
-        let byte = self.byte.filter(|_| self.mode & mode::DISPLAY != 0)?;
+        let byte = self.byte.filter(|_| self.is_on())?;
         let selected = self.mode >> mode::COLOR_SHIFT;
         let has_color_set = self.mode & mode::COLOR_SET != 0;
         Some(if self.mode & mode::FOUR_COLORS != 0 {

@@ -1,5 +1,6 @@
 //! Tests of the graphics of the PC-8001mkII. Each digit of the expected dots is a color, and black is a dot.
 
+use super::sr::MK2SR;
 use super::MK2;
 use crate::display::{
     display_then, dots, COLOR, COLOR_ATTRIBUTES, COLUMNS_80, LEFT_80_COLUMNS, MONOCHROME, PATTERN,
@@ -8,6 +9,7 @@ use crate::display::{
 use crate::n_basic::{boot_with_configuration, run_frames, type_text};
 use crate::*;
 use hacchi::cpu::register::RegisterPairType;
+use hacchi::pc8001::{Mk2SrBasic, Mk2SrConfiguration};
 use std::{env, fs};
 use test_case::test_case;
 
@@ -122,34 +124,36 @@ fn mode_within_line() {
 
 /// Returns the beginning of a program that displays graphics without text, whose DMA would also stop the CPU. The CRT
 /// controller is reset and gets its parameters, but its display does not start.
-fn display_without_text(mode: u8) -> Vec<u8> {
+pub fn display_without_text(mode: u8) -> Vec<u8> {
     let mut program = display_program(FORMAT_25_ROWS)[..6 * out(0, 0).len()].to_vec();
     program.extend(out(MODE, mode));
     program
+}
+
+/// Returns the number of times that a loop runs in 60 frames after the given setup, given the value of port 31 and the
+/// port that selects the RAM.
+pub fn count_loops(configuration: impl Into<Model>, setup: &[u8], mode: u8, ram: u8) -> u64 {
+    let mut program = display_without_text(mode);
+    program.extend(setup);
+    program.extend(out(ram, 0));
+    program.extend([0x18, 0xFE]); // JR -2
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    let end = machine.elapsed_cycles() + 60 * 256 * 896 * CPU_FREQUENCY / 14_318_180;
+    let mut loops = 0;
+    while machine.elapsed_cycles() < end {
+        machine.step();
+        loops += 1;
+    }
+    loops
 }
 
 /// While the graphics RAM is selected and displayed, the CPU only runs during the retraces, except for the last 9
 /// characters of each horizontal one. The display takes 200 lines of 80 characters out of 256 lines of 112 characters.
 #[test]
 fn cpu_stop() {
-    /// Returns the number of times that a loop runs in 60 frames, given the value of port 31 and the selected RAM.
-    fn count_loops(mode: u8, ram: u8) -> u64 {
-        let mut program = display_without_text(mode);
-        program.extend(out(ram, 0));
-        program.extend([0x18, 0xFE]); // JR -2
-        let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], MK2);
-        let end = machine.elapsed_cycles() + 60 * 256 * 896 * CPU_FREQUENCY / 14_318_180;
-        let mut loops = 0;
-        while machine.elapsed_cycles() < end {
-            machine.step();
-            loops += 1;
-        }
-        loops
-    }
-
-    let expected = count_loops(DISPLAY, MAIN_RAM);
-    assert_eq!(expected, count_loops(0, GRAPHICS_RAM));
-    let ratio = count_loops(DISPLAY, GRAPHICS_RAM) as f64 / expected as f64;
+    let expected = count_loops(MK2, &[], DISPLAY, MAIN_RAM);
+    assert_eq!(expected, count_loops(MK2, &[], 0, GRAPHICS_RAM));
+    let ratio = count_loops(MK2, &[], DISPLAY, GRAPHICS_RAM) as f64 / expected as f64;
     let expected = 1.0 - (200.0 * 89.0) / (256.0 * 112.0);
     assert!((ratio - expected).abs() < 0.02, "{ratio}");
 }
@@ -203,8 +207,9 @@ fn text_while_cpu_is_stopped() {
 
 /// Text at B300 comes from the main RAM, even while the graphics RAM takes its place for the CPU. It does not come from
 /// F300 as on the PC-8001.
-#[test]
-fn text_behind_graphics_ram() {
+#[test_case(MK2; "PC-8001mkII")]
+#[test_case(MK2SR; "PC-8001mkIISR")]
+fn text_behind_graphics_ram(configuration: impl Into<Model>) {
     #[rustfmt::skip]
     let mut program = vec![
         0x21, 0x00, 0xF3,       // LD HL, 0xF300
@@ -217,17 +222,18 @@ fn text_behind_graphics_ram() {
     program.extend([out(DMAC_CHANNEL_2_ADDRESS, 0x00), out(DMAC_CHANNEL_2_ADDRESS, 0xB3)].concat());
     program.extend(out(GRAPHICS_RAM, 0));
     program.push(HALT);
-    let machine =
-        display_then(MK2, &program, FORMAT_25_ROWS, COLUMNS_80 | MONOCHROME, &[SOLID], &[]);
+    let settings = COLUMNS_80 | MONOCHROME;
+    let machine = display_then(configuration, &program, FORMAT_25_ROWS, settings, &[SOLID], &[]);
     assert_eq!("77777777", dots(&machine, LEFT_80_COLUMNS, TOP, 8));
 }
 
 /// N80-BASIC draws a circle and fills it, which sets as many dots as 川村清 counted on a real machine (PC-8001mkII
 /// 解析マニュアル II, p. 189).
-#[test]
+#[test_case(MK2; "PC-8001mkII")]
+#[test_case(Mk2SrConfiguration { basic: Mk2SrBasic::N80, ..MK2SR }; "PC-8001mkIISR")]
 #[ignore]
-fn n80_basic_circle() {
-    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], MK2);
+fn n80_basic_circle(configuration: impl Into<Model>) {
+    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], configuration);
     // The text would hide some of the dots, so the first command removes the labels of the function keys and the last
     // one clears the rest. Keys that are pressed while a command runs are lost.
     for (command, frames) in [
