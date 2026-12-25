@@ -1,8 +1,8 @@
 //! Audio recordings of tapes, as WAV files.
 //!
 //! A recording holds the analog signal of a tape, which the cassette interface of the PC-8001 converts to and from
-//! the digital signal of the machine (schematic, p. 7, with the values of the parts list). Reading and writing
-//! recordings go through its input and output circuits.
+//! the digital signal of the machine (schematic, p. 7, see [`crate::pc8001`], with the values of the parts list in
+//! PC-8001活用研究, p. 340). Reading and writing recordings go through its input and output circuits.
 //!
 //! A WAV file does not tell the voltage of its samples, and recordings of tapes have very different levels. They are
 //! all brought to the same level, which is set by the load level, as on a data recorder. The diodes of the input (D4
@@ -12,8 +12,8 @@ use super::Tape;
 use crate::bytes;
 use std::fmt;
 
-/// The highest load level. The load level is the volume of the signal that is sent to the computer, which the PC-DR330
-/// and other data recorders of NEC have a control for (データレコーダ PC-DR330、PC-DR311).
+/// The highest load level. The load level is the volume of the signal that is sent to the computer, which NEC's
+/// PC-DR330 has a control for (データレコーダ PC-DR330、PC-DR311).
 pub const MAX_LOAD_LEVEL: u8 = 10;
 /// The load level at which recordings of real tapes are read best. A lower one loses bits where the signal is weak, and
 /// a higher one turns noise into bits.
@@ -29,14 +29,14 @@ const SUPPLY: f64 = 5.0;
 const DIODE_VOLTAGE: f64 = 0.6;
 
 /// The time constant of the capacitor that brings the signal to the comparator, in seconds: C106 (0.1 µF) with the
-/// two resistors that set the input halfway between the supply and the ground (R57 and R58, 8.2 kΩ each). It removes
-/// what is slower than about 390 Hz.
+/// two resistors that set the input halfway between the supply and the ground (R57 and R58, 8.2 kΩ each). This is a
+/// high-pass filter with a cutoff frequency of 390 Hz.
 const INPUT_TIME_CONSTANT: f64 = 0.1e-6 * 4100.0;
 
 /// The time constant of the capacitor that rounds the signal sent to the recorder, in seconds: C97 (0.1 µF) with
-/// R48 (550 Ω) and the output of IC82 on one side, and R46 and R47 (5.1 kΩ and 33 Ω) on the other. It removes what is
-/// faster than about 2 kHz. The two resistors then divide the signal down to the level of a microphone, which a file
-/// does not keep.
+/// R48 (550 Ω) and the output of IC82 on one side, and R46 and R47 (5.1 kΩ and 33 Ω) on the other. This is a low-pass
+/// filter with a cutoff frequency of 2 kHz. The two resistors then divide the signal down to the level of a
+/// microphone, which a file does not keep.
 ///
 /// IC82 is a CMOS flip-flop supplied with 5 V (µPD4013C). Its output resistance is taken to be 400 Ω, as that of Texas
 /// Instruments typically gives or takes 1 mA for a drop of 0.4 V (CD4013B data sheet, SCHS023E, p. 6).
@@ -45,13 +45,13 @@ pub const OUTPUT_TIME_CONSTANT: f64 = 0.1e-6 * (950.0 * 5133.0 / (950.0 + 5133.0
 /// The share of the range of a file that a recording takes up when it is written.
 const AMPLITUDE: f64 = 0.5;
 
-/// Returns the voltage of the reference input of the comparator around the middle of the supply, for each state of its
-/// output (IC75, a µPC271C).
+/// Returns the voltages of the reference input of the comparator while its output is high and while it is low, relative
+/// to half the supply voltage (IC75, a µPC271C).
 ///
 /// The reference comes from a divider (R53, 330 Ω, then R55 and R56, 2.2 kΩ and 2.7 kΩ), into which the output feeds
-/// back through R54 (4.3 kΩ). The output either lets go of it or pulls it to the ground, which is taken to be 0 V.
-/// The reference is therefore about 81 mV above the middle while the output is high, and 92 mV below while it is low,
-/// which keeps a weak or noisy signal from changing the output.
+/// back through R54 (4.3 kΩ). The output is an open collector, whose low level is taken to be 0 V. The reference is
+/// therefore about 81 mV above the middle while the output is high, and 92 mV below while it is low. This hysteresis
+/// keeps a weak or noisy signal from changing the output.
 fn thresholds() -> (f64, f64) {
     const R53: f64 = 330.0;
     const R54: f64 = 4300.0;
@@ -188,8 +188,8 @@ impl Tape {
     /// level, up to [`MAX_LOAD_LEVEL`].
     ///
     /// The channels of the recording are mixed. The signal is clipped by the diodes, and a capacitor brings it to a
-    /// comparator, which tells whether it is above or below a reference that depends on its own output. The signal of
-    /// the tape is the output of that comparator, which is high while the recording is low.
+    /// comparator with hysteresis. The signal of the tape is the output of that comparator, which is high while the
+    /// recording is low.
     pub fn from_wav(file: &[u8], load_level: u8) -> Result<Self, WavError> {
         let chunks = chunks(file)?;
         let find = |id: &[u8]| chunks.iter().find(|(other, _)| *other == id).map(|(_, data)| *data);
@@ -235,8 +235,8 @@ impl Tape {
             let last_filtered = filtered;
             filtered = (filtered + input - last_input) * decay;
 
-            // The output of the comparator is high after an even number of edges, as the tape begins low and the
-            // comparator inverts.
+            // The output of the comparator is high after an odd number of edges, as the tape begins low. The comparator
+            // inverts, so its output falls once its input is above the reference.
             let is_output_high = intervals.len() % 2 == 0;
             let threshold = if is_output_high { high_threshold } else { low_threshold };
             let is_edge = if is_output_high { filtered > threshold } else { filtered < threshold };
