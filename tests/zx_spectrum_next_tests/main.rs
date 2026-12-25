@@ -126,8 +126,8 @@ fn zx_spectrum_next_int_skip(variant: Z80Variant, iff2_reading: &str, load_verdi
     assert!(allowed.ends_with("|OK |allows ISR  "), "{text}");
 }
 
-/// Z80BlockInstructionFlags: the flags of repeated block instructions when they are interrupted, as found by David Banks:
-/// <https://github.com/hoglet67/Z80Decoder/wiki/Undocumented-Flags#interrupted-block-instructions>
+/// Z80BlockInstructionFlags: the flags of repeated block instructions when they are interrupted, as found by David
+/// Banks: <https://github.com/hoglet67/Z80Decoder/wiki/Undocumented-Flags#interrupted-block-instructions>
 #[test]
 #[ignore]
 fn zx_spectrum_next_block_flags() {

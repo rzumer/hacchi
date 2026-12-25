@@ -744,7 +744,7 @@ use test_case::test_case;
 #[test_case(&[0xFA, 0x55, 0x55], 10; "JP M, nn")]
 #[test_case(&[0xFB], 4; "EI")]
 #[test_case(&[0xFC, 0x55, 0x55], 17; "CALL M, nn")]
-// 0xFD prefix
+// Instructions with an FD prefix take as long as those with a DD prefix, so they are not listed.
 #[test_case(&[0xFE, 0x55], 7; "CP n")]
 #[test_case(&[0xFF], 11; "RST 0x38")]
 // Edge cases

@@ -11,7 +11,7 @@ use std::{
 /// A Z80 CPU.
 ///
 /// It runs whole instructions with [`Self::step`], or a single edge of the clock with [`Self::clock_edge`], for a
-/// machine where it takes turns with something else. Both go through the same edges.
+/// machine that advances other components in between. Both go through the same edges.
 ///
 /// To stop between two edges, the future of the instruction has to be kept until the next one. It owns the [`Core`] in
 /// the meantime, so the registers are only available between two instructions. Accessing them while the CPU
@@ -19,7 +19,7 @@ use std::{
 ///
 /// The progress of a future cannot be saved. However, an instruction only depends on the state that the core has when
 /// it begins, and on what it receives at the end of each machine cycle, so these are kept. An instruction that begins
-/// again from the same state and receives the same things gets to the same point, which lets the state be saved between
+/// again from the same state and receives the same inputs gets to the same point, which lets the state be saved between
 /// any two edges.
 pub struct Z80 {
     // The core shares the pins and the bus interface. The CPU needs them on every clock edge, including while an
@@ -98,8 +98,9 @@ impl Z80 {
     /// Runs a single instruction or interrupt response to completion, or a reset from start to end if the RESET line is
     /// activated. The CPU must be between two instructions.
     ///
-    /// The given function is called after every clock edge, so that other devices can react to the outputs of the CPU and
-    /// drive its inputs, which are sampled on the following edges. At a minimum, it should respond to memory accesses.
+    /// The given function is called after every clock edge, so that other devices can react to the outputs of the CPU
+    /// and drive its inputs, which are sampled on the following edges. At a minimum, it should respond to memory
+    /// accesses.
     pub fn step(&mut self, mut on_clock_edge: impl FnMut(&PinSet)) {
         let core = self.core.as_mut().expect("the CPU should not be running an instruction");
         loop {
@@ -111,8 +112,9 @@ impl Z80 {
         }
     }
 
-    /// Goes through the next edge of the clock, which is a rising one at the beginning of an instruction. The rest of the
-    /// machine must then react to the outputs of the CPU, and drive the inputs that it samples on the following edge.
+    /// Goes through the next edge of the clock, which is a rising one at the beginning of an instruction. The rest of
+    /// the machine must then react to the outputs of the CPU, and drive the inputs that it samples on the following
+    /// edge.
     #[inline]
     pub fn clock_edge(&mut self) {
         if !self.is_running() {
@@ -166,8 +168,8 @@ impl<'de> serde::Deserialize<'de> for Z80 {
         let (core, received) = <(Core, Option<Vec<Received>>)>::deserialize(deserializer)?;
         let mut cpu = Self::new(core);
         if let Some(received) = received {
-            // The instruction leaves the pins alone, but it uses the bus interface to get to the same point. The machine
-            // cycle that was in progress is set aside in the meantime.
+            // The instruction leaves the pins alone, but it uses the bus interface to get to the same point. The
+            // machine cycle that was in progress is set aside in the meantime.
             let bus = BusInterface::clone(&cpu.bus);
             cpu.bus.reset();
             cpu.begin_instruction();

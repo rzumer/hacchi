@@ -37,6 +37,9 @@ impl EdgeTriggeredControlPin {
 }
 
 /// The set of functional pins used to interface with the Z80 CPU.
+///
+/// Control signals are `true` when they are active, which is a low level on the chip, and CLK is `true` when it is
+/// high. WAIT, INT, NMI, RESET and BUSRQ are inputs, whereas CLK is toggled by the CPU itself.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct PinSet {
@@ -59,8 +62,8 @@ pub struct PinSet {
     pub clk: ControlPin,
 }
 
-/// The levels of the outputs of the CPU at an edge of its clock, which circuits that react to the changes of these
-/// outputs compare with those of the previous edge.
+/// The outputs of the CPU at an edge of its clock, except for HALT. Active signals are `true`, as in [`PinSet`].
+/// Circuits that react to the changes of these outputs compare them with those of the previous edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Outputs {
@@ -76,12 +79,12 @@ pub struct Outputs {
 }
 
 impl Outputs {
-    /// Returns whether the CPU reads an I/O port: IORQ and RD.
+    /// Returns whether the CPU reads an I/O port.
     pub fn is_io_read(&self) -> bool {
         self.iorq && self.rd
     }
 
-    /// Returns whether the CPU writes an I/O port: IORQ and WR.
+    /// Returns whether the CPU writes an I/O port.
     pub fn is_io_write(&self) -> bool {
         self.iorq && self.wr
     }

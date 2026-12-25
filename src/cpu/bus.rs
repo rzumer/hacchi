@@ -88,15 +88,16 @@ const BUS_RELEASED: u8 = u8::MAX;
 
 /// Runs machine cycles on behalf of instructions.
 ///
-/// It is shared between the current operation of the CPU, which requests machine cycles, and the function that drives the
-/// CPU, which advances them and resumes the operation when [`BusInterface::clock_edge`] tells it to.
+/// It is shared between the current operation of the CPU, which requests machine cycles, and the function that drives
+/// the CPU, which advances them and resumes the operation when [`BusInterface::clock_edge`] tells it to.
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct BusInterface {
     cycle: Cell<MachineCycle>,
     /// Whether the machine cycle is in progress.
     is_busy: Cell<bool>,
-    /// The next clock edge of the machine cycle, starting from 0 for T1 ↑. WAIT states are not counted.
+    /// The next clock edge of the machine cycle, starting from 0 for T1 ↑. Automatic WAIT states are counted, but not
+    /// those that devices request.
     edge: Cell<u8>,
     /// The clock edge that completes the machine cycle, which is the falling edge of its last clock cycle.
     last_edge: Cell<u8>,
@@ -139,8 +140,8 @@ impl BusInterface {
         !matches!(self.reset_state.get(), ResetState::Inactive | ResetState::Pending(_))
     }
 
-    /// Requests a machine cycle of the given type and duration in clock cycles, excluding WAIT states.
-    /// It begins on the next clock edge, which must be a rising edge.
+    /// Requests a machine cycle of the given type and duration in clock cycles, excluding the WAIT states that devices
+    /// request. It begins on the next clock edge, which must be a rising edge.
     fn begin(&self, cycle: MachineCycle, clock_cycles: u8) {
         self.cycle.set(cycle);
         self.is_busy.set(true);
@@ -176,9 +177,10 @@ impl BusInterface {
     /// cycle later (US patent 4,486,827, fig. 11), which leaves enough time to refresh memory.
     ///
     /// The rest is not documented. It comes from simulations of the Visual 6502 project's netlist and of the model of
-    /// Nuked-MD-FPGA, which were both made from photographs of the die, and agree with each other. They imply that a
-    /// memory write cycle only takes place if it has reached T2 when the line is sampled, and that the CPU can be reset
-    /// while in a WAIT state.
+    /// Nuked-MD-FPGA, which were both made from photographs of the die, and agree with each other. However, they are
+    /// not fully independent, as the second one credits the simulator of the first. They imply that a memory write
+    /// cycle only takes place if it has reached T2 when the line is sampled, and that the CPU can be reset while in a
+    /// WAIT state.
     #[cold]
     fn advance_reset(&self, pins: &PinSet, is_rising_edge: bool) -> bool {
         use MachineCycle::*;
@@ -358,7 +360,8 @@ impl BusInterface {
     /// Returns whether it can proceed, as opposed to the bus being released.
     ///
     /// The BUSRQ line is sampled on every rising edge while the bus is released. When it is found to be inactive, the
-    /// BUSACK line is released on the following falling edge, and the machine cycle begins on the rising edge after that.
+    /// BUSACK line is released on the following falling edge, and the machine cycle begins on the rising edge after
+    /// that.
     ///
     /// Interrupts sampled at the end of an instruction are serviced once the bus is available again, while those
     /// requested in the meantime wait until the end of the next instruction. Zilog documents that maskable interrupts

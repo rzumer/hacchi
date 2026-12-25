@@ -42,20 +42,19 @@ pub enum Z80Variant {
     ST,
 }
 
-/// Represents the state of the flags register.
-/// During execution, flag assignment follows instruction execution and spills into the
-/// following opcode fetch cycle. When this overlaps with an SCF or CCF instruction, it
-/// affects the bit flags set by those instructions. Since we do not delay flag-setting
-/// due to the design complexity this would entail, we track the state of the flags register
-/// to determine whether to ignore flags when executing an SCF or CCF instructions.
+/// Whether the previous instruction set the flags, which the undocumented flags of SCF and CCF depend on.
+///
+/// In a simulation of the Visual 6502 project's netlist, instructions set the flags during the opcode fetch of the
+/// next one. Here, they set them immediately, so this state keeps track of when they did.
 #[derive(Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum FlagState {
-    /// Flags are assigned as part of an instruction, but have not yet been processed.
+    /// The current instruction set the flags.
     Assigned,
-    /// Flags were assigned a value in the previous instruction cycle and are being processed.
+    /// The previous instruction set the flags.
     Processing,
-    /// Flags were untouched in the last instruction cycle.
+    /// The previous instruction did not set the flags. POP AF and EX AF,AF' do not count as setting them, and DD and FD
+    /// prefixes count as instructions that do not.
     #[default]
     Stable,
 }
@@ -89,7 +88,10 @@ impl Core {
     /// Sets the registers to their state after the CPU is powered on.
     ///
     /// According to tests described in The Undocumented Z80 Documented, AF and SP are set to 0xFFFF, and the other
-    /// registers are undefined. As it suggests, set all of them to 0xFFFF.
+    /// registers are undefined. As it suggests, set all of them to 0xFFFF. This is also what was found on a Zilog Z80
+    /// with a [clean reset pulse]. A µPD780 had other values, but was only tested with the noisy one of a ZX Spectrum.
+    ///
+    /// [clean reset pulse]: https://worldofspectrum.org/forums/discussion/34574/
     pub fn power_on(&mut self) {
         use RegisterPairType::*;
 
@@ -103,7 +105,10 @@ impl Core {
     ///
     /// As documented by Zilog, this disables maskable interrupts, selects interrupt mode 0, clears the PC, I and R
     /// registers, and deactivates all outputs. Other registers are not affected: The Undocumented Z80 Documented states
-    /// that AF and SP are also set to 0xFFFF, but they are preserved in a simulation of the Visual 6502 project's netlist.
+    /// that AF and SP are also set to 0xFFFF, but they are preserved on a µPD780 and a Zilog Z80 with a [clean reset
+    /// pulse], and in a simulation of the Visual 6502 project's netlist.
+    ///
+    /// [clean reset pulse]: https://worldofspectrum.org/forums/discussion/34574/
     pub fn reset(&mut self) {
         self.reset_registers();
         self.bus.cancel_reset();
@@ -142,10 +147,11 @@ impl Core {
     async fn fetch_decode_instruction(&mut self) {
         use DecodingState::*;
 
+        // The responses to an NMI and to an interrupt in mode 2 do not decode any instruction, which leaves this NOP.
         self.instruction = Instruction::default();
 
-        // The bytes of the instruction fetched so far. The longest ones have an ED prefix and a 16-bit operand, along with
-        // a DD or FD prefix that has no effect.
+        // The bytes of the instruction fetched so far. The longest ones have an ED prefix and a 16-bit operand, along
+        // with a DD or FD prefix that has no effect.
         let mut bytes = [0; 5];
         let mut length = 0;
         // What the next byte stands for
@@ -167,7 +173,8 @@ impl Core {
                     let opcode = self.fetch_opcode().await;
 
                     if self.nmi_ack {
-                        // The NMI acknowledge cycle ignores whatever opcode was fetched and calls the NMI service routine.
+                        // The NMI acknowledge cycle ignores whatever opcode was fetched and calls the NMI service
+                        // routine.
                         self.call(Operand::DoubletImmediate(0x0066), None).await;
                         // Any NMI requested during the response is discarded. Devices can only request another one from
                         // the beginning of the next instruction, which is always executed before servicing it.
@@ -178,9 +185,12 @@ impl Core {
                     } else if self.int_ack {
                         match self.interrupt_mode {
                             0 | 1 => {
-                                // In interrupt modes 0 and 1, opcodes are provided by the interrupting device or overridden internally.
-                                // In mode 0, the acknowledge flag remains set until the instruction is fully decoded, as every opcode
-                                // byte is fetched with an acknowledge cycle, and PC is not incremented by operand fetches.
+                                // In interrupt modes 0 and 1, opcodes are provided by the interrupting device or
+                                // overridden internally. In mode 0, the acknowledge flag remains set until the
+                                // instruction is fully decoded, as every opcode byte is fetched with an acknowledge
+                                // cycle, and PC is not incremented by operand fetches:
+                                // https://github.com/redcode/Z80/wiki/Interrupts#mode-0
+                                // Zilog only documents an acknowledge cycle for the first byte (UM008011-0816, p. 184).
                             }
                             2 => {
                                 self.push(Operand::RegisterPairImplied(RegisterPairType::PC)).await;
@@ -217,8 +227,8 @@ impl Core {
                     opcode
                 }
                 IndexedDisplacement | IndexedBitwiseDisplacement => {
-                    // `RootDisplacement` is excluded, because the relative jumps in that table are conditional, so
-                    // their target address may not be computed at all.
+                    // `RootDisplacement` is excluded, because most relative jumps are conditional, so their target
+                    // address may not be computed at all.
                     let displacement = self.fetch_operand(None).await;
                     let index = match bytes[0] {
                         0xDD => RegisterPairType::IX,
@@ -368,8 +378,8 @@ impl Core {
         };
     }
 
-    /// Runs a single instruction or interrupt response, or a clock cycle of a reset. This function has to be resumed by the
-    /// [`BusInterface`].
+    /// Runs a single instruction or interrupt response, or a clock cycle of a reset. This function has to be resumed
+    /// whenever [`BusInterface::clock_edge`] returns `true`.
     ///
     /// The RESET line is sampled on every rising edge. Zilog requires it to be active for at least 3 clock cycles.
     /// Shorter pulses can have other effects, such as the [special reset], which are not emulated.
@@ -399,14 +409,14 @@ impl Core {
 
         // Interrupt requests are sampled on the rising edge of the last clock cycle of the instruction,
         // then IFF1 and HALT are cleared on its falling edge. Therefore, a pulse occurring on the NMI line
-        // on or after the falling edge is only accepted after the following instruction.
+        // after that rising edge is only accepted after the following instruction.
         if self.nmi || self.int {
             // Non-maskable interrupts have priority over maskable ones.
             // The NMI edge detection is only reset once the response is complete.
             self.nmi_ack = self.nmi;
             self.int_ack = !self.nmi_ack;
 
-            // Clear IFF1 and the HALT line. IFF2 is only cleared by maskable interrupts.
+            // Clear IFF1 and the HALT line. IFF2 is only cleared by maskable interrupts (UM008011-0816, table 1).
             // Some documentation states that IFF1 is copied to IFF2 when an NMI is accepted. If that were
             // the case, a nested NMI would clear IFF2, since IFF1 was already cleared by the first NMI.
             // However, tests described in The Undocumented Z80 Documented show that IFF2 remains set.
