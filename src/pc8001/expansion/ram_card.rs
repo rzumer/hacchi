@@ -22,17 +22,18 @@
 //! PC-8012, two flip-flops of a 74LS74 keep them on the PC-8012-02. A reset leaves reads off and writes on, so that
 //! writes to 0000-7FFF land in every bank at once, and reads come from ROM.
 //!
-//! While a card can be read, it drives ROMKILL, which turns the four ROM sockets of the PC-8001 off through ROMDS0-3,
-//! and answers the reads of 0000-7FFF itself. No source shows how the backplane turns that signal of its slots into
-//! those of the bus, which is the only way that the ROM can stay silent (UM p. 13-15 gives ROMKILL as a slot signal).
+//! While a card can be read, it drives ROMKILL and answers the reads of 0000-7FFF itself. ROMKILL is a signal of the
+//! slots (UM pp. 13-15 and 13-16), which the expansion bus of the PC-8001 does not have. It disables all the ROM in a
+//! PC-8012 or a PC-8013 according to Enri's page on the PC-8001, so these units are taken to drive ROMDS0-3 while it is
+//! active. No source shows the circuit.
 //!
 //! The following is assumed of the PC-8801-02:
 //! - It only answers reads while port E3 selects it, as port E2 gives the state of the selected bank (TK2 p. 29). The
 //!   PC-8801MA and the PC-8801MH, which have such RAM built in, give FF on both ports when port E3 selects a bank that
 //!   is not there (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/173>,
 //!   <http://www.ceres.dti.ne.jp/tsutsui/PC8801-EXTRAM.html>).
-//! - Port E3 gives the bits that were written to it, and 1 on the upper ones, as on the PC-8801MA. A photograph of the
-//!   card (UM p. 12-5) shows a 74LS175, whose 4 flip-flops can only keep the lower ones.
+//! - Port E3, which can be read (TK2 p. 28), has 1 on its upper bits, as on the PC-8801MA. A photograph of the card (UM
+//!   p. 12-5) shows a 74LS175, whose 4 flip-flops can only keep the lower ones.
 //! - A reset leaves it in the state of a PC-8012-02 in bank 0, which its first bank can be used like (TK2 p. 29). The
 //!   74LS175 has a clear input, and the card has a 74LS74 like the PC-8012-02.
 
@@ -43,8 +44,7 @@ const BANK_SIZE: usize = 0x8000;
 /// The port that lets the banks be read and written, and the one that selects the bank of a PC-8801-02.
 const ACCESS_PORT: u8 = 0xE2;
 const SELECTION_PORT: u8 = 0xE3;
-/// The number of banks that port E2 selects, that of a PC-8801-02, and that of the PC-8801-02 cards that port E3
-/// selects.
+/// The number of banks that port E2 selects. A PC-8801-02 has as many banks, and port E3 selects among as many cards.
 pub const BANKS: u8 = 4;
 
 /// A RAM card, with its jumpers.

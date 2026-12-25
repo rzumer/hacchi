@@ -73,7 +73,7 @@ fn nrfd_flip_flop() {
     assert_eq!(ATN, read(&[SETUP, enable(0x02), out(CONTROL_OUTPUT, ATN)]));
 }
 
-/// ATN and SRQ ask for an interrupt each time that they become active, with vectors 00 and 02, if port DE enables it at
+/// ATN and SRQ request an interrupt each time that they become active, with vectors 00 and 02, if port DE enables it at
 /// that time. The program writes the given values to the ports in turn, and counts each interrupt.
 #[test_case(&[(INTERRUPT_ENABLE, 0x03), (CONTROL_OUTPUT, ATN)], [1, 0]; "ATN")]
 #[test_case(&[(INTERRUPT_ENABLE, 0x03), (CONTROL_OUTPUT, SRQ)], [0, 1]; "SRQ")]

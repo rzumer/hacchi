@@ -1,4 +1,4 @@
-//! Tests of the memory map, of the I/O ports, and of the reset button.
+//! Tests of the memory map, of the I/O ports, of the serial links, of the expansion units and of the reset button.
 
 use super::mk2::MK2;
 use super::*;
@@ -27,8 +27,8 @@ fn registers(machine: &Pc8001) -> [u8; 3] {
         .map(|register| machine.cpu().registers[register])
 }
 
-/// The lower half of the memory map is reserved to ROM sockets, which can be empty. So are the RAM sockets of the third
-/// quarter, which leaves the last one.
+/// The lower half of the memory map belongs to ROM sockets, which can be empty, and the third quarter to RAM sockets,
+/// which can be empty as well. The last quarter always has RAM.
 #[test]
 fn memory_map() {
     let mut machine = machine(&[
@@ -91,7 +91,8 @@ fn printer_strobe(configuration: impl Into<Model>, expected: u8) {
     assert_eq!(expected, run(&mut machine));
 }
 
-/// The DSR input of the USART is active when nothing is connected to the serial interface, and its transmitter is empty.
+/// The DSR input of the USART is active when nothing is connected to the serial interface, and its transmitter is
+/// empty.
 #[test]
 fn usart_status() {
     assert_eq!(0b1000_0101, run(&mut machine(&[0xDB, 0x21, HALT])));
@@ -163,7 +164,7 @@ fn printer() {
 
     let mut machine = machine(&program);
     machine.connect_printer(Pc8023::new(Default::default()));
-    // Bit 5 tells the vertical retrace, which comes and goes in the meantime.
+    // Bit 5 follows the vertical retrace, which comes and goes in the meantime.
     let last = run(&mut machine);
     let statuses = [machine.peek(0xC000), machine.peek(0xC001), last].map(|status| status & !0x20);
     assert_eq!([0b1100_1111, 0b1100_1100, 0b1100_1100], statuses);
@@ -428,8 +429,8 @@ fn link_program(data_port: u8, control_port: u8) -> Vec<u8> {
     .concat()
 }
 
-/// Runs a program from [`link_program`] while a link sends 00 and FF to the machine. Returns the time for which the link
-/// has kept the data line of the machine spacing, in CPU clock cycles.
+/// Runs a program from [`link_program`] while a link sends 00 and FF to the machine. Returns the time for which the
+/// link has kept the data line of the machine spacing, in CPU clock cycles.
 fn run_link(machine: &mut Pc8001, mut link: impl FnMut(&mut Pc8001) -> &mut Link) -> u64 {
     link(machine).send(&[0x00, 0xFF]);
     let mut spacing_cycles = 0;
@@ -499,8 +500,8 @@ fn pause_program(data_port: u8, control_port: u8, pause_command: u8) -> Vec<u8> 
     .concat()
 }
 
-/// Runs a program from [`pause_program`] while a link sends two bytes to the machine, which only receives the second one
-/// after the pause.
+/// Runs a program from [`pause_program`] while a link sends two bytes to the machine, which only receives the second
+/// one after the pause.
 fn run_pause(machine: &mut Pc8001, mut link: impl FnMut(&mut Pc8001) -> &mut Link) {
     link(machine).send(b"AB");
     while !machine.cpu().pins.halt.get() {
@@ -701,8 +702,9 @@ fn no_expansion_ports() {
     assert_eq!(0xFF, run(&mut machine(&program)));
 }
 
-/// A PC-8012-02 takes the writes to 0000-7FFF after a reset, and answers the reads once port E2 selects its bank,
-/// where it reads 0 on its bit. A program that copies itself into it keeps running when it replaces the ROM.
+/// A PC-8012-02 takes the writes to 0000-7FFF after a reset, and answers the reads once port E2 selects its bank. Port
+/// E2 then reads 0 on the bit of this bank. A program that copies itself into the card keeps running when the card
+/// replaces the ROM.
 #[test]
 fn pc8012_ram_card() {
     #[rustfmt::skip]
@@ -815,7 +817,7 @@ pub fn read_ram_banks(configuration: impl Into<Model>) -> Vec<u8> {
     (0xD000..0xD017).map(|address| machine.peek(address)).collect()
 }
 
-/// A PC-8801-02 has 4 banks, which port E3 selects along with the number of the card, and port E2 lets them be read and
+/// A PC-8801-02 has 4 banks. Port E3 selects one, along with the number of the card, and port E2 lets it be read and
 /// written. A PC-8012-02 in bank 1 keeps its contents apart, and port E2 gives its state and that of the selected card.
 /// When port E3 selects a card that is not there, the ROM is read, which holds 00, and port E3 gives FF.
 #[test]
@@ -894,7 +896,7 @@ fn pc8011_proms() {
 const PROM: [u8; 3] = [0x3E, 0xA5, HALT];
 
 /// Runs the machine with the given PROM in an expansion unit, and with a program that loads 5A into A in the first ROM
-/// of the PC-8001. Returns the value in A after a power-up, which has to be the same after a reset.
+/// of the PC-8001. Returns the value in A after power-on, which has to be the same after a reset.
 fn run_after_reset(expansion: Expansion, prom: &[u8]) -> u8 {
     let mut rom = [0; ROM_SIZE];
     rom[..3].copy_from_slice(&[0x3E, 0x5A, HALT]);
@@ -915,7 +917,7 @@ fn run_after_reset(expansion: Expansion, prom: &[u8]) -> u8 {
     value
 }
 
-/// A power-up and a reset give a PC-8011 the memory mode that it is set to.
+/// Power-on and a reset give a PC-8011 the memory mode that it is set to.
 #[test]
 fn pc8011_reset_modes() {
     let modes = [
@@ -929,7 +931,7 @@ fn pc8011_reset_modes() {
     }
 }
 
-/// A power-up and a reset enable the PROM of a PC-8012 or of a PC-8013 if it has one.
+/// Power-on and a reset enable the PROM of a PC-8012 or of a PC-8013 if it has one.
 #[test]
 fn pc8012_prom_after_reset() {
     let pc8012 = Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] };
@@ -1034,10 +1036,10 @@ fn pc8013_card_over_prom() {
     assert_eq!([0xA5, 0x11], registers(&machine)[..2]);
 }
 
-/// Returns a program that counts the interrupts of a controller at C100, in mode 2 with its vector table at C000, after
-/// the given setup and after writing FF to port E4 and the given mask to port E6, and the address of the loop in which
-/// it then waits. The handler writes the given status to port E4, as N-BASIC's handlers restore the level that they
-/// interrupted.
+/// Returns a program that counts the interrupts of a controller at C100, and the address of the loop in which it waits
+/// for them. After the given setup, it sets interrupt mode 2 with a vector table at C000, and writes FF to port E4 and
+/// the given mask to port E6. The handler writes the given status to port E4, as N-BASIC's handlers restore the level
+/// that they interrupted.
 pub fn interrupt_counter(setup: &[u8], vector: u8, mask: u8, status: u8) -> (Vec<u8>, u16) {
     const HANDLER: u16 = 0x0080;
     let mut program = vec![0xF3]; // DI
@@ -1123,8 +1125,8 @@ fn real_time_interrupt(
 }
 
 /// A write to port E4 that accepts a pending request gives an interrupt after the next instruction. The write starts
-/// after the rising edge of T2, so the 8214 activates INT from TW to T3, and the CPU samples its INT input at the end of
-/// this pulse, when the µPB8212 has yet to ask for the interrupt.
+/// after the rising edge of T2, so the 8214 activates INT from TW to T3, and the CPU samples its INT input at the end
+/// of this pulse, when the µPB8212 has yet to request the interrupt.
 #[test_case(PC8011, 0x04; "PC-8011")]
 #[test_case(Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] }, 0x00; "PC-8012")]
 fn accepted_pending_interrupt(expansion: Expansion, vector: u8) {

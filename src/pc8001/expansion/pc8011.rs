@@ -1,7 +1,7 @@
-//! The PC-8011, NEC's first expansion unit. Its catalogue (Cat. No. J74005) and its reference manual (PC-8011B
-//! Expansion Unit Reference Manual) list its contents: the port for a mini disk unit, an area of 8 KB for 2716
-//! PROMs, sockets for 32 KB of RAM, two serial ports, parallel ports, an IEEE-488
-//! interface and an interrupt controller with a real-time interrupt.
+//! The PC-8011, an expansion unit with built-in interfaces. Its catalog (Cat. No. J74005) and its reference manual
+//! (PC-8011B Expansion Unit Reference Manual) list its contents: the port for a mini disk unit, an area of 8 KB for
+//! 2716 PROMs, sockets for 32 KB of RAM, two serial ports, parallel ports, an IEEE-488 interface and an interrupt
+//! controller with a real-time interrupt.
 //!
 //! Its memory replaces that of the PC-8001 in one of four modes (pp. 2-1 to 2-3):
 //! - Mode 0 leaves the memory of the PC-8001 as it is.
@@ -11,9 +11,9 @@
 //!
 //! The RAM takes the writes to 0000-7FFF in every mode (note on p. 2-2; 月刊マイコン, June 1981, p. 127). An OUT to
 //! port E0, E1, E2 or E3 selects mode 0, 1, 2 or 3, whatever its data. The two switches of SW1, on the front of the
-//! unit, choose the mode that a power-up or a reset gives ([`ResetMode`]).
+//! unit, choose the mode at power-on and after a reset ([`ResetMode`]).
 //!
-//! The Japanese unit comes without RAM, and takes up to 32 KB of it from the PC-8006 (catalogue), a memory pack of
+//! The Japanese unit comes without RAM, and takes up to 32 KB of it from the PC-8006 (catalog), a memory pack of
 //! eight µPD416 for 16 KB that the PC-8001 takes as well. The exported PC-8011B of the manual has the 32 KB (p. 1-1).
 //! A single pack is taken to be at 0000-3FFF, as nothing says where it is.
 //!
@@ -25,24 +25,25 @@
 //! The serial and parallel ports are those of the manual (chapters 3 and 4):
 //! - Two µPD8251C, at ports C0 and C1 for the first channel and C2 and C3 for the second, which 月刊マイコン shows
 //!   decoded from the whole lower byte (June 1981, p. 82, figure 1). Switch SW2 gives each channel a clock for
-//!   transmission and reception at one of 5 rates, 4800 to 300 baud with a factor of 16 (tables 3-3 and 3-4). The
-//!   first is the frequency of SCLOCK, 76.8 kHz, and the others are taken to come from a binary counter of its
-//!   periods. The connector has TxD, RxD, RTS, CTS, DSR and DTR (MICOM, p. 82, table 1), and no clock, so that only
-//!   the asynchronous mode is of use.
-//! - RxRDY of each channel asks for an interrupt on levels 4 and 5, for as long as it is active: N-BASIC's handlers do
-//!   nothing else than read the data to clear the request. A reset of the PC-8001 is taken to reset the chips, though
-//!   N-BASIC does not program them until a program asks (p. 3-4).
+//!   transmission and reception at one of 5 rates, 4800 to 300 baud with a factor of 16 (tables 3-3 and 3-4). The clock
+//!   for 4800 baud has the frequency of SCLOCK, 76.8 kHz, and the others are taken to come from a binary counter of its
+//!   periods. The connector has TxD, RxD, RTS, CTS, DSR and DTR (月刊マイコン, p. 82, table 1), and no clock, so that
+//!   only the asynchronous mode is of use.
+//! - RxRDY of each channel requests an interrupt on levels 4 and 5 for as long as it is active, as on the PC-8801
+//!   (川村清, PC-8801 N88-BASIC 解析マニュアル, 1982, p. 245). The handlers of the manual only read the data to clear
+//!   the request (pp. 7-6 to 7-8). A reset of the PC-8001 is taken to reset the chips. N-BASIC only programs them with
+//!   its INIT statement (p. 3-6).
 //! - The channels have the levels of RS-232C (table 3-2). While nothing is connected, RxD is taken to be low, which is
-//!   idle, and CTS and DSR high, as the resistors at the receivers of the PC-8801 set them (川村清, PC-8801 N88-BASIC
-//!   解析マニュアル, 1982, p. 248).
+//!   idle, and CTS and DSR high, as the resistors at the receivers of the PC-8801 set them (川村清, p. 248).
 //! - Port B0 reads 8 inputs, and port B1 writes 8 outputs. Port B2 reads 4 inputs on bits 0 to 3, and the others are
 //!   taken to read high, as nothing is said to drive them. Port B3 writes 4 outputs from bits 0 to 3, inverted, and a
 //!   reset sets them all high (pp. 4-2 to 4-4).
-//! - Lines 9 and 8 of the parallel connector ask for interrupts on levels 6 and 7 (table 7-1).
+//! - Lines 9 and 8 of the parallel connector request interrupts on levels 6 and 7 (table 7-1).
 //!
 //! [`super::ieee488`] describes the IEEE-488 interface, and [`super::interrupts`] the interrupt controller with the
-//! real-time interrupt. The unit grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック,
-//! p. 198). No schematic of it was found, so the 8255 of the disk port is taken to be selected as in the PC-8033.
+//! real-time interrupt. The port for a disk unit is the circuit of the PC-8033 (月刊マイコン, May 1981, p. 127; see
+//! [`super::pc8033`]). It grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック,
+//! p. 198).
 
 use super::ieee488::{Ieee488, Ieee488Switches};
 use super::interrupts::InterruptController;
@@ -72,7 +73,7 @@ pub struct ParallelInputs {
     pub data: u8,
     /// IN0 to IN3, in bits 0 to 3, which port B2 reads.
     pub inputs: u8,
-    /// Whether /INT8 and /INT9 are active, which ask for interrupts.
+    /// Whether /INT8 and /INT9 are active, which request interrupts.
     pub int8: bool,
     pub int9: bool,
 }
@@ -128,7 +129,7 @@ impl SerialChannel {
         self.update_modem_inputs();
     }
 
-    /// Updates the CTS and DSR inputs of the USART from the lines of the connector, whose drivers invert them, as on
+    /// Updates the CTS and DSR inputs of the USART from the lines of the connector, whose receivers invert them, as on
     /// the serial connector of the PC-8001.
     fn update_modem_inputs(&mut self) {
         let inputs = self.connector.inputs();
@@ -159,10 +160,11 @@ impl SerialChannel {
     }
 }
 
-/// The memory modes that DIP switch SW1 can choose for a power-up or a reset (table 2-1). It has no effect until then.
+/// The memory modes that DIP switch SW1 can choose for power-on and for a reset (p. 2-3, table 2-1). SW1 has no effect
+/// until then.
 ///
-/// It holds two small switches, both on for mode 0 and both off for mode 3. Mode 1 is taken to be with 1 off and 2 on,
-/// since the opposite setting gives it after a reset, but leaves the mode after a power-up undefined.
+/// Its two switches are both on for mode 0, and both off for mode 3. Switch 1 is off and switch 2 on for mode 1. The
+/// opposite setting also gives mode 1 after a reset, but it is left out, as the mode is undefined at power-on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum ResetMode {
@@ -247,8 +249,8 @@ pub struct Pc8011 {
 }
 
 impl Pc8011 {
-    /// Returns a unit with the given memory mode after a power-up or a reset, and number of PC-8006 memory packs, up to
-    /// [`MAX_MEMORY_PACKS`].
+    /// Returns a unit with the given memory mode at power-on and after a reset, and the given number of PC-8006 memory
+    /// packs, up to [`MAX_MEMORY_PACKS`].
     pub(super) fn new(reset_mode: ResetMode, memory_packs: usize) -> Self {
         assert!(memory_packs <= MAX_MEMORY_PACKS, "a PC-8011 takes two memory packs");
         Self {

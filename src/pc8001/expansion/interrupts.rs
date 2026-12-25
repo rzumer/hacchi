@@ -1,39 +1,44 @@
-//! The interrupt controller of NEC's expansion units, around one or two µPB8214, with the real-time interrupt.
+//! The interrupt controller of NEC's expansion units, around one or two µPB8214, with the real-time interrupt. It also
+//! stands for the gate array that controls the interrupts of the PC-8001mkII (see [`crate::pc8001::mk2`]).
 //!
-//! What NEC documents (PC-8011B Expansion Unit Reference Manual, chapter 7, and 月刊マイコン, June 1981, pp. 122-123):
+//! The PC-8011B Expansion Unit Reference Manual (chapter 7) and 月刊マイコン (June 1981, pp. 122-123) document the
+//! following:
 //! - The PC-8011 has two µPB8214, the first at port E4 and the second at port E5, which together handle 16 levels.
 //!   Level 0 of the first is the highest, and the ENLG output of the first enables the second through its ETLG input.
 //!   The PC-8012 and PC-8013 have one.
 //! - An OUT to the port of a chip writes its current status from bits 0 to 3 of the data, which go to B0 to B2 and
 //!   SGS. Writing level n stops the levels from n down, and FF accepts all of them.
-//! - The levels of the first chip of the PC-8011 are those of the IEEE-488 interface (0 and 1), the real-time
-//!   interrupt (2), the two serial channels (4 and 5), and lines 9 and 8 of the parallel connector (6 and 7). Those of
-//!   the second chip are lines 7 to 0 of the extended I/O bus. The CPU runs in mode 2, and the vector is twice the
-//!   level, plus 10 for the second chip.
+//! - The levels of the first chip of the PC-8011 are those of the IEEE-488 interface (0 and 1), the real-time interrupt
+//!   (2), the two serial channels (4 and 5), and lines 9 and 8 of the parallel connector (6 and 7). Those of the second
+//!   chip are lines 7 to 0 of the extended I/O bus. The CPU runs in mode 2. The vectors of the first chip are twice the
+//!   level, from 00 to 0E, and those of the second one follow, from 10 to 1E.
 //! - The real-time interrupt divides SCLOCK, 76.8 kHz, by 128, to 600 Hz. An OUT to port E6 with bit 0 set enables
 //!   it, and with bit 0 clear disables it.
 //!
 //! The pages of the manual with the logic of the controller and of the real-time interrupt are missing from the only
-//! known scan, so the rest follows the circuits that Intel gives for the 8214 (8080 Microcomputer Systems User's
-//! Manual, September 1975, pp. 5-157 to 5-159), which the documented behavior requires:
-//! - The 8214 asks for an interrupt for a single clock period, so a µPB8212 latches the level, from A0 to A2 on data
-//!   bits 1 to 3, and asks the CPU for an interrupt until the acknowledge cycle reads it. Bit 4 is the ENLG output of
-//!   the first chip, which is only high when the second one has the interrupt. A reset clears its request. MAME
-//!   describes the PC-8001mkII the same way ("a µPB8212 too, with DI2-DI4 connected to 8214 A0-A2").
-//! - The chips share their INT line, as the data sheet describes, so an interrupt from either disables both until
-//!   their current status is written. N-BASIC only writes that of the first, so a program that takes the interrupts
-//!   of the second chip writes its port as well.
+//! known scan. The units are taken to work like the first PC-8801, which has the same chips at the same ports (川村清,
+//! PC-8801 N88-BASIC 解析マニュアル, 1982, pp. 244-248), with two µPB8214 connected like those of Intel's controller
+//! for 16 levels (8080 Microcomputer Systems User's Manual, September 1975, p. 5-158):
+//! - The µPB8214 activates INT for a single clock period, so a µPB8212 latches the level, from A0 to A2 on data bits 1
+//!   to 3, and requests an interrupt from the CPU until the interrupt acknowledge cycle reads it. Bit 4 is the ENLG
+//!   output of the first chip, which is only high when the second one has the interrupt, and the other bits are 0. A
+//!   reset clears the request of the µPB8212.
+//! - The chips share their INT line (月刊マイコン, p. 122, figure 2), so an interrupt from either disables both until
+//!   their current status is written, as the data sheet in the manual describes (p. C-6). N-BASIC only writes that of
+//!   the first, so a program that takes the interrupts of the second chip has to write its port as well.
 //! - CLK is the clock of the CPU, INTE is always high, and ELR always active.
-//! - The real-time interrupt sets a flip-flop every 128 periods of SCLOCK, which the acknowledge of its level clears,
-//!   as NEC has external devices do for their requests (figure 7-2). Without it, a request that is still there once
-//!   the handler writes the current status again would be taken again. Disabling the interrupt clears the
-//!   flip-flop, and a reset disables it, as 月刊マイコン describes it as off until a program enables it.
+//! - The real-time interrupt sets a flip-flop every 128 periods of SCLOCK, which the interrupt acknowledge cycle of its
+//!   level clears, as the manual has external devices do for their requests (figure 7-2). Without it, a request that is
+//!   still there once the handler writes the current status again would be taken again. The flip-flop also stays clear
+//!   while the interrupt is disabled, as it is after a reset. The counter is never reset.
+//! - Port E6 takes its data at the end of a write. 月刊マイコン asks programs to disable the interrupts of the µPB8214
+//!   before they disable the real-time interrupt, but leaves out the reason (p. 124).
 //!
 //! The PC-8012 and PC-8013 have jumpers. CN1 puts the chip at port E4 or E5 (月刊マイコン, pp. 122 and 127). According
 //! to Enri, CN3 gives level 0 to line 7 of the slots or to the real-time interrupt, and CN5 gives the vectors of the
 //! first or of the second chip of the PC-8011. They are taken to be at E4, the real-time interrupt, and the first.
-//! N-BASIC only writes to port E4, and the magazine asks for it to run its program on a PC-8012 (p. 124). CN3 and CN5
-//! are set that way on the board of a PC-8012A (see [`super::pc8012`]).
+//! N-BASIC only writes to port E4, and the program of the magazine for a PC-8012 uses this port, with the real-time
+//! interrupt on level 0 (p. 124). CN3 and CN5 are set that way on the board of a PC-8012A (see [`super::pc8012`]).
 
 use super::BusOutputs;
 use crate::pic::{Inputs, I8214};
@@ -52,10 +57,10 @@ pub struct InterruptController {
     second: Option<I8214>,
     /// The level of the real-time interrupt on the first chip, 0 for the highest.
     timer_level: u8,
-    /// The data of the µPB8212 and whether it asks the CPU for an interrupt.
+    /// The data of the µPB8212 and whether it requests an interrupt.
     vector: u8,
     is_requesting: bool,
-    /// The vector that the µPB8212 drives during the acknowledge cycle that is under way, if it has one.
+    /// The vector that the µPB8212 drives during the interrupt acknowledge cycle under way, if it has one.
     acknowledged: Option<u8>,
     /// Whether the INT line of the chips was active after the previous edge.
     was_interrupting: bool,
@@ -85,7 +90,7 @@ impl InterruptController {
 
     /// Updates the controller after an edge of the clock, given the requests of the other parts of the unit to the
     /// first chip, bit n for level n. Returns the vector that it drives on the data bus during an interrupt acknowledge
-    /// cycle, if any, and whether it asks the CPU for an interrupt.
+    /// cycle, if any, and whether it requests an interrupt.
     pub fn clock_edge(
         &mut self,
         bus: &BusOutputs,
@@ -106,7 +111,7 @@ impl InterruptController {
             self.is_timer_requesting |= self.is_timer_enabled && self.timer_count == 0;
         }
 
-        // The acknowledge cycle reads the vector, which clears the request of the µPB8212, and that of the
+        // The interrupt acknowledge cycle reads the vector, which clears the request of the µPB8212, and that of the
         // real-time interrupt if it is the one that is taken.
         if !(bus.cpu.iorq && bus.cpu.m1) {
             self.acknowledged = None;
@@ -124,6 +129,8 @@ impl InterruptController {
         }
         let levels = levels | u8::from(self.is_timer_requesting) << self.timer_level;
         let is_writing = bus.cpu.is_io_write();
+        // While nothing requests an interrupt and no port is written, only the clock of the chips changes, which is
+        // done above. This is the case on most edges.
         let is_idle = levels == 0
             && !is_writing
             && !self.was_interrupting
@@ -155,7 +162,7 @@ impl InterruptController {
             });
             vector = u8::from(first.enlg) << 4 | (first.level & second.level) << 1;
         }
-        // The latch follows its inputs while INT is active, and asks for an interrupt once it ends.
+        // The latch follows its inputs while INT is active, and requests an interrupt once it ends.
         if is_interrupting {
             self.vector = vector;
         } else if self.was_interrupting {
@@ -178,7 +185,7 @@ mod tests {
         let mut controller = InterruptController::new(1, 0);
         let mut previous = BusOutputs::default();
         // Goes through a period of SCLOCK, which only lasts for one of the CPU clock here, while the CPU writes to the
-        // given port, if any. Returns whether the controller asks for an interrupt.
+        // given port, if any. Returns whether the controller requests an interrupt.
         let mut run = |write: Option<(u8, u8)>| {
             let (address, data) = write.unwrap_or_default();
             let is_active = write.is_some();
