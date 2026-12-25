@@ -788,7 +788,7 @@ impl Crt {
     }
 
     /// Replaces the picture that the tube displays, whose colors are the voltages of the guns.
-    pub fn set_picture(&self, picture: &ColorImage) {
+    pub fn set_picture(&self, picture: Arc<ColorImage>) {
         if let Ok(renderer) = &self.renderer {
             renderer.lock().unwrap().set_picture(picture);
         }
@@ -972,10 +972,8 @@ mod tests {
     fn shaders() {
         let state = create_state();
         let mut renderer = Renderer::new(&state, Monitor::WIDTH, Monitor::HEIGHT).unwrap();
-        renderer.set_picture(&ColorImage::filled(
-            [Monitor::WIDTH, Monitor::HEIGHT],
-            egui::Color32::WHITE,
-        ));
+        let size = [Monitor::WIDTH, Monitor::HEIGHT];
+        renderer.set_picture(Arc::new(ColorImage::filled(size, egui::Color32::WHITE)));
         let window = ScreenDescriptor { size_in_pixels: [800, 600], pixels_per_point: 1.0 };
         let area = Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(720.0, 540.0));
         for model in Model::ALL {
