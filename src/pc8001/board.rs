@@ -399,9 +399,10 @@ impl Board {
         if self.elapsed_edges == self.next_serial_edge {
             // The signal that the recorder receives may change.
             self.update_recorder();
-            let divider = Divider::value(self.elapsed_edges / 2);
+            let time = self.elapsed_edges / 2;
+            let divider = Divider::value(time);
             self.next_serial_edge += self.serial_durations[(divider & 1) as usize];
-            self.serial.set_divider(divider);
+            self.serial.set_divider(divider, time);
         }
     }
 
@@ -419,7 +420,7 @@ impl Board {
         let is_speaker_on = match recorder.advance(cycles, is_motor_on, output) {
             Some((input, time)) => {
                 self.next_tape_edge = self.elapsed_edges + 2 * time;
-                self.serial.set_tape_input(input);
+                self.serial.set_tape_input(input, self.elapsed_edges / 2);
                 input
             }
             // The data recorders of NEC are heard both while loading and while saving (データレコーダ PC-DR330、PC-DR311).
@@ -562,7 +563,7 @@ impl Board {
                 self.settings = data;
                 // The recorder is updated both before and after, as its motor may stop or start.
                 self.update_recorder();
-                self.serial.set_settings(data);
+                self.serial.set_settings(data, self.elapsed_edges / 2);
                 self.update_recorder();
                 self.update_video();
             }

@@ -308,6 +308,22 @@ fn tape_signal() {
     }
 }
 
+/// Each edge of the tape holds the counter that measures the next interval in reset for 7 clock cycles. If the counter
+/// misses an edge of its clock, which has a period of 52 cycles, an interval of 24 periods is still a short one, which
+/// sets bit 2 of port 40.
+#[test]
+fn tape_interval_reset() {
+    let program = [&out(0x30, 0x08)[..], &WAIT, &[0xDB, 0x40, HALT]].concat(); // IN A, (0x40)
+    let is_short = |phase: &u64| {
+        let mut machine = machine(&program);
+        let mut recorder = Recorder::new(Tape::from_intervals(vec![52 + phase, 24 * 52, 100_000]));
+        recorder.set_mode(Mode::Play);
+        machine.connect_recorder(recorder);
+        run(&mut machine) & 0x04 != 0
+    };
+    assert_eq!(7, (0..52).filter(is_short).count());
+}
+
 /// The cassette interface does not take the end of the signal for an edge when the motor stops. The only edge of this
 /// tape ends a long interval, which clears bit 2 of port 40. Another one would end a short interval, and set the bit.
 #[test]

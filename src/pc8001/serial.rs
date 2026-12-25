@@ -33,6 +33,11 @@ mod divider {
     pub const TONE: u32 = 6;
 }
 
+/// The number of clock cycles for which an edge of the cassette signal holds the counter of the demodulator in reset.
+/// A delay of 11 kΩ and 220 pF makes this pulse (IC76, R59 and C108; R47 and C79 on the PC-8001mkII), which lasts for
+/// 1.7 µs if the gate switches at half the supply voltage.
+const RESET_DURATION: u64 = 7;
+
 /// A rate of the cassette interface.
 #[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -132,6 +137,8 @@ pub(super) struct SerialInterface {
     comparator_output: bool,
     /// The counter that measures the time since the last edge of the comparator, in periods of 76.8 kHz (IC77).
     interval: u8,
+    /// The clock cycle until which this edge holds the counter in reset.
+    reset_end: u64,
     /// Whether this time has reached 24 periods, or 312.5 µs (IC83, pin 1). The tone of 2400 Hz has an edge every
     /// 208 µs, and that of 1200 Hz every 417 µs.
     is_interval_long: bool,
@@ -165,6 +172,7 @@ impl SerialInterface {
             tape_input: false,
             comparator_output: false,
             interval: 0,
+            reset_end: 0,
             is_interval_long: false,
             is_mark: true,
             connector: Connector { lines, link: None },
@@ -209,8 +217,8 @@ impl SerialInterface {
         outputs
     }
 
-    /// Applies the bits of port 30 that control the interface.
-    pub fn set_settings(&mut self, settings: u8) {
+    /// Applies the bits of port 30 that control the interface, at the given clock cycle.
+    pub fn set_settings(&mut self, settings: u8, time: u64) {
         self.is_carrier_inhibited = settings & 1 << 2 != 0;
         self.is_motor_on = settings & 1 << 3 != 0;
 
@@ -224,11 +232,11 @@ impl SerialInterface {
         };
         self.update_clocks(clocks);
         self.update_modem_inputs();
-        self.update_comparator();
+        self.update_comparator(time);
     }
 
-    /// Advances the divider that makes the clocks of the interface to the given value (IC87).
-    pub fn set_divider(&mut self, value: u64) {
+    /// Advances the divider that makes the clocks of the interface to the given value (IC87), at the given clock cycle.
+    pub fn set_divider(&mut self, value: u64, time: u64) {
         // An output only changes when those below it go back to 0. It rises if it is then set.
         let edge = |bit: u32| (value.trailing_zeros() >= bit).then_some(value >> bit & 1 != 0);
 
@@ -244,10 +252,10 @@ impl SerialInterface {
         }
         if let Some(is_rising) = edge(divider::TONE) {
             self.modulate(is_rising, was_marking);
-            self.update_comparator();
+            self.update_comparator(time);
         }
 
-        if edge(divider::DEMODULATOR) == Some(false) {
+        if edge(divider::DEMODULATOR) == Some(false) && time >= self.reset_end {
             self.set_interval((self.interval + 1) & 0x7F);
             self.is_interval_long |= self.interval & 0b11000 == 0b11000;
         }
@@ -268,10 +276,10 @@ impl SerialInterface {
         }
     }
 
-    /// Sets the signal that comes from the cassette recorder.
-    pub fn set_tape_input(&mut self, level: bool) {
+    /// Sets the signal that comes from the cassette recorder, at the given clock cycle.
+    pub fn set_tape_input(&mut self, level: bool, time: u64) {
         self.tape_input = level;
-        self.update_comparator();
+        self.update_comparator(time);
     }
 
     /// Updates the output of the comparator, which receives the signal of the recorder, or that of the machine itself
@@ -280,7 +288,7 @@ impl SerialInterface {
     ///
     /// Each of its edges restarts the counter that measures the time until the next one, and records whether this one
     /// came before the counter reached 24 (IC76, IC77, IC83 and IC84).
-    fn update_comparator(&mut self) {
+    fn update_comparator(&mut self, time: u64) {
         let is_looped_back = self.is_mk2 && !self.is_motor_on;
         let level = if is_looped_back { self.tape_output } else { self.tape_input };
         if level == self.comparator_output {
@@ -291,6 +299,7 @@ impl SerialInterface {
         self.is_mark = !self.is_interval_long;
         self.is_interval_long = false;
         self.set_interval(0);
+        self.reset_end = time + RESET_DURATION;
     }
 
     /// Sets the counter that measures the time since the last edge of the comparator.
@@ -388,10 +397,10 @@ mod tests {
             interface.usart.write(address, data);
         }
         // The clock of the cassette interface at 600 baud rises, while that of the connector at 300 baud is low.
-        interface.set_divider(1 << 4);
+        interface.set_divider(1 << 4, 0);
         assert!(interface.usart.txd());
 
-        interface.set_settings(0x20);
+        interface.set_settings(0x20, 0);
         assert!(!interface.usart.txd());
     }
 }
