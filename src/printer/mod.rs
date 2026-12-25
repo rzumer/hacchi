@@ -862,11 +862,16 @@ impl Pc8023 {
             Self::SHRINK if is_japanese_7_bit => self.is_enlarged = false,
             Self::SHIFT_OUT => self.is_enlarged = true,
             Self::SHIFT_IN => self.is_enlarged = false,
-            // The printer first prints what it has, and its head stays at the end of it (p. 52).
+            // Once deselected, the printer only accepts the code that selects it (p. 56). As in the firmware of the
+            // 8510S, 8510SR and 8510B, three later models, this also applies to the bytes that it already has.
             Self::DESELECT if self.configuration.has_selection_codes => {
-                self.print_line();
                 if self.is_selected {
                     self.press_select();
+                }
+                while let Some(byte) = self.buffer.pop_front() {
+                    if self.code(byte) == Self::SELECT {
+                        return self.press_select();
+                    }
                 }
             }
             // The backspace only exists in the incremental mode, and does nothing at the home position.
@@ -1433,6 +1438,19 @@ mod tests {
         printer.press_select();
         let marks = print(&mut printer, b"C\r");
         assert_eq!(vec![(b'A', 0, 0), (b'B', 1, 0), (b'C', 2, 0)], characters(&marks));
+    }
+
+    /// The printer drops what follows the code that deselects it, up to the code that selects it, even if it received
+    /// all of this while it was printing.
+    #[test]
+    fn bytes_after_deselection() {
+        let mut printer = printer();
+        let marks = print(&mut printer, b"A\rB\x13C\x11D\r\x13E\x11");
+        assert_eq!(vec![(b'A', 0, 0), (b'B', 0, 0), (b'D', 1, 0)], characters(&marks));
+        assert!(printer.is_selected());
+        let marks = print(&mut printer, b"F\rG\x13H\r");
+        assert_eq!(vec![(b'F', 0, 0), (b'G', 0, 0)], characters(&marks));
+        assert!(!printer.is_selected() && printer.is_busy());
     }
 
     /// The codes that select and deselect the printer do nothing if a switch says so.
