@@ -225,25 +225,26 @@ enum Command {
 }
 
 impl Command {
-    /// Decodes the first byte of a command, from its lower 5 bits (1984, p. 6-6 and 6-7). The upper ones are options:
-    /// multitrack (MT), MFM (MF) and skip (SK).
+    /// Decodes the first byte of a command (1984, p. 6-6 and 6-7). The upper 3 bits of the commands that read or write
+    /// are options: multitrack (MT), MFM (MF) and skip (SK). The other commands are invalid with any of them (Kevin
+    /// Thacker, `fdc_gen`, sense_cmd_status and drive_cmd_status, and `fdc_seek`, recal_cmd and seek_cmd).
     fn decode(byte: u8) -> Self {
-        match byte & 0x1F {
-            0x06 => Command::ReadData,
-            0x0C => Command::ReadDeletedData,
-            0x05 => Command::WriteData,
-            0x09 => Command::WriteDeletedData,
-            0x02 => Command::ReadTrack,
-            0x0A => Command::ReadId,
-            0x0D => Command::Format,
-            0x11 => Command::ScanEqual,
-            0x19 => Command::ScanLowOrEqual,
-            0x1D => Command::ScanHighOrEqual,
-            0x07 => Command::Recalibrate,
-            0x08 => Command::SenseInterruptStatus,
-            0x03 => Command::Specify,
-            0x04 => Command::SenseDriveStatus,
-            0x0F => Command::Seek,
+        match (byte >> 5, byte & 0x1F) {
+            (_, 0x06) => Command::ReadData,
+            (_, 0x0C) => Command::ReadDeletedData,
+            (_, 0x05) => Command::WriteData,
+            (_, 0x09) => Command::WriteDeletedData,
+            (_, 0x02) => Command::ReadTrack,
+            (_, 0x0A) => Command::ReadId,
+            (_, 0x0D) => Command::Format,
+            (_, 0x11) => Command::ScanEqual,
+            (_, 0x19) => Command::ScanLowOrEqual,
+            (_, 0x1D) => Command::ScanHighOrEqual,
+            (0, 0x07) => Command::Recalibrate,
+            (0, 0x08) => Command::SenseInterruptStatus,
+            (0, 0x03) => Command::Specify,
+            (0, 0x04) => Command::SenseDriveStatus,
+            (0, 0x0F) => Command::Seek,
             _ => Command::Invalid,
         }
     }

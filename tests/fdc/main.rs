@@ -366,8 +366,12 @@ fn ready_change_during_command() {
 #[test]
 fn invalid_command() {
     let mut system = System::new();
-    system.command(&[0x1F]);
-    assert_eq!(vec![0x80], system.result());
+    // The last ones are Specify, Sense Drive Status, Recalibrate, Sense Interrupt Status and Seek with an option bit of
+    // the commands that read or write.
+    for command in [0x1F, 0x23, 0x44, 0x87, 0x28, 0x4F] {
+        system.command(&[command]);
+        assert_eq!(vec![0x80], system.result(), "{command:02X}");
+    }
 }
 
 /// A seek of 10 cylinders with a step rate of 3 takes 13 cycles of the polling per step, of 2.048 ms at 4 MHz. The
