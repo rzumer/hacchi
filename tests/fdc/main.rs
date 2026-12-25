@@ -190,6 +190,19 @@ impl System {
         }
     }
 
+    /// Runs a scan, for which the processor only gives the given byte, and returns its result.
+    fn scan(&mut self, command: &[u8], byte: u8) -> Vec<u8> {
+        self.command(command);
+        self.run_until(1.0, |system| system.fdc.status() & 0x20 != 0);
+        while self.fdc.status() & 0x20 != 0 {
+            if self.fdc.status() & 0xE0 == 0xA0 {
+                self.fdc.write_data(byte);
+            }
+            self.tick();
+        }
+        self.result()
+    }
+
     /// Waits for an interrupt and returns the result of Sense Interrupt Status.
     fn sense_interrupt(&mut self) -> Vec<u8> {
         self.run_until(2.0, |system| system.fdc.int() && system.fdc.status() & 0x10 == 0);
@@ -698,6 +711,62 @@ fn transfer_time() {
     };
     assert!((0..7 * 4).all(|phase| !has_overrun(25, phase)));
     assert!((0..7 * 4).any(|phase| has_overrun(26, phase)));
+}
+
+/// A scan goes on by STP until a sector meets its condition or until EOT, and fails if it steps over EOT (1982 catalog,
+/// p. 473).
+#[test]
+fn scan() {
+    let sectors = [1, 2, 3, 4].map(|r| Sector { is_deleted: r == 4, ..sector(r, 1) });
+    let mut system = System::with_track(&sectors);
+    for (command, r, eot, stp, byte, result) in [
+        (0x51, 1, 3, 1, 2, [0x00, 0x00, 0x08, 0, 0, 2, 1]),
+        (0x59, 1, 3, 1, 2, [0x00, 0x00, 0x00, 0, 0, 1, 1]),
+        (0x5D, 1, 3, 1, 2, [0x00, 0x00, 0x08, 0, 0, 2, 1]),
+        (0x5D, 1, 3, 2, 2, [0x00, 0x00, 0x00, 0, 0, 3, 1]),
+        (0x51, 1, 3, 2, 2, [0x00, 0x00, 0x04, 0, 0, 3, 1]),
+        (0x51, 1, 2, 2, 2, [0x40, 0x04, 0x00, 0, 0, 5, 1]),
+        // A deleted sector is the last one, unless SK skips it.
+        (0x51, 3, 9, 1, 4, [0x00, 0x00, 0x48, 0, 0, 4, 1]),
+        (0x51, 3, 9, 1, 5, [0x00, 0x00, 0x44, 0, 0, 4, 1]),
+        (0x71, 3, 4, 1, 4, [0x00, 0x00, 0x44, 0, 0, 4, 1]),
+    ] {
+        let command = [command, 0x00, 0, 0, r, 1, eot, 0x20, stp];
+        assert_eq!(result, *system.scan(&command, byte), "{command:02X?}");
+    }
+
+    // An STP of 0 scans the same sector again and again (Kevin Thacker, `fdctest3`, scan_equal_stp).
+    system.command(&[0x51, 0x00, 0, 0, 1, 1, 3, 0x20, 0]);
+    system.write_execution(&[[2; 256], [3; 256], [1; 256]].concat(), false);
+    assert_eq!(vec![0x00, 0x00, 0x08, 0, 0, 1, 1], system.result());
+}
+
+/// TC ends a scan after the comparison of the byte in process (1982 catalog, p. 473), and an overrun at once.
+#[test]
+fn scan_with_tc() {
+    let mut system = System::with_track(&[sector(1, 1)]);
+    for (bytes, with_tc, result) in [
+        ([1, 1, 1], true, [0x00, 0x00, 0x08, 0, 0, 1, 1]),
+        ([1, 1, 2], true, [0x00, 0x00, 0x04, 0, 0, 1, 1]),
+        ([1, 1, 1], false, [0x40, 0x10, 0x00, 0, 0, 1, 1]),
+    ] {
+        system.command(&[0x51, 0x00, 0, 0, 1, 1, 1, 0x20, 1]);
+        system.write_execution(&bytes, with_tc);
+        let clocks = system.clocks;
+        assert_eq!(result, *system.result());
+        assert!(system.clocks - clocks < CLOCK / 1000);
+    }
+}
+
+/// A scan compares whole sectors even with N = 0, as its last parameter is STP, not DTL (1982 catalog, p. 466).
+#[test]
+fn scan_fm() {
+    let mut bytes = vec![1; 128];
+    bytes[127] = 2;
+    let sector = Sector { density: Density::Fm, data: Some((bytes, false)), ..sector(1, 0) };
+    let mut system = System::with_track(&[sector]);
+    let command = [0x11, 0x00, 0, 0, 1, 0, 1, 0x20, 1];
+    assert_eq!(vec![0x00, 0x00, 0x04, 0, 0, 1, 0], system.scan(&command, 1));
 }
 
 /// The requests of a transfer with DMA go unanswered, so that it overruns, without EXM (Kevin Thacker, `fdc_read`,
