@@ -1,6 +1,6 @@
 //! The connection of a plotter to the machine, which takes the printer port or the parallel port of a PC-8011.
 
-use super::{ExpansionUnit, ParallelInputs, Pc8001};
+use super::{ExpansionUnit, Pc8001};
 use crate::clock::Duration;
 use crate::plotter::Wx4671;
 use crate::printer::Pc8023;
@@ -15,8 +15,8 @@ pub enum PlotterPort {
     ///
     /// The data lines are connected to DO0 to DO6, STROBE to /OUT0 and BUSY to DI0, as a terminal program expects of a
     /// plotter that it does not name (大坪, 大阪大学大型計算機センターニュース 63, 1986, pp. 105-123). The other
-    /// inputs are assumed to read high, as [`ParallelInputs`] has them. The program supports it, since it waits for one
-    /// of DI0 to DI7 to be high before it ends the strobe, which is when this plotter activates BUSY.
+    /// inputs are assumed to read high, as without a cable. The program supports it, since it waits for one of DI0 to
+    /// DI7 to be high before it ends the strobe, which is when this plotter activates BUSY.
     Pc8011,
 }
 
@@ -73,10 +73,7 @@ impl Pc8001 {
         let port = self.plotter_port()?;
         let plotter = std::mem::take(self.plotter()?);
         match (port, &mut self.board.expansion) {
-            (PlotterPort::Pc8011, Some(ExpansionUnit::Pc8011(unit))) => {
-                unit.plotter = None;
-                unit.set_parallel_inputs(ParallelInputs::default());
-            }
+            (PlotterPort::Pc8011, Some(ExpansionUnit::Pc8011(unit))) => unit.plotter = None,
             _ => self.board.printer_port = None,
         }
         Some(plotter.unplugged())
