@@ -322,6 +322,7 @@ pub struct Upd765a {
     status: u8,
     /// The number of clock periods until the controller is ready for the next byte of a command or a result.
     busy: u32,
+    /// The data register.
     data: u8,
     /// The INT output, which every interrupt sets and every access to the data register clears.
     int: bool,
@@ -452,46 +453,30 @@ impl Upd765a {
 
     /// Reads the data register (A0 high).
     pub fn read_data(&mut self) -> u8 {
-        self.int = false;
-        if self.status & (msr::RQM | msr::DIO) != (msr::RQM | msr::DIO) {
-            return self.data;
-        }
-        match &mut self.phase {
-            Phase::Result(bytes, index) => {
-                let value = bytes[*index];
-                // The first byte of Sense Interrupt Status reports its drive, whose bit in the main status register
-                // only falls then (roudoudou, episode 1).
-                if bytes.len() == 2 && *index == 0 {
-                    self.interrupts[usize::from(value & 0b11)] = None;
-                }
-                *index += 1;
-                if *index == bytes.len() {
-                    self.phase = Phase::Command(Vec::new());
-                    self.status = 0;
-                } else {
-                    self.status = msr::CB | msr::DIO;
-                }
-                self.busy = delay::BYTE;
-                value
-            }
-            Phase::Execution(execution) => {
-                execution.is_waiting = false;
-                self.status &= !msr::RQM;
-                self.data
-            }
-            Phase::Command(_) => self.data,
-        }
+        let value = self.data;
+        self.serve_request();
+        value
     }
 
-    /// Writes the data register (A0 high).
+    /// Writes the data register (A0 high), which only takes the value while the controller waits for a byte.
     pub fn write_data(&mut self, value: u8) {
+        if self.status & (msr::RQM | msr::DIO) == msr::RQM {
+            self.data = value;
+        }
+        self.serve_request();
+    }
+
+    /// Goes on after an access to the data register if RQM asked for it. The direction of the access does not matter: a
+    /// read while the controller waits for a byte gives it the last value of the register, and a write while it holds a
+    /// byte of a result drops this byte (roudoudou, episode 1).
+    fn serve_request(&mut self) {
         self.int = false;
-        if self.status & (msr::RQM | msr::DIO) != msr::RQM {
+        if self.status & msr::RQM == 0 {
             return;
         }
         match &mut self.phase {
             Phase::Command(bytes) => {
-                bytes.push(value);
+                bytes.push(self.data);
                 let command = Command::decode(bytes[0]);
                 self.busy = match bytes.len() {
                     1 => command.first_delay(),
@@ -503,10 +488,23 @@ impl Upd765a {
             }
             Phase::Execution(execution) => {
                 execution.is_waiting = false;
-                self.data = value;
                 self.status &= !msr::RQM;
             }
-            Phase::Result(..) => {}
+            Phase::Result(bytes, index) => {
+                // The first byte of Sense Interrupt Status reports its drive, whose bit in the main status register
+                // only falls then (roudoudou, episode 1).
+                if bytes.len() == 2 && *index == 0 {
+                    self.interrupts[usize::from(bytes[0] & 0b11)] = None;
+                }
+                *index += 1;
+                if *index == bytes.len() {
+                    self.phase = Phase::Command(Vec::new());
+                    self.status = 0;
+                } else {
+                    self.status = msr::CB | msr::DIO;
+                }
+                self.busy = delay::BYTE;
+            }
         }
     }
 
@@ -577,6 +575,7 @@ impl Upd765a {
                 self.busy = delay::TRANSITION;
             }
             Phase::Result(bytes, index) => {
+                self.data = bytes[*index];
                 self.status |= msr::RQM;
                 // The results of the commands that read or write tracks, of 7 bytes, begin with an interrupt.
                 self.int |= bytes.len() == 7 && *index == 0;
