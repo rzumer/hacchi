@@ -363,6 +363,27 @@ fn ready_change_during_command() {
     assert_eq!(vec![0x80], system.result());
 }
 
+/// The effects that roudoudou found of the reads and writes of the data register that go against DIO (episode 1).
+#[test]
+fn data_register() {
+    let mut system = System::new();
+    system.ready();
+    // A read while the controller waits for a byte gives it the last value of the register. The cylinder of this seek
+    // is also the command Sense Interrupt Status.
+    system.command(&[0x0F, 0x00, 0x08]);
+    system.run_until(1.0, |system| system.fdc.int());
+    assert_eq!(0x08, system.fdc.read_data());
+    assert_eq!(vec![0x20, 0x08], system.result());
+
+    // A write while the controller holds a byte of a result only drops this byte.
+    system.command(&[0x08]);
+    system.run_until(0.01, |system| system.fdc.status() & 0xC0 == 0xC0);
+    system.fdc.write_data(0x03);
+    system.run_until(0.01, |system| system.fdc.status() == 0x80);
+    assert_eq!(0x80, system.fdc.read_data());
+    assert_eq!(vec![0x80], system.result());
+}
+
 #[test]
 fn invalid_command() {
     let mut system = System::new();
