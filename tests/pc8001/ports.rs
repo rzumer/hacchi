@@ -1180,6 +1180,21 @@ fn pc8011_serial_loopback() {
     assert!(outputs.rts && outputs.dtr);
 }
 
+/// A serial channel with nothing connected sees an idle line, so its receiver gets no character.
+#[test]
+fn pc8011_unconnected_serial_channel() {
+    let mut program = [out(0xC1, 0x4E), out(0xC1, 0x37)].concat();
+    program.extend([0xDB, 0xC1, 0x18, 0xFC]); // IN A, (0xC1); JR -4
+    let mut machine = machine_with_pc8011(&program);
+    let start = machine.elapsed_cycles();
+    // A character lasts a thirtieth of a second at 300 baud.
+    while machine.elapsed_cycles() - start < CPU_FREQUENCY / 10 {
+        machine.step();
+    }
+    // DSR, TxEMPTY and TxRDY are active.
+    assert_eq!(0x85, machine.cpu().registers[SingleRegisterType::A]);
+}
+
 /// A link on the second serial channel exchanges bytes with its USART at the rate of the channel, which the other
 /// channel does not share.
 #[test]
