@@ -409,8 +409,7 @@ impl Upd765a {
                 *left -= 1;
                 let is_data = *left >= 2;
                 if is_data && execution.command.is_scan() {
-                    let has_more = *left > 2;
-                    return self.compare(execution, value, has_more);
+                    return self.compare(execution, value);
                 }
                 if is_data && *transferred > 0 && !execution.has_ended {
                     *transferred -= 1;
@@ -436,7 +435,10 @@ impl Upd765a {
     ///
     /// TC ends a scan after the comparison of the byte in process, not after the sector (1982, p. 473). An overrun acts
     /// like TC, so it is taken to end the scan at once too.
-    fn compare(&mut self, execution: &mut Execution, value: u8, has_more: bool) -> bool {
+    ///
+    /// The controller asks for another byte after the last comparison of a sector, 513 in all for 512 bytes (Kevin
+    /// Thacker, `fdctest3`, scan_equal_stp). Whether the processor gives it is taken to make no difference.
+    fn compare(&mut self, execution: &mut Execution, value: u8) -> bool {
         if execution.is_waiting && !execution.has_ended {
             self.overrun(execution);
             self.finish(execution.clone(), delay::RESULT);
@@ -457,9 +459,7 @@ impl Upd765a {
         if execution.has_ended {
             return self.end_of_scan(execution);
         }
-        if has_more {
-            self.request(execution, false);
-        }
+        self.request(execution, false);
         true
     }
 
