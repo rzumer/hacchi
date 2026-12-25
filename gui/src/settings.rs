@@ -45,41 +45,23 @@ pub struct Settings {
     /// The volume of the PCG-8100 or of the PCG-8200 in percent, which have their own amplifier and volume control.
     /// A voice is as loud as the speaker of the machine at 100%.
     pub pcg_volume: u8,
-    /// Whether a printer is connected to the machine, and its configuration.
-    pub has_printer: bool,
-    pub printer: printer::Configuration,
-    /// The port that the plotter is connected to, if any.
-    pub plotter: Option<PlotterPort>,
-    pub plotter_mode: plotter::Mode,
-    /// The address and the mode of the IEEE-488 interface of a PC-8011.
-    pub ieee488_switches: Ieee488Switches,
+    pub peripherals: Peripherals,
     /// The number of voices of the PCG-8100, if one is connected, and whether the switch on its front is on.
     pub pcg: Option<Voices>,
     pub is_pcg_switch_on: bool,
-    /// Whether a cassette recorder is connected to the machine.
-    pub has_cassette: bool,
     /// The BASIC that the PC-8001mkII starts with, if this is the machine rather than the PC-8001.
     pub mk2: Option<Basic>,
     /// Whether the memory wait of the PC-8001mkII is on.
     pub has_memory_wait: bool,
     /// The cards in the slots of the PC-8001mkII.
     pub mk2_cards: Mk2CardChoice,
-    /// Whether the PC-8001 has 32 KB of RAM, rather than 16 KB.
-    pub has_32_kb: bool,
+    /// The RAM of the PC-8001.
+    pub ram: Ram,
     /// The unit on the expansion bus of the PC-8001.
     pub expansion: ExpansionChoice,
-    /// Whether a disk unit is connected to the PC-8001mkII or to the expansion unit.
-    pub has_disk_unit: bool,
-    /// The model of the disk unit, and whether it has the drives of its expansion.
-    pub disk_unit_model: Model,
-    pub has_disk_unit_expansion: bool,
-    /// Whether a printer is connected to the printer port of the disk unit, and its configuration.
-    pub has_disk_unit_printer: bool,
-    pub disk_unit_printer: printer::Configuration,
     /// The disk in each drive of the disk unit, if it came from an image.
     pub disks: Vec<Option<SavedDisk>>,
-    /// The rate and the connection of each serial port, in the order of [`serial::SerialPort::ALL`].
-    pub serial_rates: [SerialRate; 3],
+    /// The connection of each serial port, in the order of [`serial::SerialPort::ALL`].
     pub serial_connections: [serial::Settings; 3],
     /// Whether the keyboard of the machine is shown under the picture.
     pub has_keycaps: bool,
@@ -126,26 +108,15 @@ impl Default for Settings {
             tape_volume: 0,
             // The three voices together do not reach the highest level of the output device at this volume.
             pcg_volume: 50,
-            has_printer: false,
-            printer: Default::default(),
-            plotter: None,
-            plotter_mode: Default::default(),
-            ieee488_switches: Default::default(),
+            peripherals: Peripherals::default(),
             pcg: None,
             is_pcg_switch_on: false,
-            has_cassette: false,
             mk2: None,
             has_memory_wait: false,
             mk2_cards: Mk2CardChoice::default(),
-            has_32_kb: false,
+            ram: Ram::default(),
             expansion: Default::default(),
-            has_disk_unit: false,
-            disk_unit_model: Default::default(),
-            has_disk_unit_expansion: false,
-            has_disk_unit_printer: false,
-            disk_unit_printer: Default::default(),
             disks: Vec::new(),
-            serial_rates: Default::default(),
             serial_connections: Default::default(),
             has_keycaps: false,
             key_bindings: Vec::new(),
@@ -153,21 +124,30 @@ impl Default for Settings {
     }
 }
 
-/// The peripherals that are connected and their configuration, and that of the ports, as in the fields of [`Settings`]
-/// with the same names. They can change while the machine runs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The peripherals that are connected and their configuration, and that of the ports. They can change while the machine
+/// runs, except for the disk unit, for which it starts again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Peripherals {
+    /// Whether a printer is connected to the machine, and its configuration.
     pub has_printer: bool,
     pub printer: printer::Configuration,
+    /// The port that the plotter is connected to, if any.
     pub plotter: Option<PlotterPort>,
     pub plotter_mode: plotter::Mode,
+    /// The address and the mode of the IEEE-488 interface of a PC-8011.
     pub ieee488_switches: Ieee488Switches,
+    /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
+    /// Whether a disk unit is connected to the PC-8001mkII or to the expansion unit.
     pub has_disk_unit: bool,
+    /// The model of the disk unit, and whether it has the drives of its expansion.
     pub disk_unit_model: Model,
     pub has_disk_unit_expansion: bool,
+    /// Whether a printer is connected to the printer port of the disk unit, and its configuration.
     pub has_disk_unit_printer: bool,
     pub disk_unit_printer: printer::Configuration,
+    /// The rate of each serial port, in the order of [`serial::SerialPort::ALL`].
     pub serial_rates: [SerialRate; 3],
 }
 
