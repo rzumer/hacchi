@@ -13,9 +13,7 @@ use crate::roms::{Kind, Roms};
 use crate::serial::{Connection, SerialPort};
 use crate::settings::{Peripherals, SavedDisk, Settings, SettingsDraft};
 use hacchi::disk_unit::{self, Pc8031, MAX_DRIVES};
-use hacchi::pc8001::{
-    self, Basic, Configuration, Keyboard, Mk2Configuration, Ram, CHARACTER_ROM_SIZE,
-};
+use hacchi::pc8001::{self, Basic, Configuration, Keyboard, Mk2Configuration, CHARACTER_ROM_SIZE};
 use hacchi::plotter::Wx4671;
 use hacchi::printer;
 use hacchi::serial::Link;
@@ -109,7 +107,7 @@ impl Emulator {
     pub fn new(settings: &Settings, audio: Option<Audio>) -> Self {
         let (roms, errors) = Roms::restore(&settings.rom_images);
         let pc8001_configuration = Configuration {
-            ram: if settings.has_32_kb { Ram::Kb32 } else { Ram::Kb16 },
+            ram: settings.ram,
             expansion: settings.expansion.expansion(&roms),
             pcg: settings.pcg,
         };
@@ -121,20 +119,7 @@ impl Emulator {
             mk2_cards: settings.mk2_cards,
             pc8001_configuration,
             expansion: settings.expansion,
-            peripherals: Peripherals {
-                has_printer: settings.has_printer,
-                printer: settings.printer,
-                plotter: settings.plotter,
-                plotter_mode: settings.plotter_mode,
-                ieee488_switches: settings.ieee488_switches,
-                has_cassette: settings.has_cassette,
-                has_disk_unit: settings.has_disk_unit,
-                disk_unit_model: settings.disk_unit_model,
-                has_disk_unit_expansion: settings.has_disk_unit_expansion,
-                has_disk_unit_printer: settings.has_disk_unit_printer,
-                disk_unit_printer: settings.disk_unit_printer,
-                serial_rates: settings.serial_rates,
-            },
+            peripherals: settings.peripherals,
             is_paused: false,
             is_turbo: false,
             power_on_time: None,
@@ -180,26 +165,15 @@ impl Emulator {
             drive_volume: self.drive_volume,
             tape_volume: self.tape_volume,
             pcg_volume: self.pcg_volume,
-            has_printer: self.peripherals.has_printer,
-            printer: self.peripherals.printer,
-            plotter: self.peripherals.plotter,
-            plotter_mode: self.peripherals.plotter_mode,
-            ieee488_switches: self.peripherals.ieee488_switches,
+            peripherals: self.peripherals,
             pcg: self.pc8001_configuration.pcg,
             is_pcg_switch_on: self.is_pcg_switch_on,
-            has_cassette: self.peripherals.has_cassette,
             mk2: self.mk2,
             has_memory_wait: self.has_memory_wait,
             mk2_cards: self.mk2_cards,
-            has_32_kb: self.pc8001_configuration.ram == Ram::Kb32,
+            ram: self.pc8001_configuration.ram,
             expansion: self.expansion,
-            has_disk_unit: self.peripherals.has_disk_unit,
-            disk_unit_model: self.peripherals.disk_unit_model,
-            has_disk_unit_expansion: self.peripherals.has_disk_unit_expansion,
-            has_disk_unit_printer: self.peripherals.has_disk_unit_printer,
-            disk_unit_printer: self.peripherals.disk_unit_printer,
             disks: self.saved_disks(),
-            serial_rates: self.peripherals.serial_rates,
             serial_connections: self
                 .serial_connections
                 .each_ref()
@@ -825,8 +799,7 @@ mod tests {
     use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track, BYTE_CELLS};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
-    use hacchi::pc8001::SerialRate;
-    use hacchi::pc8001::{Ieee488Switches, Mk2Card, PlotterPort, RamCard};
+    use hacchi::pc8001::{Ieee488Switches, Mk2Card, PlotterPort, Ram, RamCard, SerialRate};
     use hacchi::pcg::{Model::Pcg8100, Model::Pcg8200, Voices};
     use hacchi::plotter::Mode;
     use hacchi::printer::Country;
@@ -1200,7 +1173,7 @@ mod tests {
         assert!(emulator.plotter().is_none());
         emulator.load_state(&path);
         assert!(emulator.plotter().unwrap().is_alarm_lit());
-        assert_eq!(parallel_port, emulator.settings().plotter);
+        assert_eq!(parallel_port, emulator.settings().peripherals.plotter);
 
         // The state also has its mode.
         draft.peripherals.plotter = parallel_port;
@@ -1210,7 +1183,7 @@ mod tests {
         assert!(!plotter.is_alarm_lit() && plotter.mode() == Mode::Printer);
         emulator.load_state(&path);
         assert!(emulator.plotter().unwrap().is_alarm_lit());
-        assert_eq!(Mode::Plotter, emulator.settings().plotter_mode);
+        assert_eq!(Mode::Plotter, emulator.settings().peripherals.plotter_mode);
     }
 
     /// The address and the mode of the IEEE-488 interface are part of the state of the machine.
