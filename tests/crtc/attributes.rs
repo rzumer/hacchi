@@ -139,7 +139,7 @@ fn frame_start() {
     let mut rows: Vec<&[u8]> = vec![&[]; 25];
     rows[24] = &[0x00, 0x18, 0x01, 0x25];
     let mut system = System::with_attributes(COLOR, &rows);
-    // The first frame after a RESET command starts with white characters, except for the last row.
+    // The first frame starts with white characters. The attributes at the end of its last row extend to the next one.
     let first = system.next_frame();
     assert!(first[0]
         .iter()

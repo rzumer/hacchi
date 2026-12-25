@@ -27,8 +27,7 @@ pub(crate) struct ScreenFormat {
     pub lines: u8,
     /// Whether every other row is left blank, starting from the second one.
     pub spaced_rows: bool,
-    /// Number of frames in each phase of blinking. The blinking cursor is hidden for one phase out of two,
-    /// and blinking characters for one phase out of four.
+    /// Number of frames in each of the four phases of the attribute blinking period.
     pub blink_unit: u8,
     pub cursor_blinks: bool,
     /// Whether the cursor covers the whole character, as opposed to underlining it.
@@ -39,9 +38,9 @@ pub(crate) struct ScreenFormat {
     pub color: bool,
     /// Number of two-byte attributes that follow the characters of each row, including special control characters.
     ///
-    /// There are none in the modes without special control characters. Sources disagree on the non-transparent mode
-    /// with special control characters: M88 does not expect any either, but CSCP does. The latter agrees with
-    /// the technical memo (p. 83), where special control characters take up memory in each row in both attribute modes.
+    /// There are none in the modes without special control characters. In the others, such a character takes up 2 bytes
+    /// in each row (technical memo, p. 83). This includes the non-transparent mode, where the length of the area is
+    /// assumed to be the programmed number of attributes, as in CSCP. M88 does not expect any bytes in this mode.
     pub attributes: u8,
 }
 
@@ -49,12 +48,14 @@ impl ScreenFormat {
     /// Sets the fields held by the given parameter, from 0 to 4. Other parameters do not exist, and are ignored.
     ///
     /// The fields come from Enri. Monthly Micom (January 1981) describes the same ones with the values used by N-BASIC.
+    /// NEC prohibits more than 80 characters or 20 attributes, less than 3 lines, less than 6 characters of horizontal
+    /// retrace, and the attribute modes 011, 110 and 111 (technical memo, pp. 81-83). Nothing is known to enforce it,
+    /// so these values are decoded like the others.
     pub fn set_parameter(&mut self, index: u8, value: u8) {
         let bit = |n: u8| value >> n & 1 != 0;
         match index {
             0 => {
                 self.dma_mode = if bit(7) { DmaMode::Character } else { DmaMode::Burst };
-                // More than 80 characters are prohibited, but nothing is known to enforce it.
                 self.characters = (value & 0x7F) + 2;
             }
             1 => {
@@ -69,12 +70,12 @@ impl ScreenFormat {
             }
             3 => {
                 self.vertical_retrace = (value >> 5) + 1;
-                // Enri gives this field as the width minus 1, but lists 32 characters for 1Eh and 33 for 1Fh.
-                // The measured frame rates and okuyam2y's line lengths confirm an offset of 2.
+                // The offset of 2 is the one of ASCII (February 1986, p. 178), of the table of the technical memo
+                // (p. 82), and of the lines that okuyam2y measured (PC88_MiSTer #280). Enri gives the field as the
+                // width minus 1, but lists the same widths as the technical memo.
                 self.horizontal_retrace = (value & 0x1F) + 2;
             }
             4 => {
-                // Modes 011, 110 and 111 are prohibited. They are decoded like the others, bit by bit.
                 self.non_transparent = bit(7);
                 self.color = bit(6);
                 self.attributes = if bit(5) { 0 } else { (value & 0x1F) + 1 };
@@ -173,7 +174,7 @@ mod tests {
         assert_eq!((format.horizontal_retrace, format.vertical_retrace), (32, 6));
     }
 
-    /// The lowest and highest values of each field, from Enri.
+    /// The lowest and highest values that each field can hold, some of which are prohibited.
     #[test]
     fn field_limits() {
         let lowest = format([0; 5]);

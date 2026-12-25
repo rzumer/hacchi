@@ -19,7 +19,8 @@ fn measure(format: [u8; 5]) -> [usize; 4] {
 }
 
 /// The geometry of the N-BASIC screens, as explained by Enri: 32 retrace characters per line, and 6 or 7 retrace rows
-/// for 20 or 25 rows respectively. The measured frame rates are those of a PC-8801FH in 15 kHz mode.
+/// for 20 or 25 rows respectively. okuyam2y measured 62.4 Hz with 25 rows on a PC-8801FH in 15 kHz mode (PC88_MiSTer
+/// #98).
 #[test]
 fn n_basic_frame_rates() {
     /// The character clock of the PC-8001, which is an eighth of the dot clock
@@ -46,7 +47,7 @@ fn line_length() {
     }
 }
 
-/// HRTC and VRTC keep running while the display is stopped, as on the Intel 8275.
+/// HRTC and VRTC keep running while the display is stopped (technical memo, p. 83).
 /// The PC-8001 ROM relies on VRTC before starting the display.
 #[test]
 fn stopped_display() {

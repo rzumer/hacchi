@@ -21,18 +21,19 @@ pub(crate) struct Cell {
 /// One of the two row buffers of the chip, along with its attribute FIFO.
 ///
 /// The block diagram of the data sheet shows that a row buffer holds 80 words of 9 bits, and a FIFO 20 codes of 8 bits.
-/// There is thus no place for the columns of the attributes. Instead, the ninth bit must be the "read flag bit" which
-/// causes an attribute code to be read from the FIFO when it is detected, according to the functional description.
+/// There is thus no place for the columns of the attributes. Instead, a column sets the ninth bit of a character, which
+/// causes an attribute code to be read from the FIFO when the character is displayed (Interface, pp. 116-117). This is
+/// the "read flag bit" of the functional description.
 ///
-/// The column of an attribute then merely sets the flag of a character, and has no relation to the code that follows:
+/// The column of an attribute thus has no relation to the code that follows:
 /// - codes take effect in the order in which they are stored, but columns are effectively sorted
 /// - attributes set at the same column only consume a single code, which shifts the following ones
 /// - characters that precede the first column keep the attributes of the previous row
 ///
 /// This is precisely what is seen on real machines. Monthly Micom (February 1981, p. 169) gives an example of shifted
 /// codes on the PC-8001, Koichi Yasuoka describes the columns as a set and the codes as a sequence, after experiments
-/// on the same machine, and the author of "PC-8801 Programing" as well as M88 (cisc) reached the same conclusion
-/// for the PC-8801. Other emulators that keep each pair together, such as MAME, require special cases.
+/// on the same machine, and Akira Kawamata, the author of "PC-8801 Programing" and M88 (cisc) reached the same
+/// conclusion for the PC-8801. Other emulators that keep each pair together, such as MAME, require special cases.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct RowBuffer {
@@ -71,7 +72,9 @@ impl RowBuffer {
 
         if position % 2 == 0 {
             // Bit 7 is ignored, as confirmed by okuyam2y on a PC-8801FH. This explains why N88-BASIC is able to mark
-            // unused attributes with the column 80h: it is the same as column 0 to the chip.
+            // unused attributes with the column 80h: it is the same as column 0 to the chip. The first code of the row
+            // then takes effect at column 0 whatever its own column, which "PC-8801 Programing" describes as a rule,
+            // and Akira Kawamata as a consequence of the unused attributes.
             // Columns past the end of the row buffer do not exist, so they can be used for the same purpose.
             if let Some(cell) = self.cells.get_mut(usize::from(value & 0x7F)) {
                 cell.reads_attribute = true;

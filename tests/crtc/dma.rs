@@ -175,8 +175,8 @@ fn restart_display() {
 }
 
 /// STOP DISPLAY, which is the RESET command without parameters, stops DMA requests and suppresses the display (Enri).
-/// Requests stop at once on a PC-8801FH, even in the middle of a row (okuyam2y, PC88_MiSTer #272), whereas the display
-/// lasts until the end of the row (technical memo).
+/// Requests stop at once on a PC-8801FH (okuyam2y, PC88_MiSTer #272), which is assumed to be true in the middle of a
+/// row as well, whereas the display lasts until the end of the row (technical memo, p. 83).
 #[test]
 fn stop_display() {
     let mut system = running_system();

@@ -13,7 +13,7 @@ pub struct Outputs {
     pub csr: bool,
     /// Reverse video
     pub rvv: bool,
-    /// Video suppression, which blanks the character, but neither the slit lines nor the cursor
+    /// Video suppression, which the PC-8001 applies to the character, but neither to the slit lines nor to the cursor
     pub vsp: bool,
     /// Slit line 0, which is the vertical line attribute
     pub sl0: bool,
