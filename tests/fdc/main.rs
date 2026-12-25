@@ -216,7 +216,7 @@ impl System {
     }
 }
 
-/// After a reset, Specify and Sense Drive Status report the signals of the drive, and the change of READY interrupts.
+/// After a reset, a drive that is ready interrupts once, and Sense Drive Status reports its signals.
 #[test]
 fn drive_status() {
     let mut system = System::new();
@@ -429,8 +429,8 @@ fn invalid_command() {
     }
 }
 
-/// A seek of 10 cylinders with a step rate of 3 takes 13 cycles of the polling per step, of 2.048 ms at 4 MHz. The
-/// first step comes in the next cycle, and the seek ends a step period after the last one.
+/// A seek of 10 cylinders with a step rate of 3 takes 13 cycles of the timer per step, of 2.048 ms at 4 MHz. The first
+/// step comes in the next cycle, and the seek ends a step period after the last one.
 #[test]
 fn seek() {
     let mut system = System::new();

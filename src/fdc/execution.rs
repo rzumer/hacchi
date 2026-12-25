@@ -3,8 +3,10 @@
 use super::{delay, msr, st0, st1, st2, Command, DriveSet, Phase, Upd765a};
 use crate::disk::{crc, mark, Density, TrackByte, BYTE_CELLS};
 
-/// The longest a data address mark can come after an ID field, in bytes: Gap 2 and the sync bytes, with a margin for
-/// the jitter of a write splice. No document gives it.
+/// The longest a data address mark can come after an ID field, in bytes. No document gives it for this controller. The
+/// FDC176X takes 43 bytes in MFM (Standard Microsystems, 1983 Data Catalog, p. 351), of which Gap 2, the sync bytes and
+/// the mark are 38, and the rest a margin for the jitter of a write splice. The window is taken to be the same in FM,
+/// where the FDC176X takes 30 bytes.
 const DATA_MARK_WINDOW: usize = 43;
 
 /// What a command that reads or writes a track is doing.
@@ -153,7 +155,8 @@ impl Execution {
 }
 
 /// Returns the number of cycles of the timer that a value of Specify gives for one of its units, in which 0 counts as
-/// the largest value, as it does for the step rate. No source says what 0 does for the head load and unload times.
+/// the largest value: 16 units for the head unload time and 128 for the head load time (Intel, 82077 data sheet, 1988,
+/// p. 7-57, table 5-9).
 fn cycles(value: u8, unit: u32, largest: u32) -> u32 {
     if value == 0 {
         largest * unit
@@ -226,6 +229,7 @@ impl Upd765a {
             }
             return self.end(&execution);
         }
+        // The write protection is checked with READY, before the head loads (Application Note 8, fig. 8).
         if command.is_write() && drives.is_write_protected(unit) {
             execution.st0 |= st0::ABNORMAL;
             execution.st1 |= st1::NW;
@@ -664,6 +668,7 @@ impl Upd765a {
             // A CRC error takes the place of an overrun (Kevin Thacker, `fdc_read`, d_ov_de).
             execution.st1 = execution.st1 & !st1::OR | st1::DE;
             execution.st2 |= st2::DD;
+            // A track read goes on after an error (1984, p. 6-10; okuyam2y, pull request 243).
             if execution.command != Command::ReadTrack {
                 execution.st0 |= st0::ABNORMAL;
                 return self.finish(execution, delay::RESULT);
