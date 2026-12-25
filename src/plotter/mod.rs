@@ -164,13 +164,15 @@ impl Default for Wx4671 {
             is_alarm: false,
             position: Point::default(),
             is_pen_down: false,
-            // Solid lines, and horizontal characters of 3.5 by 2 mm (月刊マイコン, p. 229). m&p COMPUTER has them at
-            // size 3 instead, but gives two different heights for that size (pp. 45-46).
+            // Solid lines, and horizontal characters (月刊マイコン, p. 229). Their size is 3 (m&p COMPUTER, p. 45), and
+            // always so in printer mode (p. 46, although the height of 2.1 mm that it gives there is that of size 2).
+            // 月刊マイコン gives 4, but the MP1000, a later plotter of the same maker, also starts with 3 (Western
+            // Graphtec, MP2300 User's Manual, p. 10-5).
             is_dashed: false,
-            size: 4,
+            size: 3,
             rotation: 0,
-            // The length that the plotter has at power-up is not known. This is that of the FP-215 of Tandy, which has
-            // similar commands (Operation Manual, command B).
+            // No article gives the initial length of the dashes. This is that of the MP1000 (MP2300 User's Manual,
+            // p. 10-1).
             dash_length: 30,
             line: 0,
         }
@@ -221,9 +223,6 @@ impl Wx4671 {
     pub fn new(mode: Mode) -> Self {
         let mut plotter = Self { mode, ..Self::default() };
         if mode == Mode::Printer {
-            // The size is fixed at 3 (m&p COMPUTER, p. 46). The same sentence gives a height of 2.1 mm, which is that
-            // of size 2.
-            plotter.size = 3;
             plotter.is_alarm = plotter.begin_line().is_err();
             plotter.phase = Phase::Positioning;
         }
@@ -849,8 +848,8 @@ mod tests {
     /// The characters have a size and a direction, and go on from one command to the next.
     #[test]
     fn characters() {
-        // L is 4 units wide and 7 high, and the units are 0.5 mm long at power-up.
-        assert_eq!(path(&[(500, 535), (500, 500), (520, 500)]), draw(&["M500,500", "PL"]));
+        // L is 4 units wide and 7 high, and the units are 0.4 mm long at power-up.
+        assert_eq!(path(&[(500, 528), (500, 500), (516, 500)]), draw(&["M500,500", "PL"]));
         for (rotation, points) in [
             ("Q0", [(500, 514), (500, 500), (508, 500)]),
             ("Q1", [(486, 500), (500, 500), (500, 508)]),
@@ -865,7 +864,7 @@ mod tests {
         draw_with(&mut plotter, "M500,500");
         let parts = [draw_with(&mut plotter, "PA "), draw_with(&mut plotter, "PB")];
         assert_eq!(whole, parts.concat());
-        assert_eq!(Point { x: 500 + 3 * 35, y: 500 }, plotter.position);
+        assert_eq!(Point { x: 500 + 3 * 28, y: 500 }, plotter.position);
     }
 
     /// Every character has a shape, and they are all different.
