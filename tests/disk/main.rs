@@ -199,7 +199,6 @@ fn drive_rotation() {
     let mut disk = Disk::unformatted(84);
     disk.tracks[0] = Some(Track::new(Density::Mfm, &sectors(0, 0)));
     drive.insert(disk);
-    assert!(!drive.index());
     drive.set_motor(true);
 
     let mut pulses = 0;
@@ -221,6 +220,22 @@ fn drive_rotation() {
     assert_eq!(Some(0x4E), drive.read(0, Density::Mfm).map(|byte| byte.value));
     assert_eq!(None, drive.read(0, Density::Fm));
     assert_eq!(None, drive.read(1, Density::Mfm));
+}
+
+/// INDEX is active for 2 ms from the hole on, and all the time without a disk.
+#[test]
+fn drive_index() {
+    let mut drive = Drive::new(1_000_000, 2);
+    assert!(drive.index());
+    drive.insert(Disk::unformatted(84));
+    drive.set_motor(true);
+    for _ in 0..2000 {
+        assert!(drive.index());
+        drive.tick();
+    }
+    assert!(!drive.index());
+    drive.eject();
+    assert!(drive.index());
 }
 
 /// Weak cells are read at random at each revolution, but do not change until the next one.
