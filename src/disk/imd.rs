@@ -38,8 +38,10 @@ pub enum Error {
     Truncated,
     /// A track was recorded at a transfer rate that the drives do not have, or with an unknown mode.
     Mode(u8),
-    /// A track has sectors of an unknown size code, or a sector of fewer than 128 bytes.
-    SectorSize(u8),
+    /// A track has sectors of an unknown size code.
+    SizeCode(u8),
+    /// A track has a sector of fewer than 128 bytes.
+    SectorSize(usize),
     /// A record of data has an unknown type.
     Record(u8),
 }
@@ -52,8 +54,11 @@ impl std::fmt::Display for Error {
             Self::Mode(mode) => {
                 write!(f, "the disk image has a track in an unsupported mode ({mode})")
             }
+            Self::SizeCode(code) => {
+                write!(f, "the disk image has sectors of an unknown size ({code})")
+            }
             Self::SectorSize(size) => {
-                write!(f, "the disk image has sectors of an unknown size ({size})")
+                write!(f, "the disk image has a sector of an unsupported size ({size} bytes)")
             }
             Self::Record(kind) => {
                 write!(f, "the disk image has sector data of an unknown type ({kind})")
@@ -113,9 +118,9 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
                     .map(|size| usize::from(u16::from_le_bytes([size[0], size[1]])))
                     .collect()
             }
-            _ => return Err(Error::SectorSize(size)),
+            _ => return Err(Error::SizeCode(size)),
         };
-        if sizes.iter().any(|&size| size < 128) {
+        if let Some(&size) = sizes.iter().find(|&&size| size < 128) {
             return Err(Error::SectorSize(size));
         }
 
