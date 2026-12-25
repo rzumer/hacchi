@@ -1,4 +1,5 @@
-//! The bitmap graphics of the PC-8001mkII, which appear behind the text.
+//! The bitmap graphics of the PC-8001mkII, which appear behind the text. The PC-8001mkIISR has other modes (see
+//! [`super::sr`]).
 //!
 //! The sources are those of the [parent module](super). The graphics RAM holds 200 lines of 80 bytes one after the
 //! other, with the leftmost dots in the upper bits (UM pp. 12-7 and 12-8). Port 31 selects one of four modes and
@@ -45,10 +46,11 @@
 //!   the next byte. A program that sets another format than the 80 characters and 200 lines of N80-BASIC therefore
 //!   shifts the lines, or displays the last 384 bytes of the RAM and then the first ones again.
 
+use super::sr::{Display, PLANES};
 use crate::crtc;
 
 /// The size of a plane of the graphics RAM. The PC-8001mkII has one, and the PC-8001mkIISR has three.
-const PLANE_SIZE: usize = 0x4000;
+pub const PLANE_SIZE: usize = 0x4000;
 /// The number of character clocks for which the CPU can use the graphics RAM in each horizontal retrace.
 const CPU_CHARACTERS: u8 = 23;
 
@@ -82,13 +84,14 @@ pub struct Graphics {
     byte: Option<u8>,
     /// The number of character clocks that have elapsed in the horizontal retrace.
     retrace_characters: u8,
+    /// The circuit for the graphics of N80SR mode, which only a PC-8001mkIISR has.
+    pub sr: Option<Display>,
 }
 
 impl Graphics {
-    /// Returns the circuit with the given number of planes, of which it displays the first.
-    pub fn new(planes: usize) -> Self {
-        let planes = vec![vec![0; PLANE_SIZE]; planes];
-        Self { planes, mode: 0, address: 0, byte: None, retrace_characters: 0 }
+    pub fn new(sr: Option<Display>) -> Self {
+        let planes = vec![vec![0; PLANE_SIZE]; if sr.is_some() { PLANES } else { 1 }];
+        Self { planes, mode: 0, address: 0, byte: None, retrace_characters: 0, sr }
     }
 
     /// Returns whether the graphics are displayed, outside of the retraces.
@@ -103,7 +106,7 @@ impl Graphics {
 
     /// Proceeds to the next 8 dots, on an edge of the character clock of the CRT controller.
     pub fn load(&mut self, crtc: &crtc::Outputs) {
-        self.byte = None;
+        let mut address = None;
         if crtc.vrtc {
             self.address = 0;
             self.retrace_characters = 0;
@@ -111,13 +114,17 @@ impl Graphics {
             self.retrace_characters = self.retrace_characters.saturating_add(1);
         } else {
             self.retrace_characters = 0;
-            self.byte = Some(self.planes[0][usize::from(self.address) % PLANE_SIZE]);
+            address = Some(usize::from(self.address) % PLANE_SIZE);
             self.address = self.address.wrapping_add(1);
+        }
+        self.byte = address.map(|address| self.planes[0][address]);
+        if let Some(sr) = &mut self.sr {
+            sr.load(self.mode, &self.planes, address);
         }
     }
 
     /// Returns the colors of the current 8 dots from the left, given that of the text, or `None` if no graphics are
-    /// displayed.
+    /// displayed. Those of N80SR mode come from [`Display::color`] instead.
     pub fn colors(&self, text_color: u8) -> Option<[u8; 8]> {
         let byte = self.byte.filter(|_| self.is_on())?;
         let selected = self.mode >> mode::COLOR_SHIFT;

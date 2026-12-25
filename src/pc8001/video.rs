@@ -12,7 +12,7 @@
 //! The monochrome video output carries the same picture as the color outputs, with a shade of gray for each color:
 //! see [`monochrome_voltage`].
 
-use super::mk2::Graphics;
+use super::mk2::{sr::Display, Graphics};
 use crate::crtc;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
@@ -58,14 +58,14 @@ fn blank_characters() -> [u8; CHARACTER_ROM_SIZE] {
 const FIRST_BITS: u64 = 0x0101_0101_0101_0101;
 
 /// Returns 8 bytes, the first of which is the lowest, that are each 1 if the corresponding bit from the left is set.
-fn spread_bits(bits: u8) -> u64 {
+pub fn spread_bits(bits: u8) -> u64 {
     // Each byte keeps a different bit, which is then carried to bit 7 unless it is 0.
     let bits = (u64::from(bits) * FIRST_BITS) & 0x0102_0408_1020_4080;
     (bits + 0x7F * FIRST_BITS) >> 7 & FIRST_BITS
 }
 
 /// Returns every bit twice in a row.
-fn double_bits(bits: u8) -> u16 {
+pub fn double_bits(bits: u8) -> u16 {
     let bits = u16::from(bits);
     let bits = (bits | bits << 4) & 0x0F0F;
     let bits = (bits | bits << 2) & 0x3333;
@@ -195,7 +195,7 @@ impl Video {
     ///
     /// The oscillator is the dot clock of the mode with 80 columns. Dots last twice as long with 40 columns, but always
     /// count as narrow ones here. A PCG-8100 or PCG-8200, if there is one, takes the place of the character generator.
-    /// The graphics are those of a PC-8001mkII.
+    /// The graphics are those of a PC-8001mkII or a PC-8001mkIISR.
     pub fn advance(
         &mut self,
         dots: u8,
@@ -240,12 +240,28 @@ impl Video {
         let (off, on) = (u64::from(self.is_text(false)), u64::from(self.is_text(true)));
         let text = (off * FIRST_BITS) ^ (dots * (off ^ on));
         let mut colors = text * u64::from(self.text_color());
-        if let Some(behind) = graphics.and_then(|graphics| graphics.colors(self.text_color())) {
-            colors |= u64::from_le_bytes(behind) >> (8 * self.displayed_dots) & !(text * 0xFF);
+        if let Some(graphics) = graphics {
+            if let Some(display) = graphics.sr.as_ref().filter(|display| display.is_n80sr_mode()) {
+                colors = self.mix_layers(text, graphics.mode, display);
+            } else if let Some(behind) = graphics.colors(self.text_color()) {
+                colors |= u64::from_le_bytes(behind) >> (8 * self.displayed_dots) & !(text * 0xFF);
+            }
         }
         let count = usize::from(end - self.displayed_dots);
         monitor.display(&colors.to_le_bytes()[..count], self.hsync, self.vsync());
         self.displayed_dots = end;
+    }
+
+    /// Returns the colors of the next dots in N80SR mode, given a byte for each one, which is 1 if it belongs to the
+    /// text, and the value of port 31.
+    fn mix_layers(&self, text: u64, graphics_mode: u8, display: &Display) -> u64 {
+        let (text_color, is_reversed) = (self.text_color(), self.latches.rvv);
+        let mut colors = text.to_le_bytes();
+        for (position, color) in (usize::from(self.displayed_dots)..8).zip(&mut colors) {
+            let is_text = *color != 0;
+            *color = display.color(graphics_mode, position, is_text, text_color, is_reversed);
+        }
+        u64::from_le_bytes(colors)
     }
 
     /// Returns the dots that the shift register outputs up to the given position, with one in each byte from the

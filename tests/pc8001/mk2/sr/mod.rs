@@ -1,5 +1,7 @@
 //! Tests of what the PC-8001mkIISR has in addition to the PC-8001mkII.
 
+mod display;
+
 use super::count_interrupts;
 use super::graphics::{count_loops, display_without_text};
 use crate::n_basic::{power_on, read_screen_at, run_frames, type_text};
