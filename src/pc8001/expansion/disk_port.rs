@@ -8,10 +8,9 @@
 
 use super::BusOutputs;
 use crate::clock::Domain;
-use crate::cpu::io::Outputs;
 use crate::disk_unit::Pc8031;
 use crate::pc8001::clock::CPU_EDGE;
-use crate::ppi::{Access, Port, I8255};
+use crate::ppi::{Port, I8255};
 
 /// The first of the four ports of the 8255. It is selected when A2-A7 are high (see [`super::pc8033`]).
 const PORTS: u8 = 0xFC;
@@ -59,17 +58,8 @@ impl DiskPort {
             self.ppi.reset();
         }
 
-        let access = |cpu: &Outputs| {
-            let is_selected = cpu.port() & 0xFC == PORTS;
-            Access {
-                address: cpu.port(),
-                data: cpu.data,
-                is_read: is_selected && cpu.is_io_read(),
-                is_write: is_selected && cpu.is_io_write(),
-            }
-        };
-        let now = access(&bus.cpu);
-        self.ppi.follow_bus(now, access(&previous.cpu));
+        let access = bus.ppi_access(PORTS);
+        self.ppi.follow_bus(access, previous.ppi_access(PORTS));
 
         // The disk unit goes through the edges of its own clock up to this one before it sees the changes of the 8255.
         self.elapse();
@@ -78,8 +68,8 @@ impl DiskPort {
         }
         self.update_cable();
 
-        if now.is_read {
-            self.ppi.read(now.address)
+        if access.is_read {
+            self.ppi.read(access.address)
         } else {
             None
         }
@@ -116,6 +106,7 @@ impl DiskPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::io::Outputs;
     use crate::disk_unit::{Model, ROM_SIZE};
 
     /// Leaving the disk unit behind has no effect on the values read from the 8255, which are the same as when the unit

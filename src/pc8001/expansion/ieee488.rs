@@ -38,9 +38,8 @@
 //! - Bits 6 and 7 of port DA read high (p. 97). 木下 calls them general-purpose switch inputs.
 
 use super::BusOutputs;
-use crate::cpu::io::Outputs;
 use crate::ieee488::Lines;
-use crate::ppi::{Access, Port, I8255};
+use crate::ppi::{Port, I8255};
 
 /// The bits of port DE, and of the requests for an interrupt.
 const ATN: u8 = 1 << 0;
@@ -84,17 +83,7 @@ impl Ieee488 {
             self.ppi.reset();
             self.enabled = 0;
         }
-        let access = |cpu: &Outputs| {
-            let is_selected = cpu.port() & 0xFC == 0xD0;
-            Access {
-                address: cpu.port(),
-                data: cpu.data,
-                is_read: is_selected && cpu.is_io_read(),
-                is_write: is_selected && cpu.is_io_write(),
-            }
-        };
-        let now = access(&bus.cpu);
-        self.ppi.follow_bus(now, access(&previous.cpu));
+        self.ppi.follow_bus(bus.ppi_access(0xD0), previous.ppi_access(0xD0));
         if let Some((port, data)) = bus.cpu.ended_io_write(&previous.cpu) {
             match port & 0xFE {
                 0xDC => self.is_holding_nrfd = false,
@@ -122,7 +111,7 @@ impl Ieee488 {
         match bus.cpu.port() & 0xFE {
             0xD0 | 0xD2 => {
                 self.ppi.set_inputs(Port::B, lines.data);
-                self.ppi.read(now.address)
+                self.ppi.read(bus.cpu.port())
             }
             0xD8 => Some(control_signals(&lines)),
             0xDA => {
