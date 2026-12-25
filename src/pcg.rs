@@ -48,9 +48,10 @@
 //! writes at the beginning, which only matters if software changes the address or the data during the pulse.
 //!
 //! The contents of the RAM are random when the unit is powered on, and are zeros here. The 8253 also starts in an
-//! unknown state, which sometimes makes a sound according to Enri. This is not emulated, so a voice only plays once
-//! software has set its mode through port 0F. Programs already did this on the first units (芸夢狂人, p. 130), but
-//! Head-On Part II and Space Mouse, by the same author, do not, and lack some of their sound here.
+//! unknown state, which makes a sound on rare occasions (Enri), but not here. The units with 3 voices only play a voice
+//! once software has set its mode through port 0F, which some programs for the first units do not do (PiO, October
+//! 1984, p. 67). HAL研究所 explained to this magazine that the first units are set up differently (January 1985, p. 181).
+//! Their counter 0 therefore starts as if software had written 36 to port 0F, as the magazine advises for the others.
 //!
 //! The 8253 runs at the frequency of the CPU clock, beyond the 2.6 MHz that Intel specifies.
 //!
@@ -146,7 +147,7 @@ pub enum Voices {
     /// counter 1, and the gates of both are always high (高橋, pp. 309 and 311).
     One = 1,
     /// Later units connect all three counters to the amplifier, each one with a switch (Enri; 紺野). They also play the
-    /// sound of software for the first units.
+    /// sound of software for the first units, if it sets the mode of counter 0.
     #[default]
     Three = 3,
 }
@@ -163,6 +164,10 @@ impl SoundGenerator {
     fn new(voices: Voices) -> Self {
         let speaker = Speaker::new(SAMPLE_RATE, voices as usize);
         let mut generator = Self { timer: I8253::default(), voices, speaker };
+        if voices == Voices::One {
+            // Counter 0 makes a square wave, and takes both bytes of a count.
+            generator.write_timer(*TIMER_PORTS.end(), 0x36);
+        }
         generator.set_control(0);
         generator
     }

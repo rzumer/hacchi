@@ -318,6 +318,31 @@ fn counter_clocks(pcg: pcg::Model, gates: u8, divider: u64) {
     assert!((cycles / divider - 2..=cycles / divider + 1).contains(&count), "{count}, {cycles}");
 }
 
+/// Returns whether the level of the speaker of the unit changes during the next frame.
+fn has_sound(machine: &mut Pc8001) -> bool {
+    machine.pcg().unwrap().speaker().take_samples();
+    machine.run_frame();
+    let samples = machine.pcg().unwrap().speaker().take_samples();
+    samples[1..].iter().any(|sample| *sample != samples[0])
+}
+
+/// Only the first units play a voice if software has not set the mode of its counter.
+#[test_case(Pcg8100(Voices::One), true; "single voice")]
+#[test_case(Pcg8100(Voices::Three), false; "three voices")]
+#[test_case(Pcg8200, false; "PCG-8200")]
+fn missing_mode(pcg: pcg::Model, is_heard: bool) {
+    #[rustfmt::skip]
+    let program = [
+        &out(TIMER, 0x10)[..],
+        &out(TIMER, 0x27), // 10000
+        &out(CONTROL, 0x08),
+        &[HALT],
+    ].concat();
+    let mut machine = machine_with_pcg(&program, pcg);
+    run_until_halt(&mut machine);
+    assert_eq!(is_heard, has_sound(&mut machine));
+}
+
 /// Each voice has the frequency of its counter while its switch is on. The first units only have one voice.
 #[test_case(Pcg8100(Voices::One), 0, 0x08, true; "single voice")]
 #[test_case(Pcg8100(Voices::One), 1, 0xC8, false; "missing second voice")]
@@ -376,12 +401,6 @@ fn reset(pcg: pcg::Model) {
         &[0x3E, 0x01, 0x32, 0x00, 0xC0], // LD A, 1; LD (0xC000), A
     ].concat();
     let mut machine = machine_with_pcg(&text_program(&instructions), pcg);
-    let has_sound = |machine: &mut Pc8001| {
-        machine.pcg().unwrap().speaker().take_samples();
-        machine.run_frame();
-        let samples = machine.pcg().unwrap().speaker().take_samples();
-        samples[1..].iter().any(|sample| *sample != samples[0])
-    };
     let picture_of_rom = picture_of(&mut machine_with_pcg(&text_program(&[]), pcg));
     assert_eq!(pcg == Pcg8200, picture_of_rom != picture_of(&mut machine));
     assert!(has_sound(&mut machine));
