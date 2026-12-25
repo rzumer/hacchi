@@ -25,7 +25,9 @@
 //!
 //! Of the statuses, only those that describe the disk itself are taken into account, as QUASI88 does: A0 for a CRC
 //! error in the ID field, B0 for a CRC error in the data field, E0 for a sector whose ID field cannot be found, which
-//! leaves it out, and F0 for a sector without a data field. 10 means that the data address mark is deleted.
+//! leaves it out, and F0 for a sector without a data field. 10 means that the data address mark is deleted. A sector
+//! with the status A0 can have data, which Read A Track still reads (µPD765A, 1984 Microcomputer Catalog, p. 6-10). As
+//! a sector has a single status, a CRC error in its data field is not written if its ID field has one.
 //!
 //! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
@@ -130,13 +132,17 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
 fn read_sector(sector: &[u8]) -> Sector {
     let (header, data) = sector.split_at(SECTOR_HEADER_SIZE);
     let status = header[8];
+    let has_data = match status {
+        status::NO_DATA => false,
+        status::ID_CRC_ERROR => !data.is_empty(),
+        _ => true,
+    };
     Sector {
         id: Id { c: header[0], h: header[1], r: header[2], n: header[3] },
         density: if header[6] & 0x40 != 0 { Density::Fm } else { Density::Mfm },
         is_deleted: header[7] & 0x10 != 0 || status == status::DELETED,
         has_id_error: status == status::ID_CRC_ERROR,
-        data: (status != status::NO_DATA && status != status::ID_CRC_ERROR)
-            .then_some((data.to_vec(), status == status::DATA_CRC_ERROR)),
+        data: has_data.then(|| (data.to_vec(), status == status::DATA_CRC_ERROR)),
     }
 }
 
@@ -233,13 +239,14 @@ fn track_image(track: Option<&Track>) -> Vec<u8> {
 /// Returns a sector as it is in an image, on a track with the given number of sectors.
 fn sector_image(sector: &Sector, count: usize) -> Vec<u8> {
     let Id { c, h, r, n } = sector.id;
-    let (data, status) = match &sector.data {
-        _ if sector.has_id_error => (&[][..], status::ID_CRC_ERROR),
-        None => (&[][..], status::NO_DATA),
-        Some((data, true)) => (&data[..], status::DATA_CRC_ERROR),
-        Some((data, false)) if sector.is_deleted => (&data[..], status::DELETED),
-        Some((data, false)) => (&data[..], 0),
+    let status = match &sector.data {
+        _ if sector.has_id_error => status::ID_CRC_ERROR,
+        None => status::NO_DATA,
+        Some((_, true)) => status::DATA_CRC_ERROR,
+        Some(_) if sector.is_deleted => status::DELETED,
+        Some(_) => 0x00,
     };
+    let data = sector.data.as_ref().map_or(&[][..], |(data, _)| data);
     let mut image = vec![c, h, r, n];
     image.extend((count as u16).to_le_bytes());
     image.push(if sector.density == Density::Fm { 0x40 } else { 0x00 });
