@@ -106,7 +106,7 @@ impl Disk {
 }
 
 /// The ID field of a sector: its cylinder, head, record number and size code, as they are recorded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Id {
     pub c: u8,
     pub h: u8,
