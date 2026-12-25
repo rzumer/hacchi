@@ -54,11 +54,11 @@ enum RegisterMode {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum PulseMode {
     /// 64 Hz (100).
-    Slow,
+    Hz64,
     /// 256 Hz (101).
-    Medium,
+    Hz256,
     /// 2048 Hz (110).
-    Fast,
+    Hz2048,
     /// Test mode (111), with a pulse of 32 Hz.
     Test,
 }
@@ -120,7 +120,7 @@ impl Upd1990 {
     /// Returns a chip that a battery has kept running since a program last used it, so that it is not
     /// in test mode. [`Upd1990::set_time`] gives it its time.
     pub fn with_battery() -> Self {
-        Self { pulse_mode: PulseMode::Slow, ..Self::default() }
+        Self { pulse_mode: PulseMode::Hz64, ..Self::default() }
     }
 
     /// Returns the time held by the time counter.
@@ -213,9 +213,9 @@ impl Upd1990 {
     /// 2-2). Its phase relative to the seconds is inferred from this structure.
     pub fn timing_pulse(&self) -> bool {
         self.divider_output(match self.pulse_mode {
-            PulseMode::Slow => 9,
-            PulseMode::Medium => 7,
-            PulseMode::Fast => 4,
+            PulseMode::Hz64 => 9,
+            PulseMode::Hz256 => 7,
+            PulseMode::Hz2048 => 4,
             PulseMode::Test => 10,
         })
     }
@@ -233,9 +233,9 @@ impl Upd1990 {
             1 => self.request_register_mode(RegisterMode::Shift),
             2 => self.request_register_mode(RegisterMode::TimeSet),
             3 => self.request_register_mode(RegisterMode::TimeRead),
-            4 => self.pulse_mode = PulseMode::Slow,
-            5 => self.pulse_mode = PulseMode::Medium,
-            6 => self.pulse_mode = PulseMode::Fast,
+            4 => self.pulse_mode = PulseMode::Hz64,
+            5 => self.pulse_mode = PulseMode::Hz256,
+            6 => self.pulse_mode = PulseMode::Hz2048,
             // The manual states that the test mode cannot be entered from the register hold mode
             // (section 2-2), so the command has no effect then. The data sheet does not mention it.
             _ if self.register_mode == RegisterMode::Hold => {}
@@ -258,7 +258,7 @@ impl Upd1990 {
 
         // The register hold mode also ends the test mode, which turns into the 64 Hz mode.
         if mode == RegisterMode::Hold && self.pulse_mode == PulseMode::Test {
-            self.pulse_mode = PulseMode::Slow;
+            self.pulse_mode = PulseMode::Hz64;
         }
     }
 
