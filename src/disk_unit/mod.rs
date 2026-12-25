@@ -4,8 +4,9 @@
 //! The models differ by their drives (see [`Model`]) and by their firmware, whose byte at 07EF is FF on the PC-8031,
 //! and EF on the PC-8031-2W and the PC-80S31 (PC-Techknow 8801mkII, p. 403). No dump of the firmware of the Japanese
 //! single-sided models is known. That of the American PC-8031BE-1W (<https://gitlab.com/retroabandon/pc8001-re>), which
-//! also has FF there, is not the same program as that of the PC-8031-2W, and only has the first 17 of its commands. The
-//! addresses given below are those of the firmware of the PC-8031-2W.
+//! also has FF there, is not the same program as that of the PC-8031-2W. It only has the first 17 of its commands, and
+//! specifies 32 ms per step and a head load time of 76 ms (00B4) instead of 26 and 48 ms (0160), so that a single-sided
+//! unit seeks too fast with the firmware of the PC-8031-2W. The addresses given below are those of the latter.
 //!
 //! The PC-8031-2W has the same board as the PC-8031 (I/O, September 1985, p. 194), with a µPD780C-1, a µPD765AC, a
 //! µPD8255AC-5, its firmware in a 2716 of 2 KB at IC25, and a crystal of 16 MHz (photograph of a PC-8031-2W on the
@@ -95,7 +96,8 @@
 //!   level of BUSY instead, whatever the data (p. 342). On the schematic, the input of the flip-flop is on the output
 //!   side of the buffer of BUSY, which is bit 0 of the data bus, and only has the level of BUSY while port F7 is read.
 //! - Reading port F7 gives BUSY on bit 0. Bit 1 is a flip-flop that /PSTB sets and that ACK clears, so that it is set
-//!   until the printer acknowledges the data. Nothing drives the other bits. The PC-80S31 is taken to drive none.
+//!   until the printer acknowledges the data. Nothing drives the other bits. The PC-80S31 is taken to drive none, like
+//!   the disk subsystem of a PC-8801FH, where port F7 reads FF (MiSTer-devel/PC88_MiSTer, pull request 143).
 //! - A reset makes /PSTB inactive. It is taken to clear the other flip-flop too, as on the PC-8001. The schematic
 //!   connects both the preset and the clear input of that flip-flop to /PSTB, which must be an error, since its state
 //!   would be undefined after each strobe.
@@ -133,7 +135,8 @@ pub const ROM_SIZE: usize = 0x800;
 const RAM_SIZE: usize = 0x4000;
 const RAM_ADDRESS: u16 = 0x4000;
 /// The value read when nothing drives the data bus. The only pull-up resistors are on the processor's side of the bus
-/// buffers (山内, p. 265), which are taken to read their open inputs as high, as TTL inputs do.
+/// buffers (山内, p. 265), which are taken to read their open inputs as high, as TTL inputs do. The disk subsystem of a
+/// PC-8801FH also reads FF from unused ports and addresses (MiSTer-devel/PC88_MiSTer, pull requests 119 and 143).
 const FLOATING_BUS: u8 = 0xFF;
 /// The instruction that the processor reads when it acknowledges an interrupt: LD A, A.
 const INTERRUPT_INSTRUCTION: u8 = 0x7F;
@@ -278,9 +281,10 @@ impl DriveSet for UnitDrives {
         self.get(unit).is_some_and(Drive::is_write_protected)
     }
     /// On the board of the PC-8031-2W, the two-sided input of the disk controller is not connected to the drives.
-    /// Jumper JP2 activates it for all of them, and is shown open (山内, p. 267). The single-sided models have the same
-    /// board. The PC-80S31 is taken to be wired as the PC-8801mkII, where the input is the READY output of the drives,
-    /// on pin 34 of their connectors (PC-Techknow 8801mkII, p. 324), since its firmware waits for this input (07D6).
+    /// Jumper JP2 activates it for all of them, and is open on the schematic (山内, p. 267) as well as on the photograph
+    /// of the board (`pc-8031-2w-bios`). The single-sided models have the same board. The PC-80S31 is taken to be wired
+    /// as the PC-8801mkII, where the input is the READY output of the drives, on pin 34 of their connectors
+    /// (PC-Techknow 8801mkII, p. 324), since its firmware waits for this input (07D6).
     fn is_two_sided(&self, unit: u8) -> bool {
         self.model == Model::Pc80S31 && self.get(unit).is_some_and(Drive::is_ready)
     }
@@ -319,6 +323,8 @@ pub struct Pc8031 {
     /// The firmware.
     #[cfg_attr(feature = "state", serde(skip))]
     rom: Vec<u8>,
+    /// The RAM, whose content at power-on is unknown and is taken as 0. On a PC-8801FH, 00 and FF alternate
+    /// (MiSTer-devel/PC88_MiSTer, pull request 119).
     ram: Vec<u8>,
     ppi: I8255,
     fdc: Upd765a,

@@ -4,18 +4,26 @@
 //! PC-8031BE (sdfeu.org), the FD-50B, with two, in the PC-8031-2W (leadedsolder.com, 2 July 2024), and the FD-55B, with
 //! two, in the PC-80S31 (g-shoes.net; electrelic.com, node 312). Their signals behave here as follows, after the manual
 //! of the FD-50 series (<https://archive.org/details/teac_fd-50>) and the specification of the FD-55 series of 1983:
-//! - The disk turns while the motor is on, and can be read at full speed at once. The motor takes up to 1 second to
-//!   start (FD-50, p. 7) or 400 ms (FD-55, p. 107), and the firmware waits for 2 seconds after it starts the first
-//!   drive of a unit, and for 1 second after the second (00F7).
+//! - The disk turns at full speed as soon as the motor is on, and is taken to stop at once and to keep its angle until
+//!   the motor starts again. The motor takes up to 1 second to start (FD-50, p. 7) or 400 ms (FD-55, p. 107), and the
+//!   firmware waits for 2 seconds after it starts the first drive of a unit, and for 1 second after the second (00F7).
 //! - READY, which the FD-50 lacks (p. 14), is active while the disk turns, once it has gone past the index hole twice.
 //!   The FD-55 counts the two pulses from half its full speed, and is ready within 800 ms (p. 120), which is before the
-//!   firmware uses it.
+//!   firmware uses it. The signal is taken to end with the motor, as it does within about 1 ms on a PC-8801MA
+//!   (MiSTer-devel/PC88_MiSTer, pull request 140).
 //! - INDEX is active for 2 ms from the edge of the hole on, the shortest pulse that TEAC gives (2 to 5.5 ms; FD-50,
 //!   p. 21; FD-55, p. 123), and as long as there is no disk (FD-50, p. 18; FD-55, p. 118).
-//! - The head stops at cylinder 0. Inward, it can go past the last track, until it stops short of the edge of the
-//!   window of the disk (FD-50, p. 66; FD-55 Maintenance Manual, 1983, p. 306). TEAC does not say how far that is,
-//!   which is taken to be two cylinders beyond the 40 that all these drives have. NEC only gives 35 for those with one
-//!   side, but the firmware of the PC-8031BE-1W formats 40 (<https://gitlab.com/retroabandon/pc8001-re>).
+//! - Steps, changes of side and the end of a write take effect at once. TEAC only guarantees data 100 µs after a change
+//!   of side and 1 ms after a write (FD-50, p. 80; FD-55, p. 119). The FD-50 takes about 20 ms per step, and changes
+//!   TRACK 00 within 23.5 ms (p. 103). The FD-55B changes it within 5.8 ms (p. 118), and gives valid data 21 ms after
+//!   the last step (p. 119). The step rates and the head load time that the firmware specifies are longer.
+//! - The head stops at cylinder 0. The FD-55 ignores a step outward from there (p. 116), and the stopper of the FD-50
+//!   snaps the carriage back (p. 103 and 104). Pages 18 and 65 of its manual say that the head stays outside until the
+//!   next step, but describe a drive of 96 tpi whose motor makes 2 steps per track (p. 8) instead of 4 (p. 72).
+//! - Inward, the head can go past the last track, until it stops short of the edge of the window of the disk (FD-50,
+//!   p. 66; FD-55 Maintenance Manual, 1983, p. 306). TEAC does not say how far that is, which is taken to be two
+//!   cylinders beyond the 40 that all these drives have. NEC only gives 35 for those with one side, but the firmware of
+//!   the PC-8031BE-1W formats 40 (<https://gitlab.com/retroabandon/pc8001-re>).
 
 use super::{Density, Disk, Track, TrackByte, BYTE_CELLS, ROTATION_SPEED};
 
@@ -38,9 +46,11 @@ pub struct Drive {
     is_modified: bool,
     cylinder: u8,
     is_motor_on: bool,
-    /// The position of the disk within a revolution, as a number of clock periods since the index hole.
+    /// The position of the disk within a revolution, as a number of clock periods since the index hole, where it is
+    /// taken to start.
     angle: u64,
-    /// The number of clock periods in a revolution.
+    /// The number of clock periods in a revolution at the nominal speed, from which TEAC allows a deviation of 1.5%
+    /// (FD-50, p. 7; FD-55, p. 107).
     revolution: u64,
     /// The number of revolutions that the drive made, which changes how it reads weak cells.
     revolutions: u64,
@@ -151,6 +161,8 @@ impl Drive {
         self.cylinder == 0
     }
 
+    /// Returns whether the notch of the disk is covered. Without a disk, nothing presses the switch of the FD-50 (p. 65
+    /// and 107) or blocks the light of the FD-55 (Maintenance Manual, p. 305).
     pub fn is_write_protected(&self) -> bool {
         self.disk.as_ref().is_some_and(|disk| disk.is_write_protected)
     }
@@ -178,9 +190,9 @@ impl Drive {
         Some(track.read_during(self.revolutions, self.position_in(track.length())))
     }
 
-    /// Records a byte with the given density from the cell under the given head on, which formats the track again if it
-    /// had another density. Otherwise, the track keeps its length even if the controller formats it, while a real one
-    /// would get the nominal length.
+    /// Records a byte with the given density from the cell under the given head on. This formats the track again if it
+    /// had another density, while a real one can hold both. Otherwise, the track keeps its length even if the
+    /// controller formats it, while a real one would get the nominal length.
     pub fn write(&mut self, head: u8, density: Density, byte: TrackByte) {
         let position = self.position_in(self.track_length(head, density));
         let index = super::track_index(self.cylinder, head.min(self.heads - 1));
