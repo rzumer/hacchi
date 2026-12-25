@@ -687,6 +687,20 @@ fn deleted_data() {
     assert_eq!(vec![0x40, 0x10, 0x40, 0, 0, 9, 1], system.result());
 }
 
+/// A CRC error in the ID field of a sector sets DE (1984 catalog, p. 6-9), and a missing data field MA and MD (1982
+/// catalog, p. 476).
+#[test]
+fn damaged_sectors() {
+    let mut system = System::with_track(&[
+        Sector { has_id_error: true, ..sector(1, 1) },
+        Sector { data: None, ..sector(2, 1) },
+    ]);
+    for (r, st1, st2) in [(1, 0x20, 0x00), (2, 0x01, 0x01)] {
+        system.command(&[0x46, 0x00, 0, 0, r, 1, r, 0x20, 0xFF]);
+        assert_eq!(vec![0x40, st1, st2, 0, 0, r, 1], system.result());
+    }
+}
+
 #[test]
 fn data_crc_error() {
     let mut system = System::new();
@@ -892,6 +906,21 @@ fn write_data() {
     system.command(&[0x46, 0x00, 0, 0, 4, 1, 6, 0x20, 0xFF]);
     let read = system.read_execution(None);
     assert_eq!([data(0, 0, 4), bytes, data(0, 0, 6)].concat(), read);
+}
+
+/// Write Deleted Data records the other data address mark, which Read Data notes with CM (Kevin Thacker, `fdc_write`,
+/// write_dm).
+#[test]
+fn write_deleted_data() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x49, 0x00, 0, 0, 5, 1, 5, 0x20, 0xFF]);
+    system.write_execution(&[0x5A; 256], false);
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 5, 1], system.result());
+
+    system.command(&[0x46, 0x00, 0, 0, 5, 1, 5, 0x20, 0xFF]);
+    assert_eq!([0x5A; 256], *system.read_execution(None));
+    assert_eq!(vec![0x00, 0x00, 0x40, 0, 0, 5, 1], system.result());
 }
 
 /// With N = 0, DTL gives the number of bytes to transfer. The rest of the sector is only read for its CRC (1984
@@ -1159,26 +1188,30 @@ fn head_unload_during_seek() {
     assert!(is_loaded(read_id(&mut system)));
 }
 
-/// Format records a track that the controller reads back, like the firmware of the PC-8031-2W does.
+/// Format records a track in both densities, here with the Gap 3 that the firmware of the PC-8031-2W gives in MFM, and
+/// the one that NEC suggests in FM (1984 catalog, p. 6-11). The first byte is at the index hole, and the index address
+/// mark comes after Gap 4a and the sync bytes (p. 6-13).
 #[test]
 fn format() {
-    let mut system = System::new();
-    system.ready();
-    system.command(&[0x4D, 0x00, 0x01, 0x10, 0x33, 0xE5]);
-    let ids: Vec<u8> = (1..=16).flat_map(|r| [0, 0, r, 1]).collect();
-    system.write_execution(&ids, false);
-    assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 16, 1], system.result());
+    for (density, command, position, value) in [
+        (Density::Mfm, [0x4D, 0x00, 1, 16, 0x33, 0xE5], 80 + 12, 0xC2),
+        (Density::Fm, [0x0D, 0x00, 0, 16, 0x19, 0xE5], 40 + 6, 0xFC),
+    ] {
+        let mut system = System::new();
+        system.ready();
+        system.command(&command);
+        let n = command[2];
+        let ids: Vec<u8> = (1..=16).flat_map(|r| [0, 0, r, n]).collect();
+        system.write_execution(&ids, false);
+        assert_eq!(vec![0x00, 0x00, 0x00, 0, 1 << n, 16, n], system.result());
 
-    // The first byte is at the index hole, and the index address mark comes after 92 bytes.
-    let track = system.drives.0[0].track(0).unwrap();
-    assert_eq!(TrackByte { value: 0xC2, is_mark: true }, track.read(92 * 16));
-    let sectors = track.sectors();
-    assert_eq!(16, sectors.len());
-    assert!(sectors.iter().all(|sector| sector.data == Some((vec![0xE5; 256], false))));
-    assert_eq!(
-        (1..=16).collect::<Vec<u8>>(),
-        sectors.iter().map(|sector| sector.id.r).collect::<Vec<_>>()
-    );
+        let track = system.drives.0[0].track(0).unwrap();
+        assert_eq!(density, track.density);
+        assert_eq!(TrackByte { value, is_mark: true }, track.read(position * 16));
+        let data = Some((vec![0xE5; 128 << n], false));
+        let sectors = (1..=16).map(|r| Sector { density, data: data.clone(), ..sector(r, n) });
+        assert_eq!(sectors.collect::<Vec<_>>(), track.sectors());
+    }
 }
 
 /// After a format, C is as the last command left it, H is the number of blocks of 128 bytes in a sector, and R the
