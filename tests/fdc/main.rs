@@ -250,6 +250,12 @@ fn status_register() {
     system.result();
     assert_eq!([&[0x11; 10][..], &[0x51, 0xD1]].concat(), log(&mut system, 0x00));
     system.result();
+    // The controller takes the first byte of a command after the polling, which began 74 clock periods earlier here.
+    system.run_until(0.01, |system| system.fdc.unit_select() == 0);
+    (0..74).for_each(|_| system.tick());
+    let polling = [&[0x01; 6][..], &[0x11; 5], &[0x51, 0xD1]].concat();
+    assert_eq!(polling, log(&mut system, 0x08));
+    system.result();
     system.sense_interrupt();
 
     // Read ID, first while the head loads, then with a loaded head, which takes 90 to 100 µs.
@@ -269,6 +275,86 @@ fn status_register() {
         assert_eq!(vec![0x30, 0x70, 0x10, 0x50, 0xD0], states);
         system.result();
     }
+}
+
+/// The controller does not count cycles while it receives a command, so that the first step pulse of a seek whose bytes
+/// take long to write comes late, but not the second one (1984, p. 6-12).
+#[test]
+fn slow_seek_command() {
+    let mut system = System::new();
+    system.ready();
+    system.run_until(0.01, |system| system.fdc.unit_select() == 0);
+    // A cycle and a half goes by between the bytes, so that a cycle is due when the command starts.
+    system.command(&[0x0F, 0x00]);
+    (0..12288).for_each(|_| system.tick());
+    system.command(&[2]);
+    let mut step = |cylinder| {
+        let start = system.clocks;
+        system.run_until(0.1, |system| system.drives.0[0].cylinder() == cylinder);
+        (system.clocks - start) as f64 / 8192.0
+    };
+    assert!(step(1) < 0.01);
+    let interval = step(2);
+    assert!((12.4..12.5).contains(&interval), "{interval} cycles");
+}
+
+/// A head load time of 4 ms takes 2 to 4 ms after a command, and a head unload time of 32 ms takes 28.7 to 30.7 ms
+/// after its result, depending on when a cycle of the timer begins (roudoudou, episode 3).
+#[test]
+fn head_load_and_unload_times() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x03, 0x31, 0x03]);
+    let milliseconds = |system: &System, start| (system.clocks - start) as f64 / 4000.0;
+    let (mut load_times, mut unload_times) = (Vec::new(), Vec::new());
+    // The commands, and the ends of their results, are spread over a cycle.
+    for clock in (0..8192).step_by(512) {
+        system.run_until(0.01, |system| system.clocks % 8192 == clock);
+        system.command(&[0x4A, 0x00]);
+        let start = system.clocks;
+        system.run_until(0.01, |system| system.fdc.status() & 0x20 != 0);
+        load_times.push(milliseconds(&system, start));
+        // At least a cycle begins before the end of the result, and one counts at that time.
+        system.run_until(1.0, |system| system.fdc.int());
+        (0..8192).for_each(|_| system.tick());
+        system.run_until(0.01, |system| system.clocks % 8192 == clock);
+        system.result();
+        let start = system.clocks;
+        system.run_until(0.1, |system| !system.fdc.head_load());
+        unload_times.push(milliseconds(&system, start));
+    }
+    for (times, shortest, longest) in [(load_times, 1.98, 4.1), (unload_times, 28.6, 30.8)] {
+        assert!(times.iter().all(|time| (shortest..longest).contains(time)), "{times:?}");
+        assert!(times.iter().any(|&time| time < shortest + 0.3), "{times:?}");
+        assert!(times.iter().any(|&time| time > longest - 0.3), "{times:?}");
+    }
+}
+
+/// A drive that stops being ready while the controller waits for a byte of a command, or for the processor to read its
+/// result, is not reported afterwards (Kevin Thacker, `fdc_gen`, rc_command and rc_result).
+#[test]
+fn ready_change_during_command() {
+    let mut system = System::new();
+    system.ready();
+    // The head would unload after 32 ms.
+    system.command(&[0x03, 0x31, 0x03, 0x4A, 0x00]);
+    system.run_until(1.0, |system| system.fdc.int());
+    assert_eq!(0x00, system.fdc.read_data());
+    system.drives.0[0].set_motor(false);
+    (0..CLOCK / 10).for_each(|_| system.tick());
+    assert_eq!(6, system.result().len());
+    system.command(&[0x08]);
+    assert_eq!(vec![0x80], system.result());
+
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x46]);
+    system.drives.0[0].set_motor(false);
+    (0..CLOCK / 10).for_each(|_| system.tick());
+    system.command(&[0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    assert_eq!(vec![0x48, 0x00, 0x00, 0, 0, 1, 1], system.result());
+    system.command(&[0x08]);
+    assert_eq!(vec![0x80], system.result());
 }
 
 #[test]

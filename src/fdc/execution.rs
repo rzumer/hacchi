@@ -11,7 +11,7 @@ const DATA_MARK_WINDOW: usize = 43;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) enum Stage {
-    /// Waiting for the head to load, for the given number of cycles of the polling and then clock periods.
+    /// Waiting for the head to load, for the given number of cycles of the timer and then clock periods.
     HeadLoad { periods: u32, clocks: u32 },
     /// Waiting for the index hole, before a format or a track read.
     Index,
@@ -93,7 +93,7 @@ fn sector_size(n: u8) -> usize {
     128 << n.min(8)
 }
 
-/// Returns the number of cycles of the polling that a value of Specify gives for one of its units, in which 0 counts as
+/// Returns the number of cycles of the timer that a value of Specify gives for one of its units, in which 0 counts as
 /// the largest value, as it does for the step rate. No source says what 0 does for the head load and unload times.
 fn periods(value: u8, unit: u32, largest: u32) -> u32 {
     if value == 0 {
@@ -150,8 +150,10 @@ impl Upd765a {
             }
         }
 
-        // A drive that is not ready ends the command at once with NR (Kevin Thacker, `fdc_gen`, rc_command), except
-        // Read ID, which NEC's controller ends with a missing address mark and the last ID register (read_id_nr).
+        // A drive that is not ready ends the command at once with NR, and is not reported by the polling afterwards
+        // (Kevin Thacker, `fdc_gen`, rc_command). NEC's controller ends Read ID with a missing address mark and the
+        // last ID register instead (read_id_nr).
+        self.ready[usize::from(unit)] = drives.is_ready(unit);
         if !drives.is_ready(unit) {
             if command == Command::ReadId {
                 execution.st0 |= st0::ABNORMAL;
@@ -180,7 +182,7 @@ impl Upd765a {
     }
 
     /// Advances the execution phase by a clock period.
-    pub(super) fn execute(&mut self, drives: &mut impl DriveSet, is_cycle_start: bool) {
+    pub(super) fn execute(&mut self, drives: &mut impl DriveSet) {
         let Phase::Execution(execution) =
             std::mem::replace(&mut self.phase, Phase::Command(Vec::new()))
         else {
@@ -191,7 +193,7 @@ impl Upd765a {
         match &mut execution.stage {
             Stage::HeadLoad { periods, clocks } => {
                 if *periods > 0 {
-                    *periods -= u32::from(is_cycle_start);
+                    *periods -= u32::from(std::mem::take(&mut self.is_cycle_due));
                 } else if *clocks > 0 {
                     *clocks -= 1;
                     // The status only shows the execution phase once the head is loaded (roudoudou, episodes 2 and
