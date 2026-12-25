@@ -1125,33 +1125,34 @@ impl Pc8023 {
 
     /// Prints a character or a column of an image.
     ///
-    /// In the logical-seeking mode, which the printer starts in, marks wait until a print command comes or until
-    /// they make a whole line (p. 52). The manual says that images cannot be printed in the incremental mode, nor in
-    /// the elite and condensed pitches (pp. 18, 47), but a printer that was tried prints them (Apple Users, pp. 15-16,
-    /// 30).
+    /// In the logical-seeking mode, which the printer starts in, marks wait until a print command comes or until one
+    /// does not fit on the line (p. 52). A line that is exactly full still waits, since the pages that a PC-8023A-C
+    /// printed have no additional line feed after such lines (Apple Users, sample pages).
+    ///
+    /// The manual says that images cannot be printed in the incremental mode, nor in the elite and condensed pitches
+    /// (pp. 18, 47), but a printer that was tried prints them (Apple Users, pp. 15-16, 30).
     fn print(&mut self, shape: Shape) {
-        let mark = self.blank(shape);
-        let has_room = self.x + 2 * mark.width() <= Self::LINE_WIDTH;
-
+        let mut mark = self.blank(shape);
+        let width = mark.width();
         if self.is_incremental {
-            // Once the line is whole, characters are printed over its last one until a carriage return (p. 47).
+            // Characters that do not fit are printed at the end of the line, over one another (p. 47).
+            mark.x = mark.x.min(Self::LINE_WIDTH - width);
+            self.x = mark.x + width;
             self.strike(mark, false);
-            if has_room {
-                self.x += mark.width();
-            }
             return;
         }
 
-        // A space leaves no mark, but the head still has to pass over it.
-        self.line.push(mark);
-        self.x += mark.width();
-        if !has_room {
+        if self.x + width > Self::LINE_WIDTH {
             self.print_line();
             self.x = self.margin;
             if self.configuration.has_full_line_feed {
                 self.feed_lines(1);
             }
+            mark.x = self.x;
         }
+        // A space leaves no mark, but the head still has to pass over it.
+        self.line.push(mark);
+        self.x += width;
     }
 
     /// Prints the line that was waiting. The head begins at the end of the line that is nearest to it, and prints
@@ -1658,17 +1659,62 @@ mod tests {
         assert_eq!((b'J', 1, 1), characters(&marks)[8]);
     }
 
-    /// A whole line is printed without a print command, and the paper is fed by a line unless a switch prevents it.
+    /// A line is printed without a print command once a character does not fit on it, and the paper is fed by a line
+    /// unless a switch prevents it.
     #[test]
-    fn whole_line() {
+    fn full_line() {
         for (has_full_line_feed, y) in [(true, 1), (false, 0)] {
             let configuration = Configuration { has_full_line_feed, ..Default::default() };
             let mut printer = printer_of(configuration);
-            let marks = print(&mut printer, &[b'A'; 81]);
+            assert!(print(&mut printer, &[b'A'; 80]).is_empty());
+            let marks = print(&mut printer, b"B");
             assert_eq!(80, marks.len());
             assert!(marks.iter().all(|mark| mark.y == 0));
             let marks = print(&mut printer, b"\r");
-            assert_eq!(vec![(b'A', 0, y)], characters(&marks));
+            assert_eq!(vec![(b'B', 0, y)], characters(&marks));
+
+            // An enlarged character does not fit in the room of an ordinary one.
+            let marks = print(&mut printer, &[&[b'A'; 79], b"\x0EB\x0F\r".as_slice()].concat());
+            let last = marks.last().unwrap();
+            assert_eq!((Shape::Character(b'B'), 0), (last.shape, last.x));
+        }
+    }
+
+    /// The character sets break into the same lines as on pages that a PC-8023A-C printed, where a single blank line
+    /// follows them even if their last line is full (Apple Users, sample pages and their program).
+    #[test]
+    fn sample_pages() {
+        let configuration = Configuration {
+            country: Country::Japan,
+            has_7_bit_codes: true,
+            ..Model::Pc8023A_C.into()
+        };
+        let mut printer = printer_of(configuration);
+        // ASCII, the graphic characters, the Greek letters and the katakana.
+        let mut characters = [b"\x1B$".as_slice(), &(0x20..=0x7F).collect::<Vec<_>>()].concat();
+        for set in [b"\x1B#".as_slice(), b"\x1B&", b"\x0E"] {
+            characters.extend(set.iter().copied().chain(0x20..=0x5F));
+        }
+        characters.extend(b"\r\n\r\n");
+
+        // The modes, of which DC2 enlarges the characters with these switches, and the first mark of each line. The
+        // space at the beginning of the first line leaves none.
+        let pages = [
+            (b"\x1BN\x14", b"!p\xA0\xB0".as_slice()),
+            (b"\x1BE\x14", b"!\x80\xC0"),
+            (b"\x1BQ\x14", b"!\xE8\xD0"),
+            (b"\x1BN\x12", b"!Hp\x98\xA0\xC8\xB0\xD8"),
+            (b"\x1BE\x12", b"!P\x80\xF0\xC0\xB0"),
+            (b"\x1BQ\x12", b"!d\xE8\xCC\xD0"),
+        ];
+        for (modes, expected) in pages {
+            let y = printer.y;
+            let mut marks = print(&mut printer, &[modes, characters.as_slice()].concat());
+            marks.sort_by_key(|mark| (mark.y, mark.x));
+            marks.dedup_by_key(|mark| mark.y);
+            let codes = expected.iter().map(|code| Shape::Character(*code));
+            assert!(marks.iter().map(|mark| mark.shape).eq(codes));
+            assert_eq!(y + 24 * (expected.len() as i32 + 1), printer.y);
         }
     }
 
@@ -2027,7 +2073,8 @@ mod tests {
         assert_eq!(vec![(b'B', 1, 0), (b'A', 0, 0)], characters(&marks));
     }
 
-    /// In the incremental mode, characters are printed as they come, and the backspace moves back by one.
+    /// In the incremental mode, characters are printed as they come, and the backspace moves back by one. Those that do
+    /// not fit on the line are printed at its end.
     #[test]
     fn incremental() {
         let mut printer = printer();
@@ -2035,6 +2082,10 @@ mod tests {
         assert_eq!(vec![(b'A', 0, 0), (b'B', 1, 0)], characters(&marks));
         let marks = print(&mut printer, b"\x08\x08\x08_\rC\x1B]D");
         assert_eq!(vec![(b'_', 0, 0), (b'C', 0, 0)], characters(&marks));
+
+        let marks = print(&mut printer, &[b"\r\x1B[".as_slice(), &[b'A'; 79], b"BC\x0ED"].concat());
+        let expected = [(b'A', 78, 0), (b'B', 79, 0), (b'C', 79, 0), (b'D', 78, 0)];
+        assert!(characters(&marks).ends_with(&expected), "{:?}", characters(&marks));
     }
 
     /// The paper is fed by the line spacing, forward or backward, and by several lines at once.
