@@ -203,7 +203,7 @@ mod tests {
         let path = directory.path().join("disk.HFE");
         assert!(is_image(&path));
         let mut disk = Disk::unformatted(80);
-        disk.tracks[0] = Some(Track::empty(Density::Mfm));
+        disk.tracks[0] = Some(Track::new(Density::Mfm, &[]));
         let sector = Sector {
             id: Id { c: 0, h: 1, r: 1, n: 1 },
             density: Density::Mfm,

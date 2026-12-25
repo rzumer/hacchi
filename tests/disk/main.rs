@@ -26,9 +26,39 @@ fn numbered_sectors(density: Density, count: u8, n: u8) -> Vec<Sector> {
         .collect()
 }
 
+/// Returns 8 sectors of 256 bytes in FM, numbered from 1.
+fn fm_sectors(cylinder: u8, head: u8) -> Vec<Sector> {
+    let mut sectors = sectors(cylinder, head);
+    sectors.truncate(8);
+    sectors.iter_mut().for_each(|sector| sector.density = Density::Fm);
+    sectors
+}
+
 /// Returns the bytes of a track, from the first cell on.
 fn bytes(track: &Track) -> Vec<TrackByte> {
     (0..track.length()).step_by(16).map(|position| track.read(position)).collect()
+}
+
+/// Returns the cells of a track over one revolution.
+fn cells(track: &Track) -> Vec<bool> {
+    let mut cells = Vec::new();
+    let mut last_bit = 0;
+    for byte in bytes(track) {
+        for bit in (0..8).rev() {
+            let data = byte.value >> bit & 1;
+            // An address mark lacks the clock bit of bit 2 in A1 and of bit 3 in C2, or those of bits 5 to 3 in FM, of
+            // which the index address mark has that of bit 4.
+            let clock = match track.density {
+                Density::Mfm if byte.is_mark && bit == if byte.value == 0xA1 { 2 } else { 3 } => 0,
+                Density::Mfm => 1 & !(data | last_bit),
+                Density::Fm if byte.is_mark && bit == 4 => u8::from(byte.value == 0xFC),
+                Density::Fm => u8::from(!byte.is_mark || !matches!(bit, 3 | 5)),
+            };
+            last_bit = data;
+            cells.extend([clock == 1, data == 1]);
+        }
+    }
+    cells
 }
 
 /// Returns the positions of the ID address marks of a track, in cells.
@@ -740,28 +770,6 @@ fn imd_errors() {
     assert_eq!(Err(imd::Error::Record(9)), imd::read(&imd_image(&[&[5, 0, 0, 1, 1, 1, 9]])));
 }
 
-/// Returns the cells of a track over one revolution.
-fn cells(track: &Track) -> Vec<bool> {
-    let mut cells = Vec::new();
-    let mut last_bit = 0;
-    for byte in bytes(track) {
-        for bit in (0..8).rev() {
-            let data = byte.value >> bit & 1;
-            // An address mark lacks the clock bit of bit 2 in A1 and of bit 3 in C2, or those of bits 5 to 3 in FM, of
-            // which the index address mark has that of bit 4.
-            let clock = match track.density {
-                Density::Mfm if byte.is_mark && bit == if byte.value == 0xA1 { 2 } else { 3 } => 0,
-                Density::Mfm => 1 & !(data | last_bit),
-                Density::Fm if byte.is_mark && bit == 4 => u8::from(byte.value == 0xFC),
-                Density::Fm => u8::from(!byte.is_mark || !matches!(bit, 3 | 5)),
-            };
-            last_bit = data;
-            cells.extend([clock == 1, data == 1]);
-        }
-    }
-    cells
-}
-
 /// Returns the intervals of a revolution of a track in an SCP image, with cells of the given duration. Transitions are
 /// late and early in turn, by a fifth of a cell. The first interval begins before the index hole.
 fn intervals(track: &Track, cell: f64) -> Vec<u8> {
@@ -806,10 +814,7 @@ fn scp_tracks() {
     mfm[3].data = None;
     mfm[4].has_id_error = true;
     let mfm = Track::new(Density::Mfm, &mfm);
-    let mut fm = sectors(1, 0);
-    fm.truncate(8);
-    fm.iter_mut().for_each(|sector| sector.density = Density::Fm);
-    let fm = Track::new(Density::Fm, &fm);
+    let fm = Track::new(Density::Fm, &fm_sectors(1, 0));
 
     // Cells of 2 µs at 300 revolutions per minute, and of 4 µs at 360, in units of 25 ns.
     let flux = [intervals(&mfm, 80.0), intervals(&fm, 160.0 * 300.0 / 360.0)];
@@ -928,14 +933,6 @@ fn scp_errors() {
     let flux = [flux.clone(), flux].concat();
     let image = scp_image(&[vec![flux; 3], vec![Vec::new(); 3], vec![vec![0; 244]; 3]]);
     assert_eq!(Err(scp::Error::NoSectors), scp::read(&image));
-}
-
-/// Returns 8 sectors of 256 bytes in FM, numbered from 1.
-fn fm_sectors(cylinder: u8, head: u8) -> Vec<Sector> {
-    let mut sectors = sectors(cylinder, head);
-    sectors.truncate(8);
-    sectors.iter_mut().for_each(|sector| sector.density = Density::Fm);
-    sectors
 }
 
 /// Returns an HFE image with the bits of both sides of each cylinder, which have the same length.
@@ -1130,7 +1127,7 @@ fn hfe_round_trip() {
     // written as the unformatted one that it is read as.
     assert_eq!(image, hfe::write(&hfe::read(&image).unwrap()));
     let invalid = Track::new(Density::Fm, &with_id_errors(fm_sectors(2, 0)));
-    for track in [Track::empty(Density::Mfm), Track::empty(Density::Fm), invalid] {
+    for track in [Track::new(Density::Mfm, &[]), Track::new(Density::Fm, &[]), invalid] {
         disk.tracks[4] = Some(track);
         assert_eq!(image, hfe::write(&disk));
     }

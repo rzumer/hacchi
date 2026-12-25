@@ -172,11 +172,6 @@ impl Track {
         Self::from_cells(density, &layout::cells(density, sectors))
     }
 
-    /// Returns a track that is formatted with no sectors.
-    pub fn empty(density: Density) -> Self {
-        Self::new(density, &[])
-    }
-
     /// Returns a track with the given cells, each of which is whether it has a transition.
     pub fn from_cells(density: Density, cells: &[bool]) -> Self {
         let bits = |cells: &[bool]| {
