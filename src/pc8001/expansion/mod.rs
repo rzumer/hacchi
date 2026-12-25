@@ -24,7 +24,7 @@ mod ram_card;
 use crate::cpu::io::Outputs;
 use crate::ppi::Access;
 
-pub use disk_port::DiskPort;
+pub(super) use disk_port::DiskPort;
 pub use ieee488::Ieee488Switches;
 pub(super) use interrupts::InterruptController;
 pub use pc8011::{

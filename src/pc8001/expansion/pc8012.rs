@@ -51,7 +51,7 @@ pub struct Pc8012 {
 
 impl Pc8012 {
     /// Returns a unit with the given cards.
-    pub fn new(ram_cards: impl IntoIterator<Item = RamCard>) -> Self {
+    pub(super) fn new(ram_cards: impl IntoIterator<Item = RamCard>) -> Self {
         Self {
             disk_port: DiskPort::default(),
             ram_cards: RamCards::new(ram_cards),
