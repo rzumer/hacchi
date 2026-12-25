@@ -36,15 +36,9 @@ impl Pc8001 {
     /// the components keep track of, but not the contents of the ROMs. It also leaves out the cassette recorder, which
     /// stays connected with its tape when a state is restored.
     pub fn save_state(&mut self) -> Vec<u8> {
-        self.board.sync();
-        let state = (
-            STATE_HEADER,
-            self.board.rom_checksum(),
-            self.model,
-            self.board.ram(),
-            &self.cpu,
-            &self.board,
-        );
+        // The disk unit could not catch up once it is restored, as it does not have its firmware yet.
+        self.board.disk_unit();
+        let state = (STATE_HEADER, self.board.rom_checksum(), self.model, &self.cpu, &self.board);
         postcard::to_stdvec(&state).expect("the state of the machine can always be written")
     }
 
@@ -55,14 +49,11 @@ impl Pc8001 {
     /// The format of states follows the inner workings of the emulator, so one that was saved by another version of
     /// it may be refused.
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
-        type State = ([u8; 8], u64, Model, Vec<u8>, Z80, Board);
+        type State = (u64, Model, Z80, Board);
 
-        let header = state.get(..STATE_HEADER.len());
-        if header != Some(&STATE_HEADER[..]) {
-            return Err(StateError::Format);
-        }
-        let ((_, rom_checksum, model, ram, cpu, mut board), rest): (State, &[u8]) =
-            postcard::take_from_bytes(state).map_err(|_| StateError::Format)?;
+        let contents = state.strip_prefix(&STATE_HEADER).ok_or(StateError::Format)?;
+        let ((rom_checksum, model, cpu, mut board), rest): (State, &[u8]) =
+            postcard::take_from_bytes(contents).map_err(|_| StateError::Format)?;
         if !rest.is_empty() {
             return Err(StateError::Format);
         }
@@ -75,17 +66,12 @@ impl Pc8001 {
         }
 
         self.cpu = cpu;
-        self.board.restore(board, &ram);
+        self.board.restore(board);
         Ok(())
     }
 }
 
 impl Board {
-    /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
-    fn ram(&self) -> Vec<u8> {
-        self.memory.ram_contents()
-    }
-
     /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
     /// the ROMs that it was made with. It is an FNV-1a hash of the contents of each socket in turn.
     fn rom_checksum(&mut self) -> u64 {
@@ -111,18 +97,10 @@ impl Board {
         checksum
     }
 
-    /// Brings the scheduled parts up to date before the state is saved. The disk unit could not catch up when it is
-    /// restored, as it does not have its firmware yet.
-    fn sync(&mut self) {
-        self.calendar.sync();
-        self.disk_unit();
-    }
-
-    /// Takes the state of another board and the given contents of the RAM, and keeps its own ROMs.
-    fn restore(&mut self, mut state: Self, ram: &[u8]) {
-        std::mem::swap(&mut state.memory, &mut self.memory);
+    /// Takes the state of another board, and keeps its own ROMs.
+    fn restore(&mut self, mut state: Self) {
+        std::mem::swap(&mut state.memory.roms, &mut self.memory.roms);
         state.video.set_characters(self.video.characters());
-        state.memory.set_ram_contents(ram);
         if let (Some(expansion), Some(own)) = (&mut state.expansion, &self.expansion) {
             expansion.set_proms(own.proms());
         }

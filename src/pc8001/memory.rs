@@ -2,66 +2,41 @@
 
 use super::{Ram, ROM_SIZE, ROM_SOCKETS};
 
-/// The size of a bank of RAM in bytes, which has 8 chips of 16 kbit.
-const RAM_SIZE: usize = 0x4000;
-const RAM_BANKS: usize = 2;
-
 /// The ROM sockets (IC10 to IC13), which take up the lower half of the memory map, and the banks of RAM (RAM1-8 and
 /// RAM9-16), which take up the upper half. The sockets of the first bank are empty unless the machine has 32 KB.
-#[derive(Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Memory {
+    /// The contents of the ROMs, which are not part of a saved state.
+    #[cfg_attr(feature = "state", serde(skip))]
     pub roms: [Option<Box<[u8; ROM_SIZE]>>; ROM_SOCKETS],
-    ram: [Option<Box<[u8; RAM_SIZE]>>; RAM_BANKS],
+    /// The contents of the RAM, whose last byte is at FFFF.
+    ram: Vec<u8>,
 }
 
 impl Memory {
     /// Returns a memory with the given contents in its ROM sockets, and with RAM that is filled with zeros.
     pub fn new(roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS], ram: Ram) -> Self {
-        let bank = || Some(Box::new([0; RAM_SIZE]));
-        Self {
-            roms: roms.map(|rom| rom.map(|rom| Box::new(*rom))),
-            ram: match ram {
-                Ram::Kb16 => [None, bank()],
-                Ram::Kb32 => [bank(), bank()],
-            },
-        }
+        let size = match ram {
+            Ram::Kb16 => 0x4000,
+            Ram::Kb32 => 0x8000,
+        };
+        Self { roms: roms.map(|rom| rom.map(|rom| Box::new(*rom))), ram: vec![0; size] }
     }
 
     /// Returns the byte at the given address, or nothing if its socket is empty.
     pub fn read(&self, address: u16) -> Option<u8> {
         let address = usize::from(address);
-        if address < ROM_SOCKETS * ROM_SIZE {
-            let rom = self.roms[address / ROM_SIZE].as_ref();
-            rom.map(|rom| rom[address % ROM_SIZE])
-        } else {
-            let bank = self.ram[address / RAM_SIZE % RAM_BANKS].as_ref();
-            bank.map(|bank| bank[address % RAM_SIZE])
+        match self.roms.get(address / ROM_SIZE) {
+            Some(rom) => rom.as_ref().map(|rom| rom[address % ROM_SIZE]),
+            None => self.ram.get((address + self.ram.len()).wrapping_sub(0x1_0000)).copied(),
         }
     }
 
     /// Writes a byte at the given address, which has no effect on ROMs and on empty sockets.
     pub fn write(&mut self, address: u16, value: u8) {
-        let address = usize::from(address);
-        if address >= ROM_SOCKETS * ROM_SIZE {
-            if let Some(bank) = &mut self.ram[address / RAM_SIZE % RAM_BANKS] {
-                bank[address % RAM_SIZE] = value;
-            }
-        }
-    }
-}
-
-#[cfg(feature = "state")]
-impl Memory {
-    /// Returns the contents of the RAM, one bank after the other in the order of their addresses.
-    pub fn ram_contents(&self) -> Vec<u8> {
-        self.ram.iter().flatten().flat_map(|bank| bank.to_vec()).collect()
-    }
-
-    /// Sets the contents of the RAM, in the order of [`Self::ram_contents`]. What is missing is filled with zeros.
-    pub fn set_ram_contents(&mut self, contents: &[u8]) {
-        let mut banks = contents.as_chunks::<RAM_SIZE>().0.iter();
-        for bank in self.ram.iter_mut().flatten() {
-            bank.copy_from_slice(banks.next().unwrap_or(&[0; RAM_SIZE]));
+        let offset = (usize::from(address) + self.ram.len()).wrapping_sub(0x1_0000);
+        if let Some(byte) = self.ram.get_mut(offset) {
+            *byte = value;
         }
     }
 }
