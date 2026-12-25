@@ -49,6 +49,9 @@
 //!   (roudoudou, episode 5). Only Format uses GPL here, because [`crate::disk::Track::new`] lays out a Gap 3 of 51
 //!   bytes at most. NEC suggests a GPL of 80 to C8 for MFM sectors of 1024 bytes or more (1984, p. 6-11), with which
 //!   reads of such tracks would miss sectors that they find on a real disk.
+//! - The time that the controller skips after an index pulse, with VCO Sync inactive, about 1.2 ms at 4 MHz (NEC, 1987
+//!   Microcomputer Products Data Book, Vol. 2, p. 6-54; トランジスタ技術 SPECIAL No.11, 1988, p. 66). It misses the
+//!   sectors that begin in the first 37 bytes or so of a track in MFM, in which Format records a gap.
 //! - The FAULT input, which Sense Drive Status reports and which ends a write with EC (1984, p. 6-10), and the output
 //!   that resets the fault.
 //! - The unit select outputs during Sense Drive Status, which selects its drive for a few µs (NEC, Application Note 8,
@@ -168,9 +171,10 @@ const CYCLE: u32 = 8192;
 /// One of 15 µs also holds what the controller does in it, a step pulse of 6 to 8 µs and the 5 µs for which the unit
 /// stays selected after it (Zilog, Z765A product specification, 1988, #36 and #37).
 ///
-/// The controller checks READY as soon as it selects a unit, before the step pulse (Application Note 8, fig. 10). Both
-/// happen at the beginning of the window here. The rest of the window of unit 3 is taken to be the wait for the next
-/// cycle, in which the controller takes commands.
+/// The controller checks READY as soon as it selects a unit, before the step pulse (Application Note 8, fig. 10),
+/// although a Japanese book draws the check right after the pulse (トランジスタ技術 SPECIAL No.11, 1988, p. 54, fig. 11).
+/// Both happen at the beginning of the window here. The rest of the window of unit 3 is taken to be the wait for the
+/// next cycle, in which the controller takes commands.
 const POLL_WINDOW: u32 = 120;
 
 /// The delays after which the controller can take the next byte of a command or give the next byte of a result, in
@@ -206,7 +210,7 @@ mod delay {
     /// commands.
     pub const RESULT: u32 = 280;
     /// From the start of a command that reads or writes to EXM when the head is still loaded: 90 to 100 µs after the
-    /// last byte of Read ID.
+    /// last byte of Read ID. The same delay is taken to follow the head load time.
     pub const LOADED_HEAD: u32 = 270;
 }
 
@@ -460,7 +464,8 @@ impl Upd765a {
     }
 
     /// Activates the TC input, which ends a transfer. It has no effect outside of the execution phase (okuyam2y,
-    /// pull request 201).
+    /// pull request 201). Between two sectors, it is taken to end the command only after the next one, which a write
+    /// then fills with zeros.
     pub fn terminal_count(&mut self) {
         if let Phase::Execution(execution) = &mut self.phase {
             execution.has_ended = true;
@@ -664,7 +669,7 @@ impl Upd765a {
         if !is_ready {
             return self.interrupt(unit, st0::ABNORMAL | st0::SE | st0::NR | unit);
         }
-        // Without steps to make, the seek ends at once (AP-116, p. 2-150). How soon is not documented.
+        // Without steps to make (AP-116, p. 2-150), the seek is taken to end at once. The time is not documented.
         if target == Some(self.cylinders[index]) {
             self.seeks[index] = None;
             return self.interrupt(unit, st0::SE | unit);
@@ -687,7 +692,9 @@ impl Upd765a {
     }
 
     /// Records an interrupt to report with Sense Interrupt Status. A later one replaces the one of the same drive that
-    /// was not reported yet (Kevin Thacker, `fdc_poweron`, pcn_po and `fdc_gen`, ready_change).
+    /// was not reported yet, as measured for changes of READY (Kevin Thacker, `fdc_poweron`, pcn_po and `fdc_gen`,
+    /// ready_change). A CPC Plus still reports the end of a seek if READY falls after it, but the test notes that other
+    /// controllers may not (`fdc_seek`, seek_rc_after).
     fn interrupt(&mut self, unit: u8, st0: u8) {
         self.interrupts[usize::from(unit)] = Some(st0);
         self.int = true;
