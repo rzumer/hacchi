@@ -1,11 +1,11 @@
 //! Tests of the connection of a plotter to the machine.
 
 use super::n_basic::{boot, run_frames, type_text};
-use super::ports::{machine_with_pc8011, run, WAIT};
+use super::ports::{machine_with_pc8011, pc8011, run, WAIT};
 use super::*;
 use hacchi::clock::{period, MICROSECOND};
 use hacchi::cpu::register::SingleRegisterType;
-use hacchi::pc8001::PlotterPort;
+use hacchi::pc8001::{ParallelInputs, PlotterPort};
 use hacchi::plotter::{Mode, Point, Stroke, Wx4671};
 use hacchi::printer::Pc8023;
 #[cfg(feature = "state")]
@@ -62,7 +62,8 @@ fn printer_port() {
 }
 
 /// A plotter on the parallel port of a PC-8011 receives the data of port B1 and the strobe of bit 0 of port B3, and its
-/// BUSY signal is bit 0 of port B0. The other bits of port B0 read high, and so does bit 0 without a plotter.
+/// BUSY signal is bit 0 of port B0. It leaves the other inputs as they are, and gives bit 0 back once it is
+/// disconnected.
 #[test]
 fn parallel_port() {
     let mut machine = machine_with_pc8011(&program(0xB0, 0xB1, 0xB3, [0x01, 0x00]));
@@ -72,11 +73,13 @@ fn parallel_port() {
     assert_eq!(strokes()[..], machine.plotter().unwrap().take_output());
 
     let mut machine = machine_with_pc8011(&[0xDB, 0xB0, 0xDB, 0xB0, HALT]); // IN A, (0xB0); IN A, (0xB0)
+    let inputs = ParallelInputs { data: 0x5B, ..ParallelInputs::default() };
+    pc8011(&mut machine).set_parallel_inputs(inputs);
     machine.connect_plotter(PlotterPort::Pc8011, Default::default());
     machine.step();
-    assert_eq!(0xFE, machine.cpu().registers[SingleRegisterType::A]);
+    assert_eq!(0x5A, machine.cpu().registers[SingleRegisterType::A]);
     machine.disconnect_plotter().unwrap();
-    assert_eq!(0xFF, run(&mut machine));
+    assert_eq!(0x5B, run(&mut machine));
 }
 
 /// A read of port B0 gives the state of BUSY when the CPU takes the data, on the last of the 26 clock edges of the

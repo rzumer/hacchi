@@ -318,6 +318,8 @@ impl Pc8011 {
         self.serial[channel].rate = rate;
     }
 
+    /// Sets the lines of the parallel connector that the unit reads. While a plotter is connected, it drives DI0
+    /// instead.
     pub fn set_parallel_inputs(&mut self, inputs: ParallelInputs) {
         self.parallel_inputs = inputs;
     }
@@ -341,7 +343,11 @@ impl Pc8011 {
     /// at the beginning of the cycle.
     fn read_port(&mut self, port: u8, is_starting: bool) -> Option<u8> {
         match port {
-            0xB0 => Some(self.parallel_inputs.data),
+            0xB0 => Some(match &self.plotter {
+                // BUSY is connected to DI0.
+                Some(plotter) => self.parallel_inputs.data & 0xFE | u8::from(plotter.is_busy()),
+                None => self.parallel_inputs.data,
+            }),
             0xB2 => Some(self.parallel_inputs.inputs | 0xF0),
             0xC0..=0xC3 => {
                 if is_starting {
@@ -381,9 +387,8 @@ impl Device for Pc8011 {
         }
         let ParallelOutputs { data, outputs } = self.parallel_outputs();
         if let Some(plotter) = &mut self.plotter {
-            // STROBE is connected to /OUT0, and BUSY to DI0.
+            // STROBE is connected to /OUT0.
             plotter.advance(CPU_EDGE, data, outputs & 1 != 0);
-            self.parallel_inputs.data = 0xFE | u8::from(plotter.is_busy());
         }
         let mut data = if bus.cpu.is_io_read() {
             self.read_port(bus.cpu.port(), !previous.cpu.is_io_read())
