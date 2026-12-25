@@ -2,10 +2,7 @@ use super::register::*;
 use std::fmt;
 use std::ops::{Index, IndexMut};
 
-/// Represents the standard set of registers in a Z80 CPU.
-///
-/// Provides interfaces to read and write any register or
-/// register pair available.
+/// The registers of a Z80 CPU, indexed by [`SingleRegisterType`] or [`RegisterPairType`].
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct RegisterSet {
@@ -34,6 +31,7 @@ impl Index<SingleRegisterType> for RegisterSet {
         let (register_pair, register_order) = register.to_register_pair_type();
         let ptr = &self.registers[register_pair as usize] as *const u16 as *const u8;
 
+        // SAFETY: The pointer is that of a `u16`, and the offset is 0 or 1, so it points to one of its two octets.
         unsafe {
             let order = register_order as usize;
             if cfg!(target_endian = "little") {
@@ -50,6 +48,7 @@ impl IndexMut<SingleRegisterType> for RegisterSet {
         let (register_pair, register_order) = register.to_register_pair_type();
         let ptr = &mut self.registers[register_pair as usize] as *mut u16 as *mut u8;
 
+        // SAFETY: The pointer is that of a `u16`, and the offset is 0 or 1, so it points to one of its two octets.
         unsafe {
             let order = register_order as usize;
             if cfg!(target_endian = "little") {

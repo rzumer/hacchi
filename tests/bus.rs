@@ -39,9 +39,9 @@ const OUTPUTS: [(&str, Signal); 8] = [
 /// Runs instructions for the duration of a timing diagram, and compares the state of the pins with it.
 ///
 /// Every row consists of the name of a signal, followed by its state after the rising and falling edges
-/// of every clock cycle, where `#` is active and `_` is inactive. Input signals are driven according to the diagram, which
-/// has to include all output signals that become active. The optional `A` row holds the address in every clock cycle.
-/// The first row may be used for comments.
+/// of every clock cycle, where `#` is active and `_` is inactive. Input signals are driven according to the diagram,
+/// which has to include all output signals that become active. The optional `A` row holds the address in every clock
+/// cycle. The first row may be used for comments.
 #[track_caller]
 fn check(system: &mut System, diagram: &str) {
     let rows: Vec<(&str, Vec<&str>)> = diagram

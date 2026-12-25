@@ -126,7 +126,7 @@ fn test_int_mode_1() {
     // Reset the INT pin.
     cpu.pins.int.set(false);
 
-    // The CPU processes the NMI and jumps to the service routine,
+    // The CPU processes the INT and jumps to the service routine,
     // without yet having executed an instruction from it.
     cpu.step();
     assert_eq!(0x0038, cpu.registers[RegisterPairType::PC]);
@@ -171,7 +171,7 @@ fn test_int_return() {
     // Reset the INT pin.
     cpu.pins.int.set(false);
 
-    // The CPU processes the NMI and jumps to the service routine,
+    // The CPU processes the INT and jumps to the service routine,
     // without yet having executed an instruction from it.
     cpu.step();
     assert_eq!(0x0038, cpu.registers[RegisterPairType::PC]);
@@ -677,8 +677,9 @@ fn test_nmi_during_int_response() {
 }
 
 /// An NMI that is accepted at the end of an EI instruction leaves IFF2 set, so that RETN enables interrupts again.
-/// Visual Z80 clears it instead, due to a conflict between signals that its simulation resolves incorrectly, which
-/// hoglet67 could not reproduce on real hardware: <https://github.com/hoglet67/Z80Decoder/wiki/NMI-during-EI-Anomaly>
+/// Visual Z80 clears it instead, due to a conflict between signals that its simulation resolves incorrectly:
+/// <https://github.com/hoglet67/Z80Decoder/wiki/NMI-during-EI-Anomaly>
+/// David Banks could not reproduce this on real hardware: <https://stardot.org.uk/forums/viewtopic.php?t=24662>
 #[test]
 fn test_nmi_after_ei() {
     let mut cpu = System::default();

@@ -53,8 +53,8 @@ struct State {
 #[derive(Deserialize)]
 struct PortAccess(u16, u8, String);
 
-/// The state of the buses during a clock cycle, with the address, data, and active control pins out of RD ("r"), WR ("w"),
-/// MREQ ("m") and IORQ ("i"), where inactive pins are represented by a dash. The address and data are optional.
+/// The state of the buses during a clock cycle, with the address, data, and active control pins out of RD ("r"), WR
+/// ("w"), MREQ ("m") and IORQ ("i"), where inactive pins are represented by a dash. The address and data are optional.
 #[derive(Deserialize)]
 struct Cycle(Option<u16>, Option<u8>, String);
 
@@ -73,8 +73,8 @@ struct Test {
 ///
 /// The test cases simplify control signals such that memory and I/O requests are only shown for one clock cycle each:
 /// the last one during which the request signal is active on both edges, that is T2 for memory and the automatic WAIT
-/// state for I/O. Memory refresh requests are omitted. The data is shown in the same cycle for writes, and in the next one,
-/// during which it is sampled, for reads.
+/// state for I/O. Memory refresh requests are omitted. The data is shown in the same cycle for writes, and in the next
+/// one, during which it is sampled, for reads.
 fn compare_cycles(expected: &[Cycle], edges: &[PinSet]) -> Vec<String> {
     let cycles: Vec<_> = edges.chunks(2).collect();
     if expected.len() != cycles.len() {

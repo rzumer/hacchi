@@ -1,4 +1,4 @@
-//! Implements basic operations of a Z80 CPU.
+//! Implements the instructions of a Z80 CPU.
 
 use super::*;
 use dez80::instruction::{Condition, Operand::*};
@@ -48,7 +48,8 @@ impl Core {
     /// Sets the undocumented flags to the bits of the A register. On some models, SCF and CCF combine them with the
     /// flags if the previous instruction did not set any.
     fn set_bit_flags_from_accumulator(&mut self) {
-        // Variant behavior per Patrik Rak and David Banks c. 2018-2024.
+        // Found by Patrik Rak for Zilog's NMOS models, and by David Banks for the others:
+        // https://github.com/hoglet67/Z80Decoder/wiki/Unstable-CCF-SCF-Behaviour
         let bit_flags_mask = match self.variant {
             Z80Variant::NMOS | Z80Variant::CMOS if self.flag_state == FlagState::Stable => {
                 self.registers[A] | self.registers[F]
@@ -57,6 +58,9 @@ impl Core {
                 // Bit 5 is unchanged. On real hardware, bit 3 is unstable and may also remain set.
                 (self.registers[A] & 0b0000_1000) | (self.registers[F] & 0b0010_0000)
             }
+            // This is a simplification for the NEC variant if the previous instruction did not set any flags. On real
+            // hardware, the bits that are set in A but not in the flags are unstable. They are almost always copied at
+            // 2 MHz, at random at 3.5 MHz, and rarely at 6 MHz.
             _ => self.registers[A],
         };
 
@@ -96,7 +100,8 @@ impl Core {
     }
 
     /// Sets the flags to those of a block I/O instruction. The carry, half-carry and parity flags depend on the sum of
-    /// the value that it transferred and of another one, which is often named "t" or "tmp".
+    /// the value that it transferred and of `addend`, which is the updated L register for outputs, C + 1 for INI, and
+    /// C - 1 for IND (The Undocumented Z80 Documented, section 4.3).
     fn set_block_io_flags(&mut self, value: u8, addend: u8) {
         self.set_zero_flag(self.registers[B]);
         self.set_sign_flag(self.registers[B]);
@@ -150,7 +155,7 @@ impl Core {
             | MemoryIndexedBit(_, _, bit)
             | MemoryIndexedBitAndRegister(_, _, bit, _) => {
                 let byte = self.memory_read_cycle(self.memory_address(operand)).await;
-                // An additional clock cycle is needed, presumably for bit manipulation.
+                // The read cycle takes 4 clock cycles (UM008011-0816, p. 245).
                 self.extend_machine_cycle(1).await;
                 byte & (1 << bit)
             }
@@ -160,7 +165,8 @@ impl Core {
         }
     }
 
-    /// Reads the octet that a read-modify-write instruction acts on. The read cycle is 1 clock cycle longer in memory.
+    /// Reads the octet that a read-modify-write instruction acts on. If it is in memory, the read cycle takes 4 clock
+    /// cycles.
     async fn read_octet_to_modify(&mut self, operand: Operand) -> u8 {
         let value = self.read_octet(operand).await;
         if !matches!(operand, RegisterImplied(_)) {
@@ -199,10 +205,9 @@ impl Core {
             MemoryIndirectBit(_, bit)
             | MemoryIndexedBit(_, _, bit)
             | MemoryIndexedBitAndRegister(_, _, bit, _) => {
-                // This is a read-modify-write operation.
+                // This is a read-modify-write operation, whose read cycle takes 4 clock cycles (UM008011-0816, p. 253).
                 let address = self.memory_address(operand);
                 let byte = self.memory_read_cycle(address).await;
-                // An additional clock cycle is needed, presumably for bit manipulation.
                 self.extend_machine_cycle(1).await;
                 let new_value = if value != 0 { byte | (1 << bit) } else { byte & !(1 << bit) };
                 self.memory_write_cycle(address, new_value).await;
@@ -299,9 +304,9 @@ impl Core {
 
     // Operation implementations
     // Based largely on MAME
-    // Timings based on Zilog Z80 CPU User Manual (UM008011-0816),
-    // Mostek Z80 Processor Technical Manual (MK3880),
-    // and work by Goran Devic and Andre Weissflog.
+    // Timings based on the Z80 CPU User Manual of Zilog (UM008011-0816), the Z80 Processor Technical Manual of Mostek
+    // (MK3880), the traces of a real Z80 by Goran Devic (https://baltazarstudios.com/arduino-zilog-z80/), and those of
+    // a simulated one by Andre Weissflog (https://floooh.github.io/2021/12/06/z80-instruction-timing.html).
 
     pub(super) fn nop(&self) {}
 
@@ -316,8 +321,8 @@ impl Core {
             (RegisterImplied(I | R), RegisterImplied(A)) => {
                 // Extend the machine cycle by 1 clock cycle.
                 // In this case, the write occurs overlapped with the following M1 cycle, so
-                // this is too early even if we tick before the operation, but since we are
-                // between refresh cycles, the values are stable and exact timing is not important.
+                // this is too early, but since we are between refresh cycles, the values are
+                // stable and exact timing is not important.
                 self.extend_machine_cycle(1).await;
                 let value = self.read_octet(source).await;
                 self.write_octet(destination, value).await;
@@ -326,14 +331,14 @@ impl Core {
                 // to the P/V flag with the LD A,I and LD A,R instructions, but on NMOS and some ST models,
                 // the flag is reset if a maskable interrupt is accepted, since IFF2 is cleared at the same time.
                 // Non-maskable interrupts have priority over maskable ones, and do not affect IFF2.
-                // Although we set flags before accepting interrupts, internal interrupt flip-flops are
-                // set by the time that we reach this operation, so we can rely on them to determine
+                // Although we set flags before accepting interrupts, their requests have already been
+                // sampled by the time that we reach this operation, so we can rely on them to determine
                 // whether or not one will be accepted at the end of this cycle.
                 let parity = match self.variant {
                     // Zilog fixed the flag on its later CMOS models by not accepting maskable interrupts after
                     // these instructions, in the same way as after EI and DI. Andrey Titov found that a block
                     // of them is never interrupted on the Z84C0006PEC, Z84C0010PEC and Z84C0020PEC, and others
-                    // reproduced it with his speed test, where the whole INT pulse goes by unnoticed:
+                    // reproduced it with the same speed test, where the whole INT pulse goes by unnoticed:
                     // https://github.com/dr-Titus/z80-silicon-rtl/issues/3
                     // https://spectrumcomputing.co.uk/forums/viewtopic.php?t=15645
                     // That the delay lasts for a single instruction, and does not apply to non-maskable
@@ -405,6 +410,7 @@ impl Core {
     pub(super) async fn inc(&mut self, destination: Operand) {
         if let RegisterPairImplied(pair) = destination {
             // Extend the machine cycle by 2 clock cycles.
+            // The write occurs with the falling edge of the first extension cycle.
             self.extend_machine_cycle(1).await;
             self.registers[pair] = self.registers[pair].wrapping_add(1);
             self.extend_machine_cycle(1).await;
@@ -420,7 +426,7 @@ impl Core {
 
     pub(super) async fn dec(&mut self, destination: Operand) {
         if let RegisterPairImplied(pair) = destination {
-            // Extend the machine cycle by 2 clock cycles.
+            // Extend the machine cycle by 2 clock cycles, as in INC.
             self.extend_machine_cycle(1).await;
             self.registers[pair] = self.registers[pair].wrapping_sub(1);
             self.extend_machine_cycle(1).await;
@@ -916,24 +922,18 @@ impl Core {
     }
 
     pub(super) fn di(&mut self) {
-        // Technically, this takes effect on M1T3,
-        // so clear the INT flip-flop which holds the sampled
-        // value of the input line for this machine cycle too.
+        // Maskable interrupts are not accepted at the end of DI and EI (The Undocumented Z80 Documented, section 5.5),
+        // so discard the request that was sampled during this machine cycle. Technically, both instructions load IFF1
+        // and IFF2 during T1 of the following M1 cycle, according to the Visual 6502 project's netlist:
+        // https://github.com/hoglet67/Z80Decoder/wiki/NMI-during-EI-Anomaly
         self.int = false;
         self.iff1 = false;
         self.iff2 = false;
     }
 
     pub(super) fn ei(&mut self) {
-        // Technically, this takes effect on the following
-        // opcode fetch cycle with the falling edge of M1T2,
-        // and prior to that interrupts are forcibly disabled with
-        // the same timing as DI, such that no maskable interrupts
-        // are processed immediately after this instruction.
-        // Since maskable interrupts are only sampled on the final
-        // rising edge of an instruction cycle, just before this
-        // operation, we can clear the INT flip-flop now to
-        // emulate this behavior.
+        // Maskable interrupts are only accepted from the end of the following instruction on, which allows a service
+        // routine to return first (UM008011-0816, p. 18).
         self.int = false;
         self.iff1 = true;
         self.iff2 = true;
@@ -980,6 +980,8 @@ impl Core {
     pub(super) async fn retn(&mut self) {
         self.pop(RegisterPairImplied(WZ)).await;
         self.registers[PC] = self.registers[WZ];
+        // If this enables maskable interrupts, they are only accepted from the end of the following instruction on, as
+        // the INT line was already sampled: https://github.com/redcode/Z80/wiki/Interrupts
         self.iff1 = self.iff2;
     }
 
@@ -1042,7 +1044,8 @@ impl Core {
         // Extend the final opcode fetch cycle by 1 clock cycle.
         self.extend_machine_cycle(1).await;
 
-        // The port address uses B before it is decremented, unlike in OUTI and OUTD.
+        // The port address uses B before it is decremented, unlike in OUTD (UM008011-0816, pp. 302 and 313). The
+        // Undocumented Z80 Documented states the opposite (section 4.4).
         let port_address = self.registers[BC];
         self.registers[B] = self.registers[B].wrapping_sub(1);
 
@@ -1094,7 +1097,7 @@ impl Core {
         // Extend the final opcode fetch cycle by 1 clock cycle.
         self.extend_machine_cycle(1).await;
 
-        // The port address uses B before it is decremented, unlike in OUTI and OUTD.
+        // The port address uses B before it is decremented, unlike in OUTI (UM008011-0816, pp. 298 and 309).
         let port_address = self.registers[BC];
         self.registers[B] = self.registers[B].wrapping_sub(1);
 
@@ -1136,6 +1139,8 @@ impl Core {
         self.registers.set_flag(Flag::HALF_CARRY, set_half_carry);
         self.registers.set_flag(Flag::SUBTRACT, true);
 
+        // The undocumented flags are bits 1 and 3 of the result minus the half-carry flag (The Undocumented Z80
+        // Documented, section 4.2).
         if set_half_carry {
             new_value = new_value.wrapping_sub(1);
         }
@@ -1162,6 +1167,8 @@ impl Core {
         self.registers[DE] = self.registers[DE].wrapping_sub(1);
         self.finish_memory_cycle().await;
 
+        // The undocumented flags are bits 1 and 3 of the sum of the value and of A (The Undocumented Z80 Documented,
+        // section 4.2).
         let sum = mem_value.wrapping_add(self.registers[A]);
         let bit_flags_mask = (sum << 4) & 0b0010_0000 | sum & 0b0000_1000;
         self.set_bit_flags(bit_flags_mask);
@@ -1202,6 +1209,7 @@ impl Core {
         self.registers.set_flag(Flag::HALF_CARRY, set_half_carry);
         self.registers.set_flag(Flag::SUBTRACT, true);
 
+        // The undocumented flags are bits 1 and 3 of the result minus the half-carry flag, as in CPD.
         if set_half_carry {
             new_value = new_value.wrapping_sub(1);
         }
@@ -1228,6 +1236,7 @@ impl Core {
         self.registers[DE] = self.registers[DE].wrapping_add(1);
         self.finish_memory_cycle().await;
 
+        // The undocumented flags are bits 1 and 3 of the sum of the value and of A, as in LDD.
         let sum = mem_value.wrapping_add(self.registers[A]);
         let bit_flags_mask = (sum << 4) & 0b0010_0000 | sum & 0b0000_1000;
         self.set_bit_flags(bit_flags_mask);
