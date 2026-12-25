@@ -51,9 +51,10 @@ pub struct I8214 {
     is_comparison_disabled: bool,
     /// The INT DIS flip-flop.
     is_disabled: bool,
-    /// The INT flip-flop, which drives INT.
+    /// The INT flip-flop, which drives INT, and its D input.
     interrupt: bool,
-    /// Whether ECS was active and the level of CLK after the previous update, for their edges.
+    next_interrupt: bool,
+    /// Whether ECS was active and the level of CLK, for their edges.
     ecs: bool,
     clock: bool,
 }
@@ -66,13 +67,15 @@ impl Default for I8214 {
             is_comparison_disabled: false,
             is_disabled: true,
             interrupt: false,
+            next_interrupt: false,
             ecs: false,
             clock: false,
         }
     }
 }
 
-/// The inputs of the chip, with the levels of the pins of the current status, and the others active when `true`.
+/// The inputs of the chip other than CLK, with the levels of the pins of the current status, and the others active when
+/// `true`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Inputs {
     /// R0 to R7, bit n for Rn.
@@ -81,8 +84,8 @@ pub struct Inputs {
     pub status: u8,
     /// Enable Current Status, which loads the current status register.
     pub ecs: bool,
-    /// The level of CLK.
-    pub clock: bool,
+    /// The INT line, which the INT outputs of several chips can share.
+    pub int: bool,
     /// Interrupt Enable, which lets the chip ask for interrupts.
     pub inte: bool,
     /// Enable Level Read, which enables A0 to A2.
@@ -91,14 +94,40 @@ pub struct Inputs {
     pub etlg: bool,
 }
 
+/// The outputs of the chip other than INT.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outputs {
+    /// The levels of A0 to A2, which are those of the complement of the highest request when they are enabled, and high
+    /// otherwise, as nothing pulls them low.
+    pub level: u8,
+    /// Enable Next Level Group, which enables the next chip of a cascade.
+    pub enlg: bool,
+}
+
 impl I8214 {
-    /// Updates the chip after its inputs change, and returns whether it activates INT.
-    pub fn update(&mut self, inputs: &Inputs) -> bool {
-        // The register is transparent while ECS is active, and INT DIS is cleared when it ends.
+    /// Changes the level of CLK, and returns whether the chip activates INT.
+    ///
+    /// The INT flip-flop only takes the inputs that were there up to 110 ns before a rising edge (Intel, p. 5-161).
+    /// Those that change along with the edge are for the next one, and go to [`Self::update`] afterwards.
+    pub fn set_clock(&mut self, clock: bool) -> bool {
+        if clock && !self.clock {
+            self.interrupt = self.next_interrupt;
+        }
+        self.clock = clock;
+        self.interrupt
+    }
+
+    /// Updates the chip after a change of its other inputs or of the INT line.
+    pub fn update(&mut self, inputs: &Inputs) -> Outputs {
+        // The register is transparent while ECS is active.
         if inputs.ecs {
             self.status = !inputs.status & 0b0111;
             self.is_comparison_disabled = inputs.status & 0b1000 != 0;
-        } else if self.ecs {
+        }
+        // The end of ECS has no effect on INT DIS while the INT line holds it set.
+        if inputs.int {
+            self.is_disabled = true;
+        } else if self.ecs && !inputs.ecs {
             self.is_disabled = false;
         }
         self.ecs = inputs.ecs;
@@ -106,50 +135,22 @@ impl I8214 {
             self.requests = inputs.requests;
         }
 
-        if inputs.clock && !self.clock {
-            let highest = self.highest_request();
-            let is_higher =
-                highest.is_some_and(|request| request > self.status) || self.is_comparison_disabled;
-            self.interrupt =
-                highest.is_some() && inputs.etlg && is_higher && !self.is_disabled && inputs.inte;
+        let highest = self.requests.checked_ilog2().map(|request| request as u8);
+        let is_accepted =
+            highest.is_some_and(|request| self.is_comparison_disabled || request > self.status);
+        self.next_interrupt = is_accepted && inputs.etlg && !self.is_disabled && inputs.inte;
+        Outputs {
+            level: match highest {
+                Some(request) if inputs.elr && inputs.etlg => !request & 0b0111,
+                _ => 0b0111,
+            },
+            enlg: inputs.etlg && highest.is_none() && self.is_comparison_disabled,
         }
-        self.clock = inputs.clock;
-        self.interrupt
     }
 
-    /// Returns whether the clock has no effect on the chip for as long as it gets no request and its current status is not
-    /// written, so that [`Self::set_clock`] can take the place of [`Self::update`].
+    /// Returns whether [`Self::update`] has no effect for as long as the chip gets no request and its current status is
+    /// not written.
     pub fn is_idle(&self) -> bool {
         self.requests == 0 && !self.interrupt && !self.ecs
-    }
-
-    /// Changes the level of CLK while the chip is idle.
-    pub fn set_clock(&mut self, clock: bool) {
-        debug_assert!(self.is_idle());
-        self.clock = clock;
-    }
-
-    /// Sets the INT DIS flip-flop, while the INT line that the chip shares with others is active.
-    pub fn set_int_line(&mut self, is_active: bool) {
-        self.is_disabled |= is_active;
-    }
-
-    /// Returns the levels of A0 to A2, which are those of the complement of the highest request when they are enabled,
-    /// and high otherwise, as nothing pulls them low.
-    pub fn level(&self, inputs: &Inputs) -> u8 {
-        match self.highest_request() {
-            Some(request) if inputs.elr && inputs.etlg => !request & 0b0111,
-            _ => 0b0111,
-        }
-    }
-
-    /// Returns ENLG (Enable Next Level Group), which enables the next chip of a cascade.
-    pub fn enlg(&self, inputs: &Inputs) -> bool {
-        inputs.etlg && self.highest_request().is_none() && self.is_comparison_disabled
-    }
-
-    /// Returns the number of the highest request in the latch, if any.
-    fn highest_request(&self) -> Option<u8> {
-        (self.requests != 0).then(|| 7 - self.requests.leading_zeros() as u8)
     }
 }

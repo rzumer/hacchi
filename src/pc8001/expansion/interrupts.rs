@@ -117,43 +117,40 @@ impl InterruptController {
             }
         }
 
+        let mut is_interrupting = false;
+        for chip in &mut self.chips {
+            is_interrupting |= chip.set_clock(bus.clock);
+        }
         let levels = levels | u8::from(self.is_timer_requesting) << self.timer_level;
         let is_idle = levels == 0
             && !is_writing
             && !self.was_interrupting
             && self.chips.iter().all(I8214::is_idle);
         if is_idle {
-            self.chips.iter_mut().for_each(|chip| chip.set_clock(bus.clock));
             return (self.acknowledged, self.is_requesting);
         }
 
         let mut etlg = true;
-        let mut is_interrupting = false;
         let mut level = 0b0111;
         let mut enlg = false;
         let has_second_chip = self.chips.len() > 1;
         for (index, chip) in self.chips.iter_mut().enumerate() {
-            let inputs = Inputs {
+            let outputs = chip.update(&Inputs {
                 // R7 is the highest request of a chip, which is level 0. Those of the second chip come from the
                 // extended I/O bus, where nothing is connected.
                 requests: if index == 0 { levels.reverse_bits() } else { 0 },
                 status: bus.cpu.data & 0x0F,
                 ecs: is_writing && port == STATUS_PORT + index as u8,
-                clock: bus.clock,
+                int: is_interrupting,
                 inte: true,
                 elr: true,
                 etlg,
-            };
-            is_interrupting |= chip.update(&inputs);
-            level &= chip.level(&inputs);
-            let next = chip.enlg(&inputs);
+            });
+            level &= outputs.level;
             if index == 0 {
-                enlg = next && has_second_chip;
+                enlg = outputs.enlg && has_second_chip;
             }
-            etlg = next;
-        }
-        for chip in &mut self.chips {
-            chip.set_int_line(is_interrupting);
+            etlg = outputs.enlg;
         }
         // The latch follows its inputs while INT is active, and asks for an interrupt once it ends.
         if is_interrupting {

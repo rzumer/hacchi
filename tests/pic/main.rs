@@ -14,15 +14,13 @@ fn write_status(chip: &mut I8214, inputs: &mut Inputs, status: u8) {
     }
 }
 
-/// Runs a period of CLK, with the INT line of the chip alone, and returns whether INT was active after it.
+/// Runs a period of CLK, with the INT line of the chip alone, and returns whether INT was active during it.
 fn clock(chip: &mut I8214, inputs: &mut Inputs) -> bool {
-    let mut int = false;
     for level in [true, false] {
-        inputs.clock = level;
-        int = chip.update(inputs);
-        chip.set_int_line(int);
+        inputs.int = chip.set_clock(level);
+        chip.update(inputs);
     }
-    int
+    inputs.int
 }
 
 /// The chip asks for no interrupt until its current status is written, as it has no reset.
@@ -71,9 +69,9 @@ fn level() {
     let mut chip = I8214::default();
     let mut inputs = inputs(0b0010_0100);
     write_status(&mut chip, &mut inputs, 0x0F);
-    assert_eq!(0b010, chip.level(&inputs));
+    assert_eq!(0b010, chip.update(&inputs).level);
     inputs.elr = false;
-    assert_eq!(0b111, chip.level(&inputs));
+    assert_eq!(0b111, chip.update(&inputs).level);
 }
 
 /// ENLG enables the next chip while this one has no request and does not compare.
@@ -82,12 +80,12 @@ fn enlg() {
     let mut chip = I8214::default();
     let mut inputs = inputs(0);
     write_status(&mut chip, &mut inputs, 0x08);
-    assert!(chip.enlg(&inputs));
+    assert!(chip.update(&inputs).enlg);
     write_status(&mut chip, &mut inputs, 0x00);
-    assert!(!chip.enlg(&inputs));
+    assert!(!chip.update(&inputs).enlg);
     inputs.requests = 0x01;
     write_status(&mut chip, &mut inputs, 0x08);
-    assert!(!chip.enlg(&inputs));
+    assert!(!chip.update(&inputs).enlg);
 }
 
 /// The latch keeps the requests from when the chip asked for an interrupt, until its status is written.
@@ -99,9 +97,53 @@ fn request_latch() {
     assert!(clock(&mut chip, &mut inputs));
     inputs.requests = 0x02;
     clock(&mut chip, &mut inputs);
-    assert_eq!(!6 & 0b111, chip.level(&inputs));
+    assert_eq!(!6 & 0b111, chip.update(&inputs).level);
     write_status(&mut chip, &mut inputs, 0x0F);
-    assert_eq!(!1 & 0b111, chip.level(&inputs));
+    assert_eq!(!1 & 0b111, chip.update(&inputs).level);
+}
+
+/// The inputs that change along with a rising edge of CLK are for the next one (Intel, p. 5-161).
+#[test]
+fn setup_time() {
+    let mut chip = I8214::default();
+    let mut inputs = inputs(0x20);
+    write_status(&mut chip, &mut inputs, 0x00);
+    assert!(!clock(&mut chip, &mut inputs));
+
+    // The rising edge of T2, during which the Z80 starts to write the current status, and that of the next cycle.
+    assert!(!chip.set_clock(true));
+    (inputs.status, inputs.ecs) = (0x0F, true);
+    chip.update(&inputs);
+    chip.set_clock(false);
+    assert!(chip.set_clock(true));
+}
+
+/// Writing the current status while INT is active does not enable the chip or its request latch.
+#[test]
+fn status_during_interrupt() {
+    let mut chip = I8214::default();
+    let mut inputs = inputs(0x08);
+    write_status(&mut chip, &mut inputs, 0x0F);
+    inputs.int = chip.set_clock(true);
+    assert!(inputs.int);
+    inputs.requests = 0x20;
+    write_status(&mut chip, &mut inputs, 0x0F);
+    chip.set_clock(false);
+    assert!(!clock(&mut chip, &mut inputs));
+    assert_eq!(!3 & 0b111, chip.update(&inputs).level);
+}
+
+/// Nothing changes in an idle chip that is not updated.
+#[test]
+fn idle() {
+    let mut chip = I8214::default();
+    let mut inputs = inputs(0);
+    write_status(&mut chip, &mut inputs, 0x0F);
+    assert!(chip.is_idle());
+    let mut updated = chip.clone();
+    assert_eq!(clock(&mut updated, &mut inputs), chip.set_clock(true));
+    chip.set_clock(false);
+    assert_eq!(updated, chip);
 }
 
 /// INTE and ETLG must be active for the chip to ask for an interrupt.
