@@ -624,13 +624,71 @@ fn data_crc_error() {
     assert_eq!(vec![0x40, 0x20, 0x20, 0, 0, 13, 1], system.result());
 }
 
-/// A processor that does not take its bytes in time overruns the transfer.
+/// A processor that only takes the given number of bytes overruns the transfer, unless only the last byte of the sector
+/// is missing. A CRC error at the end of the sector takes the place of the overrun (Kevin Thacker, `fdc_read`, d_ov_d,
+/// d_data_rc and d_ov_de).
 #[test]
 fn overrun() {
+    for (r, count, result) in [
+        (1, 0, [0x40, 0x10, 0x00]),
+        (1, 254, [0x40, 0x10, 0x00]),
+        (1, 255, [0x40, 0x80, 0x00]),
+        (13, 3, [0x40, 0x20, 0x20]),
+    ] {
+        let mut system = System::new();
+        system.ready();
+        system.command(&[0x46, 0x00, 0, 0, r, 1, r, 0x20, 0xFF]);
+        for _ in 0..count {
+            system.run_until(1.0, |system| system.fdc.status() & 0xE0 == 0xE0);
+            system.fdc.read_data();
+            system.tick();
+        }
+        assert_eq!([&result[..], &[0, 0, r, 1]].concat(), system.result(), "{count} bytes of {r}");
+    }
+}
+
+/// After an overrun, zeros fill the rest of the sector, whose CRC is valid (Intel, 82077 data sheet, 1988, p. 7-40).
+/// The last byte does not count (Kevin Thacker, `fdc_write`, d_data_rc).
+#[test]
+fn write_overrun() {
     let mut system = System::new();
     system.ready();
-    system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
-    assert_eq!(vec![0x40, 0x10, 0x00, 0, 0, 1, 1], system.result());
+    for (count, st1, end) in [(254, 0x10, [0, 0]), (255, 0x80, [0xAA, 0xAA])] {
+        system.command(&[0x45, 0x00, 0, 0, 5, 1, 5, 0x20, 0xFF]);
+        system.write_execution(&vec![0xAA; count], false);
+        assert_eq!(vec![0x40, st1, 0x00, 0, 0, 5, 1], system.result());
+
+        system.command(&[0x46, 0x00, 0, 0, 5, 1, 5, 0x20, 0xFF]);
+        let bytes = system.read_execution(None);
+        assert_eq!(([0xAA; 254].as_slice(), end.as_slice()), bytes.split_at(254));
+        assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 5, 1], system.result());
+    }
+}
+
+/// The slowest loop that serves the controller in time on a CPC polls RQM every 7 µs, transfers the byte 25 µs after it
+/// is set, and polls again 5 µs later. One that takes a microsecond longer fails (roudoudou, episode 2).
+#[test]
+fn transfer_time() {
+    let has_overrun = |microseconds: u64, phase: u64| {
+        let mut system = System::new();
+        system.ready();
+        system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+        system.run_until(1.0, |system| system.fdc.status() & 0x20 != 0);
+        let mut wait = phase;
+        loop {
+            (0..wait).for_each(|_| system.tick());
+            wait = 7 * 4;
+            if system.fdc.status() & 0xA0 == 0xA0 {
+                (0..microseconds * 4).for_each(|_| system.tick());
+                system.fdc.read_data();
+                wait = 5 * 4;
+            } else if system.fdc.status() & 0x20 == 0 {
+                return system.result()[1] == 0x10;
+            }
+        }
+    };
+    assert!((0..7 * 4).all(|phase| !has_overrun(25, phase)));
+    assert!((0..7 * 4).any(|phase| has_overrun(26, phase)));
 }
 
 /// The requests of a transfer with DMA go unanswered, so that it overruns, without EXM (Kevin Thacker, `fdc_read`,

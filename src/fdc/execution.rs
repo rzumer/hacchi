@@ -74,7 +74,7 @@ pub(super) struct Execution {
     pub(super) field: Vec<u8>,
     /// Whether the last byte that the controller gave or asked for is still waiting for the processor.
     pub(super) is_waiting: bool,
-    /// Whether the processor ended the transfer with TC.
+    /// Whether the transfer has ended, with TC or an overrun.
     pub(super) has_ended: bool,
     /// Whether an ID address mark was found since the search for the current sector began.
     pub(super) has_found_id: bool,
@@ -315,13 +315,12 @@ impl Upd765a {
                     drives.write(unit, head, density, byte);
                 }
                 Output::Processor => {
-                    // A processor that did not provide its byte in time overruns the write.
-                    if execution.is_waiting {
-                        execution.st0 |= st0::ABNORMAL;
-                        execution.st1 |= st1::OR;
-                        self.status &= !msr::RQM;
-                        self.finish(execution.clone(), delay::RESULT);
-                        return false;
+                    // Zeros fill the rest of the sector after an overrun, as Intel says of the 82077 (data sheet, 1988,
+                    // p. 7-40). If only the last byte is missing, which the controller does not notice, it is taken to
+                    // record the last value of the register.
+                    if execution.is_waiting && next == Some(Output::Processor) {
+                        self.overrun(execution);
+                        self.data = 0;
                     }
                     let value = self.data;
                     if execution.command == Command::Format {
@@ -412,9 +411,7 @@ impl Upd765a {
                 if is_data && *transferred > 0 && !execution.has_ended {
                     *transferred -= 1;
                     let has_more = *transferred > 0;
-                    if !self.transfer(execution, value, has_more) {
-                        return false;
-                    }
+                    self.transfer(execution, value, has_more);
                 }
                 if let Stage::Data { left: 0, .. } = execution.stage {
                     return self.end_of_sector(execution);
@@ -425,17 +422,12 @@ impl Upd765a {
         }
     }
 
-    /// Gives a byte to the processor, or compares it with one from the processor for a scan. Returns whether the
-    /// command goes on, which it does not after an overrun.
-    fn transfer(&mut self, execution: &mut Execution, value: u8, has_more: bool) -> bool {
+    /// Gives a byte to the processor, or compares it with one from the processor for a scan.
+    fn transfer(&mut self, execution: &mut Execution, value: u8, has_more: bool) {
+        // The processor did not take the last byte, or give the byte to compare, in time.
         if execution.is_waiting {
-            // The processor did not take the last byte, or give the last byte to compare, in time. The command ends
-            // within a few bytes, with the ID register as it was (Kevin Thacker, `fdc_read`, d_ov_d, and `fdc_time`).
-            execution.st0 |= st0::ABNORMAL;
-            execution.st1 |= st1::OR;
-            self.status &= !msr::RQM;
-            self.finish(execution.clone(), delay::RESULT);
-            return false;
+            self.overrun(execution);
+            return;
         }
         if execution.command.is_scan() {
             // The byte from the processor was asked for with the last one. FF on either side matches (1982, p. 472).
@@ -456,11 +448,24 @@ impl Upd765a {
             self.data = value;
             self.request(execution, true);
         }
-        true
+    }
+
+    /// Ends the transfer of a sector that the processor did not serve in time. Like after TC, the command only ends
+    /// with the sector, as it still reports a CRC error (Kevin Thacker, `fdc_read`, d_ov_de; Intel, 82077 data sheet,
+    /// 1988, p. 7-51).
+    fn overrun(&mut self, execution: &mut Execution) {
+        execution.st0 |= st0::ABNORMAL;
+        execution.st1 |= st1::OR;
+        execution.has_ended = true;
+        self.status &= !msr::RQM;
     }
 
     /// Asks the processor for a byte, or tells it that one is ready to be read. Without DMA, this raises RQM and INT
     /// together (NEC, Application Note 8, figure 3). With DMA, the request goes unanswered.
+    ///
+    /// The processor has until the next byte to answer, 32 µs at 4 MHz in MFM. NEC only guarantees 26 µs (1982, p.
+    /// 470), since the interval between two requests varies (Application Note 8, p. 1), but the slowest loop that works
+    /// for roudoudou answers some requests after almost 32 µs (episode 2).
     fn request(&mut self, execution: &mut Execution, is_read: bool) {
         execution.is_waiting = true;
         if self.is_non_dma {
@@ -557,6 +562,9 @@ impl Upd765a {
         let transferred =
             if n == 0 { usize::from(execution.parameters[2]).min(size) } else { size };
         execution.stage = Stage::Data { left: size + 2, transferred };
+        // An overrun on the last byte of a sector is only reported by scans (NEC, µPD765A/B data sheet, p. 5-7; Kevin
+        // Thacker, `fdc_read` and `fdc_write`, d_data_rc).
+        execution.is_waiting = false;
         execution.scan = (true, true);
         if execution.command.is_scan() {
             self.request(execution, false);
@@ -567,7 +575,8 @@ impl Upd765a {
     /// Goes on after the last byte of a sector, with its CRC.
     fn end_of_sector(&mut self, execution: &mut Execution) -> bool {
         if crc(execution.field.iter().copied()) != 0 {
-            execution.st1 |= st1::DE;
+            // A CRC error takes the place of an overrun (Kevin Thacker, `fdc_read`, d_ov_de).
+            execution.st1 = execution.st1 & !st1::OR | st1::DE;
             execution.st2 |= st2::DD;
             if execution.command != Command::ReadTrack {
                 execution.st0 |= st0::ABNORMAL;
@@ -593,6 +602,12 @@ impl Upd765a {
 
     /// Goes on to the next sector, or ends the command after the last one.
     fn next_sector(&mut self, execution: &mut Execution) -> bool {
+        // An overrun leaves the ID register on its sector (Kevin Thacker, `fdc_read`, d_ov_d).
+        if execution.st1 & st1::OR != 0 {
+            self.finish(execution.clone(), delay::RESULT);
+            return false;
+        }
+
         let eot = execution.parameters[0];
         let step = if execution.command.is_scan() { execution.parameters[2].max(1) } else { 1 };
         let is_last = if execution.command.is_scan() {
