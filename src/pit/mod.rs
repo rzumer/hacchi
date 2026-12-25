@@ -22,6 +22,9 @@
 //!   is what Daniel Balsom's tests of a real chip show (<https://github.com/dbalsom/arduino_8253>).
 //! - Reading a counter while it runs, without latching its count first, gives its current value. The data sheet warns
 //!   that this is not reliable.
+//! - Software must read both bytes of a count (p. 1-314). Until it has, another latch command has no effect, as Intel
+//!   says of the later 8254 (p. 1-323), and writing a count makes the next read start again from the low byte, as in
+//!   Balsom's tests.
 //!
 //! The delays of the outputs and the recovery time between two accesses, which is 1 µs, are not emulated.
 
@@ -180,10 +183,11 @@ impl Counter {
 
     /// Holds the current count until software has read it.
     fn latch(&mut self) {
-        self.latched_count = Some(self.count);
+        self.latched_count.get_or_insert(self.count);
     }
 
     fn write(&mut self, data: u8) {
+        self.is_high_byte_next = false;
         let bytes = match self.access {
             Access::Low => [data, 0],
             Access::High => [0, data],
@@ -587,7 +591,14 @@ mod tests {
 
         timer.write(CONTROL, 0);
         outputs(&mut timer, 0x100);
+        // The count is held until it has been read.
+        timer.write(CONTROL, 0);
         assert_eq!(0x11FF, read_count(&mut timer));
+        assert_eq!(0x10FF, read_count(&mut timer));
+
+        // Writing a count starts an unfinished read again.
+        assert_eq!(Some(0xFF), timer.read(0));
+        write_count(&mut timer, 0x1234);
         assert_eq!(0x10FF, read_count(&mut timer));
 
         for (control, count) in [(0x14, 0x12), (0x24, 0x1200)] {
