@@ -404,7 +404,7 @@ const DASHED_LINES: [[u16; 8]; 7] = [
     [0x010, 0x000, 0x010, 0x000, 0x055, 0x000, 0x010, 0x000], // F7 dashed ┼
 ];
 
-/// The columns of each character from [`FIRST`] to 7Eh in the proportional mode, in which they have other shapes
+/// The columns of each character from [`FIRST`] to 7Fh in the proportional mode, in which they have other shapes
 /// and widths of their own, from 6 to 18 columns of 1/160 inch.
 ///
 /// The widths are those of the manual (PC-8023A-C User's Manual, pp. 61-62). The shapes were read from three prints:
@@ -419,10 +419,13 @@ const DASHED_LINES: [[u16; 8]; 7] = [
 ///
 /// The backslash was only read from the third print, as the others have a yen sign in its place.
 ///
+/// The manual marks 7Fh as not used (p. 62), but it leaves a blank of about 7 columns in all of these prints, as wide
+/// as a space. The lines of the sample pages only break where they do if it has 5 to 8 columns.
+///
 /// Where strokes meet, as in M, N, W and X, their ink runs together and could hide a dot in between. None was assumed
 /// there, since a diagonal stroke has a single dot per row elsewhere.
 #[rustfmt::skip]
-const PROPORTIONAL: [&[u16]; 95] = [
+const PROPORTIONAL: [&[u16]; 96] = [
     &[0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000], // 20
     &[0x000, 0x000, 0x04F, 0x000, 0x000, 0x000, 0x000], // 21
     &[0x000, 0x007, 0x000, 0x000, 0x000, 0x007, 0x000, 0x000, 0x000, 0x000], // 22
@@ -518,6 +521,7 @@ const PROPORTIONAL: [&[u16]; 95] = [
     &[0x000, 0x000, 0x000, 0x077, 0x000, 0x000, 0x000], // 7C
     &[0x000, 0x000, 0x041, 0x041, 0x041, 0x036, 0x000, 0x008, 0x000, 0x000], // 7D
     &[0x000, 0x000, 0x004, 0x002, 0x002, 0x002, 0x000, 0x004, 0x004, 0x004, 0x002, 0x000], // 7E
+    &[0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000], // 7F
 ];
 
 /// The columns of the hiragana, which take the place of the katakana of [`Pc8023::HIRAGANA`], from を on. They have 8
@@ -619,7 +623,7 @@ pub(super) fn fixed(character_set: CharacterSet, code: u8) -> &'static [u16; 8] 
     }
 }
 
-/// Returns the columns of the given code from [`FIRST`] to 7Eh in the proportional mode.
+/// Returns the columns of the given code from [`FIRST`] to 7Fh in the proportional mode.
 pub(super) fn proportional(character_set: CharacterSet, code: u8) -> &'static [u16] {
     let shape = switched(character_set, code).map(|(_, shape)| shape);
     shape.unwrap_or(PROPORTIONAL[usize::from(code - FIRST)])

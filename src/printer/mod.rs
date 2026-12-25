@@ -532,8 +532,8 @@ impl Pc8023 {
     /// and the same signs as the katakana around them (201PL Reference Manual, p. 125).
     pub const HIRAGANA: std::ops::RangeInclusive<u8> = 0xA6..=0xDD;
 
-    /// The last code that has a shape of its own in the proportional mode.
-    const LAST_PROPORTIONAL: u8 = 0x7E;
+    /// The last code that has a width of its own in the proportional mode.
+    const LAST_PROPORTIONAL: u8 = 0x7F;
 
     const BACKSPACE: u8 = 0x08;
     const TAB: u8 = 0x09;
@@ -1773,9 +1773,11 @@ mod tests {
             (b"\x1BN\x14", b"!p\xA0\xB0".as_slice()),
             (b"\x1BE\x14", b"!\x80\xC0"),
             (b"\x1BQ\x14", b"!\xE8\xD0"),
+            (b"\x1BP\x14", b"!\x88\xB8\xC8"),
             (b"\x1BN\x12", b"!Hp\x98\xA0\xC8\xB0\xD8"),
             (b"\x1BE\x12", b"!P\x80\xF0\xC0\xB0"),
             (b"\x1BQ\x12", b"!d\xE8\xCC\xD0"),
+            (b"\x1BP\x12", b"!T\x87\xEF\xB7\xDF\xC7"),
         ];
         for (modes, expected) in pages {
             let y = printer.y;
