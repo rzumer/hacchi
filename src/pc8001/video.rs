@@ -172,25 +172,17 @@ impl Video {
     pub fn set_settings(
         &mut self,
         settings: Settings,
-        crtc: &crtc::Upd3301,
-        pcg: Option<&Pcg8100>,
         graphics: Option<&Graphics>,
         monitor: &mut Monitor,
     ) {
-        self.display_elapsed_dots(crtc, pcg, graphics, monitor);
+        self.display_elapsed_dots(graphics, monitor);
         self.settings = settings;
         self.is_synchronized &= settings.is_synchronizing;
     }
 
     /// Displays the dots that have elapsed, which must be done before their colors change.
-    pub fn display_elapsed_dots(
-        &mut self,
-        crtc: &crtc::Upd3301,
-        pcg: Option<&Pcg8100>,
-        graphics: Option<&Graphics>,
-        monitor: &mut Monitor,
-    ) {
-        self.display_dots(self.elapsed_dots, crtc.outputs(), pcg, graphics, monitor);
+    pub fn display_elapsed_dots(&mut self, graphics: Option<&Graphics>, monitor: &mut Monitor) {
+        self.display_dots(self.elapsed_dots, graphics, monitor);
     }
 
     /// Advances by a number of dots, along with the CRT controller at the end of each character.
@@ -216,7 +208,13 @@ impl Video {
 
         self.elapsed_dots += dots - missed_dots;
         if self.elapsed_dots >= 8 {
-            self.display_dots(8, crtc.outputs(), pcg, graphics.as_deref(), monitor);
+            // Narrow characters are loaded on the edge of the character clock itself, but wide ones are loaded one dot
+            // early.
+            if !self.settings.has_80_columns && self.is_second_half {
+                self.display_dots(7, graphics.as_deref(), monitor);
+                self.load(crtc.outputs(), pcg);
+            }
+            self.display_dots(8, graphics.as_deref(), monitor);
             self.elapsed_dots -= 8;
             self.displayed_dots = 0;
             if let Some(graphics) = graphics {
@@ -226,26 +224,9 @@ impl Video {
         }
     }
 
-    /// Displays dots up to the given position from the last edge of the character clock.
-    fn display_dots(
-        &mut self,
-        end: u8,
-        crtc: &crtc::Outputs,
-        pcg: Option<&Pcg8100>,
-        graphics: Option<&Graphics>,
-        monitor: &mut Monitor,
-    ) {
-        // Narrow characters are loaded on the edge of the character clock itself, but wide ones are loaded one dot early.
-        const WIDE_END: u8 = 7;
-        if !self.settings.has_80_columns && self.is_second_half && end > WIDE_END {
-            self.shift_dots(WIDE_END, graphics, monitor);
-            self.load(crtc, pcg);
-        }
-        self.shift_dots(end, graphics, monitor);
-    }
-
-    /// Displays dots from the shift register up to the given position, in front of the graphics.
-    fn shift_dots(&mut self, end: u8, graphics: Option<&Graphics>, monitor: &mut Monitor) {
+    /// Displays dots from the shift register up to the given position from the last edge of the character clock, in
+    /// front of the graphics.
+    fn display_dots(&mut self, end: u8, graphics: Option<&Graphics>, monitor: &mut Monitor) {
         let (dots, shifts) = self.next_dots(end);
         self.shifter <<= shifts;
 
