@@ -129,6 +129,8 @@ pub struct Wx4671 {
     key: Option<PositionKey>,
     /// The command that is being received, or the line of text in printer mode.
     command: Vec<u8>,
+    /// The last code that was read.
+    last_code: u8,
     /// The movements of the pen that remain for the last command.
     operations: VecDeque<Operation>,
     /// The strokes drawn since the last call to [`Self::take_output`].
@@ -159,6 +161,7 @@ impl Default for Wx4671 {
             phase: Phase::Ready,
             key: None,
             command: vec![],
+            last_code: 0,
             operations: VecDeque::new(),
             drawn: vec![],
             is_alarm: false,
@@ -366,24 +369,24 @@ impl Wx4671 {
         }
     }
 
-    /// Reads a code, and carries out the command or writes the line that it ends. A terminator alone does nothing, so
-    /// that a carriage return may come before a line feed. In printer mode, both also only start one line on the
-    /// MP2300, a later plotter of the same maker (User's Manual, p. 4-6).
+    /// Reads a code, and carries out the command or writes the line that it ends.
     fn read(&mut self, code: u8) {
-        let is_terminator = Self::TERMINATORS.contains(&code);
-        if !is_terminator {
+        let last_code = std::mem::replace(&mut self.last_code, code);
+        if !Self::TERMINATORS.contains(&code) {
             self.command.push(code);
-        }
-        // What happens to a longer line is not known. It is taken to continue on the next one, since the plotter also
-        // carries out a command once its memory is full (CHIP, p. 31).
-        let is_line_full = self.mode == Mode::Printer && self.command.len() == Self::LINE_LENGTH;
-        if !is_terminator && !is_line_full {
-            return;
+            // What happens to a longer line is not known. It is taken to continue on the next one, since the plotter
+            // also carries out a command once its memory is full (CHIP, pp. 31-32). The size of this memory is not
+            // known either, so that a command can have any length here.
+            if self.mode == Mode::Plotter || self.command.len() < Self::LINE_LENGTH {
+                return;
+            }
         }
 
         let command = std::mem::take(&mut self.command);
         if self.mode == Mode::Printer {
-            if !command.is_empty() {
+            // Each terminator moves the pen to the next line (CHIP, p. 32). A line feed after a carriage return is
+            // taken not to, as listings would have a blank line after each line on computers that send both.
+            if (last_code, code) != (b'\r', b'\n') {
                 self.line += 1;
                 self.is_alarm = self.print(&command).and_then(|()| self.begin_line()).is_err();
             }
@@ -405,7 +408,8 @@ impl Wx4671 {
     /// Carries out a command, given its letter and what follows it. The commands are in m&p COMPUTER (pp. 45-46), and
     /// what they do without parameters in 月刊マイコン (p. 229).
     fn execute(&mut self, letter: u8, text: &[u8]) -> Result<(), Alarm> {
-        if letter == b'P' {
+        // The text of P cannot be empty (月刊マイコン, p. 229).
+        if letter == b'P' && !text.is_empty() {
             return self.print(text);
         }
 
@@ -530,16 +534,11 @@ impl Wx4671 {
     }
 
     /// Draws characters from the pen, which is at the bottom left corner of the first one, and ends where the next one
-    /// would be. The text cannot be empty (月刊マイコン, p. 229). What the codes 0Eh to 1Fh do is not known. They are
-    /// taken for spaces.
+    /// would be. What the codes 0Eh to 1Fh do is not known. They are taken for spaces.
     ///
     /// In printer mode, codes without a character are written as underlined characters (CHIP, p. 32). The article does
     /// not say which ones. They are taken to be those of the caret notation: an underlined N for 0Eh, and so on.
     fn print(&mut self, text: &[u8]) -> Result<(), Alarm> {
-        if text.is_empty() {
-            return Err(Alarm);
-        }
-
         let origin = self.position;
         let scale = self.scale();
         let rotation = self.rotation;
@@ -1004,8 +1003,8 @@ mod tests {
         }
     }
 
-    /// The pen goes to the top left corner when printer mode is selected, and each line begins 10 mm under the previous
-    /// one. A line feed after a carriage return has no effect.
+    /// The pen goes to the top left corner when printer mode is selected, and to the next line, 10 mm lower, after each
+    /// terminator but a line feed that follows a carriage return.
     #[test]
     fn printer_mode() {
         let mut plotter = Wx4671::new(Mode::Printer);
@@ -1015,10 +1014,11 @@ mod tests {
 
         // L is 1.6 mm wide and 2.8 mm high.
         let letter = |x, y| path(&[(x, y + 28), (x, y), (x + 16, y)]);
-        assert!(draw_with(&mut plotter, "\r").is_empty());
         assert_eq!([letter(8, 2568), letter(36, 2568)].concat(), draw_with(&mut plotter, "LL\r"));
         assert_eq!(Point { x: 8, y: 2468 }, plotter.pen_position());
         assert_eq!(letter(64, 2468), draw_with(&mut plotter, "  L"));
+        assert!(draw_with(&mut plotter, "\r\n\n\r").is_empty());
+        assert_eq!(Point { x: 8, y: 2068 }, plotter.pen_position());
         assert!(!plotter.is_alarm_lit());
     }
 
@@ -1037,10 +1037,9 @@ mod tests {
     /// The text goes on with the next line after 97 characters.
     #[test]
     fn full_line() {
-        let mut plotter = Wx4671::new(Mode::Printer);
-        assert_eq!(2 * 97, draw_with(&mut plotter, &"L".repeat(97)).len());
-        assert_eq!(Point { x: 8, y: 2468 }, plotter.pen_position());
-        assert_eq!([(8, 2496), (8, 2468)], draw_with(&mut plotter, "L")[0]);
+        let strokes = draw_with(&mut Wx4671::new(Mode::Printer), &"L".repeat(98));
+        assert_eq!([(8, 2596), (8, 2568)], strokes[0]);
+        assert_eq!([(8, 2496), (8, 2468)], strokes[2 * 97]);
     }
 
     /// The plotter stays busy after line 26, with the pen at the top left corner, until the user presses the +Y key.
