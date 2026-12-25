@@ -67,15 +67,18 @@ enum Display {
     Running,
 }
 
-/// The register accessed through the parameter port, which depends on the last command,
-/// along with the index of the next parameter.
+/// The register accessed through the parameter port, which depends on the last command and on the parameters that
+/// followed it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Parameter {
     None,
+    /// One of the five screen format registers, from 0 to 4
     ScreenFormat(u8),
-    LightPen(u8),
-    CursorPosition(u8),
+    LightPenColumn,
+    LightPenRow,
+    CursorColumn,
+    CursorRow,
 }
 
 /// A CPU write that has not taken effect yet.
@@ -245,8 +248,8 @@ impl Upd3301 {
         // A byte transferred while the cursor position is expected is mistaken for it (ASCII, February 1986, p. 179),
         // which is why N-BASIC waits for the vertical retrace to write it. The byte is assumed to be stored in the
         // row buffer as well.
-        if matches!(self.parameter, Parameter::CursorPosition(_)) {
-            self.execute_write(PendingWrite { address: 0, value, delay: 0 });
+        if matches!(self.parameter, Parameter::CursorColumn | Parameter::CursorRow) {
+            self.write_parameter(value);
         }
 
         let Some(transfer) = self.transfer.as_mut() else { return };
@@ -277,8 +280,8 @@ impl Upd3301 {
         // A PC-8801FH reads 0 when there is no parameter to return, according to okuyam2y (PC88_MiSTer #237).
         // The same is assumed of further reads after both coordinates of the light pen.
         match self.parameter {
-            Parameter::LightPen(0) => self.light_pen.column,
-            Parameter::LightPen(_) => self.light_pen.row,
+            Parameter::LightPenColumn => self.light_pen.column,
+            Parameter::LightPenRow => self.light_pen.row,
             _ => 0,
         }
     }
@@ -293,9 +296,9 @@ impl Upd3301 {
             return;
         }
 
-        match &mut self.parameter {
-            Parameter::LightPen(index @ 0) => *index += 1,
-            Parameter::LightPen(_) => {
+        match self.parameter {
+            Parameter::LightPenColumn => self.parameter = Parameter::LightPenRow,
+            Parameter::LightPenRow => {
                 // The second read resets LP, according to Monthly Micom (January 1981, p. 128). The technical memo
                 // (p. 84) only states that it is reset after the execution of the command.
                 self.events.light_pen = false;
@@ -363,24 +366,32 @@ impl Upd3301 {
     fn execute_write(&mut self, PendingWrite { address, value, .. }: PendingWrite) {
         if address & 1 != 0 {
             self.execute_command(value);
-            return;
+        } else {
+            self.write_parameter(value);
         }
+    }
 
-        match &mut self.parameter {
-            Parameter::ScreenFormat(index) if *index < 5 => {
-                self.format.set_parameter(*index, value);
-                *index += 1;
+    /// Writes the parameter that follows the last command, if it expects one.
+    fn write_parameter(&mut self, value: u8) {
+        self.parameter = match self.parameter {
+            Parameter::ScreenFormat(index) => {
+                self.format.set_parameter(index, value);
+                if index < 4 {
+                    Parameter::ScreenFormat(index + 1)
+                } else {
+                    Parameter::None
+                }
             }
-            Parameter::CursorPosition(index @ 0) => {
+            Parameter::CursorColumn => {
                 self.cursor.column = value & 0x7F;
-                *index += 1;
+                Parameter::CursorRow
             }
-            Parameter::CursorPosition(1) => {
+            Parameter::CursorRow => {
                 self.cursor.row = value & 0x3F;
-                self.parameter = Parameter::None;
+                Parameter::None
             }
-            _ => {}
-        }
+            _ => return,
+        };
     }
 
     /// Executes a command, as described by Enri unless stated otherwise.
@@ -415,11 +426,11 @@ impl Upd3301 {
                 self.interrupt_mask.end_of_screen = command & 1 != 0;
             }
             // READ LIGHT PEN
-            0b011 => self.parameter = Parameter::LightPen(0),
+            0b011 => self.parameter = Parameter::LightPenColumn,
             // LOAD CURSOR POSITION
             0b100 => {
                 self.cursor.enabled = command & 1 != 0;
-                self.parameter = Parameter::CursorPosition(0);
+                self.parameter = Parameter::CursorColumn;
             }
             // RESET INTERRUPT
             0b101 => self.reset_interrupts(),
