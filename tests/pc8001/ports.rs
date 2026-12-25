@@ -308,6 +308,18 @@ fn tape_signal() {
     }
 }
 
+/// The cassette interface does not take the end of the signal for an edge when the motor stops. The only edge of this
+/// tape ends a long interval, which clears bit 2 of port 40. Another one would end a short interval, and set the bit.
+#[test]
+fn stopped_tape() {
+    let program = [&out(0x30, 0x08)[..], &out(0x30, 0x00), &[0xDB, 0x40, HALT]].concat();
+    let mut machine = machine(&program);
+    let mut recorder = Recorder::new(Tape::from_intervals(vec![10, 1000]));
+    recorder.set_mode(Mode::Play);
+    machine.connect_recorder(recorder);
+    assert_eq!(0, run(&mut machine) & 0x04);
+}
+
 /// The tape is heard while it plays. The samples of the recorder have the same times as those of the machine, which goes
 /// on without a recorder.
 #[test]

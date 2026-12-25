@@ -416,11 +416,12 @@ impl Board {
         let cycles = (self.elapsed_edges - self.last_tape_edge) / 2;
         self.last_tape_edge = self.elapsed_edges;
         let (is_motor_on, output) = (self.serial.is_motor_on(), self.serial.tape_output());
-        let mut input = false;
-        if let Some((level, time)) = recorder.advance(cycles, is_motor_on, output) {
-            self.next_tape_edge = self.elapsed_edges + 2 * time;
-            input = level;
-        }
+        // The comparator of the interface keeps its state while the recorder is silent, as its input then rests between
+        // its two references (IC75, p. 7).
+        let Some((input, time)) = recorder.advance(cycles, is_motor_on, output) else {
+            return;
+        };
+        self.next_tape_edge = self.elapsed_edges + 2 * time;
 
         self.serial.set_tape_input(input);
         if input != self.is_recorder_speaker_on {
