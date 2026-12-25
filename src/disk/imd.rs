@@ -22,7 +22,7 @@
 //! The format records the transfer rate of the controller, which is 250 kbit/s for disks of double density in a drive
 //! that turns at 300 revolutions per minute, and 300 kbit/s for the same disks in a drive that turns at 360. The
 //! track is the same, so both are read, but disks of high density, at 500 kbit/s, are refused. As in D88 images,
-//! positions and gaps are not part of the format, so tracks are laid out with the standard ones (see [`Track::new`]).
+//! positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 
 use super::{track_index, Density, Disk, Id, Sector, Track};
 

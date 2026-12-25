@@ -6,15 +6,15 @@
 //!
 //! Weak cells are read differently at each revolution. Copy protections use them, as a copy always reads the same.
 //!
-//! Disk images in the D88 format ([`d88`]) only hold the fields that a controller reads from each sector. Their tracks
-//! are laid out again here with the format of IBM's System 34, which NEC's µPD765A writes in MFM (1984 Microcomputer
-//! Catalog, p. 6-13), and the gaps that NEC and the firmware of the PC-8031-2W use on disks of 5¼ inch.
+//! Disk images in the D88 format ([`d88`]) only hold the fields that a controller reads from each sector, so their
+//! tracks are laid out again (see `layout.rs`).
 
 mod cells;
 pub mod d88;
 mod drive;
 pub mod hfe;
 pub mod imd;
+mod layout;
 pub mod scp;
 mod weak;
 
@@ -161,90 +161,14 @@ fn bit(bits: &[u8], position: usize) -> bool {
     bits[position / 8] & 0x80 >> (position % 8) != 0
 }
 
-/// The lengths of the gaps of a track, in bytes.
-#[derive(Clone, Copy, Debug)]
-struct Gaps {
-    /// The gap before the index address mark (Gap 4a).
-    index: usize,
-    /// The gap after it (Gap 1).
-    first: usize,
-    /// The gap between the ID and data fields of a sector (Gap 2).
-    id: usize,
-    /// The gap after a sector, by its size code from 0 to 4 (Gap 3).
-    data: [usize; 5],
-    /// The bytes of zeros (MFM) or ones (FM) before an address mark.
-    sync: usize,
-    /// The byte that fills the gaps.
-    filler: u8,
-}
-
-impl Gaps {
-    /// Returns the gaps of the µPD765A (1984 Microcomputer Catalog, p. 6-13). Gap 3 is the one that NEC gives for disks
-    /// of 5¼ inch (p. 6-11), except for sectors of 256 bytes in MFM, between which the firmware of the PC-8031-2W
-    /// writes 51 bytes (its Format routine at 01E7). NEC gives none for sectors of 128 bytes in MFM, for which this one
-    /// is assumed too.
-    fn new(density: Density) -> Self {
-        match density {
-            Density::Mfm => {
-                let data = [51, 51, 80, 240, 255];
-                Gaps { index: 80, first: 50, id: 22, data, sync: 12, filler: 0x4E }
-            }
-            Density::Fm => {
-                let data = [25, 48, 135, 255, 255];
-                Gaps { index: 40, first: 26, id: 11, data, sync: 6, filler: 0xFF }
-            }
-        }
-    }
-}
-
 impl Track {
-    /// Lays out a track with the given sectors, in their order.
+    /// Lays out a track with the given sectors, in their order. They overlap where the data of one has the ID field of
+    /// another, as on copy-protected disks (see `layout.rs`).
     ///
-    /// Gap 3 is at most an equal share of the room on the track, down to nothing, and what does not fit after that is
-    /// left out. Disk images do not tell where the sectors are, so tracks that only work with sectors that overlap, as
-    /// some copy protections have, are not laid out as they are on the original disks.
+    /// Gap 3 is at most an equal share of the room on the track, down to a byte, and what does not fit after that is
+    /// left out.
     pub fn new(density: Density, sectors: &[Sector]) -> Self {
-        let gaps = Gaps::new(density);
-        let length = density.track_length();
-        let mark = if density == Density::Mfm { 4 } else { 1 };
-        let sector_length = |sector: &Sector| {
-            let data =
-                sector.data.as_ref().map_or(0, |(data, _)| gaps.sync + mark + data.len() + 2);
-            gaps.sync + mark + 4 + 2 + gaps.id + data
-        };
-        let start = gaps.index + gaps.sync + mark + gaps.first;
-        let room = length.saturating_sub(start + sectors.iter().map(sector_length).sum::<usize>());
-        let share = room / sectors.len().max(1);
-
-        let cells = Vec::with_capacity(length * BYTE_CELLS / 8);
-        let mut track = Track { density, cells, length: 0, weak_cells: Vec::new() };
-        track.gap(gaps.index, gaps.filler);
-        track.sync(&gaps);
-        match density {
-            Density::Mfm => {
-                track.extend([TrackByte::mark(mark::MFM_INDEX_SYNC); 3]);
-                track.extend([TrackByte::data(mark::INDEX)]);
-            }
-            Density::Fm => track.extend([TrackByte::mark(mark::INDEX)]),
-        }
-        track.gap(gaps.first, gaps.filler);
-        for sector in sectors {
-            track.sync(&gaps);
-            let id = [sector.id.c, sector.id.h, sector.id.r, sector.id.n];
-            track.field(mark::ID, &id, sector.has_id_error);
-            track.gap(gaps.id, gaps.filler);
-            if let Some((data, has_error)) = &sector.data {
-                track.sync(&gaps);
-                let mark = if sector.is_deleted { mark::DELETED_DATA } else { mark::DATA };
-                track.field(mark, data, *has_error);
-            }
-            let gap = gaps.data[usize::from(sector.id.n.min(4))];
-            track.gap(gap.min(share), gaps.filler);
-        }
-        track.gap(length.saturating_sub(track.length / BYTE_CELLS), gaps.filler);
-        track.cells.truncate(length * BYTE_CELLS / 8);
-        track.length = length * BYTE_CELLS;
-        track
+        Self::from_cells(density, &layout::cells(density, sectors))
     }
 
     /// Returns a track that is formatted with no sectors.
@@ -355,43 +279,6 @@ impl Track {
     /// Returns whether a cell has a transition, as the track turns.
     fn cell(&self, position: usize) -> bool {
         bit(&self.cells, position % self.length)
-    }
-
-    /// Adds bytes at the end of the track.
-    fn extend(&mut self, bytes: impl IntoIterator<Item = TrackByte>) {
-        for byte in bytes {
-            let last_bit = self.cells.last().is_some_and(|cells| cells & 1 != 0);
-            self.cells.extend(cells::encode(self.density, byte, last_bit).to_be_bytes());
-            self.length += BYTE_CELLS;
-        }
-    }
-
-    fn gap(&mut self, length: usize, filler: u8) {
-        self.extend((0..length).map(|_| TrackByte::data(filler)));
-    }
-
-    /// Records the bytes of zeros that let the data separator synchronize before an address mark, in both densities.
-    fn sync(&mut self, gaps: &Gaps) {
-        self.gap(gaps.sync, 0x00);
-    }
-
-    /// Records a field with its address mark and its CRC, which is made wrong if asked to.
-    fn field(&mut self, address_mark: u8, bytes: &[u8], has_error: bool) {
-        let prefix: &[u8] = match self.density {
-            Density::Mfm => {
-                self.extend([TrackByte::mark(mark::MFM_SYNC); 3]);
-                self.extend([TrackByte::data(address_mark)]);
-                &[mark::MFM_SYNC, mark::MFM_SYNC, mark::MFM_SYNC]
-            }
-            Density::Fm => {
-                self.extend([TrackByte::mark(address_mark)]);
-                &[]
-            }
-        };
-        self.extend(bytes.iter().map(|&byte| TrackByte::data(byte)));
-        let crc = crc(prefix.iter().copied().chain([address_mark]).chain(bytes.iter().copied()));
-        let crc = if has_error { !crc } else { crc };
-        self.extend(crc.to_be_bytes().map(TrackByte::data));
     }
 
     /// Returns the sectors that a controller can find on the track, in their order from the index. The data field of
