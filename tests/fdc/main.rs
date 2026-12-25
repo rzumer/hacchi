@@ -256,7 +256,13 @@ fn status_register() {
     let polling = [&[0x01; 6][..], &[0x11; 5], &[0x51, 0xD1]].concat();
     assert_eq!(polling, log(&mut system, 0x08));
     system.result();
-    system.sense_interrupt();
+    // The bit of the drive falls once the processor reads the status register 0 of the end of the seek.
+    system.run_until(0.1, |system| system.fdc.int() && system.fdc.unit_select() == 3);
+    assert_eq!(vec![0x11, 0x11, 0x11, 0x11, 0x11, 0x51, 0xD1], log(&mut system, 0x08));
+    assert_eq!(0x20, system.fdc.read_data());
+    (0..44).for_each(|_| system.tick());
+    assert_eq!(0xD0, system.fdc.status());
+    system.result();
 
     // Read ID, first while the head loads, then with a loaded head, which takes 90 to 100 µs.
     for is_loaded in [false, true] {
