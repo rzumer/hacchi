@@ -115,7 +115,7 @@ impl Character {
     /// Returns a character to send, which holds as many of the lowest bits of a byte as there are data bits.
     fn new(format: CharacterFormat, byte: u8) -> Self {
         let data = byte & (0xFF >> (8 - format.data_bits));
-        let length = character_length(&format);
+        let length = format.frame_length();
         // The start bit is a 0, and the stop bit a 1. The parity bit precedes the latter.
         let mut bits = u16::from(data) << 1 | 1 << (length - 1);
         if let Some(parity) = format.parity {
@@ -125,16 +125,10 @@ impl Character {
     }
 }
 
-/// Returns the number of bits in a character, including its start bit, its parity bit, if any, and one stop bit.
-fn character_length(format: &CharacterFormat) -> u8 {
-    1 + format.data_bits + u8::from(format.parity.is_some()) + 1
-}
-
 /// A link between a serial port and the host.
 ///
 /// It goes through the edges of the clock of the port, which gives the time of each bit, along with the format of
-/// characters: [`Self::rising_edge`] samples what the machine sends, and [`Self::falling_edge`] changes what it
-/// receives. The machine samples its data input on rising edges, so this one is stable by then.
+/// characters.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Link {
@@ -146,6 +140,8 @@ pub struct Link {
     sending: Option<Character>,
     /// The character that is being received from the machine, if any.
     receiving: Option<Character>,
+    /// Whether the last character had no stop bit, and the line has yet to be marking again.
+    is_break: bool,
     /// The level of the data sent to the machine, which is a mark when the line is idle.
     is_marking: bool,
     /// The number of clock periods for which the line has been idle since the link was connected, until a character is
@@ -160,6 +156,7 @@ impl Default for Link {
             received: Vec::new(),
             sending: None,
             receiving: None,
+            is_break: false,
             is_marking: true,
             idle_clocks: 0,
         }
@@ -192,29 +189,25 @@ impl Link {
     /// Goes through a rising edge of the clock, given the lines that the machine drives and the format of its
     /// characters, if it is set. Each bit is sampled at its center, which is half a bit after the edge where the line
     /// was first seen spacing, and a whole number of bits after it.
-    pub fn rising_edge(&mut self, outputs: SerialOutputs, format: Option<CharacterFormat>) {
+    pub(crate) fn rising_edge(&mut self, outputs: SerialOutputs, format: Option<CharacterFormat>) {
         let is_marking = !outputs.txd;
-        if self.receiving.is_none() {
-            let Some(format) = format.filter(|_| !is_marking) else { return };
-            let length = character_length(&format);
-            self.receiving =
-                Some(Character { format, bits: 0, length, clocks: format.clock_factor / 2 });
+        self.is_break &= !is_marking;
+        if self.receiving.is_none() && !is_marking && !self.is_break {
+            self.receiving = format.map(|format| Character {
+                format,
+                bits: 0,
+                length: format.frame_length(),
+                clocks: format.clock_factor / 2,
+            });
         }
 
         let Some(character) = &mut self.receiving else { return };
-        if character.length == 0 {
-            // A break ends once the line is marking again.
-            if is_marking {
-                self.receiving = None;
-            }
-            return;
-        }
         if character.clocks > 0 {
             character.clocks -= 1;
             return;
         }
         character.clocks = character.format.clock_factor - 1;
-        let index = character_length(&character.format) - character.length;
+        let index = character.format.frame_length() - character.length;
         character.bits |= u16::from(is_marking) << index;
         character.length -= 1;
 
@@ -223,9 +216,12 @@ impl Link {
         // come after a mark, or the end of a break could be taken for a character.
         if index == 0 && is_marking {
             self.receiving = None;
-        } else if character.length == 0 && is_marking {
-            let data = character.bits >> 1 & ((1 << character.format.data_bits) - 1);
-            self.received.push(data as u8);
+        } else if character.length == 0 {
+            if is_marking {
+                let data = character.bits >> 1 & ((1 << character.format.data_bits) - 1);
+                self.received.push(data as u8);
+            }
+            self.is_break = !is_marking;
             self.receiving = None;
         }
     }
@@ -238,7 +234,7 @@ impl Link {
     /// The first byte only goes out once the line has been idle for as long as a character lasts. The machine sees a
     /// space on a line that nothing drives, which a USART takes for the bits of a character, so it would otherwise
     /// take a byte that comes right after the link is connected for the end of that character.
-    pub fn falling_edge(&mut self, outputs: SerialOutputs, format: Option<CharacterFormat>) {
+    pub(crate) fn falling_edge(&mut self, outputs: SerialOutputs, format: Option<CharacterFormat>) {
         if let Some(character) = &mut self.sending {
             character.clocks -= 1;
             if character.clocks > 0 {
@@ -246,7 +242,7 @@ impl Link {
             }
         }
         let is_settled = |format: &CharacterFormat| {
-            let length = u16::from(character_length(format) - 1);
+            let length = u16::from(format.frame_length() - 1);
             self.idle_clocks
                 >= length * u16::from(format.clock_factor) + u16::from(format.stop_clocks)
         };

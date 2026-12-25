@@ -95,6 +95,14 @@ pub struct CharacterFormat {
     pub stop_clocks: u8,
 }
 
+impl CharacterFormat {
+    /// Returns the number of bits in a character, including its start bit, its parity bit, if any,
+    /// and one stop bit.
+    pub fn frame_length(&self) -> u8 {
+        1 + self.data_bits + u8::from(self.parity.is_some()) + 1
+    }
+}
+
 /// What the next write to the control register stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
