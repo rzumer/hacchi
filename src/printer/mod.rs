@@ -836,14 +836,13 @@ impl Pc8023 {
             Command::None => self.read_code(byte),
             Command::Escape => self.read_escape(byte),
             Command::Number { parameter, digits_left, value } => {
-                if byte.is_ascii_digit() {
-                    let value = value * 10 + u32::from(byte - b'0');
-                    match digits_left - 1 {
-                        0 => self.set_parameter(parameter, value),
-                        digits_left => {
-                            self.command = Command::Number { parameter, digits_left, value };
-                        }
+                let value = byte.is_ascii_digit().then(|| value * 10 + u32::from(byte - b'0'));
+                match value {
+                    Some(value) if digits_left > 1 => {
+                        let digits_left = digits_left - 1;
+                        self.command = Command::Number { parameter, digits_left, value };
                     }
+                    _ => self.set_parameter(parameter, value),
                 }
             }
             Command::Image(count) => {
@@ -1032,15 +1031,15 @@ impl Pc8023 {
         }
     }
 
-    /// Sets a parameter to the number that a command has for it.
-    fn set_parameter(&mut self, parameter: Parameter, value: u32) {
-        match parameter {
-            Parameter::ImageLength if value > 0 => self.command = Command::Image(value),
-            Parameter::ImageLength => {}
-            Parameter::LineSpacing => self.line_spacing = value,
-            // The 8510S takes a margin that leaves no room on the line as 0.
-            Parameter::Margin => {
-                let margin = value * self.character_width();
+    /// Sets a parameter to the number that a command has for it, which is `None` if it is invalid.
+    fn set_parameter(&mut self, parameter: Parameter, value: Option<u32>) {
+        match (parameter, value) {
+            (Parameter::ImageLength, Some(value @ 1..)) => self.command = Command::Image(value),
+            (Parameter::LineSpacing, Some(value)) => self.line_spacing = value,
+            (Parameter::ImageLength | Parameter::LineSpacing, _) => {}
+            // The 8510S, 8510SR and 8510B take an invalid margin, or one that leaves no room on the line, as 0.
+            (Parameter::Margin, value) => {
+                let margin = value.unwrap_or(0) * self.character_width();
                 self.margin = if margin < Self::LINE_WIDTH { margin } else { 0 };
                 if self.line.is_empty() {
                     self.x = self.margin;
@@ -2208,6 +2207,8 @@ mod tests {
         assert_eq!(vec![5, 6], columns(b"\x1B2A\tB\r"));
         // A margin that leaves no room on the line is 0.
         assert_eq!(vec![79, 0], columns(b"\x1BL079A\r\x1BL080B\r"));
+        // So is one with a byte that is not a digit, which ends the command.
+        assert_eq!(vec![5, 0], columns(b"\x1BL005A\r\x1BL00-B\r"));
 
         // Any error clears every stop: a column of 0, over 134 or beyond the end of the line, one that comes before the
         // previous one, too many of them, or a byte out of place.
@@ -2255,7 +2256,9 @@ mod tests {
         assert_eq!(24, y(&mut printer, b"\n"));
         assert_eq!(24 + 18, y(&mut printer, b"\x1BB\n"));
         assert_eq!(24 + 18 + 5, y(&mut printer, b"\x1BT05\n"));
-        assert_eq!(24 + 18, y(&mut printer, b"\x1Br\n"));
+        // An invalid spacing leaves the previous one.
+        assert_eq!(24 + 18 + 10, y(&mut printer, b"\x1BT1-\n"));
+        assert_eq!(24 + 18, y(&mut printer, b"\x1Br\n\n"));
         assert_eq!(24 + 18 + 3 * 24, y(&mut printer, b"\x1Bf\x1BA\x1F\x13"));
     }
 
