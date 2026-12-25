@@ -403,17 +403,13 @@ mod tests {
                 let expected: Vec<u8> = (start..end)
                     .map(|position| {
                         expected_shifter <<= u8::from(has_80_columns) | position & 1;
-                        if expected_shifter >> 8 & 1 != 0 {
-                            0b111
-                        } else {
-                            0
-                        }
+                        (expected_shifter >> 8 & 1) as u8
                     })
                     .collect();
 
                 let (dots, shifts) = video.next_dots(end);
-                let dots = dots.to_le_bytes().map(|dot| dot * 0b111);
-                assert_eq!(expected, dots[..expected.len()], "{shifter:03X}, {start} to {end}");
+                let dots = &dots.to_le_bytes()[..expected.len()];
+                assert_eq!(expected, dots, "{shifter:03X}, {start} to {end}");
                 assert_eq!(expected_shifter, shifter << shifts, "{shifter:03X}, {start} to {end}");
             }
         }
