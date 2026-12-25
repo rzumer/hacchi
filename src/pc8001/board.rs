@@ -62,12 +62,14 @@ enum Port {
 }
 
 impl Port {
-    /// Returns the port at an address. On the PC-8001mkII, the CRT controller is only at 50-57.
+    /// Returns the port at an address. On the PC-8001mkII, the settings are only at the even addresses of 30-3F, and
+    /// the CRT controller at 50-57.
     fn new(address: u8, is_mk2: bool) -> Self {
         match address >> 4 {
             0x0 => Port::Keyboard,
             0x1 => Port::PrinterData,
             0x2 => Port::Usart,
+            0x3 if is_mk2 && address & 0x1 != 0 => Port::Expansion,
             0x3 => Port::Settings,
             0x4 => Port::Control,
             0x5 if is_mk2 && address & 0x8 != 0 => Port::Expansion,
@@ -553,7 +555,6 @@ impl Board {
                 self.update_calendar();
             }
             Port::Usart => self.serial.usart.write(address, data),
-            Port::Settings if is_mk2 && address & 1 != 0 => {}
             Port::Settings => {
                 self.settings = data;
                 // The recorder is updated both before and after, as its motor may stop or start.
