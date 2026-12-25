@@ -14,6 +14,9 @@
 //!   a gate makes a pulse of each of its edges (IC68 and IC69). At 600 baud, a bit then has 16 pulses whenever its tone
 //!   is recognized, so this allows for larger errors in the speed of the tape.
 //! - The data sent through the cassette interface does not appear on the connector (IC45).
+//! - The relay of the motor has a second contact, which connects the signal of the recorder only while the motor runs
+//!   (RL1, whose pin 15 leads to the cassette connector on the photographs that come with PS). The rest of the time,
+//!   the machine is taken to receive the signal that it sends, as the PC-8801mkII does (TK2, p. 315).
 //! - The connector has the levels of RS-232C (IC53 and IC61), and the CD line is inverted as well. While nothing is
 //!   connected, resistors to -12 V and +12 V make the receivers take RxD as low, and CTS, DSR and CD as high.
 //!   Accordingly, TK2 connects CD to the ground to keep it active (p. 257).
@@ -123,9 +126,11 @@ pub(super) struct SerialInterface {
     divider: u8,
     /// The signal sent to the cassette recorder, which is the output of the modulator (IC82).
     tape_output: bool,
-    /// The signal that comes from the cassette recorder, once a comparator has made it digital (IC75).
+    /// The signal that comes from the cassette recorder, in digital form.
     tape_input: bool,
-    /// The counter that measures the time since the last edge of the tape input, in periods of 76.8 kHz (IC77).
+    /// The output of the comparator that makes the signal digital (IC75).
+    comparator_output: bool,
+    /// The counter that measures the time since the last edge of the comparator, in periods of 76.8 kHz (IC77).
     interval: u8,
     /// Whether this time has reached 24 periods, or 312.5 µs (IC83, pin 1). The tone of 2400 Hz has an edge every
     /// 208 µs, and that of 1200 Hz every 417 µs.
@@ -143,9 +148,9 @@ impl SerialInterface {
     ///
     /// The flip-flop that holds the data received from the tape only changes on an edge of its signal, since its set
     /// and reset inputs are grounded (IC83). Its state is therefore unknown when a real machine is powered on, and
-    /// it lasts until the cassette recorder sends a signal. Here, it starts as if a tone of 2400 Hz had been
-    /// received. This is a 1, which is the level of a serial line at rest, so the USART does not see the beginning of
-    /// a byte before a tape is played.
+    /// it lasts until the cassette recorder sends a signal, or the PC-8001mkII itself. Here, it starts as if a tone of
+    /// 2400 Hz had been received. This is a 1, which is the level of a serial line at rest, so the USART does not see
+    /// the beginning of a byte before a tape is played.
     pub fn new(is_mk2: bool) -> Self {
         let lines = SerialInputs { rxd: !is_mk2, ..SerialInputs::default() };
         let mut interface = Self {
@@ -158,6 +163,7 @@ impl SerialInterface {
             divider: 0,
             tape_output: false,
             tape_input: false,
+            comparator_output: false,
             interval: 0,
             is_interval_long: false,
             is_mark: true,
@@ -218,6 +224,7 @@ impl SerialInterface {
         };
         self.update_clocks(clocks);
         self.update_modem_inputs();
+        self.update_comparator();
     }
 
     /// Advances the divider that makes the clocks of the interface to the given value (IC87).
@@ -237,6 +244,7 @@ impl SerialInterface {
         }
         if let Some(is_rising) = edge(divider::TONE) {
             self.modulate(is_rising, was_marking);
+            self.update_comparator();
         }
 
         if edge(divider::DEMODULATOR) == Some(false) {
@@ -261,21 +269,31 @@ impl SerialInterface {
     }
 
     /// Sets the signal that comes from the cassette recorder.
+    pub fn set_tape_input(&mut self, level: bool) {
+        self.tape_input = level;
+        self.update_comparator();
+    }
+
+    /// Updates the output of the comparator, which receives the signal of the recorder, or that of the machine itself
+    /// on a PC-8001mkII while the motor is off. The latter comes without the delay of the input circuit, which does not
+    /// change the data that is received.
     ///
     /// Each of its edges restarts the counter that measures the time until the next one, and records whether this one
     /// came before the counter reached 24 (IC76, IC77, IC83 and IC84).
-    pub fn set_tape_input(&mut self, level: bool) {
-        if level == self.tape_input {
+    fn update_comparator(&mut self) {
+        let is_looped_back = self.is_mk2 && !self.is_motor_on;
+        let level = if is_looped_back { self.tape_output } else { self.tape_input };
+        if level == self.comparator_output {
             return;
         }
-        self.tape_input = level;
+        self.comparator_output = level;
 
         self.is_mark = !self.is_interval_long;
         self.is_interval_long = false;
         self.set_interval(0);
     }
 
-    /// Sets the counter that measures the time since the last edge of the tape signal.
+    /// Sets the counter that measures the time since the last edge of the comparator.
     ///
     /// One of its outputs is the clock of the receiver for the cassette interface. On the PC-8001, it changes every
     /// 4 periods of 76.8 kHz at 600 baud. This makes 16 periods of the clock per bit, in step with the signal and with
