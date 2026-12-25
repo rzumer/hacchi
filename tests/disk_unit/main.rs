@@ -185,8 +185,8 @@ fn printer() {
     assert_eq!(vec![Shape::Character(b'A')], shapes);
 }
 
-/// Port F7 gives BUSY on bit 0, which floats high without a printer. Bit 1 is set by a strobe, for which bit 0 of port F6
-/// is low, and nothing drives the other bits.
+/// Port F7 gives BUSY on bit 0, which floats high without a printer. Bit 1 is set by a strobe, for which bit 0 of port
+/// F6 is low, and nothing drives the other bits.
 #[test]
 fn printer_signals() {
     for (strobe, expected) in [
@@ -234,8 +234,8 @@ fn printer_reset() {
     assert_eq!(0xFD, registers[SingleRegisterType::B]);
 }
 
-/// The models have one or two drives of their own, with one head except the PC-8031-2W and the PC-80S31, and their
-/// expansions add a drive to the PC-8031-1V and two to the others.
+/// The models have one or two drives, with one head except on the PC-8031-2W and the PC-80S31, and their expansions add
+/// one drive to the PC-8031-1V and two to the others.
 #[test]
 fn models() {
     for (model, drives, heads) in [
@@ -348,7 +348,7 @@ fn data_separator() {
         let mut disk = Disk::unformatted(1);
         disk.tracks[0] = Some(track.clone());
         unit.drive(0).unwrap().insert(disk);
-        // The head takes 512 ms to load without Specify, and the command then lasts at most two revolutions of 200 ms.
+        // The head takes 524 ms to load without Specify, and the command then lasts at most two revolutions of 200 ms.
         unit.run(5 * 200 * 8000);
         while unit.cpu().is_running() {
             unit.run(1);

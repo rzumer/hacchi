@@ -1,10 +1,14 @@
-//! NEC's mini disk units with a processor of their own, which connect to the PC-8001 through a PC-8033 or a PC-8011,
-//! and to the PC-8801.
+//! NEC's mini disk units with a processor, which connect to the PC-8001 through an expansion unit such as the PC-8033,
+//! and directly to the PC-8001mkII and the PC-8801.
 //!
-//! The models differ by their drives (see [`Model`]). The PC-8031-2W has the same board as the single-sided PC-8031
-//! (I/O, September 1985, p. 194), but the firmware of the single-sided models differs from its own by at least a byte
-//! (PC-Techknow 8801mkII, p. 403), and no dump of it is known. The board of the PC-8031-2W has a µPD780C-1, a µPD765AC,
-//! a µPD8255AC-5, its firmware in a 2716 of 2 KB at IC25, and a crystal of 16 MHz (photograph of a PC-8031-2W on the
+//! The models differ by their drives (see [`Model`]) and by their firmware, whose byte at 07EF is FF on the PC-8031,
+//! and EF on the PC-8031-2W and the PC-80S31 (PC-Techknow 8801mkII, p. 403). No dump of the firmware of the Japanese
+//! single-sided models is known. That of the American PC-8031BE-1W (<https://gitlab.com/retroabandon/pc8001-re>), which
+//! also has FF there, is not the same program as that of the PC-8031-2W, and only has the first 17 of its commands. The
+//! addresses given below are those of the firmware of the PC-8031-2W.
+//!
+//! The PC-8031-2W has the same board as the PC-8031 (I/O, September 1985, p. 194), with a µPD780C-1, a µPD765AC, a
+//! µPD8255AC-5, its firmware in a 2716 of 2 KB at IC25, and a crystal of 16 MHz (photograph of a PC-8031-2W on the
 //! Internet Archive, item `pc-8031-2w-bios`).
 //!
 //! This module follows the schematic of the PC-8031-2W in 山内, PC-8801ディスクN88-BASIC解析マニュアル, 1983 (p. 264-267), and the
@@ -25,7 +29,9 @@
 //!   measured one per opcode fetch on the disk subsystem of a PC-8801FH. All the models are therefore taken to have
 //!   one, although that of a PC-8801MA was measured to have none (MiSTer-devel/PC88_MiSTer, pull requests 207, 212 and
 //!   245). The idle loop of the firmware at 00CC, of 2^24 iterations of 48 clock cycles, then lasts 201 seconds, which
-//!   agrees with PC-Techknow 8801mkII, where the motors stop if no command comes for 3 minutes or more (p. 396).
+//!   agrees with PC-Techknow 8801mkII, where the motors stop if no command comes for 3 minutes or more (p. 396). The
+//!   firmware also waits for 1.97 seconds after it starts the motors (00F7), rather than 1.70, and NEC gives about 2
+//!   (PC-8031B/32B Mini Disk Unit Reference Manual, p. 11).
 //! - An interrupt acknowledge cycle reads 7F, because an open collector inverter pulls D7 low while resistors pull the
 //!   other data lines of the processor up, both on the PC-8031-2W (山内, p. 265) and on the PC-8801mkII (PC-Techknow
 //!   8801mkII, p. 322). The firmware never selects an interrupt mode, so the processor stays in mode 0 and executes
@@ -41,39 +47,39 @@
 //! Port F8 is a latch of 4 bits, a 74LS175 that reset clears (山内, p. 267; PC-Techknow 8801mkII, p. 324). On the
 //! PC-8801mkII, its first three bits turn on the motors of drives 0, 1 and 2, and the second also that of drive 3. The
 //! fourth enables write precompensation, which writes some of the pulses of the inner cylinders 250 ns early or late, a
-//! period of a clock of 4 MHz (山内, p. 267), so that they read back in place. The table of ports of PC-Techknow 8801mkII
-//! gives the fourth bit to the motor of drive 3 instead (p. 342), and so does the schematic of the PC-8031-2W, on which
-//! nothing disables precompensation. But the firmware rewrites that bit on every seek, of any drive: 0F from cylinder
-//! 30 on, and 07 below. With one motor per bit, it would stop the motor of drive 3 whenever the firmware seeks to a
-//! lower cylinder, and so the PC-8031 family is taken to be wired as the PC-8801mkII is. Flux dumps of disks of the
-//! PC-8801 agree: on 19 of 51, pulses are shifted from cylinder 30 on, by about 250 ns, and not below. When a command
-//! finds the motors stopped, the firmware writes 05 before FF (00F7), so that the first drive of each unit starts
-//! before the second.
+//! period of a clock of 4 MHz (山内, p. 267), so that they read back in place. The schematic of the PC-8031-2W gives the
+//! fourth bit to the motor of drive 3 instead, and nothing disables precompensation there. But the firmware rewrites
+//! that bit on every seek, of any drive: 0F from cylinder 30 on, and 07 below (06C9). With one motor per bit, it would
+//! stop the motor of drive 3 whenever the firmware seeks to a lower cylinder, and so the PC-8031 family is taken to be
+//! wired as the PC-8801mkII is. PC-Techknow 8801mkII gives the bit both functions in its table of ports, where 07
+//! enables precompensation on tracks 0 to 19, and 0F disables it on tracks 20 to 39 (p. 342). This contradicts the
+//! firmware as well as flux dumps of disks of the PC-8801: on 19 of 51, pulses are shifted from cylinder 30 on, by
+//! about 250 ns, and not below. When a command finds the motors stopped, the firmware writes 05 before FF (00F7), so
+//! that the first drive of each unit starts before the second.
 //!
 //! A 74LS155 decodes the unit select outputs of the disk controller into the DRIVE SEL signal of each drive, whatever
 //! the state of the other outputs (山内, p. 267; PC-Techknow 8801mkII, p. 324), so that the polling of the drives selects
-//! each of them in turn. NEC's manual describes the access lamps of the drives accordingly: in standby, those of drives
-//! 1 to 3 have about 20% of their full brightness and that of drive 4 about 80%, and during an access, that of the
-//! drive has its full brightness and the others are off (PC-8031B/32B Mini Disk Unit Reference Manual, p. 6). Enri says
-//! the same of the PC-80S31, with drive 4 near 100% in standby (cmpslv2.starfree.jp), and all the models are taken to
-//! be alike.
+//! each of them in turn. The access lamp of a drive is lit while it is selected (TEAC, FD-50 Series Floppy Disk Drives,
+//! p. 15). NEC's manual describes the lamps accordingly: in standby, those of drives 1 to 3 have about 20% of their
+//! full brightness and that of drive 4 about 80%, and during an access, that of the drive has its full brightness and
+//! the others are off (PC-8031B/32B Mini Disk Unit Reference Manual, p. 6). Enri says the same of the PC-80S31, with
+//! drive 4 near 100% in standby (cmpslv2.starfree.jp), and all the models are taken to be alike.
 //!
-//! The lamps are therefore taken to light while their drive is selected, which the polling of the controller does for
-//! 1.5% of the time for units 0 to 2 and 95.6% for unit 3. The levels of the manual must be judged by eye rather than
-//! parts of the time, since they add up to more than 100%, and 1.5% of the light looks brighter than that: an sRGB
-//! display shows it at 13% of its scale. With the windows of the polling that Intel gives instead ([`crate::fdc`]),
-//! the lamp of drive 4 would only give twice as much light as the others.
+//! The polling of the controller selects units 0 to 2 for 1.5% of the time each, and unit 3 for 95.6%. The levels of
+//! the manual must be judged by eye rather than parts of the time, since they add up to more than 100%, and 1.5% of the
+//! light looks brighter than that: an sRGB display shows it at 13% of its scale. With the windows of the polling that
+//! Intel gives instead ([`crate::fdc`]), the lamp of drive 4 would only give twice as much light as the others.
 //!
 //! The cable to the PC-8001 has the 24 lines of ports A, B and C of the 8255, and RESET on pin 34 (山内, p. 267;
 //! electrelic.com, node 330, after 坂本, 玉川, 山内, フロッピディスク活用ハンドブック PC-80S31, 1983). Like the power-on circuit of the unit,
 //! RESET resets the processor, the disk controller, the 8255 and the latches of ports F6 and F8 (山内, p. 267). NEC's
 //! manual says accordingly that resetting the PC-8001 frees a unit that waits forever for a drive without a disk
-//! (PC-8031B/32B Mini Disk Unit Reference Manual, software section, 8.1), and the firmware relies on it as well. The
-//! other lines float high while the PC-8001 is reset, which looks like the start of a command, and a unit that kept
-//! running could be left with its DAC line active. N-BASIC would then not find it.
+//! (PC-8031B/32B Mini Disk Unit Reference Manual, p. 34), and the firmware relies on it as well. The other lines float
+//! high while the PC-8001 is reset, which looks like the start of a command, and a unit that kept running could be left
+//! with its DAC line active. N-BASIC would then not find it.
 //!
-//! The firmware of the PC-80S31 and of the PC-8801mkII differs from that of the PC-8031-2W by 42 bytes, most of them in
-//! two routines at 07C6 and 07D6 that PC-Techknow 8801mkII calls patches for these models (p. 403):
+//! The firmware of the PC-80S31 differs from that of the PC-8031-2W by 42 bytes, most of them in two routines at 07C6
+//! and 07D6 that PC-Techknow 8801mkII calls patches for the PC-80S31 and the PC-8801mkII (p. 403):
 //! - The drives step every 6 ms instead of 26 ms (0161).
 //! - Before it reads, writes or formats, the firmware waits for the drive to be ready once the seek is over (07D6), for
 //!   as long as it takes.
@@ -99,7 +105,7 @@
 //! The data separator tells the disk controller in which cell each pulse from the drive falls. On the PC-8031-2W, it is
 //! a counter of 4 bits that each pulse sets to the value of port F7, and the next cell begins when it overflows (山内,
 //! p. 267). A cell lasts 16 periods of its clock, which is 8 MHz in MFM. With a value of N, a pulse can therefore come
-//! up to N - 1 periods early or 16 - N periods late. The other models are taken to work alike.
+//! up to N - 1 periods early or 16 - N periods late.
 //!
 //! The firmware starts every drive at 8, and retries a sector that it failed to read with other values on both sides
 //! of it: 6, 0A, 4, 0C, 7, 9, 5 and 0B (table at 07F0). It sets the value of the drive before each read or write
@@ -374,9 +380,9 @@ impl Pc8031 {
         self.drives.units.get_mut(index)
     }
 
-    /// Returns how much light the lamp of each drive gave since the last call, from 0 to 1, and starts to measure it again.
-    /// This is the fraction of the time for which the lamp was lit, since the polling of the drives turns it on and off
-    /// faster than the eye can see. It is 0 for all of them if no time has passed.
+    /// Returns how much light the lamp of each drive gave since the last call, from 0 to 1, and starts to measure it
+    /// again. This is the fraction of the time for which the lamp was lit, since the polling of the drives turns it on
+    /// and off faster than the eye can see. It is 0 for all of them if no time has passed.
     pub fn take_lamp_levels(&mut self) -> [f32; MAX_DRIVES] {
         let cycles = mem::take(&mut self.lit_cycles);
         // One of the units is selected at any time.
@@ -515,8 +521,8 @@ impl Pc8031 {
         }
     }
 
-    /// Returns the value that a port drives on the data bus during a read cycle, if any, and applies the effects of its
-    /// beginning.
+    /// Returns the value of the data bus during a read cycle of a port, and applies the effects of its beginning. The
+    /// data register of the disk controller is only read then, and `None` leaves its value on the bus until the end.
     fn read_port(&mut self, port: u8, is_starting: bool) -> Option<u8> {
         match port {
             port::DRIVE_CONTROL..=0xF9 => {

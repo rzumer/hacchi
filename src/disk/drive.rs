@@ -26,7 +26,7 @@ const READY_PULSES: u8 = 2;
 /// The last cylinder that the head can reach, two beyond the last one of a disk.
 const LAST_CYLINDER: u8 = 41;
 
-/// A floppy disk drive, which advances on the edges of a clock of the given frequency.
+/// A floppy disk drive, which advances by periods of a clock of the given frequency.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Drive {
@@ -179,8 +179,8 @@ impl Drive {
     }
 
     /// Records a byte with the given density from the cell under the given head on, which formats the track again if it
-    /// had another density. Otherwise, the track keeps its length, although formatting it again would give it the
-    /// nominal one.
+    /// had another density. Otherwise, the track keeps its length even if the controller formats it, while a real one
+    /// would get the nominal length.
     pub fn write(&mut self, head: u8, density: Density, byte: TrackByte) {
         let position = self.position_in(self.track_length(head, density));
         let index = super::track_index(self.cylinder, head.min(self.heads - 1));
