@@ -19,7 +19,7 @@ NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with suppor
 
 Disks are read from D88, HFE, IMD and SCP (flux) images and written to D88 and HFE (version 3) images. Tapes are read and written as T88 images, CSW images, CMT images and WAV recordings.
 
-The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards and the PCG-8200 for now, and its general-purpose connector is not yet supported. The PC-8001mkIISR is not in the graphical interface yet, and its graphics, hiragana and YM2203 sound chip are not yet supported.
+The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards and the PCG-8200 for now, and its general-purpose connector is not yet supported. The PC-8001mkIISR is not in the graphical interface yet, and its graphics ALU, hiragana and YM2203 sound chip are not yet supported.
 
 ## Design
 

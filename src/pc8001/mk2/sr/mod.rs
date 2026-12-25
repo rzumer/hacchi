@@ -1,5 +1,6 @@
 //! The circuits that the PC-8001mkIISR has in addition to those of the PC-8001mkII: the ROM of N80SR-BASIC, two more
-//! planes of graphics RAM, and a high speed mode, where the CPU can use this RAM while it is displayed.
+//! planes of graphics RAM with other graphics modes (see [`display`]), and a high speed mode, where the CPU can use
+//! this RAM while it is displayed.
 //!
 //! No schematic of the whole machine was found. Its behavior comes from these sources:
 //! - ROM: the ROMs of the machine. The addresses are those of N80SR-BASIC 1.0 unless noted.
@@ -66,8 +67,7 @@
 //!   0891). They always read as released.
 //! - The second level of the kanji ROM.
 //! - DIP switch 4, which chooses between the signals of the two slots of the PC-8001mkII for the only one here (QR).
-//! - The graphics modes of N80SR mode, which displays those of the PC-8001mkII, hiragana, and the circuit that writes
-//!   to several planes of the graphics RAM at once.
+//! - Hiragana, and the circuit that writes to several planes of the graphics RAM at once.
 //!
 //! The following is assumed:
 //! - Everything that these sources do not mention works like on the PC-8001mkII, such as the levels of the monochrome
@@ -86,10 +86,13 @@
 //!   PC-8001mkII repeats port 30, and the YM2203 has some of the addresses of port 40.
 //! - Bit 0 of port 31 has no effect in N80SR mode, and the bits of port 71 without a function read as 1.
 
+mod display;
+
 use super::super::board::FLOATING_BUS;
 use super::super::expansion::RamCard;
 use super::super::ROM_SIZE;
 use crate::cpu::io::Outputs;
+pub use display::Display;
 
 /// The size of the ROM of N80SR-BASIC: 32 KB at 0000-7FFF, then the 8 KB of its graphics routines.
 pub const N80SR_ROM_SIZE: usize = 5 * ROM_SIZE;
@@ -112,6 +115,8 @@ mod port {
 
 /// The signals controlled by port 33.
 mod mode {
+    pub const SECOND_PAGE_IN_FRONT: u8 = 1 << 2;
+    pub const GRAPHICS_IN_FRONT: u8 = 1 << 3;
     pub const N80SR: u8 = 1 << 7;
 }
 

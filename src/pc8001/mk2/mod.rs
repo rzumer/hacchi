@@ -234,7 +234,7 @@ impl Mk2 {
             has_memory_wait: configuration.has_memory_wait,
             expansion_rom: Vec::new(),
             lower_ram: vec![0; LOWER_RAM_SIZE],
-            graphics: Graphics::new(1),
+            graphics: Graphics::new(None),
             lower_ram_access: lower_ram::WRITE,
             interrupt_mask: 0,
             plane: None,
@@ -253,7 +253,7 @@ impl Mk2 {
     pub fn with_sr(configuration: sr::Configuration) -> Self {
         Self {
             switches: configuration.basic.switches(),
-            graphics: Graphics::new(sr::PLANES),
+            graphics: Graphics::new(Some(sr::Display::default())),
             ram_cards: RamCards::new(configuration.ram_card),
             sr: Some(Sr::new(configuration)),
             ..Self::new(Configuration::default())
@@ -277,6 +277,9 @@ impl Mk2 {
         }
         if let Some(sr) = &mut self.sr {
             sr.write_port(address, data);
+        }
+        if let Some(display) = &mut self.graphics.sr {
+            display.write_port(address, data);
         }
         let has_high_speed = self.sr.as_ref().is_some_and(|sr| sr.has_high_speed());
         self.can_stop_cpu = self.plane.is_some() && !has_high_speed;
@@ -359,6 +362,9 @@ impl Mk2 {
             self.can_stop_cpu = false;
             if let Some(sr) = &mut self.sr {
                 sr.reset();
+            }
+            if let Some(display) = &mut self.graphics.sr {
+                display.mode = 0;
             }
         }
 
