@@ -208,12 +208,10 @@ impl Renderer {
             }),
             None => &self.screen,
         };
-        let pixels = area * window.pixels_per_point;
-        let height = window.size_in_pixels[1] as f32;
         let bindings = program.bind(
             &self.device,
             &self.queue,
-            &tube.screen_uniforms(pixels, height, halation.total),
+            &tube.screen_uniforms(area * window.pixels_per_point, halation.total),
             &[
                 BindingResource::TextureView(&self.lines),
                 BindingResource::TextureView(&self.spots),
@@ -330,8 +328,6 @@ pub struct SpotUniforms {
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct ScreenUniforms {
-    pub samples: i32,
-    pub height: f32,
     pub origin: [f32; 2],
     pub size: [f32; 2],
     pub glass: [f32; 2],
@@ -339,6 +335,7 @@ pub struct ScreenUniforms {
     pub radius: f32,
     pub distance: f32,
     pub sigma: f32,
+    pub samples: i32,
     pub mask: i32,
     pub pitch: f32,
     pub coverage: f32,
@@ -346,5 +343,6 @@ pub struct ScreenUniforms {
     pub slot_height: f32,
     pub penumbra: f32,
     pub halation_total: f32,
+    pub padding: u32,
     pub phosphors: [[f32; 4]; 3],
 }

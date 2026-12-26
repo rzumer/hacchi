@@ -571,24 +571,23 @@ impl Tube {
         }
     }
 
-    /// Returns the uniforms of the shader that draws the screen in the given area of a window of the given height, in
-    /// pixels, with the fraction of the light of a large area that the halation adds to it.
-    fn screen_uniforms(&self, area: Rect, height: f32, halation_total: f32) -> ScreenUniforms {
+    /// Returns the uniforms of the shader that draws the screen in the given area of a window, in pixels, with the
+    /// fraction of the light of a large area that the halation adds to it.
+    fn screen_uniforms(&self, area: Rect, halation_total: f32) -> ScreenUniforms {
         let size = self.size();
         let (kind, pitch, coverage) = match self.mask {
             Some(mask) => (mask.kind as i32, mask.pitch, mask.coverage()),
             None => (0, 1.0, 1.0),
         };
         ScreenUniforms {
-            samples: renderer::SAMPLES as i32,
-            height,
-            origin: [area.min.x, height - area.max.y],
+            origin: area.min.into(),
             size: area.size().into(),
             glass: size,
             edges: edges(size, Self::RADIUS),
             radius: Self::RADIUS,
             distance: VIEWING_DISTANCE,
             sigma: self.spot.sigma / self.dot[1],
+            samples: renderer::SAMPLES as i32,
             mask: kind,
             pitch,
             coverage,
@@ -596,6 +595,7 @@ impl Tube {
             slot_height: Mask::SLOT_HEIGHT,
             penumbra: Mask::BEAM * pitch / 3.0,
             halation_total,
+            padding: 0,
             phosphors: self.phosphor_colors().map(|[red, green, blue]| [red, green, blue, 0.0]),
         }
     }

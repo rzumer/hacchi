@@ -2,13 +2,11 @@
 // between them by the beam spot, on the glass of the tube, through the mask. `sdr_screen.wgsl` and `hdr_screen.wgsl`
 // turn it into the colors of the window.
 //
-// Positions on the screen are in millimeters from its center, with y upward. Those on the glass are measured along
+// Positions on the screen are in millimeters from its center, with y downward. Those on the glass are measured along
 // its surface. Positions in the picture are in dots from its left edge and in lines from its top edge.
 
 struct Uniforms {
-    samples: i32,
-    // The height of the window, the lower left corner of the viewport from that of the window, and its size, in pixels.
-    height: f32,
+    // The upper left corner of the viewport in the window and its size, in pixels.
     origin: vec2f,
     size: vec2f,
 
@@ -23,6 +21,8 @@ struct Uniforms {
 
     // The standard deviation of the spot in lines at the largest current of the beam.
     sigma: f32,
+    // The number of samples per dot.
+    samples: i32,
 
     // The kind of mask (see `MaskKind`), 0 for none, its pitch in millimeters, and the fraction of the screen that each
     // color covers. The other values give the proportions of the phosphors, and the width of the penumbra of the
@@ -113,16 +113,16 @@ fn penumbra_integral(u: f32) -> f32 {
 }
 
 // Returns the integral from `low` to `high` of the fraction of a beam that the slots of a column let reach the screen.
-// The light of each slot starts at a multiple of the pitch after an offset.
+// The light of each slot ends at a multiple of the pitch after an offset.
 fn slot_light(low: f32, high: f32, offset: f32) -> f32 {
     let length = u.slot_height * u.pitch;
     let radius = u.penumbra / 2.0;
-    let first = floor((low - offset - length - radius) / u.pitch);
-    let last = floor((high - offset + radius) / u.pitch);
+    let first = floor((low - offset - radius) / u.pitch);
+    let last = floor((high - offset + length + radius) / u.pitch);
     var light = 0.0;
     for (var slot = first; slot <= last; slot += 1.0) {
-        let start = offset + slot * u.pitch;
-        let end = start + length;
+        let end = offset + slot * u.pitch;
+        let start = end - length;
         light += penumbra_integral((high - start) / radius) - penumbra_integral((low - start) / radius)
             - penumbra_integral((high - end) / radius) + penumbra_integral((low - end) / radius);
     }
@@ -239,31 +239,23 @@ fn smooth_halation(position: vec2f) -> vec3f {
             + g1.x * textureSampleLevel(u_halation, u_linear, vec2f(h1.x, h1.y), 0.0).rgb);
 }
 
-// Returns the position in the picture, in dots and lines, of the raster at a position on the glass.
-fn picture_position(on_glass: vec2f) -> vec2f {
-    let size = vec2f(textureDimensions(u_lines)) / vec2f(f32(u.samples), 1.0);
-    return (on_glass / u.glass * vec2f(1.0, -1.0) + 0.5) * size;
-}
-
 // Returns the light of a pixel, in the linear sRGB space. The colors that sRGB does not have have negative components.
 fn screen_light(fragment: vec4f) -> vec3f {
-    // The rows of pixels are counted from the top of the window.
-    let position = vec2f(fragment.x, u.height - fragment.y);
-    let point = ((position - u.origin) / u.size - 0.5) * 2.0 * u.edges;
-    let on_glass = glass(point);
+    let on_glass = glass(((fragment.xy - u.origin) / u.size - 0.5) * 2.0 * u.edges);
+    // The position in the picture, as fractions of its size, and in dots and lines.
+    let relative = on_glass / u.glass + 0.5;
+    let position = relative * vec2f(textureDimensions(u_lines)) / vec2f(f32(u.samples), 1.0);
     // The area of the picture that a pixel covers, which the light is averaged over so that it does not alias. It is
     // at least a twentieth of a line high, below which the spread of the spot is imprecise in single precision.
-    let center = picture_position(on_glass);
-    let footprint = max(fwidth(center), vec2f(1e-3, 0.05));
+    let footprint = max(fwidth(position), vec2f(1e-3, 0.05));
 
     let pixel = fwidth(on_glass);
-    var light = picture_light(center, footprint);
+    var light = picture_light(position, footprint);
     if (any(light > vec3f(0.0))) {
         light *= mask(on_glass, pixel);
     }
     // The phosphors send back the light that the glass returns to them whatever their color, so it does not go through
     // the mask. The light of a large area already includes what the glass adds to it.
-    let size = vec2f(textureDimensions(u_lines)) / vec2f(f32(u.samples), 1.0);
-    light = (light + smooth_halation(center / size)) / (1.0 + u.halation_total);
+    light = (light + smooth_halation(relative)) / (1.0 + u.halation_total);
     return u.phosphors * light;
 }
