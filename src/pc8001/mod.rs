@@ -11,8 +11,8 @@
 //! The PC-8001mkII and the PC-8001mkIISR have most of the same circuits. The `mk2` module holds those that they add,
 //! and lists their sources.
 //!
-//! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well, and
-//! so does the device on its expansion bus, if any.
+//! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well,
+//! and so does the device on its expansion bus, if any.
 //!
 //! The delays of the chips and the timing of dynamic memory are not emulated: signals change on the edges of the CPU
 //! clock.
@@ -228,8 +228,8 @@ impl Pc8001 {
 
     /// Returns the speaker, in order to take the audio samples that it produces.
     ///
-    /// It plays a tone of 2400 Hz for as long as bit 5 of port 40 is set. Programs make other sounds by changing that bit
-    /// faster.
+    /// It plays a tone of 2400 Hz for as long as bit 5 of port 40 is set. Programs make other sounds by changing that
+    /// bit faster.
     pub fn speaker(&mut self) -> &mut Speaker {
         self.board.speaker()
     }
@@ -339,8 +339,8 @@ impl Pc8001 {
         self.board.serial.set_link(Some(Box::default()));
     }
 
-    /// Disconnects the link, along with the bytes that it has yet to send or that the host has yet to take. The lines of
-    /// the connector go back to those set with [`Self::set_serial_inputs`].
+    /// Disconnects the link, along with the bytes that it has yet to send or that the host has yet to take. The lines
+    /// of the connector go back to those set with [`Self::set_serial_inputs`].
     pub fn disconnect_serial_link(&mut self) {
         self.board.serial.set_link(None);
     }

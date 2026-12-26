@@ -184,8 +184,8 @@ fn recorder() {
     assert_eq!(start_position + 2 * cycles, position(&mut machine));
 }
 
-/// The characters and the sound of a PCG-8100 or of a PCG-8200 are part of the state. A machine without the unit refuses
-/// it.
+/// The characters and the sound of a PCG-8100 or of a PCG-8200 are part of the state. A machine without the unit
+/// refuses it.
 #[test_case(Pcg8100(Voices::Three); "PCG-8100")]
 #[test_case(Pcg8200; "PCG-8200")]
 fn pcg(model: hacchi::pcg::Model) {
@@ -277,8 +277,8 @@ fn refused_states() {
     assert!(!state.windows(rom.len()).any(|bytes| bytes == rom));
 }
 
-/// The PROMs of an expansion unit are not in the state. The machine keeps its own, and a machine with others refuses the
-/// state.
+/// The PROMs of an expansion unit are not in the state. The machine keeps its own, and a machine with others refuses
+/// the state.
 #[test]
 fn expansion_proms() {
     let units = [

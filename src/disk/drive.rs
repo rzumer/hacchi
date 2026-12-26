@@ -2,8 +2,9 @@
 //!
 //! Owners of these units found drives of TEAC in them: the FD-50A, with one head, in the PC-8031 (g-shoes.net) and the
 //! PC-8031BE (sdfeu.org), the FD-50B, with two, in the PC-8031-2W (leadedsolder.com, 2 July 2024), and the FD-55B, with
-//! two, in the PC-80S31 (g-shoes.net; electrelic.com, node 312). Their signals behave here as follows, after the manual
-//! of the FD-50 series (<https://archive.org/details/teac_fd-50>) and the specification of the FD-55 series of 1983:
+//! two, in the PC-80S31 (g-shoes.net), or as the FD-55BV in the PC-80S31K (electrelic.com, node 312). Their signals
+//! behave here as follows, after the manual of the FD-50 series (<https://archive.org/details/teac_fd-50>) and the
+//! specification of the FD-55 series of 1983:
 //! - The disk turns at full speed as soon as the motor is on, and is taken to stop at once and to keep its angle until
 //!   the motor starts again. The motor takes up to 1 second to start (FD-50, p. 7) or 400 ms (FD-55, p. 107), and the
 //!   firmware waits for 2 seconds after it starts the first drive of a unit, and for 1 second after the second (00F7).

@@ -64,8 +64,8 @@ const WRITE_DELAY: u8 = 2;
 /// Number of rising edges of the character clock between the one that samples a rising edge of LPEN and the one that
 /// records the position.
 ///
-/// The column that NEC's light pen gives on a PC-8001 is at least 4 characters too high, due to delays in the pen and in
-/// the "internal processing" (月刊マイコン, January 1981, p. 130). N88-BASIC subtracts 6 on a PC-8801 (ASCII, February
+/// The column that NEC's light pen gives on a PC-8001 is at least 4 characters too high, due to delays in the pen and
+/// in the "internal processing" (月刊マイコン, January 1981, p. 130). N88-BASIC subtracts 6 on a PC-8801 (ASCII, February
 /// 1986, p. 179). The board accounts for 1 of the 4, since a character appears one clock after the chip outputs it. The
 /// other 3 are attributed to the chip, which verifies the signal twice (日本電気技報, October 1980, pp. 67-69).
 const LIGHT_PEN_DELAY: u8 = 3;

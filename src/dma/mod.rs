@@ -152,9 +152,9 @@ impl I8257 {
     /// Completes the read of a register, when I/OR or CS becomes inactive.
     ///
     /// The first/last flip-flop "toggles at the completion of each channel program or read operation" (Intel, p. 5-76).
-    /// Reading the status register clears the terminal count bits, but not the update flag. Intel does not specify when,
-    /// so this is assumed to wait for the end of the read as well, since the value would otherwise change while the CPU
-    /// reads it.
+    /// Reading the status register clears the terminal count bits, but not the update flag. Intel does not specify
+    /// when, so this is assumed to wait for the end of the read as well, since the value would otherwise change while
+    /// the CPU reads it.
     pub fn end_read(&mut self, address: u8) {
         if self.outputs.aen {
             return;

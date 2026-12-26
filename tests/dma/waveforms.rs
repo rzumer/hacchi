@@ -105,8 +105,8 @@ fn consecutive_cycles() {
     );
 }
 
-/// A request that is withdrawn right after it was sampled, which is before the bus is even requested. It results in a DMA
-/// cycle regardless, since the chip waits for the bus in S0 from then on.
+/// A request that is withdrawn right after it was sampled, which is before the bus is even requested. It results in a
+/// DMA cycle regardless, since the chip waits for the bus in S0 from then on.
 #[test]
 fn withdrawn_request() {
     let mut chip = I8257::default();

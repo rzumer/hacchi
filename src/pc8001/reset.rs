@@ -43,8 +43,8 @@ impl ResetCircuit {
     /// Reference Manual, p. 6-4).
     ///
     /// This agrees with the parts: it is the time that the output of a 74LS14 takes to bring C77 (0.22 µF) to
-    /// the threshold of a 74LS27 through R34 (100 Ω), which is in the order of a third of the product of the capacitance
-    /// and of the total resistance, given the resistance of the output itself.
+    /// the threshold of a 74LS27 through R34 (100 Ω), which is in the order of a third of the product of the
+    /// capacitance and of the total resistance, given the resistance of the output itself.
     const PULSE_EDGES: u32 = Self::edges(20);
 
     const fn edges(microseconds: u64) -> u32 {

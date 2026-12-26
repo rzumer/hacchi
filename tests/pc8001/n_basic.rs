@@ -136,8 +136,9 @@ fn key(character: char) -> ((usize, usize), bool) {
 
 /// Types text on the keyboard.
 ///
-/// N-BASIC scans the keyboard once per frame, but it first displays the labels of the function keys again when the SHIFT
-/// key is pressed or released, which takes about 25 ms with 40 columns. Keys have to be pressed for longer than that.
+/// N-BASIC scans the keyboard once per frame, but it first displays the labels of the function keys again when the
+/// SHIFT key is pressed or released, which takes about 25 ms with 40 columns. Keys have to be pressed for longer than
+/// that.
 pub fn type_text(machine: &mut Pc8001, text: &str) {
     let (shift_row, shift_column) = Keyboard::SHIFT;
     for character in text.chars() {
@@ -424,8 +425,9 @@ fn n_basic_printer() {
     assert_eq!(expected, marks);
 }
 
-/// `TERM` makes the machine a terminal, which displays the bytes of a link and sends what is typed. `CLOAD` turns off RTS
-/// and DTR, as the USART then receives the data of the tape, so that the bytes of the link wait instead of being lost.
+/// `TERM` makes the machine a terminal, which displays the bytes of a link and sends what is typed. `CLOAD` turns off
+/// RTS and DTR, as the USART then receives the data of the tape, so that the bytes of the link wait instead of being
+/// lost.
 #[ignore]
 #[test]
 fn n_basic_terminal() {
