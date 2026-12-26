@@ -205,8 +205,11 @@ fn picture_light(position: vec2f, footprint: vec2f) -> vec3f {
     for (var line = first; line <= last; line++) {
         let center = f32(line) + 0.5;
         let source = line_average(u_lines, line, low.x * f32(u.samples), high.x * f32(u.samples));
+        if (all(source == vec3f(0.0))) {
+            continue;
+        }
         let spots = line_average(u_spots, line, low.x * f32(u.samples), high.x * f32(u.samples));
-        // The mean size of the spots, which is kept above 0 where there is no light.
+        // The mean size of the spots, which is kept above 0 for a gun that has no light.
         let size = max(spots / max(source, vec3f(1e-6)), vec3f(0.1));
         light += source * spread(low.y - center, high.y - center, u.sigma * size);
     }
@@ -253,7 +256,11 @@ fn screen_light(fragment: vec4f) -> vec3f {
     let center = picture_position(on_glass);
     let footprint = max(fwidth(center), vec2f(1e-3, 0.05));
 
-    var light = picture_light(center, footprint) * mask(on_glass, fwidth(on_glass));
+    let pixel = fwidth(on_glass);
+    var light = picture_light(center, footprint);
+    if (any(light > vec3f(0.0))) {
+        light *= mask(on_glass, pixel);
+    }
     // The phosphors send back the light that the glass returns to them whatever their color, so it does not go through
     // the mask. The light of a large area already includes what the glass adds to it.
     let size = vec2f(textureDimensions(u_lines)) / vec2f(f32(u.samples), 1.0);
