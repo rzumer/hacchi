@@ -66,7 +66,7 @@ cargo run --release -p hacchi-gui
 
 It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character generator (2 KB), which can be dropped on the window or chosen in the settings. The PC-8001mkII needs its own ROM (32 KB) instead of N-BASIC, which holds both N80-BASIC and N-BASIC. Disks also need the firmware of the disk unit (2 KB), which is chosen in the settings.
 
-Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the machine under the picture: its keys can be clicked, and those that are elsewhere on your keyboard, such as STOP, tell where when the pointer is over them.
+Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the machine under the picture, and its keys can be clicked. The layout window of this menu shows which of your keys stand for those of the machine, such as STOP, and can change them.
 
 The `demos` directory has [programs](demos/README.md) that demonstrate some of its features.
 
@@ -83,13 +83,16 @@ So far, the following standard Z80 test suites are included as integration tests
 - Frank Cringle's Z80 Instruction Set Exerciser
     - ZEXDOC
     - ZEXALL
-- Patrik Hak's expanded version of ZEXALL
+- Patrik Rak's expanded version of ZEXALL
     - ZEXALL2
-- Patrik Hak's Zilog Z80 CPU test suite
+- Patrik Rak's Zilog Z80 CPU test suite
     - z80docflags
     - z80doc
     - z80flags
     - z80full
+    - z80ccf
+    - z80ccfscr
+    - z80memptr
 - Peter Helcmanovsky's tests for the ZX Spectrum from the [ZXSpectrumNextTests](https://github.com/MrKWatkins/ZXSpectrumNextTests) project, which rely on interrupts
     - Z80BlockInstructionFlags
     - Z80CcfScfOutcomeStability
@@ -102,7 +105,7 @@ Each set of suites above is implemented as a single unit, with the most exhausti
 
 The [SingleStepTests](https://github.com/SingleStepTests/z80) suite is also supported. It tests the full state of the CPU and memory before and after each instruction, with 1000 test cases per opcode. As it is over 1 GB in size, it is included as a submodule, which must be initialized with `git submodule update --init` to run it.
 
-They can be run via `cargo test --release -- --ignored`. To avoid running all integration test suites at once, which is redundant and time-consuming, append `zex_`, `zexall2`, `z80test`, `zx_spectrum_next`, `woody`, or `single_step` to the command line to filter to their respective group.
+Each group can be run via `cargo test --release --test <group> -- --ignored`, where `<group>` is `exerciser` (ZEXDOC and ZEXALL), `zexall2`, `z80test`, `zx_spectrum_next_tests`, `woody`, or `single_step`. The other ignored tests need images of ROMs and disks, whose paths are taken from environment variables.
 
 ## Benchmarking
 
