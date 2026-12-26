@@ -112,15 +112,15 @@ fn penumbra_integral(u: f32) -> f32 {
     return (u + 1.0) / 2.0 + (u * asin(u) + root - root * root * root / 3.0 - PI / 2.0) / PI;
 }
 
-// Returns the integral from `low` to `high` of the fraction of a beam that the slots of a column let reach the screen,
-// whose shadows start at every multiple of the pitch after an offset. The pixel is less than a pitch high wherever
-// the mask can be seen (see `mask`), so it receives light from at most three of them.
+// Returns the integral from `low` to `high` of the fraction of a beam that the slots of a column let reach the screen.
+// The light of each slot starts at a multiple of the pitch after an offset.
 fn slot_light(low: f32, high: f32, offset: f32) -> f32 {
     let length = u.slot_height * u.pitch;
     let radius = u.penumbra / 2.0;
     let first = floor((low - offset - length - radius) / u.pitch);
+    let last = floor((high - offset + radius) / u.pitch);
     var light = 0.0;
-    for (var slot = first; slot <= min(floor((high - offset + radius) / u.pitch), first + 2.0); slot += 1.0) {
+    for (var slot = first; slot <= last; slot += 1.0) {
         let start = offset + slot * u.pitch;
         let end = start + length;
         light += penumbra_integral((high - start) / radius) - penumbra_integral((low - start) / radius)
@@ -139,9 +139,8 @@ fn slot_coverage(position: vec2f, pixel: vec2f) -> vec3f {
     let low = position - pixel / 2.0;
     let high = position + pixel / 2.0;
     var coverage = vec3f(0.0);
-    // The mask fades away before a pixel spans more than a few triads (see `mask`).
     let first = i32(floor(low.x / stripe));
-    let last = min(i32(floor(high.x / stripe)), first + 11);
+    let last = i32(floor(high.x / stripe));
     for (var column = first; column <= last; column++) {
         let center = (f32(column) + 0.5) * stripe;
         let half_width = u.fill * stripe / 2.0;
@@ -157,6 +156,12 @@ fn slot_coverage(position: vec2f, pixel: vec2f) -> vec3f {
 // Returns how much more or less light each color has than on average through the mask, over the area of a pixel on the
 // glass. A mask that is too fine for the pixels of the host cannot be seen without aliasing, so it fades away.
 fn mask(position: vec2f, pixel: vec2f) -> vec3f {
+    // Three pixels per triad are needed to show its colors.
+    let visibility = 1.0 - smoothstep(0.33, 0.5, max(pixel.x, pixel.y) / u.pitch);
+    if (u.mask == 0 || visibility == 0.0) {
+        return vec3f(1.0);
+    }
+
     var coverage = vec3f(0.0);
     if (u.mask == 1) {
         // The dots are averaged over 4x4 squares of the pixel, each of which takes its share of the edge of a dot.
@@ -168,13 +173,9 @@ fn mask(position: vec2f, pixel: vec2f) -> vec3f {
             }
         }
         coverage /= f32(SAMPLES * SAMPLES);
-    } else if (u.mask == 2) {
-        coverage = slot_coverage(position, pixel);
     } else {
-        return vec3f(1.0);
+        coverage = slot_coverage(position, pixel);
     }
-    // Three pixels per triad are needed to show its colors.
-    let visibility = 1.0 - smoothstep(0.33, 0.5, max(pixel.x, pixel.y) / u.pitch);
     return mix(vec3f(1.0), coverage / u.coverage, visibility);
 }
 
