@@ -213,10 +213,12 @@ impl Wx4671 {
 
     /// The duration of the ACK pulse (Interface Age, figure 2, p. 59).
     const ACK_DURATION: Duration = 2 * MICROSECOND;
-    /// The time that the plotter takes to read a code. No document gives it, and this is a guess. All that is known is
-    /// that it is at most 1.7 ms, which a program in machine language that plotted 1000 points over 33 cm in about 25 s
-    /// leaves for each code (S. Hellmann, dissertation, Erlangen, 1981, p. 107).
-    const READ_DURATION: Duration = 100 * MICROSECOND;
+    /// The time that the plotter takes to read a code. No document gives it. This is an estimate from the durations of
+    /// two programs, which leave 0.7 to 1.7 ms for each code once the time of the motors is subtracted, if the
+    /// computers did not take much of it. The first one moves the pen by 0.1 mm in 10 ms (G. Victoria, pp. 64 and 123),
+    /// and the second one, in machine language, plots 1000 points over 33 cm in about 25 s (S. Hellmann, dissertation,
+    /// Erlangen, 1981, p. 107).
+    const READ_DURATION: Duration = MILLISECOND;
     /// The time that a motor takes for 0.1 mm, at 50 mm/s (CHIP, p. 32). No document mentions an acceleration.
     const STEP_DURATION: Duration = 2 * MILLISECOND;
     /// The time that the pen takes for 0.1 mm while a key of the panel is held, at about 20 mm/s (m&p COMPUTER, p. 43).
@@ -1205,6 +1207,19 @@ mod tests {
         plotter.advance(SECOND, b'L', false);
         assert!(!plotter.is_waiting_for_sheet() && !plotter.is_busy() && !plotter.is_alarm_lit());
         assert_eq!([(200, 2535), (200, 2500)], draw_with(&mut plotter, "")[0]);
+    }
+
+    /// A program moved the pen by 0.1 mm in 10 ms (G. Victoria, p. 123), and another one plotted 1000 points over 33 cm
+    /// in about 25 s (S. Hellmann, p. 107).
+    #[test]
+    fn command_durations() {
+        let mut plotter = Wx4671::default();
+        let mut run = |commands: &str| -> Duration {
+            commands.bytes().map(|code| send(&mut plotter, &[code])).sum()
+        };
+        assert!((5..15).contains(&(run("R1,0\n") / MILLISECOND)));
+        let points = (1..=1000).map(|index| format!("D{},1000\n", index * 33 / 10));
+        assert!((15..30).contains(&(run(&points.collect::<String>()) / SECOND)));
     }
 
     /// An A of 2.8 mm takes about 1 s (プロッタ入門, frame 89).

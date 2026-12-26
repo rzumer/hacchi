@@ -3,7 +3,7 @@
 use super::n_basic::{boot, run_frames, type_text};
 use super::ports::{pc8011, run, PC8011, WAIT};
 use super::*;
-use hacchi::clock::{period, MICROSECOND};
+use hacchi::clock::{period, MILLISECOND};
 use hacchi::cpu::register::SingleRegisterType;
 use hacchi::pc8001::{ParallelInputs, PlotterPort};
 use hacchi::plotter::{Mode, Point, Stroke, Wx4671};
@@ -90,12 +90,12 @@ fn busy_during_read() {
     for (busy_edges, expected) in [(25, 0xFE), (26, 0xFF)] {
         let mut machine = machine_with_expansion(&[0xDB, 0xB0, HALT], PC8011); // IN A, (0xB0)
         machine.connect_plotter(PlotterPort::Pc8011, Default::default());
-        // BUSY lasts for 100 µs from the rising edge of STROBE.
+        // BUSY lasts for 1 ms from the rising edge of STROBE.
         let plotter = machine.plotter().unwrap();
         plotter.advance(0, b'D', true);
         plotter.advance(0, b'D', false);
         let clock_edge = period(2 * CPU_FREQUENCY, 1);
-        plotter.advance(100 * MICROSECOND - busy_edges * clock_edge, b'D', false);
+        plotter.advance(MILLISECOND - busy_edges * clock_edge, b'D', false);
         machine.step();
         assert_eq!(expected, machine.cpu().registers[SingleRegisterType::A]);
     }
@@ -182,7 +182,7 @@ fn n_basic_listing() {
 #[test_case(PlotterPort::Printer)]
 #[test_case(PlotterPort::Pc8011)]
 fn state(port: PlotterPort) {
-    use hacchi::clock::{MILLISECOND, SECOND};
+    use hacchi::clock::SECOND;
 
     let mut machine = machine_with_expansion(&[HALT], PC8011);
     machine.connect_plotter(port, Default::default());
