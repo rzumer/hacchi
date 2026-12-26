@@ -8,6 +8,8 @@
 //!   signals.
 //! - Intel, "8272A", 1983 Microprocessors and Peripherals Handbook, p. 6-224 to 6-242, and its application note AP-116
 //!   in the 1981 Peripheral Design Handbook, p. 2-132 and following.
+//! - The microcode of the µPD765AC, the controller of the PC-8031-2W, read from photographs of the chip by GloriousCow
+//!   (<https://forum.vcfed.org/index.php?threads/the-upd765-microcode.1259162/>) and InfoSecDJ.
 //! - Measurements on real machines, which the data sheets do not replace: Kevin Thacker's test suite for the Amstrad
 //!   CPC (Arnold "acid" tests, whose expected results come from CPCs with NEC, Zilog and UMC controllers), roudoudou's
 //!   logs of the main status register on a CPC ("A la découverte du FDC", 64nops, 2021), and okuyam2y's measurements of
@@ -317,16 +319,24 @@ enum Phase {
     Result(Vec<u8>, usize),
 }
 
-/// The state of the head of a drive that seeks.
+/// What the controller keeps of each drive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-struct Seek {
-    /// The cylinder to reach, or none for a recalibration.
-    target: Option<u8>,
-    /// The number of step pulses sent so far.
-    steps: u8,
+struct DriveState {
+    /// The present cylinder number.
+    cylinder: u8,
+    /// The state of the READY signal when it was last sampled, which is not ready after a reset (AP-116, p. 2-148).
+    is_ready: bool,
+    /// Whether an interrupt waits for Sense Interrupt Status to report it.
+    has_interrupt: bool,
+    /// Whether the drive seeks, until Sense Interrupt Status has reported the end of the seek.
+    is_seeking: bool,
+    /// Whether the drive recalibrates, and has not reached track 0 yet.
+    is_recalibrating: bool,
+    /// The cylinder that a seek has to reach, or the number of step pulses that a recalibration has left.
+    target: u8,
     /// The number of cycles until the next step pulse, or until the end of the seek after the last one.
-    countdown: u32,
+    countdown: u8,
 }
 
 /// A µPD765A, which advances on the edges of its clock (CLK).
@@ -348,14 +358,7 @@ pub struct Upd765a {
     head_unload: u8,
     head_load: u8,
     is_non_dma: bool,
-    /// The present cylinder number of each drive.
-    cylinders: [u8; 4],
-    seeks: [Option<Seek>; 4],
-    /// The status register 0 that Sense Interrupt Status reports for each drive, if any.
-    interrupts: [Option<u8>; 4],
-    /// The state of the READY signal of each drive when it was last sampled, which is not ready after a reset (AP-116,
-    /// p. 2-148).
-    ready: [bool; 4],
+    drive_states: [DriveState; 4],
     /// The clock period within the cycle of the timer.
     timer: u32,
     /// Whether a cycle began that the microprogram has not counted yet.
@@ -383,10 +386,7 @@ impl Default for Upd765a {
             head_unload: 0,
             head_load: 0,
             is_non_dma: false,
-            cylinders: [0; 4],
-            seeks: [None; 4],
-            interrupts: [None; 4],
-            ready: [false; 4],
+            drive_states: [DriveState::default(); 4],
             // Polling begins at once after a reset (Intel, "Software Design and Implementation of Floppy Disk
             // Subsystems", 1981 Peripheral Design Handbook, p. 2-212), so that a drive that is ready interrupts within
             // a cycle (NEC, µPD765A/B data sheet, RESET pin). The first clock period begins a cycle.
@@ -410,23 +410,23 @@ impl Upd765a {
             head_unload: self.head_unload,
             head_load: self.head_load,
             is_non_dma: self.is_non_dma,
-            cylinders: self.cylinders,
+            drive_states: self.drive_states.map(|DriveState { cylinder, .. }| DriveState {
+                cylinder,
+                ..DriveState::default()
+            }),
             ..Self::default()
         };
     }
 
     /// Returns the main status register (A0 low).
     pub fn status(&self) -> u8 {
-        let seeking = self.seeks.iter().enumerate().filter(|(unit, seek)| {
-            seek.is_some() || self.interrupts[*unit].is_some_and(|st0| st0 & st0::SE != 0)
-        });
-        // The bits of the drives that seek stay set until the processor reads the end of their seek from Sense
-        // Interrupt Status.
-        let drives = seeking.fold(0, |bits, (unit, _)| bits | 1 << unit);
+        let drives = self.drive_states.iter().zip(0..);
+        let seeking =
+            drives.fold(0, |bits, (drive, unit)| bits | u8::from(drive.is_seeking) << unit);
         // The controller only takes the first byte of a command, which sets CB, at the end of a polling in progress
         // (roudoudou, episode 1).
         let status = if self.is_polling() { self.status & !msr::CB } else { self.status };
-        status | drives
+        status | seeking
     }
 
     /// Returns the INT output.
@@ -437,10 +437,11 @@ impl Upd765a {
     /// end of the seek with HALT (01CC), which only works if writing the command clears the interrupt.
     ///
     /// The results of seeks and changes of READY stay pending until Sense Interrupt Status reads them, one at a time.
-    /// The interrupt comes back if the end of a seek of another drive is left (トランジスタ技術 SPECIAL No.11, 1988,
-    /// p. 54), presumably with the last byte of the result. It does not for a change of READY (same page; Intel, 82077
-    /// data sheet, 1988, p. 7-66), so that the processor has to repeat Sense Interrupt Status until it is refused as an
-    /// invalid command to find them all (Intel, AP-116, 1981 Peripheral Design Handbook, p. 2-150).
+    /// The end of a seek sets the output again in each polling until then (microcode), so that the interrupt comes back
+    /// if that of another drive is left (トランジスタ技術 SPECIAL No.11, 1988, p. 54). A change of READY only sets it
+    /// once (same page; Intel, 82077 data sheet, 1988, p. 7-66), so that the processor has to repeat Sense Interrupt
+    /// Status until it is refused as an invalid command to find them all (Intel, AP-116, 1981 Peripheral Design
+    /// Handbook, p. 2-150).
     pub fn int(&self) -> bool {
         self.int
     }
@@ -517,12 +518,12 @@ impl Upd765a {
                 // The first byte of Sense Interrupt Status reports its drive, whose bit in the main status register
                 // only falls then (roudoudou, episode 1).
                 if bytes.len() == 2 && *index == 0 {
-                    self.interrupts[usize::from(bytes[0] & 0b11)] = None;
+                    let drive = &mut self.drive_states[usize::from(bytes[0] & 0b11)];
+                    drive.has_interrupt = false;
+                    drive.is_seeking = false;
                 }
                 *index += 1;
                 if *index == bytes.len() {
-                    self.int = bytes.len() == 2
-                        && self.interrupts.iter().flatten().any(|st0| st0 & st0::SE != 0);
                     self.phase = Phase::Command(Vec::new());
                     self.status = 0;
                 } else {
@@ -644,8 +645,18 @@ impl Upd765a {
             Command::SenseInterruptStatus => {
                 // The drives are reported one at a time, from the first one (roudoudou, episode 1). Without any, the
                 // command is invalid (1982, p. 474).
-                let mut interrupts = self.interrupts.iter().zip(self.cylinders);
-                let result = interrupts.find_map(|(st0, cylinder)| Some(vec![(*st0)?, cylinder]));
+                let pending =
+                    self.drive_states.iter().zip(0..).find(|(drive, _)| drive.has_interrupt);
+                let result = pending.map(|(drive, unit)| {
+                    let cause = match (drive.is_seeking, drive.is_recalibrating) {
+                        (false, _) => st0::READY_CHANGE,
+                        (true, false) => st0::SE,
+                        // The drive has not reached track 0.
+                        (true, true) => st0::ABNORMAL | st0::SE | st0::EC,
+                    };
+                    let not_ready = if drive.is_ready { 0 } else { st0::ABNORMAL | st0::NR };
+                    vec![cause | not_ready | unit, drive.cylinder]
+                });
                 self.result(result.unwrap_or(vec![st0::INVALID]));
             }
             Command::Seek => self.start_seek(unit, Some(bytes[2]), drives),
@@ -655,33 +666,33 @@ impl Upd765a {
     }
 
     /// Starts a seek to a cylinder, or a recalibration without one.
+    ///
+    /// It takes the place of an interrupt that the drive had pending, and of the change of READY that the polling would
+    /// report next. Kevin Thacker found that a seek right after the motor started only reported its end (`fdc_gen`,
+    /// ready_change), and the firmware of the PC-8031-2W only works if the change is not reported while the seek runs:
+    /// it waits for an interrupt with HALT after Recalibrate, then expects the end of the seek from Sense Interrupt
+    /// Status (01CC).
     fn start_seek(&mut self, unit: u8, target: Option<u8>, drives: &impl DriveSet) {
         self.phase = Phase::Command(Vec::new());
         self.status = msr::RQM;
-        let index = usize::from(unit);
         let is_ready = drives.is_ready(unit);
-        // The command takes the place of an interrupt that the drive had pending, and of the change of READY that the
-        // polling would report next. Kevin Thacker found that a seek right after the motor started only reported its
-        // end (`fdc_gen`, ready_change), and the firmware of the PC-8031-2W only works if the change is not reported
-        // while the seek runs: it waits for an interrupt with HALT after Recalibrate, then expects the end of the seek
-        // from Sense Interrupt Status (01CC).
-        self.interrupts[index] = None;
-        self.ready[index] = is_ready;
-        // A drive that is not ready ends the command at once (Kevin Thacker, `fdc_seek`, seek_nr).
-        if !is_ready {
-            return self.interrupt(unit, st0::ABNORMAL | st0::SE | st0::NR | unit);
-        }
-        // Without steps to make (AP-116, p. 2-150), the seek is taken to end at once. The time is not documented.
-        if target == Some(self.cylinders[index]) {
-            self.seeks[index] = None;
-            return self.interrupt(unit, st0::SE | unit);
-        }
-        if target.is_none() {
-            self.cylinders[index] = 0;
-        }
-        // The first step pulse comes in the next window of the unit. The step rate only separates the pulses (NEC,
-        // Application Note 8, fig. 10).
-        self.seeks[index] = Some(Seek { target, steps: 0, countdown: 1 });
+        let drive = &mut self.drive_states[usize::from(unit)];
+        *drive = DriveState {
+            // Recalibrate leaves the present cylinder number at 0, which it reports even when it fails (roudoudou,
+            // episode 2).
+            cylinder: if target.is_some() { drive.cylinder } else { 0 },
+            is_ready,
+            // A drive that is not ready ends the command at once (Kevin Thacker, `fdc_seek`, seek_nr). So does a seek
+            // without steps to make (AP-116, p. 2-150).
+            has_interrupt: !is_ready || target == Some(drive.cylinder),
+            is_seeking: true,
+            is_recalibrating: is_ready && target.is_none(),
+            target: target.unwrap_or(RECALIBRATE_STEPS),
+            // The first step pulse comes in the next window of the unit. The step rate only separates the pulses (NEC,
+            // Application Note 8, fig. 10).
+            countdown: 1,
+        };
+        self.int = drive.has_interrupt;
         // The head unloads during a seek, so that the next command that reads or writes waits for the head load time
         // again (NEC, Application Note 10, p. 7 and 8). This matches a PC-8801FH, where such a command takes 47 to 51
         // ms longer after a seek of 1 or 2 cylinders (okuyam2y, pull request 213, who attributes it to the drive),
@@ -690,71 +701,66 @@ impl Upd765a {
         // A seek without steps to make is taken to leave it loaded, since the reads that take no longer in the same
         // measurement seem to follow seeks of 0 cylinders. Two things are not documented and only taken to be so: the
         // head unloads as soon as the command starts, and Recalibrate unloads it even if it is already at track 0.
-        self.loaded_unit = None;
+        if !drive.has_interrupt {
+            self.loaded_unit = None;
+        }
     }
 
-    /// Records an interrupt to report with Sense Interrupt Status. A later one replaces the one of the same drive that
-    /// was not reported yet, as measured for changes of READY (Kevin Thacker, `fdc_poweron`, pcn_po and `fdc_gen`,
-    /// ready_change). A CPC Plus still reports the end of a seek if READY falls after it, but the test notes that other
-    /// controllers may not (`fdc_seek`, seek_rc_after).
-    fn interrupt(&mut self, unit: u8, st0: u8) {
-        self.interrupts[usize::from(unit)] = Some(st0);
+    /// Polls a drive at the beginning of its window: reports a change of its READY signal, or advances its seek.
+    fn poll_drive(&mut self, unit: u8, drives: &mut impl DriveSet) {
+        let is_ready = drives.is_ready(unit);
+        let drive = &mut self.drive_states[usize::from(unit)];
+        if !drive.is_seeking {
+            // A drive has a single pending interrupt, with its latest state (Kevin Thacker, `fdc_poweron`, pcn_po).
+            if is_ready == drive.is_ready {
+                return;
+            }
+            drive.is_ready = is_ready;
+        } else if !drive.has_interrupt {
+            drive.countdown -= 1;
+            if drive.countdown > 0 || self.step(unit, drives) {
+                return;
+            }
+        }
+        // Once a seek has ended, READY is not sampled until the end is reported (Kevin Thacker, `fdc_seek`,
+        // seek_rc_after; microcode).
+        self.drive_states[usize::from(unit)].has_interrupt = true;
         self.int = true;
     }
 
-    /// Advances the seek of a unit by a cycle, in its window of the polling: step pulses and the end of the seek.
-    fn tick_seek(&mut self, unit: u8, drives: &mut impl DriveSet) {
-        let index = usize::from(unit);
-        let Some(seek) = &mut self.seeks[index] else { return };
-        seek.countdown -= 1;
-        if seek.countdown > 0 {
-            return;
-        }
-
-        let cylinder = &mut self.cylinders[index];
-        let is_ready = drives.is_ready(unit);
+    /// Sends the next step pulse of a seek. Returns whether there is one, as the seek has ended otherwise.
+    fn step(&mut self, unit: u8, drives: &mut impl DriveSet) -> bool {
+        let drive = &mut self.drive_states[usize::from(unit)];
+        drive.countdown = 16;
         // A drive that stops being ready ends the seek, with EC for a recalibration only, and the polling does not
         // report it again (Kevin Thacker, `fdc_seek`, seek_rc and recal_rc).
-        let end = match seek.target {
-            Some(_) if !is_ready => Some(st0::ABNORMAL | st0::SE | st0::NR),
-            None if !is_ready => Some(st0::ABNORMAL | st0::SE | st0::NR | st0::EC),
-            Some(target) if *cylinder == target => Some(st0::SE),
-            None if drives.is_track_0(unit) => Some(st0::SE),
-            None if seek.steps == RECALIBRATE_STEPS => Some(st0::ABNORMAL | st0::SE | st0::EC),
-            _ => None,
-        };
-        if let Some(st0) = end {
-            self.seeks[index] = None;
-            self.ready[index] = is_ready;
-            self.interrupt(unit, st0 | unit);
-            return;
+        if !drives.is_ready(unit) {
+            drive.is_ready = false;
+            return false;
+        }
+        let is_inward = !drive.is_recalibrating && drive.target > drive.cylinder;
+        if drive.is_recalibrating {
+            if drives.is_track_0(unit) {
+                drive.is_recalibrating = false;
+                return false;
+            }
+            if drive.target == 0 {
+                return false;
+            }
+            drive.target -= 1;
+        } else if drive.target == drive.cylinder {
+            return false;
+        } else if is_inward {
+            drive.cylinder += 1;
+        } else {
+            drive.cylinder -= 1;
         }
 
-        let is_inward = seek.target.is_some_and(|target| target > *cylinder);
-        drives.step(unit, is_inward);
-        // Recalibrate leaves the present cylinder number at 0, which it reports even when it fails (roudoudou, episode
-        // 2).
-        match seek.target {
-            Some(_) if is_inward => *cylinder += 1,
-            Some(_) => *cylinder -= 1,
-            None => seek.steps += 1,
-        }
         // The time until the next step pulse, or from the last one to the end of the seek: 1 cycle for a step rate of F
         // to 16 for 0. A seek of 20 cylinders lasts 20 times as long at every step rate (Kevin Thacker, `fdc_seek`,
         // specify_srt), and one of 5 cylinders lasts 30 ms with steps of 6 ms (okuyam2y, pull request 154).
-        seek.countdown = 16 - u32::from(self.step_rate);
-    }
-
-    /// Polls a drive at the beginning of its window: advances its seek, and reports a change of its READY signal. Each
-    /// drive has a single pending result, with its latest state (Kevin Thacker, `fdc_poweron`, pcn_po).
-    fn poll_drive(&mut self, unit: u8, drives: &mut impl DriveSet) {
-        self.tick_seek(unit, drives);
-        let index = usize::from(unit);
-        let is_ready = drives.is_ready(unit);
-        if is_ready != self.ready[index] && self.seeks[index].is_none() {
-            self.ready[index] = is_ready;
-            let not_ready = if is_ready { 0 } else { st0::NR };
-            self.interrupt(unit, st0::READY_CHANGE | not_ready | unit);
-        }
+        drive.countdown -= self.step_rate;
+        drives.step(unit, is_inward);
+        true
     }
 }

@@ -211,13 +211,16 @@ impl Upd765a {
             }
         }
 
-        // A drive that is not ready ends the command at once with NR, and is not reported by the polling afterwards
-        // (Kevin Thacker, `fdc_gen`, rc_command). NEC's controller ends Read ID with a missing address mark and the
-        // last ID register instead (read_id_nr). NEC says that side 1 of a single-sided drive sets NR too (1982,
-        // p. 475), but the PC-8031-2W uses this side although its two-sided input is inactive (山内,
-        // PC-8801ディスクN88-BASIC解析マニュアル, 1983, p. 267).
-        self.ready[usize::from(unit)] = drives.is_ready(unit);
-        if !drives.is_ready(unit) {
+        // The command takes the place of an interrupt that the drive had pending (Kevin Thacker, `fdc_gen`,
+        // ready_change). That of a seek comes back once the drives have been polled 16 more times (microcode). A drive
+        // that is not ready ends the command at once with NR, and the polling does not report it again (rc_command).
+        // NEC's controller ends Read ID with a missing address mark and the last ID register instead (read_id_nr). NEC
+        // says that side 1 of a single-sided drive sets NR too (1982, p. 475), but the PC-8031-2W uses this side
+        // although its two-sided input is inactive (山内, PC-8801ディスクN88-BASIC解析マニュアル, 1983, p. 267).
+        let drive = &mut self.drive_states[usize::from(unit)];
+        drive.has_interrupt = false;
+        drive.is_ready = drives.is_ready(unit);
+        if !drive.is_ready {
             execution.st0 |= st0::ABNORMAL;
             if command == Command::ReadId {
                 execution.st1 |= st1::MA;
@@ -303,7 +306,7 @@ impl Upd765a {
             _ => execution.command != Command::ReadId,
         };
         if is_searching && !drives.is_ready(execution.unit) {
-            self.ready[usize::from(execution.unit)] = false;
+            self.drive_states[usize::from(execution.unit)].is_ready = false;
             execution.st0 |= st0::ABNORMAL | st0::NR;
             return self.finish(execution, 0);
         }
