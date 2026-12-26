@@ -480,7 +480,7 @@ fn d88_sector_headers() {
         let mut disk = Disk::unformatted(164);
         disk.tracks[0] = Some(Track::new(density, &sectors));
 
-        let image = d88::write(&disk);
+        let mut image = d88::write(&disk);
         let mut sectors = &image[688..];
         for (r, mark, status, size) in [
             (1, 0x00, 0x00, 128),
@@ -495,6 +495,10 @@ fn d88_sector_headers() {
             sectors = &sectors[16 + usize::from(size)..];
         }
         assert!(sectors.is_empty());
+        assert_eq!(Ok(&disk), d88::read(&image).as_ref());
+        // Some images have 01 for a deleted data address mark.
+        image[688 + (16 + 128) + 7] = 0x01;
+        image[688 + (16 + 128) + 8] = 0x00;
         assert_eq!(Ok(disk), d88::read(&image));
     }
 }
