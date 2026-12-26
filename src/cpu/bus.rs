@@ -186,9 +186,9 @@ impl BusInterface {
         use MachineCycle::*;
 
         // The NMI edge detection is held in reset until the rising edge of the last clock cycle of the reset, as in
-        // simulations of the Visual 6502 project's netlist. In contrast, a Zilog application note says that an NMI
-        // requested during a reset is serviced after the first instruction (The Z80 Family Program Interrupt
-        // Structure, May 1978, p. 4). No measurement was found.
+        // simulations of the Visual 6502 project's netlist. Zilog also states that an NMI activated during a reset is
+        // not detected (Z80 Family Data Book, January 1989, p. 412). Its older texts say that it is serviced after the
+        // first instruction (The Z80 Family Program Interrupt Structure, May 1978, p. 4, and p. 304 of the same book).
         if is_rising_edge && self.is_resetting() {
             pins.nmi.reset();
         }
