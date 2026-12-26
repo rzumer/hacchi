@@ -222,16 +222,9 @@ impl Pc8001 {
         self.board.speaker()
     }
 
-    /// Connects a disk unit to the port of the expansion unit for it, such as a PC-8033. Without one, the unit is given
-    /// back.
-    pub fn connect_disk_unit(&mut self, unit: Pc8031) -> Result<(), Box<Pc8031>> {
-        match self.board.disk_port() {
-            Some(port) => {
-                port.connect(unit);
-                Ok(())
-            }
-            None => Err(Box::new(unit)),
-        }
+    /// Returns the unit on the expansion bus, if any, for example to reach the serial and parallel ports of a PC-8011.
+    pub fn expansion(&mut self) -> Option<&mut ExpansionUnit> {
+        self.board.expansion.as_mut()
     }
 
     /// Puts PROMs in the sockets of the expansion unit, with the given contents from the first socket. The sockets that
@@ -240,6 +233,10 @@ impl Pc8001 {
     ///
     /// A PC-8001mkII has a socket for a ROM of up to [`ROM_SIZE`] bytes on its board, at the addresses of the last 8 KB
     /// of its own ROM.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the contents are larger than the sockets.
     pub fn set_expansion_proms(&mut self, contents: &[u8]) {
         if let Some(expansion) = &mut self.board.expansion {
             expansion.set_proms(contents);
@@ -257,13 +254,21 @@ impl Pc8001 {
         }
     }
 
-    pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {
-        self.board.disk_port().and_then(DiskPort::disconnect)
+    /// Connects a disk unit to the port of the expansion unit for it, such as a PC-8033. Without one, the unit is given
+    /// back.
+    pub fn connect_disk_unit(&mut self, unit: Pc8031) -> Result<(), Box<Pc8031>> {
+        match self.board.disk_port() {
+            Some(port) => {
+                port.connect(unit);
+                Ok(())
+            }
+            None => Err(Box::new(unit)),
+        }
     }
 
-    /// Returns the unit on the expansion bus, if any, for example to reach the serial and parallel ports of a PC-8011.
-    pub fn expansion(&mut self) -> Option<&mut ExpansionUnit> {
-        self.board.expansion.as_mut()
+    /// Disconnects the disk unit, if any, and returns it with the disks in its drives.
+    pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {
+        self.board.disk_port().and_then(DiskPort::disconnect)
     }
 
     /// Returns the disk unit on the expansion unit, if any, for example to insert disks in its drives.
