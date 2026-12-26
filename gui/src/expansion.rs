@@ -1,8 +1,9 @@
-//! The choice of the unit on the expansion bus, and of what each unit contains.
+//! The choice of the unit on the expansion bus and of what each unit contains, and the options of the PC-8001mkII.
 
 use crate::roms::{Kind, Roms};
 use hacchi::pc8001::{
-    Expansion, Mk2Card, Pc8011ResetMode, RamCard, RamCardJumpers, MK2_SLOTS, RAM_CARD_BANKS,
+    Basic, Expansion, Mk2Card, Mk2Configuration, Pc8011ResetMode, RamCard, RamCardJumpers,
+    MK2_SLOTS, RAM_CARD_BANKS,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -86,21 +87,29 @@ impl RamCardChoice {
     }
 }
 
-/// The cards in the slots of a PC-8001mkII.
+/// What can be chosen of a PC-8001mkII.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
-pub struct Mk2CardChoice {
-    pub ram: RamCardChoice,
+pub struct Mk2Choice {
+    /// The BASIC that the machine starts with.
+    pub basic: Basic,
+    pub has_memory_wait: bool,
+    /// The cards in the slots.
+    pub ram_cards: RamCardChoice,
     pub has_pcg: bool,
 }
 
-impl Mk2CardChoice {
-    /// Returns the card in each slot. The machine has bank 0 itself.
-    pub fn cards(self) -> [Option<Mk2Card>; MK2_SLOTS] {
-        let ram_cards: [_; MK2_SLOTS] = self.ram.cards(1, 0);
+impl Mk2Choice {
+    /// Returns the configuration of the machine, which has bank 0 of a PC-8012-02 itself.
+    pub fn configuration(self) -> Mk2Configuration {
+        let ram_cards: [_; MK2_SLOTS] = self.ram_cards.cards(1, 0);
         let ram_cards = ram_cards.into_iter().flatten().map(Mk2Card::Ram);
         let mut cards = self.has_pcg.then_some(Mk2Card::Pcg8200).into_iter().chain(ram_cards);
-        std::array::from_fn(|_| cards.next())
+        Mk2Configuration {
+            basic: self.basic,
+            has_memory_wait: self.has_memory_wait,
+            cards: std::array::from_fn(|_| cards.next()),
+        }
     }
 }
 
@@ -186,11 +195,12 @@ mod tests {
     #[test]
     fn mk2_cards() {
         let small_card = |bank| Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(bank))));
-        let ram = RamCardChoice { pc8012_02: 2, pc8801_02: 0 };
-        assert_eq!([small_card(1), small_card(2)], Mk2CardChoice { ram, has_pcg: false }.cards());
-        let ram = RamCardChoice { pc8012_02: 1, pc8801_02: 0 };
-        let expected = [Some(Mk2Card::Pcg8200), small_card(1)];
-        assert_eq!(expected, Mk2CardChoice { ram, has_pcg: true }.cards());
+        let cards = |pc8012_02, has_pcg| {
+            let ram_cards = RamCardChoice { pc8012_02, pc8801_02: 0 };
+            Mk2Choice { ram_cards, has_pcg, ..Mk2Choice::default() }.configuration().cards
+        };
+        assert_eq!([small_card(1), small_card(2)], cards(2, false));
+        assert_eq!([Some(Mk2Card::Pcg8200), small_card(1)], cards(1, true));
     }
 
     /// A PC-8011 has up to two PC-8006, and only starts with its PROMs if they have an image.
