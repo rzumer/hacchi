@@ -13,6 +13,9 @@
 //! - JB-1201M: the specifications of the PC-8041, which NEC also sold under that name (NEC, "PC-8001B Micro Computer
 //!   User's Manual", 1981, p. 5). They are in NEC's "PC-6001A User's Guide", p. 87, and in the manual of the SD426, the
 //!   same monitor sold by Scientific-Atlanta, pp. B1-1 to B1-3 (<https://archive.org/details/manualsplus_07010>, 1984).
+//! - Product database: NEC's pages with the specifications of the PC-8041 (`d030-1.html`), PC-8042 (`d031-1.html`) and
+//!   PC-8043 (`d032-1.html`), which the Wayback Machine has under
+//!   <https://support.nec-lavie.jp/support/product/data/spec/dsp/>.
 //! - RCA: "RCA Phosphors", TPM-1508A (1961), which gives the decay and the color of standard phosphors.
 //! - BT.601: ITU-R Recommendation BT.601-7 (2011), table 2.6.1, which gives the colors of the phosphors of the tubes
 //!   of the time for 525-line systems, from SMPTE RP 145.
@@ -452,9 +455,8 @@ impl Faceplate {
 /// A monitor: its tube, and the circuits that drive it.
 #[derive(Clone, Copy)]
 pub struct Tube {
-    /// The size of the area of the screen that the picture covers, in millimeters. The picture of [`Monitor`] is taken
-    /// to cover the area that NEC gives.
-    size: [f32; 2],
+    /// The width of a dot and the distance between two lines on the screen, in millimeters.
+    dot: [f32; 2],
     /// The radius of the faceplate, which is a sphere, in millimeters. No document gives that of NEC's monitors. The
     /// standard one at the time was about 1.63 times the diagonal of the tube (US 4,887,001), which is 12".
     radius: f32,
@@ -476,14 +478,15 @@ impl Tube {
     /// 121). That of NEC's monitors is not known, and they have no filter (NEC's product database).
     const COLOR_TRANSMISSION: f32 = 0.85;
 
-    /// The PC-8041, NEC's green monitor, which takes the monochrome output, and displays 640 dots across its screen of
-    /// 210x150 mm (NEC's product database). A single gun lights all of its phosphor. The glass of 12" monochrome tubes
-    /// was tinted, as that of the M31-330 of Philips, a tube of 90° for data displays with the same phosphor, which
-    /// transmits about 50% of the light ("Monitor tubes M31-330 series", March 1978, p. 2), and as Compton's standard
-    /// tint, which transmits 42% through 10.16 mm, or 49% through 8.3 mm.
+    /// The PC-8041, NEC's green monitor, which takes the monochrome output. NEC gives an area of 210x150 mm (product
+    /// database), which is that of 640x200 dots. This agrees with the 231x175 mm of the JB-1201M, which display 48.0 µs
+    /// by 14.61 ms of the signal, or 687 dots by 233 lines. A single gun lights all of its phosphor. The glass of 12"
+    /// monochrome tubes was tinted, as that of the M31-330 of Philips, a tube of 90° for data displays with the same
+    /// phosphor, which transmits about 50% of the light ("Monitor tubes M31-330 series", March 1978, p. 2), and as
+    /// Compton's standard tint, which transmits 42% through 10.16 mm, or 49% through 8.3 mm.
     fn pc8041() -> Self {
         Self {
-            size: [210.0, 150.0],
+            dot: [210.0 / 640.0, 150.0 / 200.0],
             radius: Self::RADIUS,
             gamma: 2.4,
             spot: Spot::from_resolution(210.0, 640.0),
@@ -496,7 +499,7 @@ impl Tube {
     }
 
     /// The PC-8042, which displays 340 dots across a screen of the same size as that of the PC-8043, with a mask of
-    /// 0.63 mm (NEC's product database). The type of its mask is that of its successor, the PC-8048K, which has slots
+    /// 0.63 mm (product database). The type of its mask is that of its successor, the PC-8048K, which has slots
     /// (NEC, 月刊ASCII, September 1982, p. 22). Nothing is known of its guns, which are taken to be those of the
     /// PC-8043.
     fn pc8042() -> Self {
@@ -510,16 +513,17 @@ impl Tube {
         }
     }
 
-    /// The PC-8043, which displays 680 dots across its screen of 243x183 mm, with a mask of 0.31 mm (NEC's product
-    /// database). Its guns are side by side, as the picture of an advertisement shows "PRECISION IN-LINE ELECTRON GUN"
-    /// on its screen (月刊ASCII, October 1980, p. 23). The type of its mask is that of its successor, the PC-8049K,
-    /// which has dots (NEC, 月刊ASCII, September 1982, p. 23). Its beams miss each other by 0.5 mm at most at the
+    /// The PC-8043, which displays 680 dots by 230 lines on its screen of 243x183 mm, with a mask of 0.31 mm (product
+    /// database). A photograph in an advertisement agrees with this, as it shows about 690 dots by 240 lines between
+    /// the edges of the screen (月刊ASCII, October 1980, p. 23). The text on that screen says "PRECISION IN-LINE
+    /// ELECTRON GUN", so its guns are side by side. The type of its mask is that of its successor, the PC-8049K, which
+    /// has dots (NEC, 月刊ASCII, September 1982, p. 23). Its beams miss each other by 0.5 mm at most at the
     /// center of the screen, and by 1 mm at its periphery, which is what NEC gives for the PC-8049 (NEC's product
     /// database).
     fn pc8043() -> Self {
         let mask = Mask { kind: MaskKind::Dots, pitch: 0.31 };
         Self {
-            size: [243.0, 183.0],
+            dot: [243.0 / 680.0, 183.0 / 230.0],
             radius: Self::RADIUS,
             gamma: 2.4,
             spot: Spot::from_resolution(243.0, 680.0),
@@ -540,9 +544,9 @@ impl Tube {
         }
     }
 
-    /// The size of a dot and of a line, in millimeters.
-    fn dot_size(&self) -> [f32; 2] {
-        [self.size[0] / Monitor::WIDTH as f32, self.size[1] / Monitor::HEIGHT as f32]
+    /// Returns the size of the picture of [`Monitor`] on the screen, in millimeters.
+    fn size(&self) -> [f32; 2] {
+        [self.dot[0] * Monitor::WIDTH as f32, self.dot[1] * Monitor::HEIGHT as f32]
     }
 }
 
@@ -660,7 +664,8 @@ impl Uniforms {
 
     /// Returns the values that draw the picture of a tube with all of its effects.
     fn new(tube: &Tube) -> Self {
-        let [dot_width, line_height] = tube.dot_size();
+        let [dot_width, line_height] = tube.dot;
+        let size = tube.size();
         // The red beam is on the left of the green one, and the blue one on its right.
         let offsets = match tube.convergence {
             Some(convergence) => [convergence.center, convergence.periphery]
@@ -673,8 +678,8 @@ impl Uniforms {
             blooming: tube.spot.blooming,
             afterglow: tube.phosphors.map(|phosphor| phosphor.afterglow),
             phosphors: phosphor_colors(&tube.phosphors),
-            glass: tube.size,
-            edges: edges(tube.size, tube.radius),
+            glass: size,
+            edges: edges(size, tube.radius),
             radius: tube.radius,
             mask: match tube.mask {
                 Some(mask) => (mask.kind as i32, mask.pitch, mask.coverage(), mask.penumbra()),
@@ -919,7 +924,7 @@ mod tests {
         assert_close(80.0, position[1], 0.01);
 
         // The edges of the picture are seen where they are on the glass.
-        let size = Tube::pc8043().size;
+        let size = Tube::pc8043().size();
         let [width, height] = edges(size, Tube::RADIUS);
         assert!(width < size[0] / 2.0 && height < size[1] / 2.0);
         assert_close(size[0] / 2.0, glass_position([width, 0.0], Tube::RADIUS)[0], 1e-3);
@@ -950,13 +955,23 @@ mod tests {
         assert!(total[0] < 0.5 && total[2] < 0.6, "{total:?}");
     }
 
-    /// The spot is measured in dots and lines.
+    /// At half of its peak, the spot is as wide as a dot, or as two on the PC-8042, which is made for 40 columns.
     #[test]
     fn spot_size() {
-        let uniforms = Uniforms::new(&Tube::pc8043());
-        let sigma = Tube::pc8043().spot.sigma;
-        assert_close(sigma / (243.0 / 720.0), uniforms.spot[0], 1e-6);
-        assert_close(sigma / (183.0 / 224.0), uniforms.spot[1], 1e-6);
+        for (tube, width) in [(Tube::pc8041(), 1.0), (Tube::pc8042(), 2.0), (Tube::pc8043(), 1.0)] {
+            let [horizontal, vertical] = Uniforms::new(&tube).spot;
+            assert_close(width, 2.0 * (2.0 * 2f32.ln()).sqrt() * horizontal, 1e-5);
+            assert_close(tube.spot.sigma / tube.dot[1], vertical, 1e-6);
+        }
+    }
+
+    /// The dots of the PC-8041 have the size that NEC gives for the JB-1201M, within 3%. It displays 48.0 µs (687 dots)
+    /// by 14.61 ms (233.5 lines) on 231x175 mm.
+    #[test]
+    fn dot_size() {
+        let [width, height] = Tube::pc8041().dot;
+        assert_close(231.0 / 687.0, width, 0.03 * width);
+        assert_close(175.0 / 233.5, height, 0.03 * height);
     }
 
     /// The beams of the outer guns miss the green one by half of the allowed distance each.
