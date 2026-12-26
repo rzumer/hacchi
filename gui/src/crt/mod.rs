@@ -672,7 +672,7 @@ impl Uniforms {
         }
     }
 
-    /// Returns the afterglow of the phosphors, which several shaders need.
+    /// Returns the afterglow of the phosphors.
     fn afterglow(&self) -> AfterglowUniforms {
         let values = |value: fn(&Afterglow) -> f32| self.afterglow.each_ref().map(value);
         let padded = |value| {
@@ -708,7 +708,6 @@ impl Uniforms {
     /// Returns the uniforms of the shader that spreads the light horizontally.
     fn spot(&self) -> SpotUniforms {
         SpotUniforms {
-            afterglow: self.afterglow(),
             sigma: self.spot[0] * renderer::SAMPLES as f32,
             blooming: self.blooming,
             padding: Default::default(),
