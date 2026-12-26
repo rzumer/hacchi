@@ -124,7 +124,6 @@ impl AppWindow {
             event_loop,
             output.platform_output,
         );
-        textures.append(output.textures_delta);
         let scale = output.pixels_per_point;
         let primitives = context.tessellate(output.shapes, scale);
         if let Some(surface) = &mut self.hdr_surface {
@@ -468,8 +467,13 @@ impl WindowManager {
                 (contents, app.open_windows.clone(), app.has_quit)
             }
         };
-        let (contents, open_windows, has_quit) = self.app.call(make_contents);
+        let (mut contents, open_windows, has_quit) = self.app.call(make_contents);
 
+        // The contents of any window can enlarge the font texture, which the shapes of all others refer to, so all
+        // changes to the textures are uploaded before the first window is drawn.
+        for (output, _) in &mut contents {
+            self.graphics.textures.append(std::mem::take(&mut output.textures_delta));
+        }
         for (index, (output, file_request)) in indices.into_iter().zip(contents) {
             let window = &mut self.windows[index];
             if let Some(request) = file_request {
