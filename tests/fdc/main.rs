@@ -451,8 +451,8 @@ fn seek() {
     assert_eq!(0, system.drives.0[0].cylinder());
 }
 
-/// Sense Interrupt Status reports the drives one at a time. INT comes back after it if the end of a seek is left, but
-/// not for a change of READY (トランジスタ技術 SPECIAL No.11, 1988, p. 54).
+/// Sense Interrupt Status reports the drives one at a time. INT comes back after it if the end of a seek is left, in
+/// the next polling (microcode), but not for a change of READY (トランジスタ技術 SPECIAL No.11, 1988, p. 54).
 #[test]
 fn pending_interrupts() {
     let mut system = System::new();
@@ -466,9 +466,49 @@ fn pending_interrupts() {
     // Both seeks end in the same polling.
     system.command(&[0x0F, 0x00, 5, 0x0F, 0x01, 5]);
     assert_eq!(vec![0x20, 5], system.sense_interrupt());
-    assert!(system.fdc.int());
-    assert_eq!(vec![0x21, 5], system.sense_interrupt());
     assert!(!system.fdc.int());
+    // A polling comes every 8192 clock periods.
+    system.run_until(0.0025, |system| system.fdc.int());
+    assert_eq!(vec![0x21, 5], system.sense_interrupt());
+    (0..2 * 8192).for_each(|_| {
+        system.tick();
+        assert!(!system.fdc.int());
+    });
+}
+
+/// The end of a seek is still reported if READY falls after it, and the change of READY afterwards (Kevin Thacker,
+/// `fdc_seek`, seek_rc_after).
+#[test]
+fn ready_lost_after_seek() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x0F, 0x00, 5]);
+    system.run_until(1.0, |system| system.fdc.int());
+    system.drives.0[0].set_motor(false);
+    (0..2 * 8192).for_each(|_| system.tick());
+    assert_eq!(vec![0x20, 5], system.sense_interrupt());
+    assert_eq!(vec![0xC8, 5], system.sense_interrupt());
+}
+
+/// A command that reads or writes clears a pending interrupt of its drive (Kevin Thacker, `fdc_gen`, ready_change).
+/// That of a seek comes back later, since the bit of the drive in the main status register is still set (microcode).
+#[test]
+fn interrupt_before_read() {
+    let mut system = System::new();
+    system.run_until(1.0, |system| system.fdc.int());
+    system.command(&[0x4A, 0x00]);
+    assert_eq!(0x00, system.result()[0]);
+    system.command(&[0x08]);
+    assert_eq!(vec![0x80], system.result());
+
+    system.command(&[0x0F, 0x00, 1]);
+    system.run_until(1.0, |system| system.fdc.int());
+    system.command(&[0x4A, 0x00]);
+    assert_eq!(0x00, system.result()[0]);
+    system.command(&[0x08]);
+    assert_eq!(vec![0x80], system.result());
+    assert_eq!(0x01, system.fdc.status() & 0x0F);
+    assert_eq!(vec![0x20, 1], system.sense_interrupt());
 }
 
 /// A seek of 20 cylinders lasts as long at each step rate as Kevin Thacker measured on a CPC, in interrupts that come
@@ -546,6 +586,16 @@ fn seek_not_ready() {
     system.run_until(0.1, |system| system.drives.0[0].cylinder() == 1);
     system.drives.0[0].set_motor(false);
     assert_eq!(vec![0x78, 0], system.sense_interrupt());
+
+    // If a command clears the interrupt, the seek goes on once the drive is ready, but still ends with NR (microcode).
+    let mut system = System::new();
+    system.ready();
+    system.drives.1 = false;
+    system.command(&[0x0F, 0x00, 5, 0x46, 0x00, 5, 0, 1, 1, 1, 0x20, 0xFF]);
+    assert_eq!([0x48, 0x00, 0x00], system.result()[..3]);
+    system.drives.1 = true;
+    assert_eq!(vec![0x68, 5], system.sense_interrupt());
+    assert_eq!(5, system.drives.0[0].cylinder());
 }
 
 /// A drive that stops being ready ends a command with NR while the controller looks for a sector, but not within the
