@@ -31,11 +31,13 @@
 //! - Register 21 is for tests of the chip, and must stay at 0 (manual, p. 16). It has no effect here.
 
 mod clock;
+mod converter;
 mod ssg;
 mod timers;
 
 use crate::ppi::Access;
 use clock::{Division, Edge, InternalClock, Prescaler, WriteStrobe};
+pub use converter::Ym3014;
 use ssg::Ssg;
 use timers::Timers;
 

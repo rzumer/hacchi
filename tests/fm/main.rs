@@ -2,6 +2,7 @@
 //! August 1991), unless another document is given.
 
 mod bus;
+mod converter;
 mod ssg;
 mod timers;
 
