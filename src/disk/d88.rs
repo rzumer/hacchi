@@ -39,7 +39,7 @@
 //! 2HD disks are refused, as the drives cannot read them, and so are the types 30 and 40 of MAME, for disks with one
 //! side, whose table has an offset for each cylinder.
 
-use super::{mark, Density, Disk, Id, Sector, Track};
+use super::{Density, Disk, Id, Sector, Track};
 use crate::bytes;
 
 const TRACKS: usize = 164;
@@ -127,7 +127,6 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     for (track, sectors) in disk.tracks.iter_mut().zip(tracks) {
         let sectors = sectors.into_iter().filter(|sector| sector[8] != status::NO_ID);
         let sectors: Vec<Sector> = sectors.map(read_sector).collect();
-        // A track has a single density here, which is that of its first sector, as in MAME.
         *track = sectors.first().map(|first| Track::new(first.density, &sectors));
     }
     Ok(disk)
@@ -224,13 +223,13 @@ fn update_track(records: &[&[u8]], original: Option<&Track>, track: Option<&Trac
 /// Returns the sectors of a track, each with the cells from its ID address mark to the next one.
 fn sectors_with_cells(track: Option<&Track>) -> Vec<(Sector, Vec<bool>)> {
     let Some(track) = track else { return Vec::new() };
-    let ids = track.address_marks().filter(|(_, mark)| *mark == mark::ID);
-    let mut starts: Vec<usize> = ids.map(|(position, _)| position).collect();
+    let (sectors, mut starts): (Vec<_>, Vec<_>) =
+        track.located_sectors().into_iter().map(|(sector, [start, _])| (sector, start)).unzip();
     if let Some(first) = starts.first() {
         starts.push(first + track.length());
     }
     let cells = |ends: &[usize]| (ends[0]..ends[1]).map(|position| track.cell(position)).collect();
-    track.sectors().into_iter().zip(starts.windows(2).map(cells)).collect()
+    sectors.into_iter().zip(starts.windows(2).map(cells)).collect()
 }
 
 /// Returns the sectors of a track as they are in an image, which are empty if it has none.

@@ -31,10 +31,10 @@
 //!   Thacker, `fdc_gen`, rc_command and rc_result).
 //!
 //! The drives are seen through [`DriveSet`], which delivers the bytes that pass under the head, from any cell
-//! ([`crate::disk`]). The controller aligns them with an address mark, then takes a byte every 16 cells until the end
-//! of the field, as NEC's earlier µPD372 does (µPD372 User's Manual, p. 28). A read that runs past the end of a sector
-//! thus gets the next ones out of phase if they were recorded by other writes. Flux images of two protected disks of
-//! the PC-8801 give the same bytes in this way as older D88 images of these disks.
+//! ([`crate::disk`]). The controller aligns them with an address mark, then takes a byte every 16 cells in MFM, or 32
+//! in FM, until the end of the field, as NEC's earlier µPD372 does (µPD372 User's Manual, p. 28). A read that runs past
+//! the end of a sector thus gets the next ones out of phase if they were recorded by other writes. Flux images of two
+//! protected disks of the PC-8801 give the same bytes in this way as older D88 images of these disks.
 //!
 //! Transfers go through the processor. NEC's disk subsystems leave the DRQ output of the controller unconnected and
 //! hold its DACK input inactive (PC-Techknow 8801mkII, p. 324), so that in DMA mode, which the controller starts in,
@@ -73,9 +73,9 @@ pub trait DriveSet {
     fn is_two_sided(&self, unit: u8) -> bool;
     /// Sends a step pulse to a drive, towards the center of the disk if `is_inward`.
     fn step(&mut self, unit: u8, is_inward: bool);
-    /// Returns the position of the cell under a head, at the given density, while the disk turns.
-    fn position(&self, unit: u8, head: u8, density: Density) -> Option<usize>;
-    /// Returns the byte whose first cell is under a head, if its track is formatted with the given density.
+    /// Returns the position of the cell under a head, while the disk turns.
+    fn position(&self, unit: u8, head: u8) -> Option<usize>;
+    /// Returns the byte whose first cell is under a head, with the given density, if its track is formatted.
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte>;
     /// Records a byte from the cell under a head on.
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte);

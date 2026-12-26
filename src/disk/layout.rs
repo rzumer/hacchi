@@ -11,13 +11,12 @@
 //! such disks, the tracks that are laid out from the data of their sectors have the same distances as the recorded
 //! ones.
 //!
-//! An image gives the data bits of the sectors, which are half of their cells, and their address marks. The clock bits,
-//! the CRCs and the gaps are made here. Where sectors overlap, a cell that one of them gives is never replaced by one
-//! that is made here. If the sectors are an odd number of cells apart, each gives the clock bits of the other, and both
-//! read as in the image.
+//! An image gives the data bits of the sectors, which are half of their cells in MFM, and their address marks. The
+//! clock bits, the CRCs and the gaps are made here. Where sectors overlap, a cell that one of them gives is never
+//! replaced by one that is made here. If the sectors are an odd number of cells apart, each gives the clock bits of the
+//! other, and both read as in the image.
 
-use super::cells::{self, BYTE_CELLS};
-use super::{crc, mark, Density, Id, Sector, TrackByte};
+use super::{cells, crc, mark, Density, Id, Sector, TrackByte, TRACK_CELLS};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -29,7 +28,7 @@ struct Cell {
     is_known: bool,
 }
 
-/// The format of a track: its density, and the lengths of its gaps in bytes.
+/// The format of a sector: its density, and the lengths of the gaps in bytes.
 struct Format {
     density: Density,
     /// The gap before the index address mark (Gap 4a).
@@ -88,16 +87,17 @@ impl Format {
     /// Returns the cells of a field from its address mark to its CRC, which is made wrong if `has_error` is set. The
     /// image gives the first `known` bytes of its data.
     fn field(&self, mark: u8, data: &[u8], known: usize, has_error: bool) -> Vec<Cell> {
+        let byte_cells = self.density.byte_cells();
         let mut bytes = self.address_mark(mark);
-        let mark_end = bytes.len() * BYTE_CELLS;
+        let mark_end = bytes.len() * byte_cells;
         bytes.extend(data.iter().copied().map(TrackByte::data));
         let crc = crc(bytes.iter().map(|byte| byte.value));
         let crc = if has_error { !crc } else { crc };
         bytes.extend(crc.to_be_bytes().map(TrackByte::data));
         let mut cells = self.encode(None, &bytes);
-        for (position, cell) in cells[..mark_end + known * BYTE_CELLS].iter_mut().enumerate() {
-            // The odd cells are the data bits.
-            cell.is_known = position < mark_end || position % 2 != 0;
+        for (position, cell) in cells[..mark_end + known * byte_cells].iter_mut().enumerate() {
+            // The last cell of each bit is that of the data.
+            cell.is_known = position < mark_end || (position + 1) % (byte_cells / 8) == 0;
         }
         cells
     }
@@ -110,15 +110,14 @@ impl Format {
     /// Returns the cells of bytes that follow the given cell.
     fn encode(&self, last: Option<&Cell>, bytes: &[TrackByte]) -> Vec<Cell> {
         let mut last_bit = last.is_some_and(|cell| cell.has_transition);
-        let mut cells = Vec::with_capacity(bytes.len() * BYTE_CELLS);
+        let mut cells = Vec::with_capacity(bytes.len() * self.density.byte_cells());
         for &byte in bytes {
             let bits = cells::encode(self.density, byte, last_bit);
             last_bit = bits & 1 != 0;
             cells.extend(
-                (0..BYTE_CELLS).map(|cell| Cell {
-                    has_transition: bits & 0x8000 >> cell != 0,
-                    is_known: false,
-                }),
+                (0..self.density.byte_cells())
+                    .rev()
+                    .map(|cell| Cell { has_transition: bits >> cell & 1 != 0, is_known: false }),
             );
         }
         cells
@@ -127,6 +126,7 @@ impl Format {
 
 /// A track on which sectors are laid out one after the other.
 struct Layout<'a> {
+    /// The format of the last sector, or of the start of the track.
     format: &'a Format,
     cells: Vec<Cell>,
     /// The end of the last address mark, after which the next sector is looked for.
@@ -135,8 +135,9 @@ struct Layout<'a> {
     data_end: usize,
     /// The length of Gap 3 after the last sector.
     gap: usize,
-    /// The gaps that can be made longer, as the position where bytes can be added and their largest number.
-    gaps: Vec<(usize, usize)>,
+    /// The gaps that can be made longer, as the position where bytes can be added, their largest number, and the cells
+    /// of such a byte.
+    gaps: Vec<(usize, usize, Vec<Cell>)>,
 }
 
 impl<'a> Layout<'a> {
@@ -145,12 +146,20 @@ impl<'a> Layout<'a> {
         Self { format, cells: start, mark_end: 0, data_end, gap: 0, gaps: Vec::new() }
     }
 
+    /// Adds a byte of a gap, which can be made longer by the given number of bytes.
+    fn push_gap(&mut self, missing: usize) {
+        let filler = [self.format.filler];
+        self.cells.extend(self.format.encode(self.cells.last(), &filler));
+        self.gaps.push((self.cells.len(), missing, self.format.encode(None, &filler)));
+    }
+
     /// Lays out a sector where the data of an earlier one has its ID field, or else after the last one. In FM, an ID
-    /// field is shorter than the 8 bytes that are compared, so it is never found, but no known image has sectors that
+    /// field is shorter than the 8 bytes that are compared, so it is never found. A single known image has sectors that
     /// overlap in FM.
-    fn push(&mut self, sector: &Sector) {
-        let field = self.format.id_field(sector);
-        let id = match self.find(self.mark_end..self.cells.len(), &field, 8) {
+    fn push(&mut self, format: &'a Format, sector: &Sector) {
+        let byte_cells = format.density.byte_cells();
+        let field = format.id_field(sector);
+        let id = match self.find(self.mark_end..self.cells.len(), &field, 8 * byte_cells) {
             Some(position) => {
                 // What follows the data of the earlier sector is not its CRC.
                 self.cells.truncate(self.data_end);
@@ -160,56 +169,56 @@ impl<'a> Layout<'a> {
                 // The µPD765A writes a byte of Gap 3 after the CRC of a sector (NEC, Application Note 8, p. 13), so
                 // there is always one.
                 if self.mark_end > 0 {
-                    self.gaps.push((self.cells.len() + BYTE_CELLS, self.gap - 1));
-                    let gap = self.format.encode(self.cells.last(), &self.format.gap(1));
-                    self.cells.extend(gap);
+                    self.push_gap(self.gap - 1);
+                    self.cells.extend(format.encode(self.cells.last(), &format.gap(0)));
                 }
                 self.cells.len()
             }
         };
         self.record(id, &field);
-        self.mark_end = id + 4 * BYTE_CELLS;
-        self.gap = self.format.data[usize::from(sector.id.n.min(4))];
+        self.mark_end = id + format.address_mark(mark::ID).len() * byte_cells;
+        self.gap = format.data[usize::from(sector.id.n.min(4))];
+        self.format = format;
 
         let Some((data, has_error)) = &sector.data else { return };
         let id_end = id + field.len();
-        let gap = self.format.encode(field.last(), &self.format.gap(self.format.id));
+        let gap = format.encode(field.last(), &format.gap(format.id));
         // The µPD765A only reads 80 bytes of a sector of size code 0 in MFM (see `sector_size` in `fdc/execution.rs`),
         // and some images only have the first 40. The rest of their 128 bytes is what the program that read the disk
         // had in memory.
-        let is_short = sector.id.n == 0 && self.format.density == Density::Mfm;
+        let is_short = sector.id.n == 0 && format.density == Density::Mfm;
         let known = if is_short { data.len().min(40) } else { data.len() };
         let mark = if sector.is_deleted { mark::DELETED_DATA } else { mark::DATA };
-        let field = self.format.field(mark, data, known, *has_error);
+        let field = format.field(mark, data, known, *has_error);
         // The place of a data field varies by some cells, as it is written again after the disk is formatted.
         let search = id_end..self.cells.len().min(id_end + 2 * gap.len());
-        let start = self.find(search, &field, 4).unwrap_or(id_end + gap.len());
+        let start = self.find(search, &field, 4 * byte_cells).unwrap_or(id_end + gap.len());
         let missing = start.saturating_sub(self.cells.len());
         self.cells.extend_from_slice(&gap[gap.len() - missing..]);
         self.record(start, &field);
-        self.mark_end = start + 4 * BYTE_CELLS;
-        self.data_end = self.data_end.max(start + field.len() - 2 * BYTE_CELLS);
+        self.mark_end = start + format.address_mark(mark).len() * byte_cells;
+        self.data_end = self.data_end.max(start + field.len() - 2 * byte_cells);
     }
 
     /// Ends the track. If the last sectors go on over the index hole into the first one, the track ends there, and the
     /// cells that they give after it are returned. The first ID field is assumed to be at the usual distance from the
     /// index hole, which is `index_distance` cells.
     fn finish(&mut self, first: Option<&Sector>, index_distance: usize) -> Option<Vec<Cell>> {
-        let first = first.map(|first| self.format.id_field(first));
-        let first = first.and_then(|field| self.find(self.mark_end..self.cells.len(), &field, 8));
+        let first = first.and_then(|first| {
+            let field = Format::new(first.density).id_field(first);
+            let length = 8 * first.density.byte_cells();
+            self.find(self.mark_end..self.cells.len(), &field, length)
+        });
         // A sector can also have the ID of the first one in its data without going on over the index hole. Then the
         // track has no gap yet, and is shorter than a revolution.
-        let nominal_length = self.format.density.track_length() * BYTE_CELLS;
-        let first = first.filter(|_| !self.gaps.is_empty() || self.data_end > nominal_length);
+        let first = first.filter(|_| !self.gaps.is_empty() || self.data_end > TRACK_CELLS);
         if let Some(position) = first {
             self.cells.truncate(self.data_end);
             let end = position.saturating_sub(index_distance).max(self.mark_end);
             return Some(self.cells.split_off(end));
         }
         // The last gap takes the rest of the track.
-        self.gaps.push((self.cells.len() + BYTE_CELLS, 0));
-        let gap = self.format.encode(self.cells.last(), &[self.format.filler]);
-        self.cells.extend(gap);
+        self.push_gap(0);
         None
     }
 
@@ -229,17 +238,17 @@ impl<'a> Layout<'a> {
         self.cells.extend_from_slice(&field[recorded..]);
     }
 
-    /// Returns the position of a field in the known cells of a range, of which the given number of bytes is compared.
+    /// Returns the position of a field in the known cells of a range, of which the given number of cells is compared.
     /// The known cells are its data bits, or its clock bits if it starts an odd number of cells away from the sector
     /// that gives them.
     fn find(&self, range: Range<usize>, field: &[Cell], length: usize) -> Option<usize> {
         let bit = |bits: u64, bit: bool| bits << 1 | u64::from(bit);
-        let start = field.get(..length * BYTE_CELLS)?;
+        let start = field.get(..length)?;
         let [clock_bits, data_bits] = [0, 1].map(|first| {
             start.iter().skip(first).step_by(2).fold(0, |bits, cell| bit(bits, cell.has_transition))
         });
         // The last even cells, and the last odd ones, each with whether they are known.
-        let mask = u64::MAX >> (64 - length * 8);
+        let mask = u64::MAX >> (64 - length / 2);
         let mut last = [(0, 0); 2];
         let end = self.cells[range.clone()].iter().enumerate().position(|(index, cell)| {
             let (cells, known) = last[index % 2];
@@ -253,25 +262,26 @@ impl<'a> Layout<'a> {
 
 /// Returns the cells of a track with the given sectors, from the index hole on.
 pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
-    let mut format = Format::new(density);
+    let [fm, mut mfm] = [Density::Fm, Density::Mfm].map(Format::new);
     // NEC only gives a gap for 5 sectors of 1024 bytes on disks of 3½ inch (p. 6-11). Of 13 recorded disks for the
     // PC-8801 with this format, 10 have the same one.
     if sectors.len() == 5 && sectors.iter().all(|sector| sector.id.n == 3) {
-        format.data[3] = 116;
+        mfm.data[3] = 116;
     }
-    let nominal_length = density.track_length() * BYTE_CELLS;
+    let format_of = |density| if density == Density::Fm { &fm } else { &mfm };
     // Some disks have longer tracks, which hold more sectors. The firmware of the PC-8031-2W reads a byte in 115 clock
     // periods (from 02FE to 0316), and a byte of an MFM track of the usual length passes in 128, so it can read tracks
     // that are up to 128 / 115 times longer. The same limit is assumed in FM.
-    let maximum_length = nominal_length * 128 / 115;
+    let maximum_length = TRACK_CELLS * 128 / 115;
+    let format = format_of(density);
     let start =
         [format.gap(format.index), format.address_mark(mark::INDEX), format.gap(format.first)];
     let usual_start = format.encode(None, &start.concat());
     let index_distance = usual_start.len();
     let lay_out = |start: Vec<Cell>| {
-        let mut layout = Layout::new(&format, start);
+        let mut layout = Layout::new(format, start);
         for sector in sectors {
-            layout.push(sector);
+            layout.push(format_of(sector.density), sector);
             if layout.mark_end > maximum_length {
                 break;
             }
@@ -297,22 +307,22 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
         }
         // Otherwise, the track has its usual length, and the sectors that fit on it. One that is longer than a track is
         // cut at its end, as it fits on none.
-        let is_inside = |&(position, _): &(usize, usize)| position <= nominal_length;
+        let is_inside = |gap: &(usize, usize, Vec<Cell>)| gap.0 <= TRACK_CELLS;
         let next = gaps.iter().find(|gap| !is_inside(gap)).map_or(cells.len(), |gap| gap.0);
         gaps.retain(is_inside);
         let end = gaps.last().map_or(0, |gap| gap.0);
-        cells.truncate(if next - end > nominal_length { nominal_length } else { end });
+        cells.truncate(if next - end > TRACK_CELLS { TRACK_CELLS } else { end });
     }
 
     // The gaps share the room that is left, and the last one takes the rest.
-    let share = nominal_length.saturating_sub(cells.len()) / BYTE_CELLS / gaps.len().max(1);
+    let share = TRACK_CELLS.saturating_sub(cells.len()) / gaps.len().max(1);
     let mut added = 0;
-    for (index, &(position, missing)) in gaps.iter().enumerate() {
-        let room = nominal_length.saturating_sub(cells.len()) / BYTE_CELLS;
-        let length = if index + 1 < gaps.len() { missing.min(share) } else { room };
+    for (index, (position, missing, byte)) in gaps.iter().enumerate() {
+        let room = TRACK_CELLS.saturating_sub(cells.len()) / byte.len();
+        let length = if index + 1 < gaps.len() { (share / byte.len()).min(*missing) } else { room };
         let position = position + added;
-        cells.splice(position..position, format.encode(None, &vec![format.filler; length]));
-        added += length * BYTE_CELLS;
+        cells.splice(position..position, byte.repeat(length));
+        added += length * byte.len();
     }
     cells.iter().map(|cell| cell.has_transition).collect()
 }

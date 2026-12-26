@@ -129,7 +129,8 @@ fn read(path: &Path) -> Result<(Disk, bool), String> {
 
 /// Saves a disk as an image, in the format that its extension gives. If the file already is a D88 image or an HFE image
 /// in version 1, only the tracks that differ are written again. Otherwise, the whole image is written, in version 3 for
-/// HFE. This is also the case for an image in version 1 if the disk has weak cells, which only version 3 can hold.
+/// HFE. This is also the case for an image in version 1 if it is at 125 kbit/s, or if the disk has weak cells, which
+/// only version 3 can hold.
 fn write(path: &Path, disk: &Disk) -> Result<(), String> {
     let image = std::fs::read(path).ok();
     let image = if files::has_extension(path, "hfe") {
@@ -224,7 +225,8 @@ mod tests {
 
         drive.set_motor(true);
         drive.write(1, Density::Mfm, TrackByte { value: 0xE5, is_mark: false });
-        disk.tracks[1].as_mut().unwrap().write(0, TrackByte { value: 0xE5, is_mark: false });
+        let byte = TrackByte { value: 0xE5, is_mark: false };
+        disk.tracks[1].as_mut().unwrap().write(Density::Mfm, 0, byte);
         image.save_changes(&mut drive, true).unwrap();
         assert_eq!(Ok((disk.clone(), true)), read(&path));
 

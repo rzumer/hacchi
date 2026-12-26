@@ -1,7 +1,7 @@
 //! The commands that read and write tracks, in their execution phase.
 
 use super::{delay, msr, st0, st1, st2, Command, DriveSet, Phase, Upd765a};
-use crate::disk::{crc, mark, Density, TrackByte, BYTE_CELLS};
+use crate::disk::{crc, mark, Density, TrackByte};
 
 /// What a command that reads or writes a track is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,8 +276,7 @@ impl Upd765a {
                         _ => Stage::IdMark(0),
                     };
                     execution.was_index = drives.index(execution.unit);
-                    execution.position =
-                        drives.position(execution.unit, execution.head, execution.density);
+                    execution.position = drives.position(execution.unit, execution.head);
                 }
             }
             Stage::Ending(clocks) => *clocks -= 1,
@@ -315,7 +314,7 @@ impl Upd765a {
         }
         execution.was_index = index;
 
-        let position = drives.position(execution.unit, execution.head, execution.density);
+        let position = drives.position(execution.unit, execution.head);
         if position.is_some() && position != execution.position {
             execution.position = position;
             self.on_cell(execution, drives);
@@ -328,7 +327,7 @@ impl Upd765a {
             Stage::Index if execution.command == Command::Format => {
                 execution.stage = Stage::Writing { bytes: execution.format_outputs(), done: 0 };
                 // The first byte starts at the next cell.
-                execution.cell = BYTE_CELLS - 1;
+                execution.cell = execution.density.byte_cells() - 1;
             }
             // A track read counts its sectors in R up to EOT, from 1 whatever R the command gives. An EOT of 0 stands
             // for 256 sectors (Kevin Thacker, `fdctest3`, read_track_eot).
@@ -339,7 +338,7 @@ impl Upd765a {
             Stage::Writing { .. } if execution.command == Command::Format => {
                 // INDEX also becomes active when the disk is removed. No cell passes under the head afterwards, so the
                 // command is taken to end at once rather than after its last sector.
-                if drives.position(execution.unit, execution.head, execution.density).is_none() {
+                if drives.position(execution.unit, execution.head).is_none() {
                     return self.finish(execution, delay::RESULT);
                 }
                 execution.index_pulses = 1;
@@ -365,7 +364,7 @@ impl Upd765a {
 
     /// Handles a cell that passes under the head.
     fn on_cell(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
-        execution.cell = (execution.cell + 1) % BYTE_CELLS;
+        execution.cell = (execution.cell + 1) % execution.density.byte_cells();
         // An address mark can start at any cell, and the bytes that follow keep its alignment. The cells of the bytes
         // C2 of the index address mark do not count, as they also occur across two bytes of data.
         if let Stage::IdMark(syncs) | Stage::DataMark { syncs, .. } = &mut execution.stage {
