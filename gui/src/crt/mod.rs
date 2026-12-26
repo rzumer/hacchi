@@ -637,36 +637,15 @@ impl Tube {
 /// 400 mm at least.
 const VIEWING_DISTANCE: f32 = 500.0;
 
-/// Returns the position on the glass that is seen through a point of the plane that touches the faceplate at its
-/// center, in millimeters, for a viewer who looks at that center. This is the function of the shader that draws the
-/// screen.
-fn glass_position(point: [f32; 2], radius: f32) -> [f32; 2] {
-    let distance = VIEWING_DISTANCE;
-    let a = point[0] * point[0] + point[1] * point[1] + distance * distance;
-    let b = -2.0 * distance * (distance + radius);
-    let c = distance * (distance + 2.0 * radius);
-    let t = (-b - (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
-    let z = distance * (1.0 - t);
-    point.map(|coordinate| radius * (t * coordinate).atan2(z + radius))
-}
-
 /// Returns the distances from the center of the plane that touches the faceplate at which the edges of the picture
-/// are seen.
+/// are seen, by a viewer who looks at that center.
 fn edges(size: [f32; 2], radius: f32) -> [f32; 2] {
-    std::array::from_fn(|axis| {
-        // The position on the glass grows with that on the plane, so it is found by bisection.
-        let (mut low, mut high) = (0.0, size[axis] / 2.0);
-        for _ in 0..40 {
-            let middle = (low + high) / 2.0;
-            let mut point = [0.0; 2];
-            point[axis] = middle;
-            if glass_position(point, radius)[axis] < size[axis] / 2.0 {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        (low + high) / 2.0
+    size.map(|size| {
+        // The edge is on the sphere at this angle from its center, and is seen where the line from the eye to it
+        // crosses the plane.
+        let angle = size / 2.0 / radius;
+        let depth = radius * (1.0 - angle.cos());
+        VIEWING_DISTANCE / (VIEWING_DISTANCE + depth) * radius * angle.sin()
     })
 }
 
@@ -806,26 +785,27 @@ mod tests {
         assert_close(0.8 / 3.0 * 0.9, slots.coverage(), 1e-6);
     }
 
-    /// The glass is behind the plane that touches it at its center, and further from the center along its surface
-    /// than the point of the plane that it is seen through.
+    /// The edges of the picture are seen where the shader of the screen finds them on the glass, which is behind the
+    /// plane that touches it at its center.
     #[test]
-    fn glass() {
-        assert_eq!([0.0, 0.0], glass_position([0.0, 0.0], Tube::RADIUS));
-        for point in [[50.0, 0.0], [0.0, 50.0], [100.0, 80.0]] {
-            let position = glass_position(point, Tube::RADIUS);
-            assert!(position[0] >= point[0] && position[1] >= point[1], "{position:?}");
+    fn picture_edges() {
+        // This is `glass` in `screen.wgsl`, for a point on one of the axes of the plane.
+        let glass = |point: f32, radius: f32| {
+            let a = point * point + VIEWING_DISTANCE * VIEWING_DISTANCE;
+            let b = -2.0 * VIEWING_DISTANCE * (VIEWING_DISTANCE + radius);
+            let c = VIEWING_DISTANCE * (VIEWING_DISTANCE + 2.0 * radius);
+            let t = (-b - (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
+            radius * (t * point).atan2(VIEWING_DISTANCE * (1.0 - t) + radius)
+        };
+        let size = Tube::pc8043().size();
+        for (size, edge) in size.into_iter().zip(edges(size, Tube::RADIUS)) {
+            assert!(edge < size / 2.0);
+            assert_close(size / 2.0, glass(edge, Tube::RADIUS), 1e-3);
         }
         // A faceplate that is almost flat is almost the plane.
-        let position = glass_position([100.0, 80.0], 1e6);
-        assert_close(100.0, position[0], 0.01);
-        assert_close(80.0, position[1], 0.01);
-
-        // The edges of the picture are seen where they are on the glass.
-        let size = Tube::pc8043().size();
-        let [width, height] = edges(size, Tube::RADIUS);
-        assert!(width < size[0] / 2.0 && height < size[1] / 2.0);
-        assert_close(size[0] / 2.0, glass_position([width, 0.0], Tube::RADIUS)[0], 1e-3);
-        assert_close(size[1] / 2.0, glass_position([0.0, height], Tube::RADIUS)[1], 1e-3);
+        for (size, edge) in size.into_iter().zip(edges(size, 1e6)) {
+            assert_close(size / 2.0, edge, 0.01);
+        }
     }
 
     /// The phosphors of a color tube make white together, and those of SMPTE RP 145 are close to the primaries of
