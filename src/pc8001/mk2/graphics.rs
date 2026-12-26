@@ -30,13 +30,15 @@
 //! states. This is what happens here if the CPU has 23 of the 32 character clocks of the retrace. On a PC-8801MA2, it
 //! has 22 (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/292>).
 //!
-//! The CPU is taken to stop whatever it accesses. 内藤's sound routine only counts clock cycles in registers, but
-//! becomes noisy when it interrupts a program that has the graphics RAM selected
+//! The CPU stops whatever it accesses. POPCOM (June 1983, p. 142) writes that switching to the graphics RAM about
+//! halves the speed of the machine. 内藤's sound routine only counts clock cycles in registers, but becomes noisy when
+//! it interrupts a program that has the graphics RAM selected
 //! (<https://codeknowledge.livedoor.blog/archives/27556477.html>). On the PC-8801MA2, all accesses were measured to
 //! slow down.
 //!
-//! The first dot is aligned with that of the text. A picture made by hacchi with the commands of NEC's example
-//! (UM p. 6-2) matches the photograph in the manual to within a dot horizontally and a tenth of a line vertically.
+//! The first dot is aligned with that of the text with 80 columns. A picture made by hacchi with the commands of NEC's
+//! example (UM p. 6-2) matches the photograph in the manual to within a dot horizontally and a tenth of a line
+//! vertically.
 //!
 //! The following is assumed:
 //! - The 23 character clocks for the CPU begin with the second one of the retrace. On the first PC-8801, the end of the
@@ -53,7 +55,13 @@
 //!   as on the first PC-8801 (K88 p. 262).
 //! - The graphics fill the part of the screen where the CRT controller displays text, and each of its characters takes
 //!   the next byte. A program that sets another format than the 80 characters and 200 lines of N80-BASIC therefore
-//!   shifts the lines, or displays the last 384 bytes of the RAM and then the first ones again.
+//!   shifts the lines, or displays the last 384 bytes of the RAM and then the first ones again. The first PC-8801 has
+//!   such a counter as well, but starts it again once a line ends at byte 16000 or later (K88 p. 255), so it does not
+//!   display the last bytes.
+//! - With 40 columns, the text is a dot to the left of the graphics, because its characters are loaded a dot earlier
+//!   than with 80, as on the PC-8001. The first PC-8801 loads them a dot later instead (K88 p. 253).
+//! - A new value of port 31 takes effect from the current dot. On the first PC-8801, the bit that displays the graphics
+//!   goes through a flip-flop with one clock per character (K88 p. 254).
 
 use super::sr::{Display, PLANES};
 use crate::crtc;

@@ -41,14 +41,16 @@
 //! The sources leave out the following, which is assumed:
 //! - The reset signal has the timing of that of the PC-8001 (see [`super::reset`]), although a gate array makes it from
 //!   the button (PS, IC23). The first PC-8801 makes the pulse of its button with the same circuit (K88 p. 237), and the
-//!   gate array of the PC-8801mkII also receives M1 (TK2 p. 310). At power-on, the signal may last longer than here,
-//!   since the photograph shows the comparator (µPC311) that makes it last for about 0.35 s on the first PC-8801.
+//!   gate array of the PC-8801mkII also receives M1 (TK2 p. 310). At power-on, the signal may last longer than here.
+//!   The photograph shows a comparator (µPC311) next to a capacitor of 10 µF, like the circuit that makes it last for
+//!   about 0.35 s on the first PC-8801 (K88 p. 237). Its resistors look different, and its connections are unknown.
 //! - A reset selects the main RAM, where the ROM puts its stack without writing to port 5F first. It also disables the
 //!   interrupts of port E6. The RAM at 0000-7FFF can be written after it, as NEC describes this RAM as bank 0 of
 //!   a PC-8012-02 (UM p. 12-3), which has that state (see [`super::expansion`]).
 //! - Reading port E2 gives the bits inverted, as with the PC-8801-02N (TK2 p. 29), and as measured on a PC-8801MA
-//!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/173>). K2 gives them as they are written (p. 198), but has no
-//!   program that reads them, and the ROM never does.
+//!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/173>). K2 gives them as they are written (p. 198), but its text
+//!   repeats that of the output port (p. 199) with the same mistake. It has no program that reads them, and the ROM
+//!   never does.
 //! - While a RAM card can be read, its ROMKILL signal blocks reads and writes of the ROM and of the RAM of the machine
 //!   at 0000-7FFF, whatever port 31 says. A card that can only be written does not drive this signal, so the RAM of the
 //!   machine also receives the writes that port E2 or port 31 allows. The first PC-8801 (K88 pp. 239 and 241) and the
@@ -60,7 +62,9 @@
 //!   the first PC-8801.
 //! - The interrupt controller works like the µPB8214 and the µPB8212 of the PC-8012 and of the first PC-8801
 //!   (K88 pp. 244-246), which TK2 also describes for the PC-8801mkII (pp. 270-271 and 340), although the board has no
-//!   such chips.
+//!   such chips. The interrupt routine of K2 writes to port E4 before it ends (p. 202), as the µPB8214 requires, and
+//!   内藤時浩 found that another interrupt seems to need this
+//!   (<https://codeknowledge.livedoor.blog/archives/16960509.html>).
 //! - The interrupt of the vertical retrace comes at its start, as on the first PC-8801, where the rising edge of VRTC
 //!   sets a flip-flop (K88 p. 245, IC112), and on the PC-8801mkII, where it comes each time that the display of a
 //!   screen ends (TK2 p. 274). K2 disagrees, as it has the interrupt at the falling edge of VRTC (p. 203). The gate
@@ -176,7 +180,8 @@ pub struct Configuration {
 /// and the last one, which is the output, 910 Ω to 5 V and 510 Ω to ground.
 ///
 /// PS only shows the connections at both ends of the ladder. The others are those of the PC-8801mkII (TK2 p. 319),
-/// whose resistors have the same values as R55 to R65 on the photograph, next to IC79.
+/// whose resistors have the same values as R55 to R65 on the photograph, next to IC79. The first PC-8801 has the same
+/// ladder, with pull-ups of 200 Ω (K88 p. 263).
 pub fn monochrome_voltage(color: u8) -> f32 {
     const SUPPLY: f32 = 5.0;
 

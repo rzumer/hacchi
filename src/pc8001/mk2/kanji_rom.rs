@@ -25,8 +25,9 @@
 //!
 //! The following is assumed:
 //! - Port EC has no effect. N80-BASIC writes to it between the address and the start of each read (ROM, 7D25), so it is
-//!   not a copy of port E8. The value is 1 for a kanji of the second level (codes from 5000), which the ROM does not
-//!   have, and 0 otherwise.
+//!   not a copy of port E8. The value is 1 for a kanji of the second level (codes from 5000), whose ROM was never sold,
+//!   and 0 otherwise. NEC's N80 漢字BASIC never writes to this port
+//!   (<http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/068>).
 //! - If the address changes during a read, the ports give the word at the new one. The HN61256P does not allow this.
 
 /// The size of the ROM, where the upper byte of each word comes first.
