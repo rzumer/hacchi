@@ -545,7 +545,11 @@ impl Board {
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
         let address = self.cpu.port();
         let value = match Port::new(address, self.mk2.as_deref()) {
-            Port::Keyboard => self.keyboard.read(address),
+            Port::Keyboard => {
+                let sr = self.mk2.as_ref().and_then(|mk2| mk2.sr.as_ref());
+                let joystick = sr.map_or(0, |sr| sr.joystick[usize::from(address & 0x0F)]);
+                self.keyboard.read(address, joystick)
+            }
             Port::Control => self.status(),
             Port::Usart if is_starting => self.serial.usart.read(address),
             Port::Crtc if is_starting => self.crtc.start_read(address),

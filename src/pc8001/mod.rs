@@ -420,6 +420,23 @@ impl Pc8001 {
         &mut self.board.keyboard
     }
 
+    /// Closes the contacts of a joystick on the PORT connector of a PC-8001mkIISR that press the keys at the given
+    /// positions, and opens all others. There, [`Keyboard::TAB`] is the TAB key of the PC-8801mkII, which only
+    /// N80SR-BASIC reads. Nothing changes on another machine, which does not have this connector.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a position is outside of the 16 rows and the 8 columns of the connector.
+    pub fn set_joystick(&mut self, contacts: &[(usize, usize)]) {
+        if let Some(sr) = self.board.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
+            sr.joystick = [0; 16];
+            for &(row, column) in contacts {
+                assert!(row < 16 && column < 8, "invalid keyboard position ({row}, {column})");
+                sr.joystick[row] |= 1 << column;
+            }
+        }
+    }
+
     /// Presses or releases the reset button.
     pub fn set_reset_button(&mut self, is_pressed: bool) {
         self.board.reset.set_button(is_pressed);

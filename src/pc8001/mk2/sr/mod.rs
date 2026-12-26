@@ -58,13 +58,13 @@
 //! - The cassette interface only has the rate of 600 baud (see [`crate::pc8001::serial`]).
 //! - There is a single slot.
 //! - The PORT connector takes the place of the general-purpose one, although MM (p. 237) and PiO (p. 36) still list a
-//!   general-purpose interface. It has the lines of the keyboard, for a joystick that presses keys (leaflet on the same
-//!   page as QR; I/O, September 1986, pp. 164 and 165) or the keyboard of the PC-8801mkII (マイコンBASICマガジン, March
-//!   1985, p. 32).
+//!   general-purpose interface. It has the columns of the keyboard and the address lines A0 to A3, which select one of
+//!   16 rows, for a joystick that presses keys (leaflet on the same page as QR; I/O, September 1986, pp. 164 and 165)
+//!   or the keyboard of the PC-8801mkII (マイコンBASICマガジン, March 1985, p. 32).
 //!
 //! The following is not emulated:
-//! - The PORT connector. N80SR-BASIC reads TAB, HELP and other keys of the keyboard of the PC-8801mkII at port 0A (ROM
-//!   0891), which always read as released.
+//! - The keyboard of the PC-8801mkII on the PORT connector. N80SR-BASIC reads its TAB, HELP and other keys at port 0A
+//!   (ROM 0891).
 //! - The second level of the kanji ROM.
 //! - DIP switch 4, which chooses between the signals of the two slots of the PC-8001mkII for the only one here (QR).
 //!
@@ -84,6 +84,14 @@
 //! - Ports 30, 40, 50 and 51 are not repeated at other addresses. The ROM writes to ports 32 and 34, where the
 //!   PC-8001mkII repeats port 30, and the YM2203 has some of the addresses of port 40.
 //! - Bit 0 of port 31 has no effect in N80SR mode, and the bits of port 71 without a function read as 1.
+//! - The columns of the PORT connector are the same lines as those of the keyboard, so a joystick and keys together can
+//!   make other keys appear as pressed. An adapter that drives these lines directly disables CTRL, SHIFT, GRAPH and カナ
+//!   on the keyboard of the machine (<https://pasopia700.blogspot.com/2024/07/pc-8801mk2usb.html>). They are the keys
+//!   with a diode, which do not pull their column down as far as the others. The adapter could not disable any key if
+//!   the lines were separate.
+//! - A column that is low has no effect on the joystick, as on an adapter with a diode on each column
+//!   (マイコンBASICマガジン, November 1985, p. 35). That of I/O has no diodes, so its contacts can make others appear as
+//!   closed, like the keys of the keyboard.
 
 mod alu;
 mod display;
@@ -178,6 +186,8 @@ pub struct Sr {
     is_graphics_rom_selected: bool,
     pub alu: Alu,
     pub sound: Sound,
+    /// The columns of the keyboard that a joystick on the PORT connector pulls down in each row.
+    pub joystick: [u8; 16],
     /// The number of WAIT states that the CPU was asked for since the access to memory began.
     wait_states: u8,
 }
@@ -192,6 +202,7 @@ impl Sr {
             is_graphics_rom_selected: false,
             alu: Alu::default(),
             sound: Sound::default(),
+            joystick: [0; 16],
             wait_states: 0,
         }
     }

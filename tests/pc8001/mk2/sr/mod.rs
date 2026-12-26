@@ -5,8 +5,8 @@ mod display;
 mod n80sr_basic;
 pub mod sound;
 
-use super::count_interrupts;
 use super::graphics::{count_loops, display_without_text};
+use super::{count_interrupts, read_codes, MK2};
 use crate::n_basic::{power_on, read_screen_at, run_frames, type_text};
 use crate::ports::run;
 use crate::*;
@@ -244,6 +244,58 @@ fn ram_card() {
     let program = run_from_ram(&instructions);
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     assert_eq!(0x5A, run(&mut machine));
+}
+
+/// Returns the rows of the keyboard where keys appear as pressed, with the values of their ports.
+fn read_rows(
+    model: impl Into<Model>,
+    joystick: &[(usize, usize)],
+    keys: &[(usize, usize)],
+) -> Vec<(u16, u8)> {
+    #[rustfmt::skip]
+    let program = [
+        0x21, 0x00, 0xC0, // LD HL, 0xC000
+        0x01, 0x00, 0x10, // LD BC, 0x1000
+        0xED, 0x78,       // IN A, (C)
+        0x77, 0x23, 0x0C, // LD (HL), A; INC HL; INC C
+        0x10, 0xF9,       // DJNZ -7
+        HALT,
+    ];
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], model);
+    machine.set_joystick(joystick);
+    machine.keyboard().set_keys(keys);
+    run_until_halt(&mut machine);
+    let rows = (0..16).map(|row| (row, machine.peek(0xC000 + row)));
+    rows.filter(|(_, value)| *value != 0xFF).collect()
+}
+
+/// The contacts of a joystick on the PORT connector pull down the columns of the keyboard. While A and F are held, that
+/// of 6 also makes 1 appear, since F is in the same column as 6, and A in that of 1. Unlike the keys 2, 6 and SPACE,
+/// their contacts do not make F2 appear. The other machines do not have this connector.
+#[test_case(&[(1, 0), (0, 6)], &[], &[(0, 0xBF), (1, 0xFE)]; "up and right")]
+#[test_case(&[(0, 6)], &[(2, 1), (2, 6)], &[(0, 0xBD), (2, 0xBD)]; "right with A and F")]
+#[test_case(&[(0, 2), (0, 6), (9, 6)], &[], &[(0, 0xBB), (9, 0xBF)]; "2, 6 and SPACE")]
+#[test_case(&[], &[(0, 2), (0, 6), (9, 6)], &[(0, 0xBB), (9, 0xBB)]; "keys 2, 6 and SPACE")]
+#[test_case(&[Keyboard::TAB], &[], &[(10, 0xFE)]; "TAB key of the PC-8801mkII")]
+fn joystick(contacts: &[(usize, usize)], keys: &[(usize, usize)], expected: &[(u16, u8)]) {
+    assert_eq!(expected, read_rows(MK2SR, contacts, keys));
+    for model in [Configuration::default().into(), Model::from(MK2)] {
+        assert_eq!(read_rows(model, &[], keys), read_rows(model, contacts, keys));
+    }
+}
+
+/// A joystick presses keys in all versions of BASIC (I/O, September 1986, p. 165). Only N80SR-BASIC reads the TAB key
+/// of the PC-8801mkII.
+#[test_case(Mk2SrBasic::N80Sr, b"8246xz \r\t"; "N80SR-BASIC")]
+#[test_case(Mk2SrBasic::N80, b"8246xz \r"; "N80-BASIC")]
+#[test_case(Mk2SrBasic::N, b"8246xz \r"; "N-BASIC")]
+#[ignore]
+fn joystick_in_basic(basic: Mk2SrBasic, expected: &[u8]) {
+    let directions = [(1, 0), (0, 2), (0, 4), (0, 6)];
+    let buttons = [(5, 0), (5, 2), (9, 6), Keyboard::RETURN, Keyboard::TAB];
+    let contacts = [&directions[..], &buttons].concat();
+    let configuration = Mk2SrConfiguration { basic, ..MK2SR };
+    assert_eq!(expected, read_codes(configuration, &contacts, Pc8001::set_joystick));
 }
 
 /// The DIP switches select the version of BASIC that the machine starts with. Holding SHIFT gives N80-BASIC or N-BASIC

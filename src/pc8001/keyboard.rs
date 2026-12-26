@@ -54,7 +54,8 @@ impl Keyboard {
     /// The keyboard of the PC-8001mkII is assumed to have the same ones. The schematic that GORRY traced from a real
     /// one has a diode on I rather than on カナ (<https://github.com/gorry/P8MK2KB>), but comes with a warning that it
     /// was not verified in detail. The PC-8801mkII also has them on these four keys, as they are meant to be held with
-    /// others (PC-Techknow 8801mkII, 1985, pp. 67 and 316).
+    /// others (PC-Techknow 8801mkII, 1985, pp. 67 and 316). An adapter on the PORT connector of the PC-8001mkIISR,
+    /// which has the same keyboard, disables the same four keys (see [`super::mk2::sr`]).
     const DIODES: (usize, u8) = (8, 0b1111_0000);
 
     /// Presses the keys at the given positions, and releases all others.
@@ -88,25 +89,22 @@ impl Keyboard {
         }
     }
 
-    /// Reads a row, as selected by address lines A0-A3 through a BCD decoder (IC69).
+    /// Reads a row, as selected by address lines A0-A3 through a BCD decoder (IC69), given the columns that a joystick
+    /// on the PORT connector of a PC-8001mkIISR pulls down in this row (see [`super::mk2::sr`]).
     /// The columns are pulled up, so they are high for addresses that do not select any row.
     ///
     /// The decoder pulls the selected row down, and leaves the other ones floating. A key connects its row to its
     /// column, so a column that is low in turn pulls down the other rows that have a key pressed in it, and with them
     /// the columns of their other keys. This is how three keys at the corners of a rectangle make the fourth one appear
     /// as pressed. The diodes prevent it in one direction: a column cannot pull down a row through them.
-    pub(super) fn read(&self, address: u8) -> u8 {
-        let selected = usize::from(address & 0x0F);
-        if selected >= Self::ROWS {
-            return 0xFF;
-        }
-
+    pub(super) fn read(&self, address: u8, joystick: u8) -> u8 {
         // A row that is low pulls down the columns of all its keys, including those with a diode, and that of CTRL or I
         // through the gates of TAB.
         let mut rows = self.pressed;
         rows[Self::CTRL.0] |= u8::from(self.is_tab_pressed) << Self::CTRL.1;
         rows[Self::I.0] |= u8::from(self.is_tab_latched) << Self::I.1;
-        let mut low_columns = rows[selected];
+        let selected = rows.get(usize::from(address & 0x0F));
+        let mut low_columns = joystick | selected.unwrap_or(&0);
         loop {
             let mut columns = low_columns;
             for (row, pressed) in self.pressed.iter().enumerate() {
@@ -146,17 +144,17 @@ mod tests {
     #[test]
     fn phantom_key() {
         let keyboard = keyboard(&[(2, 1), (2, 3), (3, 1)]);
-        assert_eq!(!0b1010, keyboard.read(2));
-        assert_eq!(!0b1010, keyboard.read(3));
-        assert_eq!(0xFF, keyboard.read(4));
+        assert_eq!(!0b1010, keyboard.read(2, 0));
+        assert_eq!(!0b1010, keyboard.read(3, 0));
+        assert_eq!(0xFF, keyboard.read(4, 0));
     }
 
     /// Two keys do not affect each other, whether or not they share a row or a column.
     #[test]
     fn two_keys() {
         let keyboard = keyboard(&[(2, 1), (3, 1)]);
-        assert_eq!(!0b0010, keyboard.read(2));
-        assert_eq!(!0b0010, keyboard.read(3));
+        assert_eq!(!0b0010, keyboard.read(2, 0));
+        assert_eq!(!0b0010, keyboard.read(3, 0));
     }
 
     /// SHIFT shares its row with HOME, and its column with F. Without its diode, the column that F pulls down would
@@ -164,8 +162,8 @@ mod tests {
     #[test]
     fn diode_blocks_column_to_row() {
         let keyboard = keyboard(&[Keyboard::SHIFT, (8, 0), (2, 6)]);
-        assert_eq!(!0b0100_0000, keyboard.read(2));
-        assert_eq!(!0b0100_0001, keyboard.read(8));
+        assert_eq!(!0b0100_0000, keyboard.read(2, 0));
+        assert_eq!(!0b0100_0001, keyboard.read(8, 0));
     }
 
     /// TAB presses CTRL, and I from the second read of its row on, until it is released. Unlike the contact of I, it
@@ -176,21 +174,21 @@ mod tests {
         let mut keyboard = Keyboard::default();
         for _ in 0..2 {
             keyboard.set_keys(&[Keyboard::TAB]);
-            assert_eq!(!0b1000_0000, keyboard.read(8));
-            assert_eq!(0xFF, keyboard.read(3));
+            assert_eq!(!0b1000_0000, keyboard.read(8, 0));
+            assert_eq!(0xFF, keyboard.read(3, 0));
             // The other rows do not matter.
             keyboard.end_read(8);
-            assert_eq!(0xFF, keyboard.read(3));
+            assert_eq!(0xFF, keyboard.read(3, 0));
             keyboard.end_read(3);
             keyboard.set_keys(&[Keyboard::TAB]);
-            assert_eq!(!0b0010, keyboard.read(3));
+            assert_eq!(!0b0010, keyboard.read(3, 0));
             keyboard.set_keys(&[Keyboard::TAB, (2, 1), (3, 3)]);
-            assert_eq!([!0b0010, !0b1010], [2, 3].map(|row| keyboard.read(row)));
+            assert_eq!([!0b0010, !0b1010], [2, 3].map(|row| keyboard.read(row, 0)));
             keyboard.set_keys(&[Keyboard::TAB, (2, 3), (3, 3)]);
-            assert_eq!([!0b1010; 2], [2, 3].map(|row| keyboard.read(row)));
+            assert_eq!([!0b1010; 2], [2, 3].map(|row| keyboard.read(row, 0)));
             keyboard.end_read(3);
             keyboard.set_keys(&[]);
-            assert_eq!([0xFF; 2], [3, 8].map(|row| keyboard.read(row)));
+            assert_eq!([0xFF; 2], [3, 8].map(|row| keyboard.read(row, 0)));
         }
     }
 
@@ -199,7 +197,7 @@ mod tests {
     #[test]
     fn diode_conducts_row_to_column() {
         let keyboard = keyboard(&[(3, 0), (8, 0), Keyboard::SHIFT]);
-        assert_eq!(!0b0100_0001, keyboard.read(3));
-        assert_eq!(!0b0100_0001, keyboard.read(8));
+        assert_eq!(!0b0100_0001, keyboard.read(3, 0));
+        assert_eq!(!0b0100_0001, keyboard.read(8, 0));
     }
 }
