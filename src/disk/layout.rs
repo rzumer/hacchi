@@ -25,7 +25,9 @@
 //! 2. If an earlier record is the same, this one is a copy, as a program that looks for an ID can find the same sector
 //!    again. If N is 0 in MFM, the record can be what the program had in memory. In both cases, it is not used, and the
 //!    sector only has what the disk shows.
-//! 3. Otherwise, the image is assumed to have been changed, and the record replaces what the disk shows.
+//! 3. If the sectors fit on a track of the usual length without this overlap, the outer sector only has the bytes of an
+//!    ID field as ordinary data, and the inner one follows the last sector.
+//! 4. Otherwise, the image is assumed to have been changed, and the record replaces what the disk shows.
 //!
 //! If two records in a row are the same and the data of the first one shows the second one, the second one shows a
 //! third one in turn. If no different record with this ID follows, the second one is a copy even if nothing differs,
@@ -159,6 +161,8 @@ struct Layout<'a> {
     /// The format of the last sector, or of the start of the track.
     format: &'a Format,
     cells: Vec<Cell>,
+    /// Whether rule 3 above applies.
+    is_strict: bool,
     /// The end of the last address mark, after which the next sector is looked for.
     mark_end: usize,
     /// The end of the data that the sectors give, which a CRC made here follows.
@@ -171,9 +175,9 @@ struct Layout<'a> {
 }
 
 impl<'a> Layout<'a> {
-    fn new(format: &'a Format, start: Vec<Cell>) -> Self {
+    fn new(format: &'a Format, start: Vec<Cell>, is_strict: bool) -> Self {
         let data_end = start.len();
-        Self { format, cells: start, mark_end: 0, data_end, gap: 0, gaps: Vec::new() }
+        Self { format, cells: start, is_strict, mark_end: 0, data_end, gap: 0, gaps: Vec::new() }
     }
 
     /// Adds a byte of a gap, which can be made longer by the given number of bytes.
@@ -204,15 +208,17 @@ impl<'a> Layout<'a> {
             && later.iter().find(|next| **next != sector).is_none_or(|next| next.id != sector.id);
         let is_unread =
             is_copy || matching.is_none() && (format.is_short(sector) || earlier.contains(&sector));
+        // Rule 3 above.
+        let is_apart = matching.is_none() && !is_unread && self.is_strict;
 
         let field = format.id_field(sector);
         let id = match place {
-            Some(position) => {
+            Some(position) if !is_apart => {
                 // What follows the data of the earlier sector is not its CRC.
                 self.cells.truncate(self.data_end);
                 position
             }
-            None => {
+            _ => {
                 // The µPD765A writes a byte of Gap 3 after the CRC of a sector (NEC, Application Note 8, p. 13), so
                 // there is always one.
                 if self.mark_end > 0 {
@@ -259,7 +265,13 @@ impl<'a> Layout<'a> {
     /// cells that they give after it are returned. The first ID field is assumed to be at the usual distance from the
     /// index hole, which is `index_distance` cells.
     fn finish(&mut self, first: Option<&Sector>, index_distance: usize) -> Option<Vec<Cell>> {
-        let first = first.and_then(|first| self.find_id(&Format::new(first.density), first));
+        let first = first.and_then(|first| {
+            let format = &Format::new(first.density);
+            // Rules 2 and 3 above.
+            self.find_id(format, first).filter(|&id| {
+                !self.is_strict || format.is_short(first) || self.has_data(format, id, first)
+            })
+        });
         // A sector can also have the ID of the first one in its data without going on over the index hole. Then the
         // track has no gap yet, and is shorter than a revolution.
         let first = first.filter(|_| !self.gaps.is_empty() || self.data_end > TRACK_CELLS);
@@ -356,6 +368,12 @@ impl<'a> Layout<'a> {
 
 /// Returns the cells of a track with the given sectors, from the index hole on.
 pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
+    track_cells(density, sectors, true).iter().map(|cell| cell.has_transition).collect()
+}
+
+/// Lays out a track. If `is_strict` is set, rule 3 above applies, unless the sectors do not fit on a track of the usual
+/// length then.
+fn track_cells(density: Density, sectors: &[Sector], is_strict: bool) -> Vec<Cell> {
     let [fm, mut mfm] = [Density::Fm, Density::Mfm].map(Format::new);
     // NEC only gives a gap for 5 sectors of 1024 bytes on disks of 3½ inch (p. 6-11). Of 13 recorded disks for the
     // PC-8801 with this format, 10 have the same one.
@@ -373,7 +391,7 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
     let usual_start = format.encode(None, &start.concat());
     let index_distance = usual_start.len();
     let lay_out = |start: Vec<Cell>| {
-        let mut layout = Layout::new(format, start);
+        let mut layout = Layout::new(format, start, is_strict);
         let mut sectors: Vec<_> = sectors.iter().collect();
         for index in 0..sectors.len() {
             let (earlier, later) = sectors.split_at_mut(index);
@@ -392,6 +410,9 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
     }
 
     let Layout { mut cells, mut gaps, .. } = layout;
+    if is_strict && cells.len() > TRACK_CELLS {
+        return track_cells(density, sectors, false);
+    }
     if cells.len() > maximum_length {
         // An image can have the same sectors again, as the program that read the disk went on for more than a
         // revolution.
@@ -399,7 +420,7 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
         let unique: Vec<_> =
             sectors.iter().filter(|sector| ids.insert(sector.id)).cloned().collect();
         if unique.len() < sectors.len() {
-            return self::cells(density, &unique);
+            return track_cells(density, &unique, true);
         }
         // Otherwise, the track has its usual length, and the sectors that fit on it. One that is longer than a track is
         // cut at its end, as it fits on none.
@@ -420,5 +441,5 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
         cells.splice(position..position, byte.repeat(length));
         added += length * byte.len();
     }
-    cells.iter().map(|cell| cell.has_transition).collect()
+    cells
 }
