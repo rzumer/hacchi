@@ -647,16 +647,15 @@ impl Upd765a {
                 }
             }
             _ if !is_match => {
-                // A sector of another cylinder sets WC, or BC if this cylinder is FF (1982, p. 476). NEC gives no
-                // condition on its number, and real machines were only measured with the one that is looked for (Kevin
-                // Thacker, `fdc_write`, d_wc and d_bc).
+                // A sector of another cylinder sets WC, or BC if this cylinder is FF (1982, p. 476; Kevin Thacker,
+                // `fdc_write`, d_wc and d_bc), whatever its number is (microcode).
                 if id[0] != self.id[0] {
                     execution.st2 |= if id[0] == 0xFF { st2::BC } else { st2::WC };
                 }
                 return execution.search(false, 0);
             }
-            // NEC says that a CRC error in one of the ID fields ends the command (1982, p. 471), which is taken to mean
-            // only that of the sector that is looked for.
+            // NEC says that a CRC error in one of the ID fields ends the command (1982, p. 471). Only that of the
+            // sector that is looked for does (microcode).
             _ if !is_valid => {
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= st1::DE;

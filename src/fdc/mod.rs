@@ -16,9 +16,9 @@
 //!   the disk subsystem of the PC-8801FH and MA, a descendant of the PC-8031, in pull requests 154 to 243 of
 //!   MiSTer-devel/PC88_MiSTer. All three run the controller at 4 MHz with drives of 250 kbit/s, like the PC-8031-2W.
 //!
-//! The controller is driven by a microprogram (roudoudou, episode 1), whose timing is only documented as a few
-//! maximums. The delays here are in periods of its clock, from the measurements at 4 MHz, and listed with the constants
-//! that hold them.
+//! The controller is driven by a microprogram, which takes 8 periods of its clock per instruction. The delays here are
+//! those that were measured at 4 MHz, and are listed with the constants that hold them. Some differ from those of the
+//! microcode by up to 52 µs, for a reason that is not known.
 //!
 //! The step rate and the head load and unload times are counted in cycles of a timer, of 1.024 ms at 8 MHz and 2.048 ms
 //! at 4 MHz. It runs freely, but restarts after a reset and at the data field of each sector that a command reads. The
@@ -160,19 +160,12 @@ mod st3 {
 /// the step pulse of each drive comes in its window of the polling (Application Note 10, fig. 12).
 const CYCLE: u32 = 8192;
 /// The number of clock periods for which the polling selects each of the units 0 to 2, from the beginning of a cycle:
-/// 15 µs at 8 MHz (1984, p. 6-9, fig. 1; Application Note 10, fig. 12). Unit 3 is selected for the rest of the cycle.
-/// The figure of the catalog gives it 760 µs, but the windows then only add up to 805 µs, while the text gives 1.024
-/// ms.
+/// 15 µs at 8 MHz (1984, p. 6-9, fig. 1; Application Note 10, fig. 12; microcode). Unit 3 is selected for the rest of
+/// the cycle, in which the controller takes commands. The figure of the catalog only gives it 760 µs, and Intel's data
+/// sheet of the 8272A has windows of about 220 and 440 µs (1983, table 6), but neither adds up to a cycle.
 ///
-/// Intel's data sheet of the 8272A gives about 220 µs for each of the units 0 to 2 and 440 µs for unit 3 instead (1983,
-/// table 6), without a clock, and they add up to 1.1 ms. The windows of NEC, who designed the controller, are taken.
-/// One of 15 µs also holds what the controller does in it, a step pulse of 6 to 8 µs and the 5 µs for which the unit
-/// stays selected after it (Zilog, Z765A product specification, 1988, #36 and #37).
-///
-/// The controller checks READY as soon as it selects a unit, before the step pulse (Application Note 8, fig. 10),
-/// although a Japanese book draws the check right after the pulse (トランジスタ技術 SPECIAL No.11, 1988, p. 54, fig. 11).
-/// Both happen at the beginning of the window here. The rest of the window of unit 3 is taken to be the wait for the
-/// next cycle, in which the controller takes commands.
+/// The controller checks READY before the step pulse (Application Note 8, fig. 10; microcode). Both happen at the
+/// beginning of the window here.
 const POLL_WINDOW: u32 = 120;
 
 /// The delays after which the controller can take the next byte of a command or give the next byte of a result, in
@@ -181,14 +174,15 @@ const POLL_WINDOW: u32 = 120;
 mod delay {
     /// After the first byte of Specify: 11 to 22 µs.
     pub const SPECIFY: u32 = 66;
-    /// After the first byte of Recalibrate, Seek and Sense Drive Status: 33 to 44 µs.
+    /// After the first byte of Recalibrate and Sense Drive Status: 33 to 44 µs. Seek is not in the logs, and takes 4 µs
+    /// less than Recalibrate in the microcode.
     pub const SHORT_COMMAND: u32 = 154;
     /// After the first byte of Sense Interrupt Status, until DIO announces its result: 55 to 66 µs.
     pub const SENSE_INTERRUPT: u32 = 242;
     /// After an invalid command, until DIO announces its result: 110 to 121 µs.
     pub const INVALID: u32 = 462;
     /// After the first byte of the commands that read or write sectors: 55 to 66 µs for Read Data. The others were not
-    /// measured, and are taken to be the same.
+    /// measured. They take up to 40 µs longer in the microcode, which is left out.
     pub const DATA_COMMAND: u32 = 242;
     /// After the first byte of Read ID: 99 to 110 µs.
     pub const READ_ID: u32 = 418;
@@ -211,7 +205,7 @@ mod delay {
     /// not measured. In the microcode, they take up to 14 µs longer, or 38 µs if the sector is not found.
     pub const RESULT: u32 = 24;
     /// From the start of a command that reads or writes to EXM when the head is still loaded: 90 to 100 µs after the
-    /// last byte of Read ID. The same delay is taken to follow the head load time.
+    /// last byte of Read ID. The same delay follows the head load time here, while the microcode only takes 16 µs then.
     pub const LOADED_HEAD: u32 = 270;
 }
 

@@ -117,7 +117,9 @@
 //! margin for early pulses. A simulation of the circuit reads 48399 of the 48461 sectors that hacchi reads in flux
 //! dumps of 51 disks of the PC-8801 with a value of 8, and none with 0 or 1.
 //!
-//! Disks hold cells without the exact times of their pulses, so that every value reads them but 0 and 1.
+//! Disks hold cells without the exact times of their pulses, so that every value reads them but 0 and 1. This is not
+//! enough for the copy protection of a disk of the PC-8801, on which some pulses are 0.37 µs early and late in turn.
+//! Its program retries with the next values, and expects that one of them gives other data.
 
 use crate::clock::{self, Clocked, Duration};
 use crate::cpu::io::{Outputs, PinSet};
