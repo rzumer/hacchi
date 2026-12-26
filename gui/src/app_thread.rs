@@ -10,7 +10,7 @@
 //! machine directly, and the CPU cannot be shared between threads as it uses `Rc`.
 //!
 //! The main thread calls the application for the contents of the windows and for keyboard events, and waits for the
-//! result. The machine runs between these calls.
+//! result. The machine runs between these calls. The events of the controllers have no result to wait for.
 
 use crate::app::App;
 use std::sync::mpsc::{self, Sender};
@@ -75,12 +75,17 @@ impl AppThread {
         function: impl FnOnce(&mut App) -> T + Send + 'static,
     ) -> T {
         let (sender, result) = mpsc::channel();
-        let call = move |app: &mut App| {
-            let _ = sender.send(function(app));
-        };
         // The result never comes if the thread has ended.
-        let _ = self.0.send(Message::Call(Box::new(call)));
+        self.send(move |app| {
+            let _ = sender.send(function(app));
+        });
         result.recv().expect("the application should be running")
+    }
+
+    /// Calls a function in the thread of the application, without waiting for the machine, which may run for a frame
+    /// first.
+    pub fn send(&self, function: impl FnOnce(&mut App) + Send + 'static) {
+        let _ = self.0.send(Message::Call(Box::new(function)));
     }
 }
 

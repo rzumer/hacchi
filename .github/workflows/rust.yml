@@ -17,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Install the audio library that the graphical interface needs
-        run: sudo apt-get update && sudo apt-get install --yes libasound2-dev
+      - name: Install the libraries that the graphical interface needs
+        run: sudo apt-get update && sudo apt-get install --yes libasound2-dev libudev-dev
       - run: cargo build --workspace --verbose
       - run: cargo test --workspace --verbose
       - run: cargo bench --no-run
@@ -67,8 +67,8 @@ jobs:
           arguments: --workspace
       - name: Validate code formatting
         run: cargo fmt --all -- --check
-      - name: Install the audio library that the graphical interface needs
-        run: sudo apt-get update && sudo apt-get install --yes libasound2-dev
+      - name: Install the libraries that the graphical interface needs
+        run: sudo apt-get update && sudo apt-get install --yes libasound2-dev libudev-dev
       - name: Validate code quality
         run: cargo clippy --workspace --all-targets -- --deny warnings
       - name: Validate default test suite code coverage
