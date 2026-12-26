@@ -226,8 +226,8 @@ impl System {
     }
 }
 
-/// A reset clears the cylinder numbers and keeps the values of Specify, and the drives are polled a cycle later
-/// (microcode).
+/// A reset clears the cylinder numbers, and keeps the values of Specify and the ID register. The drives are polled a
+/// cycle later (microcode).
 #[test]
 fn reset() {
     let mut system = System::new();
@@ -239,6 +239,11 @@ fn reset() {
     system.run_until(0.01, |system| system.fdc.int());
     assert_eq!(8192, system.clocks - start);
     assert_eq!(vec![0xC0, 0], system.sense_interrupt());
+    // The seek has left its cylinder in C, and the bit of its unit in R.
+    system.drives.1 = false;
+    system.command(&[0x4A, 0x00]);
+    assert_eq!(vec![0x48, 0x00, 0x00, 5, 0, 1, 0], system.result());
+    system.drives.1 = true;
 
     // A step rate of 3 takes 13 cycles per step.
     system.command(&[0x0F, 0x00, 1]);
@@ -711,6 +716,10 @@ fn recalibrate() {
     }
     assert_eq!(77, pulses);
     assert_eq!(vec![0x70, 0], system.sense_interrupt());
+    // The count of the pulses, which unit 0 has in C, went on from 0 to FF (microcode).
+    system.drives.1 = false;
+    system.command(&[0x4A, 0x00]);
+    assert_eq!(vec![0x48, 0x00, 0x00, 0xFF, 0, 1, 0], system.result());
 }
 
 /// A drive that is not ready ends its seek at once, and one that stops being ready does so at the next step, with
@@ -1573,6 +1582,80 @@ fn format_past_index() {
     system.write_execution(&[0, 0, 1, 1], false);
     system.drives.0[0].eject();
     assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 16, 1], system.result());
+}
+
+/// A Read ID that fails reports the ID register, in which the last seek has left its cylinder, in C for unit 0 and in H
+/// for unit 1, and the bit of the unit in R (microcode). Kevin Thacker measured both results, that of unit 1 on a
+/// µPD765AC-2, after a Read ID on the cylinders 16 to 18, whose IDs have other values of H and N (`fdc_gen`,
+/// read_id_unform). A drive that is not ready ends the command with NR (read_id_nr).
+#[test]
+fn failed_read_id() {
+    let mut disk = Disk::unformatted(84);
+    for (c, h, n) in [(16, 0, 5), (17, 1, 4), (18, 2, 3)] {
+        let sector = Sector { id: Id { c, h, r: 1, n }, ..sector(1, n) };
+        disk.tracks[usize::from(c) * 2] = Some(Track::new(Density::Mfm, &[sector]));
+    }
+    for (unit, results) in [
+        (0, [[8, 0, 1, 5], [8, 1, 1, 4], [8, 2, 1, 3]]),
+        (1, [[16, 8, 2, 5], [17, 8, 2, 4], [18, 8, 2, 3]]),
+    ] {
+        let mut system = System::new();
+        system.drives.0[1].insert(disk.clone());
+        system.drives.0[0].insert(disk.clone());
+        system.drives.0[1].set_motor(true);
+        system.ready();
+        let seek = |system: &mut System, cylinder| {
+            system.command(&[0x0F, unit, cylinder]);
+            assert_eq!(vec![0x20 | unit, cylinder], system.sense_interrupt());
+        };
+        for (cylinder, result) in (16..).zip(results) {
+            seek(&mut system, cylinder);
+            system.command(&[0x4A, unit]);
+            assert_eq!([unit, 0x00, 0x00, cylinder], system.result()[..4]);
+            seek(&mut system, 8);
+            system.command(&[0x4A, unit]);
+            assert_eq!([&[0x40 | unit, 0x01, 0x00][..], &result].concat(), system.result());
+        }
+        system.drives.0[usize::from(unit)].set_motor(false);
+        system.command(&[0x4A, unit]);
+        assert_eq!([&[0x48 | unit, 0x00, 0x00][..], &results[2]].concat(), system.result());
+    }
+
+    // Recalibrate counts its 77 steps down in the same register. Unit 2 has N, and the drive does not need to be ready.
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x07, 0x00]);
+    assert_eq!(vec![0x20, 0], system.sense_interrupt());
+    system.command(&[0x0F, 0x02, 9]);
+    assert_eq!(vec![0x6A, 0], system.sense_interrupt());
+    // Format only sets N, and has the byte that selects the unit and the head in R until it starts.
+    system.drives.0[0].set_motor(false);
+    for (command, result) in [
+        (&[0x4A, 0x00][..], [0x48, 0x00, 0x00, 77, 0, 4, 9]),
+        (&[0x4D, 0x00, 1, 16, 0x33, 0xE5], [0x48, 0x00, 0x00, 77, 0, 0, 1]),
+    ] {
+        system.command(command);
+        assert_eq!(result, *system.result(), "{command:02X?}");
+    }
+}
+
+/// A command that sets the ID register while a drive seeks also changes the target of the seek, which is H for unit 1
+/// (microcode). NEC does not allow this (1984 catalog, p. 6-12).
+#[test]
+fn read_during_seek() {
+    let mut system = System::new();
+    system.drives.0[1].insert(disk());
+    system.drives.0[1].set_motor(true);
+    system.ready();
+    system.command(&[0x08]);
+    assert_eq!(vec![0xC1, 0], system.result());
+    system.command(&[0x0F, 0x01, 20]);
+    system.run_until(1.0, |system| system.drives.0[1].cylinder() == 3);
+    system.command(&[0x46, 0x04, 0, 1, 1, 1, 1, 0x20, 0xFF]);
+    assert_eq!(data(0, 1, 1), system.read_execution(None));
+    assert_eq!(vec![0x44, 0x80, 0x00, 0, 1, 1, 1], system.result());
+    assert_eq!(vec![0x21, 1], system.sense_interrupt());
+    assert_eq!(1, system.drives.0[1].cylinder());
 }
 
 /// Read ID gives the first ID field that passes under the head.

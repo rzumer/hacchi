@@ -334,8 +334,6 @@ struct DriveState {
     is_seeking: bool,
     /// Whether the drive recalibrates, and has not reached track 0 yet.
     is_recalibrating: bool,
-    /// The cylinder that a seek has to reach, or the number of step pulses that a recalibration has left.
-    target: u8,
     /// The number of cycles until the next step pulse, or until the end of the seek after the last one.
     countdown: u8,
 }
@@ -359,6 +357,11 @@ pub struct Upd765a {
     head_unload: u8,
     head_load: u8,
     is_non_dma: bool,
+    /// The ID register: C, H, R and N of the sector that a command looks for. Read ID and Format do not set all of
+    /// it, and can report what earlier commands have left there, seeks included (see [`Self::target`]).
+    id: [u8; 4],
+    /// The last parameters of a command: EOT, GPL and DTL, or SC, GPL and D for Format, or EOT, GPL and STP for Scan.
+    parameters: [u8; 3],
     drive_states: [DriveState; 4],
     /// The clock period within the cycle of the timer.
     timer: u32,
@@ -371,9 +374,6 @@ pub struct Upd765a {
     is_head_loaded: bool,
     /// The number of cycles until the head unloads. The controller polls the drives while it is 0.
     unload_cycles: u8,
-    /// The last ID register of a command that reads or writes, which Read ID reports when it cannot read one. Format
-    /// reports its C.
-    last_id: [u8; 4],
 }
 
 impl Default for Upd765a {
@@ -388,6 +388,8 @@ impl Default for Upd765a {
             head_unload: 0,
             head_load: 0,
             is_non_dma: false,
+            id: [0; 4],
+            parameters: [0; 3],
             drive_states: [DriveState::default(); 4],
             // The timer restarts after a reset (microcode), so that a drive that is ready interrupts a cycle later. NEC
             // says that it does within 1.024 ms (µPD765A/B data sheet, RESET pin).
@@ -397,21 +399,23 @@ impl Default for Upd765a {
             unit: 0,
             is_head_loaded: false,
             unload_cycles: 0,
-            last_id: [0; 4],
         }
     }
 }
 
 impl Upd765a {
-    /// Resets the controller. The values of Specify stay (1982, p. 461), while the state of each drive is cleared
-    /// (microcode): its cylinder number, which only Recalibrate clears according to NEC (1984, p. 6-11), and its last
-    /// READY signal, so that the drives that are ready interrupt in the first polling.
+    /// Resets the controller. The values of Specify stay (1982, p. 461), and so do the ID register and the parameters
+    /// of the last command (microcode). The state of each drive is cleared (microcode): its cylinder number, which only
+    /// Recalibrate clears according to NEC (1984, p. 6-11), and its last READY signal, so that the drives that are
+    /// ready interrupt in the first polling.
     pub fn reset(&mut self) {
         *self = Self {
             step_rate: self.step_rate,
             head_unload: self.head_unload,
             head_load: self.head_load,
             is_non_dma: self.is_non_dma,
+            id: self.id,
+            parameters: self.parameters,
             ..Self::default()
         };
     }
@@ -678,6 +682,21 @@ impl Upd765a {
         }
     }
 
+    /// Returns the register that holds the target of the seek of the selected unit, or the number of step pulses that
+    /// are left for its recalibration.
+    ///
+    /// The controller has no registers for this alone, and takes C, H, N and EOT for units 0 to 3 (microcode). A
+    /// command that sets them thus redirects a seek that has not ended. NEC allows no other command than Seek while a
+    /// drive steps (1984, p. 6-12).
+    fn target(&mut self) -> &mut u8 {
+        match self.unit {
+            0 => &mut self.id[0],
+            1 => &mut self.id[1],
+            2 => &mut self.id[3],
+            _ => &mut self.parameters[0],
+        }
+    }
+
     /// Starts a seek of the selected unit to a cylinder, or a recalibration without one.
     ///
     /// It takes the place of an interrupt that the drive had pending, and of the change of READY that the polling would
@@ -689,6 +708,9 @@ impl Upd765a {
         self.phase = Phase::Command(Vec::new());
         self.status = msr::RQM | msr::CB;
         self.busy = delay::SEEK;
+        *self.target() = target.unwrap_or(RECALIBRATE_STEPS);
+        // R takes the bit of the drive in the main status register (microcode).
+        self.id[2] = 1 << self.unit;
         let is_ready = drives.is_ready(self.unit);
         let drive = &mut self.drive_states[usize::from(self.unit)];
         let has_steps = target != Some(drive.cylinder);
@@ -702,7 +724,6 @@ impl Upd765a {
             has_interrupt: !is_ready || !has_steps,
             is_seeking: true,
             is_recalibrating: is_ready && target.is_none(),
-            target: target.unwrap_or(RECALIBRATE_STEPS),
             // The first step pulse comes in the next window of the unit. The step rate only separates the pulses (NEC,
             // Application Note 8, fig. 10).
             countdown: 1,
@@ -746,6 +767,7 @@ impl Upd765a {
     /// otherwise.
     fn step(&mut self, drives: &mut impl DriveSet) -> bool {
         let unit = self.unit;
+        let target = *self.target();
         let drive = &mut self.drive_states[usize::from(unit)];
         drive.countdown = 16;
         // A drive that stops being ready ends the seek, with EC for a recalibration only, and the polling does not
@@ -754,17 +776,18 @@ impl Upd765a {
             drive.is_ready = false;
             return false;
         }
-        let is_inward = !drive.is_recalibrating && drive.target > drive.cylinder;
+        let is_inward = !drive.is_recalibrating && target > drive.cylinder;
         if drive.is_recalibrating {
             if drives.is_track_0(unit) {
                 drive.is_recalibrating = false;
                 return false;
             }
-            if drive.target == 0 {
+            // The count goes on to FF when the command gives up (microcode).
+            *self.target() = target.wrapping_sub(1);
+            if target == 0 {
                 return false;
             }
-            drive.target -= 1;
-        } else if drive.target == drive.cylinder {
+        } else if target == drive.cylinder {
             return false;
         } else if is_inward {
             drive.cylinder += 1;
@@ -775,7 +798,7 @@ impl Upd765a {
         // The time until the next step pulse, or from the last one to the end of the seek: 1 cycle for a step rate of F
         // to 16 for 0. A seek of 20 cylinders lasts 20 times as long at every step rate (Kevin Thacker, `fdc_seek`,
         // specify_srt), and one of 5 cylinders lasts 30 ms with steps of 6 ms (okuyam2y, pull request 154).
-        drive.countdown -= self.step_rate;
+        self.drive_states[usize::from(unit)].countdown -= self.step_rate;
         drives.step(unit, is_inward);
         true
     }
