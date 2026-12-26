@@ -73,3 +73,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- --deny warnings
       - name: Validate default test suite code coverage
         run: cargo llvm-cov --quiet --show-missing-lines --fail-under-functions 90
+  # The interface has code that is only compiled on Windows.
+  lint-windows:
+    name: Lint on Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate code quality
+        run: cargo clippy --workspace --all-targets -- --deny warnings
