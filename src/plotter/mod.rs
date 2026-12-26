@@ -144,7 +144,8 @@ pub struct Wx4671 {
     phase: Phase,
     /// The key of the panel that is held, if any.
     key: Option<PositionKey>,
-    /// The command that is being received, or the line of text in printer mode.
+    /// The command that is being received. The plotter also carries out a command once its memory is full (CHIP, pp.
+    /// 31-32), but the size of this memory is not known, so that a command can have any length here.
     command: Vec<u8>,
     /// The last code that was read.
     last_code: u8,
@@ -166,8 +167,9 @@ pub struct Wx4671 {
     size: i32,
     /// The direction of the characters, in quarters of a turn counterclockwise.
     rotation: i32,
-    /// The number of lines written on the sheet in printer mode.
+    /// The number of lines written on the sheet in printer mode, and of characters on the current one.
     line_count: i32,
+    column: i32,
 }
 
 impl Default for Wx4671 {
@@ -197,6 +199,7 @@ impl Default for Wx4671 {
             // p. 10-1).
             dash_length: 30,
             line_count: 0,
+            column: 0,
         }
     }
 }
@@ -237,7 +240,7 @@ impl Wx4671 {
     const TICK_LENGTH: i32 = 5;
 
     /// The number of characters in a line and of lines on a sheet in printer mode (CHIP, p. 32).
-    const LINE_LENGTH: usize = 97;
+    const LINE_LENGTH: i32 = 97;
     const LINES: i32 = 26;
     /// The distance between two lines, if they are spread over the height of the plotting area.
     const LINE_PITCH: i32 = Self::HEIGHT / Self::LINES;
@@ -247,7 +250,7 @@ impl Wx4671 {
     pub fn new(mode: Mode) -> Self {
         let mut plotter = Self { mode, ..Self::default() };
         if mode == Mode::Printer {
-            plotter.is_alarm_pending = plotter.begin_line().is_err();
+            plotter.is_alarm_pending = plotter.travel_to_next_character().is_err();
             plotter.phase = Phase::Moving;
         }
         plotter
@@ -346,7 +349,7 @@ impl Wx4671 {
                     duration -= *time_left;
                     self.phase = Phase::Acknowledging(Self::ACK_DURATION);
                     self.is_busy = false;
-                    self.read(self.data);
+                    self.is_alarm_pending = self.read(self.data).is_err();
                 }
                 Phase::Acknowledging(time_left) => {
                     duration -= *time_left;
@@ -399,37 +402,51 @@ impl Wx4671 {
         self.add_operation(Self::KEY_STEP_DURATION, end, false);
     }
 
-    /// Reads a code, and carries out the command or writes the line that it ends.
-    fn read(&mut self, code: u8) {
+    /// Reads a code, and carries out the command that it ends. In printer mode, the plotter instead writes each
+    /// character when it receives it (プロッタ入門, frames 43 and 48).
+    fn read(&mut self, code: u8) -> Result<(), Alarm> {
         let last_code = std::mem::replace(&mut self.last_code, code);
-        if !Self::TERMINATORS.contains(&code) {
-            self.command.push(code);
-            // What happens to a longer line is not known. It is taken to continue on the next one, since the plotter
-            // also carries out a command once its memory is full (CHIP, pp. 31-32). The size of this memory is not
-            // known either, so that a command can have any length here.
-            if self.mode == Mode::Plotter || self.command.len() < Self::LINE_LENGTH {
-                return;
+        match (self.mode, Self::TERMINATORS.contains(&code)) {
+            (Mode::Plotter, false) => self.command.push(code),
+            (Mode::Plotter, true) => {
+                if let Some((letter, text)) = std::mem::take(&mut self.command).split_first() {
+                    self.execute(*letter, text)?;
+                }
             }
-        }
-
-        let command = std::mem::take(&mut self.command);
-        if self.mode == Mode::Printer {
+            (Mode::Printer, false) => self.write(code)?,
             // Each terminator moves the pen to the next line (CHIP, p. 32). A line feed after a carriage return is
             // taken not to, as listings would have a blank line after each line on computers that send both.
-            if (last_code, code) != (b'\r', b'\n') {
+            (Mode::Printer, true) if (last_code, code) == (b'\r', b'\n') => {}
+            (Mode::Printer, true) => {
+                self.is_alarm_lit = false;
                 self.line_count += 1;
-                self.is_alarm_pending =
-                    self.print(&command).and_then(|()| self.begin_line()).is_err();
+                self.column = 0;
+                self.travel_to_next_character()?;
             }
-        } else if let Some((letter, text)) = command.split_first() {
-            self.is_alarm_pending = self.execute(*letter, text).is_err();
+        }
+        Ok(())
+    }
+
+    /// Writes a character in printer mode, and moves the pen to the place of the next one. If the line is full, the
+    /// character is written over the last one, and the ALARM lamp lights until the next terminator (プロッタ入門, frame
+    /// 89).
+    fn write(&mut self, code: u8) -> Result<(), Alarm> {
+        let is_line_full = self.column == Self::LINE_LENGTH;
+        self.column -= i32::from(is_line_full);
+        self.travel_to_next_character()?;
+        self.column += 1;
+        self.print(&[code])?;
+        if is_line_full {
+            Err(Alarm)
+        } else {
+            Ok(())
         }
     }
 
-    /// Moves the pen to the beginning of the next line in printer mode, or of the first one if the sheet is full.
-    fn begin_line(&mut self) -> Result<(), Alarm> {
+    /// Moves the pen to the place of the next character in printer mode, on the first line if the sheet is full.
+    fn travel_to_next_character(&mut self) -> Result<(), Alarm> {
         // Characters go up to 2 units to the left of their origin and 8 units above it, and must not leave the area.
-        let x = 2 * self.scale();
+        let x = (2 + self.column * Self::CHARACTER_PITCH) * self.scale();
         let y = Self::HEIGHT - 8 * self.scale() - self.line_count % Self::LINES * Self::LINE_PITCH;
         self.travel_to(Point { x, y })
     }
@@ -1099,12 +1116,21 @@ mod tests {
         }
     }
 
-    /// The text goes on with the next line after 97 characters.
+    /// Each character is written when it is received. After 97 characters, the next ones are written over the last one
+    /// with the ALARM lamp lit, until the next terminator.
     #[test]
     fn full_line() {
-        let strokes = draw_with(&mut Wx4671::new(Mode::Printer), &"L".repeat(98));
-        assert_eq!([(8, 2596), (8, 2568)], strokes[0]);
-        assert_eq!([(8, 2496), (8, 2468)], strokes[2 * 97]);
+        let mut plotter = Wx4671::new(Mode::Printer);
+        send(&mut plotter, &[b' '; 96]);
+        for is_alarm_lit in [false, true] {
+            send(&mut plotter, b"L");
+            let (start, end) = (Point { x: 2696, y: 2596 }, Point { x: 2696, y: 2568 });
+            assert_eq!(Stroke { start, end }, plotter.take_output()[0]);
+            assert_eq!(is_alarm_lit, plotter.is_alarm_lit());
+        }
+        send(&mut plotter, b"\n");
+        assert!(!plotter.is_alarm_lit());
+        assert_eq!(Point { x: 8, y: 2468 }, plotter.pen_position());
     }
 
     /// The plotter waits after line 26, with the pen at the top left corner, until the user presses the +Y key.
