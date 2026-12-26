@@ -107,6 +107,10 @@ impl EnvelopeGenerator {
         csm_level: u16,
         counter: Option<u16>,
     ) -> bool {
+        // A slot that has faded out remains silent until its key is on, which also restarts its phase.
+        if self.level == 0x3FF && self.state == State::Release && !self.is_key_on && !is_key_on {
+            return false;
+        }
         let is_ssg = self.shape & shape::ENABLE != 0;
         let is_ramp_over = is_ssg && self.level & RAMP_END != 0;
         if !is_key_on && self.is_inverted() {
