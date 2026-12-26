@@ -516,12 +516,16 @@ impl Pc8023 {
     const ACK_DELAY: Duration = 300 * MICROSECOND;
     /// The duration of the ACK pulse (p. 56).
     const ACK_DURATION: Duration = 7 * MICROSECOND;
-    /// The delay between the beginning of the strobe of the byte that fills the buffer and the time when the
-    /// printer shows it. The manual gives it as 0.2 to 1 ms (p. 59), of which this is the middle.
+    /// The delay between the beginning of the strobe of a byte and the time when the printer shows that its buffer is
+    /// full. The manual gives it as 0.2 to 1 ms (p. 59), of which this is the middle.
     const FULL_DELAY: Duration = 600 * MICROSECOND;
     /// The size of the buffer in bytes, from an advertisement of NEC for the PC-8023A (Popular Computing, July 1983,
     /// p. 162), since the manual does not give it. The 8510A only has 1 KB, or 3 KB as an option (pp. 19, 21).
     const BUFFER_SIZE: usize = 2048;
+    /// The room that is left in the buffer when the printer shows that it is full, for the bytes that a computer still
+    /// sends before it notices this. The manual does not give it, so this is that of the 8510S and the 8510SR (1E10h
+    /// and 1DEBh).
+    const BUFFER_RESERVE: usize = 29;
 
     /// The speed of the head in the pica pitch, in [`Self::UNITS_PER_INCH`] per second. The printer prints 100 ordinary
     /// characters per second (p. 1), which are 10 inches at 10 characters per inch.
@@ -705,17 +709,17 @@ impl Pc8023 {
 
         let was_strobe_active = self.is_strobe_active.replace(is_strobe_active);
         if was_strobe_active == Some(false) && is_strobe_active {
-            // A printer that is not selected only accepts the code that selects it (p. 56). A byte that is sent while
-            // the printer is busy for another reason is lost.
+            // A printer that is not selected only accepts the code that selects it (p. 56). A byte that is sent before
+            // the ACK pulse of the previous one is lost, as is one that has no room in the buffer.
             let is_select =
                 self.code(data) == Self::SELECT && self.configuration.has_selection_codes;
+            let is_ready = self.is_selected && self.ack_time_left <= Self::ACK_DURATION;
             if !self.is_selected && is_select {
                 self.press_select();
-            } else if !self.is_busy_after_strobe() {
+            } else if is_ready && self.buffer.len() < Self::BUFFER_SIZE {
                 self.buffer.push_back(data);
                 self.ack_time_left = Self::ACK_DELAY + Self::ACK_DURATION;
-                // The printer may accept one more byte before it shows that the buffer is full.
-                if self.buffer.len() == Self::BUFFER_SIZE {
+                if self.buffer.len() == Self::BUFFER_SIZE - Self::BUFFER_RESERVE {
                     self.full_time_left = Self::FULL_DELAY;
                 }
             }
@@ -724,19 +728,18 @@ impl Pc8023 {
         }
     }
 
-    /// Returns whether the printer is busy for a reason other than the strobe itself.
+    /// Returns whether INPUT BUSY is active, which means that the printer cannot receive a byte.
     ///
     /// The printer is busy from the strobe to the beginning of ACK. Once its buffer is full, it stops being busy
-    /// then as for any byte, and becomes busy again a little later, until there is room (p. 59).
-    fn is_busy_after_strobe(&self) -> bool {
-        let is_full = self.buffer.len() >= Self::BUFFER_SIZE && self.full_time_left == 0;
-        !self.is_selected || self.ack_time_left > Self::ACK_DURATION || is_full
-    }
-
-    /// Returns whether INPUT BUSY is active, which means that the printer cannot receive a byte. The printer takes
-    /// up to 100 ns to raise it once the strobe is active (p. 59), which is neglected.
+    /// then as for any byte, and becomes busy again a little later, until there is room (p. 59). It takes up to 100 ns
+    /// to raise the signal once the strobe is active, which is neglected.
     pub fn is_busy(&self) -> bool {
-        self.is_strobe_active == Some(true) || self.is_busy_after_strobe()
+        let is_full = self.buffer.len() >= Self::BUFFER_SIZE - Self::BUFFER_RESERVE
+            && self.full_time_left == 0;
+        self.is_strobe_active == Some(true)
+            || self.ack_time_left > Self::ACK_DURATION
+            || !self.is_selected
+            || is_full
     }
 
     /// Returns whether ACK is active.
@@ -2403,7 +2406,7 @@ mod tests {
         assert_eq!(132, marks[60].y / 24);
     }
 
-    /// The printer stays busy once its buffer of 2 KB is full, until its mechanism has caught up.
+    /// The printer stays busy once its buffer is full, until its mechanism has caught up.
     #[test]
     fn full_buffer() {
         let mut printer = printer();
@@ -2415,10 +2418,29 @@ mod tests {
             longest = send(&mut printer, b'\n');
             sent += 1;
         }
-        assert!(sent > 2048, "{sent}");
-        // The buffer has room again once 2 line feeds are done, as it holds one byte more than its size.
+        assert!(sent > 2019, "{sent}");
+        // The buffer has room again once 2 line feeds are done, as a byte was sent before the printer became busy.
         assert!(longest <= 2 * RATE / 240 + 1000, "{longest}");
         print(&mut printer, b"");
         assert_eq!(sent, printer.y);
+    }
+
+    /// The printer shows that its buffer of 2 KB is full before it is, and keeps the bytes that it still receives as
+    /// long as they fit.
+    #[test]
+    fn bytes_sent_to_busy_printer() {
+        let mut printer = printer();
+        print(&mut printer, b"\x1BT01");
+        // The form feed takes 6.6 s, and the bytes 2.1 s.
+        send(&mut printer, b'\x0C');
+        let mut sent_while_ready = 0;
+        for _ in 0..3000 {
+            sent_while_ready += u32::from(!printer.is_busy());
+            printer.advance(PERIOD, b'\n', true);
+            printer.advance(699 * PERIOD, b'\n', false);
+        }
+        assert_eq!(2019, sent_while_ready);
+        print(&mut printer, b"");
+        assert_eq!(66 * 24 + 2048, printer.y);
     }
 }
