@@ -4,6 +4,20 @@ use common::System;
 use dez80::register::*;
 use test_case::test_case;
 
+/// Runs an instruction fetch-decode-execute cycle from the state that `setup` gives the CPU, and returns its total
+/// duration in clock cycles.
+fn duration(opcode: &[u8], setup: impl FnOnce(&mut System)) -> usize {
+    let mut cpu = System::default();
+    cpu.power_on();
+    cpu.registers[RegisterPairType::PC] = 0;
+    setup(&mut cpu);
+    cpu.bus.memory[..opcode.len()].copy_from_slice(opcode);
+
+    cpu.step();
+
+    cpu.bus.elapsed_cycles()
+}
+
 /// Runs an instruction fetch-decode-execute cycle and validates the total duration in clock cycles.
 #[test_case(&[0x00], 4; "NOP")]
 #[test_case(&[0x01, 0x55, 0x55], 10; "LD BC, nn")]
@@ -656,7 +670,7 @@ use test_case::test_case;
 #[test_case(&[0xDD, 0xF9], 10; "LD SP, IX")]
 #[test_case(&[0xDE, 0x55], 7; "SBC A, n")]
 #[test_case(&[0xDF], 11; "RST 0x18")]
-#[test_case(&[0xE0, 0x55], 5; "RET PO")]
+#[test_case(&[0xE0], 5; "RET PO")]
 #[test_case(&[0xE1], 10; "POP HL")]
 #[test_case(&[0xE2, 0x55, 0x55], 10; "JP PO, nn")]
 #[test_case(&[0xE3], 19; "EX (SP), HL")]
@@ -664,7 +678,7 @@ use test_case::test_case;
 #[test_case(&[0xE5], 11; "PUSH HL")]
 #[test_case(&[0xE6, 0x55], 7; "AND n")]
 #[test_case(&[0xE7], 11; "RST 0x20")]
-#[test_case(&[0xE8, 0x55], 11; "RET PE")]
+#[test_case(&[0xE8], 11; "RET PE")]
 #[test_case(&[0xE9], 4; "JP (HL)")]
 #[test_case(&[0xEA, 0x55, 0x55], 10; "JP PE, nn")]
 #[test_case(&[0xEB], 4; "EX DE, HL")]
@@ -731,7 +745,7 @@ use test_case::test_case;
 #[test_case(&[0xED, 0xBB], 21; "OTDR")]
 #[test_case(&[0xEE, 0x55], 7; "XOR n")]
 #[test_case(&[0xEF], 11; "RST 0x28")]
-#[test_case(&[0xF0, 0x55], 5; "RET P")]
+#[test_case(&[0xF0], 5; "RET P")]
 #[test_case(&[0xF1], 10; "POP AF")]
 #[test_case(&[0xF2, 0x55, 0x55], 10; "JP P, nn")]
 #[test_case(&[0xF3], 4; "DI")]
@@ -739,12 +753,12 @@ use test_case::test_case;
 #[test_case(&[0xF5], 11; "PUSH AF")]
 #[test_case(&[0xF6, 0x55], 7; "OR n")]
 #[test_case(&[0xF7], 11; "RST 0x30")]
-#[test_case(&[0xF8, 0x55], 11; "RET M")]
+#[test_case(&[0xF8], 11; "RET M")]
 #[test_case(&[0xF9], 6; "LD SP, HL")]
 #[test_case(&[0xFA, 0x55, 0x55], 10; "JP M, nn")]
 #[test_case(&[0xFB], 4; "EI")]
 #[test_case(&[0xFC, 0x55, 0x55], 17; "CALL M, nn")]
-// Instructions with an FD prefix take as long as those with a DD prefix, so they are not listed.
+// Instructions with an FD prefix take as long as those with a DD prefix, and are tested along with them.
 #[test_case(&[0xFE, 0x55], 7; "CP n")]
 #[test_case(&[0xFF], 11; "RST 0x38")]
 // Edge cases
@@ -757,14 +771,12 @@ use test_case::test_case;
 #[test_case(&[0x06, 0x55, 0x05], 7; "LD B, n with extra byte")]
 #[test_case(&[0xED, 0x33], 8; "Invalid extended instruction")]
 fn test_instruction_duration(opcode: &[u8], expected: usize) {
-    let mut cpu = System::default();
-    cpu.power_on();
-    cpu.registers[RegisterPairType::PC] = 0;
-    cpu.bus.memory[..opcode.len()].copy_from_slice(opcode);
+    assert_eq!(expected, duration(opcode, |_| {}));
 
-    cpu.step();
-
-    assert_eq!(expected, cpu.bus.elapsed_cycles());
+    if let [0xDD, instruction @ ..] = opcode {
+        let opcode = [&[0xFD], instruction].concat();
+        assert_eq!(expected, duration(&opcode, |_| {}), "{opcode:02X?}");
+    }
 }
 
 /// Runs a conditional instruction fetch-decode-execute cycle that results
@@ -776,15 +788,7 @@ fn test_instruction_duration(opcode: &[u8], expected: usize) {
 #[test_case(&[0xED, 0xBA], 16; "INDR")]
 #[test_case(&[0xED, 0xBB], 16; "OTDR")]
 fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
-    let mut cpu = System::default();
-    cpu.power_on();
-    cpu.registers[RegisterPairType::PC] = 0;
-    cpu.registers[SingleRegisterType::B] = 1;
-    cpu.bus.memory[..opcode.len()].copy_from_slice(opcode);
-
-    cpu.step();
-
-    assert_eq!(expected, cpu.bus.elapsed_cycles());
+    assert_eq!(expected, duration(opcode, |cpu| cpu.registers[SingleRegisterType::B] = 1));
 }
 
 /// Runs a conditional instruction fetch-decode-execute cycle that results
@@ -795,13 +799,5 @@ fn test_instruction_duration_bz_early_exit(opcode: &[u8], expected: usize) {
 #[test_case(&[0xED, 0xB8], 16; "LDDR")]
 #[test_case(&[0xED, 0xB9], 16; "CPDR")]
 fn test_instruction_duration_bcz_early_exit(opcode: &[u8], expected: usize) {
-    let mut cpu = System::default();
-    cpu.power_on();
-    cpu.registers[RegisterPairType::PC] = 0;
-    cpu.registers[RegisterPairType::BC] = 1;
-    cpu.bus.memory[..opcode.len()].copy_from_slice(opcode);
-
-    cpu.step();
-
-    assert_eq!(expected, cpu.bus.elapsed_cycles());
+    assert_eq!(expected, duration(opcode, |cpu| cpu.registers[RegisterPairType::BC] = 1));
 }
