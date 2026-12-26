@@ -13,26 +13,3 @@ fn spread(low: f32, high: f32, sigma: vec3f) -> vec3f {
     let scale = 1.0 / (sqrt(2.0) * sigma);
     return 0.5 * (erf(high * scale) - erf(low * scale));
 }
-
-// The afterglow of each phosphor (see `Afterglow`): the fraction of its light that is left at a reference time after
-// it was struck, that time in seconds, the exponent of the power law that it decays by, the rate at which it decays
-// exponentially, per second, the time after which its power law steepens and the exponent beyond it, and the time after
-// which nothing is left of any of them.
-struct Afterglow {
-    level: vec3f,
-    time: vec3f,
-    exponent: vec3f,
-    rate: vec3f,
-    knee: vec3f,
-    tail: vec3f,
-    end: f32,
-}
-
-// Returns the fraction of its light that each phosphor emits, a time after it was struck, in seconds.
-fn remaining(age: vec3f, afterglow: Afterglow) -> vec3f {
-    var decay = afterglow.level * pow(min(age, afterglow.knee) / afterglow.time, -afterglow.exponent)
-        * pow(max(age / afterglow.knee, vec3f(1.0)), -afterglow.tail)
-        * exp(-(age - afterglow.time) * afterglow.rate);
-    decay = select(decay, vec3f(0.0), age >= vec3f(afterglow.end));
-    return select(min(decay, vec3f(1.0)), vec3f(1.0), age == vec3f(0.0));
-}

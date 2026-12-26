@@ -3,7 +3,6 @@
 // phosphors emitted then. The light that is left later keeps that size.
 
 struct Uniforms {
-    afterglow: Afterglow,
     // The standard deviation of the spot in samples, at the largest current of the beam.
     sigma: f32,
     // The exponent of the power law that relates the size of the spot to the current of the beam (see `Spot`).
@@ -11,9 +10,9 @@ struct Uniforms {
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
-// The light of each phosphor when it was last struck, and the time since, with several samples per dot.
-@group(0) @binding(1) var u_light: texture_2d<f32>;
-@group(0) @binding(2) var u_age: texture_2d<f32>;
+// The light of each phosphor when it was last struck, and the light that it emits now, with several samples per dot.
+@group(0) @binding(1) var u_struck: texture_2d<f32>;
+@group(0) @binding(2) var u_emitted: texture_2d<f32>;
 
 struct Output {
     // The light of the line.
@@ -25,7 +24,7 @@ struct Output {
 @fragment
 fn main(@builtin(position) fragment: vec4f) -> Output {
     let position = vec2i(fragment.xy);
-    let width = i32(textureDimensions(u_light).x);
+    let width = i32(textureDimensions(u_struck).x);
     let radius = i32(ceil(3.0 * u.sigma));
     var light = vec3f(0.0);
     var spot = vec3f(0.0);
@@ -35,10 +34,9 @@ fn main(@builtin(position) fragment: vec4f) -> Output {
             continue;
         }
         let sample_position = vec2i(x, position.y);
-        let struck = textureLoad(u_light, sample_position, 0).rgb;
         // The current is taken to be a sixth of the largest one at least.
-        let size = pow(max(struck, vec3f(1.0 / 6.0)), vec3f(u.blooming));
-        let source = struck * remaining(textureLoad(u_age, sample_position, 0).rgb, u.afterglow)
+        let size = pow(max(textureLoad(u_struck, sample_position, 0).rgb, vec3f(1.0 / 6.0)), vec3f(u.blooming));
+        let source = textureLoad(u_emitted, sample_position, 0).rgb
             * spread(f32(offset) - 0.5, f32(offset) + 0.5, u.sigma * size);
         light += source;
         spot += source * size;

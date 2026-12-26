@@ -2,7 +2,7 @@
 //!
 //! The picture goes through several passes, each of which draws a triangle that covers its target:
 //! 1. `signal` turns the voltages of the picture into the light that the beam makes the phosphors emit. It keeps that
-//!    of the last time that each phosphor was struck, and the time since, from which the light that is left is known.
+//!    of the last time that each phosphor was struck, and the time since, from which it finds the light that is left.
 //!    Its targets have [`SAMPLES`] columns per dot, so that the signal can be filtered.
 //! 2. `spot` spreads the light of each line horizontally, by the size of the beam spot, which it also gives.
 //! 3. `cells` averages the light of the lines over cells of the screen, and `halation` spreads it by the kernel of the
@@ -24,7 +24,7 @@ use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
 /// The number of samples of each line of the signal per dot.
 pub const SAMPLES: usize = 4;
 
-const SIGNAL_SHADER: &str = concat!(include_str!("common.wgsl"), include_str!("signal.wgsl"));
+const SIGNAL_SHADER: &str = include_str!("signal.wgsl");
 const SPOT_SHADER: &str = concat!(include_str!("common.wgsl"), include_str!("spot.wgsl"));
 const CELLS_SHADER: &str = include_str!("cells.wgsl");
 const HALATION_SHADER: &str = include_str!("halation.wgsl");
@@ -58,6 +58,8 @@ pub struct Renderer {
     light: [[TextureView; 2]; 2],
     /// Which of [`Self::light`] holds the last frame.
     last: usize,
+    /// The light that the phosphors emit now.
+    emitted: TextureView,
     /// The light of each line after it is spread horizontally.
     lines: TextureView,
     /// The size of the spots that this light comes from, multiplied by it.
@@ -86,7 +88,7 @@ impl Renderer {
         let [width, height] = [width as u32, height as u32];
         let target = || create_target(device, [width * SAMPLES as u32, height]);
         let renderer = Self {
-            signal: Program::new::<SignalUniforms>(device, SIGNAL_SHADER, &[LIGHT_FORMAT; 2]),
+            signal: Program::new::<SignalUniforms>(device, SIGNAL_SHADER, &[LIGHT_FORMAT; 3]),
             spot: Program::new::<SpotUniforms>(device, SPOT_SHADER, &[LIGHT_FORMAT; 2]),
             cells: Program::new::<[f32; 2]>(device, CELLS_SHADER, &[LIGHT_FORMAT]),
             halation: Program::new::<[i32; 2]>(device, HALATION_SHADER, &[LIGHT_FORMAT]),
@@ -101,6 +103,7 @@ impl Renderer {
             next_picture: None,
             light: [[target(), target()], [target(), target()]],
             last: 0,
+            emitted: target(),
             lines: target(),
             spots: target(),
             returned: None,
@@ -162,14 +165,14 @@ impl Renderer {
                 BindingResource::TextureView(last_age),
             ],
         );
-        self.signal.draw(encoder, &bindings, &[light, age]);
+        self.signal.draw(encoder, &bindings, &[light, age, &self.emitted]);
         self.last = next;
 
         let bindings = self.spot.bind(
             &self.device,
             &self.queue,
             &uniforms.spot(),
-            &[BindingResource::TextureView(light), BindingResource::TextureView(age)],
+            &[BindingResource::TextureView(light), BindingResource::TextureView(&self.emitted)],
         );
         self.spot.draw(encoder, &bindings, &[&self.lines, &self.spots]);
 
@@ -285,7 +288,7 @@ impl Halation {
     }
 }
 
-/// The afterglow of the phosphors, laid out as in `common.wgsl`, where a vector of three components takes up the space
+/// The afterglow of the phosphors, laid out as in `signal.wgsl`, where a vector of three components takes up the space
 /// of four.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -316,7 +319,6 @@ pub struct SignalUniforms {
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct SpotUniforms {
-    pub afterglow: AfterglowUniforms,
     pub sigma: f32,
     pub blooming: f32,
     pub padding: [u32; 2],
