@@ -23,11 +23,14 @@
 //! | 08     | 1    | The status that the BIOS of the PC-9801 returned when the sector was read    |
 //! | 0E     | 2    | The size of the data that follows, which can differ from what N calls for    |
 //!
-//! Of the statuses, only those that describe the disk itself are taken into account, as QUASI88 does: A0 for a CRC
-//! error in the ID field, B0 for a CRC error in the data field, E0 for a sector whose ID field cannot be found, which
-//! leaves it out, and F0 for a sector without a data field. 10 means that the data address mark is deleted. A sector
-//! with the status A0 can have data, which Read A Track still reads (µPD765A, 1984 Microcomputer Catalog, p. 6-10). As
-//! a sector has a single status, a CRC error in its data field is not written if its ID field has one.
+//! Of the statuses (PC-9800シリーズ テクニカルデータブック BIOS編, 1992, p. 232), only those that describe the disk
+//! itself are taken into account, as QUASI88 does: A0 for a CRC error in the ID field, B0 for a CRC error in the data
+//! field, E0 for a sector whose ID field cannot be found, which leaves it out, and F0 for a sector without a data
+//! field. 10 means that the data address mark is deleted. C0, for a sector that was not found, and D0, for a bad
+//! cylinder, also concern the disk, but the image has the ID and the data of these sectors, which are read like the
+//! others. A sector with the status A0 can have data, which Read A Track still reads (µPD765A, 1984 Microcomputer
+//! Catalog, p. 6-10). As a sector has a single status, a CRC error in its data field is not written if its ID field has
+//! one.
 //!
 //! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
