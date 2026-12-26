@@ -27,7 +27,9 @@ fn main() -> ExitCode {
         eprintln!("Usage: telnet-bridge <server>[:port] [port]");
         return ExitCode::FAILURE;
     };
-    let has_port = server.contains(':');
+    // An IPv6 address has colons as well, and is in brackets if a port follows it.
+    let has_port =
+        server.rsplit_once(':').is_some_and(|(host, _)| !host.contains(':') || host.ends_with(']'));
     let address = if has_port { server } else { format!("{server}:{TELNET_PORT}") };
     match listen(&address, port) {
         Ok(()) => ExitCode::SUCCESS,
