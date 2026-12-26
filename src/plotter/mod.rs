@@ -221,16 +221,15 @@ impl Wx4671 {
     const STEP_DURATION: Duration = 2 * MILLISECOND;
     /// The time that the pen takes for 0.1 mm while a key of the panel is held, at about 20 mm/s (m&p COMPUTER, p. 43).
     const KEY_STEP_DURATION: Duration = 5 * MILLISECOND;
-    /// The time that the pen takes to go up or down. No document gives it. This value is in the middle of those that
-    /// remain for each movement in published drawings, once the lines are drawn at the speed of the motors:
-    /// - 0.2 s for 360 rays and 7 circles that an HP-85 sent in 20 and 6 minutes with an interface in software, but
-    ///   0.3 s with one in hardware, in 16 min 50 s and 2 min 44 s (MCmicrocomputer 1, September 1981, pp. 60-61). Each
-    ///   code is taken to need the same time in both drawings.
-    /// - 0.4 s for the 15,000 marks that a program in machine language draws in about 4 hours (月刊マイコン, pp. 231 and
-    ///   235).
-    /// - Slightly more than 0.2 s for the self-test, which takes about 4 minutes (m&p COMPUTER, p. 43).
-    /// - Less than 0.2 s for the squares of m&p COMPUTER, which take about 20 minutes (pp. 46-47).
-    const PEN_DURATION: Duration = 250 * MILLISECOND;
+    /// The time that the pen takes to go up or down. No document gives it, but two durations leave 0.2 s for each
+    /// movement, once the lines are drawn at the speed of the motors (プロッタ入門, frame 89):
+    /// - About 1 s for an A of 2.8 mm.
+    /// - About 3 min 50 s for the self-test, which m&p COMPUTER confirms with about 4 minutes (p. 43), whereas frame 48
+    ///   of the book gives 2 min 50 s.
+    ///
+    /// Drawings that computers sent leave between less than 0.2 s (m&p COMPUTER, pp. 46-47) and 0.4 s (月刊マイコン, pp.
+    /// 231 and 235), but how long the computers took is not known.
+    const PEN_DURATION: Duration = 200 * MILLISECOND;
 
     /// The codes that end a command, whichever is used (CHIP, p. 31).
     const TERMINATORS: RangeInclusive<u8> = 0x00..=0x0D;
@@ -1206,6 +1205,13 @@ mod tests {
         plotter.advance(SECOND, b'L', false);
         assert!(!plotter.is_waiting_for_sheet() && !plotter.is_busy() && !plotter.is_alarm_lit());
         assert_eq!([(200, 2535), (200, 2500)], draw_with(&mut plotter, "")[0]);
+    }
+
+    /// An A of 2.8 mm takes about 1 s (プロッタ入門, frame 89).
+    #[test]
+    fn character_duration() {
+        let duration = send(&mut Wx4671::default(), b"PA\n");
+        assert!(duration.abs_diff(SECOND) < SECOND / 20);
     }
 
     /// A drawing of m&p COMPUTER that took about 20 minutes (pp. 46-47): 35 groups of 16 squares inside each other,
