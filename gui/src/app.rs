@@ -8,7 +8,7 @@ use crate::emulator::{Emulator, Medium, SNAPSHOT_EXTENSION, STATE_EXTENSION};
 use crate::expansion::{ExpansionUnit, RamCardChoice};
 use crate::files;
 use crate::graphics;
-use crate::keyboard::HostKeyboard;
+use crate::keyboard::{HostKeyboard, Input};
 use crate::keycaps::Keycaps;
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
 use crate::pcg;
@@ -244,6 +244,7 @@ impl App {
             menu_height: 0.0,
         };
         app.keyboard.set_bindings(settings.key_bindings);
+        app.controllers.bindings = settings.button_bindings.into_iter().collect();
         app.open_files(files);
         app.emulator.restore_disks(settings.disks);
         app
@@ -380,9 +381,12 @@ impl App {
         self.emulator.next_run().filter(|_| self.pending_action.is_none())
     }
 
-    /// Presses or releases a button of the controllers.
+    /// Presses or releases a button of the controllers. The interface keeps the next one that is pressed while the user
+    /// chooses what to bind to a key.
     pub fn set_button(&mut self, button: Button, is_pressed: bool) {
-        if is_pressed {
+        if is_pressed && self.keyboard.is_capturing {
+            self.keyboard.capture(Input::Button(button), true);
+        } else if is_pressed {
             self.controllers.pressed.insert(button);
         } else {
             self.controllers.pressed.remove(&button);
@@ -894,11 +898,12 @@ impl App {
     fn show_layout(&mut self, ui: &mut Ui) {
         egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
             ui.add_space(8.0);
-            self.layout_keycaps.show_bindings(ui, &mut self.keyboard);
+            self.layout_keycaps.show_bindings(ui, &mut self.keyboard, &mut self.controllers);
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
                 ui.add_space(8.0);
                 if ui.button("Reset to defaults").clicked() {
                     self.keyboard.set_bindings([]);
+                    self.controllers.bindings.clear();
                 }
             });
         });
@@ -1280,6 +1285,7 @@ impl App {
             monitor: self.crt.monitor,
             has_keycaps: self.layout.has_keycaps,
             key_bindings: self.keyboard.bindings(),
+            button_bindings: self.controllers.changed_bindings(),
             ..self.emulator.settings()
         }
     }
@@ -1651,6 +1657,7 @@ fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
 mod tests {
     use super::*;
     use crate::expansion::Pc8011Choice;
+    use crate::keyboard::Position;
     use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
@@ -2410,6 +2417,11 @@ mod tests {
         window.run_steps(5);
         assert!(window.state().keyboard.is_connected);
         assert_eq!([0xFF; 2], press(&mut window, Button::DPadRight, false));
+
+        // A button can be released while the user chooses what to bind to a key.
+        assert_eq!([0xFF, 0xBF], press(&mut window, Button::South, true));
+        window.state_mut().keyboard.set_capturing(true);
+        assert_eq!([0xFF; 2], press(&mut window, Button::South, false));
     }
 
     /// The lamp N80SR-BASIC is lit while the machine is powered on in N80SR mode.
@@ -2552,6 +2564,46 @@ mod tests {
             window.state_mut().close_window(SecondaryWindow::KeyboardLayout);
             window.run_steps(1);
         }
+    }
+
+    /// The buttons of the controllers can be bound to the keys of the PC-8001mkIISR. The other machines ignore them.
+    #[test]
+    fn button_bindings() {
+        const SPACE: Position = (9, 6);
+        let press = |window: &mut Harness<App>, button| {
+            window.state_mut().set_button(button, true);
+            window.run_steps(5);
+        };
+        let mut windows = [window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]), mk2sr_window(&[0x76])]; // HALT
+        for window in &mut windows {
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
+            window.run_steps(5);
+            click(window, "Space");
+            press(window, Button::Start);
+        }
+        let [mut pc8001, mut window] = windows;
+        assert!(pc8001.query_by_label_contains("button").is_none());
+        assert!(pc8001.state_mut().settings().button_bindings.is_empty());
+
+        // A button cannot press SHIFT along with the key.
+        click(&mut window, "Invert SHIFT state");
+        press(&mut window, Button::East);
+        window.get_by_label("Press a key to bind it.");
+        click(&mut window, "Invert SHIFT state");
+        window.get_by_label("Press a key or a controller button to bind it.");
+        press(&mut window, Button::East);
+        window.get_by_label("Right face button is bound to RETURN. Rebind it to Space?");
+        click(&mut window, "Yes");
+        click(&mut window, "Bottom face button  \u{d7}");
+        assert!(window.query_by_label_contains("Bottom face button").is_none());
+        for name in ["Space", "Right face button", "Start button"] {
+            window.get_by_label(&format!("{name}  \u{d7}"));
+        }
+        let expected =
+            [(Button::South, None), (Button::East, Some(SPACE)), (Button::Start, Some(SPACE))];
+        assert_eq!(expected.to_vec(), window.state_mut().settings().button_bindings);
+        click(&mut window, "Reset to defaults");
+        assert!(window.state_mut().settings().button_bindings.is_empty());
     }
 
     /// The expansion unit is chosen in the settings, along with what it contains.
