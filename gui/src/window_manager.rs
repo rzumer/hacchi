@@ -276,8 +276,13 @@ impl WindowManager {
                 return;
             }
         }
-        // The frames that are drawn while a window of macOS is resized have to follow its animation.
-        let is_resizing = matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_));
+        // On macOS, the frames that are drawn during a resize have to be synchronized with the Core Animation
+        // transactions that resize the window. winit does not tell when a resize ends, so any other event is taken for
+        // its end. The window also moves while its top or left edge is dragged.
+        let is_resizing = matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::RedrawRequested
+        );
         if cfg!(target_os = "macos") && !is_resizing {
             self.graphics.painter.on_window_resize_state_change(window.id, false);
         }
