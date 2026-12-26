@@ -13,9 +13,10 @@ use std::collections::BTreeMap;
 
 /// Returns the character of Unicode that is nearest to that of a code in the given character set.
 ///
-/// The character set of the PC-8023 is that of the PC-8001: JIS X 0201, which is ASCII with a yen sign in place of
-/// the backslash and katakana from A1h to DFh, with graphic characters around the katakana. The PC-8023A-C has Greek
-/// letters and signs in place of the katakana. The country replaces some of the characters of ASCII.
+/// The PC-8023 has the character set of the PC-8001: ASCII with a yen sign in place of the backslash, the katakana of
+/// JIS X 0201 from A1h to DFh, and graphic characters around them. The PC-8023A-C has Greek letters and signs in place
+/// of the katakana unless it is set for Japan, and dashed lines in place of the kanji. The country replaces some of
+/// the characters of ASCII.
 fn character(character_set: CharacterSet, code: u8) -> Option<char> {
     const BLOCKS: [char; 32] = [
         '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '┼', '┴', '┬',
@@ -25,10 +26,12 @@ fn character(character_set: CharacterSet, code: u8) -> Option<char> {
         '═', '╞', '╪', '╡', '◢', '◣', '◥', '◤', '♠', '♥', '♦', '♣', '●', '○', '╱', '╲', '╳', '円',
         '年', '月', '日', '時', '分', '秒',
     ];
-    // The Greek letters and signs of codes A1h to DFh, of which some are raised and have no character of their own.
-    // That of DBh is a ring with a tail, where NEC's table has a small circle (PC-8023A-C User's Manual, p. 65).
+    // The Greek letters and signs of codes A1h to DFh. The asterisk of A3h and the slash of A5h are raised, but given
+    // as the ordinary ones. The sign of DBh is a ring with a tail, where NEC's table has a small circle (PC-8023A-C
+    // User's Manual, p. 65).
     const GREEK: &str = "≥·*≤/˙↑½↓←→⁺⁽⁾¼∞³γ⁴⁵⁶ερσψΩΓοδκΣανΔβξηθ¹±υπΛ²⊕⁻τ¢ω≈√⁷⁸⁹ιφ≠χ°⁰ζλμ";
-    // The dashed lines of codes F1h to F7h, by the solid ones of the same shapes.
+    // The dashed lines of codes F1h to F7h (PC-8023A-C User's Manual, p. 63). Unicode has no dashed junctions, so
+    // those of F3h to F7h are given as solid ones.
     const DASHES: [char; 7] = ['┄', '┆', '┴', '┬', '┤', '├', '┼'];
     // The hiragana of codes A6h to DDh, in the order of the katakana, with a place for the long vowel mark.
     const HIRAGANA: &str =
@@ -52,7 +55,8 @@ fn character(character_set: CharacterSet, code: u8) -> Option<char> {
     }
 }
 
-/// The width of a sheet in inches. The printer takes paper of up to 10 inches, and prints lines of 8 inches.
+/// The width of a sheet in inches, which is that of a letter sheet, as the default form is 11 inches long. The printer
+/// takes paper of up to 10 inches, and prints lines of 8 inches (PC-8023A-C User's Manual, pp. 2-3).
 const SHEET_WIDTH: f32 = 8.5;
 /// The space drawn between two sheets, in inches, to show the perforations between them.
 const SHEET_GAP: f32 = 0.25;
@@ -109,7 +113,9 @@ pub struct Paper {
     strikes: Vec<Strike>,
     /// The characters, for the text of the document. Columns of images and codes that print a blank are left out.
     marks: Vec<Mark>,
-    /// How far down the first sheet is from where the printer has it, in [`Pc8023::FEED_UNITS_PER_INCH`].
+    /// What is added to the vertical positions of the printer to get those on the paper, in
+    /// [`Pc8023::FEED_UNITS_PER_INCH`]. It is a whole number of sheets, and negative if the paper was torn off after
+    /// the first sheet of the printer.
     offset: i32,
     /// The picture of the paper in strips, by their number from the top of the first sheet.
     bands: BTreeMap<i32, Band>,
@@ -202,7 +208,7 @@ impl Paper {
     /// unless the user scrolls back, so that the head keeps its height and the paper moves up from there.
     pub fn show(&mut self, ui: &mut Ui, form_length: FormLength, head: (u32, i32)) {
         let height = ui.available_height();
-        // The edges of the view would darken the lines that go past them.
+        // By default, egui fades the edges of a scroll area into the background, which would hide part of the lines.
         ui.spacing_mut().scroll.fade.strength = 0.0;
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
@@ -471,7 +477,7 @@ mod tests {
         assert!(pixel(&paper, 61, 91 + 23) < 40);
         assert_eq!(u8::MAX, pixel(&paper, 66, 91));
 
-        // A line of 12 inches further is on the second sheet.
+        // A line 12 inches further down only adds the strip of that inch, and none in between.
         paper.extend(output([mark(Shape::Dots(1), 0, 12 * 144)]));
         assert_eq!(vec![0, 12], paper.bands.keys().copied().collect::<Vec<_>>());
     }

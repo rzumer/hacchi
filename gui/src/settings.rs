@@ -34,7 +34,7 @@ pub struct Settings {
     pub is_aspect_corrected: bool,
     /// The monitor that is emulated, if any, rather than the output of the machine displayed as it is.
     pub monitor: Option<crt::Model>,
-    /// Whether the sound of the machine is left out.
+    /// Whether all sounds are left out, including those of the peripherals.
     pub is_muted: bool,
     /// The volume of the sounds of the printers in percent, which is 0 if they are left out.
     pub printer_volume: u8,

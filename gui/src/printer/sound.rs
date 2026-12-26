@@ -76,11 +76,11 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// The time in which a click fades out, in seconds. The self-test of the Dot Matrix Printer prints a known text,
-    /// which makes it possible to compute the sound of a single strike from the video.
+    /// The time constant of the decay of a click, in seconds. The self-test of the Dot Matrix Printer prints a known
+    /// text, which makes it possible to compute the sound of a single strike from the video.
     const CLICK_FADE: f32 = 0.002;
-    /// The time in which the reverberation of a click fades out, in seconds, and its share of the energy of a strike.
-    /// It fades out in 20 to 38 ms in four videos. Its share is a third in that of the Dot Matrix Printer, and between
+    /// The time constant of the decay of the reverberation of a click, in seconds, and its share of the energy of a
+    /// strike. It is 20 to 38 ms in four videos. Its share is a third in that of the Dot Matrix Printer, and between
     /// a half and three quarters in that of the PC-8023-C, which was filmed from farther away. Without it, the gaps
     /// between the characters would make the sound rougher than it is in both.
     const REVERB_FADE: f32 = 0.03;
@@ -98,8 +98,8 @@ impl Sound {
     /// The number of steps per second of the motor of the paper, one every 3.5 ms as in the firmware of the 8510B. In
     /// the ImageWriter, a long feed has the multiples of 71 Hz, which is a cycle of four steps.
     const PAPER_RATE: f32 = 286.0;
-    /// The frequency at which the case vibrates, in Hz, and how much its vibration is damped. The starts and stops of
-    /// the head are the loudest from 300 to 1000 Hz in the videos.
+    /// The resonant frequency of the case, in Hz, and the inverse of the quality factor of the resonance. The starts
+    /// and stops of the head are the loudest from 300 to 1000 Hz in the videos.
     const CASE_FREQUENCY: f32 = 500.0;
     const CASE_DAMPING: f32 = 1.0;
 
@@ -152,7 +152,8 @@ impl Sound {
         }
     }
 
-    /// Adds the sound that a printer has made since its output was last taken to the samples of the same duration.
+    /// Adds to the given samples the sound that a printer has made since its output was last taken. They have to last
+    /// as long as this output.
     pub fn add(&mut self, printer: &Pc8023, volume: f32, samples: &mut [f32]) {
         let output = printer.output();
         let sample_rate = f64::from(self.sample_rate);

@@ -121,7 +121,8 @@ const DEFAULT_BINDINGS: &[(KeyCode, Position, bool)] = {
         (Escape, (9, 7), false),
         (Tab, TAB, false),
 
-        // The KANA key stays down until it is pressed again, like Caps Lock.
+        // The KANA key stays down until it is pressed again, like Caps Lock. winit reports neither key on macOS, so
+        // KANA is in the menu and on the drawn keyboard there, unless the user binds another key to it.
         (KanaMode, Keyboard::KANA, false),
         (CapsLock, Keyboard::KANA, false),
 
@@ -152,7 +153,7 @@ pub struct HostKeyboard {
     pub is_connected: bool,
     /// Whether the machine has a TAB key, as the PC-8001mkII does.
     pub has_tab: bool,
-    /// The keys of the PC-8001 that are pressed.
+    /// The keys of the host that are pressed and stand for one of the machine, except for KANA.
     pressed: Vec<KeyCode>,
     /// Whether the KANA key is down. It stays in this position until it is pressed again.
     pub is_kana_locked: bool,
@@ -348,14 +349,14 @@ mod tests {
         assert_eq!(None, default_position(KeyCode::F11));
     }
 
-    /// SHIFT remains pressed until none of the keys that require it are.
+    /// Keys that require SHIFT press it while they are held. If the user holds SHIFT, they release it instead.
     #[test]
     fn shifted_keys() {
         let mut host = HostKeyboard::default();
         for (key, is_pressed, expected) in [
             (KeyCode::KeyA, true, &[(2, 1)][..]),
             (KeyCode::ArrowDown, true, &[(2, 1), (8, 1), Keyboard::SHIFT]),
-            // SHIFT turns the key back into the one that it shares, without SHIFT.
+            // The down arrow with SHIFT gives the up arrow, which is the same key without SHIFT.
             (KeyCode::ShiftLeft, true, &[(2, 1), (8, 1)]),
             (KeyCode::ArrowDown, false, &[(2, 1), Keyboard::SHIFT]),
             (KeyCode::ShiftLeft, false, &[(2, 1)]),
