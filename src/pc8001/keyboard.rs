@@ -30,7 +30,8 @@ impl Keyboard {
     ///
     /// The keyboard of the PC-8001mkII is assumed to have the same ones. The schematic that GORRY traced from a real
     /// one has a diode on I rather than on カナ (<https://github.com/gorry/P8MK2KB>), but comes with a warning that it
-    /// was not verified in detail.
+    /// was not verified in detail. The PC-8801mkII also has them on these four keys, as they are meant to be held with
+    /// others (PC-Techknow 8801mkII, 1985, pp. 67 and 316).
     const DIODES: (usize, u8) = (8, 0b1111_0000);
 
     /// Presses or releases the key at the given position in the matrix.

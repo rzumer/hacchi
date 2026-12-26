@@ -29,8 +29,9 @@ use crate::tape::{Mode, Recorder};
 /// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply current
 /// themselves, and are only low when something draws it. The PC-8001mkII has such inputs on the data bus of its CPU as
 /// well (PS, see [`super::mk2`], IC28 and IC31). No measurement on either machine was found to confirm it, but unused
-/// ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>). The PC-8001mkIISR has pull-up
-/// resistors on this bus (TM, see [`super::mk2::sr`], MR24).
+/// ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>). This machine may have pull-up
+/// resistors on this bus though, like the PC-8801mkII (TK2 p. 306, MR13) and the PC-8001mkIISR (TM, see
+/// [`super::mk2::sr`], MR24).
 ///
 /// When a device on the expansion bus drives the data bus at the same time as the board, which working hardware never
 /// does, the result is taken to be the AND of both. A low output wins, as LS-TTL outputs sink more current at a low
@@ -182,8 +183,12 @@ impl Board {
     /// Returns a board that was just powered on, with the given contents in its ROM sockets and in its character
     /// generator.
     ///
-    /// The contents of memory and the state of the output latches that a reset does not clear are unknown on a real
-    /// machine until they are first written to. They start out as zeros here.
+    /// The state of the output latches that a reset does not clear is unknown on a real machine until they are first
+    /// written to. Memory holds a pattern of 00 and FF, which some programs saved on tape still have in the parts that
+    /// they do not use. Both values alternate there by byte or in blocks of 64 bytes, but not in the same way on every
+    /// tape. The main RAM of a PC-8801FH repeats 00 00 FF FF FF FF 00 00
+    /// (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/128>). No dump of the machines emulated here was found, so
+    /// memory and latches start out as zeros.
     pub fn new(
         roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS],
         characters: &[u8; CHARACTER_ROM_SIZE],
@@ -372,8 +377,8 @@ impl Board {
         // The circuit does not distinguish I/O read cycles, since it receives the RD output of the CPU (IRD, pp. 2 and
         // 4) rather than the memory read signal that selects ROMs next to it. The upper half of the address is then
         // either the A or the B register, so I/O reads also get an additional WAIT state if it is lower than 80h. This
-        // follows from the schematic alone: no document mentions it, and no measurement of an I/O cycle on a real
-        // PC-8001 was found.
+        // follows from the schematic and from that of ASCII, which also takes IRD from the RD pin of the CPU (December
+        // 1980, p. 131). No measurement of an I/O cycle on a real PC-8001 was found.
         //
         // The PC-8001mkII inserts one in opcode fetches, but not in other reads from memory, unless DIP switch 2 adds
         // it for the sake of slow ROMs (UM p. 12-3). The durations of a program on a real one confirm this, 54.23 s in
@@ -465,9 +470,13 @@ impl Board {
     /// On the PC-8001, the read signal of the DMA controller only activates RAS for the second bank of RAM (IC36 and
     /// IC19, p. 3). The first bank needs the decoder that receives A14 (IC8), and this one the MREQ output of the CPU
     /// (IC28, p. 2), which has released the bus. Addresses 8000-BFFF are therefore read from C000-FFFF. The schematic
-    /// of ASCII (December 1980, p. 133) has the same circuit, and Akira Kawamata warns that text can only be displayed
-    /// from C000-FFFF (あなたの知らないN-BASICの真実, N-BASICでのVRAMアドレスの移動). ROMs can be read as well, although the book says
-    /// otherwise, since they only need the read signal and the address (IC28 and IC8, p. 4).
+    /// of ASCII (December 1980, p. 133) has the same circuit. Akira Kawamata (あなたの知らないN-BASICの真実,
+    /// N-BASICでのVRAMアドレスの移動) and インターフェース (June 1981, frame 57 at the National Diet Library, read in its
+    /// excerpts) warn that text can only be displayed from C000-FFFF.
+    ///
+    /// ROMs can be read as well, although both say otherwise, since they only need the read signal and the address
+    /// (IC28 and IC8, p. 4). インターフェース gives their WAIT state as the reason, but this signal only goes to the CPU
+    /// (IC9, p. 2), and the READY input of the DMA controller is pulled up (p. 5).
     ///
     /// The PC-8001mkII and the PC-8001mkIISR have a single bank of 64 KB instead, which is read even while software
     /// selects the graphics RAM (see [`super::mk2`]).
@@ -523,10 +532,11 @@ impl Board {
     /// Drives the data bus for an I/O read cycle.
     ///
     /// The signals that go through simple buffers can change during the whole cycle. The registers of chips are read
-    /// once, at the beginning, since their data sheets do not say whether the value can still change before the CPU
-    /// takes it. The effects of the read itself are another matter. The DMA and CRT controllers apply them once it is
-    /// over, in [`Self::end_port_read`], whereas the USART deactivates RxRDY on the leading edge of its RD input (Oki,
-    /// MSM82C51A-2).
+    /// once, at the beginning. The data sheets of the DMA and CRT controllers do not say whether the value can still
+    /// change before the CPU takes it. The status of the USART probably can, as NEC lists the opposite among the
+    /// improvements of the later µPD8251A (1981 Microcomputer Catalog, p. 584). The effects of the read itself are
+    /// another matter. The DMA and CRT controllers apply them once it is over, in [`Self::end_port_read`], whereas the
+    /// USART deactivates RxRDY on the leading edge of its RD input (Oki, MSM82C51A-2).
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
         let address = self.cpu.port();
         let value = match Port::new(address, self.mk2.as_deref()) {
