@@ -62,8 +62,6 @@
 //!   it.
 //! - The FAULT input, which Sense Drive Status reports and which ends a write with EC (1984, p. 6-10), and the output
 //!   that resets the fault.
-//! - The bytes that a real controller goes on reading if the disk stops in the middle of a field, since a
-//!   [`crate::disk::Drive`] stops at once. The command then has no end.
 
 use crate::disk::{Density, TrackByte};
 use execution::{Execution, Output, Stage};
