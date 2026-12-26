@@ -539,8 +539,9 @@ impl Board {
     /// once, at the beginning. The data sheets of the DMA and CRT controllers do not say whether the value can still
     /// change before the CPU takes it. The status of the USART probably can, as NEC lists the opposite among the
     /// improvements of the later µPD8251A (1981 Microcomputer Catalog, p. 584). The effects of the read itself are
-    /// another matter. The DMA and CRT controllers apply them once it is over, in [`Self::end_port_read`], whereas the
-    /// USART deactivates RxRDY on the leading edge of its RD input (Oki, MSM82C51A-2).
+    /// another matter. The keyboard and the DMA and CRT controllers apply them once it is over, in
+    /// [`Self::end_port_read`], whereas the USART deactivates RxRDY on the leading edge of its RD input (Oki,
+    /// MSM82C51A-2).
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
         let address = self.cpu.port();
         let value = match Port::new(address, self.mk2.as_deref()) {
@@ -559,6 +560,7 @@ impl Board {
     fn end_port_read(&mut self, previous: &Outputs) {
         let address = previous.port();
         match Port::new(address, self.mk2.as_deref()) {
+            Port::Keyboard => self.keyboard.end_read(address),
             Port::Crtc => self.crtc.end_read(address),
             Port::Dmac => self.dmac.end_read(address),
             _ => {}

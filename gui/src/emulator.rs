@@ -7,13 +7,14 @@ use crate::disks;
 use crate::drive_sounds::DriveSounds;
 use crate::expansion::{ExpansionChoice, Mk2Choice};
 use crate::files;
+use crate::keyboard::Position;
 use crate::machine::{Machine, PrinterPort};
 use crate::printer::Sound;
 use crate::roms::{Kind, Roms};
 use crate::serial::{Connection, SerialPort};
 use crate::settings::{Model, Peripherals, SavedDisk, Settings, SettingsDraft};
 use hacchi::disk_unit::{self, Pc8031, MAX_DRIVES};
-use hacchi::pc8001::{self, Configuration, Keyboard, Mk2SrConfiguration, CHARACTER_ROM_SIZE};
+use hacchi::pc8001::{self, Configuration, Mk2SrConfiguration, CHARACTER_ROM_SIZE};
 use hacchi::plotter::Wx4671;
 use hacchi::printer;
 use hacchi::serial::Link;
@@ -648,10 +649,10 @@ impl Emulator {
         self.roms.contents(self.configuration()).map(|(_, characters)| characters)
     }
 
-    /// Runs the machine and its peripherals up to the present, with the given state of the keys. Returns whether it has
+    /// Runs the machine and its peripherals up to the present, with the given keys pressed. Returns whether it has
     /// displayed a new frame, or `None` if there is no machine or if it is paused. What the printers have made has to
     /// be taken before the next call, as its sound would be played again.
-    pub fn run(&mut self, keyboard: Keyboard) -> Option<bool> {
+    pub fn run(&mut self, keys: &[Position]) -> Option<bool> {
         if let Some(time) = self.power_on_time {
             let now = Instant::now();
             if now < time {
@@ -668,7 +669,7 @@ impl Emulator {
         }
 
         let machine = self.machine.as_mut()?;
-        *machine.pc8001.keyboard() = keyboard;
+        machine.pc8001.keyboard().set_keys(keys);
         if let Some(pcg) = machine.pc8001.pcg() {
             pcg.set_switch(self.is_pcg_switch_on);
         }
@@ -1033,7 +1034,7 @@ mod tests {
         assert_eq!(Some(SerialRate::Baud9600), machine.serial_rate(SerialPort::Machine));
 
         emulator.is_turbo = true;
-        assert_eq!(Some(true), emulator.run(Keyboard::default()));
+        assert_eq!(Some(true), emulator.run(&[]));
         let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
         // An image that only the other models use does not start the machine again.
         let characters = file(&directory, "font.rom", &[0; CHARACTER_ROM_SIZE]);
@@ -1056,7 +1057,7 @@ mod tests {
         draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud600;
         emulator.apply_settings(&draft);
         emulator.is_turbo = true;
-        assert_eq!(Some(true), emulator.run(Keyboard::default()));
+        assert_eq!(Some(true), emulator.run(&[]));
         let path = directory.path().join("machine.state");
         let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
         std::fs::write(&path, &state).unwrap();
@@ -1114,7 +1115,7 @@ mod tests {
         emulator.open_files([path]);
         assert!(emulator.errors.is_empty());
         emulator.is_turbo = true;
-        assert_eq!(Some(true), emulator.run(Keyboard::default()));
+        assert_eq!(Some(true), emulator.run(&[]));
         let machine = emulator.machine.as_mut().unwrap();
         assert!(machine.pc8001.is_tape_motor_on());
         assert!(machine.printer(PrinterPort::Machine).is_some());
@@ -1140,7 +1141,7 @@ mod tests {
         apply(&mut emulator, &draft);
 
         emulator.is_turbo = true;
-        assert_eq!(Some(true), emulator.run(Keyboard::default()));
+        assert_eq!(Some(true), emulator.run(&[]));
         let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
         let mut other = draft.clone();
         other.peripherals.serial_rates[1] = SerialRate::Baud2400;
@@ -1284,11 +1285,11 @@ mod tests {
 
         emulator.is_pcg_switch_on = true;
         for _ in 0..2 {
-            assert_eq!(Some(true), emulator.run(Keyboard::default()));
+            assert_eq!(Some(true), emulator.run(&[]));
             assert!(emulator.machine.as_mut().unwrap().pc8001.pcg().unwrap().is_switch_on());
             emulator.power_on();
         }
-        emulator.run(Keyboard::default());
+        emulator.run(&[]);
         let path = directory.path().join("machine.state");
         std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
         emulator.is_pcg_switch_on = false;
@@ -1339,7 +1340,7 @@ mod tests {
             |emulator: &Emulator| emulator.machine.as_ref().unwrap().pc8001.is_tape_motor_on();
         emulator.is_turbo = true;
         while !is_motor_on(&emulator) {
-            emulator.run(Keyboard::default());
+            emulator.run(&[]);
         }
 
         let mut draft = emulator.settings_draft();
@@ -1406,13 +1407,13 @@ mod tests {
         emulator.cassette.recorder.set_mode(hacchi::tape::Mode::Play);
         emulator.is_turbo = true;
         while emulator.cassette.recorder.position() == 0 {
-            emulator.run(Keyboard::default());
+            emulator.run(&[]);
         }
 
         let position = emulator.cassette.recorder.position();
         for (is_connected, is_moving) in [(false, false), (true, true)] {
             emulator.peripherals.has_cassette = is_connected;
-            emulator.run(Keyboard::default());
+            emulator.run(&[]);
             assert_eq!(is_moving, emulator.cassette.recorder.position() > position);
         }
     }

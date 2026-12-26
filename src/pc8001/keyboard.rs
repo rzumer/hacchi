@@ -2,11 +2,14 @@
 ///
 /// Every row corresponds to an I/O port, and every key to a bit of it, which is 0 when the key is pressed. Some keys
 /// share a position: both SHIFT keys, and the RETURN keys of the main and of the numeric pads.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Keyboard {
     /// The keys that are pressed in every row, with one bit per column.
     pressed: [u8; Self::ROWS],
+    is_tab_pressed: bool,
+    /// The flip-flop that lets the TAB key pull down the column of I.
+    is_tab_latched: bool,
 }
 
 impl Keyboard {
@@ -22,7 +25,27 @@ impl Keyboard {
     pub const CTRL: (usize, usize) = (8, 7);
     /// The row and the column of the STOP key.
     pub const STOP: (usize, usize) = (9, 0);
+    /// The position that stands for the TAB key of the PC-8001mkII and of the PC-8001mkIISR, which is outside of the
+    /// matrix.
+    ///
+    /// It has the effect of CTRL and I (PC-8001mkII User's Manual, p. 4-5). Gates pull down the columns of these keys
+    /// when their rows are read. That of I depends on a flip-flop, which is set at the end of the first read of its row
+    /// with TAB pressed, and cleared when the key is released (schematic by GORRY, <https://github.com/gorry/P8MK2KB>).
+    /// The text on the same page says that I is only pressed during the first read, but BASIC would never see TAB then,
+    /// since it reads a row until it gets the same value twice (N-BASIC 1089). BASIC reads the row of CTRL first, so it
+    /// would see I without CTRL if the key was pressed between both reads and there was no flip-flop.
+    ///
+    /// No source shows what drives the line that enables the clock of the flip-flop. It is assumed to be the read signal
+    /// of the keyboard, since any access to an address that ends in 3 could set the flip-flop otherwise.
+    ///
+    /// The two machines have the same keyboard: photographs of its board show the same number, TC-824 M-694715, and the
+    /// three chips of this circuit at the same places (<https://electrelic.com/electrelic/node/201> and
+    /// <https://posfie.com/@mucom88/p/VW6Im9D?page=3>). N80SR-BASIC also reads a TAB key at port 0A, which is that of
+    /// the PC-8801mkII. The PORT connector of the PC-8001mkIISR takes its keyboard (マイコンBASICマガジン, March 1985,
+    /// p. 32).
+    pub const TAB: (usize, usize) = (10, 0);
 
+    const I: (usize, usize) = (3, 1);
     const ROWS: usize = 10;
 
     /// The keys that are in series with a diode, which only lets them pull their column down when their row is low:
@@ -34,12 +57,29 @@ impl Keyboard {
     /// others (PC-Techknow 8801mkII, 1985, pp. 67 and 316).
     const DIODES: (usize, u8) = (8, 0b1111_0000);
 
-    /// Presses or releases the key at the given position in the matrix.
+    /// Presses the keys at the given positions, and releases all others.
     ///
     /// # Panics
     ///
-    /// Panics if the position is outside of the matrix.
+    /// Panics if a position is neither in the matrix nor that of the TAB key.
+    pub fn set_keys(&mut self, keys: &[(usize, usize)]) {
+        self.pressed = [0; Self::ROWS];
+        self.is_tab_pressed = false;
+        keys.iter().for_each(|&(row, column)| self.set_key(row, column, true));
+        self.is_tab_latched &= self.is_tab_pressed;
+    }
+
+    /// Presses or releases the key at the given position.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the position is neither in the matrix nor that of the TAB key.
     pub fn set_key(&mut self, row: usize, column: usize, is_pressed: bool) {
+        if (row, column) == Self::TAB {
+            self.is_tab_pressed = is_pressed;
+            self.is_tab_latched &= is_pressed;
+            return;
+        }
         assert!(row < Self::ROWS && column < 8, "invalid keyboard position ({row}, {column})");
         if is_pressed {
             self.pressed[row] |= 1 << column;
@@ -61,14 +101,18 @@ impl Keyboard {
             return 0xFF;
         }
 
-        // The selected row pulls down the columns of all its keys, including those with a diode.
-        let mut low_columns = self.pressed[selected];
+        // A row that is low pulls down the columns of all its keys, including those with a diode, and that of CTRL or I
+        // through the gates of TAB.
+        let mut rows = self.pressed;
+        rows[Self::CTRL.0] |= u8::from(self.is_tab_pressed) << Self::CTRL.1;
+        rows[Self::I.0] |= u8::from(self.is_tab_latched) << Self::I.1;
+        let mut low_columns = rows[selected];
         loop {
             let mut columns = low_columns;
             for (row, pressed) in self.pressed.iter().enumerate() {
                 let diodes = if row == Self::DIODES.0 { Self::DIODES.1 } else { 0 };
                 if pressed & !diodes & low_columns != 0 {
-                    columns |= pressed;
+                    columns |= rows[row];
                 }
             }
             if columns == low_columns {
@@ -77,11 +121,12 @@ impl Keyboard {
             low_columns = columns;
         }
     }
-}
 
-impl Default for Keyboard {
-    fn default() -> Self {
-        Self { pressed: [0; Self::ROWS] }
+    /// Ends the read of a row, which clocks the flip-flop of the TAB key.
+    pub(super) fn end_read(&mut self, address: u8) {
+        if usize::from(address & 0x0F) == Self::I.0 {
+            self.is_tab_latched = self.is_tab_pressed;
+        }
     }
 }
 
@@ -121,6 +166,32 @@ mod tests {
         let keyboard = keyboard(&[Keyboard::SHIFT, (8, 0), (2, 6)]);
         assert_eq!(!0b0100_0000, keyboard.read(2));
         assert_eq!(!0b0100_0001, keyboard.read(8));
+    }
+
+    /// TAB presses CTRL, and I from the second read of its row on, until it is released. Unlike the contact of I, it
+    /// does not connect the column of this key to its row, so A and K do not make C appear. It still reacts when other
+    /// keys pull this row down, so C and K make A appear.
+    #[test]
+    fn tab() {
+        let mut keyboard = Keyboard::default();
+        for _ in 0..2 {
+            keyboard.set_keys(&[Keyboard::TAB]);
+            assert_eq!(!0b1000_0000, keyboard.read(8));
+            assert_eq!(0xFF, keyboard.read(3));
+            // The other rows do not matter.
+            keyboard.end_read(8);
+            assert_eq!(0xFF, keyboard.read(3));
+            keyboard.end_read(3);
+            keyboard.set_keys(&[Keyboard::TAB]);
+            assert_eq!(!0b0010, keyboard.read(3));
+            keyboard.set_keys(&[Keyboard::TAB, (2, 1), (3, 3)]);
+            assert_eq!([!0b0010, !0b1010], [2, 3].map(|row| keyboard.read(row)));
+            keyboard.set_keys(&[Keyboard::TAB, (2, 3), (3, 3)]);
+            assert_eq!([!0b1010; 2], [2, 3].map(|row| keyboard.read(row)));
+            keyboard.end_read(3);
+            keyboard.set_keys(&[]);
+            assert_eq!([0xFF; 2], [3, 8].map(|row| keyboard.read(row)));
+        }
     }
 
     /// The diode still conducts once another key pulls its row down: H does so through HOME, which is in its column,
