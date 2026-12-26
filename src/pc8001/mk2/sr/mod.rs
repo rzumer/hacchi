@@ -5,7 +5,7 @@
 //!
 //! No schematic of the whole machine was found. Its behavior comes from these sources:
 //! - ROM: the ROMs of the machine. The addresses are those of N80SR-BASIC 1.0 unless noted.
-//! - QR: NEC's reference card, which a photograph shows (<https://hachibitto.com/jvcc/view_model.php?id=78>).
+//! - QR: NEC's reference card, which a photograph shows (<https://hachibitto.com/jvcc/makers/view_model.php?id=78>).
 //! - TM: PC-8801mkIISR テクニカルマップ 2 (今野博晴 and 平間勝, 秀和システムトレーディング, 1985), whose appendix has the
 //!   schematic of the PC-8001mkIISR. Only a photograph of its sheet with the CPU was available.
 //! - MM: 月刊マイコン, March 1985, pp. 231 to 237.
@@ -58,12 +58,13 @@
 //! - The cassette interface only has the rate of 600 baud (see [`crate::pc8001::serial`]).
 //! - There is a single slot.
 //! - The PORT connector takes the place of the general-purpose one, although MM (p. 237) and PiO (p. 36) still list a
-//!   general-purpose interface. It is for a joystick (leaflet on the same page as QR), which presses keys of the
-//!   keyboard (I/O, September 1986, pp. 164 and 165).
+//!   general-purpose interface. It has the lines of the keyboard, for a joystick that presses keys (leaflet on the same
+//!   page as QR; I/O, September 1986, pp. 164 and 165) or the keyboard of the PC-8801mkII (マイコンBASICマガジン, March
+//!   1985, p. 32).
 //!
 //! The following is not emulated:
-//! - Port 0A, where N80SR-BASIC reads TAB, HELP and other keys that the keyboard of the PC-8001 does not have (ROM
-//!   0891). They always read as released.
+//! - The PORT connector. N80SR-BASIC reads TAB, HELP and other keys of the keyboard of the PC-8801mkII at port 0A (ROM
+//!   0891), which always read as released.
 //! - The second level of the kanji ROM.
 //! - DIP switch 4, which chooses between the signals of the two slots of the PC-8001mkII for the only one here (QR).
 //!
@@ -157,7 +158,7 @@ pub struct Configuration {
     /// Whether accesses to 0000-7FFF have a WAIT state, for slow RAM cards. This is DIP switch 3.
     pub has_memory_wait: bool,
     /// Whether the graphics slow down the CPU as on the PC-8001mkII, except in N80SR mode and while the ALU is on. This
-    /// is DIP switch 5.
+    /// is the standard mode of DIP switch 5 (QR).
     pub has_standard_speed: bool,
     /// The RAM card in the slot, if any. A PC-8012-02 must not be in bank 0, which the machine has.
     pub ram_card: Option<RamCard>,
