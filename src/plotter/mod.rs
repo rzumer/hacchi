@@ -122,7 +122,7 @@ enum Phase {
     WaitingForSheet,
 }
 
-/// What terminates a command and lights the ALARM lamp: a wrong command, wrong parameters, or a pen that would leave
+/// What terminates a command and lights the ALARM lamp: a wrong code, a missing parameter, or a pen that would leave
 /// the plotting area.
 ///
 /// The plotter still carries out the next commands, and the lamp stays lit until H turns it off (プロッタ入門, frame 49).
@@ -144,9 +144,10 @@ pub struct Wx4671 {
     phase: Phase,
     /// The key of the panel that is held, if any.
     key: Option<PositionKey>,
-    /// The command that is being received. The plotter also carries out a command once its memory is full (CHIP, pp.
-    /// 31-32), but the size of this memory is not known, so that a command can have any length here.
-    command: Vec<u8>,
+    /// The command that is being received, or `None` after a wrong code, as the plotter ignores the rest of the command
+    /// (プロッタ入門, frame 49). It also carries out a command once its memory is full (CHIP, pp. 31-32), but the size of
+    /// this memory is not known, so that a command can have any length here.
+    command: Option<Vec<u8>>,
     /// The last code that was read.
     last_code: u8,
     /// The movements of the pen that remain for the last command.
@@ -181,7 +182,7 @@ impl Default for Wx4671 {
             is_busy: false,
             phase: Phase::Ready,
             key: None,
-            command: vec![],
+            command: Some(vec![]),
             last_code: 0,
             operations: VecDeque::new(),
             drawn: vec![],
@@ -406,9 +407,18 @@ impl Wx4671 {
     fn read(&mut self, code: u8) -> Result<(), Alarm> {
         let last_code = std::mem::replace(&mut self.last_code, code);
         match (self.mode, Self::TERMINATORS.contains(&code)) {
-            (Mode::Plotter, false) => self.command.push(code),
+            (Mode::Plotter, false) => {
+                if let Some(command) = &mut self.command {
+                    if !Self::accepts(command, code) {
+                        self.command = None;
+                        return Err(Alarm);
+                    }
+                    command.push(code);
+                }
+            }
             (Mode::Plotter, true) => {
-                if let Some((letter, text)) = std::mem::take(&mut self.command).split_first() {
+                let command = self.command.replace(vec![]).unwrap_or_default();
+                if let Some((letter, text)) = command.split_first() {
                     self.execute(*letter, text)?;
                 }
             }
@@ -456,6 +466,33 @@ impl Wx4671 {
         self.travel_to(Point { x, y })
     }
 
+    /// Returns whether a code can follow the given ones in a command. Apart from the text of P, what follows the letter
+    /// is a series of numbers with commas in between (Interface Age, figure 6, p. 60).
+    ///
+    /// The numbers have up to 4 digits after their leading zeros. They can have a sign, but only I and R take negative
+    /// ones. The plotter ignores the spaces around them, and also a decimal point, so that 150.0 is 1500 (プロッタ入門,
+    /// frame 33).
+    fn accepts(command: &[u8], code: u8) -> bool {
+        let Some((letter, text)) = command.split_first() else {
+            return b"DIMRLBXHSQPN".contains(&code);
+        };
+        let number = text.rsplit(|code| *code == b',').next().unwrap_or(text).trim_ascii_start();
+        let digits = number.iter().filter(|code| code.is_ascii_digit());
+        match code {
+            _ if *letter == b'P' => true,
+            b' ' | b'.' => true,
+            _ if *letter == b'H' => false,
+            b'0'..=b'9' => {
+                let significant_digits = digits.skip_while(|digit| **digit == b'0').count();
+                significant_digits < 4 && !number.ends_with(b" ")
+            }
+            b',' => digits.count() > 0,
+            b'+' => number.is_empty(),
+            b'-' => number.is_empty() && matches!(letter, b'I' | b'R'),
+            _ => false,
+        }
+    }
+
     /// Carries out a command, given its letter and what follows it. The commands are in m&p COMPUTER (pp. 45-46), and
     /// what they do without parameters in 月刊マイコン (p. 229).
     fn execute(&mut self, letter: u8, text: &[u8]) -> Result<(), Alarm> {
@@ -466,14 +503,21 @@ impl Wx4671 {
             return self.print(text.iter().filter_map(|code| font::character(*code)));
         }
 
-        let parameters = Self::parameters(text)?;
+        // The format of the numbers was checked when they were received, but the last one can be missing.
+        let text = String::from_utf8_lossy(text).replace('.', "");
+        let parameters = if text.trim().is_empty() {
+            vec![]
+        } else {
+            let numbers = text.split(',').map(|number| number.trim().parse::<i32>());
+            numbers.collect::<Result<_, _>>().map_err(|_| Alarm)?
+        };
         match (letter, &parameters[..]) {
             (b'D' | b'I' | b'M' | b'R', []) => self.follow(letter, &[0, 0])?,
             (b'D' | b'I' | b'M' | b'R', coordinates) => self.follow(letter, coordinates)?,
             (b'L', []) => self.is_dashed = true,
             (b'L', [line @ 0..=1]) => self.is_dashed = *line == 1,
             (b'B', [length @ 1..=127]) => self.dash_length = *length,
-            (b'X', [axis @ 0..=1, interval, count]) if *interval >= 0 && *count >= 0 => {
+            (b'X', [axis @ 0..=1, interval, count]) => {
                 self.draw_axis(*axis == 1, *interval, *count)?;
             }
             (b'H', []) => {
@@ -486,32 +530,12 @@ impl Wx4671 {
             (b'Q', [rotation @ 0..=3]) => self.rotation = *rotation,
             (b'N', []) => self.draw_mark(2)?,
             (b'N', [mark @ 1..=6]) => self.draw_mark(*mark)?,
+            // Other values do not light the ALARM lamp. N draws nothing from 7 on, but what B, S and Q do is not
+            // specified (プロッタ入門, frame 49). They have no effect here.
+            (b'L' | b'B' | b'S' | b'Q' | b'N', [_]) | (b'X', [_, _, _]) => {}
             _ => return Err(Alarm),
         }
         Ok(())
-    }
-
-    /// Returns the parameters in the given text, which are whole numbers of up to 4 digits with commas in between
-    /// (Interface Age, figure 6, p. 60).
-    ///
-    /// There may be spaces around them. The subroutines of the maker send the numbers as BASIC writes them, after a
-    /// space (CBM/PET News, p. 19), and a program for the TRS-80 leaves one on both sides (TRS-80 User Club München,
-    /// Clubzeitung 25, p. 36).
-    fn parameters(text: &[u8]) -> Result<Vec<i32>, Alarm> {
-        if text.trim_ascii().is_empty() {
-            return Ok(vec![]);
-        }
-        let parameter = |text: &[u8]| {
-            let text = text.trim_ascii();
-            let digits = text.strip_prefix(b"-").unwrap_or(text);
-            if !(1..=4).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
-                return Err(Alarm);
-            }
-            let number =
-                digits.iter().fold(0, |number, digit| number * 10 + i32::from(digit - b'0'));
-            Ok(if digits.len() < text.len() { -number } else { number })
-        };
-        text.split(|byte| *byte == b',').map(parameter).collect()
     }
 
     /// Goes through the given points: D and I draw lines, M and R move with the pen up, and the coordinates of I and R
@@ -746,10 +770,10 @@ mod tests {
         plotter.advance(0, b'H', false);
         assert!(plotter.is_busy() && !plotter.is_acknowledging());
         plotter.advance(Wx4671::READ_DURATION - 1, b'D', true);
-        assert!(plotter.is_busy() && plotter.command.is_empty());
+        assert!(plotter.is_busy() && plotter.command == Some(vec![]));
         plotter.advance(1, 0, true);
         assert!(!plotter.is_busy() && plotter.is_acknowledging());
-        assert_eq!(b"D", &plotter.command[..]);
+        assert_eq!(Some(b"D".to_vec()), plotter.command);
 
         plotter.advance(Wx4671::ACK_DURATION - 1, 0, true);
         assert!(plotter.is_acknowledging());
@@ -766,7 +790,7 @@ mod tests {
         }
         plotter.advance(MILLISECOND, 0, false);
         assert!(!plotter.is_busy());
-        assert_eq!(b"D", &plotter.command[..]);
+        assert_eq!(Some(b"D".to_vec()), plotter.command);
     }
 
     /// The plotter acknowledges the end of a command before the pen moves. It takes the next code during the movement,
@@ -784,11 +808,11 @@ mod tests {
         plotter.advance(Wx4671::ACK_DURATION + Wx4671::PEN_DURATION, b'M', true);
         plotter.advance(0, b'M', false);
         plotter.advance(SECOND, b'H', false);
-        assert!(plotter.is_busy() && plotter.command.is_empty());
+        assert!(plotter.is_busy() && plotter.command == Some(vec![]));
         assert_eq!(Point { x: 500, y: 0 }, plotter.pen_position());
         plotter.advance(Wx4671::READ_DURATION, b'D', false);
         assert!(!plotter.is_busy());
-        assert_eq!(b"H", &plotter.command[..]);
+        assert_eq!(Some(b"H".to_vec()), plotter.command);
     }
 
     /// The movements of the pen for a command take the time to go down, and 1 s for 50 mm on the longest axis.
@@ -951,40 +975,56 @@ mod tests {
         }
     }
 
+    /// Numbers can have a sign, leading zeros and spaces around them. A decimal point is ignored.
     #[test]
-    fn wrong_commands() {
+    fn numbers() {
+        for command in ["D+150,+20", "D 00150 , 0020 ", "D15.0,2.0", "D150., 20."] {
+            assert_eq!(path(&[(0, 0), (150, 20)]), draw(&[command]), "{command}");
+        }
+        assert_eq!(path(&[(500, 500), (350, 520)]), draw(&["M500,500", "I-0150,+00020"]));
+    }
+
+    /// Values out of range have no effect, and do not light the ALARM lamp.
+    #[test]
+    fn values_out_of_range() {
+        let (mut plotter, mut other) = (Wx4671::default(), Wx4671::default());
+        for command in ["L2", "B0", "B128", "X2,100,1", "S16", "Q4", "N0", "N7"] {
+            assert!(draw_with(&mut plotter, command).is_empty(), "{command}");
+        }
+        assert!(!plotter.is_alarm_lit());
+        for command in ["PA", "D500,0", "L1", "D0,0"] {
+            assert_eq!(draw_with(&mut other, command), draw_with(&mut plotter, command));
+        }
+    }
+
+    /// The ALARM lamp lights as soon as the plotter reads a code that does not fit the format of the command, here the
+    /// last one of each. It then ignores the rest of the command, but carries out the next one.
+    #[test]
+    fn wrong_codes() {
         let commands = [
-            "A",
-            " D",
-            "d100,100",
-            "L2",
-            "B",
-            "B0",
-            "B128",
-            "S16",
-            "Q4",
-            "N0",
-            "N7",
-            "X",
-            "X1,100",
-            "X2,100,1",
-            "X1,-100,1",
-            "H0",
-            "P",
-            "D100",
-            "D100,",
-            "D100,1.5",
-            "D10000,0",
-            "D1 0,0",
-            "D+1,0",
-            "D--1,0",
-            "D-,0",
+            "A", " ", "d", "D:", "D,", "D-", "D+,", "I--", "D1 0", "D1-", "D12345", "D+012345",
+            "I-12345", "H0", "S-", "X1,-", "D100,0H",
         ];
         for command in commands {
             let mut plotter = Wx4671::default();
-            draw_with(&mut plotter, "M500,500");
-            assert!(!plotter.is_alarm_lit());
-            assert!(draw_with(&mut plotter, command).is_empty(), "{command}");
+            let (last, codes) = command.as_bytes().split_last().unwrap();
+            send(&mut plotter, codes);
+            assert!(!plotter.is_alarm_lit(), "{command}");
+            send(&mut plotter, &[*last]);
+            assert!(plotter.is_alarm_lit(), "{command}");
+            assert!(draw_with(&mut plotter, "D100,0").is_empty(), "{command}");
+            assert_eq!(1, draw_with(&mut plotter, "D100,0").len(), "{command}");
+        }
+    }
+
+    /// The ALARM lamp lights at the terminator if parameters are missing.
+    #[test]
+    fn missing_parameters() {
+        for command in ["B", "X", "X1,100", "P", "D100", "D100,", "I-", "S3,"] {
+            let mut plotter = Wx4671::default();
+            send(&mut plotter, command.as_bytes());
+            assert!(!plotter.is_alarm_lit(), "{command}");
+            assert!(draw_with(&mut plotter, "").is_empty(), "{command}");
             assert!(plotter.is_alarm_lit(), "{command}");
         }
     }
@@ -1009,7 +1049,7 @@ mod tests {
         assert!(!plotter.is_alarm_lit());
         assert_eq!(path(&[(0, 0), (100, 0)]), draw_with(&mut plotter, "D100,0"));
 
-        assert_eq!(path(&[(100, 100), (50, 0)]), draw(&["M100,100", "D0,-100"]));
+        assert_eq!(path(&[(100, 100), (50, 0)]), draw(&["M100,100", "I-100,-200"]));
         assert_eq!(path(&[(0, 0), (0, 2600)]), draw(&["D0,2601"]));
     }
 
