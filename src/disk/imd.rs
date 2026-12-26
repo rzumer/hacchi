@@ -99,6 +99,11 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     let mut disk = Disk::unformatted(0);
     while reader.position < image.len() {
         let [mode, cylinder, head, count, size] = reader.bytes(5)?.try_into().expect("5 bytes");
+        // With its full analysis, ImageDisk writes a record in mode 0 without sectors for a track on which it finds no
+        // ID field (`write_null` in `IMD.C`, version 1.20). The track is left unformatted.
+        if count == 0 {
+            continue;
+        }
         let density = match mode {
             1 | 2 => Density::Fm,
             4 | 5 => Density::Mfm,

@@ -776,7 +776,7 @@ fn imd_image(tracks: &[&[u8]]) -> Vec<u8> {
 }
 
 /// An IMD image gives each track its density and its sectors, with their IDs from the maps of the record, deleted
-/// marks, data errors and data that could not be read.
+/// marks, data errors and data that could not be read. A track without sectors is unformatted.
 #[test]
 fn imd_tracks() {
     let data: Vec<u8> = (0..=255).collect();
@@ -790,8 +790,9 @@ fn imd_tracks() {
         &[5], &data,                  // data with an error
     ]
     .concat();
+    let no_sectors = [0, 1, 0, 0, 0]; // 500 kbit/s FM, cylinder 1, head 0, as for a track without an ID field
     let fm = [1, 1, 1, 1, 0, 1, 0]; // 300 kbit/s FM, cylinder 1, head 1, a sector of 128 bytes that could not be read
-    let disk = imd::read(&imd_image(&[&mfm, &fm])).unwrap();
+    let disk = imd::read(&imd_image(&[&mfm, &no_sectors, &fm])).unwrap();
 
     let track = disk.track(0, 0).unwrap();
     assert_eq!(Density::Mfm, track.density);
