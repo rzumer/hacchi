@@ -3,7 +3,7 @@
 //! The format describes a tape as a sequence of areas, which are data, tones without data, and silence. Its unit of
 //! time is 1/4800 s, which is half a period of the tone of 2400 Hz.
 
-use super::{Area, Tape};
+use super::{Area, InputCircuit, Tape};
 use crate::bytes;
 use std::fmt;
 
@@ -108,8 +108,8 @@ impl Tape {
         Ok(Self::from_areas(&areas))
     }
 
-    /// Writes the tape as a T88 image.
-    pub fn to_t88(&self) -> Vec<u8> {
+    /// Writes the tape as a T88 image, with the bytes that a computer with the given circuit receives.
+    pub fn to_t88(&self, circuit: InputCircuit) -> Vec<u8> {
         let mut image = HEADER.to_vec();
         let mut tag = |id: u16, data: &[u8]| {
             image.extend(id.to_le_bytes());
@@ -119,7 +119,7 @@ impl Tape {
         tag(VERSION, &0x0100u16.to_le_bytes());
 
         let mut time = 0u32;
-        for area in self.areas() {
+        for area in self.areas(circuit) {
             let ticks = area.ticks() as u32;
             let times = [time.to_le_bytes(), ticks.to_le_bytes()].concat();
             match area {
@@ -172,8 +172,8 @@ mod tests {
     /// A tape that is written to a T88 image and read back has the same areas.
     #[test]
     fn t88() {
-        let image = Tape::from_areas(&areas()).to_t88();
-        assert_same_areas(&areas(), &Tape::from_t88(&image).unwrap().areas());
+        let image = Tape::from_areas(&areas()).to_t88(InputCircuit::PC8001);
+        assert_same_areas(&areas(), &Tape::from_t88(&image).unwrap().areas(InputCircuit::PC8001));
 
         // The example of the specification: "ABCDEF" after 5 s, at 1200 baud.
         let example = [
@@ -190,8 +190,8 @@ mod tests {
         let tape = Tape::from_areas(&expected);
         assert_eq!(Ok(&tape), Tape::from_t88(&example).as_ref());
         // Its data is too short for its rate to be found, but its signal is kept.
-        assert_eq!(Ok(&tape), Tape::from_t88(&tape.to_t88()).as_ref());
-        assert!(tape.to_cmt().is_empty());
+        assert_eq!(Ok(&tape), Tape::from_t88(&tape.to_t88(InputCircuit::PC8001)).as_ref());
+        assert!(tape.to_cmt(InputCircuit::PC8001).is_empty());
     }
 
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes.
@@ -201,15 +201,15 @@ mod tests {
 
         let areas = [Area::Blank(20 * MINUTE), Area::Space(400), Area::Blank(30 * MINUTE)];
         let tape = Tape::from_areas(&areas);
-        assert_same_areas(&areas, &tape.areas());
-        let tape = Tape::from_t88(&tape.to_t88()).unwrap();
+        assert_same_areas(&areas, &tape.areas(InputCircuit::PC8001));
+        let tape = Tape::from_t88(&tape.to_t88(InputCircuit::PC8001)).unwrap();
         assert_eq!(20 * 60 * u64::from(Tape::RATE), tape.intervals()[0]);
     }
 
     #[test]
     fn t88_errors() {
         assert_eq!(Err(T88Error::Header), Tape::from_t88(b"PC-8801 Tape Image"));
-        let image = Tape::from_areas(&areas()).to_t88();
+        let image = Tape::from_areas(&areas()).to_t88(InputCircuit::PC8001);
         assert_eq!(Err(T88Error::Truncated), Tape::from_t88(&image[..image.len() - 1]));
         // Data with parity.
         let mut image = image;

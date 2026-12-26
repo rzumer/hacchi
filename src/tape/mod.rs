@@ -17,8 +17,10 @@ mod csw;
 mod t88;
 mod wav;
 
+use crate::pc8001::RESET_DURATION;
 pub use csw::CswError;
 use std::fmt;
+use std::ops::Range;
 pub use t88::T88Error;
 pub use wav::{InputCircuit, WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
 
@@ -175,118 +177,164 @@ impl Tape {
 
     /// Splits the signal into areas, which are runs of bytes, of either tone, and of silence.
     ///
-    /// The signal is read as the PC-8001 does (schematic, p. 7). It measures the interval between two changes with a
-    /// counter that has 16 periods per tick (IC77). An interval of less than 24 periods is a 1, and a longer one is a
-    /// 0. The receive clock of the 8251 is derived from this counter, with a cycle every 8 periods at 600 baud, so it
-    /// follows the speed of the tape. An interval of 64 periods or more, which is twice that of a 0, is taken for
-    /// silence here, while the machine receives a 0.
+    /// The signal is read as the computer with the given circuit does (see [`crate::pc8001`]). It measures the interval
+    /// between two changes with a counter that has 16 periods per tick (IC77). The receive clock of the 8251 is derived
+    /// from this counter, so it follows the speed of the tape.
     ///
     /// Both rates have the same tones, so nothing but the bytes tells them apart. Those at 1200 baud soon lack a stop
     /// bit when they are read at 600 baud, and the other way around. A series of bytes is therefore at 1200 baud if it
     /// goes on for longer at this rate. If it is too short to be sure of that, its tones are returned instead, which
     /// describe its signal as well.
-    fn areas(&self) -> Vec<Area> {
+    fn areas(&self, circuit: InputCircuit) -> Vec<Area> {
         const COUNTER_PERIOD: u64 = Tape::TICK / 16;
-        const BIT_CLOCKS: usize = 2 * Tape::BIT_TICKS;
-        const FAST_BIT_CLOCKS: usize = 2 * Tape::FAST_BIT_TICKS;
         /// The shortest series of bytes that is taken for data at 1200 baud, as noise can look like a few bytes. The
         /// shortest one in the images of six tapes of the PC-8801 has 9 bytes, noise aside.
         const MIN_FAST_BYTES: usize = 8;
 
-        // The tone during each cycle of the receive clock, if there is one, and whether the 8251 receives a 1 then. The
-        // length of an interval is only known at its end, so the 8251 receives its data during the next one.
-        let (mut tones, mut data) = (vec![], vec![]);
         let mut time = 0;
-        let mut is_last_mark = true;
-        for interval in &self.intervals {
-            let start = time / COUNTER_PERIOD;
+        let count_periods = |interval: &u64| {
+            let start = (time + RESET_DURATION) / COUNTER_PERIOD;
             time += interval;
-            let count = time / COUNTER_PERIOD - start;
-            let tone = match count {
-                0..24 => Some(true),
-                24..64 => Some(false),
-                _ => None,
-            };
-            // The clock rises in the middle of its cycles.
-            let cycles = (count as usize + 4) / 8;
-            tones.extend(std::iter::repeat_n(tone, cycles));
-            data.extend(std::iter::repeat_n(is_last_mark, cycles));
-            is_last_mark = tone == Some(true);
-        }
+            (time / COUNTER_PERIOD).saturating_sub(start)
+        };
+        let lengths: Vec<u64> = self.intervals.iter().map(count_periods).collect();
 
+        let mut slow = receive(&lengths, Self::BIT_TICKS, |length| circuit.clocks(length));
+        // Only the PC-8001mkII receives data at 1200 baud, with a clock that is twice as fast.
+        let mut fast = receive(&lengths, Self::FAST_BIT_TICKS, |length| {
+            InputCircuit::PC8001_MK2.clocks(2 * length)
+        });
+        fast.retain(|fast| {
+            // The last byte does not count, as it can be made of the end of one at 600 baud and of the tone after it.
+            let length = fast.last_start - fast.range.start;
+            overlapping(&slow, &fast.range).all(|slow| slow.range.len() < length)
+        });
+        slow.retain(|slow| overlapping(&fast, &slow.range).next().is_none());
+        fast.retain(|fast| fast.bytes.len() >= MIN_FAST_BYTES);
+
+        let slow = slow.into_iter().map(|slow| (slow.range, Area::Data(slow.bytes)));
+        let fast = fast.into_iter().map(|fast| (fast.range, Area::FastData(fast.bytes)));
+        let mut data: Vec<_> = slow.chain(fast).collect();
+        data.sort_unstable_by_key(|(range, _)| range.start);
+
+        // Anything else is a tone or silence, which lasts for as long as it does not change. The receive clock at 600
+        // baud has two cycles per tick.
+        let tones = |lengths: &[u64]| -> Vec<Area> {
+            let clocks = lengths.iter().flat_map(|length| {
+                let (last, new) = circuit.clocks(*length);
+                std::iter::repeat_n(tone(*length), last + new)
+            });
+            let clocks: Vec<_> = clocks.collect();
+            let runs = clocks.chunk_by(|tone, next| tone == next).map(|run| {
+                let ticks = run.len().div_ceil(2) as u32;
+                match run[0] {
+                    None => Area::Blank(ticks),
+                    Some(false) => Area::Space(ticks),
+                    Some(true) => Area::Mark(ticks),
+                }
+            });
+            runs.collect()
+        };
         let mut areas = vec![];
         let mut position = 0;
-        // Bytes are only read from this position on. It is past the first cycle and past each series of unknown rate.
-        let mut data_start = 1;
-        while position < tones.len() {
-            let tone = tones[position];
-            // A byte begins with a start bit once a 1 is received. This is still the case after silence that follows the
-            // tone of a 1.
-            let is_start = position >= data_start
-                && tone == Some(false)
-                && (data[position - 1] || data[position]);
-            // The rate does not change in the middle of a series of bytes.
-            if is_start && !matches!(areas.last(), Some(Area::Data(_))) {
-                let (bytes, end) = read_series(&tones, &data, position, BIT_CLOCKS);
-                let (fast_bytes, fast_end) = read_series(&tones, &data, position, FAST_BIT_CLOCKS);
-                // The last byte does not count, as it can be made of the end of one at 600 baud and of the tone after
-                // it.
-                if fast_end > end + 11 * FAST_BIT_CLOCKS {
-                    if fast_bytes.len() >= MIN_FAST_BYTES {
-                        areas.push(Area::FastData(fast_bytes));
-                        position = fast_end;
-                        continue;
-                    }
-                    data_start = fast_end;
-                } else if !bytes.is_empty() {
-                    areas.push(Area::Data(bytes));
-                    position = end;
-                    continue;
-                }
-            }
-
-            // Anything else is a tone or silence, which lasts for as long as it does not change.
-            let length = tones[position..].iter().take_while(|other| **other == tone).count();
-            let ticks = length.div_ceil(2) as u32;
-            areas.push(match tone {
-                None => Area::Blank(ticks),
-                Some(false) => Area::Space(ticks),
-                Some(true) => Area::Mark(ticks),
-            });
-            position += length;
+        for (range, area) in data {
+            areas.extend(tones(&lengths[position..range.start]));
+            areas.push(area);
+            position = range.end;
         }
+        areas.extend(tones(&lengths[position..]));
 
         areas
     }
 }
 
-/// Reads the bytes that follow each other from a start bit, given the tone and the data that the 8251 receives during
-/// each cycle of a clock, and the number of cycles in a bit. Returns the bytes and the position of their end.
-fn read_series(
-    tones: &[Option<bool>],
-    data: &[bool],
-    mut position: usize,
-    bit_clocks: usize,
-) -> (Vec<u8>, usize) {
-    let mut bytes = vec![];
-    while tones.get(position) == Some(&Some(false)) {
-        // Each bit is read in its middle, and the first stop bit must be a 1.
-        let delay = data[position..].iter().take_while(|is_mark| **is_mark).count();
-        let middle = |bit: usize| position + delay + bit * bit_clocks + bit_clocks / 2;
-        let is_mark = |bit: usize| data.get(middle(bit)) == Some(&true);
-        if is_mark(0) || !is_mark(9) {
-            break;
+/// Returns the tone of an interval, given its length in periods of the counter. One of less than 24 periods is a 1, and
+/// a longer one is a 0. One of 64 periods or more, which is twice that of a 0, is taken for silence here, while the
+/// machine receives a 0.
+fn tone(length: u64) -> Option<bool> {
+    match length {
+        0..24 => Some(true),
+        24..64 => Some(false),
+        _ => None,
+    }
+}
+
+/// Bytes that follow each other on a tape.
+struct Series {
+    bytes: Vec<u8>,
+    /// The intervals that they are made of.
+    range: Range<usize>,
+    /// The first interval of the last byte.
+    last_start: usize,
+}
+
+/// Returns the bytes that the 8251 receives, given the lengths of the intervals in periods of the counter, the number
+/// of ticks in a bit, and the clocks that an interval gives, as in [`InputCircuit::clocks`].
+///
+/// A byte without a stop bit is left out, and the 8251 goes on from the middle of that bit. So is a byte that does not
+/// begin with a change from 1 to 0, such as those that a tone of 1200 Hz gives.
+fn receive(
+    lengths: &[u64],
+    bit_ticks: usize,
+    clocks: impl Fn(u64) -> (usize, usize),
+) -> Vec<Series> {
+    // The interval whose tone is the data of the 8251, at each of its clocks.
+    let mut samples = lengths.windows(2).enumerate().flat_map(|(index, pair)| {
+        let (last, new) = clocks(pair[1]);
+        std::iter::repeat_n(index, last).chain(std::iter::repeat_n(index + 1, new))
+    });
+    let is_mark = |index: usize| tone(lengths[index]) == Some(true);
+
+    let mut all: Vec<Series> = vec![];
+    let mut was_mark = true;
+    while let Some(start) = samples.next() {
+        let has_start = std::mem::replace(&mut was_mark, is_mark(start));
+        if was_mark {
+            continue;
         }
-        bytes.push((0..8).fold(0, |byte, bit| byte | u8::from(is_mark(bit + 1)) << bit));
-        // The next start bit can come a little before or after the end of the second stop bit.
-        let mut stop_bits = tones.iter().skip(middle(9)).take(2 * bit_clocks);
-        position = match stop_bits.position(|tone| *tone != Some(true)) {
-            Some(length) => middle(9) + length,
-            None => position + 11 * bit_clocks,
-        };
+        // The start bit is checked in its middle. The other bits are read in theirs, up to the first stop bit.
+        let Some(middle) = samples.nth(7) else { break };
+        was_mark = is_mark(middle);
+        if was_mark {
+            continue;
+        }
+        let bits: Vec<usize> = samples.by_ref().skip(15).step_by(16).take(9).collect();
+        let Some(stop) = bits.get(8).copied() else { break };
+        was_mark = is_mark(stop);
+        if !has_start || !was_mark {
+            continue;
+        }
+        // The machine receives the 0 of silence during the next interval. If the start bit is made of it, the byte
+        // begins there.
+        let start = start + usize::from(tone(lengths[start]).is_none());
+
+        let byte = (0..8).fold(0, |byte, bit| byte | u8::from(is_mark(bits[bit])) << bit);
+        // The second stop bit ends 1.5 bits after the middle of the first one, unless the next byte begins before.
+        let end = lengths.len().min(stop + 3 * bit_ticks / 2 - 1);
+        let end = (stop..end).find(|index| !is_mark(*index)).unwrap_or(end);
+        match all.last_mut() {
+            // The next byte can begin a little later, but not after silence.
+            Some(series)
+                if start < series.range.end + bit_ticks
+                    && lengths[series.range.end..start]
+                        .iter()
+                        .all(|length| tone(*length).is_some()) =>
+            {
+                series.bytes.push(byte);
+                (series.last_start, series.range.end) = (start, end);
+            }
+            _ => all.push(Series { bytes: vec![byte], range: start..end, last_start: start }),
+        }
     }
 
-    (bytes, position)
+    all
+}
+
+/// Returns the series that overlap with a range, out of some that are in the order of the tape.
+fn overlapping<'a>(all: &'a [Series], range: &Range<usize>) -> impl Iterator<Item = &'a Series> {
+    let Range { start, end } = *range;
+    let first = all.partition_point(|series| series.range.end <= start);
+    all[first..].iter().take_while(move |series| series.range.start < end)
 }
 
 impl Area {
@@ -491,6 +539,7 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_case::test_case;
 
     pub(super) fn areas() -> Vec<Area> {
         vec![
@@ -540,8 +589,9 @@ mod tests {
     }
 
     /// Data at 1200 baud is told apart from data at 600 baud, whatever the bytes are.
-    #[test]
-    fn rates() {
+    #[test_case(InputCircuit::PC8001)]
+    #[test_case(InputCircuit::PC8001_MK2)]
+    fn rates(circuit: InputCircuit) {
         let all: Vec<u8> = (0..=255).collect();
         for bytes in [vec![0x00; 20], vec![0xFF; 20], vec![0x55; 20], vec![0xD3; 9], all] {
             let areas = [
@@ -553,23 +603,28 @@ mod tests {
                 Area::Mark(100),
             ];
             let tape = Tape::from_areas(&areas);
-            assert_same_areas(&areas, &tape.areas());
-            assert_same_areas(&areas, &Tape::from_t88(&tape.to_t88()).unwrap().areas());
-            assert_eq!(bytes.repeat(2), tape.to_cmt());
+            assert_same_areas(&areas, &tape.areas(circuit));
+            assert_same_areas(
+                &areas,
+                &Tape::from_t88(&tape.to_t88(circuit)).unwrap().areas(circuit),
+            );
+            assert_eq!(bytes.repeat(2), tape.to_cmt(circuit));
         }
     }
 
     /// The areas that make a signal are found again in it.
-    #[test]
-    fn areas_from_signal() {
+    #[test_case(InputCircuit::PC8001)]
+    #[test_case(InputCircuit::PC8001_MK2)]
+    fn areas_from_signal(circuit: InputCircuit) {
         let tape = Tape::from_areas(&areas());
-        assert_same_areas(&areas(), &tape.areas());
+        assert_same_areas(&areas(), &tape.areas(circuit));
     }
 
     /// A byte is also found if the signal is lost during the stop bits before it, as the machine still receives a 1 until
     /// the next change.
-    #[test]
-    fn bytes_after_dropout() {
+    #[test_case(InputCircuit::PC8001)]
+    #[test_case(InputCircuit::PC8001_MK2)]
+    fn bytes_after_dropout(circuit: InputCircuit) {
         let tape = Tape::from_areas(&[
             Area::Mark(100),
             Area::Data(vec![0x05, 0x4A, 0x51]),
@@ -589,7 +644,17 @@ mod tests {
             index += 1;
         }
         assert_eq!(tape.duration(), recording.duration());
-        assert_eq!(b"\x05\x4A\x51", &recording.to_cmt()[..]);
+        assert_eq!(b"\x05\x4A\x51", &recording.to_cmt(circuit)[..]);
+    }
+
+    /// A long interval is received as a 0, which can be that of a start bit. The silence before the byte is kept.
+    #[test_case(InputCircuit::PC8001)]
+    #[test_case(InputCircuit::PC8001_MK2)]
+    fn silence(circuit: InputCircuit) {
+        let ticks = [vec![1; 10], vec![100, 40], vec![1; 4], vec![2; 8], vec![1; 40]].concat();
+        let tape = Tape::from_intervals(ticks.iter().map(|ticks| ticks * Tape::TICK).collect());
+        let areas = tape.areas(circuit);
+        assert_eq!([Area::Mark(10), Area::Blank(100), Area::Data(vec![0x90])], areas[..3]);
     }
 
     /// Bytes are also found if every change of tone is spread over two intervals of 1.5 ticks, which is common in
@@ -604,7 +669,7 @@ mod tests {
                 pair.fill(3 * Tape::TICK / 2);
             }
         }
-        assert_eq!(tape.to_cmt(), recording.to_cmt());
+        assert_eq!(tape.to_cmt(InputCircuit::PC8001), recording.to_cmt(InputCircuit::PC8001));
 
         // The last change before a start bit can also be lost, along with the one that follows it. This makes a single
         // interval out of three.
@@ -618,7 +683,7 @@ mod tests {
             index += 1;
         }
         assert!(recording.intervals.len() < tape.intervals.len());
-        assert_eq!(tape.to_cmt(), recording.to_cmt());
+        assert_eq!(tape.to_cmt(InputCircuit::PC8001), recording.to_cmt(InputCircuit::PC8001));
     }
 
     /// The format of a file is found from its header. One that begins like that of another format is not taken for
@@ -628,7 +693,10 @@ mod tests {
         let tape = Tape::from_areas(&areas());
         let read = |file: &[u8]| Tape::from_file(file, InputCircuit::PC8001);
         assert_eq!(Tape::from_cmt(b"\xD3\xD3"), read(b"\xD3\xD3").ok());
-        assert_eq!(Tape::from_t88(&tape.to_t88()).unwrap(), read(&tape.to_t88()).unwrap());
+        assert_eq!(
+            Tape::from_t88(&tape.to_t88(InputCircuit::PC8001)).unwrap(),
+            read(&tape.to_t88(InputCircuit::PC8001)).unwrap()
+        );
         assert_eq!(Ok(tape.clone()), read(&tape.to_csw()));
         let recording = tape.to_wav(44_100);
         for circuit in [InputCircuit::PC8001, InputCircuit::PC8001_MK2] {
@@ -747,7 +815,7 @@ mod tests {
         assert_eq!(Mode::Stop, recorder.mode());
         assert_eq!(end, recorder.position());
         assert_eq!(end, recorder.tape().duration());
-        assert!(Tape::from_t88(&recorder.tape().to_t88()).is_ok());
+        assert!(Tape::from_t88(&recorder.tape().to_t88(InputCircuit::PC8001)).is_ok());
         assert!(Tape::from_csw(&recorder.tape().to_csw()).is_ok());
 
         // Nothing is recorded from there on.

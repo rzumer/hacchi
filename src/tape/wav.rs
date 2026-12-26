@@ -41,7 +41,8 @@ pub const OUTPUT_TIME_CONSTANT: f64 = 0.1e-6 * (950.0 * 5133.0 / (950.0 + 5133.0
 /// The share of the range of a file that a recording takes up when it is written.
 const AMPLITUDE: f64 = 0.5;
 
-/// The circuit that turns the signal of a cassette recorder into that of a [`Tape`].
+/// The circuit that turns the signal of a cassette recorder into that of a [`Tape`], and the latter into the data and
+/// the receive clock of the 8251.
 ///
 /// The signal charges a capacitor through a resistor, and two diodes clip the voltage of this capacitor. Another one
 /// then brings the signal to the input of a comparator, which two resistors set halfway between the supply and the
@@ -57,6 +58,9 @@ pub struct InputCircuit {
     /// The resistors of the divider in ohms: from the supply to a node, from the output of the comparator to this node,
     /// from there to the reference input, and from there to the ground.
     divider: [f64; 4],
+    /// Whether each change of an output of the counter that measures the intervals gives a pulse of the receive clock,
+    /// as on the PC-8001mkII. On the PC-8001, the clock is an output of this counter (see [`crate::pc8001`]).
+    has_clock_pulses: bool,
 }
 
 impl InputCircuit {
@@ -68,6 +72,7 @@ impl InputCircuit {
         low_pass: 0.01e-6 * 110.0,
         high_pass: 0.1e-6 * 4100.0,
         divider: [330.0, 4300.0, 2200.0, 2700.0],
+        has_clock_pulses: false,
     };
     /// The circuit of the PC-8001mkII, around a µPC311C.
     ///
@@ -79,6 +84,7 @@ impl InputCircuit {
         low_pass: 0.1e-6 * 804.0,
         high_pass: 0.47e-6 * 10_000.0,
         divider: [430.0, 15_000.0, 2200.0, 2700.0],
+        has_clock_pulses: true,
     };
 
     /// Returns the voltages of the reference of the comparator while its output is high and while it is low, relative
@@ -93,6 +99,19 @@ impl InputCircuit {
         let high = SUPPLY * (upper + lower) / (supply + upper + lower);
         let low = SUPPLY / supply / (1.0 / supply + 1.0 / output + 1.0 / (upper + lower));
         (reference(high), reference(low))
+    }
+
+    /// Returns how many times the 8251 samples its data at 600 baud during an interval of the signal, given its length
+    /// in periods of the counter: first the data of the last interval, then that of this one, at its end.
+    pub(super) fn clocks(self, length: u64) -> (usize, usize) {
+        let length = length as usize;
+        if self.has_clock_pulses {
+            // The output changes every 8 periods, and at the reset of the counter if it is high.
+            (length / 8, length / 8 % 2)
+        } else {
+            // The output rises after 4 periods, then every 8 periods.
+            ((length + 4) / 8, 0)
+        }
     }
 }
 
@@ -410,7 +429,7 @@ mod tests {
         let tape = tape();
         for rate in [48000, 44100, 22050, 11025] {
             let read = Tape::from_wav(&tape.to_wav(rate), circuit, NORMAL_LOAD_LEVEL).unwrap();
-            assert_eq!(tape.to_cmt(), read.to_cmt(), "{rate} Hz");
+            assert_eq!(tape.to_cmt(circuit), read.to_cmt(circuit), "{rate} Hz");
             // The comparator inverts the signal, so the tape that is read begins with what was the first high level.
             let expected = &tape.intervals()[1..];
             assert_eq!(expected.len(), read.intervals().len(), "{rate} Hz");

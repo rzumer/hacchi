@@ -15,7 +15,7 @@ pub struct Cassette {
     pub recorder: Recorder,
     /// The load level, up to [`hacchi::tape::MAX_LOAD_LEVEL`]. [`Self::apply_load_level`] makes a change take effect.
     pub load_level: u8,
-    /// The circuit of the machine that recordings go through.
+    /// The input circuit of the machine, for recordings and for the bytes of T88 and CMT images.
     circuit: InputCircuit,
     /// The image that the tape was read from or last saved to, if any.
     path: Option<PathBuf>,
@@ -93,11 +93,11 @@ impl Cassette {
         let image = if files::has_extension(path, "csw") {
             tape.to_csw()
         } else if files::has_extension(path, "cmt") {
-            tape.to_cmt()
+            tape.to_cmt(self.circuit)
         } else if files::has_extension(path, "wav") {
             tape.to_wav(SAMPLE_RATE)
         } else {
-            tape.to_t88()
+            tape.to_t88(self.circuit)
         };
         files::write(path, &image)?;
         self.path = Some(path.into());
@@ -169,7 +169,7 @@ mod tests {
             other.recorder.set_mode(Mode::Play);
             other.open(&path).unwrap();
             assert_eq!(name, other.name());
-            assert_eq!(program.concat(), other.recorder.tape().to_cmt());
+            assert_eq!(program.concat(), other.recorder.tape().to_cmt(InputCircuit::PC8001));
             assert_eq!(Mode::Stop, other.recorder.mode());
             let (position, duration) = other.times();
             assert_eq!(0.0, position);
@@ -199,7 +199,7 @@ mod tests {
         for (level, bytes) in [(0, 0), (MAX_LOAD_LEVEL, 10), (NORMAL_LOAD_LEVEL, 10)] {
             cassette.load_level = level;
             cassette.apply_load_level().unwrap();
-            assert_eq!(bytes, cassette.recorder.tape().to_cmt().len());
+            assert_eq!(bytes, cassette.recorder.tape().to_cmt(InputCircuit::PC8001).len());
             assert_eq!(Mode::Play, cassette.recorder.mode());
             assert_eq!(u64::from(Tape::RATE), cassette.recorder.position());
         }
@@ -207,6 +207,28 @@ mod tests {
         cassette.recorder.set_mode(Mode::Record);
         cassette.recorder.advance(u64::from(Tape::RATE), true, false);
         assert!(!cassette.is_load_level_adjustable());
+    }
+
+    /// A tape is converted to an image with the receiver of the machine. That of the PC-8001mkII can read a tape at 85%
+    /// of its speed, unlike that of the PC-8001.
+    #[test]
+    fn receiver() {
+        let directory = tempfile::tempdir().unwrap();
+        let tape = Tape::from_cmt(b"tape").unwrap();
+        let intervals = tape.intervals().iter().map(|interval| interval * 100 / 85).collect();
+        let recorder = Recorder::new(Tape::from_intervals(intervals));
+        let mut cassette = Cassette { recorder, ..Cassette::default() };
+        for (circuit, is_read) in [(InputCircuit::PC8001, false), (InputCircuit::PC8001_MK2, true)]
+        {
+            cassette.set_circuit(circuit).unwrap();
+            for name in ["tape.t88", "tape.cmt"] {
+                let path = directory.path().join(name);
+                cassette.save(&path).unwrap();
+                let mut other = Cassette::default();
+                other.open(&path).unwrap();
+                assert_eq!(is_read, other.recorder.tape().to_cmt(InputCircuit::PC8001) == b"tape");
+            }
+        }
     }
 
     /// Changes made to a tape are saved to its image, except to that of a WAV recording.
@@ -235,7 +257,7 @@ mod tests {
             let mut cassette = Cassette::default();
             cassette.open(&path).unwrap();
             let expected = if is_saved { 0x5A } else { 0xD3 };
-            assert_eq!([expected; 10], cassette.recorder.tape().to_cmt()[..10]);
+            assert_eq!([expected; 10], cassette.recorder.tape().to_cmt(InputCircuit::PC8001)[..10]);
         }
     }
 }

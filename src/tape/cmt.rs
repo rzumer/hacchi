@@ -1,6 +1,6 @@
 //! CMT images, which only hold the bytes of the files of a tape, one after the other.
 
-use super::{Area, Tape};
+use super::{Area, InputCircuit, Tape};
 
 impl Tape {
     /// Reads a CMT image, which is the sequence of the bytes of the files of a tape, and rebuilds the tape around them.
@@ -65,11 +65,12 @@ impl Tape {
         is_valid.then(|| Self::from_areas(&areas))
     }
 
-    /// Writes the tape as a CMT image, which is made of the bytes recorded on it, without the tones and silences in
-    /// between. Their rate is lost, as those of a CMT image are read at 600 baud. Fewer than 8 bytes in a row at 1200
-    /// baud are not recognized, and data at 300 baud, which the PC-8001 can also record, gives wrong bytes.
-    pub fn to_cmt(&self) -> Vec<u8> {
-        let data = self.areas().into_iter().filter_map(|area| match area {
+    /// Writes the tape as a CMT image, which is made of the bytes that a computer with the given circuit receives,
+    /// without the tones and silences in between. Their rate is lost, as those of a CMT image are read at 600 baud.
+    /// Fewer than 8 bytes in a row at 1200 baud are not recognized, and data at 300 baud, which the PC-8001 can also
+    /// record, gives wrong bytes.
+    pub fn to_cmt(&self, circuit: InputCircuit) -> Vec<u8> {
+        let data = self.areas(circuit).into_iter().filter_map(|area| match area {
             Area::Data(bytes) | Area::FastData(bytes) => Some(bytes),
             _ => None,
         });
@@ -116,15 +117,22 @@ mod tests {
         let image = [&program[..], &memory, other, &program].concat();
 
         let tape = Tape::from_cmt(&image).unwrap();
-        assert_eq!(image, tape.to_cmt());
-        let data: Vec<_> =
-            tape.areas().into_iter().filter(|area| matches!(area, Area::Data(_))).collect();
+        assert_eq!(image, tape.to_cmt(InputCircuit::PC8001));
+        let data: Vec<_> = tape
+            .areas(InputCircuit::PC8001)
+            .into_iter()
+            .filter(|area| matches!(area, Area::Data(_)))
+            .collect();
         let expected =
             [&program[..16], &program[16..], &memory, other, &program[..16], &program[16..]];
         assert_eq!(expected.map(|bytes| Area::Data(bytes.to_vec())).to_vec(), data);
 
         // Only a program begins with the lower tone.
-        let spaces = tape.areas().into_iter().filter(|area| matches!(area, Area::Space(_))).count();
+        let spaces = tape
+            .areas(InputCircuit::PC8001)
+            .into_iter()
+            .filter(|area| matches!(area, Area::Space(_)))
+            .count();
         assert_eq!(2, spaces);
     }
 }

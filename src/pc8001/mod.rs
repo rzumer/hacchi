@@ -52,6 +52,7 @@ pub use mk2::{
 pub use plotter::PlotterPort;
 use plotter::PrinterPortDevice;
 pub use serial::SerialRate;
+pub(crate) use serial::RESET_DURATION;
 pub use snapshot::SnapshotError;
 pub use video::CHARACTER_ROM_SIZE;
 
