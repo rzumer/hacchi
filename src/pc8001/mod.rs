@@ -1,12 +1,14 @@
-//! An emulator of the NEC PC-8001.
+//! An emulator of the NEC PC-8001 and of the PC-8001mkII.
 //!
-//! It is based on the schematic of the machine, which comments refer to through the numbers of its parts, such as IC22
+//! It is based on the schematic of the PC-8001, which comments refer to through the numbers of its parts, such as IC22
 //! for the CPU, and on the parts list that comes with it. Both were published in the December 1980 issue of I/O, then
-//! in PC-8001活用研究 (工学社, 1982, p. 333-340), with a warning that NEC does not vouch for them. Another schematic
+//! in PC-8001活用研究 (工学社, 1982, pp. 333-340), with a warning that NEC does not vouch for them. Another schematic
 //! appeared in ASCII the same month, which Akira Kawamata found to be based on an older design and to contain mistakes
 //! (あなたの知らないN-BASICの真実, appendix N). The parts list gives the models of the chips: a µPD780C-1 CPU,
 //! a µPD8257C-5 DMA controller, a µPD3301D CRT controller, a µPD8251C USART and a µPD1990C calendar. The documentation
 //! of Enri (<http://www43.tok2.com/home/cmpslv/>) describes the I/O ports from the point of view of software.
+//!
+//! The PC-8001mkII has most of the same circuits. The `mk2` module holds those that it adds, and lists its sources.
 //!
 //! The CPU drives the rest of the machine: the board that surrounds it goes through every edge of its clock as well, and
 //! so does the device on its expansion bus, if any.
@@ -254,8 +256,8 @@ impl Pc8001 {
         }
     }
 
-    /// Connects a disk unit to the port of the expansion unit for it, such as a PC-8033. Without one, the unit is given
-    /// back.
+    /// Connects a disk unit to the port of a PC-8001mkII, or to that of an expansion unit such as a PC-8033. The disk
+    /// unit is given back if there is no port for it.
     pub fn connect_disk_unit(&mut self, unit: Pc8031) -> Result<(), Box<Pc8031>> {
         match self.board.disk_port() {
             Some(port) => {
@@ -271,13 +273,14 @@ impl Pc8001 {
         self.board.disk_port().and_then(DiskPort::disconnect)
     }
 
-    /// Returns the disk unit on the expansion unit, if any, for example to insert disks in its drives.
+    /// Returns the disk unit, if one is connected, for example to insert disks in its drives.
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
         self.board.disk_unit()
     }
 
-    /// Connects a printer to the printer port. The BUSY signal reads as active while nothing is connected, and N-BASIC
-    /// then waits forever when it has something to print.
+    /// Connects a printer to the printer port, in place of the printer or the plotter that is connected to it, if any.
+    /// The BUSY signal reads as active while nothing is connected, and N-BASIC then waits forever when it has something
+    /// to print.
     pub fn connect_printer(&mut self, printer: Pc8023) {
         self.board.printer_port = Some(PrinterPortDevice::Printer(Box::new(printer)));
     }

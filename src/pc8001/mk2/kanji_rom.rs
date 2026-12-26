@@ -20,7 +20,8 @@
 //!   LS245 buffers that ports E8 and E9 read are not driven, which gives FF.
 //! - The ROMs are HN61256P, which give a word at most 3 µs after they are enabled (Hitachi IC Memory Data Book, March
 //!   1984, p. 245). The CPU cannot read them earlier than 14.5 clock cycles, or 3.6 µs, after the write to port EA
-//!   begins, so the word is always there, even without the two NOP instructions that programs wait for.
+//!   begins, so the word is always there, even without the two NOP instructions with which N80-BASIC (ROM, 7D29) and
+//!   TK2 (p. 127) wait for it.
 //!
 //! The following is assumed:
 //! - Port EC has no effect. N80-BASIC writes to it between the address and the start of each read (ROM, 7D25), so it is

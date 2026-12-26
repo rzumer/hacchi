@@ -73,7 +73,8 @@ impl Pc8001 {
 
 impl Board {
     /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
-    /// the ROMs that it was made with. It is an FNV-1a hash of the contents of each socket in turn.
+    /// the ROMs that it was made with. It is an FNV-1a hash of the contents of each socket in turn. The character
+    /// generator is left out, since only the picture depends on it.
     fn rom_checksum(&mut self) -> u64 {
         let mut checksum = 0xCBF2_9CE4_8422_2325u64;
         let mut add =

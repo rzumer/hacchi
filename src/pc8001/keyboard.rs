@@ -27,6 +27,10 @@ impl Keyboard {
 
     /// The keys that are in series with a diode, which only lets them pull their column down when their row is low:
     /// GRAPH, カナ, SHIFT and CTRL.
+    ///
+    /// The keyboard of the PC-8001mkII is assumed to have the same ones. The schematic that GORRY traced from a real
+    /// one has a diode on I rather than on カナ (<https://github.com/gorry/P8MK2KB>), but comes with a warning that it
+    /// was not verified in detail.
     const DIODES: (usize, u8) = (8, 0b1111_0000);
 
     /// Presses or releases the key at the given position in the matrix.

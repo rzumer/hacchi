@@ -52,8 +52,8 @@ impl PrinterPortDevice {
 }
 
 impl Pc8001 {
-    /// Connects a plotter to a port, in place of the plotter that the machine has, if any. It is not connected if the
-    /// machine does not have this port.
+    /// Connects a plotter to a port, in place of the plotter that the machine has, if any. If the machine does not have
+    /// this port, both are dropped, along with what they have yet to draw.
     pub fn connect_plotter(&mut self, port: PlotterPort, plotter: Wx4671) {
         self.disconnect_plotter();
         match (port, &mut self.board.expansion) {

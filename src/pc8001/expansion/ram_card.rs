@@ -3,7 +3,7 @@
 //!
 //! Their RAM takes the place of the ROM at 0000-7FFF, in banks of 32 KB. They are described in these books:
 //! - UM: PC-8001mkII User's Manual (NEC, 1983), pp. 12-3 to 12-6.
-//! - TK2: PC-Techknow 8801mkII (Systemsoft, 1985), pp. 27 to 29. It has the PC-8801-02N, whose ports are the same.
+//! - TK2: PC-Techknow 8801mkII (System Soft, 1985), pp. 27 to 29. It has the PC-8801-02N, whose ports are the same.
 //!
 //! Port E2 selects the bank of a **PC-8012-02**: bit n lets bank n be read, and bit n + 4 lets it be written. 00 gives
 //! the ROM, 11 bank 0 and 22 bank 1, both readable and writable. Jumper SW1 chooses the bank of the card for reads, and

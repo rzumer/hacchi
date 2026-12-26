@@ -1,7 +1,7 @@
 //! Tests that run N-BASIC. The path to an image of its ROM must be set in the `N_BASIC_ROM` environment variable, and
 //! that of the ROM of a PC-8001mkII, which also holds N80-BASIC, in `N80_BASIC_ROM`.
 //!
-//! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
+//! Durations are compared with those of a real PC-8001 according to PC-Techknow 8000 (System Soft, 1982).
 
 use super::expansion::pc8011;
 use super::*;
@@ -170,8 +170,8 @@ fn n_basic_expression() {
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
 }
 
-/// N-BASIC finds 10402 bytes of free memory after it is powered on with 16 KB of RAM (PC-8001・6001ハンドブック,
-/// 朝日ソノラマ, 1982, on `FRE`), and 26786 bytes with 32 KB (PC-Techknow 8000).
+/// N-BASIC finds 10402 bytes of free memory after it is powered on with 16 KB of RAM, and 26786 bytes with 32 KB
+/// (PC-8001・6001ハンドブック, 朝日ソノラマ, 1982, p. 40).
 #[test_case(Ram::Kb16, "10402"; "16 KB")]
 #[test_case(Ram::Kb32, "26786"; "32 KB")]
 #[ignore]
@@ -202,7 +202,7 @@ fn n_basic_loop_duration() {
 }
 
 /// Programs run "nearly 30%" faster when the display is stopped by disabling the DMA controller (section 8-8, p. 192).
-/// We assume that this was measured in the default mode, with 20 rows.
+/// This is assumed to have been measured in the default mode, with 20 rows.
 #[ignore]
 #[test]
 fn n_basic_display_cost() {
@@ -312,7 +312,8 @@ fn n_basic_sway() {
 }
 
 /// Presses RETURN to start a cassette command, then runs the machine with a recorder until it switches the motor off,
-/// which is how the command ends. N-BASIC leaves the motor on until then when it starts.
+/// which is how the command ends. The motor is already on before the first command, as N-BASIC turns it on when it
+/// starts.
 fn run_tape(machine: &mut Pc8001, recorder: &mut Recorder) {
     machine.connect_recorder(std::mem::take(recorder));
     let start = machine.elapsed_cycles();

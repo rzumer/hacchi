@@ -223,8 +223,8 @@ impl Machine {
     }
 
     /// Takes the disk unit, the printers and the plotter of the machine that this one replaces. They have separate
-    /// power supplies, so they stay turned on in the meantime. The disk unit is only kept if this machine has a port
-    /// for it.
+    /// power supplies, so they stay turned on in the meantime. The disk unit and the plotter are only kept if this
+    /// machine has a port for them.
     pub fn take_peripherals(&mut self, mut other: Self) {
         if let Some(unit) = other.pc8001.disconnect_disk_unit() {
             // The unit is dropped if there is no port for it.
