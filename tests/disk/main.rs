@@ -1064,26 +1064,32 @@ fn hfe_single_density() {
     assert_eq!(vec![Some(fm); 2], hfe::read(&image).unwrap().tracks);
 }
 
-/// Images in version 3 have commands between the cells. The changes to a disk are not written to them.
+/// Images in version 3 have commands between the cells, among them one where the index pulse starts, which can be
+/// anywhere. The changes to a disk are not written to them.
 #[test]
 fn hfe_version_3() {
-    let mut mfm = Track::new(Density::Mfm, &sectors(0, 0));
+    let mfm = Track::new(Density::Mfm, &sectors(0, 0));
     let fm = Track::new(Density::Fm, &fm_sectors(0, 1));
     let byte_bits = |byte: u8| (0..8).map(move |bit| byte & 0x80 >> bit != 0);
-    let mut tracks = [cells(&mfm), fm_bits(&fm)];
-    // The revolutions do not have a whole number of bytes, and one begins in the data of a sector.
-    tracks.iter_mut().for_each(|cells| cells.truncate(99_997));
-    tracks[0].rotate_left(23_995);
+    // The revolutions do not have a whole number of bytes, and begin in the data of a sector.
+    let tracks = [cells(&mfm), fm_bits(&fm)].map(|mut cells| {
+        cells.truncate(99_997);
+        cells.rotate_left(23_992);
+        cells
+    });
     let sides = [0, 1].map(|head| {
-        // The bit rate, the index pulse, and the last 5 cells of a byte.
-        let mut side: Vec<bool> =
-            [0xF2, 72, 0xF1, 0xF3, 3].into_iter().flat_map(byte_bits).collect();
+        // The bit rate, and the last 5 cells of a byte.
+        let mut side: Vec<bool> = [0xF2, 72, 0xF3, 3].into_iter().flat_map(byte_bits).collect();
         side.extend([false; 3].iter().chain(&tracks[head][..5]));
         for (index, cells) in tracks[head][5..].chunks(8).enumerate() {
             if index % 100 == 0 {
                 side.extend([0xF2, 71, 0xF0].into_iter().flat_map(byte_bits));
             }
-            // The cells of byte 3000 of the MFM track are weak.
+            // The index pulse is at cell 5 + 9500 * 8 of the image, where the tracks start.
+            if index == 9500 {
+                side.extend(byte_bits(0xF1));
+            }
+            // 16 cells of the MFM track are weak, from cell 5 + 3000 * 8 of the image on.
             if head == 0 && matches!(index, 3000 | 3001) {
                 side.extend(byte_bits(0xF4));
             } else {
@@ -1098,13 +1104,9 @@ fn hfe_version_3() {
     image[..8].copy_from_slice(b"HXCHFEV3");
 
     let disk = hfe::read(&image).unwrap();
-    let mut read = disk.track(0, 0).unwrap().sectors();
-    read.sort_by_key(|sector| sector.id.r);
-    (3000 * 16..3001 * 16).for_each(|position| mfm.set_weak(position));
-    assert_eq!(mfm.sectors(), read);
-    let mut weak_cells: Vec<bool> = disk.track(0, 0).unwrap().weak_cells().collect();
-    weak_cells.rotate_right(23_995);
-    assert_eq!(mfm.weak_cells().take(99_997).collect::<Vec<_>>(), weak_cells);
+    let mut mfm = Track::from_cells(Density::Mfm, &cells(&mfm)[..99_997]);
+    (47_997..48_013).for_each(|position| mfm.set_weak(position));
+    assert_eq!(Some(&mfm), disk.track(0, 0));
     assert_eq!(fm_sectors(0, 1), disk.track(0, 1).unwrap().sectors());
     assert_eq!(Err(hfe::Error::Version(3)), hfe::update(&image, &disk));
 }
