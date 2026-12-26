@@ -1,7 +1,7 @@
 //! The correspondence between the keyboard of the host and that of the PC-8001 or of the PC-8001mkII.
 
 use hacchi::pc8001::Keyboard;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -157,7 +157,7 @@ pub struct HostKeyboard {
     /// Whether the KANA key is down. It stays in this position until it is pressed again.
     pub is_kana_locked: bool,
     /// The keys of the host that the user has bound to another key of the PC-8001 than the default one, or to none.
-    bindings: HashMap<KeyCode, Option<Binding>>,
+    bindings: BTreeMap<KeyCode, Option<Binding>>,
     /// Whether the next key that is pressed is kept for the interface, which is how the user chooses a key to bind.
     /// [`Self::set_capturing`] changes it.
     pub is_capturing: bool,
@@ -233,19 +233,8 @@ impl HostKeyboard {
     pub fn process_event(&mut self, event: &WindowEvent) -> bool {
         match event {
             WindowEvent::KeyboardInput { event, .. } if self.is_capturing => {
-                // The host keeps some keys for itself, such as the one that opens its menu.
-                if matches!(
-                    event.physical_key,
-                    PhysicalKey::Code(KeyCode::SuperLeft | KeyCode::SuperRight | KeyCode::Meta)
-                ) {
-                    return false;
-                }
-                if let PhysicalKey::Code(key) = event.physical_key {
-                    if event.state == ElementState::Pressed && !event.repeat {
-                        self.captured = Some(key);
-                    }
-                }
-                true
+                let PhysicalKey::Code(key) = event.physical_key else { return false };
+                self.capture(key, event.state == ElementState::Pressed && !event.repeat)
             }
             WindowEvent::KeyboardInput { event, .. } if self.is_connected => {
                 let PhysicalKey::Code(key) = event.physical_key else { return false };
@@ -260,6 +249,20 @@ impl HostKeyboard {
             }
             _ => false,
         }
+    }
+
+    /// Keeps a key if it is pressed, and returns whether it can be bound.
+    fn capture(&mut self, key: KeyCode, is_pressed: bool) -> bool {
+        use KeyCode::{Meta, SuperLeft, SuperRight, F11};
+        // The host keeps some keys for itself, such as the one that opens its menu. F11 is the only way out of full
+        // screen, where the menu is hidden.
+        if matches!(key, SuperLeft | SuperRight | Meta | F11) {
+            return false;
+        }
+        if is_pressed {
+            self.captured = Some(key);
+        }
+        true
     }
 
     /// Presses or releases a key, and returns whether the machine has a corresponding one.
@@ -313,6 +316,10 @@ impl HostKeyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keycaps::{load_badge_fonts, Keycaps};
+    use egui::vec2;
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
 
     /// Returns a keyboard with the given keys pressed.
     fn keyboard(positions: &[Position]) -> Keyboard {
@@ -432,18 +439,45 @@ mod tests {
         let mut other = HostKeyboard::default();
         other.set_bindings(host.bindings());
         assert_eq!(host.host_keys(Keyboard::STOP), other.host_keys(Keyboard::STOP));
+
+        // The order of the bindings is always the same, so that they are only saved when they change.
+        for key in [KeyCode::F20, KeyCode::F13, KeyCode::F18, KeyCode::F15, KeyCode::F16] {
+            host.bind(key, Some((Keyboard::STOP, false)));
+        }
+        assert!(host.bindings().is_sorted());
     }
 
-    /// While a key is awaited for a binding, it is kept instead of being sent to the machine.
+    /// While a key is awaited for a binding, it is kept instead of being sent to the machine. F11 cannot be bound.
     #[test]
     fn capture() {
         let mut host = HostKeyboard::default();
         host.set_capturing(true);
+        assert!(!host.capture(KeyCode::F11, true) && host.capture(KeyCode::KeyA, false));
         assert_eq!(None, host.take_captured());
-        host.captured = Some(KeyCode::KeyA);
+        assert!(host.capture(KeyCode::KeyA, true));
         assert_eq!(Some(KeyCode::KeyA), host.take_captured());
-        host.captured = Some(KeyCode::KeyA);
+        assert!(host.capture(KeyCode::KeyA, true));
         host.set_capturing(false);
         assert_eq!(None, host.take_captured());
+    }
+
+    /// A key is only awaited while one of the machine is selected in the layout window, and this window has the focus.
+    #[test]
+    fn capture_focus() {
+        let builder = Harness::builder().with_context_setup(load_badge_fonts);
+        let mut window = builder.with_size(vec2(800.0, 400.0)).build_ui_state(
+            |ui, (keycaps, host): &mut (Keycaps, HostKeyboard)| {
+                keycaps.show_bindings(ui, host);
+                keycaps.show(ui, host, true);
+            },
+            (Keycaps::new(), HostKeyboard::default()),
+        );
+        assert!(!window.state().1.is_capturing);
+        window.get_by_label("STOP").click();
+        window.run_steps(5);
+        assert!(window.state().1.is_capturing);
+        window.input_mut().focused = false;
+        window.run_steps(1);
+        assert!(!window.state().1.is_capturing);
     }
 }

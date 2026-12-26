@@ -303,7 +303,12 @@ impl Keycaps {
     pub fn set_model(&mut self, is_mk2: bool) {
         self.is_mk2 = is_mk2;
         self.keys = keys(is_mk2);
-        self.selected = None;
+        self.deselect();
+    }
+
+    /// Ends the change of the bindings of the selected key.
+    pub fn deselect(&mut self) {
+        (self.selected, self.pending) = (None, None);
     }
 
     /// Takes the shape of the characters from the character generator of the machine, which has 8 lines of 8 dots
@@ -332,9 +337,6 @@ impl Keycaps {
         let (case, dark_key) =
             if self.is_mk2 { (MK2_CASE, MK2_DARK_KEY) } else { (CASE, DARK_KEY) };
         ui.painter().rect_filled(area, CornerRadius::ZERO, case);
-        if !is_editing {
-            (self.selected, self.pending) = (None, None);
-        }
 
         let unit = (area.size() / SIZE).min_elem();
         let origin = pos2(area.center().x - unit * SIZE.x / 2.0, area.top());
@@ -386,13 +388,12 @@ impl Keycaps {
                 Legend::Arrows(_) => true,
                 Legend::Characters(_) => false,
             };
-            let color =
-                match (is_editing && self.selected == Some(key.position), is_pressed, is_dark) {
-                    (true, ..) => SELECTED_KEY,
-                    (_, true, _) => PRESSED_KEY,
-                    (_, _, true) => dark_key,
-                    _ => LIGHT_KEY,
-                };
+            let color = match (self.selected == Some(key.position), is_pressed, is_dark) {
+                (true, ..) => SELECTED_KEY,
+                (_, true, _) => PRESSED_KEY,
+                (_, _, true) => dark_key,
+                _ => LIGHT_KEY,
+            };
             ui.painter().rect_filled(rect, unit * 0.12, color);
             let legend = if is_dark { LIGHT_LEGEND } else { DARK_LEGEND };
             let graph = GRAPH_CHARACTERS.get(key.position.0).map_or(0, |row| row[key.position.1]);
@@ -415,7 +416,9 @@ impl Keycaps {
     pub fn show_bindings(&mut self, ui: &mut Ui, keyboard: &mut HostKeyboard) {
         let key_name = |key: KeyCode| format!("{key:?}").replace("Key", "").replace("Digit", "");
         let name = |position| self.keys.iter().find(|key| key.position == position).map(Key::name);
-        keyboard.set_capturing(self.selected.is_some() && self.pending.is_none());
+        // The keys that are typed in the other windows are for them.
+        let has_focus = ui.input(|input| input.focused);
+        keyboard.set_capturing(has_focus && self.selected.is_some() && self.pending.is_none());
         let Some(position) = self.selected else {
             ui.label("Click a key to view and edit its bindings.");
             return;

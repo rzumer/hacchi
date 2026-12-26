@@ -310,7 +310,10 @@ impl App {
         self.open_windows.remove(&window);
         match window {
             SecondaryWindow::Settings => self.settings_draft = None,
-            SecondaryWindow::KeyboardLayout => self.keyboard.set_capturing(false),
+            SecondaryWindow::KeyboardLayout => {
+                self.keyboard.set_capturing(false);
+                self.layout_keycaps.deselect();
+            }
             _ => {}
         }
     }
@@ -2334,6 +2337,21 @@ mod tests {
         assert!(window.state().open_windows.contains(&SecondaryWindow::KeyboardLayout));
         window.get_by_label_contains("Click a key to view and edit");
         click(&mut window, "Reset to defaults");
+    }
+
+    /// The layout window opens without a selected key, even if there was one when it was closed.
+    #[test]
+    fn keyboard_layout() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        for _ in 0..2 {
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
+            window.run_steps(5);
+            window.get_by_label_contains("Click a key to view and edit");
+            click(&mut window, "STOP");
+            window.get_by_label("Press a key to bind it.");
+            window.state_mut().close_window(SecondaryWindow::KeyboardLayout);
+            window.run_steps(1);
+        }
     }
 
     /// The expansion unit is chosen in the settings, along with what it contains.
