@@ -46,9 +46,13 @@ pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
                 peripherals.has_printer &= port != Some(PlotterPort::Printer);
             }
         }
+        let is_connected = match peripherals.plotter {
+            Some(PlotterPort::Pc8011) => has_pc8011,
+            port => port.is_some(),
+        };
         let mut is_printer = peripherals.plotter_mode == Mode::Printer;
         let checkbox = egui::Checkbox::new(&mut is_printer, "Printer mode");
-        if ui.add_enabled(peripherals.plotter.is_some(), checkbox).clicked() {
+        if ui.add_enabled(is_connected, checkbox).clicked() {
             peripherals.plotter_mode = if is_printer { Mode::Printer } else { Mode::Plotter };
         }
     });
@@ -238,6 +242,10 @@ mod tests {
         assert_eq!(Mode::Printer, window.state().peripherals.plotter_mode);
 
         window.state_mut().mk2 = Some(Basic::default());
+        window.run();
+        window.get_by_label("Printer mode").click();
+        window.run();
+        assert_eq!(Mode::Printer, window.state().peripherals.plotter_mode);
         window.state_mut().peripherals.plotter = None;
         window.run();
         window.get_by_label("PC-8011 parallel port").click();

@@ -490,12 +490,18 @@ impl App {
                     }
                 });
                 let has_sound = self.emulator.audio.is_some() && !self.emulator.is_muted;
-                let has_drive_sound = has_sound && self.emulator.drive_sounds.is_some();
+                let has_printer =
+                    PrinterPort::ALL.into_iter().any(|port| self.emulator.has_printer(port));
+                let has_printer_sound = has_sound && has_printer;
+                let has_drives = self.emulator.disk_unit().is_some();
+                let has_drive_sound =
+                    has_sound && has_drives && self.emulator.drive_sounds.is_some();
+                let has_tape_sound = has_sound && self.emulator.peripherals.has_cassette;
                 let has_pcg_sound = has_sound && self.emulator.model().pcg().is_some();
                 let sounds = [
-                    ("Printer sound", has_sound, &mut self.emulator.printer_volume),
+                    ("Printer sound", has_printer_sound, &mut self.emulator.printer_volume),
                     ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
-                    ("Tape sound", has_sound, &mut self.emulator.tape_volume),
+                    ("Tape sound", has_tape_sound, &mut self.emulator.tape_volume),
                     ("PCG sound", has_pcg_sound, &mut self.emulator.pcg_volume),
                 ];
                 for (name, is_enabled, volume) in sounds {
@@ -587,11 +593,11 @@ impl App {
 
             ui.menu_button("Keyboard", |ui| {
                 ui.checkbox(&mut self.keyboard.is_kana_locked, "KANA");
-                let (is_aspect_corrected, mut has_keycaps) = self.next_layout();
-                if ui.checkbox(&mut has_keycaps, "Show the keyboard").changed() {
-                    self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
-                }
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
+                    let (is_aspect_corrected, mut has_keycaps) = self.next_layout();
+                    if ui.checkbox(&mut has_keycaps, "Show the keyboard").changed() {
+                        self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
+                    }
                     if ui.button("Layout…").clicked() {
                         self.open_window(ui.ctx(), SecondaryWindow::KeyboardLayout);
                     }
@@ -1702,6 +1708,11 @@ mod tests {
         let mut window = window(&[N_BASIC_SIZE]);
         assert!(window.state().emulator.machine.is_none());
         window.get_by_label("The ROM images of the PC-8001 are missing");
+        // The keyboard is only drawn with a machine.
+        click(&mut window, "Keyboard");
+        click(&mut window, "Show the keyboard");
+        assert!(!window.state().has_keycaps);
+        window.key_press(Key::Escape);
 
         open_rom(&mut window, CHARACTER_ROM_SIZE);
         assert!(window.state().emulator.machine.is_some());
