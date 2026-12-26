@@ -564,6 +564,51 @@ fn d88_sector_headers() {
     }
 }
 
+/// An image can have data after a sector whose size is 0. A track can also have fewer sectors than their number says.
+#[test]
+fn d88_unread_sectors() {
+    // The program that made these images wrote 256 bytes if N is over 7.
+    for (n, size) in [(1, 256), (3, 1024), (0xF5, 256)] {
+        let mut sectors: Vec<_> = (1..=8).map(|r| ([0, 0, r, 1], 0x00, vec![r; 256])).collect();
+        sectors[4] = ([0, 0, 5, n], 0xF0, Vec::new());
+        sectors[6] = ([0, 0, 7, n], 0xA0, Vec::new());
+        let image = d88_image(&sectors);
+        let disk = d88::read(&image).unwrap();
+        assert_eq!(8, disk.track(0, 0).unwrap().sectors().len());
+
+        let mut image = image;
+        for sector in [6, 4] {
+            let end = 688 + sector * 272 - (sector - 4) / 2 * 256 + 16;
+            image.splice(end..end, vec![0xE5; size]);
+        }
+        let length = image.len() as u32;
+        image[0x1C..0x20].copy_from_slice(&length.to_le_bytes());
+        assert_eq!(Ok(disk), d88::read(&image));
+    }
+
+    // The headers of sectors without data can be 256 bytes apart too.
+    let image = d88_image(&vec![([0, 0, 1, 1], 0xF0, Vec::new()); 20]);
+    assert_eq!(20, d88::read(&image).unwrap().track(0, 0).unwrap().sectors().len());
+
+    // The second track starts after 15 sectors of the first one.
+    let sectors: Vec<_> = (1..=16).map(|r| ([0, 0, r, 1], 0x00, vec![r; 256])).collect();
+    let mut image = d88_image(&sectors);
+    let second = 688 + 15 * 272;
+    image[0x24..0x28].copy_from_slice(&(second as u32).to_le_bytes());
+    image[second + 4] = 1;
+    let disk = d88::read(&image).unwrap();
+    let counts = [0, 1].map(|head| disk.track(0, head).unwrap().sectors().len());
+    assert_eq!([15, 1], counts);
+
+    // The image can also end after these 15 sectors.
+    image[0x24..0x28].fill(0);
+    image.truncate(second);
+    image[0x1C..0x20].copy_from_slice(&(second as u32).to_le_bytes());
+    let disk = d88::read(&image).unwrap();
+    assert_eq!(15, disk.track(0, 0).unwrap().sectors().len());
+    assert_eq!(Ok(&image), d88::update(&image, &disk).as_ref());
+}
+
 /// A track that was formatted again is replaced. The name of the disk, the other tracks and a second disk image in the
 /// same file stay as they are.
 #[test]

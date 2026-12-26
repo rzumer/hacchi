@@ -36,6 +36,11 @@
 //! sectors shows the address marks and CRCs of three such sectors, which are those of deleted data. Any value but 0 is
 //! taken for one, as in MAME.
 //!
+//! In some images, sectors with the status A0 or F0 have a size of 0, but 128 << N bytes follow all the same, or 256 if
+//! N is over 7. These are skipped if the header of the next sector only follows after them, which has the same number
+//! of sectors. Tracks of such images can also have fewer sectors than this number, and end where the next track starts,
+//! or where the image ends.
+//!
 //! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
 //!
@@ -109,15 +114,28 @@ fn track_sectors(image: &[u8]) -> Result<Vec<Vec<&[u8]>>, Error> {
         let mut sectors = Vec::new();
         if offset != 0 && offset < image.len() {
             let mut start = offset;
-            for _ in 0..u16_at(image, offset + 4)? {
+            let count = u16_at(image, offset + 4)?;
+            let next = offsets.iter().copied().filter(|next| *next > offset).min();
+            let track_end = next.unwrap_or(image.len());
+            for _ in 0..count {
+                if start >= track_end {
+                    break;
+                }
                 let end = start + SECTOR_HEADER_SIZE + u16_at(image, start + 0x0E)?;
-                sectors.push(image.get(start..end).ok_or(Error::Truncated)?);
-                start = end;
+                let sector = image.get(start..end).ok_or(Error::Truncated)?;
+                sectors.push(sector);
+                let is_header = |start| u16_at(image, start + 4) == Ok(count);
+                let unread = if sector[3] < 8 { 128 << sector[3] } else { 256 };
+                let has_unread = sector.len() == SECTOR_HEADER_SIZE
+                    && matches!(sector[8], status::ID_CRC_ERROR | status::NO_DATA)
+                    && !is_header(end)
+                    && is_header(end + unread);
+                start = if has_unread { end + unread } else { end };
             }
         }
         Ok(sectors)
     };
-    offsets.into_iter().map(sectors).collect()
+    offsets.iter().copied().map(sectors).collect()
 }
 
 /// Reads the first disk of an image.
