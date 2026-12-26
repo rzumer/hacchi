@@ -16,7 +16,7 @@ jobs:
     name: Build and run default tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the audio library that the graphical interface needs
         run: sudo apt-get update && sudo apt-get install --yes libasound2-dev
       - run: cargo build --workspace --verbose
@@ -26,25 +26,25 @@ jobs:
     name: Build and run z80test tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo test --release --verbose --test z80test -- --ignored
   test-zx-spectrum-next:
     name: Build and run ZXSpectrumNextTests tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo test --release --verbose --test zx_spectrum_next_tests -- --ignored
   test-woody:
     name: Build and run Mark Woodmass's tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo test --release --verbose --test woody -- --ignored
   test-single-step:
     name: Build and run single-step tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - run: cargo test --release --verbose --test single_step -- --ignored
@@ -53,13 +53,13 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ inputs.zexall2 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo test --release --verbose --test zexall2 -- --ignored
   lint:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Validate dependency graph
         uses: EmbarkStudios/cargo-deny-action@v2
@@ -78,6 +78,6 @@ jobs:
     name: Lint on Windows
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate code quality
         run: cargo clippy --workspace --all-targets -- --deny warnings
