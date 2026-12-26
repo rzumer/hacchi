@@ -3,7 +3,7 @@
 use hacchi::crtc::{Outputs, Upd3301};
 
 /// The parameters that N-BASIC uses for 80x25 characters, with monochrome attributes.
-/// They are listed by Monthly Micom (January 1981, pp. 177-178).
+/// They are listed by 月刊マイコン (January 1981, pp. 177-178).
 pub const FORMAT_80X25: [u8; 5] = [0xCE, 0x98, 0x67, 0xDE, 0x13];
 /// The parameters that N-BASIC uses for 80x20 characters, with monochrome attributes.
 pub const FORMAT_80X20: [u8; 5] = [0xCE, 0x93, 0x69, 0xBE, 0x13];

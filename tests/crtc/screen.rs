@@ -25,7 +25,7 @@ struct Change {
 }
 
 /// Returns the attribute area of a row, which is filled with `50 E8` like in N-BASIC.
-/// Monthly Micom (February 1981, pp. 168-169) describes how to set it up.
+/// 月刊マイコン (February 1981, pp. 168-169) describes how to set it up.
 fn attribute_area(changes: &[Change]) -> Vec<u8> {
     let unused = Change { column: 0x50, code: 0xE8 };
     let mut area: Vec<u8> =
@@ -64,7 +64,7 @@ fn color_screen() {
         assert_eq!(memory.len(), usize::from(rows) * 120);
 
         // N-BASIC starts the display, waits for the vertical retrace, then sends the same commands again. The DMA
-        // controller is enabled just before the display is started (Monthly Micom, January 1981, pp. 177-179).
+        // controller is enabled just before the display is started (月刊マイコン, January 1981, pp. 177-179).
         let mut system = System::new(format, memory);
         system.run_until_retrace();
         system.program(format);

@@ -24,7 +24,7 @@ fn reverse(outputs: &Outputs) -> bool {
     outputs.rvv
 }
 
-/// The example from Monthly Micom (February 1981, p. 166): semigraphic characters, which the PC-8001 selects with GPA,
+/// The example from 月刊マイコン (February 1981, p. 166): semigraphic characters, which the PC-8001 selects with GPA,
 /// from the first to the third character.
 #[test]
 fn general_purpose_attribute() {
@@ -33,7 +33,7 @@ fn general_purpose_attribute() {
     assert_eq!(columns(&rows[0], |outputs| outputs.gpa), [0, 1, 2]);
 }
 
-/// The example from Monthly Micom (February 1981, p. 169), where two attributes have the same column: the first two
+/// The example from 月刊マイコン (February 1981, p. 169), where two attributes have the same column: the first two
 /// characters are secret, the next three blink, and the remainder is reversed. The fourth attribute is never reached.
 #[test]
 fn duplicate_columns() {
@@ -106,7 +106,7 @@ fn unused_columns() {
     assert_eq!(columns(&rows[1], reverse), (0..16).collect::<Vec<_>>());
 }
 
-/// The durations listed by Monthly Micom (February 1981, p. 165). A vertical line affects one character, an overline
+/// The durations listed by 月刊マイコン (February 1981, p. 165). A vertical line affects one character, an overline
 /// or an underline ends with the row, and the other attributes extend to the next rows until they are reset.
 #[test]
 fn durations() {
@@ -222,7 +222,7 @@ fn slit_lines() {
     }
 }
 
-/// Blinking characters are hidden for a quarter of 32 to 128 frames (Enri, Monthly Micom, January 1981, p. 178).
+/// Blinking characters are hidden for a quarter of 32 to 128 frames (Enri, 月刊マイコン, January 1981, p. 178).
 #[test]
 fn blinking() {
     for rate in 0..4 {
@@ -262,7 +262,7 @@ fn blinking() {
     }
 }
 
-/// Bit 0 of START DISPLAY reverses the whole screen (Enri). Monthly Micom (January 1981, p. 129) uses it under N-BASIC.
+/// Bit 0 of START DISPLAY reverses the whole screen (Enri). 月刊マイコン (January 1981, p. 129) uses it under N-BASIC.
 /// Characters that have the reverse attribute then become normal ("PC-8801 Programing").
 #[test]
 fn reverse_screen() {

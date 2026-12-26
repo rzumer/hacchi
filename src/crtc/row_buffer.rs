@@ -30,7 +30,7 @@ pub(crate) struct Cell {
 /// - attributes set at the same column only consume a single code, which shifts the following ones
 /// - characters that precede the first column keep the attributes of the previous row
 ///
-/// This is precisely what is seen on real machines. Monthly Micom (February 1981, p. 169) gives an example of shifted
+/// This is precisely what is seen on real machines. 月刊マイコン (February 1981, p. 169) gives an example of shifted
 /// codes on the PC-8001, Koichi Yasuoka describes the columns as a set and the codes as a sequence, after experiments
 /// on the same machine, and Akira Kawamata, the author of "PC-8801 Programing" and M88 (cisc) reached the same
 /// conclusion for the PC-8801. Other emulators that keep each pair together, such as MAME, require special cases.

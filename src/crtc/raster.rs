@@ -9,7 +9,7 @@ use super::format::ScreenFormat;
 /// and the PC-8001 relies on it: IC71 latches LC0-3 at the end of HSYNC, for use in the line displayed next.
 ///
 /// The character counter restarts when the retrace begins, as light pen readings show: the HR flag is set
-/// past the last character, and the count restarts from 0 (Monthly Micom, January 1981, p. 130).
+/// past the last character, and the count restarts from 0 (月刊マイコン, January 1981, p. 130).
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Raster {
