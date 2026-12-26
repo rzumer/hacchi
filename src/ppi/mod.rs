@@ -103,6 +103,7 @@ impl PortOutputs {
 /// The bus as the chip sees it at an edge of the clock of the processor: whether it is selected for a read or for a
 /// write, and the address and the data on the bus.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Access {
     pub address: u8,
     pub data: u8,
