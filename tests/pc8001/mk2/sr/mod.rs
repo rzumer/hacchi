@@ -83,7 +83,8 @@ fn roms(ports: [u8; 3], expected: [u8; 2]) {
 }
 
 /// Ports 33 and 71 give back what was written to them, except for the unused bits of the latter, and port 5C the plane
-/// that is selected. A reset clears port 33 and deselects the graphics RAM and the ROM with the graphics routines.
+/// that is selected. A reset clears port 33 and deselects the graphics RAM and the ROM with the graphics routines. The
+/// lamp N80SR-BASIC shows bit 7 of port 33.
 #[test]
 fn registers() {
     // IN A, (port); LD (HL), A; INC HL
@@ -95,9 +96,11 @@ fn registers() {
     instructions.push(HALT);
     let mut machine = mk2sr(&run_from_ram(&instructions));
     for _ in 0..2 {
+        assert!(!machine.is_n80sr_lamp_lit());
         run_until_halt(&mut machine);
         let values: [u8; 6] = std::array::from_fn(|i| machine.peek(0xD000 + i as u16));
         assert_eq!([0x00, 0xFF, 0xF8, 0xE5, 0xFE, 0xFC], values);
+        assert!(machine.is_n80sr_lamp_lit());
         machine.set_reset_button(true);
         machine.set_reset_button(false);
         machine.step();
@@ -244,7 +247,8 @@ fn ram_card() {
 }
 
 /// The DIP switches select the version of BASIC that the machine starts with. Holding SHIFT gives N80-BASIC or N-BASIC
-/// instead of N80SR-BASIC, and holding CTRL inverts the choice between these two.
+/// instead of N80SR-BASIC, and holding CTRL inverts the choice between these two. The lamp N80SR-BASIC is only lit with
+/// the BASIC of this name.
 #[test_case(Mk2SrBasic::N80Sr, None, "NEC N80SR-BASIC Ver 1.0"; "N80SR-BASIC")]
 #[test_case(Mk2SrBasic::N80, None, "NEC N-80 BASIC Ver 1.2"; "N80-BASIC")]
 #[test_case(Mk2SrBasic::N, None, "NEC PC-8001 BASIC Ver 1.6"; "N-BASIC")]
@@ -261,8 +265,10 @@ fn basic(basic: Mk2SrBasic, key: Option<(usize, usize)>, title: &str) {
         run_frames(&mut machine, 60);
     }
     type_text(&mut machine, "?6*7\n");
+    let is_n80sr = title.contains("N80SR");
+    assert_eq!(is_n80sr, machine.is_n80sr_lamp_lit());
     // N80SR-BASIC has its text at another address than the others.
-    let address = if title.contains("N80SR") { 0xF3C8 } else { 0xF300 };
+    let address = if is_n80sr { 0xF3C8 } else { 0xF300 };
     let screen = read_screen_at(&machine, address);
     assert!(screen.contains(title), "unexpected screen:\n{screen}");
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");

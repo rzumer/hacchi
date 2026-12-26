@@ -314,10 +314,10 @@ impl App {
 
     /// Gives the model of the machine and its characters to the pictures of its keyboard.
     fn update_keycaps(&mut self) {
-        let is_mk2 = self.emulator.model != settings::Model::Pc8001;
-        self.keyboard.has_tab = is_mk2;
-        self.keycaps.set_model(is_mk2);
-        self.layout_keycaps.set_model(is_mk2);
+        let model = self.emulator.model;
+        self.keyboard.has_tab = model != settings::Model::Pc8001;
+        self.keycaps.set_model(model);
+        self.layout_keycaps.set_model(model);
         if let Some(characters) = self.emulator.characters() {
             self.keycaps.set_characters(characters);
             self.layout_keycaps.set_characters(characters);
@@ -1222,6 +1222,9 @@ impl App {
             let frame = egui::Frame::new();
             egui::Panel::bottom("keyboard").exact_size(height).frame(frame).show(ui, |ui| {
                 self.keycaps.is_powered = self.emulator.is_powered();
+                let machine = self.emulator.machine.as_ref();
+                self.keycaps.is_n80sr_lamp_lit = self.keycaps.is_powered
+                    && machine.is_some_and(|machine| machine.pc8001.is_n80sr_lamp_lit());
                 self.keycaps.show(ui, &mut self.keyboard, false);
             });
         } else {
@@ -1625,10 +1628,12 @@ fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
 mod tests {
     use super::*;
     use crate::expansion::Pc8011Choice;
-    use crate::roms::N_BASIC_SIZE;
+    use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
-    use hacchi::pc8001::{Mk2SrConfiguration, CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
+    use hacchi::pc8001::{
+        Mk2SrConfiguration, CHARACTER_ROM_SIZE, N80SR_ROM_SIZE, PC8011_PROM_AREA_SIZE,
+    };
     use hacchi::pcg::Voices;
     use std::io::{Seek, Write};
     use tempfile::NamedTempFile;
@@ -2162,6 +2167,7 @@ mod tests {
         let labels = ["N-BASIC ROM", "PC-8011 PROMs", "32 KB", "PC-8033", "PCG-8100"];
         assert!(labels.iter().all(|label| window.query_by_label(label).is_some()));
         assert!(window.query_by_label("PCG-8200").is_none());
+        assert!(!window.state().keyboard.has_tab);
 
         click(&mut window, "PC-8001mkII");
         assert!(labels.iter().all(|label| window.query_by_label(label).is_none()));
@@ -2214,6 +2220,7 @@ mod tests {
         };
         assert_eq!(expected, draft(&window).pc8001mk2sr);
         click(&mut window, "OK");
+        assert!(window.state().keyboard.has_tab);
         window.get_by_label("The ROM images of the PC-8001mkIISR are missing");
     }
 
@@ -2335,6 +2342,28 @@ mod tests {
         window.state_mut().layout.has_keycaps = false;
         window.run_steps(2);
         assert_eq!(0, window.state().keycaps.pressed().count());
+    }
+
+    /// The lamp N80SR-BASIC is lit while the machine is powered on in N80SR mode.
+    #[test]
+    fn n80sr_lamp() {
+        // The program selects this mode, whose ROM only has HALT here: LD A, 80; OUT (33), A
+        let mut n80_basic = [0; N80_BASIC_SIZE];
+        n80_basic[..4].copy_from_slice(&[0x3E, 0x80, 0xD3, 0x33]);
+        n80_basic[0x184E..0x1851].copy_from_slice(b"1.6");
+        let roms = [&n80_basic[..], &[0x76; N80SR_ROM_SIZE], &[0; 2 * CHARACTER_ROM_SIZE]];
+        let roms = roms.map(|contents| {
+            let mut file = NamedTempFile::new().unwrap();
+            file.write_all(contents).unwrap();
+            file
+        });
+        let mut window = harness(roms.iter().map(|rom| rom.path().into()).collect());
+        window.state_mut().layout.has_keycaps = true;
+        window.run_steps(5);
+        assert!(window.state().keycaps.is_n80sr_lamp_lit);
+        window.state_mut().emulator.power_off();
+        window.run_steps(1);
+        assert!(!window.state().keycaps.is_n80sr_lamp_lit);
     }
 
     #[test]
