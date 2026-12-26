@@ -214,6 +214,16 @@ impl System {
     fn ready(&mut self) {
         assert_eq!(vec![0xC0, 0], self.sense_interrupt());
     }
+
+    /// Returns the time in milliseconds from the last byte of a Read ID to its execution phase, and ends the command.
+    fn head_load_time(&mut self) -> f64 {
+        self.command(&[0x4A, 0x00]);
+        let start = self.clocks;
+        self.run_until(1.0, |system| system.fdc.status() & EXM != 0);
+        let clocks = self.clocks - start;
+        self.result();
+        clocks as f64 / 4000.0
+    }
 }
 
 /// A reset clears the cylinder numbers and keeps the values of Specify, and the drives are polled a cycle later
@@ -307,6 +317,7 @@ fn status_register() {
     assert_eq!([&[0x11; 10][..], &[0x51, 0xD1]].concat(), log(&mut system, 0x00));
     system.result();
     // The controller takes the first byte of a command after the polling, which began 74 clock periods earlier here.
+    system.run_until(0.01, |system| system.fdc.unit_select() == 3);
     system.run_until(0.01, |system| system.fdc.unit_select() == 0);
     (0..74).for_each(|_| system.tick());
     let polling = [&[0x01; 6][..], &[0x11; 5], &[0x51, 0xD1]].concat();
@@ -369,27 +380,129 @@ fn head_load_and_unload_times() {
     system.command(&[0x03, 0x31, 0x03]);
     let milliseconds = |system: &System, start| (system.clocks - start) as f64 / 4000.0;
     let (mut load_times, mut unload_times) = (Vec::new(), Vec::new());
-    // The commands, and the ends of their results, are spread over a cycle.
-    for clock in (0..8192).step_by(512) {
+    // The commands are spread over a cycle, and so are their ends, at the second index pulse.
+    for clock in (0..8192).step_by(256) {
         system.run_until(0.01, |system| system.clocks % 8192 == clock);
-        system.command(&[0x4A, 0x00]);
+        system.command(&[0x46, 0x00, 0, 0, 17, 1, 17, 0x20, 0xFF]);
         let start = system.clocks;
         system.run_until(0.01, |system| system.fdc.status() & EXM != 0);
         load_times.push(milliseconds(&system, start));
-        // At least a cycle begins before the end of the result, and one counts at that time.
-        system.run_until(1.0, |system| system.fdc.int());
-        (0..8192).for_each(|_| system.tick());
-        system.run_until(0.01, |system| system.clocks % 8192 == clock);
+        // A cycle has begun during the command, which counts at the beginning of the result.
         system.result();
         let start = system.clocks;
         system.run_until(0.1, |system| !system.fdc.head_load());
         unload_times.push(milliseconds(&system, start));
     }
+    // A head load time of 0 stands for 128 units of 4 ms (microcode).
+    system.command(&[0x03, 0x31, 0x01]);
+    assert!((522.0..525.0).contains(&system.head_load_time()));
     for (times, shortest, longest) in [(load_times, 1.98, 4.1), (unload_times, 28.6, 30.8)] {
         assert!(times.iter().all(|time| (shortest..longest).contains(time)), "{times:?}");
         assert!(times.iter().any(|&time| time < shortest + 0.3), "{times:?}");
         assert!(times.iter().any(|&time| time > longest - 0.3), "{times:?}");
     }
+}
+
+/// The head is still loaded for the next command, unless a seek, a command with another unit in its second byte or an
+/// invalid one comes before it (microcode).
+#[test]
+fn loaded_head() {
+    let mut system = System::new();
+    system.drives.0[1].insert(disk());
+    system.drives.0[1].set_motor(true);
+    system.ready();
+    // The head load time is 24 cycles of 2 ms, of which one can have begun before the command.
+    let is_loading = |milliseconds: f64| milliseconds > 44.0;
+    for (commands, is_unloaded) in [
+        (&[][..], false),
+        (&[0x08], false),
+        (&[0x03, 0x3A, 0x19], false),
+        (&[0x04, 0x00], false),
+        (&[0x0F, 0x00, 0], false),
+        (&[0x04, 0x01], true),
+        (&[0x4A, 0x01], true),
+        (&[0x00], true),
+        (&[0x07, 0x00], true),
+    ] {
+        system.head_load_time();
+        assert!(!is_loading(system.head_load_time()));
+        system.command(commands);
+        // The commands without a result end with RQM alone.
+        system
+            .run_until(1.0, |system| matches!(system.fdc.status() & (RQM | DIO | CB), 0x80 | 0xD0));
+        if system.fdc.status() & CB != 0 {
+            system.result();
+        }
+        assert_eq!(is_unloaded, is_loading(system.head_load_time()), "{commands:02X?}");
+    }
+}
+
+/// A command on a drive that is not ready unloads the head, even a seek without steps, and the polling goes on at once
+/// (microcode).
+#[test]
+fn head_unload_without_ready() {
+    for command in [&[0x4A, 0x00][..], &[0x0F, 0x00, 0]] {
+        let mut system = System::new();
+        system.ready();
+        system.head_load_time();
+        assert!(system.fdc.head_load());
+        system.drives.1 = false;
+        system.command(command);
+        system.run_until(0.001, |system| !system.fdc.head_load());
+        if command[0] == 0x4A {
+            system.result();
+        }
+        system.run_until(0.005, |system| system.fdc.unit_select() == 3);
+    }
+}
+
+/// The head unload time also runs while the result of a command waits for the processor. If it is over before, the
+/// controller counts 256 more cycles until it polls the drives again (microcode).
+#[test]
+fn head_unload_during_result() {
+    let mut system = System::new();
+    system.ready();
+    // A head unload time of 16 cycles.
+    system.command(&[0x03, 0x31, 0x03, 0x4A, 0x00]);
+    system.run_until(1.0, |system| system.fdc.int());
+    (0..14 * 8192).for_each(|_| system.tick());
+    assert!(system.fdc.head_load());
+    (0..2 * 8192).for_each(|_| system.tick());
+    assert!(!system.fdc.head_load());
+    assert_eq!(7, system.result().len());
+    system.drives.0[0].set_motor(false);
+    let start = system.clocks;
+    assert_eq!(vec![0xC8, 0], system.sense_interrupt());
+    assert!((253 * 8192..257 * 8192).contains(&(system.clocks - start)));
+}
+
+/// With a head unload time of 0, the head stays loaded for 256 cycles if a cycle has begun during the command.
+/// Otherwise the controller polls the drives at once, and the next command waits for the head load time although the
+/// head stays loaded, as another unit is selected (microcode).
+#[test]
+fn head_unload_time_of_zero() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x03, 0x30, 0x03]);
+    // The first sector takes 4 cycles.
+    system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    system.read_execution(None);
+    let start = system.clocks;
+    system.run_until(0.001, |system| system.fdc.int());
+    (0..8).for_each(|_| system.tick());
+    system.result();
+    system.run_until(1.0, |system| !system.fdc.head_load());
+    assert!((254 * 8192..256 * 8192).contains(&(system.clocks - start)));
+
+    assert!(system.head_load_time() > 1.9);
+    let start = system.clocks;
+    system.drives.0[0].set_motor(false);
+    assert_eq!(vec![0xC8, 0], system.sense_interrupt());
+    assert!(system.clocks - start < 2 * 8192);
+    assert!(system.fdc.head_load());
+    system.drives.0[0].set_motor(true);
+    system.ready();
+    assert!(system.head_load_time() > 1.9);
 }
 
 /// A drive that stops being ready while the controller waits for a byte of a command, or for the processor to read its
@@ -443,12 +556,18 @@ fn data_register() {
 #[test]
 fn invalid_command() {
     let mut system = System::new();
+    system.ready();
+    system.run_until(0.01, |system| system.fdc.unit_select() == 3);
     // The last ones are Specify, Sense Drive Status, Recalibrate, Sense Interrupt Status and Seek with an option bit of
     // the commands that read or write.
     for command in [0x1F, 0x23, 0x44, 0x87, 0x28, 0x4F] {
         system.command(&[command]);
         assert_eq!(vec![0x80], system.result(), "{command:02X}");
     }
+    // The lower 5 bits of the last code, 0F, delay the next polling by as many cycles (microcode).
+    let start = system.clocks;
+    system.run_until(0.1, |system| system.fdc.unit_select() == 0);
+    assert!((14 * 8192..17 * 8192).contains(&(system.clocks - start)));
 }
 
 /// A seek of 10 cylinders with a step rate of 3 takes 13 cycles of the timer per step, of 2.048 ms at 4 MHz. The first
@@ -1307,22 +1426,21 @@ fn unit_select_while_head_is_loaded() {
         assert!(!system.fdc.head_load() || system.fdc.unit_select() == 0 && !system.fdc.int());
         !system.fdc.head_load()
     });
+    // The polling goes on a cycle later (microcode), in which unit 1 comes 120 clock periods after unit 0.
+    let start = system.clocks;
+    system.run_until(0.01, |system| system.fdc.int());
+    assert_eq!(8192 + 120, system.clocks - start);
     assert_eq!(vec![0xC9, 0], system.sense_interrupt());
     system.drives.0[1].insert(ejected);
     assert_eq!(vec![0xC1, 0], system.sense_interrupt());
 
-    // Meanwhile, Sense Drive Status still reports the signals of the other drive, and leaves the head loaded.
+    // Sense Drive Status still reports the signals of the other drive meanwhile. It selects this drive, which unloads
+    // the head.
     system.command(&[0x4A, 0x00]);
     system.result();
     system.command(&[0x04, 0x01]);
     assert_eq!(vec![0x39], system.result());
-    assert!(system.fdc.head_load());
-
-    // A seek of the other drive unloads the head, so that the controller selects the drive to step.
-    system.command(&[0x0F, 0x01, 1]);
-    system.run_until(0.01, |system| system.fdc.unit_select() == 1);
-    assert!(!system.fdc.head_load());
-    assert_eq!(vec![0x21, 1], system.sense_interrupt());
+    assert_eq!((1, false), (system.fdc.unit_select(), system.fdc.head_load()));
 }
 
 /// A command that writes to a protected disk is refused before the head loads.
@@ -1338,6 +1456,10 @@ fn no_head_load_for_protected_disk() {
     });
     assert_eq!(vec![0x40, 0x02, 0x00, 0, 0, 1, 1], system.result());
     assert!(!system.fdc.head_load());
+    // The drives are only polled again after the head unload time of 160 cycles (microcode).
+    let start = system.clocks;
+    system.run_until(1.0, |system| system.fdc.unit_select() == 3);
+    assert!((159 * 8192..162 * 8192).contains(&(system.clocks - start)));
 }
 
 /// A seek unloads the head, so that the next command takes longer by the head load time. This is 48 ms with the values
