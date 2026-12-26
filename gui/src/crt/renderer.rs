@@ -68,8 +68,6 @@ pub struct Renderer {
     screen_bindings: Option<wgpu::BindGroup>,
     /// When the last frame was drawn, which tells how much its light has faded.
     last_time: Option<Instant>,
-    /// The number of frames drawn, from which the noise of each one is made.
-    frame: u32,
     device: wgpu::Device,
     queue: wgpu::Queue,
 }
@@ -110,7 +108,6 @@ impl Renderer {
             }),
             screen_bindings: None,
             last_time: None,
-            frame: 0,
             device: device.clone(),
             queue: state.queue.clone(),
         };
@@ -152,11 +149,10 @@ impl Renderer {
         let next = 1 - self.last;
         let [last_light, last_age] = &self.light[self.last];
         let [light, age] = &self.light[next];
-        self.frame = self.frame.wrapping_add(1);
         let bindings = self.signal.bind(
             &self.device,
             &self.queue,
-            &uniforms.signal(elapsed, self.frame),
+            &uniforms.signal(elapsed),
             &[
                 BindingResource::TextureView(&self.picture),
                 BindingResource::TextureView(last_light),
@@ -308,10 +304,8 @@ pub struct SignalUniforms {
     pub gamma: f32,
     pub natural_frequency: f32,
     pub damping: f32,
-    pub noise: f32,
-    pub monochrome: u32,
-    pub frame: u32,
     pub samples: i32,
+    pub padding: [u32; 3],
 }
 
 /// The uniforms of `spot.wgsl`.

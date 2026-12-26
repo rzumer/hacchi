@@ -7,7 +7,8 @@
 //! The reflections of the signals on the cable cannot be seen. The color monitors take signals at TTL levels (月刊ASCII,
 //! October 1980, p. 23), which TTL gates restore at the inputs of the JC-1203DHE (p. 9, see [`super`]). NEC has the
 //! input of the PC-8041 set to 75 Ω for the PC-8001, the impedance of a video cable, so that it does not reflect the
-//! signal ("PC-8001B Micro Computer User's Manual", 1981, p. 7).
+//! signal ("PC-8001B Micro Computer User's Manual", 1981, p. 7). The noise of the PC-8041, which no document gives, is
+//! left out.
 //!
 //! Sources:
 //! - 1084P: Commodore, "1084P Service Manual" (1988), p. 2, which gives the bandwidth of its RGB amplifiers and their
@@ -63,10 +64,6 @@ impl Amplifier {
             * ((damped * time).cos() + zeta / (1.0 - zeta * zeta).sqrt() * (damped * time).sin())
     }
 }
-
-/// The noise of the signal, whose standard deviation is a fraction of the difference between black and white. No
-/// document gives it for these monitors, and it is chosen as a signal-to-noise ratio of 40 dB.
-pub const NOISE: f32 = 0.01;
 
 #[cfg(test)]
 mod tests {

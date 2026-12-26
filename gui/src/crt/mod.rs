@@ -653,10 +653,6 @@ pub struct Uniforms {
     halation: Faceplate,
     /// The natural frequency of the video amplifiers in radians per dot, and their damping ratio.
     amplifier: [f32; 2],
-    /// The standard deviation of the noise of the signal.
-    noise: f32,
-    /// Whether the tube has a single gun.
-    is_monochrome: bool,
 }
 
 impl Uniforms {
@@ -689,8 +685,6 @@ impl Uniforms {
             offsets,
             halation: tube.faceplate,
             amplifier: [tube.amplifier.natural_frequency(), tube.amplifier.damping()],
-            noise: signal::NOISE,
-            is_monochrome: tube.mask.is_none(),
         }
     }
 
@@ -713,19 +707,17 @@ impl Uniforms {
         }
     }
 
-    /// Returns the uniforms of the shader that turns the signal into light, for a frame of the given number that is
-    /// drawn some time after the last one, in seconds.
-    fn signal(&self, elapsed: f32, frame: u32) -> SignalUniforms {
+    /// Returns the uniforms of the shader that turns the signal into light, for a frame that is drawn some time after
+    /// the last one, in seconds.
+    fn signal(&self, elapsed: f32) -> SignalUniforms {
         SignalUniforms {
             afterglow: self.afterglow(),
             elapsed,
             gamma: self.gamma,
             natural_frequency: self.amplifier[0],
             damping: self.amplifier[1],
-            noise: self.noise,
-            monochrome: self.is_monochrome.into(),
-            frame,
             samples: renderer::SAMPLES as i32,
+            padding: Default::default(),
         }
     }
 
