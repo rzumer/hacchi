@@ -27,19 +27,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --release --verbose -- --ignored z80test
+      - run: cargo test --release --verbose --test z80test -- --ignored
   test-zx-spectrum-next:
     name: Build and run ZXSpectrumNextTests tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --release --verbose -- --ignored zx_spectrum_next
+      - run: cargo test --release --verbose --test zx_spectrum_next_tests -- --ignored
   test-woody:
     name: Build and run Mark Woodmass's tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --release --verbose -- --ignored woody
+      - run: cargo test --release --verbose --test woody -- --ignored
   test-single-step:
     name: Build and run single-step tests
     runs-on: ubuntu-latest
@@ -47,14 +47,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - run: cargo test --release --verbose -- --ignored single_step
+      - run: cargo test --release --verbose --test single_step -- --ignored
   test-zexall2:
     name: Build and run ZEXALL2 tests
     runs-on: ubuntu-latest
     if: ${{ inputs.zexall2 }}
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --release --verbose -- --ignored zexall2
+      - run: cargo test --release --verbose --test zexall2 -- --ignored
   lint:
     name: Lint
     runs-on: ubuntu-latest
