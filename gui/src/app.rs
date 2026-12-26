@@ -277,7 +277,12 @@ impl App {
             Medium::Disk(drive) => has_state || drive < disks,
         };
         self.remove_media(is_removed, |app| {
+            let settings = app.emulator.settings_draft();
             let (has_tape, has_disk) = app.emulator.open_files(paths);
+            // The Settings window would otherwise undo what the files have changed.
+            if app.settings_draft.is_some() && app.emulator.settings_draft() != settings {
+                app.settings_draft = Some(app.emulator.settings_draft());
+            }
             app.open_windows.extend(has_tape.then_some(SecondaryWindow::CassetteRecorder));
             app.open_windows.extend(has_disk.then_some(SecondaryWindow::DiskUnit));
             app.update_keycaps();
@@ -2072,6 +2077,28 @@ mod tests {
         click(&mut window, "OK");
         assert_eq!(Ram::Kb32, window.state().emulator.settings_draft().ram);
         assert!(!window.state().emulator.is_paused);
+    }
+
+    /// Files that are opened while the settings are shown change them there as well. Other files leave the changes that
+    /// were not accepted yet.
+    #[test]
+    fn files_with_settings() {
+        use hacchi::tape::Tape;
+
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().emulator.peripherals.has_cassette = true;
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        window.state_mut().settings_draft.as_mut().unwrap().ram = Ram::Kb32;
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("tape.csw");
+        std::fs::write(&tape, Tape::from_intervals(vec![1000; 8]).to_csw()).unwrap();
+        window.state_mut().open_files([tape]);
+        assert_eq!(Ram::Kb32, window.state().settings_draft.as_ref().unwrap().ram);
+
+        let rom = rom_image(N_BASIC_SIZE);
+        window.state_mut().open_files([rom.path().into()]);
+        let draft = window.state().settings_draft.as_ref().unwrap();
+        assert_eq!(rom.path().display().to_string(), draft.rom_paths[Kind::NBasic as usize]);
     }
 
     /// The settings only show what the chosen model can have. A serial rate that the other one lacks goes back to that
