@@ -387,10 +387,9 @@ impl Default for Upd765a {
             head_load: 0,
             is_non_dma: false,
             drive_states: [DriveState::default(); 4],
-            // Polling begins at once after a reset (Intel, "Software Design and Implementation of Floppy Disk
-            // Subsystems", 1981 Peripheral Design Handbook, p. 2-212), so that a drive that is ready interrupts within
-            // a cycle (NEC, µPD765A/B data sheet, RESET pin). The first clock period begins a cycle.
-            timer: CYCLE - 1,
+            // The timer restarts after a reset (microcode), so that a drive that is ready interrupts a cycle later. NEC
+            // says that it does within 1.024 ms (µPD765A/B data sheet, RESET pin).
+            timer: 0,
             is_cycle_due: false,
             polling: 3 * POLL_WINDOW,
             loaded_unit: None,
@@ -401,19 +400,15 @@ impl Default for Upd765a {
 }
 
 impl Upd765a {
-    /// Resets the controller. The values of Specify stay (1982, p. 461), and so do the cylinder numbers, which only
-    /// Recalibrate clears (1984, p. 6-11). The drives are taken to be not ready, so that those that are ready interrupt
-    /// at the next poll.
+    /// Resets the controller. The values of Specify stay (1982, p. 461), while the state of each drive is cleared
+    /// (microcode): its cylinder number, which only Recalibrate clears according to NEC (1984, p. 6-11), and its last
+    /// READY signal, so that the drives that are ready interrupt in the first polling.
     pub fn reset(&mut self) {
         *self = Self {
             step_rate: self.step_rate,
             head_unload: self.head_unload,
             head_load: self.head_load,
             is_non_dma: self.is_non_dma,
-            drive_states: self.drive_states.map(|DriveState { cylinder, .. }| DriveState {
-                cylinder,
-                ..DriveState::default()
-            }),
             ..Self::default()
         };
     }
