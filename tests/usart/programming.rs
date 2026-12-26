@@ -33,7 +33,7 @@ fn initialize_from_any_state() {
 }
 
 // N-BASIC 1.1 writes this shorter sequence before it uses the cassette interface or the terminal
-// mode (0D14). Since the PC-8001 resets the chip on power on, it only has to work when waiting for
+// mode (0D14). Since the PC-8001 resets the chip at power-on, it only has to work when waiting for
 // a mode instruction or a command.
 #[test]
 fn initialize_from_n_basic() {

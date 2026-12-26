@@ -1,6 +1,6 @@
 //! Validates the bus cycles against timing diagrams.
 //!
-//! The diagrams are based on the Zilog Z80 CPU User Manual (UM008011-0816) and the NEC µPD780 datasheet. They were
+//! The diagrams are based on the Zilog Z80 CPU User Manual (UM008011-0816) and the NEC µPD780 data sheet. They were
 //! also validated with a simulation of the transistors of an NMOS Z80, using the netlist of the Visual 6502 project.
 
 mod common;

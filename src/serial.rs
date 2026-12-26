@@ -9,7 +9,7 @@
 //! the host, like with a terminal that is set for that format.
 //!
 //! It works on the levels of the lines of the connector, so that the machine sees the start bit, the data bits, the
-//! parity bit and the stop bits of each byte at the times where a real device would put them.
+//! parity bit and the stop bits of each byte at the times when a real device would put them.
 //!
 //! The RTS and DTR lines of the machine go to the CTS and DSR inputs of the device, as through a crossed cable. The
 //! device only starts to send a character while both are active, so that a program can pause it by turning either one

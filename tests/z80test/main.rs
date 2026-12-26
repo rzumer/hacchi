@@ -37,35 +37,35 @@ fn compare_screen_memory(cpu: &System, reference_image: &[u8]) {
     const SCREEN_HEIGHT: u32 = 192;
 
     // Create an image buffer to hold the RGB values of the screen memory contents.
-    // Initialize it with the non-bright white default colour.
+    // Initialize it with the non-bright white default color.
     let mut screen_img: RgbImage =
         ImageBuffer::from_pixel(SCREEN_WIDTH, SCREEN_HEIGHT, Rgb([191, 191, 191]));
 
     for y in 0..SCREEN_HEIGHT {
         for x in 0..SCREEN_WIDTH {
-            // Convert coordinates to ZX Spectrum screen memory bitmap and colour attribute addresses.
+            // Convert coordinates to ZX Spectrum screen memory bitmap and color attribute addresses.
             let bitmap_addr = 0x4000
                 | y << 2 & 0b00000000_11100000
                 | y << 5 & 0b00011000_00000000
                 | y << 8 & 0b00000111_00000000
                 | x >> 3 & 0b00000000_00011111;
-            let colour_attr_addr = 0x5800 + (y >> 3) * (SCREEN_WIDTH >> 3) + (x >> 3);
+            let color_attr_addr = 0x5800 + (y >> 3) * (SCREEN_WIDTH >> 3) + (x >> 3);
             let bitmap = cpu.bus.memory.read_byte(bitmap_addr as u16);
-            let colour_attr = cpu.bus.memory.read_byte(colour_attr_addr as u16);
+            let color_attr = cpu.bus.memory.read_byte(color_attr_addr as u16);
 
             // Decode the pixel properties to determine the RGB values.
             let pixel_on = bitmap & (0b1000_0000 >> (x % 8)) != 0;
-            let paper = (colour_attr >> 3) & 0b0000_0111;
-            let ink = colour_attr & 0b0000_0111;
-            let colour = if pixel_on { ink } else { paper };
-            let flash = colour_attr & 0b1000_0000 != 0;
+            let paper = (color_attr >> 3) & 0b0000_0111;
+            let ink = color_attr & 0b0000_0111;
+            let color = if pixel_on { ink } else { paper };
+            let flash = color_attr & 0b1000_0000 != 0;
             assert!(!flash, "flash not supported");
-            let bright = colour_attr & 0b0100_0000 != 0;
+            let bright = color_attr & 0b0100_0000 != 0;
             let intensity = 0b1011_1111 | (bright as u8) << 6;
             let (g, r, b) = (
-                if colour & 0b100 != 0 { intensity } else { 0 },
-                if colour & 0b010 != 0 { intensity } else { 0 },
-                if colour & 0b001 != 0 { intensity } else { 0 },
+                if color & 0b100 != 0 { intensity } else { 0 },
+                if color & 0b010 != 0 { intensity } else { 0 },
+                if color & 0b001 != 0 { intensity } else { 0 },
             );
 
             // Write the pixel to the buffer.
@@ -447,7 +447,7 @@ fn z80test_ccfscr(variant: Z80Variant) {
     // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this
     // value.
     cpu.bus.memory[0x8000..input_bytes.len() + 0x8000].copy_from_slice(input_bytes);
-    // Set the default colour attribute for the screen.
+    // Set the default color attribute for the screen.
     cpu.bus.memory[0x5800..0x5B00].fill(0b00111000);
     cpu.registers[RegisterPairType::PC] = 0x8000; // Program start location
     cpu.registers[RegisterPairType::SP] = 0xFFFE;

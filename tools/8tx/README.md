@@ -23,7 +23,7 @@ A file of the PC can be entered by its name, or by its number once the files wer
 
 Files are copied without any conversion:
 
-- BASIC programs keep the format that they were saved in. A listing that is written on the PC must have Windows line ends (CR LF).
+- BASIC programs keep the format that they were saved in. A listing that is written on the PC must have Windows line endings (CR LF).
 - The files of a disk consist of records of 256 bytes. The last one is completed as DISK BASIC does for sequential files, with the character 1Ah and zeros, which are removed from the copies on the PC.
 
 ## Protocol

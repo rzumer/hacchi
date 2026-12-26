@@ -47,7 +47,7 @@ impl ExpansionUnit {
 pub struct Pc8011Choice {
     /// The number of PC-8006 memory packs of 16 KB.
     pub memory_packs: usize,
-    /// The memory that the PC-8001 has after a power-up or a reset.
+    /// The memory that the PC-8001 has at power-on and after a reset.
     pub reset_mode: Pc8011ResetMode,
 }
 

@@ -26,7 +26,7 @@ fn clock(chip: &mut I8214, inputs: &mut Inputs) -> bool {
     inputs.int
 }
 
-/// The chip is assumed to ask for no interrupt until its current status is written. It has no reset input, so its state
+/// The chip is assumed to request no interrupt until its current status is written. It has no reset input, so its state
 /// is unknown at power-on.
 #[test]
 fn power_on() {
@@ -37,7 +37,7 @@ fn power_on() {
     assert!(clock(&mut chip, &mut inputs));
 }
 
-/// INT lasts a single period of CLK, after which the chip asks for no interrupt until its status is written again.
+/// INT lasts a single period of CLK, after which the chip requests no interrupt until its status is written again.
 #[test]
 fn single_interrupt() {
     let mut chip = I8214::default();
@@ -50,7 +50,7 @@ fn single_interrupt() {
     assert!(clock(&mut chip, &mut inputs));
 }
 
-/// The values that 月刊マイコン writes to the PC-8011 (June 1981, p. 123 and 125): FF and 08 accept every request, 05
+/// The values that 月刊マイコン writes to the PC-8011 (June 1981, pp. 123 and 125): FF and 08 accept every request, 05
 /// those above R2, and 00 none.
 #[test]
 fn status_values() {
@@ -151,7 +151,7 @@ fn idle() {
     assert_eq!(updated, chip);
 }
 
-/// INTE and ETLG must be active for the chip to ask for an interrupt.
+/// INTE and ETLG must be active for the chip to request an interrupt.
 #[test]
 fn enables() {
     for (inte, etlg) in [(false, true), (true, false)] {

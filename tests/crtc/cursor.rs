@@ -52,7 +52,7 @@ fn cursor_position_during_dma() {
     assert_eq!(cursor_positions(&mut system), expected);
 }
 
-/// The underline cursor does not appear when there are 13 lines or less per row (Enri).
+/// The underline cursor does not appear when there are 13 lines or fewer per row (Enri).
 /// It is assumed to be on the last line.
 #[test]
 fn underline_cursor() {

@@ -1,7 +1,7 @@
 //! An emulator of the NEC µPD1990 serial input/output calendar and clock.
 //!
 //! It is based on NEC's documents from their 1983 data book, "Integrated Circuits for Consumer Use":
-//! the data sheet, p. 792 to 804, and the application manual "How to use µPD1990AC", p. 1106 to 1127,
+//! the data sheet, pp. 792 to 804, and the application manual "How to use µPD1990AC", pp. 1106 to 1127,
 //! which is referred to as the manual.
 //!
 //! These describe the µPD1990AC, which the PC-8001mkII has. The PC-8001 has its predecessor, the
@@ -237,7 +237,7 @@ impl Upd1990 {
     /// The time set mode resets the last stage, and time is counted from the end of this mode (manual,
     /// section 3-2), so a second starts when this stage goes low. NEC does not give the levels of TP
     /// and of the 1 Hz signal at that time, which are assumed to be those of the stages. On the
-    /// µPD4990A, TP is low while its stage is reset (NEC, data sheet IC-1755, 1997, p. 7 and 10).
+    /// µPD4990A, TP is low while its stage is reset (NEC, data sheet IC-1755, 1997, pp. 7 and 10).
     fn divider_output(&self, stage: u32) -> bool {
         self.divider >> (stage - 1) & 1 != 0
     }
@@ -273,7 +273,7 @@ impl Upd1990 {
         self.register_mode = mode;
 
         // The register hold mode also ends the test mode, which turns into the 64 Hz mode (NEC,
-        // p. 798). A reader of I/O suggests the same of the µPD1990C (April 1982, p. 228 and 229).
+        // p. 798). A reader of I/O suggests the same of the µPD1990C (April 1982, pp. 228 and 229).
         if mode == RegisterMode::Hold && self.pulse_mode == PulseMode::Test {
             self.pulse_mode = PulseMode::Hz64;
         }
