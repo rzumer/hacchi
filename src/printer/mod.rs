@@ -239,8 +239,7 @@ pub struct Mark {
     /// gives the position of the top pin. It is negative above the line where the paper was when the printer was
     /// turned on, which a reverse line feed can reach.
     pub y: i32,
-    /// The distance between two columns of dots in the pitch of the mark, in [`Pc8023::UNITS_PER_INCH`]. The columns
-    /// of an enlarged mark are twice as far apart.
+    /// The distance between two columns of dots in the pitch of the mark, in [`Pc8023::UNITS_PER_INCH`].
     pub dot_width: u32,
     pub is_enlarged: bool,
     pub is_enhanced: bool,
@@ -288,22 +287,24 @@ impl Mark {
 
     /// Returns the strikes of the head that make the mark, from left to right.
     ///
-    /// The manuals do not tell where the dots of enlarged and enhanced characters go, so this follows the prints of
-    /// Apple Users, where single dots can be measured. The columns of an enlarged character are struck once each, twice
-    /// as far apart (Apple Users, p. 16). The enhanced mode prints each dot twice with a slight horizontal offset
+    /// The manuals do not tell where the dots of enlarged and enhanced characters go, so this follows prints in which
+    /// single dots can be measured. Each column of an enlarged character is struck at two positions in a row, so its
+    /// single dots are wider than they are high (Apple Users, p. 16, and PC-8201 活用の基礎, Gakken, 1983, p. 111,
+    /// which a PC-8023-C printed). The enhanced mode prints each dot twice with a slight horizontal offset
     /// (Apple Users, p. 18), which makes vertical strokes wider by 0.47 of the distance between two columns there, and
     /// by 0.43 of it in the print sample of the 8510A (p. 62). The offset is taken to be half of that distance, and to
     /// the right, which the samples do not tell.
     pub fn strikes(&self) -> Vec<Strike> {
         let columns = self.columns();
-        let spacing = self.dot_width * (1 + u32::from(self.is_enlarged));
+        let repeats = 1 + usize::from(self.is_enlarged);
         let offsets = [0, self.dot_width / 2];
         let offsets = &offsets[..1 + usize::from(self.is_enhanced)];
         let underline = if self.is_underlined { Self::UNDERLINE } else { 0 };
 
         let mut strikes = vec![];
-        for (index, column) in (0..).zip(columns.iter()) {
-            let (x, pins) = (self.x + index * spacing, column | underline);
+        let columns = columns.iter().flat_map(|column| std::iter::repeat_n(column, repeats));
+        for (index, column) in (0..).zip(columns) {
+            let (x, pins) = (self.x + index * self.dot_width, column | underline);
             let column = offsets.iter().map(|offset| Strike { x: x + offset, y: self.y, pins });
             strikes.extend(column.filter(|strike| strike.pins != 0));
         }
@@ -1948,7 +1949,7 @@ mod tests {
         assert_eq!((0, 16), (marks[640].x, marks[640].y));
     }
 
-    /// The strikes of a mark are those of its columns, twice as far apart for an enlarged one, twice each for an
+    /// The strikes of a mark are those of its columns, at two positions in a row for an enlarged one, twice each for an
     /// enhanced one, and with the ninth pin for an underlined one.
     #[test]
     fn strikes() {
@@ -1966,7 +1967,7 @@ mod tests {
         };
 
         assert_eq!(vec![(3 * dot, SHAPE)], strikes(0));
-        assert_eq!(vec![(6 * dot, SHAPE)], strikes(1));
+        assert_eq!(vec![(6 * dot, SHAPE), (7 * dot, SHAPE)], strikes(1));
         assert_eq!(vec![(3 * dot, SHAPE), (3 * dot + dot / 2, SHAPE)], strikes(2));
         assert_eq!(8, strikes(3).len());
         assert_eq!(((0, 0b1_0000_0000), (3 * dot, 0b1_0100_1111)), (strikes(3)[0], strikes(3)[3]));
