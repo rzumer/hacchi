@@ -22,8 +22,8 @@
 //!
 //! The step rate and the head load and unload times are counted in cycles of a free-running timer, of 1.024 ms at 8 MHz
 //! and 2.048 ms at 4 MHz. The microprogram only looks at this timer between commands, when it also polls the drives,
-//! and while it waits for the head to load. A cycle that begins during the rest of a command thus counts late, which
-//! fits the following facts:
+//! while it waits for the head to load, and while the result of a command that reads or writes waits for the processor.
+//! A cycle that begins during the rest of a command thus counts late, which fits the following facts:
 //! - The interval between the first two step pulses can be up to a cycle too short if the processor takes long to write
 //!   the bytes of Seek (1984, p. 6-12).
 //! - A head load time of 4 ms ends 2.0 to 3.9 ms after the last byte of Read ID, and 1.8 to 3.8 ms after the last byte
@@ -58,8 +58,6 @@
 //!   time would decide whether their first sector is found.
 //! - The FAULT input, which Sense Drive Status reports and which ends a write with EC (1984, p. 6-10), and the output
 //!   that resets the fault.
-//! - The unit select outputs during Sense Drive Status, which selects its drive for a few µs (NEC, Application Note 8,
-//!   fig. 11).
 //! - The bytes that a real controller goes on reading if the disk stops in the middle of a field, since a
 //!   [`crate::disk::Drive`] stops at once. The command then has no end.
 
@@ -365,10 +363,11 @@ pub struct Upd765a {
     is_cycle_due: bool,
     /// The clock period within the polling, up to the window of unit 3, which lasts until the next polling.
     polling: u32,
-    /// The unit whose head is loaded, if any.
-    loaded_unit: Option<u8>,
-    /// The number of cycles until the head unloads, after the command that loaded it.
-    head_unload_countdown: u32,
+    /// The unit that the last command or the polling selected.
+    unit: u8,
+    is_head_loaded: bool,
+    /// The number of cycles until the head unloads. The controller polls the drives while it is 0.
+    unload_cycles: u8,
     /// The last ID register of a command that reads or writes, which Read ID reports when it cannot read one. Format
     /// reports its C.
     last_id: [u8; 4],
@@ -392,8 +391,9 @@ impl Default for Upd765a {
             timer: 0,
             is_cycle_due: false,
             polling: 3 * POLL_WINDOW,
-            loaded_unit: None,
-            head_unload_countdown: 0,
+            unit: 0,
+            is_head_loaded: false,
+            unload_cycles: 0,
             last_id: [0; 4],
         }
     }
@@ -442,16 +442,17 @@ impl Upd765a {
     }
 
     /// Returns whether the head load output (HL) is active: while a command that reads or writes loads the head and
-    /// uses it, and afterwards until the head unload time runs out or a seek begins.
+    /// uses it, and afterwards until the head unload time runs out, a seek begins, or a command is invalid or selects
+    /// another unit or a drive that is not ready.
     pub fn head_load(&self) -> bool {
-        self.loaded_unit.is_some()
+        self.is_head_loaded
     }
 
-    /// Returns the unit that the unit select outputs (US0 and US1) select: the one whose head is loaded, until it
-    /// unloads (NEC, Application Note 8, fig. 7 to 9), and otherwise the one that the polling selects (Application
-    /// Note 10, fig. 12).
+    /// Returns the unit that the unit select outputs (US0 and US1) select: that of the last command, until the polling
+    /// goes on (NEC, Application Note 8, fig. 7 to 9), and then the one that the polling selects (Application Note 10,
+    /// fig. 12).
     pub fn unit_select(&self) -> u8 {
-        self.loaded_unit.unwrap_or((self.polling / POLL_WINDOW) as u8)
+        self.unit
     }
 
     /// Returns whether the write enable output (WE) is active, while the controller writes to the disk.
@@ -544,14 +545,10 @@ impl Upd765a {
             if self.busy == 0 {
                 self.continue_phase(drives);
             }
-        } else {
-            match &self.phase {
-                Phase::Execution(_) => self.execute(drives),
-                Phase::Command(bytes) if bytes.is_empty() && self.is_cycle_due => {
-                    self.count_cycle(drives);
-                }
-                _ => {}
-            }
+        } else if matches!(self.phase, Phase::Execution(_)) {
+            self.execute(drives);
+        } else if self.is_cycle_due {
+            self.count_cycle(drives);
         }
     }
 
@@ -560,22 +557,28 @@ impl Upd765a {
         self.polling < 3 * POLL_WINDOW
     }
 
-    /// Counts a cycle between two commands: towards the head unload time while a head is loaded, and otherwise for a
-    /// polling of the drives.
+    /// Counts a cycle between two commands, or while the result of a command that reads or writes waits for the
+    /// processor (microcode): towards the head unload time, and once it is over for a polling of the drives.
     ///
-    /// The controller does not poll the drives while a head is loaded, so that a change of READY is only reported once
-    /// it unloads (Intel, 82077 data sheet, 1988, p. 7-57, whose polling is that of the 8272A).
+    /// The controller does not poll the drives during the head unload time, so that a change of READY is only reported
+    /// afterwards (Intel, 82077 data sheet, 1988, p. 7-57, whose polling is that of the 8272A).
     fn count_cycle(&mut self, drives: &mut impl DriveSet) {
+        let can_poll = match &self.phase {
+            Phase::Command(bytes) if bytes.is_empty() => true,
+            Phase::Result(bytes, _) if bytes.len() == 7 => false,
+            _ => return,
+        };
         self.is_cycle_due = false;
-        if self.loaded_unit.is_some() {
-            self.head_unload_countdown -= 1;
-            if self.head_unload_countdown > 0 {
-                return;
-            }
-            self.loaded_unit = None;
+        if can_poll && self.unload_cycles == 0 {
+            self.polling = 0;
+            return self.poll_drive(0, drives);
         }
-        self.polling = 0;
-        self.poll_drive(0, drives);
+        // If the time was over before the processor read the whole result, the count goes on from 255, and the drives
+        // are only polled again after as many cycles (microcode).
+        self.unload_cycles = self.unload_cycles.wrapping_sub(1);
+        if self.unload_cycles == 0 {
+            self.is_head_loaded = false;
+        }
     }
 
     /// Goes on with the command or result phase once the controller is done with the last byte.
@@ -584,6 +587,14 @@ impl Upd765a {
             Phase::Command(bytes) if bytes.is_empty() => self.status = msr::RQM,
             Phase::Command(bytes) => {
                 let command = Command::decode(bytes[0]);
+                // The second byte selects a unit, and the head unloads if it is another one than before (microcode).
+                // NEC says that the head unload time is valuable to copy a disk from one drive to another (1982,
+                // p. 470), but this can only concern subsequent reads from the same drive.
+                if bytes.len() == 2 && command != Command::Specify {
+                    let unit = bytes[1] & 0b11;
+                    self.is_head_loaded &= unit == self.unit;
+                    self.unit = unit;
+                }
                 if bytes.len() < command.length() {
                     self.status = msr::RQM | msr::CB;
                 } else {
@@ -614,9 +625,14 @@ impl Upd765a {
 
     /// Starts a command once all of its bytes are received.
     fn start(&mut self, command: Command, bytes: &[u8], drives: &mut impl DriveSet) {
-        let unit = bytes.get(1).map_or(0, |byte| byte & 0b11);
         match command {
-            Command::Invalid => self.result(vec![st0::INVALID]),
+            Command::Invalid => {
+                // The head unloads. The lower 5 bits of the code are left in the register that counts its unload time,
+                // so that the drives are only polled again after as many cycles (microcode).
+                self.is_head_loaded = false;
+                self.unload_cycles = bytes[0] & 0x1F;
+                self.result(vec![st0::INVALID]);
+            }
             Command::Specify => {
                 self.step_rate = bytes[1] >> 4;
                 self.head_unload = bytes[1] & 0x0F;
@@ -626,16 +642,15 @@ impl Upd765a {
                 self.status = msr::RQM;
             }
             Command::SenseDriveStatus => {
-                let head = bytes[1] >> 2 & 1;
                 let signals = [
-                    (st3::WP, drives.is_write_protected(unit)),
-                    (st3::RY, drives.is_ready(unit)),
-                    (st3::T0, drives.is_track_0(unit)),
-                    (st3::TS, drives.is_two_sided(unit)),
+                    (st3::WP, drives.is_write_protected(self.unit)),
+                    (st3::RY, drives.is_ready(self.unit)),
+                    (st3::T0, drives.is_track_0(self.unit)),
+                    (st3::TS, drives.is_two_sided(self.unit)),
                 ];
                 let st3 =
                     signals.iter().filter(|(_, is_set)| *is_set).fold(0, |st3, (bit, _)| st3 | bit);
-                self.result(vec![st3 | head << 2 | unit]);
+                self.result(vec![st3 | bytes[1] & 0b111]);
             }
             Command::SenseInterruptStatus => {
                 // The drives are reported one at a time, from the first one (roudoudou, episode 1). Without any, the
@@ -654,24 +669,25 @@ impl Upd765a {
                 });
                 self.result(result.unwrap_or(vec![st0::INVALID]));
             }
-            Command::Seek => self.start_seek(unit, Some(bytes[2]), drives),
-            Command::Recalibrate => self.start_seek(unit, None, drives),
+            Command::Seek => self.start_seek(Some(bytes[2]), drives),
+            Command::Recalibrate => self.start_seek(None, drives),
             _ => self.start_execution(command, bytes, drives),
         }
     }
 
-    /// Starts a seek to a cylinder, or a recalibration without one.
+    /// Starts a seek of the selected unit to a cylinder, or a recalibration without one.
     ///
     /// It takes the place of an interrupt that the drive had pending, and of the change of READY that the polling would
     /// report next. Kevin Thacker found that a seek right after the motor started only reported its end (`fdc_gen`,
     /// ready_change), and the firmware of the PC-8031-2W only works if the change is not reported while the seek runs:
     /// it waits for an interrupt with HALT after Recalibrate, then expects the end of the seek from Sense Interrupt
     /// Status (01CC).
-    fn start_seek(&mut self, unit: u8, target: Option<u8>, drives: &impl DriveSet) {
+    fn start_seek(&mut self, target: Option<u8>, drives: &impl DriveSet) {
         self.phase = Phase::Command(Vec::new());
         self.status = msr::RQM;
-        let is_ready = drives.is_ready(unit);
-        let drive = &mut self.drive_states[usize::from(unit)];
+        let is_ready = drives.is_ready(self.unit);
+        let drive = &mut self.drive_states[usize::from(self.unit)];
+        let has_steps = target != Some(drive.cylinder);
         *drive = DriveState {
             // Recalibrate leaves the present cylinder number at 0, which it reports even when it fails (roudoudou,
             // episode 2).
@@ -679,7 +695,7 @@ impl Upd765a {
             is_ready,
             // A drive that is not ready ends the command at once (Kevin Thacker, `fdc_seek`, seek_nr). So does a seek
             // without steps to make (AP-116, p. 2-150).
-            has_interrupt: !is_ready || target == Some(drive.cylinder),
+            has_interrupt: !is_ready || !has_steps,
             is_seeking: true,
             is_recalibrating: is_ready && target.is_none(),
             target: target.unwrap_or(RECALIBRATE_STEPS),
@@ -688,21 +704,20 @@ impl Upd765a {
             countdown: 1,
         };
         self.int = drive.has_interrupt;
-        // The head unloads during a seek, so that the next command that reads or writes waits for the head load time
-        // again (NEC, Application Note 10, p. 7 and 8). This matches a PC-8801FH, where such a command takes 47 to 51
-        // ms longer after a seek of 1 or 2 cylinders (okuyam2y, pull request 213, who attributes it to the drive),
-        // since its firmware sets a head load time of 12 units of 4 ms (pull request 209).
-        //
-        // A seek without steps to make is taken to leave it loaded, since the reads that take no longer in the same
-        // measurement seem to follow seeks of 0 cylinders. Two things are not documented and only taken to be so: the
-        // head unloads as soon as the command starts, and Recalibrate unloads it even if it is already at track 0.
-        if !drive.has_interrupt {
-            self.loaded_unit = None;
+        // The head unloads at once, except for a seek without steps to make (microcode), so that the next command that
+        // reads or writes waits for the head load time again (NEC, Application Note 10, p. 7 and 8). This matches a
+        // PC-8801FH, where such a command takes 47 to 51 ms longer after a seek of 1 or 2 cylinders (okuyam2y, pull
+        // request 213, who attributes it to the drive), since its firmware sets a head load time of 12 units of 4 ms
+        // (pull request 209).
+        if !is_ready || has_steps {
+            self.is_head_loaded = false;
+            self.unload_cycles = 0;
         }
     }
 
     /// Polls a drive at the beginning of its window: reports a change of its READY signal, or advances its seek.
     fn poll_drive(&mut self, unit: u8, drives: &mut impl DriveSet) {
+        self.unit = unit;
         let is_ready = drives.is_ready(unit);
         let drive = &mut self.drive_states[usize::from(unit)];
         if !drive.is_seeking {
@@ -713,7 +728,7 @@ impl Upd765a {
             drive.is_ready = is_ready;
         } else if !drive.has_interrupt {
             drive.countdown -= 1;
-            if drive.countdown > 0 || self.step(unit, drives) {
+            if drive.countdown > 0 || self.step(drives) {
                 return;
             }
         }
@@ -723,8 +738,10 @@ impl Upd765a {
         self.int = true;
     }
 
-    /// Sends the next step pulse of a seek. Returns whether there is one, as the seek has ended otherwise.
-    fn step(&mut self, unit: u8, drives: &mut impl DriveSet) -> bool {
+    /// Sends the next step pulse of a seek of the selected unit. Returns whether there is one, as the seek has ended
+    /// otherwise.
+    fn step(&mut self, drives: &mut impl DriveSet) -> bool {
+        let unit = self.unit;
         let drive = &mut self.drive_states[usize::from(unit)];
         drive.countdown = 16;
         // A drive that stops being ready ends the seek, with EC for a recalibration only, and the polling does not

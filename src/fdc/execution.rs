@@ -48,7 +48,6 @@ pub(super) enum Output {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Execution {
     command: Command,
-    unit: u8,
     head: u8,
     density: Density,
     is_multitrack: bool,
@@ -149,17 +148,6 @@ impl Execution {
     }
 }
 
-/// Returns the number of cycles of the timer that a value of Specify gives for one of its units, in which 0 counts as
-/// the largest value: 16 units for the head unload time and 128 for the head load time (Intel, 82077 data sheet, 1988,
-/// p. 7-57, table 5-9).
-fn cycles(value: u8, unit: u32, largest: u32) -> u32 {
-    if value == 0 {
-        largest * unit
-    } else {
-        u32::from(value) * unit
-    }
-}
-
 impl Upd765a {
     /// Starts a command that reads or writes a track.
     pub(super) fn start_execution(
@@ -168,18 +156,16 @@ impl Upd765a {
         bytes: &[u8],
         drives: &mut impl DriveSet,
     ) {
-        let unit = bytes[1] & 0b11;
         let head = bytes[1] >> 2 & 1;
         let mut execution = Execution {
             command,
-            unit,
             head,
             density: if bytes[0] & 0x40 != 0 { Density::Mfm } else { Density::Fm },
             is_multitrack: bytes[0] & 0x80 != 0 && command != Command::ReadTrack,
             is_skipping: bytes[0] & 0x20 != 0,
             id: self.last_id,
             parameters: [0; 3],
-            st0: head << 2 | unit,
+            st0: head << 2 | self.unit,
             st1: 0,
             st2: 0,
             stage: Stage::IdMark(0),
@@ -217,9 +203,9 @@ impl Upd765a {
         // NEC's controller ends Read ID with a missing address mark and the last ID register instead (read_id_nr). NEC
         // says that side 1 of a single-sided drive sets NR too (1982, p. 475), but the PC-8031-2W uses this side
         // although its two-sided input is inactive (山内, PC-8801ディスクN88-BASIC解析マニュアル, 1983, p. 267).
-        let drive = &mut self.drive_states[usize::from(unit)];
+        let drive = &mut self.drive_states[usize::from(self.unit)];
         drive.has_interrupt = false;
-        drive.is_ready = drives.is_ready(unit);
+        drive.is_ready = drives.is_ready(self.unit);
         if !drive.is_ready {
             execution.st0 |= st0::ABNORMAL;
             if command == Command::ReadId {
@@ -227,23 +213,30 @@ impl Upd765a {
             } else {
                 execution.st0 |= st0::NR;
             }
-            return self.end(&execution);
+            self.end(&execution);
+            // The head unloads at once, as for a seek (microcode).
+            self.is_head_loaded = false;
+            self.unload_cycles = 0;
+            return;
         }
         // The write protection is checked with READY, before the head loads (Application Note 8, fig. 8).
-        if command.is_write() && drives.is_write_protected(unit) {
+        if command.is_write() && drives.is_write_protected(self.unit) {
             execution.st0 |= st0::ABNORMAL;
             execution.st1 |= st1::NW;
             return self.end(&execution);
         }
 
-        // The head loads, unless it still is from the last command (roudoudou, episode 3). The controller does not seem
-        // to compare the units of both commands, since NEC finds this particularly valuable to copy a disk from one
-        // drive to another (1982, p. 470). The unit of the head load time is 2 ms at 8 MHz.
-        let is_loaded = self.loaded_unit.replace(unit).is_some();
-        execution.stage = Stage::HeadLoad {
-            cycles: if is_loaded { 0 } else { cycles(self.head_load, 2, 128) },
-            clocks: delay::LOADED_HEAD + delay::TRANSITION,
+        // The head loads, unless it still is from the last command (roudoudou, episode 3). The unit of the head load
+        // time is 2 ms at 8 MHz, and 0 stands for 128 units (Intel, 82077 data sheet, 1988, p. 7-57, table 5-9;
+        // microcode).
+        let cycles = match self.head_load {
+            _ if self.is_head_loaded => 0,
+            0 => 256,
+            units => 2 * u32::from(units),
         };
+        self.is_head_loaded = true;
+        execution.stage =
+            Stage::HeadLoad { cycles, clocks: delay::LOADED_HEAD + delay::TRANSITION };
         self.phase = Phase::Execution(Box::new(execution));
     }
 
@@ -278,8 +271,8 @@ impl Upd765a {
                         Command::Format | Command::ReadTrack => Stage::Index,
                         _ => Stage::IdMark(0),
                     };
-                    execution.was_index = drives.index(execution.unit);
-                    execution.position = drives.position(execution.unit, execution.head);
+                    execution.was_index = drives.index(self.unit);
+                    execution.position = drives.position(self.unit, execution.head);
                 }
             }
             Stage::Ending(clocks) => *clocks -= 1,
@@ -305,19 +298,19 @@ impl Upd765a {
             }
             _ => execution.command != Command::ReadId,
         };
-        if is_searching && !drives.is_ready(execution.unit) {
-            self.drive_states[usize::from(execution.unit)].is_ready = false;
+        if is_searching && !drives.is_ready(self.unit) {
+            self.drive_states[usize::from(self.unit)].is_ready = false;
             execution.st0 |= st0::ABNORMAL | st0::NR;
             return self.finish(execution, 0);
         }
 
-        let index = drives.index(execution.unit);
+        let index = drives.index(self.unit);
         if index && !execution.was_index {
             self.on_index(execution, drives);
         }
         execution.was_index = index;
 
-        let position = drives.position(execution.unit, execution.head);
+        let position = drives.position(self.unit, execution.head);
         if position.is_some() && position != execution.position {
             execution.position = position;
             self.on_cell(execution, drives);
@@ -341,7 +334,7 @@ impl Upd765a {
             Stage::Writing { .. } if execution.command == Command::Format => {
                 // INDEX also becomes active when the disk is removed. No cell passes under the head afterwards, so the
                 // command is taken to end at once rather than after its last sector.
-                if drives.position(execution.unit, execution.head).is_none() {
+                if drives.position(self.unit, execution.head).is_none() {
                     return self.finish(execution, delay::RESULT);
                 }
                 execution.index_pulses = 1;
@@ -371,7 +364,7 @@ impl Upd765a {
         // An address mark can start at any cell, and the bytes that follow keep its alignment. The cells of the bytes
         // C2 of the index address mark do not count, as they also occur across two bytes of data.
         if let Stage::IdMark(syncs) | Stage::DataMark { syncs, .. } = &mut execution.stage {
-            let byte = drives.read(execution.unit, execution.head, execution.density);
+            let byte = drives.read(self.unit, execution.head, execution.density);
             let is_mark =
                 byte.is_some_and(|byte| byte.is_mark && byte.value != mark::MFM_INDEX_SYNC);
             if is_mark && execution.cell != 0 {
@@ -431,7 +424,7 @@ impl Upd765a {
         };
         execution.field.push(value);
         let byte = TrackByte { value, is_mark };
-        drives.write(execution.unit, execution.head, execution.density, byte);
+        drives.write(self.unit, execution.head, execution.density, byte);
 
         if next == Some(Output::Processor) {
             if execution.has_ended {
@@ -448,7 +441,7 @@ impl Upd765a {
     /// the requests and the end of a read come about a byte early here, but with the right times between them.
     fn read_byte(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
         let density = execution.density;
-        let byte = drives.read(execution.unit, execution.head, density);
+        let byte = drives.read(self.unit, execution.head, density);
         let value = byte.map_or(0, |byte| byte.value);
         let is_mark = byte.is_some_and(|byte| byte.is_mark);
         // Returns the byte if it is an address mark, and counts the bytes A1 with a missing clock bit that precede one
@@ -756,8 +749,10 @@ impl Upd765a {
     fn end(&mut self, execution: &Execution) {
         let [c, h, r, n] = execution.id;
         self.last_id = execution.id;
-        // If the command loaded the head, it unloads after the head unload time, whose unit is 16 ms at 8 MHz.
-        self.head_unload_countdown = cycles(self.head_unload, 16, 16);
+        // The unit of the head unload time is 16 ms at 8 MHz. With 0, a cycle that began during the command makes the
+        // count go on from 255, so that the head stays loaded for 256 cycles (microcode). Without one, the polling
+        // begins and selects other units, so that the head loads again for the next command.
+        self.unload_cycles = self.head_unload << 4;
         self.result(vec![execution.st0, execution.st1, execution.st2, c, h, r, n]);
         // EXM and DIO fall before DIO announces the result.
         self.status = msr::CB;
