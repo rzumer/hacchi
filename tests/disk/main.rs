@@ -87,6 +87,11 @@ fn id_marks(track: &Track) -> Vec<usize> {
     (0..track.length()).filter(is_id).collect()
 }
 
+/// Returns the distances between the ID fields of a track.
+fn id_distances(track: &Track) -> Vec<usize> {
+    id_marks(track).windows(2).map(|ids| ids[1] - ids[0]).collect()
+}
+
 /// Records a field with its sync bytes from the given cell of an MFM track on, as a disk controller does.
 fn write_field(track: &mut Track, position: usize, mark: u8, data: &[u8]) {
     let field = [&[mark], data].concat();
@@ -286,8 +291,7 @@ fn sector_gaps() {
         (Density::Fm, 8, 1, 33 + 256 + 48),
         (Density::Fm, 4, 2, 33 + 512 + 135),
     ] {
-        let ids = id_marks(&Track::new(density, &numbered_sectors(density, count, n)));
-        let distances: Vec<_> = ids.windows(2).map(|ids| ids[1] - ids[0]).collect();
+        let distances = id_distances(&Track::new(density, &numbered_sectors(density, count, n)));
         assert_eq!(vec![distance * density.byte_cells(); usize::from(count) - 1], distances);
     }
 }
@@ -390,6 +394,39 @@ fn sector_longer_than_track() {
     let track = Track::new(Density::Mfm, &sectors);
     assert_eq!(sectors, track.sectors());
     assert_eq!(disk.length(), track.length());
+}
+
+/// If an outer sector only gives the clock bits of an ID field, those of another ID can be the same, here with the
+/// records F5 and F7. Their CRCs are not, so the sector with the other ID follows the outer one.
+#[test]
+fn ambiguous_clock_bits() {
+    let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+    let position = id_marks(&disk)[0] + 300 * 16 + 1;
+    write_field(&mut disk, position, 0xFE, &[0, 0, 0xF7, 3]);
+    write_field(&mut disk, position + 44 * 16, 0xFB, &[]);
+    let mut image = disk.sectors();
+    image[1].id = Id { c: 0, h: 0, r: 0xF5, n: 2 };
+    image[1].data = Some((vec![0xE5; 512], false));
+    let track = Track::new(Density::Mfm, &image);
+    assert_eq!(vec![(62 + 1024 + 240) * 16], id_distances(&track));
+    assert_eq!(image, track.sectors());
+}
+
+/// A wrong CRC of an ID field is not in the image, so the sector is found without it.
+#[test]
+fn overlapping_id_error() {
+    for shift in 0..2 {
+        let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+        let position = id_marks(&disk)[0] + 300 * 16 + shift;
+        write_field(&mut disk, position, 0xFE, &[0, 0, 2, 1]);
+        write_field(&mut disk, position + 44 * 16, 0xFB, &[2; 256]);
+        disk.write(Density::Mfm, position + 20 * 16, TrackByte { value: 0x55, is_mark: false });
+        let sectors = disk.sectors();
+        assert!(sectors[1].has_id_error);
+        let track = Track::new(Density::Mfm, &sectors);
+        assert_eq!(id_distances(&disk), id_distances(&track));
+        assert_eq!(sectors[1..], track.sectors()[1..]);
+    }
 }
 
 /// Several sectors of a disk can have the same ID. If an image only has one of them, with the next one in its data, the
