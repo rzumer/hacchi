@@ -560,6 +560,36 @@ fn d88_short_header() {
     assert_eq!(Ok(image), d88::update(&short_image, &disk));
 }
 
+/// D88 images give the type of the disk, whose tracks are 96 per inch for 2DD. A 2D disk can have a few more cylinders
+/// than 40.
+#[test]
+fn d88_track_pitch() {
+    for (is_96_tpi, disk_type) in [(false, 0x00), (true, 0x10)] {
+        let mut disk = Disk::unformatted(164);
+        disk.is_96_tpi = is_96_tpi;
+        disk.tracks[85] = Some(Track::new(Density::Mfm, &sectors(42, 1)));
+        let image = d88::write(&disk);
+        assert_eq!(disk_type, image[0x1B]);
+        assert_eq!(Ok(disk), d88::read(&image));
+    }
+}
+
+/// Images in the other formats are of a disk of 96 tracks per inch if they have a track that no drive of 48 reaches.
+#[test]
+fn track_pitch() {
+    let track = Track::new(Density::Mfm, &sectors(0, 0));
+    for (cylinder, is_96_tpi) in [(43, false), (44, true)] {
+        let mut disk = Disk::unformatted(164);
+        disk.tracks[cylinder * 2] = Some(track.clone());
+        let hfe = hfe::read(&hfe::write(&disk)).unwrap();
+        let imd = imd::read(&imd_image(&[&[5, cylinder as u8, 0, 1, 1, 1, 2, 0xE5]])).unwrap();
+        let mut flux = vec![vec![Vec::new(); 3]; cylinder];
+        flux.push(vec![intervals(&track, 80.0); 3]);
+        let scp = scp::read(&scp_image(&flux)).unwrap();
+        assert_eq!([is_96_tpi; 3], [hfe, imd, scp].map(|disk| disk.is_96_tpi));
+    }
+}
+
 /// Images that are cut short, or of disks that the drives cannot read, are refused.
 #[test]
 fn d88_errors() {
@@ -678,6 +708,29 @@ fn drive_head() {
         assert_eq!(41, drive.cylinder());
         drive.step(false);
         assert_eq!(40, drive.cylinder());
+    }
+}
+
+/// The drive has 48 tracks per inch, and finds cylinder 2n of a disk with 96 at cylinder n, as cylinder 0 has the same
+/// radius on both (TEAC, table of the FD-55 series).
+#[test]
+fn drive_track_pitch() {
+    let mut disk = Disk::unformatted(164);
+    for cylinder in 0..82 {
+        disk.tracks[usize::from(cylinder) * 2] =
+            Some(Track::new(Density::Mfm, &sectors(cylinder, 0)));
+    }
+    for (is_96_tpi, spacing) in [(false, 1), (true, 2)] {
+        disk.is_96_tpi = is_96_tpi;
+        let mut drive = Drive::new(1_000_000, 2);
+        drive.insert(disk.clone());
+        drive.set_motor(true);
+        for cylinder in 0..=40 {
+            assert_eq!(cylinder * spacing, drive.track(0).unwrap().sectors()[0].id.c);
+            drive.step(true);
+        }
+        drive.write(1, Density::Mfm, TrackByte { value: 0x00, is_mark: false });
+        assert!(drive.disk().unwrap().track(41 * spacing, 1).is_some());
     }
 }
 

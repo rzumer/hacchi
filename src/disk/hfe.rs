@@ -150,6 +150,7 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
             });
         }
     }
+    disk.find_track_pitch();
     Ok(disk)
 }
 

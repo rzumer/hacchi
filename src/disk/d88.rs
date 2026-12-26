@@ -10,7 +10,7 @@
 //! | 1A     | 1       | 10 if the disk is write-protected, 00 otherwise                                       |
 //! | 1B     | 1       | The type of disk: 00 for 2D, 10 for 2DD, 20 for 2HD                                   |
 //! | 1C     | 4       | The size of the image, header included                                                |
-//! | 20     | 4 × 164 | The offset of each track, numbered as by [`track_index`], or 0 if it is not formatted |
+//! | 20     | 4 × 164 | The offset of each track, numbered as by [`super::track_index`], or 0 if unformatted  |
 //!
 //! Each track is a sequence of sectors, in the order in which they were read, each with a header of 16 bytes:
 //!
@@ -32,10 +32,14 @@
 //! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
 //!
+//! 2DD disks have 96 tracks per inch, of which the drives only find every second cylinder (see [`Disk::is_96_tpi`]).
+//! The ten images of this type for the PC-8801 that were compared hold 2D disks, which were read in a drive for 2DD
+//! disks and have their tracks on every second cylinder.
+//!
 //! 2HD disks are refused, as the drives cannot read them, and so are the types 30 and 40 of MAME, for disks with one
 //! side, whose table has an offset for each cylinder.
 
-use super::{mark, track_index, Density, Disk, Id, Sector, Track};
+use super::{mark, Density, Disk, Id, Sector, Track};
 use crate::bytes;
 
 const TRACKS: usize = 164;
@@ -118,6 +122,7 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
         return Err(Error::DiskType(disk_type));
     }
     let mut disk = Disk::unformatted(tracks.len());
+    disk.is_96_tpi = disk_type == 0x10;
     disk.is_write_protected = image[0x1A] != 0;
     for (track, sectors) in disk.tracks.iter_mut().zip(tracks) {
         let sectors = sectors.into_iter().filter(|sector| sector[8] != status::NO_ID);
@@ -151,9 +156,7 @@ fn read_sector(sector: &[u8]) -> Sector {
 pub fn write(disk: &Disk) -> Vec<u8> {
     let mut image = vec![0; HEADER_SIZE];
     image[0x1A] = if disk.is_write_protected { 0x10 } else { 0x00 };
-    // Disks with more than 42 cylinders are double-track ones (2DD).
-    let has_80_cylinders = disk.tracks.iter().skip(track_index(42, 0)).any(Option::is_some);
-    image[0x1B] = if has_80_cylinders { 0x10 } else { 0x00 };
+    image[0x1B] = if disk.is_96_tpi { 0x10 } else { 0x00 };
 
     let tracks: Vec<_> = disk.tracks.iter().map(|track| track_image(track.as_ref())).collect();
     append_tracks(&mut image, &tracks);

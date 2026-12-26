@@ -104,6 +104,7 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     if disk.tracks.iter().all(Option::is_none) {
         return Err(Error::NoSectors);
     }
+    disk.find_track_pitch();
     Ok(disk)
 }
 
