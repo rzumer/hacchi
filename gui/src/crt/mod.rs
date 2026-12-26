@@ -10,6 +10,9 @@
 //! monitors kept, or in which direction, so it is left out.
 //!
 //! Sources:
+//! - JB-1201M: the specifications of the PC-8041, which NEC also sold under that name (NEC, "PC-8001B Micro Computer
+//!   User's Manual", 1981, p. 5). They are in NEC's "PC-6001A User's Guide", p. 87, and in the manual of the SD426, the
+//!   same monitor sold by Scientific-Atlanta, pp. B1-1 to B1-3 (<https://archive.org/details/manualsplus_07010>, 1984).
 //! - RCA: "RCA Phosphors", TPM-1508A (1961), which gives the decay and the color of standard phosphors.
 //! - BT.601: ITU-R Recommendation BT.601-7 (2011), table 2.6.1, which gives the colors of the phosphors of the tubes
 //!   of the time for 525-line systems, from SMPTE RP 145.
@@ -195,10 +198,8 @@ impl Phosphor {
         ]
     }
 
-    /// Returns the green phosphor P31, which is ZnS:Cu, with its color from RCA (p. 7). NEC only says that the tube of
-    /// the PC-8041 is green. Green monitors that others sold at the time had P31, such as the KG-12C of Kaga Denshi
-    /// (月刊マイコン, October 1979, p. 8), or a tube that Toei calls B31 in the TMC-120H (月刊ASCII, October 1980,
-    /// p. 35), which is taken to be the same.
+    /// Returns the green phosphor P31, that of the PC-8041 (JB-1201M). It is ZnS:Cu, and its color is that of RCA
+    /// (p. 7).
     ///
     /// RCA only gives the time it takes to fall to 10% after a short excitation, 38 µs. Tektronix gives its decay after
     /// a pulse of 5 ms, which brings it to about its steady light, as it rises to 90% of it in about 500 µs. This is

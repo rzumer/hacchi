@@ -5,7 +5,6 @@
 //! of the cable and of the video amplifiers of the monitor, which pass a limited bandwidth.
 //!
 //! Sources:
-//! - KG-12C: Kaga Denshi, advertisement for the KG-12C green monitor, 月刊マイコン, October 1979, p. 8.
 //! - 1084P: Commodore, "1084P Service Manual" (1988), p. 2, which gives the bandwidth of its RGB amplifiers and their
 //!   overshoot, "Overshoot/Undershoot 5% max.".
 
@@ -22,12 +21,11 @@ pub struct Amplifier {
 }
 
 impl Amplifier {
-    /// The amplifier of the PC-8041. NEC does not give its bandwidth, which is taken to be that of the KG-12C, a green
-    /// monitor that Kaga Denshi sold at the same time for computers that display 80 columns: 12 MHz.
-    pub const PC8041: Self = Self { bandwidth: 12e6 };
-    /// The amplifiers of the PC-8042 and of the PC-8043. NEC does not give their bandwidth either, which is taken to be
-    /// that of the RGB amplifiers of the 1084P, a later monitor whose models display 640 dots across like the PC-8043,
-    /// or fewer like the PC-8042: 15 MHz and 8 MHz at least.
+    /// The amplifier of the PC-8041, whose response is within 3 dB up to 20 MHz (JB-1201M, see [`super`]).
+    pub const PC8041: Self = Self { bandwidth: 20e6 };
+    /// The amplifiers of the PC-8042 and of the PC-8043. NEC does not give their bandwidth, which is taken to be that
+    /// of the RGB amplifiers of the 1084P, a later monitor whose models display 640 dots across like the PC-8043, or
+    /// fewer like the PC-8042: 15 MHz and 8 MHz at least.
     pub const PC8042: Self = Self { bandwidth: 8e6 };
     pub const PC8043: Self = Self { bandwidth: 15e6 };
 
