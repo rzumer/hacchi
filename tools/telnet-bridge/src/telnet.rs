@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 /// The commands, which follow [`IAC`].
 const SE: u8 = 240;
+/// Data mark, which a server sends after it has discarded its output, as when a program is interrupted.
+const DM: u8 = 242;
 const SB: u8 = 250;
 const WILL: u8 = 251;
 const WONT: u8 = 252;
@@ -59,6 +61,10 @@ impl Telnet {
         for &byte in received {
             self.state = match (&self.state, byte) {
                 (State::Data, IAC) => State::Command,
+                // The server of BSD and those that derive from it, like that of GNU Inetutils, send the IAC of a data
+                // mark as urgent data, which the socket leaves out of the stream. The other byte does not occur in the
+                // UTF-8 form of any assigned character.
+                (State::Data, DM) => State::Data,
                 (State::Data, _) | (State::Command, IAC) => {
                     data.push(byte);
                     State::Data
@@ -152,6 +158,15 @@ mod tests {
         // Other subnegotiations are ignored, along with doubled bytes in them.
         let received = [IAC, SB, 31, IAC, IAC, SE, IAC, SE, b'$'];
         assert_eq!((b"$".to_vec(), Vec::new()), telnet.receive(&received));
+    }
+
+    /// What the server of GNU Inetutils 2.2 sends when CTRL+C interrupts a program, with and without the urgent data.
+    #[test]
+    fn data_mark() {
+        for received in [&b"\xF2^C\r\n$ "[..], b"\xFF\xF2^C\r\n$ "] {
+            let mut telnet = Telnet::default();
+            assert_eq!((b"^C\r\n$ ".to_vec(), Vec::new()), telnet.receive(received));
+        }
     }
 
     /// Commands can be cut anywhere by the packets of the connection.
