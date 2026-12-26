@@ -19,8 +19,8 @@ use crate::settings::{Settings, SettingsDraft};
 use egui::collapsing_header::CollapsingState;
 use egui::epaint::{ImageDelta, TextureAtlas};
 use egui::{
-    vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureId, TextureOptions, Ui,
-    Vec2, ViewportCommand, ViewportId,
+    vec2, Color32, ColorImage, Context, Event, Key, Rect, TextureHandle, TextureId, TextureOptions,
+    Ui, Vec2, ViewportCommand, ViewportId,
 };
 use egui_wgpu::RenderState;
 use hacchi::disk_unit::Model;
@@ -1214,7 +1214,10 @@ impl App {
         if !dropped_files.is_empty() {
             self.open_files(dropped_files.into_iter().map(|file| file.path().into()));
         }
-        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, FULL_SCREEN_KEY)) {
+        let is_full_screen_key = |event: &Event| {
+            matches!(event, Event::Key { key: FULL_SCREEN_KEY, pressed: true, repeat: false, .. })
+        };
+        if ui.input(|input| input.events.iter().any(is_full_screen_key)) {
             toggle_full_screen(ui.ctx());
         }
 
@@ -2233,6 +2236,19 @@ mod tests {
         let state = create_state();
         app.set_graphics(&context, &state);
         draw(&mut app, &state);
+    }
+
+    /// Holding F11 only changes to full screen once.
+    #[test]
+    fn full_screen_key() {
+        let mut window = window(&[]);
+        for is_changed in [true, false, false] {
+            window.key_down(FULL_SCREEN_KEY);
+            window.step();
+            let output = &window.output().viewport_output[&ViewportId::ROOT];
+            let command = ViewportCommand::Fullscreen(true);
+            assert_eq!(is_changed, output.commands.contains(&command));
+        }
     }
 
     /// The machine has the keyboard, except while a menu is open.
