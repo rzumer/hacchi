@@ -470,12 +470,12 @@ impl Upd765a {
             if bytes.get(done.saturating_sub(1)) != Some(&Output::Skip))
     }
 
-    /// Activates the TC input, which ends a transfer. It has no effect outside of the execution phase (okuyam2y,
-    /// pull request 201). Between two sectors, it is taken to end the command only after the next one, which a write
-    /// then fills with zeros.
+    /// Activates the TC input, which ends a transfer. It has no effect outside of the execution phase (okuyam2y, pull
+    /// request 201), nor while the head loads (microcode). Between two sectors, it ends the command after the next one,
+    /// in which a write records the last value of the data register, then zeros (microcode).
     pub fn terminal_count(&mut self) {
         if let Phase::Execution(execution) = &mut self.phase {
-            execution.has_ended = true;
+            execution.has_ended = !matches!(execution.stage, Stage::HeadLoad { .. });
         }
     }
 
@@ -486,9 +486,11 @@ impl Upd765a {
         value
     }
 
-    /// Writes the data register (A0 high), which only takes the value while the controller waits for a byte.
+    /// Writes the data register (A0 high), which takes the value at any time, unless the controller gives bytes. After
+    /// an overrun, the processor can thus still change what a write records (Kevin Thacker, `fdc_write`,
+    /// dd_ov_hammer).
     pub fn write_data(&mut self, value: u8) {
-        if self.status & (msr::RQM | msr::DIO) == msr::RQM {
+        if self.status & msr::DIO == 0 {
             self.data = value;
         }
         self.serve_request();

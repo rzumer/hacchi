@@ -68,8 +68,10 @@ pub(super) struct Execution {
     field: Vec<u8>,
     /// Whether the last byte that the controller gave or asked for is still waiting for the processor.
     pub(super) is_waiting: bool,
-    /// Whether the transfer has ended, with TC or an overrun.
+    /// Whether TC has ended the transfer.
     pub(super) has_ended: bool,
+    /// Whether the processor has not served a request before the next one.
+    has_overrun: bool,
     /// Whether the command has found an ID address mark.
     has_found_id: bool,
     /// Whether the data address mark of the current sector is not the one that the command reads, which ends it after
@@ -166,6 +168,7 @@ impl Upd765a {
             field: Vec::new(),
             is_waiting: false,
             has_ended: false,
+            has_overrun: false,
             has_found_id: false,
             is_control_mark: false,
             is_scan_met: false,
@@ -369,11 +372,11 @@ impl Upd765a {
             // one, since this only overwrites a little of the gap at the beginning of the track (roudoudou, episode 4).
             None if execution.command == Command::Format => {
                 if execution.index_pulses > 0 {
-                    return self.finish(execution, delay::RESULT);
+                    return self.end_of_sector(execution);
                 }
                 Output::Byte(gap_byte(execution.density))
             }
-            None => return self.next_sector(execution),
+            None => return self.end_of_sector(execution),
         };
         *done += 1;
         let next = bytes.get(*done).copied();
@@ -385,15 +388,15 @@ impl Upd765a {
                 execution.field.clear();
                 (value, true)
             }
+            // After an overrun, the last value of the register fills the rest of the sector (microcode), as Kevin
+            // Thacker notes of a UM8272 (`fdc_write`, dd_ov_fill). After TC, zeros do (1982, p. 471), and are taken to
+            // fill the ID fields that a format still has to write.
             Output::Processor => {
-                // Zeros fill the rest of the sector after an overrun, as Intel says of the 82077 (data sheet, 1988,
-                // p. 7-40). If only the last byte is missing, which the controller does not notice, it is taken to
-                // record the last value of the register.
-                if execution.is_waiting && next == Some(Output::Processor) {
-                    self.overrun(execution);
+                let value = self.data;
+                if execution.has_ended {
                     self.data = 0;
                 }
-                (self.data, false)
+                (value, false)
             }
             // The upper byte of the CRC comes first. The CRC that also covers this byte has the lower byte in its
             // place.
@@ -405,13 +408,7 @@ impl Upd765a {
         drives.write(self.unit, execution.head, execution.density, byte);
 
         if next == Some(Output::Processor) {
-            if execution.has_ended {
-                // Zeros fill the rest of a data field (1982, p. 471), and are taken to fill the ID fields that a format
-                // still has to write.
-                self.data = 0;
-            } else {
-                self.request(execution, false);
-            }
+            self.request(execution);
         }
     }
 
@@ -476,42 +473,36 @@ impl Upd765a {
                 let is_data = left >= 2;
                 if is_data && execution.command.is_scan() {
                     self.compare(execution, value);
-                } else if is_data && *transferred > 0 && !execution.has_ended {
+                } else if is_data && *transferred > 0 {
                     *transferred -= 1;
-                    if execution.is_waiting {
-                        // The processor did not take the last byte in time.
-                        self.overrun(execution);
-                    } else {
-                        self.data = value;
-                        self.request(execution, true);
-                    }
+                    self.data = value;
+                    self.request(execution);
                 }
                 if left == 0 {
-                    self.end_of_sector(execution);
+                    self.check_sector(execution);
                 }
             }
             _ => {}
         }
     }
 
-    /// Compares a byte of the disk with the one that the processor gave for a scan.
+    /// Compares a byte of the disk with the one that the processor gave for a scan, and asks for another one, also
+    /// after the last comparison of a sector. This makes 513 requests for 512 bytes (Kevin Thacker, `fdctest3`,
+    /// scan_equal_stp).
     ///
-    /// TC ends a scan after the comparison of the byte in process, not after the sector (1982, p. 473). An overrun acts
-    /// like TC, so it is taken to end the scan at once too.
-    ///
-    /// The controller asks for another byte after the last comparison of a sector, 513 in all for 512 bytes (Kevin
-    /// Thacker, `fdctest3`, scan_equal_stp). Whether the processor gives it is taken to make no difference.
+    /// NEC says that TC ends a scan after the comparison of the byte in process (1982, p. 473). In the microcode, the
+    /// scan goes on to the end of the sector with FF from the processor.
     fn compare(&mut self, execution: &mut Execution, value: u8) {
-        if execution.is_waiting && !execution.has_ended {
-            self.overrun(execution);
-            return self.finish(execution, delay::RESULT);
+        let other = self.data;
+        if execution.has_ended {
+            self.data = 0xFF;
         }
+        self.request(execution);
         // FF from the processor matches any byte. NEC says the same of FF from the disk (1982, p. 472), but it is
         // compared like other values (Kevin Thacker, `fdctest3`, scan_equal_fdd_ff and scan_hequal_fdd_ff). The first
         // byte that differs decides whether the data is lower or higher, as in numbers whose most significant byte
         // comes first (トランジスタ技術 SPECIAL No.11, 1988, p. 50, table 10).
-        let other = self.data;
-        if !execution.is_waiting && other != 0xFF && execution.is_scan_equal && value != other {
+        if other != 0xFF && execution.is_scan_equal && value != other {
             execution.is_scan_equal = false;
             execution.is_scan_met = match execution.command {
                 Command::ScanEqual => false,
@@ -519,43 +510,29 @@ impl Upd765a {
                 _ => value > other,
             };
         }
-        if execution.has_ended {
-            self.end_of_scan(execution);
-        } else {
-            self.request(execution, false);
-        }
     }
 
-    /// Ends a scan, with SH if the data is equal, or SN if it does not meet the condition (1982, p. 473, table 4).
-    fn end_of_scan(&mut self, execution: &mut Execution) {
-        if execution.is_scan_equal {
-            execution.st2 |= st2::SH;
-        } else if !execution.is_scan_met {
-            execution.st2 |= st2::SN;
-        }
-        self.finish(execution, delay::RESULT);
-    }
-
-    /// Ends the transfer of a sector that the processor did not serve in time. Like after TC, the command only ends
-    /// with the sector, as it still reports a CRC error (Kevin Thacker, `fdc_read`, d_ov_de; Intel, 82077 data sheet,
-    /// 1988, p. 7-51).
-    fn overrun(&mut self, execution: &mut Execution) {
-        execution.st0 |= st0::ABNORMAL;
-        execution.st1 |= st1::OR;
-        execution.has_ended = true;
-        self.status &= !msr::RQM;
-    }
-
-    /// Asks the processor for a byte, or tells it that one is ready to be read. Without DMA, this raises RQM and INT
-    /// together (NEC, Application Note 8, figure 3). With DMA, the request goes unanswered.
+    /// Asks the processor for a byte, or tells it that one is ready to be read, unless the transfer has ended. Without
+    /// DMA, this raises RQM and INT together (NEC, Application Note 8, figure 3). With DMA, the request goes
+    /// unanswered.
     ///
     /// The processor has until the next byte to answer, 32 µs at 4 MHz in MFM. NEC only guarantees 26 µs (1982, p.
     /// 470), since the interval between two requests varies (Application Note 8, p. 1), but the slowest loop that works
     /// for roudoudou answers some requests after almost 32 µs (episode 2).
-    fn request(&mut self, execution: &mut Execution, is_read: bool) {
+    fn request(&mut self, execution: &mut Execution) {
+        if execution.has_ended || execution.has_overrun {
+            return;
+        }
+        // The controller only notices an overrun at its next request, so that the last byte of a read or a write does
+        // not count (NEC, µPD765A/B data sheet, p. 5-7; Kevin Thacker, `fdc_read` and `fdc_write`, d_data_rc).
+        if execution.is_waiting {
+            execution.has_overrun = true;
+            self.status &= !msr::RQM;
+            return;
+        }
         execution.is_waiting = true;
         if self.is_non_dma {
-            self.status = msr::RQM | msr::EXM | msr::CB | if is_read { msr::DIO } else { 0 };
+            self.status |= msr::RQM;
             self.int = true;
         }
     }
@@ -637,84 +614,92 @@ impl Upd765a {
             left: self.sector_size() + 2,
             transferred: self.transfer_size(execution),
         };
-        // An overrun on the last byte of a sector is only reported by scans (NEC, µPD765A/B data sheet, p. 5-7; Kevin
-        // Thacker, `fdc_read` and `fdc_write`, d_data_rc).
-        execution.is_waiting = false;
-        if execution.command.is_scan() && !execution.has_ended {
+        if execution.command.is_scan() {
             execution.is_scan_met = true;
             execution.is_scan_equal = true;
-            self.request(execution, false);
+            self.request(execution);
         }
     }
 
-    /// Goes on after the last byte of a sector, with its CRC.
-    fn end_of_sector(&mut self, execution: &mut Execution) {
+    /// Checks a sector that was read, with its CRC.
+    fn check_sector(&mut self, execution: &mut Execution) {
         if crc(execution.field.iter().copied()) != 0 {
-            // A CRC error takes the place of an overrun (Kevin Thacker, `fdc_read`, d_ov_de).
-            execution.st1 = execution.st1 & !st1::OR | st1::DE;
+            execution.st1 |= st1::DE;
             execution.st2 |= st2::DD;
-            // A track read goes on after an error (1984, p. 6-10; okuyam2y, pull request 243).
+            // A CRC error ends the command, which then does not report an overrun (Kevin Thacker, `fdc_read`,
+            // d_ov_de). A track read goes on after it (1984, p. 6-10; okuyam2y, pull request 243).
             if execution.command != Command::ReadTrack {
                 execution.st0 |= st0::ABNORMAL;
                 return self.finish(execution, delay::RESULT);
             }
         }
-        // A scan ends with the first sector that meets its condition, and with a deleted one (1982, p. 473).
-        let is_last = execution.is_control_mark || execution.has_ended;
-        if execution.command.is_scan() && (execution.is_scan_met || is_last) {
-            self.end_of_scan(execution);
-        } else if execution.is_control_mark {
-            self.finish(execution, delay::RESULT);
-        } else {
-            self.next_sector(execution);
-        }
-    }
-
-    /// Goes on to the next sector, or ends the command after the last one.
-    fn next_sector(&mut self, execution: &mut Execution) {
-        // An overrun leaves the ID register on its sector (Kevin Thacker, `fdc_read`, d_ov_d).
-        if execution.st1 & st1::OR != 0 {
+        // A scan ends with the first sector that meets its condition, and with a deleted one (1982, p. 473). SH says
+        // that the data is equal, and SN that it does not meet the condition (table 4). Otherwise, the scan goes on
+        // even after TC, as an instruction of the microcode is taken to clear it before the next sector.
+        if execution.command.is_scan() && !execution.has_overrun {
+            if execution.is_scan_equal {
+                execution.st2 |= st2::SH;
+            } else if !execution.is_scan_met && execution.is_control_mark {
+                execution.st2 |= st2::SN;
+            } else if !execution.is_scan_met {
+                execution.has_ended = false;
+                execution.is_waiting = false;
+                return self.next_sector(execution);
+            }
             return self.finish(execution, delay::RESULT);
         }
+        self.end_of_sector(execution);
+    }
 
-        let is_last = self.id[2] == self.parameters[0];
-        // A scan advances by STP. It fails if this steps over EOT, as it then looks for a sector that the track does
-        // not have (1982, p. 473), and never ends if STP is 0 (Kevin Thacker, `fdctest3`, scan_equal_stp).
-        let step = if execution.command.is_scan() { self.parameters[2] } else { 1 };
-
-        if execution.has_ended {
+    /// Goes on after a sector that was read or written, or after a format.
+    fn end_of_sector(&mut self, execution: &mut Execution) {
+        if execution.has_overrun {
+            // The ID register stays on the sector (Kevin Thacker, `fdc_read`, d_ov_d).
+            execution.st0 |= st0::ABNORMAL;
+            execution.st1 |= st1::OR;
+        } else if execution.command != Command::Format && !execution.is_control_mark {
+            if !execution.has_ended {
+                return self.next_sector(execution);
+            }
             // After TC, the ID register points at the next sector (1984, p. 6-9).
-            if is_last {
+            if self.id[2] != self.parameters[0] {
+                self.id[2] = self.id[2].wrapping_add(1);
+            } else {
                 self.id[2] = 1;
                 self.id[1] ^= u8::from(execution.is_multitrack);
                 if !execution.is_multitrack || self.id[1] & 1 == 0 {
                     self.id[0] = self.id[0].wrapping_add(1);
                 }
-            } else {
-                self.id[2] = self.id[2].wrapping_add(step);
             }
-            return self.finish(execution, delay::RESULT);
         }
-        if is_last {
+        self.finish(execution, delay::RESULT);
+    }
+
+    /// Goes on to the next sector, or ends the command after the last one.
+    fn next_sector(&mut self, execution: &mut Execution) {
+        let [eot, _, stp] = self.parameters;
+        let is_scan = execution.command.is_scan();
+        if self.id[2] != eot {
+            // A scan advances by STP. It fails if this steps over EOT, as it then looks for a sector that the track
+            // does not have (1982, p. 473), and never ends if STP is 0 (Kevin Thacker, `fdctest3`, scan_equal_stp).
+            self.id[2] = self.id[2].wrapping_add(if is_scan { stp } else { 1 });
+        } else if execution.is_multitrack && self.id[1] & 1 == 0 {
             // MT goes on with the other side if H is that of side 0, whatever the head is (microcode). A track read
             // does so too, although NEC gives a 0 for MT in its code (1984, p. 6-6). A scan that came to an even EOT
             // goes on with STP, which is the first even sector if only these are compared (microcode).
-            if execution.is_multitrack && self.id[1] & 1 == 0 {
-                execution.head ^= 1;
-                self.id[1] ^= 1;
-                let is_even = execution.command.is_scan() && self.id[2] & 1 == 0;
-                self.id[2] = if is_even { step } else { 1 };
-            } else if execution.command.is_scan() {
-                return self.end_of_scan(execution);
+            execution.head ^= 1;
+            self.id[1] ^= 1;
+            self.id[2] = if is_scan && self.id[2] & 1 == 0 { stp } else { 1 };
+        } else {
+            if is_scan {
+                execution.st2 |= st2::SN;
             } else {
                 // Without TC, the last sector ends the command with EN, and the ID register stays on it (okuyam2y,
                 // pull request 201; Kevin Thacker, `fdc_read`, d_norm).
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= st1::EN;
-                return self.finish(execution, delay::RESULT);
             }
-        } else {
-            self.id[2] = self.id[2].wrapping_add(step);
+            return self.finish(execution, delay::RESULT);
         }
         execution.index_pulses = 0;
         execution.stage = Stage::IdMark(0);

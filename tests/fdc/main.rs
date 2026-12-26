@@ -1055,22 +1055,41 @@ fn overrun() {
     }
 }
 
-/// After an overrun, zeros fill the rest of the sector, whose CRC is valid (Intel, 82077 data sheet, 1988, p. 7-40).
-/// The last byte does not count (Kevin Thacker, `fdc_write`, d_data_rc).
+/// After an overrun, the last byte fills the rest of the sector, whose CRC is valid (Kevin Thacker, `fdc_write`,
+/// dd_ov_fill). If only the last byte is missing, it is no overrun (d_data_rc).
 #[test]
 fn write_overrun() {
     let mut system = System::new();
     system.ready();
-    for (count, st1, end) in [(254, 0x10, [0, 0]), (255, 0x80, [0xAA, 0xAA])] {
+    for (count, st1) in [(100, 0x10), (254, 0x10), (255, 0x80)] {
         system.command(&[0x45, 0x00, 0, 0, 5, 1, 5, 0x20, 0xFF]);
-        system.write_execution(&vec![0xAA; count], false);
+        system.write_execution(&vec![count as u8; count], false);
         assert_eq!(vec![0x40, st1, 0x00, 0, 0, 5, 1], system.result());
 
         system.command(&[0x46, 0x00, 0, 0, 5, 1, 5, 0x20, 0xFF]);
-        let bytes = system.read_execution(None);
-        assert_eq!(([0xAA; 254].as_slice(), end.as_slice()), bytes.split_at(254));
+        assert_eq!([count as u8; 256], *system.read_execution(None));
         assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 5, 1], system.result());
     }
+
+    // The register still takes a value after that, here 10 bytes later, which then fills the rest of the sector
+    // (dd_ov_hammer).
+    system.command(&[0x45, 0x00, 0, 0, 5, 1, 5, 0x20, 0xFF]);
+    system.write_execution(&[1; 100], false);
+    (0..10 * 128).for_each(|_| system.tick());
+    system.fdc.write_data(2);
+    assert_eq!([0x40, 0x10, 0x00], system.result()[..3]);
+    system.command(&[0x46, 0x00, 0, 0, 5, 1, 5, 0x20, 0xFF]);
+    let bytes = system.read_execution(None);
+    assert_eq!([[1; 100], [2; 100]].concat(), [&bytes[..100], &bytes[156..]].concat());
+}
+
+/// A track read goes on after a CRC error, and also reports an overrun of the same sector (microcode).
+#[test]
+fn track_read_overrun() {
+    let sectors = [1, 2].map(|r| Sector { data: Some((vec![r; 256], true)), ..sector(r, 1) });
+    let mut system = System::with_track(&sectors);
+    system.command(&[0x42, 0x00, 0, 0, 1, 1, 2, 0x20, 0xFF]);
+    assert_eq!(vec![0x40, 0x30, 0x20, 0, 0, 1, 1], system.result());
 }
 
 /// The slowest loop that serves the controller in time on a CPC polls RQM every 7 µs, transfers the byte 25 µs after it
@@ -1175,21 +1194,30 @@ fn scan() {
     assert_eq!(vec![0x00, 0x00, 0x08, 0, 0, 1, 1], system.result());
 }
 
-/// TC ends a scan after the comparison of the byte in process (1982 catalog, p. 473), and an overrun at once.
+/// After TC, a scan compares the rest of its sector as if the processor gave FF, which matches any byte, and then goes
+/// on if the sector does not meet the condition. An overrun also ends the command after the CRC of its sector
+/// (microcode).
 #[test]
 fn scan_with_tc() {
-    let mut system = System::with_track(&[sector(1, 1)]);
-    for (bytes, with_tc, result) in [
-        ([1, 1, 1], true, [0x00, 0x00, 0x08, 0, 0, 1, 1]),
-        ([1, 1, 2], true, [0x00, 0x00, 0x04, 0, 0, 1, 1]),
-        ([1, 1, 1], false, [0x40, 0x10, 0x00, 0, 0, 1, 1]),
+    let mut system = System::with_track(&[sector(1, 1), sector(2, 1)]);
+    for (r, bytes, with_tc, result) in [
+        (1, [1, 1, 1], true, [0x00, 0x00, 0x08, 0, 0, 1, 1]),
+        (2, [2, 2, 1], true, [0x00, 0x00, 0x04, 0, 0, 2, 1]),
+        (1, [1, 1, 1], false, [0x40, 0x10, 0x00, 0, 0, 1, 1]),
     ] {
-        system.command(&[0x51, 0x00, 0, 0, 1, 1, 1, 0x20, 1]);
+        system.command(&[0x51, 0x00, 0, 0, r, 1, 2, 0x20, 1]);
         system.write_execution(&bytes, with_tc);
-        let clocks = system.clocks;
+        let start = system.clocks;
         assert_eq!(result, *system.result());
-        assert!(system.clocks - clocks < CLOCK / 1000);
+        // The rest of the sector, whose bytes take 32 µs each, and the CRC.
+        let bytes = (system.clocks - start) / 128;
+        assert!((250..262).contains(&bytes), "{bytes}");
     }
+
+    system.command(&[0x51, 0x00, 0, 0, 1, 1, 2, 0x20, 1]);
+    system.write_execution(&[2, 2, 2], true);
+    system.write_execution(&[2; 256], false);
+    assert_eq!(vec![0x00, 0x00, 0x08, 0, 0, 2, 1], system.result());
 }
 
 /// A scan compares whole sectors even with N = 0, as its last parameter is STP, not DTL (1982 catalog, p. 466).
@@ -1462,6 +1490,28 @@ fn write_data_with_tc() {
         let sectors = system.drives.0[0].track(0).unwrap().sectors();
         assert_eq!(Some((bytes, false)), sectors[4].data, "{length} bytes, {is_tc_first}");
     }
+}
+
+/// TC does not count while the head loads. Between two sectors of a write, it ends the command after the second one,
+/// which holds the last value of the data register, then zeros (microcode).
+#[test]
+fn tc_between_sectors() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x46, 0x00, 0, 0, 1, 1, 2, 0x20, 0xFF]);
+    system.run_until(0.01, |system| system.fdc.head_load());
+    system.fdc.terminal_count();
+    assert_eq!([data(0, 0, 1), data(0, 0, 2)].concat(), system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 2, 1], system.result());
+
+    system.command(&[0x45, 0x00, 0, 0, 5, 1, 16, 0x20, 0xFF]);
+    system.write_execution(&[0xA5; 256], false);
+    (0..10 * 128).for_each(|_| system.tick());
+    system.fdc.terminal_count();
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 7, 1], system.result());
+    let sectors = system.drives.0[0].track(0).unwrap().sectors();
+    assert_eq!(Some((vec![0xA5; 256], false)), sectors[4].data);
+    assert_eq!(Some(([&[0xA5][..], &[0; 255]].concat(), false)), sectors[5].data);
 }
 
 /// The head load output is active from a command that writes until the head unload time runs out, 320 ms at 4 MHz
