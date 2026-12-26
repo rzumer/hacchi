@@ -254,16 +254,13 @@ impl Upd765a {
                 } else if *clocks > 0 {
                     *clocks -= 1;
                     // The status only shows the execution phase once the head is loaded (roudoudou, episodes 2 and
-                    // 3). With DMA, EXM stays clear, except for Read ID (Kevin Thacker, `fdc_read`, d_dma_exec, and
-                    // `fdc_gen`, read_id_dma_exec).
-                    if *clocks == delay::TRANSITION
-                        && (self.is_non_dma || execution.command == Command::ReadId)
-                    {
+                    // 3). With DMA, EXM (Kevin Thacker, `fdc_read`, d_dma_exec) and DIO (microcode) stay clear.
+                    if *clocks == delay::TRANSITION && self.is_non_dma {
                         self.status |= msr::EXM;
                     }
                 } else {
                     let command = execution.command;
-                    if !command.is_write() && !command.is_scan() {
+                    if self.is_non_dma && !command.is_write() && !command.is_scan() {
                         self.status |= msr::DIO;
                     }
                     execution.stage = match command {
