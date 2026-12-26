@@ -35,19 +35,13 @@ impl Amplifier {
     pub const PC8042: Self = Self { bandwidth: 8e6 };
     pub const PC8043: Self = Self { bandwidth: 15e6 };
 
-    /// The overshoot of the response to a step, as a fraction of the step.
-    const OVERSHOOT: f32 = 0.05;
-
-    /// Returns the damping ratio of the system, which overshoots by `exp(-π ζ / √(1 - ζ²))`.
-    pub fn damping(&self) -> f32 {
-        let log = Self::OVERSHOOT.ln();
-        -log / (std::f32::consts::PI.powi(2) + log * log).sqrt()
-    }
+    /// The damping ratio of the system, which overshoots by `exp(-π ζ / √(1 - ζ²))`, or 5%.
+    pub const DAMPING: f32 = 0.6901;
 
     /// Returns the natural frequency of the system, in radians per dot. The gain of a second-order system falls by 3 dB
     /// at `ωn √(1 - 2ζ² + √(4ζ⁴ - 4ζ² + 2))`.
     pub fn natural_frequency(&self) -> f32 {
-        let zeta2 = self.damping().powi(2);
+        let zeta2 = Self::DAMPING * Self::DAMPING;
         let ratio = (1.0 - 2.0 * zeta2 + (4.0 * zeta2 * zeta2 - 4.0 * zeta2 + 2.0).sqrt()).sqrt();
         2.0 * std::f32::consts::PI * self.bandwidth / ratio / DOT_FREQUENCY
     }
@@ -61,7 +55,7 @@ mod tests {
     #[test]
     fn amplifiers() {
         for amplifier in [Amplifier::PC8041, Amplifier::PC8042, Amplifier::PC8043] {
-            let (zeta, omega) = (amplifier.damping(), amplifier.natural_frequency());
+            let (zeta, omega) = (Amplifier::DAMPING, amplifier.natural_frequency());
             // This is `step_response` in `signal.wgsl`.
             let damped = omega * (1.0 - zeta * zeta).sqrt();
             let response = |time: f32| {
@@ -79,10 +73,5 @@ mod tests {
                 .sqrt();
             assert!((gain - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4, "{gain}");
         }
-        assert!(
-            (Amplifier::PC8043.damping() - 0.690).abs() < 1e-3,
-            "{}",
-            Amplifier::PC8043.damping()
-        );
     }
 }

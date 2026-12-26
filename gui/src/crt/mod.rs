@@ -540,7 +540,7 @@ impl Tube {
             elapsed,
             gamma: Self::GAMMA,
             natural_frequency: self.amplifier.natural_frequency(),
-            damping: self.amplifier.damping(),
+            damping: Amplifier::DAMPING,
             samples: renderer::SAMPLES as i32,
             padding: Default::default(),
         }
