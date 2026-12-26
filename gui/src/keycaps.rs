@@ -5,9 +5,10 @@
 //! gives the colors. Rows are shifted from each other by half a key, a quarter and half a key, like those of a
 //! typewriter.
 //!
-//! The keyboard of the PC-8001mkII has the same legends (PC-8001mkII User's Manual, p. 4-2). The position of its keys
-//! was measured on a photograph (Wikimedia Commons, "NEC PC-8001mkII.png"), after correcting its perspective with the
-//! rows and the columns of the keys. It also gives the colors of the case and of the dark keys.
+//! The keyboard of the PC-8001mkII has the same legends (PC-8001mkII User's Manual, p. 4-2). The figure of the manual
+//! has no = on the - key, which is taken to be an omission. The position of the keys was measured on a photograph
+//! (Wikimedia Commons, "NEC PC-8001mkII.png"), after correcting its perspective with the rows and the columns of the
+//! keys. It also gives the colors of the case and of the dark keys.
 //!
 //! The graphic character that each key gives with GRPH is what N-BASIC 1.1 puts on the screen for it. On the keyboard
 //! of the photograph, these characters are on stickers on the front of the keys. Here, they take the place of the
@@ -29,7 +30,7 @@ const CHARACTER_SIZE: f32 = 0.3;
 const OTHER_CHARACTER_SIZE: f32 = 0.2;
 const WORD_SIZE: f32 = 0.2;
 /// Where the characters of a key are written from its center, as shares of its size: the key alone on the left, the
-/// one with SHIFT raised next to it, the one with KANA and SHIFT on the right, and the one with KANA below, as on the
+/// one with SHIFT raised next to it, the one with KANA below, and the one with KANA and SHIFT on the right, as on the
 /// keys of a PC-8001. Together, they are in the middle of the key.
 const CHARACTER_OFFSETS: [Vec2; 4] =
     [vec2(-0.2, -0.12), vec2(0.03, -0.2), vec2(0.04, 0.17), vec2(0.25, -0.1)];
@@ -78,7 +79,8 @@ enum Legend {
     Characters([u8; 4]),
     /// One or two words.
     Words(&'static [&'static [u8]]),
-    /// Arrows that point from the center of the key, the first one with SHIFT: 0 for up, then clockwise.
+    /// The directions of two arrows, one above the other: 0 for up, then clockwise. The upper one is that of the key
+    /// with SHIFT.
     Arrows([u8; 2]),
 }
 
@@ -260,7 +262,7 @@ struct PendingBinding {
     current: String,
 }
 
-/// The keyboard that is drawn under the picture.
+/// The keyboard that is drawn under the picture, or in the window where its keys are bound to those of the host.
 pub struct Keycaps {
     keys: Vec<Key>,
     /// Whether this is the keyboard of the PC-8001mkII.

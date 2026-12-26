@@ -10,14 +10,15 @@ use std::time::{Duration, Instant};
 /// The size of a sheet of A3 in millimeters, which is the largest that the plotter takes.
 const SHEET_SIZE: Vec2 = vec2(420.0, 297.0);
 /// The width of a line in millimeters. The plotter takes any pen with a hard fiber tip (Interface Age, May 1981,
-/// p. 59), and this is the width of a fine one.
+/// p. 59), and this is an estimate for a fine one.
 const LINE_WIDTH: f32 = 0.4;
 
 /// The size of the keys that move the pen, together.
 const KEYS_SIZE: Vec2 = vec2(88.0, 44.0);
 
-/// Returns the position of a point in millimeters from the top left corner of the sheet, where the plotting area is in
-/// the middle.
+/// Returns the position of a point in millimeters from the top left corner of the sheet. The plotting area is taken to
+/// be in the middle. On the plotter, its origin is where the user puts the pen by hand before turning the plotter on
+/// (m&p COMPUTER 6, September 1980, p. 43).
 fn position(point: Point) -> Pos2 {
     let millimeters = |units: i32| units as f32 / Wx4671::UNITS_PER_MILLIMETER as f32;
     let area = vec2(millimeters(Wx4671::WIDTH), millimeters(Wx4671::HEIGHT));
@@ -210,8 +211,8 @@ mod tests {
         plotter
     }
 
-    /// The printer and the plotter take the printer port from each other. The parallel port needs a PC-8011, which stays
-    /// in the settings but is not connected while the PC-8001mkII is selected.
+    /// The printer and the plotter take the printer port from each other. The parallel port needs a PC-8011, which
+    /// stays in the settings but is not connected while the PC-8001mkII is selected.
     #[test]
     fn setting() {
         let mut draft = Emulator::new(&Settings::default(), None).settings_draft();

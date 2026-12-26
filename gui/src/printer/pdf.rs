@@ -21,7 +21,9 @@ impl Paper {
             (x * POINTS_PER_INCH, y * POINTS_PER_INCH)
         };
 
-        // The dots of each page: lines without a length, which round ends make into disks.
+        // The dots of each page, as lines without a length. PDF paints them as disks with round line caps, and not at
+        // all with the others (ISO 32000-1:2008, 8.5.3.2). A closed path of a single point is shorter and equivalent,
+        // but Windows.Data.Pdf does not paint it.
         let mut pages: BTreeMap<i32, (String, String)> = BTreeMap::new();
         for strike in &self.strikes {
             for (x, y) in dots(strike) {
@@ -102,6 +104,8 @@ impl Paper {
         let mut kids = String::new();
         for (dots, text) in pages.values() {
             let size = DOT_SIZE * POINTS_PER_INCH;
+            // Round line caps as wide as a dot, then text in rendering mode 3, which is invisible (ISO 32000-1:2008,
+            // tables 54 and 106).
             let content = format!("1 J {size:.2} w 0.1 G\n{dots}S\nBT 3 Tr\n{text}ET\n");
             let content = document.add_stream(content.as_bytes());
             let page = document.add(&format!(

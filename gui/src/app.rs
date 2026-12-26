@@ -49,11 +49,13 @@ const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as 
 /// The pixel aspect ratio of the picture on a monitor, the width of a dot for a height of 1.
 ///
 /// The PC-8001 outputs dots at 4 times the frequency of the color subcarrier of NTSC, 14.318 MHz. A monitor that shows
-/// an NTSC picture with its standard size has square dots at 12 3/11 MHz: BT.601 samples it at 13.5 MHz, with a ratio
-/// of 10/11 between the width and the height of a sample (SMPTE RP 187, annex A.4). Dots of the PC-8001 are therefore
-/// 6/7 as wide as the lines of an interlaced picture are high, and its lines are twice as high, as it does not
-/// interlace them. They are 7/3 as high as they are wide, which makes 640x200 dots slightly wider than 4:3. The size of
-/// a picture also depends on the adjustments of each monitor, which this leaves at the standard.
+/// an NTSC picture with its standard size has square dots at 12 3/11 MHz. BT.601 samples it at 13.5 MHz, and the usual
+/// ratio between the width and the height of such a sample is 10/11, which SMPTE RP 187 also uses to resample pictures
+/// (annex A.4). Dots of the PC-8001 are therefore 6/7 as wide as the lines of an interlaced picture are high, and its
+/// lines are twice as high, as it does not interlace them. Its dots are thus 7/3 as high as they are wide, which makes
+/// 640x200 dots slightly wider than 4:3. The exact ratio that RP 187 gives, 160/177 (table 2), would make the picture
+/// 0.6% higher. The size of a picture also depends on the adjustments of each monitor, which this leaves at the
+/// standard.
 const PIXEL_ASPECT_RATIO: f32 = 3.0 / 7.0;
 /// The ratio by which the picture is stretched vertically to correct its pixel aspect ratio, from that of
 /// [`PICTURE_SIZE`], which keeps the dots sharp but makes the picture flatter.
@@ -425,8 +427,8 @@ impl App {
     fn update_texture(&mut self) {
         let Some(machine) = &self.emulator.machine else { return };
         // The colors of the monitor for each color of the picture, whose bits are green, red and blue from the highest.
-        // The monochrome output has a level of gray for each of them, which is shown as is, since the voltage of a video
-        // signal and the values of the pixels of the host follow about the same curve.
+        // The monochrome output has a level of gray for each of them, which is shown as is, since the voltage of a
+        // video signal and the values of the pixels of the host follow about the same curve.
         let colors: [Color32; 8] = std::array::from_fn(|color| {
             let color = color as u8;
             if self.crt.monitor.is_some_and(crate::crt::Model::is_monochrome) {
@@ -708,8 +710,8 @@ impl App {
         }
     }
 
-    /// Shows the settings of the machine, which are its ROM images and its peripherals. They apply once the user
-    /// accepts them.
+    /// Shows the settings of the machine: its model, its RAM, its ROM images, its expansion unit and its peripherals.
+    /// They apply once the user accepts them.
     fn show_settings(&mut self, ui: &mut Ui) {
         let Some(mut draft) = self.settings_draft.take() else { return };
         let (mut is_accepted, mut is_cancelled) = (false, false);
@@ -891,7 +893,8 @@ impl App {
         let position =
             machine.and_then(|machine| machine.printer_position(port)).unwrap_or_default();
         ui.horizontal(|ui| {
-            // The control panel: the SEL lamp, which is green while the printer is selected, and the switches.
+            // The control panel has a SEL lamp, which is green while the printer is selected, and three switches
+            // (PC-8023A-C User's Manual, pp. 7-8).
             if let Some(machine) = &mut self.emulator.machine {
                 if let Some(is_selected) = machine.is_printer_selected(port) {
                     let (lamp, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
@@ -995,8 +998,9 @@ impl App {
         }
         let (position, duration) = emulator.cassette.times();
         let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
-        // The tape only moves while the machine lets the motor run, which N-BASIC does from the start until its
-        // first cassette command ends, and then during each command.
+        // The tape only moves while the machine lets the motor run. The N-BASIC of the PC-8001 does so from the start
+        // until its first cassette command ends, and then during each command. The BASICs of the PC-8001mkII leave the
+        // motor off when they start.
         let is_motor_on =
             emulator.machine.as_ref().is_some_and(|machine| machine.pc8001.is_tape_motor_on());
         ui.horizontal(|ui| {
@@ -1564,8 +1568,8 @@ fn window_size(ctx: &Context) -> Option<Vec2> {
     ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.size()))
 }
 
-/// Returns the size that the main window needs to show the picture at the given scale, below the menu. It is in points,
-/// which are pixels unless the screen of the host is scaled.
+/// Returns the size that the main window needs to show the picture at the given scale, below the menu and above the
+/// keyboard if it is shown. It is in points, which are pixels unless the screen of the host is scaled.
 pub fn main_window_size(scale: f32, layout: Layout, menu_height: f32) -> Vec2 {
     let width = PICTURE_SIZE.x * scale;
     vec2(width, width * content_proportions(layout) + menu_height)
@@ -2302,7 +2306,7 @@ mod tests {
         assert!(window.state().emulator.is_turbo && window.state().emulator.errors.is_empty());
         window.state_mut().emulator.is_turbo = false;
 
-        // The window of the ROM images tells where each one is, and lets the user choose another.
+        // The settings tell where each ROM image is, and let the user choose another.
         assert!(window.query_by_label("Browse…").is_none());
         if window.query_by_label("Settings…").is_none() {
             click(&mut window, "Machine");
