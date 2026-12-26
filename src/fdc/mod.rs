@@ -202,6 +202,9 @@ mod delay {
     pub const DRIVE_STATUS: u32 = 198;
     /// After the other bytes of a command, and the bytes of a result: less than 11 µs.
     pub const BYTE: u32 = 22;
+    /// From RQM after the last byte of Recalibrate or Seek to the end of CB, which the log of Recalibrate still shows:
+    /// 42 to 46 µs in the microcode.
+    pub const SEEK: u32 = 176;
     /// From EXM to DIO at the beginning of the execution phase of a read, from the end of both to DIO at the end of an
     /// execution phase, and from DIO to RQM before the first byte of a result: about 10 µs, since the logs show nearly
     /// all of these states once.
@@ -684,7 +687,8 @@ impl Upd765a {
     /// Status (01CC).
     fn start_seek(&mut self, target: Option<u8>, drives: &impl DriveSet) {
         self.phase = Phase::Command(Vec::new());
-        self.status = msr::RQM;
+        self.status = msr::RQM | msr::CB;
+        self.busy = delay::SEEK;
         let is_ready = drives.is_ready(self.unit);
         let drive = &mut self.drive_states[usize::from(self.unit)];
         let has_steps = target != Some(drive.cylinder);
