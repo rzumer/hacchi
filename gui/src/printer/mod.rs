@@ -5,7 +5,9 @@ mod pdf;
 mod sound;
 
 use egui::{pos2, vec2, Color32, Rect, Ui};
-use hacchi::printer::{CharacterSet, FormLength, Mark, Model, Output, Pc8023, Script, Strike};
+use hacchi::printer::{
+    CharacterSet, FormLength, Mark, Model, Output, Pc8023, Script, Shape, Strike,
+};
 pub use sound::Sound;
 use std::collections::BTreeMap;
 
@@ -105,7 +107,7 @@ struct Band {
 #[derive(Default)]
 pub struct Paper {
     strikes: Vec<Strike>,
-    /// The characters, for the text of the document.
+    /// The characters, for the text of the document. Columns of images and codes that print a blank are left out.
     marks: Vec<Mark>,
     /// How far down the first sheet is from where the printer has it, in [`Pc8023::FEED_UNITS_PER_INCH`].
     offset: i32,
@@ -157,8 +159,12 @@ impl Paper {
             }
             self.strikes.push(strike);
         }
-        let offset = self.offset;
-        self.marks.extend(output.marks.into_iter().map(|mark| Mark { y: mark.y + offset, ..mark }));
+        for mark in output.marks {
+            let Shape::Character(code) = mark.shape else { continue };
+            if character(mark.character_set, code).is_some() {
+                self.marks.push(Mark { y: mark.y + self.offset, ..mark });
+            }
+        }
     }
 
     /// Has the picture uploaded again when it is next drawn.
@@ -282,7 +288,7 @@ impl Paper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hacchi::printer::{Configuration, Shape};
+    use hacchi::printer::Configuration;
 
     /// Returns what a printer makes when it prints the given marks.
     pub(super) fn output<const N: usize>(marks: [Mark; N]) -> Output {
@@ -312,7 +318,7 @@ mod tests {
         let mut paper = Paper::default();
         let mut print = |y: i32, form_length| {
             paper.start_sheet(y, form_length);
-            paper.extend(output([mark(Shape::Dots(1), 0, y), mark(Shape::Dots(1), 0, y + INCH)]));
+            paper.extend(output([y, y + INCH].map(|y| mark(Shape::Character(b'A'), 0, y))));
             paper.marks[paper.marks.len() - 2].y
         };
         for sheet in 0..3 {
@@ -325,7 +331,7 @@ mod tests {
 
         paper.tear_off(25 * INCH, FormLength::Lines66);
         assert!(paper.is_empty() && paper.bands.is_empty());
-        paper.extend(output([mark(Shape::Dots(1), 0, 26 * INCH)]));
+        paper.extend(output([mark(Shape::Character(b'A'), 0, 26 * INCH)]));
         assert_eq!((4 * INCH, 4 * INCH), (paper.strikes[0].y, paper.marks[0].y));
     }
 

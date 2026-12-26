@@ -218,6 +218,8 @@ mod tests {
             mark(Shape::Character(b':'), 1, 0),
             mark(Shape::Character(b'!'), 0, 0),
             mark(Shape::Dots(1), 0, 11 * 144),
+            // Without a character, readers would take the name of its glyph for one.
+            mark(Shape::Character(0xFF), 2, 0),
             hiragana,
             Mark {
                 character_set: Configuration::from(Model::Pc8023A_C).into(),
@@ -259,7 +261,7 @@ mod tests {
         assert!(mark < colon);
         assert!(first.contains("/F0 9.00 Tf 80.00 Tz 1 0 0 1 25.20 758.00 Tm <3A> Tj"), "{first}");
         assert_eq!(1, streams[5].matches(" l\n").count());
-        assert!(!streams[5].contains("Tj"));
+        assert!(!first.contains("<FF> Tj") && !streams[5].contains("Tj"));
     }
 
     /// A line that is 11 inches from the first one is on the second page with forms of 66 lines, but on the first one
