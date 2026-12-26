@@ -24,11 +24,6 @@ struct Uniforms {
     // The standard deviation of the spot in lines at the largest current of the beam.
     sigma: f32,
 
-    // Whether the beams of the guns meet, and otherwise the position of the beam of each gun relative to the raster, in
-    // millimeters, at the center of the screen (x and y) and at its corners (z and w).
-    converged: u32,
-    offsets: array<vec4f, 3>,
-
     // The kind of mask (see `MaskKind`), 0 for none, its pitch in millimeters, and the fraction of the screen that each
     // color covers. The other values give the proportions of the phosphors, and the width of the penumbra of the
     // shadows of the bridges between slots in millimeters (see `Mask`).
@@ -257,20 +252,7 @@ fn screen_light(fragment: vec4f) -> vec3f {
     let center = picture_position(on_glass);
     let footprint = max(fwidth(center), vec2f(1e-3, 0.05));
 
-    var light = vec3f(0.0);
-    if (u.converged != 0u) {
-        light = picture_light(center, footprint);
-    } else {
-        // The offsets go from their values at the center to those at the corners with the square of the distance.
-        let relative = on_glass / (u.glass / 2.0);
-        let corner = dot(relative, relative) / 2.0;
-        for (var gun = 0; gun < 3; gun++) {
-            let offset = mix(u.offsets[gun].xy, u.offsets[gun].zw, corner);
-            light += unit_vector(gun) * picture_light(picture_position(on_glass - offset), footprint);
-        }
-    }
-
-    light *= mask(on_glass, fwidth(on_glass));
+    var light = picture_light(center, footprint) * mask(on_glass, fwidth(on_glass));
     // The phosphors send back the light that the glass returns to them whatever their color, so it does not go through
     // the mask. The light of a large area already includes what the glass adds to it.
     let size = vec2f(textureDimensions(u_lines)) / vec2f(f32(u.samples), 1.0);

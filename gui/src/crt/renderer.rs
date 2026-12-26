@@ -335,9 +335,6 @@ pub struct ScreenUniforms {
     pub radius: f32,
     pub distance: f32,
     pub sigma: f32,
-    pub converged: u32,
-    pub offsets_padding: [u32; 2],
-    pub offsets: [[f32; 4]; 3],
     pub mask: i32,
     pub pitch: f32,
     pub coverage: f32,
@@ -345,6 +342,5 @@ pub struct ScreenUniforms {
     pub slot_height: f32,
     pub penumbra: f32,
     pub halation_total: f32,
-    pub padding: u32,
     pub phosphors: [[f32; 4]; 3],
 }
