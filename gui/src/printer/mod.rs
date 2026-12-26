@@ -54,9 +54,11 @@ fn character(character_set: CharacterSet, code: u8) -> Option<char> {
 const SHEET_WIDTH: f32 = 8.5;
 /// The space drawn between two sheets, in inches, to show the perforations between them.
 const SHEET_GAP: f32 = 0.25;
-/// Where the printer begins to print on the first sheet, in inches from its left and top edges.
+/// Where the printer begins to print on the first sheet, in inches from its left and top edges. The user turns the
+/// platen to adjust the height (PC-8023A-C User's Manual, p. 13). With this one, the perforations fall between two
+/// lines at 6 and at 8 lines per inch.
 const LEFT_MARGIN: f32 = (SHEET_WIDTH - 8.0) / 2.0;
-const TOP_MARGIN: f32 = 0.25;
+const TOP_MARGIN: f32 = 0.375;
 /// The distance between two pins in inches.
 const PIN_SPACING: f32 = Strike::PIN_SPACING as f32 / Pc8023::FEED_UNITS_PER_INCH as f32;
 /// The diameter of a dot in inches. The ink spreads beyond the pin: dots measure from 1/75 to 1/46 inch in scans of
@@ -359,7 +361,7 @@ mod tests {
         let (paper, head) = tops(&mut harness, (0, 0));
         let line = paper - tops(&mut harness, (0, LINE)).0;
         assert!(line > 5.0);
-        // The end of the paper is on the second sheet from 59 lines on.
+        // The end of the paper is on the second sheet from 58 lines on.
         for lines in [20, 40, 60] {
             let (new_paper, new_head) = tops(&mut harness, (0, lines * LINE));
             assert!(is_near(head, new_head));
@@ -400,7 +402,20 @@ mod tests {
         assert_eq!("≥αχ°⁰μ", text(western, &greek));
     }
 
-    /// A dot darkens the paper where the head struck it, a quarter of an inch from the edges of the sheet.
+    /// No line is printed over a perforation at the standard spacings of 1/6 and 1/8 inch.
+    #[test]
+    fn perforations() {
+        for spacing in [Pc8023::FEED_UNITS_PER_INCH / 6, Pc8023::FEED_UNITS_PER_INCH / 8] {
+            for line in 0..300 {
+                let strike = Strike { x: 0, y: (line * spacing) as i32, pins: 0b1_0000_0001 };
+                let sheets: Vec<_> = dots(&strike).map(|(_, y)| (y / 11.0).floor()).collect();
+                assert_eq!(sheets[0], sheets[1], "line {line} of {spacing}/144 inch");
+            }
+        }
+    }
+
+    /// A dot darkens the paper where the head struck it, 0.25 inch from the left edge of the sheet and 0.375 inch from
+    /// its top one.
     #[test]
     fn picture() {
         let mut paper = Paper::default();
@@ -411,10 +426,10 @@ mod tests {
         let pixel =
             |paper: &Paper, x: usize, y: usize| paper.bands[&0].pixels[y * Paper::WIDTH + x];
         // The dots are a little over 4 pixels wide, and the eighth pin is 7/72 inch below the first.
-        assert!(pixel(&paper, 61, 61) < 40);
-        assert_eq!(u8::MAX, pixel(&paper, 61, 66));
-        assert!(pixel(&paper, 61, 61 + 23) < 40);
-        assert_eq!(u8::MAX, pixel(&paper, 66, 61));
+        assert!(pixel(&paper, 61, 91) < 40);
+        assert_eq!(u8::MAX, pixel(&paper, 61, 96));
+        assert!(pixel(&paper, 61, 91 + 23) < 40);
+        assert_eq!(u8::MAX, pixel(&paper, 66, 91));
 
         // A line of 12 inches further is on the second sheet.
         paper.extend(output([mark(Shape::Dots(1), 0, 12 * 144)]));
