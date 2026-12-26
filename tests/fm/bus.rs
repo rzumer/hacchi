@@ -44,6 +44,27 @@ fn busy() {
     assert!(ends.into_iter().eq(108..=113));
 }
 
+/// Data can come 16 periods of φM after its address, whatever the phase of the internal clock, as in the model of
+/// nukeykt. The manual asks for a wait of 17 (table 2-4, p. 9). The chip takes the address from its latch on the edge
+/// with which the second write begins at the latest, when the data has yet to replace it.
+#[test]
+fn early_data() {
+    for phase in 0..6 {
+        let mut chip = chip(&PRESCALERS[0]);
+        write(&mut chip, 0x24, 0xFF);
+        run(&mut chip, phase);
+        // This starts timer A.
+        for (address, data) in [(ADDRESS, 0x27), (DATA, 0x05)] {
+            chip.set_bus(Access { address, data, is_read: false, is_write: true });
+            run(&mut chip, 3);
+            chip.set_bus(Access::default());
+            run(&mut chip, 13);
+        }
+        run(&mut chip, 5 * 72);
+        assert!(chip.irq(), "phase {phase}");
+    }
+}
+
 /// Address 2D only leaves the division that 2F selects, and not the one of 2E. The manual gives a division of 3 for 2D
 /// and 2E together, but not their order (table 3-3, p. 20), so this is the behavior of the model of nukeykt.
 #[test_case::test_case(&[], 6; "none")]
