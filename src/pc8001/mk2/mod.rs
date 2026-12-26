@@ -58,9 +58,11 @@
 //!   display of a screen ends (TK2 p. 274). K2 disagrees, as it has the interrupt at the falling edge of VRTC (p. 203).
 //!   The gate array of the interrupts receives the same signal as port 40 (PS, IC17 and IC23), which is high during the
 //!   retrace, so this would be its end.
-//! - This interrupt is only requested if port E6 enables it when the retrace begins, and disabling it withdraws the
-//!   request, as measured on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/148>). The serial interface
-//!   requests its own as long as RxRDY is active.
+//! - This interrupt is only requested if port E6 enables it when the retrace begins. Disabling it later clears the
+//!   flip-flop of the request, but the CPU still takes one that the µPB8212 of the controller has already latched, as
+//!   on the first PC-8801 (川村清, PC-8801 N88-BASIC 解析マニュアル, 1982, pp. 244-246). A PC-8801FH, which is newer, drops it
+//!   instead (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/148>). The serial interface requests its own as long as
+//!   RxRDY is active.
 //! - Ports 31, 5C and 5F are not repeated, and writes to 5D and 5E have no effect. These select other graphics RAMs on
 //!   the PC-8801mkII (TK2 p. 103).
 
