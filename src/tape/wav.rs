@@ -21,6 +21,10 @@ pub const MAX_LOAD_LEVEL: u8 = 10;
 pub const NORMAL_LOAD_LEVEL: u8 = 7;
 /// The voltage that each load level adds to the signal. At full volume, a real recorder gives a few volts, such as the
 /// 500 mW into 8 Ω of Tandy's CCR-81, which is a peak of 2.8 V (Service Manual, p. 3).
+///
+/// A PC-8001 that was tried loaded best at 0.7 to 0.8 V RMS, and made errors above 1 V (月刊ASCII, September 1982,
+/// p. 148). Strong hum gives such errors here as well, as the diodes then clip the signal before the capacitor that
+/// takes the hum out. Recent recordings of tapes have little hum, and are read best at a higher level.
 const LOAD_LEVEL_VOLTAGE: f64 = 0.5;
 
 /// The supply voltage of the circuits.
@@ -505,6 +509,28 @@ mod tests {
             let intervals = read(damaged, NORMAL_LOAD_LEVEL).intervals().len();
             assert_eq!(20_000, intervals, "{sample}");
         }
+    }
+
+    /// The circuit takes hum out at a low load level. At a high one, the diodes clip the signal before that.
+    #[test]
+    fn hum() {
+        const RATE: u32 = 44_100;
+
+        let tape = tape();
+        let mut recording = tape.to_wav(RATE);
+        // 50 Hz, at 0.4 times the amplitude of the signal. The samples follow a header of 44 bytes.
+        let (samples, _) = recording[44..].as_chunks_mut();
+        for (index, sample) in samples.iter_mut().enumerate() {
+            let hum = 0.4 * AMPLITUDE as f32 * (TAU * 50.0 * index as f32 / RATE as f32).sin();
+            *sample = (i16::from_le_bytes(*sample) + (hum * 32_767.0) as i16).to_le_bytes();
+        }
+        let read = |load_level| {
+            let tape = Tape::from_wav(&recording, InputCircuit::PC8001, load_level).unwrap();
+            tape.to_cmt(InputCircuit::PC8001)
+        };
+        let expected = tape.to_cmt(InputCircuit::PC8001);
+        assert_eq!(expected, read(4));
+        assert_ne!(expected, read(MAX_LOAD_LEVEL));
     }
 
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes, before and after an edge.
