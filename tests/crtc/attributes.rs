@@ -272,7 +272,7 @@ fn reverse_screen() {
 
     // The display keeps running when the command is sent again.
     system.command(START_DISPLAY);
-    assert_eq!(system.status(), 0x10);
+    assert_eq!(system.status(), VIDEO_ENABLE);
     assert_eq!(columns(&system.next_rows()[0], reverse), (3..80).collect::<Vec<_>>());
 }
 

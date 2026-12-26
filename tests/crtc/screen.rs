@@ -104,6 +104,6 @@ fn color_screen() {
         }
 
         assert!(!system.crtc.int());
-        assert_eq!(system.status(), 0x10);
+        assert_eq!(system.status(), VIDEO_ENABLE);
     }
 }

@@ -14,7 +14,7 @@ fn system() -> System {
 fn parameter_port() {
     let mut system = system();
     assert_eq!(system.read(0), 0);
-    assert_eq!(system.status(), 0x10);
+    assert_eq!(system.status(), VIDEO_ENABLE);
 }
 
 /// The command 111 is not documented. It is ignored, along with parameters that do not belong to any command.

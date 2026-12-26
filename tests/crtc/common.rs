@@ -16,6 +16,10 @@ pub const LOAD_CURSOR_POSITION: u8 = 0x80;
 pub const RESET_INTERRUPT: u8 = 0xA0;
 pub const RESET_COUNTERS: u8 = 0xC0;
 
+/// The bits of the status that report an underrun (U) and that the display is running (VE).
+pub const UNDERRUN: u8 = 0x08;
+pub const VIDEO_ENABLE: u8 = 0x10;
+
 /// Number of character clocks in each line of the N-BASIC formats
 pub const CLOCKS_PER_LINE: usize = 112;
 

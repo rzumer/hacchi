@@ -3,9 +3,6 @@
 use crate::common::*;
 use hacchi::crtc::Outputs;
 
-const UNDERRUN: u8 = 0x08;
-const VIDEO_ENABLE: u8 = 0x10;
-
 /// Returns the memory of a 25-row screen where each row is filled with its number.
 fn numbered_rows() -> Vec<u8> {
     let attributes = [0x00, 0x00].into_iter().chain([0x50, 0x00].repeat(19));
