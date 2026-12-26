@@ -185,7 +185,10 @@ impl BusInterface {
     fn advance_reset(&self, pins: &PinSet, is_rising_edge: bool) -> bool {
         use MachineCycle::*;
 
-        // The NMI edge detection is held in reset until the rising edge of the last clock cycle of the reset.
+        // The NMI edge detection is held in reset until the rising edge of the last clock cycle of the reset, as in
+        // simulations of the Visual 6502 project's netlist. In contrast, a Zilog application note says that an NMI
+        // requested during a reset is serviced after the first instruction (The Z80 Family Program Interrupt
+        // Structure, May 1978, p. 4). No measurement was found.
         if is_rising_edge && self.is_resetting() {
             pins.nmi.reset();
         }
@@ -363,14 +366,13 @@ impl BusInterface {
     /// BUSACK line is released on the following falling edge, and the machine cycle begins on the rising edge after
     /// that.
     ///
-    /// Interrupts sampled at the end of an instruction are serviced once the bus is available again, while those
-    /// requested in the meantime wait until the end of the next instruction. Zilog documents that maskable interrupts
-    /// are not accepted while BUSRQ is active, which is ambiguous as to whether they are merely delayed, or ignored
-    /// until the end of the next instruction. The former is the case in a simulation of the Visual 6502 project's
-    /// netlist, as in MAME and T80, although these sample the INT line again once the bus is returned.
+    /// Interrupts sampled at the end of an instruction are serviced once the bus is available again, even if they are
+    /// withdrawn, while those requested in the meantime wait until the end of the next instruction. Zilog documents
+    /// that the CPU stores a request in a flip-flop at the end of an instruction, services the bus request first, then
+    /// checks the flip-flop (The Z80 Family Program Interrupt Structure, May 1978, p. 2 and fig. 1).
     fn begin_clock_cycle(&self, pins: &PinSet) -> bool {
-        // Memory refresh does not last any longer if an M1 cycle is extended. This is not documented, but it is also
-        // apparent in the simulation of the netlist.
+        // Memory refresh does not last any longer if an M1 cycle is extended. This is not documented, but apparent in
+        // traces of a Zilog Z80, such as that of INC HL: https://baltazarstudios.com/webshare/xx.html
         pins.rfsh.set(false);
 
         if self.cycle.get() == MachineCycle::Extension {
@@ -474,7 +476,9 @@ impl Core {
     /// Goes through a clock cycle of a reset.
     ///
     /// The first instruction is fetched two clock cycles after the RESET line is found to be inactive, as documented in
-    /// the Z80 CPU Product Specification. Requests on other lines are ignored up to the rising edge of the second one.
+    /// the Z80 CPU Product Specification, and [measured on a Zilog
+    /// Z80](https://baltazarstudios.com/arduino-zilog-z80/). Requests on other lines are ignored up to the rising edge
+    /// of the second one.
     pub(super) async fn run_reset_cycle(&mut self) {
         self.extend_machine_cycle(1).await;
 
