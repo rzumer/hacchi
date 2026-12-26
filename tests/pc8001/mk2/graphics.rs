@@ -28,8 +28,8 @@ const NOP: u8 = 0x00;
 const PUSH_HL: u8 = 0xE5;
 
 /// Returns a machine that displays graphics with the given mode, behind green text that starts with the given
-/// characters on each row. The bytes given with their addresses are in the graphics RAM.
-fn display_graphics(mode: u8, text: &[u8], bytes: &[(u16, u8)]) -> Pc8001 {
+/// characters and has the given attributes on each row. The bytes given with their addresses are in the graphics RAM.
+fn display_graphics(mode: u8, text: &[u8], attributes: &[[u8; 2]], bytes: &[(u16, u8)]) -> Pc8001 {
     let mut program = [out(MODE, mode), out(GRAPHICS_RAM, 0)].concat();
     for (address, value) in bytes {
         let [low, high] = address.to_le_bytes();
@@ -41,7 +41,8 @@ fn display_graphics(mode: u8, text: &[u8], bytes: &[(u16, u8)]) -> Pc8001 {
     let mut format = FORMAT_25_ROWS;
     format[4] = COLOR_ATTRIBUTES;
     let green = [0, 0x88];
-    display_then(MK2, &program, format, COLUMNS_80 | COLOR, text, &[green])
+    let attributes = [&[green], attributes].concat();
+    display_then(MK2, &program, format, COLUMNS_80 | COLOR, text, &attributes)
 }
 
 /// Every mode displays the first byte at the top left and the last one at the bottom right, from the most significant
@@ -53,7 +54,7 @@ fn display_graphics(mode: u8, text: &[u8], bytes: &[(u16, u8)]) -> Pc8001 {
 #[test_case(COLOR_SET, "........", "........"; "hidden")]
 fn modes(mode: u8, expected: &str, background: &str) {
     let bytes = [(0x8000, 0b00_01_10_11), (0xBE7F, 0b00_01_10_11)];
-    let machine = display_graphics(YELLOW | mode, &[], &bytes);
+    let machine = display_graphics(YELLOW | mode, &[], &[], &bytes);
     let (right, bottom) = (LEFT_80_COLUMNS + 632, TOP + 199);
     assert_eq!(expected, dots(&machine, LEFT_80_COLUMNS, TOP, 8));
     assert_eq!(expected, dots(&machine, right, bottom, 8));
@@ -71,8 +72,27 @@ fn modes(mode: u8, expected: &str, background: &str) {
 #[test]
 fn text_in_front() {
     let bytes = [(0x8000, 0xFF), (0x8001, 0xFF)];
-    let machine = display_graphics(YELLOW | DISPLAY | COLOR_SET, &[SOLID, PATTERN], &bytes);
+    let machine = display_graphics(YELLOW | DISPLAY | COLOR_SET, &[SOLID, PATTERN], &[], &bytes);
     assert_eq!("4444444446666666", dots(&machine, LEFT_80_COLUMNS, TOP, 16));
+}
+
+/// The graphics in the color of the text are combined with it before the reverse attribute, as on the first PC-8801
+/// (PC-8801 N88-BASIC 解析マニュアル, p. 253). This attribute does not apply to those of the other modes. Here, the
+/// second character of a row has the given attribute, and there are graphics under its right half. The expected dots
+/// are those of its first line and of its last one, which has the underline.
+#[test_case(DISPLAY, SOLID, 0x00, "44444444", "44444444"; "solid")]
+#[test_case(DISPLAY, SOLID, 0x01, "66664444", "66664444"; "secret solid")]
+#[test_case(DISPLAY, SOLID, 0x04, "66666666", "66666666"; "reverse solid")]
+#[test_case(DISPLAY, SOLID, 0x05, "44446666", "44446666"; "reverse secret solid")]
+#[test_case(DISPLAY, 0, 0x20, "66664444", "44444444"; "underlined blank")]
+#[test_case(DISPLAY, 0, 0x24, "44446666", "66666666"; "reverse underlined blank")]
+#[test_case(DISPLAY | COLOR_SET, SOLID, 0x04, "....6666", "....6666"; "reverse solid over a color")]
+#[test_case(DISPLAY | COLOR_SET, 0, 0x04, "44444444", "44444444"; "reverse blank over a color")]
+fn attributes(mode: u8, character: u8, attribute: u8, first: &str, last: &str) {
+    let bytes = [(0x8001, 0b0000_1111), (0x8001 + 7 * 80, 0b0000_1111)];
+    let machine = display_graphics(YELLOW | mode, &[0, character], &[[1, attribute]], &bytes);
+    assert_eq!(first, dots(&machine, LEFT_80_COLUMNS + 8, TOP, 8));
+    assert_eq!(last, dots(&machine, LEFT_80_COLUMNS + 8, TOP + 7, 8));
 }
 
 /// The levels of the monochrome output are those that the equations of the nodes of its ladder give. They are within

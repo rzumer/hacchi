@@ -238,8 +238,13 @@ impl Video {
         if let Some(graphics) = graphics {
             if let Some(display) = graphics.sr.as_ref().filter(|display| display.is_n80sr_mode()) {
                 colors = self.mix_layers(text, graphics.mode, display);
-            } else if let Some(behind) = graphics.colors(self.text_color()) {
-                colors |= u64::from_le_bytes(behind) >> (8 * self.displayed_dots) & !(text * 0xFF);
+            } else if let Some(behind) = graphics.colors() {
+                let shift = 8 * self.displayed_dots;
+                // The graphics in the color of the text are combined with it before the reverse attribute.
+                let lit = spread_bits(graphics.text_dots()) >> shift;
+                let text = if self.latches.rvv { text & !lit } else { text | lit };
+                colors = text * u64::from(self.text_color());
+                colors |= u64::from_le_bytes(behind) >> shift & !(text * 0xFF);
             }
         }
         let count = usize::from(end - self.displayed_dots);
