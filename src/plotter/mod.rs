@@ -3,7 +3,11 @@
 //! Its maker had the PC-8001 among the computers that it connects to (ASCII, October 1980, p. 110), and a dealer
 //! connected it to the printer port, without any other interface (I/O, December 1980, p. 264).
 //!
-//! No copy of its manuals was found. The emulator follows what these publications say of it:
+//! No copy of its manuals was found, apart from pages of the one in English that a thesis reproduces (G. Victoria,
+//! Saisie interactive de textes par lecture optique de caractères, Université Paul Sabatier, Toulouse, 1983, pp.
+//! 147-151, <https://archive.org/details/IA41545106_0007>). They have the drawing of the self-test, the commands and
+//! the codes. Comments refer to them as the manual, with the pages of the thesis. The emulator also follows these
+//! publications:
 //! - プロッタ入門, ラジオ技術社, October 1980, a book on this plotter, with its handshake and its panel. It was only read
 //!   in the excerpts that the full-text search of the National Diet Library shows
 //!   (<https://dl.ndl.go.jp/pid/12627359>), so a copy would have to confirm what comes from it. Comments give the
@@ -118,8 +122,13 @@ enum Phase {
     WaitingForSheet,
 }
 
-/// What stops the plotter and lights the ALARM lamp: a wrong command, wrong parameters, or a pen that would leave the
-/// plotting area.
+/// What terminates a command and lights the ALARM lamp: a wrong command, wrong parameters, or a pen that would leave
+/// the plotting area.
+///
+/// The plotter still carries out the next commands, and the lamp stays lit until H turns it off (プロッタ入門, frame 49).
+/// Mikro+Kleincomputer writes that the plotter only reacts to H in the meantime (p. 12), whereas according to the
+/// manual, a wrong code only terminates the current command (p. 151). Whether the pen goes on with the other points of
+/// a command after it had to stop at the edge of the area is not known. It is taken not to.
 struct Alarm;
 
 /// The plotter, with its pen up at the origin when it is turned on. The origin is wherever the pen is at that time (m&p
@@ -143,8 +152,9 @@ pub struct Wx4671 {
     operations: VecDeque<Operation>,
     /// The strokes drawn since the last call to [`Self::take_output`].
     drawn: Vec<Stroke>,
-    /// Whether an error stopped the plotter.
-    is_stopped: bool,
+    /// Whether the ALARM lamp is lit, and whether it will be once the pen has stopped.
+    is_alarm_lit: bool,
+    is_alarm_pending: bool,
 
     /// Where the pen is after [`Self::operations`], and whether it is down.
     position: Point,
@@ -173,7 +183,8 @@ impl Default for Wx4671 {
             last_code: 0,
             operations: VecDeque::new(),
             drawn: vec![],
-            is_stopped: false,
+            is_alarm_lit: false,
+            is_alarm_pending: false,
             position: Point::default(),
             is_pen_down: false,
             // Solid lines, and horizontal characters (月刊マイコン, p. 229). Their size is 3 (m&p COMPUTER, p. 45), and
@@ -236,7 +247,7 @@ impl Wx4671 {
     pub fn new(mode: Mode) -> Self {
         let mut plotter = Self { mode, ..Self::default() };
         if mode == Mode::Printer {
-            plotter.is_stopped = plotter.begin_line().is_err();
+            plotter.is_alarm_pending = plotter.begin_line().is_err();
             plotter.phase = Phase::Moving;
         }
         plotter
@@ -282,8 +293,7 @@ impl Wx4671 {
 
     /// Returns whether the ALARM lamp is lit.
     pub fn is_alarm_lit(&self) -> bool {
-        // The pen first draws what comes before the error.
-        self.is_stopped && self.operations.is_empty()
+        self.is_alarm_lit
     }
 
     /// Holds a key of the panel, or releases the one that is held.
@@ -316,10 +326,10 @@ impl Wx4671 {
     fn operate(&mut self, mut duration: Duration) {
         loop {
             match &mut self.phase {
-                // The keys are taken to only move the pen between two codes, and to stop with the plotter. They have no
-                // effect in printer mode, and the plotter does not read codes while one is held (プロッタ入門, frame 32).
+                // The keys are taken to only move the pen between two codes. They have no effect in printer mode, and
+                // the plotter does not read codes while one is held (プロッタ入門, frame 32).
                 Phase::Ready => match self.key {
-                    Some(key) if self.mode == Mode::Plotter && !self.is_stopped => {
+                    Some(key) if self.mode == Mode::Plotter => {
                         self.phase = Phase::Moving;
                         self.step(key);
                     }
@@ -352,8 +362,13 @@ impl Wx4671 {
                         self.drawn.extend(operation.is_drawing.then_some(operation.line));
                         self.operations.pop_front();
                     }
-                    None if self.line_count == Self::LINES => self.phase = Phase::WaitingForSheet,
-                    None => self.phase = Phase::Ready,
+                    None => {
+                        self.is_alarm_lit |= std::mem::take(&mut self.is_alarm_pending);
+                        self.phase = match self.line_count {
+                            Self::LINES => Phase::WaitingForSheet,
+                            _ => Phase::Ready,
+                        };
+                    }
                 },
                 Phase::WaitingForSheet => {
                     if self.key != Some(PositionKey::Up) {
@@ -376,12 +391,12 @@ impl Wx4671 {
             PositionKey::Up => (0, 1),
             PositionKey::Down => (0, -1),
         };
-        let end = self.position + Point { x, y };
-        if (0..=Self::WIDTH).contains(&end.x) && (0..=Self::HEIGHT).contains(&end.y) {
-            self.add_operation(Self::KEY_STEP_DURATION, end, false);
-        } else {
-            self.is_stopped = true;
-        }
+        let end = Point {
+            x: (self.position.x + x).clamp(0, Self::WIDTH),
+            y: (self.position.y + y).clamp(0, Self::HEIGHT),
+        };
+        self.is_alarm_pending = end == self.position;
+        self.add_operation(Self::KEY_STEP_DURATION, end, false);
     }
 
     /// Reads a code, and carries out the command or writes the line that it ends.
@@ -403,12 +418,11 @@ impl Wx4671 {
             // taken not to, as listings would have a blank line after each line on computers that send both.
             if (last_code, code) != (b'\r', b'\n') {
                 self.line_count += 1;
-                self.is_stopped = self.print(&command).and_then(|()| self.begin_line()).is_err();
+                self.is_alarm_pending =
+                    self.print(&command).and_then(|()| self.begin_line()).is_err();
             }
         } else if let Some((letter, text)) = command.split_first() {
-            // Once stopped, the plotter only reacts to H (Mikro+Kleincomputer, p. 12).
-            let is_ignored = self.is_stopped && *letter != b'H';
-            self.is_stopped = is_ignored || self.execute(*letter, text).is_err();
+            self.is_alarm_pending = self.execute(*letter, text).is_err();
         }
     }
 
@@ -438,7 +452,10 @@ impl Wx4671 {
             (b'X', [axis @ 0..=1, interval, count]) if *interval >= 0 && *count >= 0 => {
                 self.draw_axis(*axis == 1, *interval, *count)?;
             }
-            (b'H', []) => self.travel_to(Point::default())?,
+            (b'H', []) => {
+                self.is_alarm_lit = false;
+                self.travel_to(Point::default())?;
+            }
             (b'S', []) => self.size = 0,
             (b'S', [size @ 0..=15]) => self.size = *size,
             (b'Q', []) => self.rotation = 2,
@@ -621,7 +638,8 @@ impl Wx4671 {
     }
 
     /// Moves the pen in a straight line to the given point, or up to the edge of the plotting area if the point is
-    /// outside, where the plotter stops (Mikro+Kleincomputer, p. 12).
+    /// outside, where the pen stops and the ALARM lamp lights (プロッタ入門, frames 30 and 49). Frame 49 only says that
+    /// the axis concerned stops, so the other one might go on along the edge, which it does not do here.
     fn move_to(&mut self, point: Point) -> Result<(), Alarm> {
         let start = self.position;
         // Returns how far the pen can go for one axis, as a fraction of the way.
@@ -957,17 +975,22 @@ mod tests {
         }
     }
 
-    /// The pen stops at the edge of the plotting area. Only H then has an effect, and the pen returns to the origin.
+    /// The pen stops at the edge of the plotting area, and the ALARM lamp lights when it arrives there. The plotter
+    /// then carries out the next command with the lamp lit, which only H turns off.
     #[test]
     fn off_scale() {
         let mut plotter = Wx4671::default();
-        draw_with(&mut plotter, "M3400,2000");
-        let stroke = path(&[(3400, 2000), (3600, 2100)]);
-        assert_eq!(stroke, draw_with(&mut plotter, "I400,200,0,-100"));
-        for command in ["D0,0", "", "\r"] {
-            assert!(draw_with(&mut plotter, command).is_empty());
-            assert!(plotter.is_alarm_lit());
-        }
+        send(&mut plotter, b"M3400,2000\nI400,200,0,-100");
+        plotter.advance(0, b'\n', true);
+        plotter.advance(0, b'\n', false);
+        plotter.advance(Wx4671::PEN_DURATION + SECOND / 5, b'\n', false);
+        assert!(!plotter.is_alarm_lit());
+        plotter.advance(SECOND, b'\n', false);
+        assert!(plotter.is_alarm_lit());
+
+        let strokes = path(&[(3400, 2000), (3600, 2100), (3500, 2000)]);
+        assert_eq!(strokes, draw_with(&mut plotter, "D3500,2000"));
+        assert!(plotter.is_alarm_lit());
         assert!(draw_with(&mut plotter, "H").is_empty());
         assert!(!plotter.is_alarm_lit());
         assert_eq!(path(&[(0, 0), (100, 0)]), draw_with(&mut plotter, "D100,0"));
@@ -1021,7 +1044,7 @@ mod tests {
         assert_eq!(vec![stroke], plotter.take_output());
     }
 
-    /// A key that moves the pen past the edge lights the ALARM lamp, and has no effect until H turns it off.
+    /// A key does not move the pen past the edge, but lights the ALARM lamp. The keys still work while it is lit.
     #[test]
     fn position_key_at_edge() {
         for (start, inward, outward) in [
@@ -1037,12 +1060,11 @@ mod tests {
                 plotter.set_key(Some(key));
                 plotter.advance(SECOND, 0, false);
                 assert!(plotter.is_alarm_lit());
-                assert_eq!(position, plotter.pen_position());
+                assert_eq!(key == outward, plotter.pen_position() == position);
             }
             plotter.set_key(None);
             draw_with(&mut plotter, "H");
             assert!(!plotter.is_alarm_lit());
-            assert_eq!(Point::default(), plotter.pen_position());
         }
     }
 
