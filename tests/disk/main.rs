@@ -606,6 +606,39 @@ fn order_of_repeated_sectors() {
     assert_eq!(starts(sectors), starts(track.sectors()));
 }
 
+/// The data of a sector can have the bytes of an ID field without another sector being there. The data after it is then
+/// not that of the sector with this ID, and all sectors fit on the track without overlapping.
+#[test]
+fn id_field_in_ordinary_data() {
+    // The last sector can also have the ID field of the first one, as if it went on over the index hole.
+    for (sector, r) in [(0, 2), (15, 1)] {
+        let mut sectors = sectors(0, 0);
+        let field =
+            [&[0xA1, 0xA1, 0xA1, 0xFE, 0, 0, r, 1][..], &[0; 36], &[0xA1, 0xA1, 0xA1, 0xFB]];
+        sectors[sector].data.as_mut().unwrap().0[100..148].copy_from_slice(&field.concat());
+        let track = Track::new(Density::Mfm, &sectors);
+        assert_eq!(sectors, track.sectors());
+        assert_eq!(vec![369 * 16; 15], id_distances(&track));
+    }
+}
+
+/// The data of an inner sector can also differ because the image was changed after the disk was read. The sectors still
+/// overlap if they do not fit on the track otherwise, or if the first bytes of this data are the same.
+#[test]
+fn changed_inner_sector() {
+    for (n, byte) in [(4, 0), (1, 100)] {
+        let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 5));
+        let position = id_marks(&disk)[0] + 300 * 16;
+        write_field(&mut disk, position, 0xFE, &[0, 0, 2, n]);
+        write_field(&mut disk, position + 44 * 16, 0xFB, &vec![2; 128 << n]);
+        let mut image = disk.sectors();
+        image[1].data.as_mut().unwrap().0[byte] = 0xE5;
+        let track = Track::new(Density::Mfm, &image);
+        assert_eq!(id_distances(&disk), id_distances(&track));
+        assert_eq!(image[1..], track.sectors()[1..]);
+    }
+}
+
 /// Several sectors of a disk can have the same ID. If an image only has one of them, with the next one in its data, the
 /// track still has its usual length.
 #[test]

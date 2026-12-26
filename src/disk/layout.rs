@@ -25,7 +25,9 @@
 //! 2. If an earlier record is the same, this one is a copy, as a program always finds the first of several sectors with
 //!    the same ID. If N is 0 in MFM, the record can be what the program had in memory. In both cases, it is not used,
 //!    and the sector only has what the disk shows.
-//! 3. Otherwise, the image was changed, and the record replaces what the disk shows.
+//! 3. If the sectors fit on a track of the usual length without this overlap, the outer sector only has the bytes of an
+//!    ID field as ordinary data, and the inner one follows the last sector.
+//! 4. Otherwise, the image was changed, and the record replaces what the disk shows.
 
 use super::{cells, crc, mark, Density, Id, Sector, TrackByte, TRACK_CELLS};
 use std::collections::HashSet;
@@ -156,6 +158,17 @@ impl Format {
     }
 }
 
+/// Which ID fields in the data of earlier sectors are taken for those of the next ones.
+#[derive(Clone, Copy, PartialEq)]
+enum Overlaps {
+    /// All but those that rule 3 above concerns.
+    Matching,
+    /// All of them.
+    All,
+    /// All of them, even if the data of another sector has replaced them, as sectors that contradict each other do.
+    Hidden,
+}
+
 /// A track on which sectors are laid out one after the other.
 struct Layout {
     /// The format of the last sector, or of the start of the track.
@@ -163,9 +176,7 @@ struct Layout {
     cells: Vec<Cell>,
     /// The position and the cells of each field.
     fields: Vec<(usize, Vec<Cell>)>,
-    /// Whether the sectors are taken to contradict each other. The data of a sector can then have replaced the ID field
-    /// of a later one in `cells`, so it is looked for in each of `fields`.
-    is_contradictory: bool,
+    overlaps: Overlaps,
     /// The end of the last address mark, after which the next sector is looked for.
     mark_end: usize,
     /// The end of the data that the sectors give, which a CRC made here follows.
@@ -179,12 +190,12 @@ struct Layout {
 
 impl Layout {
     /// Returns a track that starts with the given fields, one over the other.
-    fn new(format: Format, start: &[Vec<Cell>], is_contradictory: bool) -> Self {
+    fn new(format: Format, start: &[Vec<Cell>], overlaps: Overlaps) -> Self {
         let mut layout = Self {
             format,
             cells: Vec::new(),
             fields: Vec::new(),
-            is_contradictory,
+            overlaps,
             mark_end: 0,
             data_end: 0,
             gap: 0,
@@ -228,8 +239,9 @@ impl Layout {
         };
         let is_unread = distance.is_some()
             || matching.is_none() && (format.is_short(sector) || earlier.contains(&sector));
+        let is_apart = matching.is_none() && !is_unread && self.overlaps == Overlaps::Matching;
 
-        let id = match place {
+        let id = match place.filter(|_| !is_apart) {
             Some(position) => {
                 // What follows the data of the earlier sector is not its CRC.
                 self.cells.truncate(self.data_end);
@@ -239,7 +251,7 @@ impl Layout {
                 // A sector that goes on beyond the end of the track has all later ID fields in its data. If this one is
                 // not found, the rest of that data is assumed not to be from the disk, and the last sector is the one
                 // to follow.
-                if self.is_contradictory && self.cells.len() > MAXIMUM_LENGTH {
+                if self.overlaps == Overlaps::Hidden && self.cells.len() > MAXIMUM_LENGTH {
                     let (start, last) = self.fields.last().unwrap();
                     self.cells.truncate(start + last.len());
                     self.data_end = self.cells.len();
@@ -291,7 +303,14 @@ impl Layout {
     /// the index hole, which is `index_distance` cells.
     fn finish(&mut self, first: Option<&Sector>, index_distance: usize) -> Option<Vec<Vec<Cell>>> {
         let first = first.and_then(|first| {
-            self.find_id(&Format::new(first.density), first, self.mark_end..self.cells.len())
+            let format = Format::new(first.density);
+            let place = self.find_id(&format, first, self.mark_end..self.cells.len())?;
+            // If the last sector only has the bytes of this ID field as ordinary data (rule 3 above), it does not go on
+            // over the index hole.
+            let is_overlap = self.overlaps != Overlaps::Matching
+                || format.is_short(first)
+                || self.has_data(&format, place, first);
+            is_overlap.then_some(place)
         });
         // A sector can also have the ID of the first one in its data without going on over the index hole. Then the
         // track has no gap yet, and is shorter than a revolution.
@@ -347,7 +366,7 @@ impl Layout {
         let field = format.id_field(sector);
         let (field, crc) = field.split_at_checked(8 * format.density.byte_cells())?;
         // The image does not have a wrong CRC, and sectors that contradict each other do not always show the right one.
-        let is_known = !sector.has_id_error && !self.is_contradictory;
+        let is_known = !sector.has_id_error && self.overlaps != Overlaps::Hidden;
         self.find(range, field, if is_known { crc } else { &[] })
     }
 
@@ -393,7 +412,8 @@ impl Layout {
             })?;
             Some(range.start + end.checked_sub(field.len() - 1)?)
         };
-        if self.is_contradictory {
+        if self.overlaps == Overlaps::Hidden {
+            // The data of a sector can have replaced the ID field of a later one in `cells`.
             self.fields.iter().filter_map(|(position, cells)| find_in(*position, cells)).min()
         } else {
             find_in(0, &self.cells)
@@ -402,7 +422,7 @@ impl Layout {
 }
 
 /// Lays out a track with the given sectors.
-fn lay_out(density: Density, sectors: &[Sector], is_contradictory: bool) -> Layout {
+fn lay_out(density: Density, sectors: &[Sector], overlaps: Overlaps) -> Layout {
     let [fm, mut mfm] = [Density::Fm, Density::Mfm].map(Format::new);
     // NEC only gives a gap for 5 sectors of 1024 bytes on disks of 3½ inch (p. 6-11). Of 13 recorded disks for the
     // PC-8801 with this format, 10 have the same one.
@@ -416,7 +436,7 @@ fn lay_out(density: Density, sectors: &[Sector], is_contradictory: bool) -> Layo
     let usual_start = format.encode(None, &start.concat());
     let index_distance = usual_start.len();
     let pass = |start: &[Vec<Cell>]| {
-        let mut layout = Layout::new(format, start, is_contradictory);
+        let mut layout = Layout::new(format, start, overlaps);
         let mut sectors: Vec<_> = sectors.iter().collect();
         for index in 0..sectors.len() {
             layout.push(format_of(sectors[index].density), &mut sectors, index);
@@ -442,11 +462,16 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
     // is only assumed if the sectors do not fit on a track otherwise.
     let mut ids = HashSet::new();
     let unique: Vec<_> = sectors.iter().filter(|sector| ids.insert(sector.id)).cloned().collect();
-    let Layout { mut cells, mut gaps, .. } = [(sectors, false), (&unique, false), (sectors, true)]
-        .into_iter()
-        .map(|(sectors, is_contradictory)| lay_out(density, sectors, is_contradictory))
-        .find(|layout| layout.cells.len() <= MAXIMUM_LENGTH)
-        .unwrap_or_else(|| lay_out(density, &unique, false));
+    let Layout { mut cells, mut gaps, .. } = [
+        (sectors, Overlaps::Matching, TRACK_CELLS),
+        (sectors, Overlaps::All, MAXIMUM_LENGTH),
+        (&unique, Overlaps::All, MAXIMUM_LENGTH),
+        (sectors, Overlaps::Hidden, MAXIMUM_LENGTH),
+    ]
+    .into_iter()
+    .map(|(sectors, overlaps, length)| (lay_out(density, sectors, overlaps), length))
+    .find_map(|(layout, length)| (layout.cells.len() <= length).then_some(layout))
+    .unwrap_or_else(|| lay_out(density, &unique, Overlaps::All));
     if cells.len() > MAXIMUM_LENGTH {
         // If they still do not fit, the track has its usual length, and the sectors that fit on it. One that is longer
         // than a track is cut at its end, as it fits on none.
