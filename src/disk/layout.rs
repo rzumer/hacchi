@@ -20,9 +20,16 @@
 //! What the data of an outer sector shows is on the disk, while the record of an inner one in the image is only what a
 //! program got when it looked for this ID, and some images were changed later. If the two differ, the first of these
 //! rules that applies decides:
-//! 1. If N is 0 in MFM, the record can be what the program had in memory. It is not used, and the sector only has what
-//!    the disk shows.
-//! 2. Otherwise, the image is assumed to have been changed, and the record replaces what the disk shows.
+//! 1. If a later record with the same ID has the data that the disk shows, it goes first, as some images do not have
+//!    such records in the order of the disk.
+//! 2. If an earlier record is the same, this one is a copy, as a program that looks for an ID can find the same sector
+//!    again. If N is 0 in MFM, the record can be what the program had in memory. In both cases, it is not used, and the
+//!    sector only has what the disk shows.
+//! 3. Otherwise, the image is assumed to have been changed, and the record replaces what the disk shows.
+//!
+//! If two records in a row are the same and the data of the first one shows the second one, the second one shows a
+//! third one in turn. If no different record with this ID follows, the second one is a copy even if nothing differs,
+//! and the next sector is assumed to follow at the same distance.
 
 use super::{cells, crc, mark, Density, Id, Sector, TrackByte, TRACK_CELLS};
 use std::collections::HashSet;
@@ -176,13 +183,27 @@ impl<'a> Layout<'a> {
         self.gaps.push((self.cells.len(), missing, self.format.encode(None, &filler)));
     }
 
-    /// Lays out a sector where the data of an earlier one has its ID field, or else after the last one.
-    fn push(&mut self, format: &'a Format, sector: &Sector) {
+    /// Lays out the first of the later sectors where the data of an earlier one has its ID field, or else after the
+    /// last one. Another one with the same ID can take its place first (rule 1 above).
+    fn push(&mut self, format: &'a Format, earlier: &[&Sector], later: &mut [&Sector]) {
         let byte_cells = format.density.byte_cells();
-        let place = self.find_id(format, sector);
-        // Rule 1 above.
+        let first = later[0];
+        let place = self.find_id(format, first);
+        let matching = later.iter().position(|sector| {
+            sector.id == first.id && place.is_none_or(|id| self.has_data(format, id, sector))
+        });
+        later.swap(0, matching.unwrap_or(0));
+        let sector = later[0];
+
+        // Rule 2 above. A sector in the data of an equal one is a copy in any case if no different one with this ID
+        // follows.
+        let last_data = self.mark_end;
+        let length = sector.data.as_ref().map_or(0, |(data, _)| data.len() * byte_cells);
+        let is_copy = earlier.last() == Some(&sector)
+            && place.is_some_and(|id| id < last_data + length)
+            && later.iter().find(|next| **next != sector).is_none_or(|next| next.id != sector.id);
         let is_unread =
-            format.is_short(sector) && place.is_some_and(|id| !self.has_data(format, id, sector));
+            is_copy || matching.is_none() && (format.is_short(sector) || earlier.contains(&sector));
 
         let field = format.id_field(sector);
         let id = match place {
@@ -214,8 +235,14 @@ impl<'a> Layout<'a> {
         self.cells.extend_from_slice(&gap[gap.len() - missing..]);
         let mark_end = start + format.address_mark(mark::DATA).len() * byte_cells;
         if is_unread {
-            // The sector still takes its place.
-            let missing = (start + field.len()).saturating_sub(self.cells.len()) / byte_cells;
+            // The sector still takes its place. The one after a copy follows at the same distance, after a byte of
+            // Gap 3.
+            let mut end = start + field.len();
+            if is_copy {
+                end = mark_end + id - last_data - format.gap(1).len() * byte_cells;
+                self.gap = 1;
+            }
+            let missing = end.saturating_sub(self.cells.len()) / byte_cells;
             self.cells.extend(format.encode(self.cells.last(), &vec![format.filler; missing]));
             field.truncate(mark_end - start);
             // Some of these sectors do not have a data address mark on the disk.
@@ -347,13 +374,15 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
     let index_distance = usual_start.len();
     let lay_out = |start: Vec<Cell>| {
         let mut layout = Layout::new(format, start);
-        for sector in sectors {
-            layout.push(format_of(sector.density), sector);
+        let mut sectors: Vec<_> = sectors.iter().collect();
+        for index in 0..sectors.len() {
+            let (earlier, later) = sectors.split_at_mut(index);
+            layout.push(format_of(later[0].density), earlier, later);
             if layout.mark_end > maximum_length {
                 break;
             }
         }
-        let start = layout.finish(sectors.first(), index_distance);
+        let start = layout.finish(sectors.first().copied(), index_distance);
         (layout, start)
     };
     let (mut layout, start) = lay_out(usual_start);
