@@ -52,10 +52,6 @@ pub(super) struct Execution {
     density: Density,
     is_multitrack: bool,
     is_skipping: bool,
-    /// The ID register, which holds the sector to look for: C, H, R and N.
-    id: [u8; 4],
-    /// The last parameters: EOT, GPL and DTL, or SC, GPL and D for Format, or EOT, GPL and STP for Scan.
-    parameters: [u8; 3],
     st0: u8,
     st1: u8,
     st2: u8,
@@ -84,12 +80,12 @@ pub(super) struct Execution {
     is_scan_equal: bool,
 }
 
-impl Execution {
+impl Upd765a {
     /// Returns the size of the data field of a sector, which goes up to 32768 bytes (roudoudou, episode 5). NEC does
     /// not allow N = 0 in MFM (1984, p. 6-11). The controller then reads 80 bytes (roudoudou, episode 5; Kevin Thacker,
     /// `fdctest3`, read_track_dtl), and is taken to write as many.
-    fn sector_size(&self) -> usize {
-        match (self.id[3], self.density) {
+    fn sector_size(&self, density: Density) -> usize {
+        match (self.id[3], density) {
             (0, Density::Mfm) => 80,
             (n, _) => 128 << n.min(8),
         }
@@ -97,58 +93,56 @@ impl Execution {
 
     /// Returns the number of bytes of a sector that the processor reads or writes. If N is 0, DTL can make it smaller
     /// (1984, p. 6-9), except in MFM (roudoudou, episode 5).
-    fn transfer_size(&self) -> usize {
-        match (self.id[3], self.density) {
-            (0, Density::Fm) => self.sector_size().min(self.parameters[2].into()),
-            _ => self.sector_size(),
+    fn transfer_size(&self, density: Density) -> usize {
+        match (self.id[3], density) {
+            (0, Density::Fm) => self.sector_size(density).min(self.parameters[2].into()),
+            _ => self.sector_size(density),
         }
     }
 
     /// Returns the bytes that Write Data records after an ID field: the rest of Gap 2 is left as it is, then the data
     /// field follows from its sync bytes (roudoudou, episode 4), with a byte of Gap 3 after its CRC (Application Note
     /// 8, fig. 8).
-    fn data_field_outputs(&self) -> Vec<Output> {
-        let is_deleted = self.command == Command::WriteDeletedData;
+    fn data_field_outputs(&self, execution: &Execution) -> Vec<Output> {
+        let density = execution.density;
+        let is_deleted = execution.command == Command::WriteDeletedData;
         let mark = if is_deleted { mark::DELETED_DATA } else { mark::DATA };
-        let size = self.transfer_size();
-        let gap2 = if self.density == Density::Mfm { 22 } else { 11 };
+        let size = self.transfer_size(density);
+        let gap2 = if density == Density::Mfm { 22 } else { 11 };
         let mut outputs = vec![Output::Skip; gap2];
-        outputs.extend(address_mark(self.density, mark));
+        outputs.extend(address_mark(density, mark));
         outputs.extend(vec![Output::Processor; size]);
         // Zeros fill the rest of the sector (Intel, 82077 data sheet, 1988, p. 7-51).
-        outputs.extend(vec![Output::Byte(0); self.sector_size() - size]);
-        outputs.extend([Output::Crc, Output::Crc, Output::Byte(gap_byte(self.density))]);
+        outputs.extend(vec![Output::Byte(0); self.sector_size(density) - size]);
+        outputs.extend([Output::Crc, Output::Crc, Output::Byte(gap_byte(density))]);
         outputs
     }
 
     /// Returns the bytes of a track that Format records from the index (1984, p. 6-13). An SC or a GPL of 0 stands for
     /// 256 (Kevin Thacker, `fdctest3`, format_sc_all and format_GPL_all).
-    fn format_outputs(&self) -> Vec<Output> {
+    fn format_outputs(&self, density: Density) -> Vec<Output> {
         let [sectors, gap3, filler] = self.parameters;
         let sectors = if sectors == 0 { 256 } else { usize::from(sectors) };
         let gap3 = if gap3 == 0 { 256 } else { usize::from(gap3) };
-        let gap = |count| vec![Output::Byte(gap_byte(self.density)); count];
-        let (gap4a, gap1, gap2) =
-            if self.density == Density::Mfm { (80, 50, 22) } else { (40, 26, 11) };
+        let gap = |count| vec![Output::Byte(gap_byte(density)); count];
+        let (gap4a, gap1, gap2) = if density == Density::Mfm { (80, 50, 22) } else { (40, 26, 11) };
 
         let mut outputs = gap(gap4a);
-        outputs.extend(address_mark(self.density, mark::INDEX));
+        outputs.extend(address_mark(density, mark::INDEX));
         outputs.extend(gap(gap1));
         for _ in 0..sectors {
-            outputs.extend(address_mark(self.density, mark::ID));
+            outputs.extend(address_mark(density, mark::ID));
             outputs.extend([Output::Processor; 4]);
             outputs.extend([Output::Crc; 2]);
             outputs.extend(gap(gap2));
-            outputs.extend(address_mark(self.density, mark::DATA));
-            outputs.extend(vec![Output::Byte(filler); self.sector_size()]);
+            outputs.extend(address_mark(density, mark::DATA));
+            outputs.extend(vec![Output::Byte(filler); self.sector_size(density)]);
             outputs.extend([Output::Crc; 2]);
             outputs.extend(gap(gap3));
         }
         outputs
     }
-}
 
-impl Upd765a {
     /// Starts a command that reads or writes a track.
     pub(super) fn start_execution(
         &mut self,
@@ -163,8 +157,6 @@ impl Upd765a {
             density: if bytes[0] & 0x40 != 0 { Density::Mfm } else { Density::Fm },
             is_multitrack: bytes[0] & 0x80 != 0 && command != Command::ReadTrack,
             is_skipping: bytes[0] & 0x20 != 0,
-            id: self.last_id,
-            parameters: [0; 3],
             st0: head << 2 | self.unit,
             st1: 0,
             st2: 0,
@@ -183,36 +175,28 @@ impl Upd765a {
         };
         match command {
             Command::ReadId => {}
-            // The IDs that the processor gives do not enter the ID register. C stays as the last command left it, H is
-            // the number of blocks of 128 bytes in a sector, and R the number of sectors (Kevin Thacker, `fdctest3`,
-            // format_sc_all, format_filler_all and format_norm_8k).
+            // Format has no C and H, and R holds the byte that selects the drive and the head (microcode).
             Command::Format => {
-                let (n, sectors) = (bytes[2], bytes[3]);
-                execution.id = [self.last_id[0], (1 << n.min(8)) as u8, sectors, n];
-                execution.parameters.copy_from_slice(&bytes[3..6]);
+                self.id[2..].copy_from_slice(&bytes[1..3]);
+                self.parameters.copy_from_slice(&bytes[3..]);
             }
             _ => {
-                execution.id.copy_from_slice(&bytes[2..6]);
-                execution.parameters.copy_from_slice(&bytes[6..9]);
+                self.id.copy_from_slice(&bytes[2..6]);
+                self.parameters.copy_from_slice(&bytes[6..]);
             }
         }
 
         // The command takes the place of an interrupt that the drive had pending (Kevin Thacker, `fdc_gen`,
         // ready_change). That of a seek comes back once the drives have been polled 16 more times (microcode). A drive
         // that is not ready ends the command at once with NR, and the polling does not report it again (rc_command).
-        // NEC's controller ends Read ID with a missing address mark and the last ID register instead (read_id_nr). NEC
-        // says that side 1 of a single-sided drive sets NR too (1982, p. 475), but the PC-8031-2W uses this side
-        // although its two-sided input is inactive (山内, PC-8801ディスクN88-BASIC解析マニュアル, 1983, p. 267).
+        // NEC says that side 1 of a single-sided drive sets NR too (1982, p. 475), but no command that reads or writes
+        // looks at the two-sided input (microcode), and the PC-8031-2W uses this side although the input is inactive
+        // (山内, PC-8801ディスクN88-BASIC解析マニュアル, 1983, p. 267).
         let drive = &mut self.drive_states[usize::from(self.unit)];
         drive.has_interrupt = false;
         drive.is_ready = drives.is_ready(self.unit);
         if !drive.is_ready {
-            execution.st0 |= st0::ABNORMAL;
-            if command == Command::ReadId {
-                execution.st1 |= st1::MA;
-            } else {
-                execution.st0 |= st0::NR;
-            }
+            execution.st0 |= st0::ABNORMAL | st0::NR;
             self.end(&execution);
             // The head unloads at once, as for a seek (microcode).
             self.is_head_loaded = false;
@@ -268,7 +252,20 @@ impl Upd765a {
                         self.status |= msr::DIO;
                     }
                     execution.stage = match command {
-                        Command::Format | Command::ReadTrack => Stage::Index,
+                        // The IDs that the processor gives do not enter the ID register. H is the number of blocks of
+                        // 128 bytes in a sector, and R the number of sectors (Kevin Thacker, `fdctest3`,
+                        // format_sc_all, format_filler_all and format_norm_8k).
+                        Command::Format => {
+                            self.id[1] = (1 << self.id[3].min(8)) as u8;
+                            self.id[2] = self.parameters[0];
+                            Stage::Index
+                        }
+                        // A track read counts its sectors in R up to EOT, from 1 whatever R the command gives. An EOT
+                        // of 0 stands for 256 sectors (Kevin Thacker, `fdctest3`, read_track_eot).
+                        Command::ReadTrack => {
+                            self.id[2] = 1;
+                            Stage::Index
+                        }
                         _ => Stage::IdMark(0),
                     };
                     execution.was_index = drives.index(self.unit);
@@ -321,16 +318,12 @@ impl Upd765a {
     fn on_index(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
         match execution.stage {
             Stage::Index if execution.command == Command::Format => {
-                execution.stage = Stage::Writing { bytes: execution.format_outputs(), done: 0 };
+                let bytes = self.format_outputs(execution.density);
+                execution.stage = Stage::Writing { bytes, done: 0 };
                 // The first byte starts at the next cell.
                 execution.cell = execution.density.byte_cells() - 1;
             }
-            // A track read counts its sectors in R up to EOT, from 1 whatever R the command gives. An EOT of 0 stands
-            // for 256 sectors (Kevin Thacker, `fdctest3`, read_track_eot).
-            Stage::Index => {
-                execution.id[2] = 1;
-                execution.stage = Stage::IdMark(0);
-            }
+            Stage::Index => execution.stage = Stage::IdMark(0),
             Stage::Writing { .. } if execution.command == Command::Format => {
                 // INDEX also becomes active when the disk is removed. No cell passes under the head afterwards, so the
                 // command is taken to end at once rather than after its last sector.
@@ -588,12 +581,12 @@ impl Upd765a {
         let is_valid = crc(execution.field.iter().copied()) == 0;
         let [.., c, h, r, n, _, _] = execution.field[..] else { return };
         let id = [c, h, r, n];
-        let is_match = id == execution.id;
+        let is_match = id == self.id;
 
         execution.stage = match execution.command {
             // Read ID reports the first ID field without error (1982, p. 472).
             Command::ReadId if is_valid => {
-                execution.id = id;
+                self.id = id;
                 return self.finish(execution, delay::RESULT);
             }
             Command::ReadId => Stage::IdMark(0),
@@ -613,7 +606,7 @@ impl Upd765a {
                 // A sector of another cylinder sets WC, or BC if this cylinder is FF (1982, p. 476). NEC gives no
                 // condition on its number, and real machines were only measured with the one that is looked for (Kevin
                 // Thacker, `fdc_write`, d_wc and d_bc).
-                if id[0] != execution.id[0] {
+                if id[0] != self.id[0] {
                     execution.st2 |= if id[0] == 0xFF { st2::BC } else { st2::WC };
                 }
                 Stage::IdMark(0)
@@ -628,7 +621,7 @@ impl Upd765a {
             command => {
                 execution.st2 &= !(st2::WC | st2::BC);
                 if command.is_write() {
-                    Stage::Writing { bytes: execution.data_field_outputs(), done: 0 }
+                    Stage::Writing { bytes: self.data_field_outputs(execution), done: 0 }
                 } else {
                     Stage::DataMark { bytes: 0, syncs: 0 }
                 }
@@ -653,8 +646,8 @@ impl Upd765a {
         execution.is_control_mark = is_other && execution.command != Command::ReadTrack;
         execution.field = field_start(execution.density, mark);
         execution.stage = Stage::Data {
-            left: execution.sector_size() + 2,
-            transferred: execution.transfer_size(),
+            left: self.sector_size(execution.density) + 2,
+            transferred: self.transfer_size(execution.density),
         };
         // An overrun on the last byte of a sector is only reported by scans (NEC, µPD765A/B data sheet, p. 5-7; Kevin
         // Thacker, `fdc_read` and `fdc_write`, d_data_rc).
@@ -696,23 +689,23 @@ impl Upd765a {
             return self.finish(execution, delay::RESULT);
         }
 
-        let is_last = execution.id[2] == execution.parameters[0];
+        let is_last = self.id[2] == self.parameters[0];
         // A scan advances by STP. It fails if this steps over EOT, as it then looks for a sector that the track does
         // not have (1982, p. 473), and never ends if STP is 0 (Kevin Thacker, `fdctest3`, scan_equal_stp).
-        let step = if execution.command.is_scan() { execution.parameters[2] } else { 1 };
+        let step = if execution.command.is_scan() { self.parameters[2] } else { 1 };
 
         if execution.has_ended {
             // After TC, the ID register points at the next sector (1984, p. 6-9).
             if is_last {
-                execution.id[2] = 1;
+                self.id[2] = 1;
                 if execution.is_multitrack {
-                    execution.id[1] ^= 1;
+                    self.id[1] ^= 1;
                 }
                 if !execution.is_multitrack || execution.head == 1 {
-                    execution.id[0] = execution.id[0].wrapping_add(1);
+                    self.id[0] = self.id[0].wrapping_add(1);
                 }
             } else {
-                execution.id[2] = execution.id[2].wrapping_add(step);
+                self.id[2] = self.id[2].wrapping_add(step);
             }
             return self.finish(execution, delay::RESULT);
         }
@@ -720,8 +713,8 @@ impl Upd765a {
             if execution.is_multitrack && execution.head == 0 {
                 execution.head = 1;
                 execution.st0 |= st0::HD;
-                execution.id[1] ^= 1;
-                execution.id[2] = 1;
+                self.id[1] ^= 1;
+                self.id[2] = 1;
             } else if execution.command.is_scan() {
                 return self.end_of_scan(execution);
             } else {
@@ -732,7 +725,7 @@ impl Upd765a {
                 return self.finish(execution, delay::RESULT);
             }
         } else {
-            execution.id[2] = execution.id[2].wrapping_add(step);
+            self.id[2] = self.id[2].wrapping_add(step);
         }
         execution.index_pulses = 0;
         execution.has_found_id = false;
@@ -747,8 +740,7 @@ impl Upd765a {
 
     /// Begins the result phase of a command that read or wrote a track, with an interrupt.
     fn end(&mut self, execution: &Execution) {
-        let [c, h, r, n] = execution.id;
-        self.last_id = execution.id;
+        let [c, h, r, n] = self.id;
         // The unit of the head unload time is 16 ms at 8 MHz. With 0, a cycle that began during the command makes the
         // count go on from 255, so that the head stays loaded for 256 cycles (microcode). Without one, the polling
         // begins and selects other units, so that the head loads again for the next command.
