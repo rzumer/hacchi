@@ -19,7 +19,7 @@
 //! | 00     | 4    | C, H, R and N, as recorded in the ID field                                   |
 //! | 04     | 2    | The number of sectors of the track                                           |
 //! | 06     | 1    | 40 for FM, 00 for MFM                                                        |
-//! | 07     | 1    | 10 for a deleted data address mark, 00 otherwise                             |
+//! | 07     | 1    | 10 for a deleted data address mark, 00 otherwise (see below)                 |
 //! | 08     | 1    | The status that the BIOS of the PC-9801 returned when the sector was read    |
 //! | 0E     | 2    | The size of the data that follows, which can differ from what N calls for    |
 //!
@@ -31,6 +31,10 @@
 //! others. A sector with the status A0 can have data, which Read A Track still reads (µPD765A, 1984 Microcomputer
 //! Catalog, p. 6-10). As a sector has a single status, a CRC error in its data field is not written if its ID field has
 //! one.
+//!
+//! For a deleted data address mark, 35 of 7,247 images have 01 instead of 10. On one of their tracks, the data of other
+//! sectors shows the address marks and CRCs of three such sectors, which are those of deleted data. Any value but 0 is
+//! taken for one, as in MAME.
 //!
 //! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
@@ -147,7 +151,7 @@ fn read_sector(sector: &[u8]) -> Sector {
     Sector {
         id: Id { c: header[0], h: header[1], r: header[2], n: header[3] },
         density: if header[6] & 0x40 != 0 { Density::Fm } else { Density::Mfm },
-        is_deleted: header[7] & 0x10 != 0 || status == status::DELETED,
+        is_deleted: header[7] != 0x00 || status == status::DELETED,
         has_id_error: status == status::ID_CRC_ERROR,
         data: has_data.then(|| (data.to_vec(), status == status::DATA_CRC_ERROR)),
     }

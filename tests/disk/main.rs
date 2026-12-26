@@ -555,6 +555,11 @@ fn d88_sector_headers() {
             sectors = &sectors[16 + usize::from(size)..];
         }
         assert!(sectors.is_empty());
+        assert_eq!(Ok(&disk), d88::read(&image).as_ref());
+        // Some images have 01 for a deleted data address mark.
+        let mut image = image;
+        image[688 + (16 + 128) + 7] = 0x01;
+        image[688 + (16 + 128) + 8] = 0x00;
         assert_eq!(Ok(disk), d88::read(&image));
     }
 }
