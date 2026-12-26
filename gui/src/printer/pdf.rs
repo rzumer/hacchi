@@ -67,7 +67,7 @@ impl Paper {
         let mut document = Document::default();
         // Type 3 fonts with empty glyphs, indexed by the codes of the printer. They are only there for their
         // ToUnicode maps.
-        let glyph = document.add_stream("", b"1000 0 d0");
+        let glyph = document.add_stream(b"1000 0 d0");
         let mut fonts = String::new();
         for (index, character_set) in character_sets.into_iter().enumerate() {
             let codes =
@@ -86,7 +86,7 @@ impl Paper {
                 map.push_str("endbfchar\n");
             }
             map.push_str("endcmap CMapName currentdict /CMap defineresource pop end end\n");
-            let map = document.add_stream("", map.as_bytes());
+            let map = document.add_stream(map.as_bytes());
             let font = document.add(&format!(
                 "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
                  /CharProcs << /c {glyph} 0 R >> /Encoding << /Type /Encoding /Differences [0{}] >> \
@@ -97,12 +97,13 @@ impl Paper {
             fonts.push_str(&format!("/F{index} {font} 0 R "));
         }
 
-        let parent = document.reserve();
+        // The object of the pages lists them, so it is set once they are added.
+        let parent = document.add("");
         let mut kids = String::new();
         for (dots, text) in pages.values() {
             let size = DOT_SIZE * POINTS_PER_INCH;
             let content = format!("1 J {size:.2} w 0.1 G\n{dots}S\nBT 3 Tr\n{text}ET\n");
-            let content = document.add_stream("", content.as_bytes());
+            let content = document.add_stream(content.as_bytes());
             let page = document.add(&format!(
                 "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {} {}] \
                  /Resources << /Font << {fonts}>> >> \
@@ -131,25 +132,19 @@ impl Document {
         self.objects.len()
     }
 
-    /// Returns the number of an object that is set later.
-    fn reserve(&mut self) -> usize {
-        self.add("")
-    }
-
+    /// Replaces an object.
     fn set(&mut self, number: usize, object: &str) {
         self.objects[number - 1] = object.as_bytes().to_vec();
     }
 
-    /// Adds a stream with the given entries in its dictionary, whose contents are compressed.
-    fn add_stream(&mut self, entries: &str, contents: &[u8]) -> usize {
+    /// Compresses the given contents, adds them as a stream and returns its number.
+    fn add_stream(&mut self, contents: &[u8]) -> usize {
         let mut encoder =
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        // Writing to memory cannot fail.
-        let contents =
-            encoder.write_all(contents).and_then(|()| encoder.finish()).unwrap_or_default();
+        let contents = encoder.write_all(contents).and_then(|()| encoder.finish());
+        let contents = contents.expect("memory can be written to");
         let mut object =
-            format!("<< /Length {} /Filter /FlateDecode {entries}>>\nstream\n", contents.len())
-                .into_bytes();
+            format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", contents.len()).into_bytes();
         object.extend(contents);
         object.extend(b"\nendstream");
         self.objects.push(object);

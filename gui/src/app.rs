@@ -95,6 +95,27 @@ impl SecondaryWindow {
     pub fn id(self) -> ViewportId {
         ViewportId::from_hash_of(self.title())
     }
+
+    /// Returns whether what the window shows is connected.
+    fn is_available(self, emulator: &mut Emulator) -> bool {
+        match self {
+            Self::Settings | Self::KeyboardLayout => true,
+            Self::Printer(port) => emulator.has_printer(port),
+            Self::Plotter => emulator.plotter().is_some(),
+            Self::CassetteRecorder => emulator.peripherals.has_cassette,
+            Self::DiskUnit => emulator.disk_unit().is_some(),
+            Self::SerialPorts => emulator.machine.is_some(),
+        }
+    }
+}
+
+/// What the main window shows of the machine, which decides its proportions.
+#[derive(Clone, Copy)]
+pub struct Layout {
+    /// Whether the picture is stretched to the pixel aspect ratio of a monitor.
+    pub is_aspect_corrected: bool,
+    /// Whether the keyboard is shown under the picture.
+    pub has_keycaps: bool,
 }
 
 /// What to do with the file that the user chooses in a dialog.
@@ -155,7 +176,7 @@ pub struct App {
     pub window_sizes: BTreeMap<SecondaryWindow, Vec2>,
 
     texture: TextureHandle,
-    is_aspect_corrected: bool,
+    layout: Layout,
     crt: crate::crt::Crt,
     renderer: graphics::Choice,
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
@@ -168,14 +189,12 @@ pub struct App {
     pending_action: Option<PendingAction>,
     /// Whether the program has to end.
     pub has_quit: bool,
-    has_keycaps: bool,
     keycaps: Keycaps,
     /// The keyboard of [`SecondaryWindow::KeyboardLayout`].
     layout_keycaps: Keycaps,
-    /// A change of the proportions of the picture and of the presence of the keyboard that waits for the window to
-    /// take its new size, so that the picture does not move in between. It comes with the size of the window when it
-    /// was asked for, and the number of frames since.
-    pending_layout: Option<(bool, bool, Option<Vec2>, u8)>,
+    /// A layout that waits for the window to take its new size, so that the picture does not move in between. It comes
+    /// with the size of the window when it was asked for, and the number of frames since.
+    pending_layout: Option<(Layout, Option<Vec2>, u8)>,
     /// The height of the menu during the last update.
     menu_height: f32,
 }
@@ -200,7 +219,10 @@ impl App {
             open_windows: BTreeSet::new(),
             window_sizes: settings.window_sizes,
             texture: ctx.load_texture("picture", black, TextureOptions::NEAREST),
-            is_aspect_corrected: settings.is_aspect_corrected,
+            layout: Layout {
+                is_aspect_corrected: settings.is_aspect_corrected,
+                has_keycaps: settings.has_keycaps,
+            },
             crt: crate::crt::Crt::new(state, settings.monitor),
             renderer: state
                 .map(|state| graphics::Choice::new(settings.renderer, state))
@@ -210,7 +232,6 @@ impl App {
             file_dialog: None,
             pending_action: None,
             has_quit: false,
-            has_keycaps: settings.has_keycaps,
             keycaps: Keycaps::new(),
             layout_keycaps: Keycaps::new(),
             pending_layout: None,
@@ -349,14 +370,7 @@ impl App {
         self.emulator.autosave();
         self.run_machine();
         // The window of what is not connected anymore closes.
-        self.open_windows.retain(|window| match window {
-            SecondaryWindow::Settings | SecondaryWindow::KeyboardLayout => true,
-            SecondaryWindow::Printer(port) => self.emulator.has_printer(*port),
-            SecondaryWindow::Plotter => self.emulator.plotter().is_some(),
-            SecondaryWindow::CassetteRecorder => self.emulator.peripherals.has_cassette,
-            SecondaryWindow::DiskUnit => self.emulator.disk_unit().is_some(),
-            SecondaryWindow::SerialPorts => self.emulator.machine.is_some(),
-        });
+        self.open_windows.retain(|window| window.is_available(&mut self.emulator));
         self.emulator.next_run().filter(|_| self.pending_action.is_none())
     }
 
@@ -429,7 +443,7 @@ impl App {
         let image = Arc::new(ColorImage::new(size, pixels.collect()));
         // Dots cannot all have the same size unless they take up a whole number of pixels, so they are blended with
         // each other otherwise.
-        let is_sharp = !self.is_aspect_corrected && self.picture_scale.fract() == 0.0;
+        let is_sharp = !self.layout.is_aspect_corrected && self.picture_scale.fract() == 0.0;
         let options = if is_sharp { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
         self.crt.set_picture(image.clone());
         self.texture.set(image, options);
@@ -528,9 +542,10 @@ impl App {
                     }
                 }
                 ui.separator();
-                let (mut is_aspect_corrected, has_keycaps) = self.next_layout();
-                if ui.checkbox(&mut is_aspect_corrected, "Aspect ratio correction").changed() {
-                    self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
+                let mut layout = self.next_layout();
+                let is_aspect_corrected = &mut layout.is_aspect_corrected;
+                if ui.checkbox(is_aspect_corrected, "Aspect ratio correction").changed() {
+                    self.set_layout(ui.ctx(), layout);
                 }
                 ui.menu_button("Monitor", |ui| {
                     let monitor = self.crt.monitor;
@@ -554,49 +569,28 @@ impl App {
 
             ui.menu_button("Peripherals", |ui| {
                 // The windows are listed in the order of the peripherals in the settings.
-                ui.add_enabled_ui(self.emulator.has_printer(PrinterPort::Machine), |ui| {
-                    if ui.button("Show the printer…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::Printer(PrinterPort::Machine));
-                    }
-                });
-                ui.add_enabled_ui(self.emulator.plotter().is_some(), |ui| {
-                    if ui.button("Show the plotter…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::Plotter);
-                    }
-                });
+                let printer = SecondaryWindow::Printer(PrinterPort::Machine);
+                self.show_window_button(ui, "Show the printer…", printer);
+                self.show_window_button(ui, "Show the plotter…", SecondaryWindow::Plotter);
                 let pcg = self.emulator.model().pcg();
                 let has_pcg_switch = matches!(pcg, Some(hacchi::pcg::Model::Pcg8100(_)));
                 ui.add_enabled_ui(has_pcg_switch, |ui| {
                     ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
                 });
-                ui.add_enabled_ui(self.emulator.peripherals.has_cassette, |ui| {
-                    if ui.button("Show the cassette recorder…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::CassetteRecorder);
-                    }
-                });
-                ui.add_enabled_ui(self.emulator.disk_unit().is_some(), |ui| {
-                    if ui.button("Show the disk unit…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::DiskUnit);
-                    }
-                });
-                ui.add_enabled_ui(self.emulator.has_printer(PrinterPort::DiskUnit), |ui| {
-                    if ui.button("Show the disk unit printer…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::Printer(PrinterPort::DiskUnit));
-                    }
-                });
-                ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
-                    if ui.button("Show the serial ports…").clicked() {
-                        self.open_window(ui.ctx(), SecondaryWindow::SerialPorts);
-                    }
-                });
+                let recorder = SecondaryWindow::CassetteRecorder;
+                self.show_window_button(ui, "Show the cassette recorder…", recorder);
+                self.show_window_button(ui, "Show the disk unit…", SecondaryWindow::DiskUnit);
+                let printer = SecondaryWindow::Printer(PrinterPort::DiskUnit);
+                self.show_window_button(ui, "Show the disk unit printer…", printer);
+                self.show_window_button(ui, "Show the serial ports…", SecondaryWindow::SerialPorts);
             });
 
             ui.menu_button("Keyboard", |ui| {
                 ui.checkbox(&mut self.keyboard.is_kana_locked, "KANA");
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
-                    let (is_aspect_corrected, mut has_keycaps) = self.next_layout();
-                    if ui.checkbox(&mut has_keycaps, "Show the keyboard").changed() {
-                        self.set_layout(ui.ctx(), is_aspect_corrected, has_keycaps);
+                    let mut layout = self.next_layout();
+                    if ui.checkbox(&mut layout.has_keycaps, "Show the keyboard").changed() {
+                        self.set_layout(ui.ctx(), layout);
                     }
                     if ui.button("Layout…").clicked() {
                         self.open_window(ui.ctx(), SecondaryWindow::KeyboardLayout);
@@ -615,27 +609,30 @@ impl App {
         });
     }
 
+    /// Shows an entry of the menu that opens the window of something that is connected.
+    fn show_window_button(&mut self, ui: &mut Ui, label: &str, window: SecondaryWindow) {
+        let is_available = window.is_available(&mut self.emulator);
+        if ui.add_enabled(is_available, egui::Button::new(label)).clicked() {
+            self.open_window(ui.ctx(), window);
+        }
+    }
+
     /// Resizes the window to fit the picture, whose size is multiplied by the given factor.
     fn resize_window(&self, ctx: &Context, scale: f32) {
-        let (is_aspect_corrected, has_keycaps) = self.next_layout();
         let scale = scale / ctx.pixels_per_point();
-        let size = main_window_size(scale, is_aspect_corrected, has_keycaps, self.menu_height);
+        let size = main_window_size(scale, self.next_layout(), self.menu_height);
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
     }
 
-    /// Returns whether the picture is stretched and whether the keyboard is shown, once the change that is under way
-    /// is done.
-    fn next_layout(&self) -> (bool, bool) {
-        let current = (self.is_aspect_corrected, self.has_keycaps);
-        self.pending_layout.map_or(current, |(is_aspect_corrected, has_keycaps, ..)| {
-            (is_aspect_corrected, has_keycaps)
-        })
+    /// Returns the layout once the change that is under way is done, if any.
+    fn next_layout(&self) -> Layout {
+        self.pending_layout.map_or(self.layout, |(layout, ..)| layout)
     }
 
-    /// Changes the proportions of the picture and the presence of the keyboard, and resizes the window so that the
-    /// picture keeps its width. The change waits for the window to have its new size.
-    fn set_layout(&mut self, ctx: &Context, is_aspect_corrected: bool, has_keycaps: bool) {
-        self.pending_layout = Some((is_aspect_corrected, has_keycaps, window_size(ctx), 0));
+    /// Changes the layout, and resizes the window so that the picture keeps its width. The change waits for the window
+    /// to have its new size.
+    fn set_layout(&mut self, ctx: &Context, layout: Layout) {
+        self.pending_layout = Some((layout, window_size(ctx), 0));
         self.resize_window(ctx, self.picture_scale);
     }
 
@@ -644,13 +641,10 @@ impl App {
     fn update_layout(&mut self, ctx: &Context) {
         const MAX_FRAMES: u8 = 5;
 
-        let Some((is_aspect_corrected, has_keycaps, size, frames)) = &mut self.pending_layout
-        else {
-            return;
-        };
+        let Some((layout, size, frames)) = &mut self.pending_layout else { return };
         *frames += 1;
         if size.is_none() || window_size(ctx) != *size || *frames > MAX_FRAMES {
-            (self.is_aspect_corrected, self.has_keycaps) = (*is_aspect_corrected, *has_keycaps);
+            self.layout = *layout;
             self.pending_layout = None;
             self.update_texture();
         }
@@ -660,7 +654,7 @@ impl App {
     fn show_picture(&mut self, ui: &mut Ui) {
         let pixels_per_point = ui.ctx().pixels_per_point();
         let area = ui.available_rect_before_wrap();
-        let size = fit_picture(area.size() * pixels_per_point, self.is_aspect_corrected);
+        let size = fit_picture(area.size() * pixels_per_point, self.layout.is_aspect_corrected);
         let scale = size.x / PICTURE_SIZE.x;
         if scale != self.picture_scale {
             self.picture_scale = scale;
@@ -1069,7 +1063,6 @@ impl App {
             let mut is_protected = drive_state.is_write_protected();
             let is_motor_on = drive_state.is_motor_on();
 
-            let mut action = None;
             ui.horizontal(|ui| {
                 show_drive_lamp(ui, drive, self.emulator.lamp_levels[drive]);
                 ui.label(format!("Drive {}", drive + 1));
@@ -1078,65 +1071,54 @@ impl App {
             });
             ui.horizontal(|ui| {
                 if ui.button("Open…").clicked() {
-                    action = Some(DiskAction::Open);
+                    self.open_disk(drive);
                 }
                 ui.add_enabled_ui(has_disk, |ui| {
                     if ui.button("Save as…").clicked() {
-                        action = Some(DiskAction::Save);
+                        self.save_disk(drive);
                     }
                     if ui.button("Eject").clicked() {
-                        action = Some(DiskAction::Eject);
+                        let eject = move |app: &mut Self| app.emulator.eject_disk(drive);
+                        self.remove_media(|medium| medium == Medium::Disk(drive), eject);
                     }
                     if ui.checkbox(&mut is_protected, "Write-protected").changed() {
-                        action = Some(DiskAction::Protect(is_protected));
+                        let unit = self.emulator.disk_unit();
+                        if let Some(drive) = unit.and_then(|unit| unit.drive(drive)) {
+                            drive.set_write_protected(is_protected);
+                        }
                     }
                 });
             });
-            if let Some(action) = action {
-                self.apply_disk_action(drive, action);
-            }
         }
     }
 
-    /// Carries out what the user asked of a drive.
-    fn apply_disk_action(&mut self, drive: usize, action: DiskAction) {
-        match action {
-            DiskAction::Open => {
-                let dialog = AsyncFileDialog::new().set_title("Open a disk image");
-                let dialog = dialog.add_filter("Disk images", &disks::EXTENSIONS);
-                self.file_dialog =
-                    Some(FileDialog::new(FileRequest::Open(dialog), move |app, path| {
-                        let open = move |app: &mut Self| {
-                            app.emulator.open_disk(drive, &path);
-                        };
-                        app.remove_media(|medium| medium == Medium::Disk(drive), open);
-                    }));
-            }
-            DiskAction::Save => {
-                let name = self.emulator.disk_images[drive].saved_name();
-                let mut dialog = AsyncFileDialog::new().set_title("Save the disk as an image");
-                // The first filter gives the default format.
-                let mut extensions = disks::SAVED_EXTENSIONS;
-                extensions.sort_by_key(|extension| !files::has_extension(&name, extension));
-                for extension in extensions {
-                    let format = format!("{} image", extension.to_uppercase());
-                    dialog = dialog.add_filter(format, &[extension]);
-                }
-                let request = FileRequest::Save(dialog.set_file_name(name.to_string_lossy()));
-                self.file_dialog = Some(FileDialog::new(request, move |app, path| {
-                    app.emulator.save_disk(drive, &path);
-                }));
-            }
-            DiskAction::Eject => {
-                let eject = move |app: &mut Self| app.emulator.eject_disk(drive);
-                self.remove_media(|medium| medium == Medium::Disk(drive), eject);
-            }
-            DiskAction::Protect(is_protected) => {
-                if let Some(drive) = self.emulator.disk_unit().and_then(|unit| unit.drive(drive)) {
-                    drive.set_write_protected(is_protected);
-                }
-            }
+    /// Opens a disk image that the user selects in a drive.
+    fn open_disk(&mut self, drive: usize) {
+        let dialog = AsyncFileDialog::new().set_title("Open a disk image");
+        let dialog = dialog.add_filter("Disk images", &disks::EXTENSIONS);
+        self.file_dialog = Some(FileDialog::new(FileRequest::Open(dialog), move |app, path| {
+            let open = move |app: &mut Self| {
+                app.emulator.open_disk(drive, &path);
+            };
+            app.remove_media(|medium| medium == Medium::Disk(drive), open);
+        }));
+    }
+
+    /// Saves the disk of a drive as an image that the user selects.
+    fn save_disk(&mut self, drive: usize) {
+        let name = self.emulator.disk_images[drive].saved_name();
+        let mut dialog = AsyncFileDialog::new().set_title("Save the disk as an image");
+        // The first filter gives the default format.
+        let mut extensions = disks::SAVED_EXTENSIONS;
+        extensions.sort_by_key(|extension| !files::has_extension(&name, extension));
+        for extension in extensions {
+            let format = format!("{} image", extension.to_uppercase());
+            dialog = dialog.add_filter(format, &[extension]);
         }
+        let request = FileRequest::Save(dialog.set_file_name(name.to_string_lossy()));
+        self.file_dialog = Some(FileDialog::new(request, move |app, path| {
+            app.emulator.save_disk(drive, &path);
+        }));
     }
 
     /// Saves what a printer has printed as a PDF document that the user selects.
@@ -1231,10 +1213,10 @@ impl App {
             let menu = egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui));
             self.menu_height = menu.response.rect.height();
         }
-        if self.has_keycaps && self.emulator.machine.is_some() && !is_full_screen(ui.ctx()) {
+        if self.layout.has_keycaps && self.emulator.machine.is_some() && !is_full_screen(ui.ctx()) {
             // The keyboard is as wide as the picture, and both are as large as the window lets them be.
             let available = ui.available_size();
-            let proportions = content_proportions(self.is_aspect_corrected, true);
+            let proportions = content_proportions(self.layout);
             let width = available.x.min(available.y / proportions);
             let height = width * Keycaps::PROPORTIONS;
             let frame = egui::Frame::new();
@@ -1268,22 +1250,13 @@ impl App {
         Settings {
             window_sizes: self.window_sizes.clone(),
             renderer: self.renderer.api,
-            is_aspect_corrected: self.is_aspect_corrected,
+            is_aspect_corrected: self.layout.is_aspect_corrected,
             monitor: self.crt.monitor,
-            has_keycaps: self.has_keycaps,
+            has_keycaps: self.layout.has_keycaps,
             key_bindings: self.keyboard.bindings(),
             ..self.emulator.settings()
         }
     }
-}
-
-/// What the user asks of a drive of the disk unit.
-#[derive(Clone, Copy)]
-enum DiskAction {
-    Open,
-    Save,
-    Eject,
-    Protect(bool),
 }
 
 /// Shows the choice of the machine, with what can be chosen of its board.
@@ -1332,7 +1305,7 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
 fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
     for unit in ExpansionUnit::ALL {
         ui.horizontal(|ui| {
-            ui.radio_value(&mut draft.expansion.unit, unit, unit.name());
+            ui.radio_value(&mut draft.expansion.unit, unit, unit.to_string());
             ui.weak(unit.description());
         });
         let has_settings = !matches!(unit, ExpansionUnit::None | ExpansionUnit::Pc8033);
@@ -1593,20 +1566,15 @@ fn window_size(ctx: &Context) -> Option<Vec2> {
 
 /// Returns the size that the main window needs to show the picture at the given scale, below the menu. It is in points,
 /// which are pixels unless the screen of the host is scaled.
-pub fn main_window_size(
-    scale: f32,
-    is_aspect_corrected: bool,
-    has_keycaps: bool,
-    menu_height: f32,
-) -> Vec2 {
+pub fn main_window_size(scale: f32, layout: Layout, menu_height: f32) -> Vec2 {
     let width = PICTURE_SIZE.x * scale;
-    vec2(width, width * content_proportions(is_aspect_corrected, has_keycaps) + menu_height)
+    vec2(width, width * content_proportions(layout) + menu_height)
 }
 
 /// Returns the height of the picture, and of the keyboard if it is shown, for a width of 1.
-fn content_proportions(is_aspect_corrected: bool, has_keycaps: bool) -> f32 {
-    let stretch = if is_aspect_corrected { STRETCH } else { 1.0 };
-    let keycaps = if has_keycaps { Keycaps::PROPORTIONS } else { 0.0 };
+fn content_proportions(layout: Layout) -> f32 {
+    let stretch = if layout.is_aspect_corrected { STRETCH } else { 1.0 };
+    let keycaps = if layout.has_keycaps { Keycaps::PROPORTIONS } else { 0.0 };
     PICTURE_SIZE.y / PICTURE_SIZE.x * stretch + keycaps
 }
 
@@ -1655,7 +1623,7 @@ mod tests {
         let app = App::new(&Context::default(), None, Settings::default(), None, files);
         // The harness has a context of its own, which needs the same fonts, and adds a margin of 8 points.
         let builder = Harness::builder().with_context_setup(crate::keycaps::load_badge_fonts);
-        let size = main_window_size(2.0, true, false, MENU_HEIGHT);
+        let size = main_window_size(2.0, app.layout, MENU_HEIGHT);
         builder.with_size(size + Vec2::splat(16.0)).build_ui_state(show, app)
     }
 
@@ -1721,7 +1689,7 @@ mod tests {
         app.emulator.is_paused = true;
         for (scale, filter) in [(2.0, TextureOptions::NEAREST), (1.5, TextureOptions::LINEAR)] {
             let show = |app: &mut App| {
-                let size = main_window_size(scale, false, false, app.menu_height);
+                let size = main_window_size(scale, app.layout, app.menu_height);
                 let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, size));
                 let input = egui::RawInput { screen_rect, ..Default::default() };
                 context.run_ui(input, |ui| app.show(ui)).textures_delta
@@ -1746,7 +1714,7 @@ mod tests {
         // The keyboard is only drawn with a machine.
         click(&mut window, "Keyboard");
         click(&mut window, "Show the keyboard");
-        assert!(!window.state().has_keycaps);
+        assert!(!window.state().layout.has_keycaps);
         window.key_press(Key::Escape);
 
         open_rom(&mut window, CHARACTER_ROM_SIZE);
@@ -2300,12 +2268,12 @@ mod tests {
     #[test]
     fn hidden_keycaps() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        window.state_mut().has_keycaps = true;
+        window.state_mut().layout.has_keycaps = true;
         window.run_steps(2);
         window.query_all_by_label("SHIFT").next().unwrap().click();
         window.run_steps(2);
         assert_eq!(1, window.state().keycaps.pressed().count());
-        window.state_mut().has_keycaps = false;
+        window.state_mut().layout.has_keycaps = false;
         window.run_steps(2);
         assert_eq!(0, window.state().keycaps.pressed().count());
     }
@@ -2346,9 +2314,9 @@ mod tests {
         assert!(window.state().settings_draft.is_none());
 
         click(&mut window, "View");
-        assert!(window.state().is_aspect_corrected);
+        assert!(window.state().layout.is_aspect_corrected);
         click(&mut window, "Aspect ratio correction");
-        assert!(!window.state().is_aspect_corrected);
+        assert!(!window.state().layout.is_aspect_corrected);
 
         // The monitor decides which output of the machine is displayed, even without the tube, which the window of
         // the tests has no graphics card to draw.
@@ -2415,7 +2383,7 @@ mod tests {
             click(&mut window, "Keyboard");
         }
         click(&mut window, "Show the keyboard");
-        assert!(window.state().has_keycaps);
+        assert!(window.state().layout.has_keycaps);
         if window.query_by_label("Layout…").is_none() {
             click(&mut window, "Keyboard");
         }
