@@ -25,9 +25,10 @@
 /// Dots are expected at the rate of the PC-8001, 14.31818 MHz. Colors are made of 3 bits: blue (bit 0), red (bit 1) and
 /// green (bit 2). This is the order of the color codes of N-BASIC.
 ///
-/// The area covered by the screen is arbitrary, since it depends on the model and on its settings. Here, it is centered
-/// on the pictures of N-BASIC as the PC-8001 emulator outputs them: those of 20 rows are 4 lines lower than those of
-/// 25 rows, and those of 40 columns are 1 dot to the left of those of 80 columns.
+/// The area covered by the screen is arbitrary, since it depends on the model and on its settings. That of the green
+/// JB-1201M is at most 48.0 µs by 14.61 ms (SD425/SD426 manual, p. B3-6), or 687 dots by 233 lines. Here, it is
+/// centered on the pictures of N-BASIC as the PC-8001 emulator outputs them: those of 20 rows are 4 lines lower than
+/// those of 25 rows, and those of 40 columns are 1 dot to the left of those of 80 columns.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Monitor {
     /// The colors of the picture, from left to right, then from top to bottom.
@@ -87,7 +88,8 @@ impl Monitor {
     /// The frequency of the horizontal oscillator when it is left to itself, in Hz. NEC specifies its color monitors
     /// for 15.75 kHz, "adjusted to 15.909 kHz", which is a period of 900 dots (advertisement for the PC-8042 and
     /// PC-8043, ASCII, October 1980). The PC-8001 normally outputs lines of 896 dots. The JC-1203DHE is adjusted to the
-    /// signal itself (Manual, p. 17), which would lower both limits of the loop by 3 or 4 dots.
+    /// signal itself, with the synchronization cut (Manual, p. 17), which would lower both limits of the loop by 3 or 4
+    /// dots.
     const HORIZONTAL_FREQUENCY: f64 = Self::DOT_FREQUENCY / 900.0;
 
     /// The gain of the horizontal loop: the change of frequency in Hz for a phase error of one radian. It is typically
@@ -111,10 +113,10 @@ impl Monitor {
     /// p. 199). The monitor has a control for it, which is preset for signals of 60 Hz (Manual, p. 4).
     const VERTICAL_PERIOD: u32 = (Self::DOT_FREQUENCY / 55.6) as u32;
     /// The earliest that VSYNC can start the vertical retrace, in dots. The oscillator ignores pulses that come any
-    /// sooner. This limit is not clear for the AN5411, whose pull-in range of at most 50 Hz comes without the frequency
-    /// of the signal (p. 199). Similar chips follow frequencies that are up to 22% above their own for the TDA2577A
-    /// (Philips, p. 1003), 20% for the µPC1379C (1983 NEC Integrated Circuits for Consumer Use, p. 571) and 18% for the
-    /// TDA2654S (Philips, p. 1114).
+    /// sooner. This limit is not known for the AN5411, whose data sheet only gives a pull-in range of at most 50 Hz for
+    /// an oscillator set to 48 Hz (p. 199). Similar chips follow frequencies that are up to 22% above their own for the
+    /// TDA2577A (Philips, p. 1003), 20% for the µPC1379C (1983 NEC Integrated Circuits for Consumer Use, p. 571) and
+    /// 18% for the TDA2654S (Philips, p. 1114).
     const VERTICAL_LOCK_PERIOD: u32 = (Self::VERTICAL_PERIOD as f64 / 1.22) as u32;
 
     /// Returns the color of each dot of the picture, from left to right, then from top to bottom.

@@ -343,13 +343,12 @@ impl Video {
     /// character clock, and release the counter about 30 ns after its clock given the typical delays of the chips in
     /// between, so that edge does not count. With 40 columns, they change a dot earlier, but through a clock that two
     /// inverters delay, which releases the counter about 15 ns before the next edge. A 74LS393 is only guaranteed to
-    /// count from 25 ns, and the chips in between slow down as they warm up, so real machines may go either way.
+    /// count from 25 ns, and the chips in between slow down as they warm up, so other machines may go either way.
     ///
     /// The edge does not count here either, which puts the picture 1 dot to the left of the one with 80 columns. If it
-    /// did, HSYNC would start a character earlier, and the picture would be 7 dots to the right. The author of the j80
-    /// emulator saw the picture either hardly move between the two modes or move by nearly a character of 80 columns,
-    /// but attributes this to the monitor and does not say in which direction it moves
-    /// (<http://upd780c1.g1.xrea.com/pc-8001/note.html>, release 6.45).
+    /// did, HSYNC would start a character earlier, and the picture would be 7 dots to the right. A video of a real
+    /// PC-8001 that goes from 40 to 80 columns (<https://www.youtube.com/watch?v=ZG2A62JtmwA>, 1:48 to 3:42) shows the
+    /// first column at the same place within about a dot, which rules this out for that machine.
     fn count_retrace_character(&mut self, crtc: &crtc::Outputs) {
         if self.latches.hrtc && self.is_retrace_counted {
             self.set_retrace_characters(self.retrace_characters.wrapping_add(1));
