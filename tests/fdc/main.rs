@@ -215,6 +215,18 @@ impl System {
         assert_eq!(vec![0xC0, 0], self.sense_interrupt());
     }
 
+    /// Returns the values that the main status register goes through until the next interrupt.
+    fn states_until_interrupt(&mut self) -> Vec<u8> {
+        let mut states = vec![self.fdc.status()];
+        while !self.fdc.int() {
+            self.tick();
+            if states.last() != Some(&self.fdc.status()) {
+                states.push(self.fdc.status());
+            }
+        }
+        states
+    }
+
     /// Returns the time in milliseconds from the last byte of a Read ID to its execution phase, and ends the command.
     fn head_load_time(&mut self) -> f64 {
         self.command(&[0x4A, 0x00]);
@@ -349,14 +361,7 @@ fn status_register() {
         let start = system.clocks;
         system.run_until(0.1, |system| system.fdc.status() & EXM != 0);
         assert_eq!(is_loaded, (360..400).contains(&(system.clocks - start)));
-        let mut states = vec![0x30];
-        while !system.fdc.int() {
-            system.tick();
-            if states.last() != Some(&system.fdc.status()) {
-                states.push(system.fdc.status());
-            }
-        }
-        assert_eq!(vec![0x30, 0x70, 0x10, 0x50, 0xD0], states);
+        assert_eq!([0x30, 0x70, 0x10, 0x50, 0xD0], *system.states_until_interrupt());
         system.result();
     }
 }
@@ -1305,24 +1310,19 @@ fn scan_fm() {
     assert_eq!(vec![0x00, 0x00, 0x04, 0, 0, 1, 0], system.scan(&command, 1));
 }
 
-/// The requests of a transfer with DMA go unanswered, so that it overruns, without EXM (Kevin Thacker, `fdc_read`,
-/// d_dma and d_dma_exec). Read ID sets EXM even so (`fdc_gen`, read_id_dma_exec).
+/// The requests of a transfer with DMA go unanswered, so that it overruns (Kevin Thacker, `fdc_read`, d_dma). The main
+/// status register does not show the execution phase, neither with EXM (d_dma_exec) nor with DIO (microcode).
 #[test]
 fn dma() {
     let mut system = System::new();
     system.ready();
     system.command(&[0x03, 0x3A, 0x18]);
-    for (command, has_execution, result) in [
-        (&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF][..], false, [0x40, 0x10]),
-        (&[0x4A, 0x00], true, [0x00, 0x00]),
+    for (command, result) in [
+        (&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF][..], [0x40, 0x10]),
+        (&[0x4A, 0x00], [0x00, 0x00]),
     ] {
         system.command(command);
-        let mut is_executing = false;
-        system.run_until(1.0, |system| {
-            is_executing |= system.fdc.status() & EXM != 0;
-            system.fdc.int()
-        });
-        assert_eq!(has_execution, is_executing);
+        assert_eq!([0x10, 0x50, 0xD0], *system.states_until_interrupt());
         assert_eq!(result, system.result()[..2]);
     }
 }
