@@ -99,8 +99,9 @@ impl AppWindow {
         Ok(Self { kind, id, window, hdr_surface: None, state, info })
     }
 
-    fn is_visible(&self) -> bool {
-        self.window.is_minimized() != Some(true) && self.info.occluded != Some(true)
+    /// Returns whether the window can be seen, or `None` on Wayland, where programs cannot know.
+    fn is_visible(&self) -> Option<bool> {
+        Some(!self.window.is_minimized()? && self.info.occluded != Some(true))
     }
 
     /// Returns the input that egui needs for the contents of the window.
@@ -246,7 +247,7 @@ impl WindowManager {
             losses: vec![],
         };
         manager.check_display();
-        manager.draw(event_loop);
+        manager.draw(event_loop, 0);
         let main = &manager.windows[0].window;
         if let Some(placement) = &placement {
             placement.before_first_show(main);
@@ -265,9 +266,9 @@ impl WindowManager {
         id: WindowId,
         event: WindowEvent,
     ) {
-        let Some(window) = self.windows.iter_mut().find(|window| window.window.id() == id) else {
-            return;
-        };
+        let index = self.windows.iter().position(|window| window.window.id() == id);
+        let Some(index) = index else { return };
+        let window = &mut self.windows[index];
         // egui does not distinguish the numeric keypad from the other digits, nor both SHIFT keys from each other.
         if matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_)) {
             let event = event.clone();
@@ -286,7 +287,7 @@ impl WindowManager {
             WindowEvent::RedrawRequested => {
                 #[cfg(windows)]
                 dispatch_timers();
-                self.draw(event_loop);
+                self.draw(event_loop, index);
                 return;
             }
             WindowEvent::CloseRequested => match window.kind {
@@ -333,7 +334,7 @@ impl WindowManager {
             self.next_frame = Some(Instant::now());
         }
         if is_urgent {
-            self.draw(event_loop);
+            self.draw(event_loop, index);
         }
     }
 
@@ -372,9 +373,15 @@ impl WindowManager {
         }
         if self.next_frame.is_some_and(|time| time <= now) {
             self.next_frame = None;
-            // All windows are drawn at once.
-            if let Some(window) = self.windows.iter().find(|window| window.is_visible()) {
-                window.window.request_redraw();
+            // All windows are drawn along with the first one that can be seen, but separately on Wayland.
+            for window in &self.windows {
+                let is_visible = window.is_visible();
+                if is_visible != Some(false) {
+                    window.window.request_redraw();
+                }
+                if is_visible == Some(true) {
+                    break;
+                }
             }
         }
         [self.next_frame, self.next_display_check].into_iter().flatten().min()
@@ -445,9 +452,13 @@ impl WindowManager {
 
     /// Draws all windows that can be seen, then closes and opens the secondary windows that the application has closed
     /// and opened.
-    fn draw(&mut self, event_loop: &ActiveEventLoop) {
-        let visible = (0..self.windows.len()).filter(|index| self.windows[*index].is_visible());
-        let open_windows = self.draw_windows(event_loop, visible.collect());
+    ///
+    /// On Wayland, only the window with the given index is drawn, which the compositor has asked for. It does not ask
+    /// for the windows that cannot be seen, and presenting a frame in one of them can block.
+    fn draw(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+        let is_drawn = |other: &usize| self.windows[*other].is_visible().unwrap_or(*other == index);
+        let indices = (0..self.windows.len()).filter(is_drawn).collect();
+        let open_windows = self.draw_windows(event_loop, indices);
         self.windows.retain(|window| window.kind.is_none_or(|kind| open_windows.contains(&kind)));
         self.graphics.painter.gc_viewports(&self.windows.iter().map(|window| window.id).collect());
         for kind in open_windows {
