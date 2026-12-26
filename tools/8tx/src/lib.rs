@@ -283,7 +283,8 @@ impl Server {
         let listed_name = index.and_then(|index| self.listed_names.get(index));
         let (name, length) = files
             .iter()
-            .find(|(file, _)| file.eq_ignore_ascii_case(name))
+            .find(|(file, _)| file == name)
+            .or_else(|| files.iter().find(|(file, _)| file.eq_ignore_ascii_case(name)))
             .or_else(|| files.iter().find(|(file, _)| Some(file) == listed_name))
             .ok_or("The PC does not have this file")?;
         if *length > MAX_FILE_LENGTH as u64 {
@@ -432,6 +433,16 @@ mod tests {
         assert_eq!("+", request(&mut server, "L"));
         assert_eq!("+1,a long.tex", request(&mut server, "G3"));
         assert_eq!("-The PC does not have this file", request(&mut server, "G4"));
+    }
+
+    /// Where names can only differ in case, as on Linux, a file with the exact name comes first.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn send_exact_name() {
+        let (mut server, _folder) = server(&[("FILE", b"upper"), ("file", b"lower")]);
+        for (name, sent_name) in [("file", "file"), ("FILE", "FILE"), ("File", "FILE")] {
+            assert_eq!(format!("+1,{sent_name}"), request(&mut server, &format!("G{name}")));
+        }
     }
 
     /// A file is received as it was sent, whatever its length and its last bytes.
