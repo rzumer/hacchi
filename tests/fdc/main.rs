@@ -216,6 +216,28 @@ impl System {
     }
 }
 
+/// A reset clears the cylinder numbers and keeps the values of Specify, and the drives are polled a cycle later
+/// (microcode).
+#[test]
+fn reset() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x0F, 0x00, 5]);
+    assert_eq!(vec![0x20, 5], system.sense_interrupt());
+    system.fdc.reset();
+    let start = system.clocks;
+    system.run_until(0.01, |system| system.fdc.int());
+    assert_eq!(8192, system.clocks - start);
+    assert_eq!(vec![0xC0, 0], system.sense_interrupt());
+
+    // A step rate of 3 takes 13 cycles per step.
+    system.command(&[0x0F, 0x00, 1]);
+    system.run_until(0.01, |system| system.drives.0[0].cylinder() == 6);
+    let start = system.clocks;
+    assert_eq!(vec![0x20, 1], system.sense_interrupt());
+    assert!((13 * 8192..14 * 8192).contains(&(system.clocks - start)));
+}
+
 /// After a reset, a drive that is ready interrupts once, and Sense Drive Status reports its signals.
 #[test]
 fn drive_status() {

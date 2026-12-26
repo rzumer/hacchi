@@ -400,9 +400,11 @@ fn step_pulses() {
             .map(|pulse| (pulse.drive, pulse.is_inward, pulse.time / (SECOND / 4_000_000)))
             .collect()
     };
-    // The controller steps unit 1 in its window of the polling, 120 periods after the beginning of a cycle.
-    assert_eq!(vec![(1, true, 8192 + 120), (1, true, 14 * 8192 + 120)], run(20));
-    assert_eq!(vec![(1, true, 7 * 8192 + 120)], run(40));
+    // The controller steps unit 1 in its window of the polling, 120 periods after the beginning of a cycle. The first
+    // period of the timer is at time 0.
+    let time = |cycles: u64| cycles * 8192 - 1 + 120;
+    assert_eq!(vec![(1, true, time(1)), (1, true, time(14))], run(20));
+    assert_eq!(vec![(1, true, time(7))], run(40));
     assert!(run(40).is_empty());
     assert_eq!(3, unit.drive(1).unwrap().cylinder());
 }
