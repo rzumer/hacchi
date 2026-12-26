@@ -5,6 +5,7 @@ use hacchi::pc8001::{
     Expansion, Mk2Card, Pc8011ResetMode, RamCard, RamCardJumpers, MK2_SLOTS, RAM_CARD_BANKS,
 };
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// The units that can be connected to the expansion bus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -20,16 +21,6 @@ pub enum ExpansionUnit {
 impl ExpansionUnit {
     pub const ALL: [Self; 5] = [Self::None, Self::Pc8033, Self::Pc8011, Self::Pc8012, Self::Pc8013];
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::None => "None",
-            Self::Pc8033 => "PC-8033",
-            Self::Pc8011 => "PC-8011",
-            Self::Pc8012 => "PC-8012",
-            Self::Pc8013 => "PC-8013",
-        }
-    }
-
     /// Returns what the unit is, in the words of NEC.
     pub fn description(self) -> &'static str {
         match self {
@@ -38,6 +29,18 @@ impl ExpansionUnit {
             Self::Pc8011 => "Expansion unit",
             Self::Pc8012 | Self::Pc8013 => "I/O unit",
         }
+    }
+}
+
+impl fmt::Display for ExpansionUnit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::None => "None",
+            Self::Pc8033 => "PC-8033",
+            Self::Pc8011 => "PC-8011",
+            Self::Pc8012 => "PC-8012",
+            Self::Pc8013 => "PC-8013",
+        })
     }
 }
 

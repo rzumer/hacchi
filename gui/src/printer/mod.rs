@@ -31,9 +31,9 @@ fn character(character_set: CharacterSet, code: u8) -> Option<char> {
     // The dashed lines of codes F1h to F7h, by the solid ones of the same shapes.
     const DASHES: [char; 7] = ['┄', '┆', '┴', '┬', '┤', '├', '┼'];
     // The hiragana of codes A6h to DDh, in the order of the katakana, with a place for the long vowel mark.
-    const CHARACTERS: &str =
+    const HIRAGANA: &str =
         "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ\
-                              まみむめもやゆよらりるれろわん";
+        まみむめもやゆよらりるれろわん";
     if let Some(character) = character_set.country.character(code) {
         return Some(character);
     }
@@ -41,7 +41,7 @@ fn character(character_set: CharacterSet, code: u8) -> Option<char> {
         (_, _, 0x20..=0x7E) => Some(char::from(code)),
         (_, _, 0x80..=0x9F) => Some(BLOCKS[usize::from(code - 0x80)]),
         (_, Script::Hiragana, _) if Pc8023::HIRAGANA.contains(&code) => {
-            CHARACTERS.chars().nth(usize::from(code - Pc8023::HIRAGANA.start()))
+            HIRAGANA.chars().nth(usize::from(code - Pc8023::HIRAGANA.start()))
         }
         (_, Script::Greek, 0xA1..=0xDF) => GREEK.chars().nth(usize::from(code - 0xA1)),
         // Unicode has the katakana of JIS X 0201 in the same order, as its halfwidth forms.
