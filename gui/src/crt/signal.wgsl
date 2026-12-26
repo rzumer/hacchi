@@ -52,9 +52,6 @@ struct Output {
     @location(2) emitted: vec4f,
 }
 
-// The age beyond which nothing is left of the light, in seconds, which keeps it within the range of the targets.
-const LONG_AGO = 1000.0;
-
 // Returns the response of the video amplifiers to a step at time 0, at a time in dots.
 fn step_response(time: f32) -> f32 {
     if (time <= 0.0) {
@@ -87,7 +84,8 @@ fn main(@builtin(position) fragment: vec4f) -> Output {
     let struck = pow(max(amplified(x, position.y), vec3f(0.0)), vec3f(u.gamma));
 
     let light = textureLoad(u_previous_light, position, 0).rgb;
-    let age = min(textureLoad(u_previous_age, position, 0).rgb + u.elapsed, vec3f(LONG_AGO));
+    // Nothing is left of the light after the end, so the age stops there, within the range of the targets.
+    let age = min(textureLoad(u_previous_age, position, 0).rgb + u.elapsed, vec3f(u.afterglow.end));
     // A phosphor that the beam strikes emits the light of the beam again, unless what is left of the last time is
     // brighter.
     let left = light * remaining(age, u.afterglow);

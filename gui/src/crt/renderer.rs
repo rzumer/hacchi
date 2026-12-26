@@ -23,8 +23,6 @@ use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
 
 /// The number of samples of each line of the signal per dot.
 pub const SAMPLES: usize = 4;
-/// An age beyond which nothing is left of the light of a phosphor, in seconds.
-const LONG_AGO: f32 = 1000.0;
 
 const SIGNAL_SHADER: &str = include_str!("signal.wgsl");
 const SPOT_SHADER: &str = concat!(include_str!("common.wgsl"), include_str!("spot.wgsl"));
@@ -73,7 +71,7 @@ pub struct Renderer {
     /// What the program of the screen reads, once the other passes have drawn it.
     screen_bindings: Option<wgpu::BindGroup>,
     /// When the last frame was drawn, which tells how much its light has faded.
-    last_time: Option<Instant>,
+    last_time: Instant,
     device: wgpu::Device,
     queue: wgpu::Queue,
 }
@@ -115,7 +113,7 @@ impl Renderer {
                 ..Default::default()
             }),
             screen_bindings: None,
-            last_time: None,
+            last_time: Instant::now(),
             device: device.clone(),
             queue: state.queue.clone(),
         };
@@ -150,9 +148,7 @@ impl Renderer {
         }
 
         let now = Instant::now();
-        // A frame that has never been drawn was struck long ago.
-        let elapsed = self.last_time.map_or(LONG_AGO, |time| (now - time).as_secs_f32());
-        self.last_time = Some(now);
+        let elapsed = now - std::mem::replace(&mut self.last_time, now);
 
         let next = 1 - self.last;
         let [last_light, last_age] = &self.light[self.last];
@@ -160,7 +156,7 @@ impl Renderer {
         let bindings = self.signal.bind(
             &self.device,
             &self.queue,
-            &tube.signal_uniforms(elapsed),
+            &tube.signal_uniforms(elapsed.as_secs_f32()),
             &[
                 BindingResource::TextureView(&self.picture),
                 BindingResource::TextureView(last_light),
