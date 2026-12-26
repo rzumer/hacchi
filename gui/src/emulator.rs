@@ -802,7 +802,7 @@ mod tests {
     use crate::expansion::{ExpansionUnit, RamCardChoice};
     use crate::machine::PrinterSwitch;
     use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
-    use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track, BYTE_CELLS};
+    use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
     use hacchi::pc8001::{Ieee488Switches, Mk2Card, PlotterPort, Ram, RamCard, SerialRate};
     use hacchi::pcg::{Model::Pcg8100, Model::Pcg8200, Voices};
@@ -862,9 +862,9 @@ mod tests {
         let drive = drive(emulator, 0);
         drive.set_motor(true);
         for _ in 0..drive.revolution() {
-            let position = drive.position(0, Density::Mfm).unwrap();
-            if position.is_multiple_of(BYTE_CELLS) {
-                drive.write(0, Density::Mfm, track.read(position));
+            let position = drive.position(0).unwrap();
+            if position.is_multiple_of(Density::Mfm.byte_cells()) {
+                drive.write(0, Density::Mfm, track.read(Density::Mfm, position));
             }
             drive.tick();
         }

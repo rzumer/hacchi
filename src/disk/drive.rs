@@ -25,7 +25,7 @@
 //!   cylinders beyond the 40 that all these drives have. NEC only gives 35 for those with one side, but the firmware of
 //!   the PC-8031BE-1W formats 40 (<https://gitlab.com/retroabandon/pc8001-re>).
 
-use super::{Density, Disk, Track, TrackByte, BYTE_CELLS, ROTATION_SPEED};
+use super::{Density, Disk, Track, TrackByte, ROTATION_SPEED, TRACK_CELLS};
 
 /// The duration of the index pulse in milliseconds.
 const INDEX_PULSE_MS: u64 = 2;
@@ -172,10 +172,10 @@ impl Drive {
         self.revolution
     }
 
-    /// Returns the position of the cell under the given head, at the given density, while the disk turns.
-    pub fn position(&self, head: u8, density: Density) -> Option<usize> {
-        (self.is_motor_on && self.disk.is_some())
-            .then(|| self.position_in(self.track_length(head, density)))
+    /// Returns the position of the cell under the given head, while the disk turns.
+    pub fn position(&self, head: u8) -> Option<usize> {
+        let length = self.track(head).map_or(TRACK_CELLS, Track::length);
+        (self.is_motor_on && self.disk.is_some()).then(|| self.position_in(length))
     }
 
     /// Returns the track that is read or written when the given head is selected, if it is formatted.
@@ -194,18 +194,16 @@ impl Drive {
         self.cylinder << u8::from(is_96_tpi)
     }
 
-    /// Returns the byte whose first cell is under the given head, if the track is formatted with the given density. A
-    /// controller that reads the other density finds no data there.
+    /// Returns the byte whose first cell is under the given head, with the given density, if the track is formatted.
     pub fn read(&self, head: u8, density: Density) -> Option<TrackByte> {
-        let track = self.track(head).filter(|track| track.density == density)?;
-        Some(track.read_during(self.revolutions, self.position_in(track.length())))
+        let track = self.track(head)?;
+        Some(track.read_during(density, self.revolutions, self.position_in(track.length())))
     }
 
-    /// Records a byte with the given density from the cell under the given head on. This formats the track again if it
-    /// had another density, while a real one can hold both. Otherwise, the track keeps its length even if the
-    /// controller formats it, while a real one would get the nominal length.
+    /// Records a byte with the given density from the cell under the given head on. The track keeps its length even if
+    /// the controller formats it, while a real one would get the nominal length.
     pub fn write(&mut self, head: u8, density: Density, byte: TrackByte) {
-        let position = self.position_in(self.track_length(head, density));
+        let position = self.position_in(self.track(head).map_or(TRACK_CELLS, Track::length));
         let index = super::track_index(self.disk_cylinder(), head.min(self.heads - 1));
         let Some(disk) = self.disk.as_mut().filter(|disk| !disk.is_write_protected) else {
             return;
@@ -213,20 +211,11 @@ impl Drive {
         if index >= disk.tracks.len() {
             disk.tracks.resize(index + 1, None);
         }
-        let track = &mut disk.tracks[index];
-        if track.as_ref().is_none_or(|track| track.density != density) {
-            // The rest of the new track has bytes 00.
-            let cells = [true, false].repeat(density.track_length() * BYTE_CELLS / 2);
-            *track = Some(Track::from_cells(density, &cells));
-        }
-        track.as_mut().unwrap().write(position, byte);
+        // The rest of a new track has bytes 00 in MFM.
+        let track = disk.tracks[index]
+            .get_or_insert_with(|| Track::from_cells(&[true, false].repeat(TRACK_CELLS / 2)));
+        track.write(density, position, byte);
         self.is_modified = true;
-    }
-
-    /// Returns the number of cells of the track under the given head, or that of a new one if it has another density.
-    fn track_length(&self, head: u8, density: Density) -> usize {
-        let track = self.track(head).filter(|track| track.density == density);
-        track.map_or(density.track_length() * BYTE_CELLS, Track::length)
     }
 
     /// Returns the position of the cell under the head on a track with the given number of cells.

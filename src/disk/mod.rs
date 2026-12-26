@@ -4,6 +4,9 @@
 //! at any cell, as each write to a track starts wherever the disk is, so that a controller aligns them with the address
 //! marks, which it finds because they are recorded with clock bits missing.
 //!
+//! The controller reads the cells in either density, whatever the density in which they were recorded. Some protected
+//! disks have a sector in FM on tracks of MFM ones, or an ID field in FM in the data of MFM sectors.
+//!
 //! Weak cells are read differently at each revolution. Copy protections use them, as a copy always reads the same.
 //!
 //! Disk images in the HFE ([`hfe`]) and SCP ([`scp`]) formats have the cells of each track, or the flux transitions
@@ -19,14 +22,16 @@ mod layout;
 pub mod scp;
 mod weak;
 
-pub use cells::BYTE_CELLS;
 pub use drive::Drive;
 
 /// The number of revolutions of a disk per minute, in the drives of the PC-8031 family, as in other drives of 5¼ inch
 /// except those for high density, which turn at 360.
 pub const ROTATION_SPEED: u32 = 300;
 
-/// The recording density of a track.
+/// The number of cells of a track at 300 revolutions per minute (see `cells.rs`).
+const TRACK_CELLS: usize = 100_000;
+
+/// The recording density of a sector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Density {
@@ -37,11 +42,11 @@ pub enum Density {
 }
 
 impl Density {
-    /// Returns the number of bytes that a track holds at 300 revolutions per minute.
-    pub fn track_length(self) -> usize {
+    /// Returns the number of cells of a byte.
+    pub fn byte_cells(self) -> usize {
         match self {
-            Density::Fm => 3125,
-            Density::Mfm => 6250,
+            Density::Fm => 32,
+            Density::Mfm => 16,
         }
     }
 }
@@ -67,11 +72,10 @@ impl TrackByte {
 }
 
 /// A track over one revolution, from the index hole. Its number of cells depends on the speed of the drive that
-/// recorded it, and is that of [`Density::track_length`] bytes at 300 revolutions per minute.
+/// recorded it, and is 100000 at 300 revolutions per minute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Track {
-    pub density: Density,
     /// The cells, as the bits of each byte from the most significant one.
     cells: Vec<u8>,
     /// The number of cells.
@@ -181,12 +185,14 @@ impl Track {
     /// Gap 3 is at most an equal share of the room on the track, down to a byte. If the sectors do not fit then, the
     /// track is made longer, up to what the PC-8031-2W can read. If this is not enough, it has its usual length, and
     /// the sectors that do not fit are left out.
+    ///
+    /// The index address mark and the gaps around it have the given density.
     pub fn new(density: Density, sectors: &[Sector]) -> Self {
-        Self::from_cells(density, &layout::cells(density, sectors))
+        Self::from_cells(&layout::cells(density, sectors))
     }
 
     /// Returns a track with the given cells, each of which is whether it has a transition.
-    pub fn from_cells(density: Density, cells: &[bool]) -> Self {
+    pub fn from_cells(cells: &[bool]) -> Self {
         let bits = |cells: &[bool]| {
             cells
                 .iter()
@@ -194,7 +200,7 @@ impl Track {
                 .fold(0, |bits, (cell, &bit)| bits | u8::from(bit) << (7 - cell))
         };
         let (cells, length) = (cells.chunks(8).map(bits).collect(), cells.len());
-        Self { density, cells, length, weak_cells: Vec::new() }
+        Self { cells, length, weak_cells: Vec::new() }
     }
 
     /// Returns whether each cell of the track has a transition, which weak cells do not.
@@ -227,51 +233,50 @@ impl Track {
     }
 
     /// Reads the byte whose first cell is at the given position, as the track turns. Weak cells have no transition.
-    pub fn read(&self, position: usize) -> TrackByte {
-        cells::decode(self.density, self.byte_cells(&self.cells, position))
+    pub fn read(&self, density: Density, position: usize) -> TrackByte {
+        cells::decode(density, self.byte_cells(density, &self.cells, position))
     }
 
     /// Reads a byte like [`Self::read`], but as a drive does during the revolution that has the given number: each
     /// weak cell has a transition or not at random, and keeps it until the next revolution, as the bytes that a
     /// controller reads while it looks for an address mark overlap.
-    pub fn read_during(&self, revolution: u64, position: usize) -> TrackByte {
-        let mut cells = self.byte_cells(&self.cells, position);
+    pub fn read_during(&self, density: Density, revolution: u64, position: usize) -> TrackByte {
+        let mut cells = self.byte_cells(density, &self.cells, position);
         if self.has_weak_cells() {
-            let weak_cells = self.byte_cells(&self.weak_cells, position);
-            for offset in (0..BYTE_CELLS).filter(|offset| weak_cells & 0x8000 >> offset != 0) {
+            let weak_cells = self.byte_cells(density, &self.weak_cells, position);
+            for (offset, cell) in (0..density.byte_cells()).rev().enumerate() {
                 let position = position + offset;
                 let revolution = revolution + (position / self.length) as u64;
-                if weak::noise(revolution, position % self.length) {
-                    cells |= 0x8000 >> offset;
+                if weak_cells >> cell & 1 != 0 && weak::noise(revolution, position % self.length) {
+                    cells |= 1 << cell;
                 }
             }
         }
-        cells::decode(self.density, cells)
+        cells::decode(density, cells)
     }
 
     /// Returns the bits of the cells of a byte from the given position on, as the track turns.
-    fn byte_cells(&self, bits: &[u8], position: usize) -> u16 {
+    fn byte_cells(&self, density: Density, bits: &[u8], position: usize) -> u32 {
         let position = position % self.length;
-        let index = position / 8;
-        match bits.get(index..index + 3) {
-            Some(bits) if position + BYTE_CELLS <= self.length => {
-                let bits = u32::from_be_bytes([0, bits[0], bits[1], bits[2]]);
-                (bits >> (8 - position % 8)) as u16
+        let count = density.byte_cells();
+        match bits.get(position / 8..).and_then(<[u8]>::first_chunk) {
+            Some(&bits) if position + count <= self.length => {
+                (u64::from_be_bytes(bits) << (position % 8) >> (64 - count)) as u32
             }
-            _ => (position..position + BYTE_CELLS).fold(0, |cells, position| {
-                cells << 1 | u16::from(bit(bits, position % self.length))
+            _ => (position..position + count).fold(0, |cells, position| {
+                cells << 1 | u32::from(bit(bits, position % self.length))
             }),
         }
     }
 
     /// Records a byte from the given position on, as the track turns. Its cells are no longer weak.
-    pub fn write(&mut self, position: usize, byte: TrackByte) {
+    pub fn write(&mut self, density: Density, position: usize, byte: TrackByte) {
         let last_bit = self.cell(position + self.length - 1);
-        let cells = cells::encode(self.density, byte, last_bit);
-        for offset in 0..BYTE_CELLS {
+        let cells = cells::encode(density, byte, last_bit);
+        for (offset, cell) in (0..density.byte_cells()).rev().enumerate() {
             let position = (position + offset) % self.length;
             let bit = 0x80 >> (position % 8);
-            if cells & 0x8000 >> offset != 0 {
+            if cells >> cell & 1 != 0 {
                 self.cells[position / 8] |= bit;
             } else {
                 self.cells[position / 8] &= !bit;
@@ -295,58 +300,79 @@ impl Track {
     /// µPD765A (see `fdc/execution.rs`). It is read with the size that the ID field gives, from the track as it turns.
     /// Weak cells have no transition.
     pub fn sectors(&self) -> Vec<Sector> {
+        self.located_sectors().into_iter().map(|(sector, _)| sector).collect()
+    }
+
+    /// Returns the same sectors, each with the positions of the address marks of its ID field and of its data field.
+    /// Without a data field, the second one is that of the next address mark.
+    fn located_sectors(&self) -> Vec<(Sector, [usize; 2])> {
+        let track_density = self.density();
         let marks: Vec<_> = self.address_marks().collect();
-        let mut sectors = Vec::new();
-        for (index, &(position, mark)) in marks.iter().enumerate() {
+        let (mut sectors, mut data_end) = (Vec::new(), 0);
+        for (index, &(id_position, density, mark)) in marks.iter().enumerate() {
             if mark != mark::ID {
                 continue;
             }
-            let (id, has_id_error) = self.read_field(position, 4);
+            let (id, has_id_error) = self.read_field(density, id_position, 4);
+            // The cells of an ID address mark in FM can be the data of an MFM sector.
+            if density != track_density && (has_id_error || id_position < data_end) {
+                continue;
+            }
             let id = Id { c: id[0], h: id[1], r: id[2], n: id[3] };
             // The data field can be after the index hole. With a size code from 8 up, the µPD765A reads 32768 bytes
             // (roudoudou, "A la découverte du FDC", episode 5, 64nops, 2021).
-            let (position, next) = marks[(index + 1) % marks.len()];
+            let mut next_marks = marks[index + 1..].iter().chain(&marks[..=index]);
+            let &(position, _, next) = next_marks.find(|mark| mark.1 == density).unwrap();
             let data = matches!(next, mark::DATA | mark::DELETED_DATA)
-                .then(|| self.read_field(position, 128 << id.n.min(8)));
-            sectors.push(Sector {
-                id,
-                density: self.density,
-                is_deleted: next == mark::DELETED_DATA,
-                has_id_error,
-                data,
-            });
+                .then(|| self.read_field(density, position, 128 << id.n.min(8)));
+            if let Some((data, _)) = &data {
+                data_end = data_end.max(position + data.len() * density.byte_cells());
+            }
+            let is_deleted = next == mark::DELETED_DATA;
+            let sector = Sector { id, density, is_deleted, has_id_error, data };
+            sectors.push((sector, [id_position, position]));
         }
         sectors
     }
 
     /// Reads the field of the given length whose address mark is at the given position, and returns whether its CRC is
     /// wrong.
-    fn read_field(&self, position: usize, length: usize) -> (Vec<u8>, bool) {
-        let mark_length = if self.density == Density::Mfm { 4 } else { 1 };
+    fn read_field(&self, density: Density, position: usize, length: usize) -> (Vec<u8>, bool) {
+        let mark_length = if density == Density::Mfm { 4 } else { 1 };
         let bytes = (0..mark_length + length + 2)
-            .map(|index| self.read(position + index * BYTE_CELLS).value);
+            .map(|index| self.read(density, position + index * density.byte_cells()).value);
         let bytes: Vec<u8> = bytes.collect();
         let has_error = crc(bytes.iter().copied()) != 0;
         (bytes[mark_length..][..length].to_vec(), has_error)
     }
 
-    /// Returns the position and the value of each ID and data address mark. In MFM, the position is that of the first
-    /// of the three bytes A1 before the mark.
-    fn address_marks(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
-        let sync = cells::encode(Density::Mfm, TrackByte::mark(mark::MFM_SYNC), false);
+    /// Returns the density of the address marks of the track. If it has some in both, it is MFM, as the data of an MFM
+    /// sector can have those in FM: the bytes F5 and 7E have the same cells as an ID address mark.
+    fn density(&self) -> Density {
+        let has_marks = |density| self.address_marks().any(|mark| mark.1 == density);
+        if !has_marks(Density::Mfm) && has_marks(Density::Fm) {
+            Density::Fm
+        } else {
+            Density::Mfm
+        }
+    }
+
+    /// Returns the position, the density and the value of each ID and data address mark. In MFM, the position is that
+    /// of the first of the three bytes A1 before the mark.
+    fn address_marks(&self) -> impl Iterator<Item = (usize, Density, u8)> + '_ {
         let mut last_cells: u64 = 0;
-        (0..self.length + 63)
-            .filter_map(move |position| {
-                last_cells = last_cells << 1 | u64::from(self.cell(position));
-                let position = position.checked_sub(63)?;
-                // The cells of 4 bytes, which are those of an address mark in MFM.
-                let bytes = [48, 32, 16, 0].map(|shift| (last_cells >> shift) as u16);
-                let (is_mark, cells) = match self.density {
-                    Density::Mfm => (bytes[..3] == [sync; 3], bytes[3]),
-                    Density::Fm => (cells::decode(Density::Fm, bytes[0]).is_mark, bytes[0]),
-                };
-                is_mark.then(|| (position, cells::decode(self.density, cells).value))
-            })
-            .filter(|(_, mark)| matches!(*mark, mark::ID | mark::DATA | mark::DELETED_DATA))
+        (0..self.length + 63).filter_map(move |position| {
+            last_cells = last_cells << 1 | u64::from(self.cell(position));
+            let position = position.checked_sub(63)?;
+            // The last 64 cells are those of an address mark in MFM, with its three bytes A1. In FM, a mark only has
+            // the first 32.
+            let (density, mark) = if last_cells >> 16 == 0x4489_4489_4489 {
+                (Density::Mfm, cells::decode(Density::Mfm, last_cells as u32 & 0xFFFF).value)
+            } else {
+                (Density::Fm, cells::mark(Density::Fm, (last_cells >> 32) as u32)?)
+            };
+            matches!(mark, mark::ID | mark::DATA | mark::DELETED_DATA)
+                .then_some((position, density, mark))
+        })
     }
 }

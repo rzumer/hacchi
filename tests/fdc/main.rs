@@ -40,8 +40,8 @@ impl DriveSet for TestDrives {
             drive.step(is_inward);
         }
     }
-    fn position(&self, unit: u8, head: u8, density: Density) -> Option<usize> {
-        self.drive(unit).and_then(|drive| drive.position(head, density))
+    fn position(&self, unit: u8, head: u8) -> Option<usize> {
+        self.drive(unit).and_then(|drive| drive.position(head))
     }
     fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
         self.drive(unit).and_then(|drive| drive.read(head, density))
@@ -734,11 +734,11 @@ fn data_mark_window() {
             // Gap 2 is longer.
             let sector = Sector { density, ..sector(1, 1) };
             let mut cells: Vec<bool> = Track::new(density, &[sector]).cells().collect();
-            let gap = (id_end + 1) * 16;
-            let byte = cells[gap..gap + 16].repeat(extra);
+            let gap = (id_end + 1) * density.byte_cells();
+            let byte = cells[gap..gap + density.byte_cells()].repeat(extra);
             cells.splice(gap..gap, byte);
             let mut disk = Disk::unformatted(84);
-            disk.tracks[0] = Some(Track::from_cells(density, &cells));
+            disk.tracks[0] = Some(Track::from_cells(&cells));
             let mut system = System::new();
             system.drives.0[0].insert(disk);
             system.ready();
@@ -1038,7 +1038,7 @@ fn track_lengths() {
         let mut cells: Vec<bool> = disk.track(0, 0).unwrap().cells().collect();
         let gap = cells[..16].repeat(length / 16);
         cells.extend(gap);
-        disk.tracks[0] = Some(Track::from_cells(Density::Mfm, &cells[..length]));
+        disk.tracks[0] = Some(Track::from_cells(&cells[..length]));
         system.drives.0[0].insert(disk);
         system.ready();
         let bytes: Vec<u8> = (0..=255).rev().collect();
@@ -1075,6 +1075,42 @@ fn weak_cells() {
     assert_ne!(first, read());
 }
 
+/// Each command finds the sectors of its density on a track that has both. The bytes F5 and 7E have the same cells in
+/// MFM as an ID address mark in FM, so that the data of an MFM sector can also have an ID field in FM. A disk for the
+/// PC-8801 has such data, with an ID of zeros.
+#[test]
+fn both_densities() {
+    let id_field = [&[0xAA; 12][..], &[0xF5, 0x7E], &[0xAA; 8], &[0xFE, 0xAB, 0xFF, 0xAE]].concat();
+    let data = [id_field, vec![0xFF; 230]].concat();
+    let mfm = Sector { data: Some((data.clone(), false)), ..sector(1, 1) };
+    let fm = Sector { density: Density::Fm, ..sector(17, 0) };
+    let mut system = System::with_track(&[mfm.clone(), fm]);
+    let ids = [0, 1, 2].map(|_| {
+        system.command(&[0x0A, 0x00]);
+        system.result()
+    });
+    assert!(ids.contains(&vec![0x00, 0x00, 0x00, 0, 0, 0, 0]));
+    assert!(ids.contains(&vec![0x00, 0x00, 0x00, 0, 0, 17, 0]));
+
+    system.command(&[0x05, 0x00, 0, 0, 17, 0, 17, 0x07, 0x80]);
+    system.write_execution(&[0xE5; 128], false);
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 17, 0], system.result());
+    system.command(&[0x06, 0x00, 0, 0, 17, 0, 17, 0x07, 0x80]);
+    assert_eq!([0xE5; 128], *system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 17, 0], system.result());
+    system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    assert_eq!(data, system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 1, 1], system.result());
+    // The sector of the other density is not found.
+    for (command, r, n) in [(0x46, 17, 0), (0x06, 1, 1)] {
+        system.command(&[command, 0x00, 0, 0, r, n, r, 0x20, 0xFF]);
+        assert_eq!(vec![0x40, 0x04, 0x00, 0, 0, r, n], system.result());
+    }
+    // The ID field in the data of the MFM sector is not a sector of the track.
+    let sectors = system.drives.0[0].track(0).unwrap().sectors();
+    assert_eq!((2, &mfm), (sectors.len(), &sectors[0]));
+}
+
 /// The controller finds address marks at any cell, and keeps the alignment of a sector until its end.
 #[test]
 fn alignment() {
@@ -1091,8 +1127,8 @@ fn alignment() {
     // The data field of the third sector goes from its sync bytes to its CRC. Zeros replace the gap that follows it.
     let field = third + 44 * 16 + 3..third + 318 * 16 + 3;
     cells[field.end..field.end + 32].copy_from_slice(&[true, false].repeat(16));
-    let first = Track::from_cells(Density::Mfm, &cells).sectors().remove(0);
-    disk.tracks[0] = Some(Track::from_cells(Density::Mfm, &cells));
+    let first = Track::from_cells(&cells).sectors().remove(0);
+    disk.tracks[0] = Some(Track::from_cells(&cells));
     system.drives.0[0].insert(disk);
     system.ready();
 
@@ -1109,7 +1145,7 @@ fn alignment() {
     sectors[2].data = Some((bytes, false));
     assert_eq!(sectors[1..], system.drives.0[0].track(0).unwrap().sectors()[1..]);
     let track = system.drives.0[0].track(0).unwrap();
-    assert_eq!(TrackByte { value: 0x4E, is_mark: false }, track.read(field.end));
+    assert_eq!(TrackByte { value: 0x4E, is_mark: false }, track.read(Density::Mfm, field.end));
     let written: Vec<bool> = track.cells().collect();
     assert_eq!(cells[..field.start], written[..field.start]);
     assert_eq!(cells[field.end + 16..], written[field.end + 16..]);
@@ -1281,8 +1317,8 @@ fn format() {
         assert_eq!(vec![0x00, 0x00, 0x00, 0, 1 << n, 16, n], system.result());
 
         let track = system.drives.0[0].track(0).unwrap();
-        assert_eq!(density, track.density);
-        assert_eq!(TrackByte { value, is_mark: true }, track.read(position * 16));
+        let byte = track.read(density, position * density.byte_cells());
+        assert_eq!(TrackByte { value, is_mark: true }, byte);
         let data = Some((vec![0xE5; 128 << n], false));
         let sectors = (1..=16).map(|r| Sector { density, data: data.clone(), ..sector(r, n) });
         assert_eq!(sectors.collect::<Vec<_>>(), track.sectors());

@@ -12,7 +12,7 @@
 //! One of the others has about 630 in each protected sector, of which 45% have a transition on average, taken here as
 //! a half.
 
-use super::{mark, Density, Track, BYTE_CELLS};
+use super::{Density, Track};
 
 /// The number of cells that have to be the same in two revolutions, between two differences, to line them up.
 const MIN_RUN: usize = 64;
@@ -73,15 +73,13 @@ pub fn mark_weak_cells(track: &mut Track, others: &[Track]) {
 
 /// Returns the position of each field of a track, its number of cells, and whether it is read with errors.
 fn fields(track: &Track) -> Vec<(usize, usize, bool)> {
-    let mark_length = if track.density == Density::Mfm { 4 } else { 1 };
-    let cells = |length: usize| (mark_length + length + 2) * BYTE_CELLS;
-    let marks: Vec<_> = track.address_marks().collect();
-    let ids = (0..marks.len()).filter(|&index| marks[index].1 == mark::ID);
     let mut fields = Vec::new();
-    for (index, sector) in ids.zip(track.sectors()) {
-        fields.push((marks[index].0, cells(4), sector.has_id_error));
+    for (sector, [id_position, position]) in track.located_sectors() {
+        let mark_length = if sector.density == Density::Mfm { 4 } else { 1 };
+        let cells = |length: usize| (mark_length + length + 2) * sector.density.byte_cells();
+        fields.push((id_position, cells(4), sector.has_id_error));
         if let Some((data, has_error)) = sector.data {
-            fields.push((marks[(index + 1) % marks.len()].0, cells(data.len()), has_error));
+            fields.push((position, cells(data.len()), has_error));
         }
     }
     fields
@@ -91,13 +89,12 @@ fn fields(track: &Track) -> Vec<(usize, usize, bool)> {
 fn common_marks(track: &Track, other: &Track) -> Vec<(usize, usize)> {
     let other_marks: Vec<_> = other.address_marks().collect();
     let mut marks: Vec<(usize, usize)> = Vec::new();
-    for (position, mark) in track.address_marks() {
+    for (position, density, mark) in track.address_marks() {
         let (last, other_last) = marks.last().copied().unwrap_or_default();
         let expected = other_last + position - last;
-        let after = other_marks
-            .iter()
-            .filter(|(other, value)| *value == mark && (*other > other_last || marks.is_empty()));
-        let nearest = after.map(|(other, _)| *other).min_by_key(|other| other.abs_diff(expected));
+        let same = other_marks.iter().filter(|other| (other.1, other.2) == (density, mark));
+        let after = same.filter(|(other, ..)| *other > other_last || marks.is_empty());
+        let nearest = after.map(|(other, ..)| *other).min_by_key(|other| other.abs_diff(expected));
         marks.extend(
             nearest
                 .filter(|other| other.abs_diff(expected) <= MAX_MARK_SHIFT)

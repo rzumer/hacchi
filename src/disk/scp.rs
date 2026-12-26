@@ -33,7 +33,7 @@
 //! The revolutions are taken to start at the index hole. If bit 0 of the byte at 08 is clear, they can start anywhere
 //! on the track. The sectors are then the same, but the index hole is not in its place.
 
-use super::{weak, Density, Disk, Track, BYTE_CELLS};
+use super::{weak, Disk, Track, TRACK_CELLS};
 use crate::bytes;
 
 /// How much of the distance between a transition and the center of its cell the phase-locked loop adds to its phase and
@@ -99,7 +99,7 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
         // A revolution has no transition if the track is blank, or if the image has fewer revolutions than its header
         // gives.
         flux.retain(|intervals| intervals.iter().any(|interval| *interval != [0, 0]));
-        *track = read_track(Density::Mfm, &flux).or_else(|| read_track(Density::Fm, &flux));
+        *track = read_track(&flux);
     }
     if disk.tracks.iter().all(Option::is_none) {
         return Err(Error::NoSectors);
@@ -110,9 +110,9 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
 
 /// Returns the track from the revolution with the most sectors without errors, then with the most ID fields without
 /// errors, or nothing if there are none.
-fn read_track(density: Density, revolutions: &[&[[u8; 2]]]) -> Option<Track> {
+fn read_track(revolutions: &[&[[u8; 2]]]) -> Option<Track> {
     let next = revolutions.iter().cycle().skip(1);
-    let decoded = revolutions.iter().zip(next).map(|(flux, next)| decode(density, flux, next));
+    let decoded = revolutions.iter().zip(next).map(|(flux, next)| decode(flux, next));
     let mut tracks: Vec<Track> = decoded.flatten().collect();
     let counts = |track: &Track| {
         let mut sectors = track.sectors();
@@ -132,13 +132,13 @@ fn read_track(density: Density, revolutions: &[&[[u8; 2]]]) -> Option<Track> {
 }
 
 /// Decodes the intervals of a revolution, which is followed by another one. Returns `None` if it has no address mark.
-fn decode(density: Density, revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<Track> {
+fn decode(revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<Track> {
     let duration = |&interval: &[u8; 2]| match u16::from_be_bytes(interval) {
         0 => 65536.0,
         interval => f64::from(interval),
     };
     let revolution_duration: f64 = revolution.iter().map(duration).sum();
-    let nominal_period = revolution_duration / (density.track_length() * BYTE_CELLS) as f64;
+    let nominal_period = revolution_duration / TRACK_CELLS as f64;
     let min_period = nominal_period * (1.0 - PERIOD_RANGE);
     let max_period = nominal_period * (1.0 + PERIOD_RANGE);
 
@@ -169,9 +169,11 @@ fn decode(density: Density, revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<
     // The duration of a revolution varies by a few cells, so that its last cell does not always precede its first one.
     // The cells up to the first address mark are taken from the next revolution, since a sector can go past the index
     // hole.
-    let (first_mark, _) = Track::from_cells(density, &cells).address_marks().next()?;
+    let track = Track::from_cells(&cells);
+    let density = track.density();
+    let (first_mark, ..) = track.address_marks().find(|mark| mark.1 == density)?;
     cells.resize(length + first_mark, false);
     cells.copy_within(length.., 0);
     cells.truncate(length);
-    Some(Track::from_cells(density, &cells))
+    Some(Track::from_cells(&cells))
 }
