@@ -1155,12 +1155,18 @@ impl App {
         if errors.is_empty() {
             return;
         }
+        // The dialog receives the keys, such as CTRL+C to copy its text, even if the user was choosing one to bind.
+        self.keyboard.set_capturing(false);
         // The same error can occur again while it is shown, such as when a disk cannot be saved.
         let mut seen = BTreeSet::new();
         errors.retain(|error| seen.insert(error.clone()));
         let can_discard = self.pending_action.is_some();
         let text_size = ctx.content_rect().size() - MARGINS;
-        let response = egui::Modal::new(egui::Id::unique("errors")).show(ctx, |ui| {
+        // Each window has its own clock, which starts when it is opened. If the dialog had the same ID in all of them,
+        // egui would compare these times to animate its scroll bars, which would then appear without need, over the
+        // last line of the text.
+        let id = egui::Id::unique(("errors", ctx.viewport_id()));
+        let response = egui::Modal::new(id).show(ctx, |ui| {
             // The dialog would otherwise keep the width that it had in a larger window.
             ui.set_max_width(text_size.x.min(ui.spacing().default_area_size.x));
             let area = egui::ScrollArea::vertical().max_height(text_size.y);
@@ -1725,6 +1731,74 @@ mod tests {
             click(&mut window, "Close");
             assert!(window.state().emulator.errors.is_empty());
         }
+    }
+
+    /// The text of an error can be selected and copied while two windows show it. If the user was choosing a key to
+    /// bind, CTRL+C is not taken for it.
+    #[test]
+    fn copied_errors() {
+        use egui::{Event, Modifiers, OutputCommand, PointerButton, RawInput, Shape};
+
+        let context = Context::default();
+        context.set_embed_viewports(false);
+        crate::keycaps::load_badge_fonts(&context);
+        let mut app = App::new(&context, None, Settings::default(), None, vec![]);
+        let layout = SecondaryWindow::KeyboardLayout;
+        let (size, _) = app.window_size(layout);
+        let mut time = 0.0;
+        // Draws both windows for each event, which the second one receives, and returns its last output.
+        let mut draw = |app: &mut App, events: &[Event]| {
+            let mut output = egui::FullOutput::default();
+            for event in events {
+                time += 0.1;
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(time + 10.0),
+                    ..Default::default()
+                };
+                let mut main = context.run_ui(input.clone(), |ui| {
+                    ui.ctx().show_viewport_deferred(layout.id(), Default::default(), |_, _| ());
+                    app.show_errors(ui.ctx());
+                });
+                input.viewport_id = layout.id();
+                input.viewports = [(layout.id(), Default::default())].into_iter().collect();
+                input.time = Some(time);
+                input.events.push(event.clone());
+                output = context.run_ui(input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.show_window(ui, layout));
+                    app.show_errors(ui.ctx());
+                });
+                // egui expects the changes to the textures to be used.
+                main.textures_delta.clear();
+                output.textures_delta.clear();
+            }
+            output
+        };
+        let drag = |from, to| {
+            let button = |pos, pressed| {
+                let (button, modifiers) = (PointerButton::Primary, Modifiers::NONE);
+                Event::PointerButton { pos, button, pressed, modifiers }
+            };
+            let move_to = Event::PointerMoved;
+            [move_to(from), button(from, true), move_to(to), button(to, false), Event::Copy]
+        };
+
+        let key = (0.45 * size).to_pos2();
+        draw(&mut app, &drag(key, key));
+        assert!(app.keyboard.is_capturing);
+
+        let error = "Disk 1 is missing.";
+        app.emulator.errors.push(error.to_string());
+        let output = draw(&mut app, &[Event::Copy, Event::Copy, Event::Copy]);
+        assert!(!app.keyboard.is_capturing);
+        let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Text(text) if text.galley.text() == error => Some(text.visual_bounding_rect()),
+            _ => None,
+        });
+        let text = text.unwrap();
+        let output = draw(&mut app, &drag(text.left_center(), text.right_center()));
+        let copied = OutputCommand::CopyText(error.to_string());
+        assert!(output.platform_output.commands.contains(&copied));
     }
 
     /// Chooses a value in the first list that has the given one.

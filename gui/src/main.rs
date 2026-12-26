@@ -137,7 +137,8 @@ impl ApplicationHandler<window_manager::Event> for Program {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.save_settings();
-        // The windows have to be closed before the event loop ends.
+        // The windows have to be closed before the event loop ends, as their clipboards use its connection to the
+        // display on Wayland.
         if let Some(manager) = self.window_manager.take() {
             manager.app.call(|app| {
                 // The machine must not write to its disks anymore once they are saved.

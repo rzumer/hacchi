@@ -159,7 +159,8 @@ pub struct HostKeyboard {
     /// The keys of the host that the user has bound to another key of the PC-8001 than the default one, or to none.
     bindings: HashMap<KeyCode, Option<Binding>>,
     /// Whether the next key that is pressed is kept for the interface, which is how the user chooses a key to bind.
-    is_capturing: bool,
+    /// [`Self::set_capturing`] changes it.
+    pub is_capturing: bool,
     captured: Option<KeyCode>,
 }
 
