@@ -484,6 +484,38 @@ fn overlapping_id_error() {
     }
 }
 
+/// Of a sector with N = 0, an image can have what the program that read the disk had in memory. The data of the outer
+/// sector shows what the disk has, here also without a data address mark.
+#[test]
+fn unread_inner_sector() {
+    for mark in [0xFB, 0xFD] {
+        let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+        let position = id_marks(&disk)[0] + 300 * 16;
+        write_field(&mut disk, position, 0xFE, &[0, 0, 2, 0]);
+        write_field(&mut disk, position + 44 * 16, mark, &[2; 128]);
+        let sectors = disk.sectors();
+        assert_eq!(mark == 0xFB, sectors[1].data.is_some());
+        let mut image = sectors.clone();
+        image[1].data = Some((vec![0xE5; 128], false));
+        assert_eq!(sectors, Track::new(Density::Mfm, &image).sectors());
+    }
+}
+
+/// The data of an outer sector can end in the data address mark of the inner one, here a few cells after its usual place.
+#[test]
+fn data_address_mark_at_end_of_outer_sector() {
+    for n in [0, 1] {
+        let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+        // The ID field of the outer sector starts 48 bytes before its data, and that of the inner one, 44 bytes before
+        // its data address mark, whose first 32 cells are in the 1024 bytes.
+        let position = id_marks(&disk)[0] + (48 + 1024 - 12 - 44 - 2) * 16 - 3;
+        write_field(&mut disk, position, 0xFE, &[0, 0, 2, n]);
+        write_field(&mut disk, position + 44 * 16 + 3, 0xFB, &vec![2; 128 << n]);
+        let sectors = disk.sectors();
+        assert_eq!(sectors, Track::new(Density::Mfm, &sectors).sectors());
+    }
+}
+
 /// Several sectors of a disk can have the same ID. If an image only has one of them, with the next one in its data, the
 /// track still has its usual length.
 #[test]

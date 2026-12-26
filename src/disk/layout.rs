@@ -16,6 +16,13 @@
 //! replaced by one that is made here. If the sectors are an odd number of cells apart, each gives the clock bits of the
 //! other, and both read as in the image. The clock bits of two ID fields can be the same, so their CRCs are compared
 //! too.
+//!
+//! What the data of an outer sector shows is on the disk, while the record of an inner one in the image is only what a
+//! program got when it looked for this ID, and some images were changed later. If the two differ, the first of these
+//! rules that applies decides:
+//! 1. If N is 0 in MFM, the record can be what the program had in memory. It is not used, and the sector only has what
+//!    the disk shows.
+//! 2. Otherwise, the image was changed, and the record replaces what the disk shows.
 
 use super::{cells, crc, mark, Density, Id, Sector, TrackByte, TRACK_CELLS};
 use std::collections::HashSet;
@@ -114,6 +121,21 @@ impl Format {
         self.field(mark::ID, &[c, h, r, n], 4, sector.has_id_error)
     }
 
+    /// Returns the data field of a sector, if it has one.
+    fn data_field(&self, sector: &Sector) -> Option<Vec<Cell>> {
+        let (data, has_error) = sector.data.as_ref()?;
+        let known = if self.is_short(sector) { data.len().min(40) } else { data.len() };
+        let mark = if sector.is_deleted { mark::DELETED_DATA } else { mark::DATA };
+        Some(self.field(mark, data, known, *has_error))
+    }
+
+    /// Returns whether N is 0 in MFM. The µPD765A only reads 80 bytes of such a sector (see `sector_size` in
+    /// `fdc/execution.rs`), and some images only have the first 40. The rest of their 128 bytes is what the program
+    /// that read the disk had in memory, and so are all of them if the controller did not find the data address mark.
+    fn is_short(&self, sector: &Sector) -> bool {
+        sector.id.n == 0 && self.density == Density::Mfm
+    }
+
     /// Returns the cells of bytes that follow the given cell.
     fn encode(&self, last: Option<&Cell>, bytes: &[TrackByte]) -> Vec<Cell> {
         let mut last_bit = last.is_some_and(|cell| cell.has_transition);
@@ -180,8 +202,11 @@ impl Layout {
     /// Lays out a sector where the data of an earlier one has its ID field, or else after the last one.
     fn push(&mut self, format: Format, sector: &Sector) {
         let byte_cells = format.density.byte_cells();
-        let field = format.id_field(sector);
-        let id = match self.find_id(&format, sector, self.mark_end..MAXIMUM_LENGTH) {
+        let id_field = format.id_field(sector);
+        let place = self.find_id(&format, sector, self.mark_end..MAXIMUM_LENGTH);
+        let is_unread = format.is_short(sector)
+            && place.is_some_and(|place| !self.has_data(&format, place, sector));
+        let id = match place {
             Some(position) => {
                 // What follows the data of the earlier sector is not its CRC.
                 self.cells.truncate(self.data_end);
@@ -206,29 +231,28 @@ impl Layout {
                 self.cells.len()
             }
         };
-        self.record(id, &field);
+        self.record(id, &id_field);
         self.mark_end = id + format.address_mark(mark::ID).len() * byte_cells;
         self.gap = format.data[usize::from(sector.id.n.min(4))];
         self.format = format;
 
-        let Some((data, has_error)) = &sector.data else { return };
-        let id_end = id + field.len();
-        let gap = format.encode(field.last(), &format.gap(format.id));
-        // The µPD765A only reads 80 bytes of a sector of size code 0 in MFM (see `sector_size` in `fdc/execution.rs`),
-        // and some images only have the first 40. The rest of their 128 bytes is what the program that read the disk
-        // had in memory.
-        let is_short = sector.id.n == 0 && format.density == Density::Mfm;
-        let known = if is_short { data.len().min(40) } else { data.len() };
-        let mark = if sector.is_deleted { mark::DELETED_DATA } else { mark::DATA };
-        let field = format.field(mark, data, known, *has_error);
-        // The place of a data field varies by some cells, as it is written again after the disk is formatted.
-        let search = id_end..id_end + 2 * gap.len();
-        let start = field.get(..4 * byte_cells).and_then(|mark| self.find(search, mark, &[]));
-        let start = start.unwrap_or(id_end + gap.len());
+        let Some(field) = format.data_field(sector) else { return };
+        let id_end = id + id_field.len();
+        let gap = format.encode(id_field.last(), &format.gap(format.id));
+        let start = self.data_start(&format, id_end, &field);
         let missing = start.saturating_sub(self.cells.len());
         self.cells.extend_from_slice(&gap[gap.len() - missing..]);
+        let mark = &field[..format.address_mark(mark::DATA).len() * byte_cells];
+        if is_unread {
+            // Some of these sectors do not have a data address mark on the disk.
+            if self.agrees(start, mark) {
+                self.record(start, mark);
+                self.mark_end = start + mark.len();
+            }
+            return;
+        }
         self.record(start, &field);
-        self.mark_end = start + format.address_mark(mark).len() * byte_cells;
+        self.mark_end = start + mark.len();
         self.data_end = self.data_end.max(start + field.len() - 2 * byte_cells);
     }
 
@@ -258,10 +282,8 @@ impl Layout {
     /// Records a field. The known cells of an earlier sector are kept if they agree with those of the field. They are
     /// its clock bits as the disk has them, or what the disk has after its data, which is not always its CRC.
     fn record(&mut self, start: usize, field: &[Cell]) {
+        let agrees = self.agrees(start, field);
         let cells = &mut self.cells[start..];
-        let agrees = cells.iter().zip(field).all(|(cell, other)| {
-            !(cell.is_known && other.is_known) || cell.has_transition == other.has_transition
-        });
         for (cell, other) in cells.iter_mut().zip(field) {
             if !(agrees && cell.is_known) {
                 *cell = *other;
@@ -270,6 +292,22 @@ impl Layout {
         let recorded = cells.len().min(field.len());
         self.cells.extend_from_slice(&field[recorded..]);
         self.fields.push((start, field.to_vec()));
+    }
+
+    /// Returns whether a field has the same cells as the track from the given position on, where both are known.
+    fn agrees(&self, start: usize, field: &[Cell]) -> bool {
+        self.cells.iter().skip(start).zip(field).all(|(cell, other)| {
+            !(cell.is_known && other.is_known) || cell.has_transition == other.has_transition
+        })
+    }
+
+    /// Returns whether the earlier sectors have the data of a sector after its ID field, whose position is given. Only
+    /// the first 8 bytes are compared, as the others can have been changed in the image.
+    fn has_data(&self, format: &Format, id: usize, sector: &Sector) -> bool {
+        format.data_field(sector).is_none_or(|field| {
+            let start = self.data_start(format, id + format.id_field(sector).len(), &field);
+            self.agrees(start, &field[..field.len().min(12 * format.density.byte_cells())])
+        })
     }
 
     /// Returns the position of the ID field of a sector in the data of the earlier ones. In FM, an ID field is shorter
@@ -281,6 +319,20 @@ impl Layout {
         // The image does not have a wrong CRC, and sectors that contradict each other do not always show the right one.
         let is_known = !sector.has_id_error && !self.is_contradictory;
         self.find(range, field, if is_known { crc } else { &[] })
+    }
+
+    /// Returns the position of a data field after the end of an ID field. It varies by some cells on a disk, as the
+    /// data field is written again after the disk is formatted. If the earlier sector ends in the address mark or just
+    /// before it, only the cells that it has are compared, up to 2 bytes after the usual position. In flux recordings,
+    /// data fields are at most 18 cells after it.
+    fn data_start(&self, format: &Format, id_end: usize, field: &[Cell]) -> usize {
+        let byte_cells = format.density.byte_cells();
+        let gap = (format.id + format.sync) * byte_cells;
+        let usual = id_end + gap;
+        let mark = &field[..field.len().min(4 * byte_cells)];
+        self.find(id_end..usual + gap, mark, &[])
+            .or_else(|| (usual..usual + 2 * byte_cells).find(|&start| self.agrees(start, mark)))
+            .unwrap_or(usual)
     }
 
     /// Returns the position of a field in the known cells of a range, from its first cells. The known cells are its
