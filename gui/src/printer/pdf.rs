@@ -31,17 +31,17 @@ impl Paper {
             }
         }
 
-        // The text of each page, from top to bottom and from left to right. A character is 9 dots high, and as wide
-        // as its mark.
+        // The text of each page, from top to bottom and from left to right. A character is 9 dots high, 2 of which are
+        // below its baseline, and as wide as its mark.
         let mut character_sets: Vec<CharacterSet> = vec![];
         let mut marks: Vec<_> = self.marks.iter().collect();
         marks.sort_by_key(|mark| (mark.y, mark.x));
         for mark in marks {
             let Shape::Character(code) = mark.shape else { continue };
-            let height = 9.0 * PIN_SPACING;
+            let (height, baseline) = (9.0 * PIN_SPACING, 7.0 * PIN_SPACING);
             let size = height * POINTS_PER_INCH;
             let x = LEFT_MARGIN + mark.x as f32 / Pc8023::UNITS_PER_INCH as f32;
-            let y = TOP_MARGIN + mark.y as f32 / Pc8023::FEED_UNITS_PER_INCH as f32 + height;
+            let y = TOP_MARGIN + mark.y as f32 / Pc8023::FEED_UNITS_PER_INCH as f32 + baseline;
             let width = mark.width() as f32 / Pc8023::UNITS_PER_INCH as f32;
             let (_, text) = pages.entry(sheet(y)).or_default();
             let (x, y) = point(x, y);
@@ -244,7 +244,7 @@ mod tests {
         assert!(streams[1].contains("<21> <0021>") && streams[1].contains("<B1> <FF71>"));
         assert!(streams[1].contains("<5C> <00A5>") && streams[3].contains("<5C> <005C>"));
         // The first page has the 5 dots of the exclamation mark and the 8 dots of the colon, and their text in the
-        // order in which it is read. The colon is 0.25 inch from the top and 0.35 inch from the left, and its first
+        // order in which it is read. The colon is 0.375 inch from the top and 0.35 inch from the left, and its first
         // dots are in its fourth column, at the third pin.
         let first = &streams[4];
         let kana = hiragana.strikes();
@@ -254,10 +254,10 @@ mod tests {
         assert!(first.contains("/F2 9.00 Tf 80.00 Tz"));
         // The hiragana has the code of its katakana in a font of its own.
         assert!(streams[2].contains("<B1> <3042>") && first.contains("/F1 9.00 Tf 80.00 Tz"));
-        assert!(first.contains("28.40 771.50 m 28.40 771.50 l\n"), "{first}");
+        assert!(first.contains("28.40 762.50 m 28.40 762.50 l\n"), "{first}");
         let (mark, colon) = (first.find("<21> Tj").unwrap(), first.find("<3A> Tj").unwrap());
         assert!(mark < colon);
-        assert!(first.contains("/F0 9.00 Tf 80.00 Tz 1 0 0 1 25.20 765.00 Tm <3A> Tj"), "{first}");
+        assert!(first.contains("/F0 9.00 Tf 80.00 Tz 1 0 0 1 25.20 758.00 Tm <3A> Tj"), "{first}");
         assert_eq!(1, streams[5].matches(" l\n").count());
         assert!(!streams[5].contains("Tj"));
     }
