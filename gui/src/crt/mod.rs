@@ -27,7 +27,8 @@
 //! - Leverenz: H. W. Leverenz, "An Introduction to Luminescence of Solids" (1950), fig. 138, which gives how the decay
 //!   of zinc sulfide phosphors steepens from 10 ms to 10 s.
 //! - US 5,825,124: Matsushita, "Cathode-ray tube having activated green and blue phosphors" (1998), table 1, which
-//!   gives the light that the phosphors of a color tube still emit 8 and 16 ms after they were last struck.
+//!   gives the time after which 1% of the light of the phosphors of a color tube is left, and what is left of it 8 and
+//!   16 ms after they were last struck.
 //! - US 6,605,898: Matsushita, "CRT device with improved resolution" (2003), which relates the size of the spot to the
 //!   current of the beam.
 //! - Law: R. R. Law, "Contrast in Kinescopes", Proc. IRE, August 1939, pp. 511-524, which models the light that the
@@ -144,14 +145,14 @@ impl Afterglow {
         }
     }
 
-    /// Returns the afterglow of a phosphor that decays exponentially, from the fraction of its light that is left at a
-    /// given time.
-    fn exponential(time: f32, level: f32) -> Self {
+    /// Returns the afterglow of a phosphor that decays exponentially, from the fraction of its light that is left at
+    /// two times.
+    fn exponential((time, level): (f32, f32), (later_time, later_level): (f32, f32)) -> Self {
         Self {
             level,
             time,
             exponent: 0.0,
-            time_constant: time / -level.ln(),
+            time_constant: (later_time - time) / (level / later_level).ln(),
             knee: f32::INFINITY,
             tail_exponent: 0.0,
         }
@@ -186,12 +187,15 @@ impl Phosphor {
     /// Returns the phosphors of a color tube, which make up P22 in red, green and blue. No document gives those of
     /// NEC's monitors. Their colors are those of SMPTE RP 145 (BT.601), which are close to those of the tubes of the
     /// time. Their afterglow is that of the phosphors of US 5,825,124, which are Y2O2S:Eu in red, ZnS:Cu,Al in green
-    /// and ZnS:Ag in blue. The red one is gone by 16 ms, which an exponential decay that leaves 0.25% after 8 ms
-    /// (1.3 ms to 1/e) accounts for. The others are compounds of zinc sulfide, which decay by a power law (RCA,
-    /// p. 13).
+    /// and ZnS:Ag in blue. The red one leaves 1% of its light after 1.9 ms, 0.25% after 8 ms and nothing after 16 ms.
+    /// An exponential decay through the first two leaves 0.04% then. The others are compounds of zinc sulfide, which
+    /// decay by a power law (RCA, p. 13).
     fn p22() -> [Self; 3] {
         [
-            Self { chromaticity: [0.630, 0.340], afterglow: Afterglow::exponential(8e-3, 0.0025) },
+            Self {
+                chromaticity: [0.630, 0.340],
+                afterglow: Afterglow::exponential((1.9e-3, 0.01), (8e-3, 0.0025)),
+            },
             Self {
                 chromaticity: [0.310, 0.595],
                 afterglow: Afterglow::power_law((8e-3, 0.0095), (16e-3, 0.006)),
@@ -847,13 +851,13 @@ mod tests {
         assert!((expected - actual).abs() <= tolerance, "expected {expected}, got {actual}");
     }
 
-    /// The phosphors of US 5,825,124 have the afterglow that it gives at 8 and 16 ms, and the red one has almost none
-    /// left after a frame.
+    /// The phosphors of US 5,825,124 have the afterglow that it gives at 8 and 16 ms, and at 1.9 ms for the red one.
     #[test]
     fn afterglow() {
         let [red, green, blue] = Phosphor::p22().map(|phosphor| phosphor.afterglow);
+        assert_close(0.01, red.remaining(1.9e-3), 1e-6);
         assert_close(0.0025, red.remaining(8e-3), 1e-6);
-        assert!(red.remaining(1.0 / 60.0) < 1e-5);
+        assert_close(0.0, red.remaining(16e-3), 5e-4);
         for (afterglow, at_8, at_16) in [(green, 0.0095, 0.006), (blue, 0.009, 0.005)] {
             assert_close(at_8, afterglow.remaining(8e-3), 1e-6);
             assert_close(at_16, afterglow.remaining(16e-3), 1e-6);
