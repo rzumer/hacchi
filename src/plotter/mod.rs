@@ -3,7 +3,11 @@
 //! Its maker had the PC-8001 among the computers that it connects to (ASCII, October 1980, p. 110), and a dealer
 //! connected it to the printer port, without any other interface (I/O, December 1980, p. 264).
 //!
-//! No copy of its manuals was found. The emulator follows what these articles say of it:
+//! No copy of its manuals was found. The emulator follows what these publications say of it:
+//! - プロッタ入門, ラジオ技術社, October 1980, a book on this plotter, with its handshake and its panel. It was only read
+//!   in the excerpts that the full-text search of the National Diet Library shows
+//!   (<https://dl.ndl.go.jp/pid/12627359>), so a copy would have to confirm what comes from it. Comments give the
+//!   frames of the library's scan, which have two pages each.
 //! - Interface Age, May 1981, pp. 58-62, with the circuit and the timing of the interface, the commands and the marks.
 //! - 月刊マイコン, August 1981, pp. 227-236, with the settings at power-up and the parameters that can be omitted.
 //! - m&p COMPUTER 6, September 1980, pp. 42-47, which describes each command.
@@ -101,19 +105,17 @@ pub enum PositionKey {
 #[derive(Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 enum Phase {
-    /// It waits for a code.
+    /// It waits for a code or a key of the panel.
     #[default]
     Ready,
-    /// It moves the pen by one step for a key of the panel, and can receive a code in the meantime.
-    Positioning,
     /// It reads the code, for the given time.
     Reading(Duration),
-    /// It carries out the command that the code ended.
-    Executing,
-    /// It waits for another sheet, after the last line in printer mode.
-    WaitingForSheet,
     /// It acknowledges the code, for the given time.
     Acknowledging(Duration),
+    /// It moves the pen for the command that the code ended, or by one step for a key of the panel.
+    Moving,
+    /// It waits for another sheet, after the last line in printer mode.
+    WaitingForSheet,
 }
 
 /// What stops the plotter and lights the ALARM lamp: a wrong command, wrong parameters, or a pen that would leave the
@@ -128,6 +130,8 @@ pub struct Wx4671 {
     /// The levels of the data lines, and whether STROBE was active, when they were last sampled.
     data: u8,
     is_strobe_active: Option<bool>,
+    /// The state of the flip-flop that drives BUSY.
+    is_busy: bool,
     phase: Phase,
     /// The key of the panel that is held, if any.
     key: Option<PositionKey>,
@@ -162,6 +166,7 @@ impl Default for Wx4671 {
             mode: Mode::Plotter,
             data: 0,
             is_strobe_active: None,
+            is_busy: false,
             phase: Phase::Ready,
             key: None,
             command: vec![],
@@ -232,7 +237,7 @@ impl Wx4671 {
         let mut plotter = Self { mode, ..Self::default() };
         if mode == Mode::Printer {
             plotter.is_stopped = plotter.begin_line().is_err();
-            plotter.phase = Phase::Positioning;
+            plotter.phase = Phase::Moving;
         }
         plotter
     }
@@ -251,18 +256,18 @@ impl Wx4671 {
         // (Interface Age, figure 3, p. 59).
         self.data = data & 0x7F;
         let was_strobe_active = self.is_strobe_active.replace(is_strobe_active);
-        if was_strobe_active == Some(true) && !is_strobe_active && !self.is_busy() {
-            self.phase = Phase::Reading(Self::READ_DURATION);
-        }
+        self.is_busy |= was_strobe_active == Some(true) && !is_strobe_active;
     }
 
-    /// Returns whether BUSY is active, which it is from the rising edge of STROBE until the plotter has read the code
-    /// (Interface Age, figure 2, p. 59), and until the pen has carried out the command if the code ended one.
+    /// Returns whether BUSY is active, which it is from the rising edge of STROBE until the plotter reads the code
+    /// (Interface Age, figure 2, p. 59).
+    ///
+    /// The plotter also acknowledges the code that ends a command before it moves the pen (プロッタ入門, frames 43 and
+    /// 49). The computer can thus send the next code during the movement, but the plotter only reads it afterwards.
+    /// It does not read codes while a key of the panel is held either. The book calls the plotter busy then (frame 32),
+    /// although only STROBE can activate the signal.
     pub fn is_busy(&self) -> bool {
-        // No document mentions that the plotter could receive the next command while it carries one out. If it did, the
-        // codes of the drawings behind PEN_DURATION would arrive while the pen moves. This would leave far more time
-        // for each movement up or down, too much for the self-test.
-        matches!(self.phase, Phase::Reading(_) | Phase::Executing | Phase::WaitingForSheet)
+        self.is_busy
     }
 
     /// Returns whether the sheet is full in printer mode. The plotter goes on after the +Y key is pressed.
@@ -311,13 +316,14 @@ impl Wx4671 {
     fn operate(&mut self, mut duration: Duration) {
         loop {
             match &mut self.phase {
-                // The keys are taken to only move the pen between two codes, and to stop with the plotter. No document
-                // says whether they also do in printer mode.
+                // The keys are taken to only move the pen between two codes, and to stop with the plotter. They have no
+                // effect in printer mode, and the plotter does not read codes while one is held (プロッタ入門, frame 32).
                 Phase::Ready => match self.key {
                     Some(key) if self.mode == Mode::Plotter && !self.is_stopped => {
-                        self.phase = Phase::Positioning;
+                        self.phase = Phase::Moving;
                         self.step(key);
                     }
+                    _ if self.is_busy => self.phase = Phase::Reading(Self::READ_DURATION),
                     _ => return,
                 },
                 Phase::Reading(time_left) | Phase::Acknowledging(time_left)
@@ -328,10 +334,15 @@ impl Wx4671 {
                 }
                 Phase::Reading(time_left) => {
                     duration -= *time_left;
-                    self.phase = Phase::Executing;
+                    self.phase = Phase::Acknowledging(Self::ACK_DURATION);
+                    self.is_busy = false;
                     self.read(self.data);
                 }
-                Phase::Positioning | Phase::Executing => match self.operations.front_mut() {
+                Phase::Acknowledging(time_left) => {
+                    duration -= *time_left;
+                    self.phase = Phase::Moving;
+                }
+                Phase::Moving => match self.operations.front_mut() {
                     Some(operation) if operation.time_left > duration => {
                         operation.time_left -= duration;
                         return;
@@ -341,18 +352,16 @@ impl Wx4671 {
                         self.drawn.extend(operation.is_drawing.then_some(operation.line));
                         self.operations.pop_front();
                     }
-                    None if matches!(self.phase, Phase::Positioning) => self.phase = Phase::Ready,
                     None if self.line_count == Self::LINES => self.phase = Phase::WaitingForSheet,
-                    None => self.phase = Phase::Acknowledging(Self::ACK_DURATION),
+                    None => self.phase = Phase::Ready,
                 },
                 Phase::WaitingForSheet => {
                     if self.key != Some(PositionKey::Up) {
                         return;
                     }
                     self.line_count = 0;
-                    self.phase = Phase::Acknowledging(Self::ACK_DURATION);
+                    self.phase = Phase::Ready;
                 }
-                Phase::Acknowledging(_) => self.phase = Phase::Ready,
             }
         }
     }
@@ -653,14 +662,15 @@ mod tests {
     /// The ends of a stroke, as coordinates.
     type Ends = [(i32, i32); 2];
 
-    /// Sends the given codes, and returns how long the plotter was busy with the last one.
+    /// Sends the given codes, and returns how long the plotter worked on the last one.
     fn send(plotter: &mut Wx4671, codes: &[u8]) -> Duration {
         let mut duration = 0;
         for code in codes {
             plotter.advance(0, *code, true);
             plotter.advance(0, *code, false);
             duration = 0;
-            while plotter.is_busy() {
+            while plotter.is_busy || !matches!(plotter.phase, Phase::Ready | Phase::WaitingForSheet)
+            {
                 // The movements of the pen do not need as much precision as the handshake.
                 let is_moving = !plotter.operations.is_empty();
                 let step = if is_moving { MILLISECOND } else { MICROSECOND };
@@ -726,12 +736,34 @@ mod tests {
         assert_eq!(b"D", &plotter.command[..]);
     }
 
-    /// The plotter is busy until the pen has made the movements of a command: the time to go down, and 1 s for 50 mm on
-    /// the longest axis.
+    /// The plotter acknowledges the end of a command before the pen moves. It takes the next code during the movement,
+    /// but only reads the data lines once the pen has stopped.
+    #[test]
+    fn strobe_during_movement() {
+        let mut plotter = Wx4671::default();
+        send(&mut plotter, b"D500,0");
+        plotter.advance(0, b'\n', true);
+        plotter.advance(0, b'\n', false);
+        plotter.advance(Wx4671::READ_DURATION, b'\n', false);
+        assert!(!plotter.is_busy() && plotter.is_acknowledging());
+        assert_eq!(Point::default(), plotter.pen_position());
+
+        plotter.advance(Wx4671::ACK_DURATION + Wx4671::PEN_DURATION, b'M', true);
+        plotter.advance(0, b'M', false);
+        plotter.advance(SECOND, b'H', false);
+        assert!(plotter.is_busy() && plotter.command.is_empty());
+        assert_eq!(Point { x: 500, y: 0 }, plotter.pen_position());
+        plotter.advance(Wx4671::READ_DURATION, b'D', false);
+        assert!(!plotter.is_busy());
+        assert_eq!(b"H", &plotter.command[..]);
+    }
+
+    /// The movements of the pen for a command take the time to go down, and 1 s for 50 mm on the longest axis.
     #[test]
     fn durations() {
         let mut plotter = Wx4671::default();
-        assert_eq!(Wx4671::READ_DURATION, send(&mut plotter, b"D500,300"));
+        let expected = Wx4671::READ_DURATION + Wx4671::ACK_DURATION;
+        assert!(send(&mut plotter, b"D500,300").abs_diff(expected) <= MICROSECOND);
         let expected = Wx4671::READ_DURATION + Wx4671::PEN_DURATION + SECOND;
         assert!(send(&mut plotter, b"\n").abs_diff(expected) <= MILLISECOND);
 
@@ -751,7 +783,7 @@ mod tests {
         plotter.advance(Wx4671::READ_DURATION, b'\r', false);
         assert_eq!(None, plotter.current_stroke());
 
-        plotter.advance(Wx4671::PEN_DURATION, 0, false);
+        plotter.advance(Wx4671::ACK_DURATION + Wx4671::PEN_DURATION, 0, false);
         let start = Point::default();
         assert_eq!(Some(Stroke { start, end: start }), plotter.current_stroke());
         plotter.advance(SECOND / 5, 0, false);
@@ -944,7 +976,8 @@ mod tests {
         assert_eq!(path(&[(0, 0), (0, 2600)]), draw(&["D0,2601"]));
     }
 
-    /// The keys move the raised pen by 20 mm per second, and do not make the plotter busy.
+    /// The keys move the raised pen by 20 mm per second. They do not activate BUSY, which only STROBE does (Interface
+    /// Age, figure 3, p. 59).
     #[test]
     fn position_keys() {
         let mut plotter = Wx4671::default();
@@ -970,19 +1003,21 @@ mod tests {
         assert_eq!(path(&[(100, 200), (100, 300)]), draw_with(&mut plotter, "I0,100"));
     }
 
-    /// The plotter takes a code while a key moves the pen, and completes the step before the command.
+    /// The plotter takes a code while a key is held, but only reads it after the key is released.
     #[test]
     fn strobe_while_positioning() {
         let mut plotter = Wx4671::default();
         send(&mut plotter, b"I100,0");
         plotter.set_key(Some(PositionKey::Right));
         plotter.advance(MILLISECOND, b'\n', true);
-        plotter.set_key(None);
         plotter.advance(0, b'\n', false);
-        assert!(plotter.is_busy());
+        plotter.advance(SECOND, b'\n', false);
+        assert!(plotter.is_busy() && plotter.take_output().is_empty());
+
+        plotter.set_key(None);
         plotter.advance(SECOND, b'\n', false);
         assert!(!plotter.is_busy());
-        let stroke = Stroke { start: Point { x: 1, y: 0 }, end: Point { x: 101, y: 0 } };
+        let stroke = Stroke { start: Point { x: 201, y: 0 }, end: Point { x: 301, y: 0 } };
         assert_eq!(vec![stroke], plotter.take_output());
     }
 
@@ -1050,7 +1085,7 @@ mod tests {
         assert_eq!([(8, 2496), (8, 2468)], strokes[2 * 97]);
     }
 
-    /// The plotter stays busy after line 26, with the pen at the top left corner, until the user presses the +Y key.
+    /// The plotter waits after line 26, with the pen at the top left corner, until the user presses the +Y key.
     #[test]
     fn full_sheet() {
         let mut plotter = Wx4671::new(Mode::Printer);
@@ -1058,22 +1093,19 @@ mod tests {
             // These characters go the furthest to the left, above and under the others.
             draw_with(&mut plotter, "_{g");
         }
-        for code in *b"L\n" {
-            plotter.advance(MILLISECOND, code, true);
-            plotter.advance(MILLISECOND, code, false);
-        }
-        plotter.advance(100 * SECOND, 0, false);
-        assert_eq!(2, plotter.take_output().len());
-        assert!(plotter.is_waiting_for_sheet() && plotter.is_busy());
+        assert_eq!(2, draw_with(&mut plotter, "L").len());
+        assert!(plotter.is_waiting_for_sheet());
         assert_eq!(Point { x: 8, y: 2568 }, plotter.pen_position());
 
+        plotter.advance(0, b'L', true);
+        plotter.advance(0, b'L', false);
         plotter.set_key(Some(PositionKey::Down));
-        plotter.advance(SECOND, 0, false);
-        assert!(plotter.is_waiting_for_sheet());
+        plotter.advance(SECOND, b'L', false);
+        assert!(plotter.is_waiting_for_sheet() && plotter.is_busy());
         plotter.set_key(Some(PositionKey::Up));
-        plotter.advance(SECOND, 0, false);
+        plotter.advance(SECOND, b'L', false);
         assert!(!plotter.is_waiting_for_sheet() && !plotter.is_busy() && !plotter.is_alarm_lit());
-        assert_eq!([(8, 2596), (8, 2568)], draw_with(&mut plotter, "L")[0]);
+        assert_eq!([(8, 2596), (8, 2568)], draw_with(&mut plotter, "")[0]);
     }
 
     /// A drawing of m&p COMPUTER that took about 20 minutes (pp. 46-47): 35 groups of 16 squares inside each other,

@@ -11,9 +11,10 @@ use hacchi::printer::Pc8023;
 #[cfg(feature = "state")]
 use test_case::test_case;
 
-/// Returns a program that sends the commands to draw a line of 3 mm and back to a plotter, then waits for the plotter
-/// to draw it. `status` is the port whose bit 0 is its BUSY signal, `data` the port of the data lines, and `strobe`
-/// the port of STROBE, with the values that make it low and high.
+/// Returns a program that sends the commands to draw a line of 3 mm and back to a plotter. The last terminator has no
+/// effect, but the plotter only reads it once it has drawn both lines, which ends the program. `status` is the port
+/// whose bit 0 is its BUSY signal, `data` the port of the data lines, and `strobe` the port of STROBE, with the values
+/// that make it low and high.
 fn program(status: u8, data: u8, strobe: u8, [low, high]: [u8; 2]) -> Vec<u8> {
     #[rustfmt::skip]
     let mut program = vec![
@@ -34,7 +35,7 @@ fn program(status: u8, data: u8, strobe: u8, [low, high]: [u8; 2]) -> Vec<u8> {
         HALT,
     ];
     assert_eq!(0x1A, program.len());
-    program.extend(b"D30,0\nD\n\0");
+    program.extend(b"D30,0\nD\n\n\0");
     program
 }
 
@@ -135,10 +136,7 @@ fn plotter_with_its_own_power() {
 
     let mut machine = machine_with_expansion(&send(b"0,0\n"), PC8011);
     machine.connect_plotter(PlotterPort::Pc8011, plotter);
-    run_until_halt(&mut machine);
-    while machine.plotter().unwrap().is_busy() {
-        machine.step();
-    }
+    run_frames(&mut machine, 60);
     assert_eq!(strokes()[..1], machine.plotter().unwrap().take_output());
 }
 
