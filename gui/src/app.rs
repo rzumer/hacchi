@@ -661,7 +661,12 @@ impl App {
         let pixels_per_point = ui.ctx().pixels_per_point();
         let area = ui.available_rect_before_wrap();
         let size = fit_picture(area.size() * pixels_per_point, self.is_aspect_corrected);
-        self.picture_scale = size.x / PICTURE_SIZE.x;
+        let scale = size.x / PICTURE_SIZE.x;
+        if scale != self.picture_scale {
+            self.picture_scale = scale;
+            // The filter depends on the scale, and a paused machine has no other picture to apply it to.
+            self.update_texture();
+        }
         // Pixels are blurry if the picture is not aligned with those of the host.
         let corner = ((area.center() * pixels_per_point).to_vec2() - size / 2.0).round();
         let picture = Rect::from_min_size(corner.to_pos2(), size) / pixels_per_point;
@@ -1703,6 +1708,33 @@ mod tests {
         window.run_steps(5);
         assert!(window.state().menu_height <= MENU_HEIGHT);
         assert_eq!(2.0, window.state().picture_scale);
+    }
+
+    /// Dots are blended at a fractional scale, even if the window takes its size while the machine is paused.
+    #[test]
+    fn paused_picture() {
+        let context = Context::default();
+        let roms = [rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE)];
+        let files = roms.iter().map(|rom| rom.path().into()).collect();
+        let settings = Settings { is_aspect_corrected: false, ..Settings::default() };
+        let mut app = App::new(&context, None, settings, None, files);
+        app.emulator.is_paused = true;
+        for (scale, filter) in [(2.0, TextureOptions::NEAREST), (1.5, TextureOptions::LINEAR)] {
+            let show = |app: &mut App| {
+                let size = main_window_size(scale, false, false, app.menu_height);
+                let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, size));
+                let input = egui::RawInput { screen_rect, ..Default::default() };
+                context.run_ui(input, |ui| app.show(ui)).textures_delta
+            };
+            // The height of the menu is only known from the second time on.
+            let mut textures = show(&mut app);
+            textures.append(show(&mut app));
+            assert_eq!(scale, app.picture_scale);
+            let picture = textures.set[&app.texture.id()].last().unwrap();
+            assert_eq!(filter, picture.options);
+            // egui panics if they are dropped, since nothing has drawn them.
+            textures.clear();
+        }
     }
 
     /// The machine starts once both images are open. Opening an invalid one does not restart it.
