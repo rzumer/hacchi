@@ -24,6 +24,9 @@
 //!   speaker. No schematic of this circuit was found, and a photograph of the board does not show the values of its
 //!   resistors (<https://posfie.com/@mucom88/p/eSimK9I?page=9>). They are taken from the PC-8801mkIISR (TM). The
 //!   amplifier of that machine also attenuates frequencies above 7.2 kHz (R11 and C12), which is not emulated.
+//! - The pins of the two I/O ports of the chip are open, which makes them high. The general-purpose port of the
+//!   PC-8801mkIISR is there (PC-8801mkIISR テクニカルメモ, pp. 166 to 168), but this machine does not have it, and
+//!   BASIC never reads these ports.
 
 use super::super::super::clock::CPU_EDGE;
 use super::super::super::expansion::BusOutputs;
