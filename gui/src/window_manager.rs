@@ -497,6 +497,11 @@ impl WindowManager {
                             app.show(ui);
                         }
                         app.show_errors(ui.ctx());
+                        // The contents change with each frame of the machine, and the phosphors of the monitor fade in
+                        // between. Every window asks for its next frame, as the main one is not always drawn.
+                        if app.emulator.next_run().is_some() {
+                            ui.ctx().request_repaint();
+                        }
                     });
                     contents.push((output, app.take_file_request()));
                 }

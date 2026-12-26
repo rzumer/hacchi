@@ -1237,10 +1237,6 @@ impl App {
             || ui.ctx().any_popup_open()
             || !ui.input(|input| input.focused);
         self.keyboard.set_connected(self.emulator.machine.is_some() && !is_interface_active);
-        // The picture changes with each frame of the machine, and the phosphors of the monitor fade in the meantime.
-        if self.emulator.next_run().is_some() {
-            ui.ctx().request_repaint();
-        }
     }
 
     /// Returns the settings to be saved, except those of the main window.
