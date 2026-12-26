@@ -19,7 +19,7 @@
 //! of the photograph, these characters are on stickers on the front of the keys. Here, they take the place of the
 //! legends while GRPH is down.
 
-use crate::keyboard::{HostKeyboard, Position, TAB};
+use crate::keyboard::{HostKeyboard, Position};
 use crate::settings::Model;
 use egui::emath::Rot2;
 use egui::epaint::TextShape;
@@ -108,7 +108,7 @@ struct Key {
     row: u8,
     width: f32,
     legend: Legend,
-    /// The position of the key in the matrix that the machine reads, or [`TAB`].
+    /// The position of the key in the matrix that the machine reads, or [`Keyboard::TAB`].
     position: Position,
 }
 
@@ -238,7 +238,7 @@ fn keys(model: Model) -> Vec<Key> {
     add(13.5, 1, 1.0, Words(&[b"STOP"]), Keyboard::STOP);
     if is_mk2 {
         add(-0.5, 1, 1.0, Words(&[b"ESC"]), (9, 7));
-        add(0.0, 2, 1.0, Words(&[b"TAB"]), TAB);
+        add(0.0, 2, 1.0, Words(&[b"TAB"]), Keyboard::TAB);
         let legend = if is_mk2sr { Return } else { Words(&[b"RETURN"]) };
         add(13.0, 2, 1.75, legend, Keyboard::RETURN);
     } else {
@@ -847,7 +847,7 @@ mod tests {
             }
             // Both SHIFT keys and both RETURN keys share a position.
             assert_eq!(80 + 2 + usize::from(has_tab), keys.len());
-            assert_eq!(has_tab, keys.iter().any(|key| key.position == TAB));
+            assert_eq!(has_tab, keys.iter().any(|key| key.position == Keyboard::TAB));
 
             for (index, key) in keys.iter().enumerate() {
                 for other in &keys[index + 1..] {

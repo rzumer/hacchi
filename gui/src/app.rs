@@ -383,7 +383,9 @@ impl App {
             self.emulator.machine.iter_mut().for_each(Machine::pause);
             return;
         }
-        let is_updated = self.emulator.run(self.keyboard.state(self.keycaps.pressed()));
+        let mut keys = self.keyboard.positions();
+        keys.extend(self.keycaps.pressed());
+        let is_updated = self.emulator.run(&keys);
         if is_updated.is_some() {
             self.update_printouts();
             if let Some(plotter) = self.emulator.plotter() {
