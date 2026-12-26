@@ -87,6 +87,11 @@ fn id_marks(track: &Track) -> Vec<usize> {
     (0..track.length()).filter(is_id).collect()
 }
 
+/// Returns the distances between the ID fields of a track.
+fn id_distances(track: &Track) -> Vec<usize> {
+    id_marks(track).windows(2).map(|ids| ids[1] - ids[0]).collect()
+}
+
 /// Records a field with its sync bytes from the given cell of an MFM track on, as a disk controller does.
 fn write_field(track: &mut Track, position: usize, mark: u8, data: &[u8]) {
     let field = [&[mark], data].concat();
@@ -286,8 +291,7 @@ fn sector_gaps() {
         (Density::Fm, 8, 1, 33 + 256 + 48),
         (Density::Fm, 4, 2, 33 + 512 + 135),
     ] {
-        let ids = id_marks(&Track::new(density, &numbered_sectors(density, count, n)));
-        let distances: Vec<_> = ids.windows(2).map(|ids| ids[1] - ids[0]).collect();
+        let distances = id_distances(&Track::new(density, &numbered_sectors(density, count, n)));
         assert_eq!(vec![distance * density.byte_cells(); usize::from(count) - 1], distances);
     }
 }
@@ -379,17 +383,73 @@ fn overlapping_field_sizes() {
     }
 }
 
+/// Returns a track with a sector of 8192 bytes, which has 16 sectors of 256 bytes in its data.
+fn track_in_sector() -> Track {
+    let mut track = Track::new(Density::Mfm, &sectors(0, 0));
+    write_field(&mut track, 60 * 16, 0xFE, &[0, 0, 17, 6]);
+    write_field(&mut track, 104 * 16 + 4, 0xFB, &[]);
+    track
+}
+
 /// A sector can be longer than the track, and its end is then read from the start of the track again.
 #[test]
 fn sector_longer_than_track() {
-    let mut disk = Track::new(Density::Mfm, &sectors(0, 0));
-    // The first sector, which is at 158 bytes, lies in the data of one of 8192 bytes.
-    write_field(&mut disk, 60 * 16, 0xFE, &[0, 0, 17, 6]);
-    write_field(&mut disk, 104 * 16 + 3, 0xFB, &[]);
+    let disk = track_in_sector();
     let sectors = disk.sectors();
     let track = Track::new(Density::Mfm, &sectors);
     assert_eq!(sectors, track.sectors());
     assert_eq!(disk.length(), track.length());
+}
+
+/// The last sector also goes on into the first one on the longest tracks.
+#[test]
+fn sector_past_end_of_long_track() {
+    let mut disk = resized(Track::new(Density::Mfm, &sectors(0, 0)), 6950);
+    write_field(&mut disk, 6100 * 16, 0xFE, &[0, 0, 17, 6]);
+    write_field(&mut disk, 6144 * 16 + 4, 0xFB, &[]);
+    let sectors = disk.sectors();
+    let track = Track::new(Density::Mfm, &sectors);
+    assert_eq!(sectors, track.sectors());
+    assert_eq!(disk.length(), track.length());
+}
+
+/// If the program that read the disk did not get all of the data of a sector, this can contradict what an earlier one
+/// has there, and then hides the ID fields of later ones. Their places are still known from the earlier one.
+#[test]
+fn contradictory_sectors() {
+    let mut disk = track_in_sector();
+    // Sector 3 goes on over the next two, and the last one over the index hole into the first ones.
+    let ids = id_marks(&disk);
+    write_field(&mut disk, ids[3] - 12 * 16, 0xFE, &[0, 0, 3, 3]);
+    write_field(&mut disk, ids[16] - 12 * 16, 0xFE, &[0, 0, 16, 4]);
+    let mut image = disk.sectors();
+    for sector in [3, 16] {
+        image[sector].data.as_mut().unwrap().0.fill(0x4E);
+    }
+    // Sector 3 also has the ID field of the next one, but too late.
+    image[3].data.as_mut().unwrap().0[900..908]
+        .copy_from_slice(&[0xA1, 0xA1, 0xA1, 0xFE, 0, 0, 4, 1]);
+    let track = Track::new(Density::Mfm, &image);
+    assert_eq!(id_distances(&disk), id_distances(&track));
+    assert_eq!(disk.length(), track.length());
+    let (expected, read) = (disk.sectors(), track.sectors());
+    for sector in (1..16).filter(|&sector| sector != 3) {
+        assert_eq!(expected[sector], read[sector]);
+    }
+}
+
+/// The end of a sector that is longer than the track can be something else than the data of the disk. The sectors that
+/// should be there then follow the last one before it, with the usual gap, even if it has the ID field of one.
+#[test]
+fn contradictory_end() {
+    let disk = track_in_sector();
+    let mut image = disk.sectors();
+    let data = &mut image[0].data.as_mut().unwrap().0;
+    data[3000..].fill(0xE5);
+    data[5500..5508].copy_from_slice(&[0xA1, 0xA1, 0xA1, 0xFE, 0, 0, 16, 1]);
+    let track = Track::new(Density::Mfm, &image);
+    assert_eq!(id_distances(&disk)[1..], id_distances(&track)[1..]);
+    assert_eq!(disk.sectors()[1..], track.sectors()[1..]);
 }
 
 /// Several sectors of a disk can have the same ID. If an image only has one of them, with the next one in its data, the

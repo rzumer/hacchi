@@ -20,6 +20,11 @@ use super::{cells, crc, mark, Density, Id, Sector, TrackByte, TRACK_CELLS};
 use std::collections::HashSet;
 use std::ops::Range;
 
+/// The length of the longest tracks, in cells. Some disks have longer tracks, which hold more sectors. The firmware of
+/// the PC-8031-2W reads a byte in 115 clock periods (from 02FE to 0316), and a byte of an MFM track of the usual length
+/// passes in 128, so it can read tracks that are up to 128 / 115 times longer. The same limit is assumed in FM.
+const MAXIMUM_LENGTH: usize = TRACK_CELLS * 128 / 115;
+
 /// A cell of a track that is laid out.
 #[derive(Clone, Copy)]
 struct Cell {
@@ -29,6 +34,7 @@ struct Cell {
 }
 
 /// The format of a sector: its density, and the lengths of the gaps in bytes.
+#[derive(Clone, Copy)]
 struct Format {
     density: Density,
     /// The gap before the index address mark (Gap 4a).
@@ -125,10 +131,15 @@ impl Format {
 }
 
 /// A track on which sectors are laid out one after the other.
-struct Layout<'a> {
+struct Layout {
     /// The format of the last sector, or of the start of the track.
-    format: &'a Format,
+    format: Format,
     cells: Vec<Cell>,
+    /// The position and the cells of each field.
+    fields: Vec<(usize, Vec<Cell>)>,
+    /// Whether the sectors are taken to contradict each other. The data of a sector can then have replaced the ID field
+    /// of a later one in `cells`, so it is looked for in each of `fields`.
+    is_contradictory: bool,
     /// The end of the last address mark, after which the next sector is looked for.
     mark_end: usize,
     /// The end of the data that the sectors give, which a CRC made here follows.
@@ -140,10 +151,22 @@ struct Layout<'a> {
     gaps: Vec<(usize, usize, Vec<Cell>)>,
 }
 
-impl<'a> Layout<'a> {
-    fn new(format: &'a Format, start: Vec<Cell>) -> Self {
-        let data_end = start.len();
-        Self { format, cells: start, mark_end: 0, data_end, gap: 0, gaps: Vec::new() }
+impl Layout {
+    /// Returns a track that starts with the given fields, one over the other.
+    fn new(format: Format, start: &[Vec<Cell>], is_contradictory: bool) -> Self {
+        let mut layout = Self {
+            format,
+            cells: Vec::new(),
+            fields: Vec::new(),
+            is_contradictory,
+            mark_end: 0,
+            data_end: 0,
+            gap: 0,
+            gaps: Vec::new(),
+        };
+        start.iter().for_each(|field| layout.record(0, field));
+        layout.data_end = layout.cells.len();
+        layout
     }
 
     /// Adds a byte of a gap, which can be made longer by the given number of bytes.
@@ -156,16 +179,25 @@ impl<'a> Layout<'a> {
     /// Lays out a sector where the data of an earlier one has its ID field, or else after the last one. In FM, an ID
     /// field is shorter than the 8 bytes that are compared, so it is never found. A single known image has sectors that
     /// overlap in FM.
-    fn push(&mut self, format: &'a Format, sector: &Sector) {
+    fn push(&mut self, format: Format, sector: &Sector) {
         let byte_cells = format.density.byte_cells();
         let field = format.id_field(sector);
-        let id = match self.find(self.mark_end..self.cells.len(), &field, 8 * byte_cells) {
+        let id = match self.find(self.mark_end..MAXIMUM_LENGTH, &field, 8 * byte_cells) {
             Some(position) => {
                 // What follows the data of the earlier sector is not its CRC.
                 self.cells.truncate(self.data_end);
                 position
             }
             None => {
+                // A sector that goes on beyond the end of the track has all later ID fields in its data. If this one is
+                // not found, the rest of that data is assumed not to be from the disk, and the last sector is the one
+                // to follow.
+                if self.is_contradictory && self.cells.len() > MAXIMUM_LENGTH {
+                    let (start, last) = self.fields.last().unwrap();
+                    self.cells.truncate(start + last.len());
+                    self.data_end = self.cells.len();
+                    self.fields.clear();
+                }
                 // The µPD765A writes a byte of Gap 3 after the CRC of a sector (NEC, Application Note 8, p. 13), so
                 // there is always one.
                 if self.mark_end > 0 {
@@ -191,7 +223,7 @@ impl<'a> Layout<'a> {
         let mark = if sector.is_deleted { mark::DELETED_DATA } else { mark::DATA };
         let field = format.field(mark, data, known, *has_error);
         // The place of a data field varies by some cells, as it is written again after the disk is formatted.
-        let search = id_end..self.cells.len().min(id_end + 2 * gap.len());
+        let search = id_end..id_end + 2 * gap.len();
         let start = self.find(search, &field, 4 * byte_cells).unwrap_or(id_end + gap.len());
         let missing = start.saturating_sub(self.cells.len());
         self.cells.extend_from_slice(&gap[gap.len() - missing..]);
@@ -201,9 +233,9 @@ impl<'a> Layout<'a> {
     }
 
     /// Ends the track. If the last sectors go on over the index hole into the first one, the track ends there, and the
-    /// cells that they give after it are returned. The first ID field is assumed to be at the usual distance from the
-    /// index hole, which is `index_distance` cells.
-    fn finish(&mut self, first: Option<&Sector>, index_distance: usize) -> Option<Vec<Cell>> {
+    /// cells that each field has after it are returned. The first ID field is assumed to be at the usual distance from
+    /// the index hole, which is `index_distance` cells.
+    fn finish(&mut self, first: Option<&Sector>, index_distance: usize) -> Option<Vec<Vec<Cell>>> {
         let first = first.and_then(|first| {
             let field = Format::new(first.density).id_field(first);
             let length = 8 * first.density.byte_cells();
@@ -213,9 +245,12 @@ impl<'a> Layout<'a> {
         // track has no gap yet, and is shorter than a revolution.
         let first = first.filter(|_| !self.gaps.is_empty() || self.data_end > TRACK_CELLS);
         if let Some(position) = first {
-            self.cells.truncate(self.data_end);
             let end = position.saturating_sub(index_distance).max(self.mark_end);
-            return Some(self.cells.split_off(end));
+            self.cells.truncate(end);
+            let after_end = |(start, field): &(usize, Vec<Cell>)| {
+                field.iter().take(self.data_end - start).skip(end - start).copied().collect()
+            };
+            return Some(self.fields.iter().map(after_end).collect());
         }
         // The last gap takes the rest of the track.
         self.push_gap(0);
@@ -236,11 +271,12 @@ impl<'a> Layout<'a> {
         }
         let recorded = cells.len().min(field.len());
         self.cells.extend_from_slice(&field[recorded..]);
+        self.fields.push((start, field.to_vec()));
     }
 
     /// Returns the position of a field in the known cells of a range, of which the given number of cells is compared.
     /// The known cells are its data bits, or its clock bits if it starts an odd number of cells away from the sector
-    /// that gives them.
+    /// that gives them. The first position is the right one, as long sectors have the field again after a revolution.
     fn find(&self, range: Range<usize>, field: &[Cell], length: usize) -> Option<usize> {
         let bit = |bits: u64, bit: bool| bits << 1 | u64::from(bit);
         let start = field.get(..length)?;
@@ -249,64 +285,74 @@ impl<'a> Layout<'a> {
         });
         // The last even cells, and the last odd ones, each with whether they are known.
         let mask = u64::MAX >> (64 - length / 2);
-        let mut last = [(0, 0); 2];
-        let end = self.cells[range.clone()].iter().enumerate().position(|(index, cell)| {
-            let (cells, known) = last[index % 2];
-            last[index % 2] =
-                (bit(cells, cell.has_transition) & mask, bit(known, cell.is_known) & mask);
-            last[index % 2] == (data_bits, mask) || last[(index + 1) % 2] == (clock_bits, mask)
-        })?;
-        Some(range.start + end.checked_sub(start.len() - 1)?)
+        let find_in = |position: usize, cells: &[Cell]| {
+            let end = range.end.clamp(position, position + cells.len()) - position;
+            let cells = cells.get(range.start - position..end)?;
+            let mut last = [(0, 0); 2];
+            let end = cells.iter().enumerate().position(|(index, cell)| {
+                let (cells, known) = last[index % 2];
+                last[index % 2] =
+                    (bit(cells, cell.has_transition) & mask, bit(known, cell.is_known) & mask);
+                last[index % 2] == (data_bits, mask) || last[(index + 1) % 2] == (clock_bits, mask)
+            })?;
+            Some(range.start + end.checked_sub(start.len() - 1)?)
+        };
+        if self.is_contradictory {
+            self.fields.iter().filter_map(|(position, cells)| find_in(*position, cells)).min()
+        } else {
+            find_in(0, &self.cells)
+        }
     }
 }
 
-/// Returns the cells of a track with the given sectors, from the index hole on.
-pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
+/// Lays out a track with the given sectors.
+fn lay_out(density: Density, sectors: &[Sector], is_contradictory: bool) -> Layout {
     let [fm, mut mfm] = [Density::Fm, Density::Mfm].map(Format::new);
     // NEC only gives a gap for 5 sectors of 1024 bytes on disks of 3½ inch (p. 6-11). Of 13 recorded disks for the
     // PC-8801 with this format, 10 have the same one.
     if sectors.len() == 5 && sectors.iter().all(|sector| sector.id.n == 3) {
         mfm.data[3] = 116;
     }
-    let format_of = |density| if density == Density::Fm { &fm } else { &mfm };
-    // Some disks have longer tracks, which hold more sectors. The firmware of the PC-8031-2W reads a byte in 115 clock
-    // periods (from 02FE to 0316), and a byte of an MFM track of the usual length passes in 128, so it can read tracks
-    // that are up to 128 / 115 times longer. The same limit is assumed in FM.
-    let maximum_length = TRACK_CELLS * 128 / 115;
+    let format_of = |density| if density == Density::Fm { fm } else { mfm };
     let format = format_of(density);
     let start =
         [format.gap(format.index), format.address_mark(mark::INDEX), format.gap(format.first)];
     let usual_start = format.encode(None, &start.concat());
     let index_distance = usual_start.len();
-    let lay_out = |start: Vec<Cell>| {
-        let mut layout = Layout::new(format, start);
+    let pass = |start: &[Vec<Cell>]| {
+        let mut layout = Layout::new(format, start, is_contradictory);
         for sector in sectors {
             layout.push(format_of(sector.density), sector);
-            if layout.mark_end > maximum_length {
+            if layout.mark_end > MAXIMUM_LENGTH {
                 break;
             }
         }
         let start = layout.finish(sectors.first(), index_distance);
         (layout, start)
     };
-    let (mut layout, start) = lay_out(usual_start);
-    if let Some(start) = start.filter(|_| layout.cells.len() <= maximum_length) {
+    let (mut layout, start) = pass(&[usual_start]);
+    if let Some(start) = start.filter(|_| layout.cells.len() <= MAXIMUM_LENGTH) {
         // The first sectors are laid out again over what the last ones give after the index hole.
-        (layout, _) = lay_out(start);
+        (layout, _) = pass(&start);
     }
+    layout
+}
 
-    let Layout { mut cells, mut gaps, .. } = layout;
-    if cells.len() > maximum_length {
-        // An image can have the same sectors again, as the program that read the disk went on for more than a
-        // revolution.
-        let mut ids = HashSet::new();
-        let unique: Vec<_> =
-            sectors.iter().filter(|sector| ids.insert(sector.id)).cloned().collect();
-        if unique.len() < sectors.len() {
-            return self::cells(density, &unique);
-        }
-        // Otherwise, the track has its usual length, and the sectors that fit on it. One that is longer than a track is
-        // cut at its end, as it fits on none.
+/// Returns the cells of a track with the given sectors, from the index hole on.
+pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
+    // An image can have the same sectors again, as the program that read the disk went on for more than a revolution.
+    // Its sectors can also contradict each other, as this program did not get all of their data from the disk. Either
+    // is only assumed if the sectors do not fit on a track otherwise.
+    let mut ids = HashSet::new();
+    let unique: Vec<_> = sectors.iter().filter(|sector| ids.insert(sector.id)).cloned().collect();
+    let Layout { mut cells, mut gaps, .. } = [(sectors, false), (&unique, false), (sectors, true)]
+        .into_iter()
+        .map(|(sectors, is_contradictory)| lay_out(density, sectors, is_contradictory))
+        .find(|layout| layout.cells.len() <= MAXIMUM_LENGTH)
+        .unwrap_or_else(|| lay_out(density, &unique, false));
+    if cells.len() > MAXIMUM_LENGTH {
+        // If they still do not fit, the track has its usual length, and the sectors that fit on it. One that is longer
+        // than a track is cut at its end, as it fits on none.
         let is_inside = |gap: &(usize, usize, Vec<Cell>)| gap.0 <= TRACK_CELLS;
         let next = gaps.iter().find(|gap| !is_inside(gap)).map_or(cells.len(), |gap| gap.0);
         gaps.retain(is_inside);
