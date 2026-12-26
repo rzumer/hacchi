@@ -383,7 +383,7 @@ impl App {
             self.emulator.machine.iter_mut().for_each(Machine::pause);
             return;
         }
-        let mut keys = self.keyboard.positions();
+        let mut keys = self.keyboard.next_positions();
         keys.extend(self.keycaps.pressed());
         let is_updated = self.emulator.run(&keys);
         if is_updated.is_some() {

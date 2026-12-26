@@ -151,6 +151,8 @@ pub struct HostKeyboard {
     pressed: Vec<KeyCode>,
     /// Whether the KANA key is down. It stays in this position until it is pressed again.
     pub is_kana_locked: bool,
+    /// The keys of the machine that were pressed during the last frame.
+    last_positions: Vec<Position>,
     /// The keys of the host that the user has bound to another key of the PC-8001 than the default one, or to none.
     bindings: BTreeMap<KeyCode, Option<Binding>>,
     /// Whether the next key that is pressed is kept for the interface, which is how the user chooses a key to bind.
@@ -293,6 +295,18 @@ impl HostKeyboard {
         positions.extend(self.is_kana_locked.then_some(Keyboard::KANA));
         positions
     }
+
+    /// Returns the keys to press during the next frame. BASIC reads SHIFT before the other keys, so it could read a key
+    /// without the change of SHIFT that a key of the host makes along with it. Such a key follows a frame later.
+    pub fn next_positions(&mut self) -> Vec<Position> {
+        let mut positions = self.positions();
+        let is_shifted = |positions: &[Position]| positions.contains(&Keyboard::SHIFT);
+        if is_shifted(&positions) != is_shifted(&self.last_positions) {
+            positions.retain(|key| *key == Keyboard::SHIFT || self.last_positions.contains(key));
+        }
+        self.last_positions.clone_from(&positions);
+        positions
+    }
 }
 
 #[cfg(test)]
@@ -339,6 +353,24 @@ mod tests {
 
         host.set_connected(false);
         assert!(host.positions().is_empty());
+    }
+
+    /// A key that presses or releases SHIFT along with another key only presses that one in the next frame.
+    #[test]
+    fn delay_after_shift() {
+        let mut host = HostKeyboard::default();
+        for (key, is_pressed, expected) in [
+            (KeyCode::ArrowDown, true, [&[Keyboard::SHIFT][..], &[(8, 1), Keyboard::SHIFT]]),
+            (KeyCode::ArrowDown, false, [&[], &[]]),
+            (KeyCode::ShiftLeft, true, [&[Keyboard::SHIFT], &[Keyboard::SHIFT]]),
+            (KeyCode::ArrowDown, true, [&[], &[(8, 1)]]),
+            (KeyCode::KeyA, true, [&[(8, 1), (2, 1)], &[(8, 1), (2, 1)]]),
+        ] {
+            host.set_key(key, is_pressed);
+            for expected in expected {
+                assert_eq!(expected, host.next_positions(), "{key:?}, {is_pressed}");
+            }
+        }
     }
 
     /// The PC-8001 has no TAB key, so it is left to the interface there.
