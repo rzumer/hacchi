@@ -134,6 +134,8 @@ pub struct Server {
     listed_names: Vec<String>,
     /// The bytes of the block that is being received.
     input: Vec<u8>,
+    /// Whether the last block had no error, and only control characters have followed it.
+    is_synchronized: bool,
     /// What remains to be sent: blocks, then EOT. The first one is removed when the PC-8001 acknowledges it.
     output: VecDeque<Vec<u8>>,
     /// The file that is being received.
@@ -155,6 +157,7 @@ impl Server {
             folder,
             listed_names: Vec::new(),
             input: Vec::new(),
+            is_synchronized: false,
             output: VecDeque::new(),
             upload: None,
         }
@@ -171,7 +174,8 @@ impl Server {
         }
         let block = std::mem::take(&mut self.input);
         let (number, data) = (block[1], &block[3..BLOCK_LENGTH - 1]);
-        if block[2] != !number || block[BLOCK_LENGTH - 1] != checksum(data) {
+        self.is_synchronized = block[2] == !number && block[BLOCK_LENGTH - 1] == checksum(data);
+        if !self.is_synchronized {
             return vec![NAK];
         }
         vec![self.receive_block(number, data)]
@@ -183,12 +187,16 @@ impl Server {
             ACK => {
                 self.output.pop_front();
             }
-            EOT => return self.end_upload().into_iter().collect(),
+            // If the last block was wrong, this is a byte of data from the rest of it.
+            EOT if self.is_synchronized => return self.end_upload().into_iter().collect(),
             CAN => {
                 self.output.clear();
                 self.upload = None;
             }
-            _ => return Vec::new(),
+            _ => {
+                self.is_synchronized = false;
+                return Vec::new();
+            }
         }
         self.output.front().cloned().unwrap_or_default()
     }
@@ -547,6 +555,22 @@ mod tests {
         let block = send(&mut server, &[ACK]);
         assert_eq!(block, send(&mut server, &[NAK]));
         assert_ne!(block, send(&mut server, &[ACK]));
+    }
+
+    /// The data of a block that lacks a byte cannot end the file.
+    #[test]
+    fn missing_byte() {
+        let (mut server, folder) = server(&[("file", b"old")]);
+        assert_eq!("+", request(&mut server, "Rfile"));
+        assert_eq!(vec![ACK], send(&mut server, &block(1, &[1; DATA_LENGTH])));
+        let block = block(2, &[EOT, END_MARK]);
+        assert!(send(&mut server, &block[1..]).is_empty());
+        // Without its last byte, the block takes the first one of the next block, the rest of which is ignored.
+        let blocks = [&block[..BLOCK_LENGTH - 1], &block].concat();
+        assert_eq!(vec![NAK], send(&mut server, &blocks));
+        assert_eq!(b"old"[..], fs::read(folder.path().join("file")).unwrap());
+        assert_eq!(vec![ACK, ACK], send(&mut server, &[&block[..], &[EOT]].concat()));
+        assert_eq!(DATA_LENGTH + 1, fs::read(folder.path().join("file")).unwrap().len());
     }
 
     /// A cancelled transfer leaves no file, and a request can follow it.
