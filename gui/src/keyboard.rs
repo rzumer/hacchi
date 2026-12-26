@@ -151,7 +151,7 @@ pub struct HostKeyboard {
     /// Whether the keyboard is connected to the machine, as opposed to the interface. [`Self::set_connected`] changes
     /// it.
     pub is_connected: bool,
-    /// Whether the machine has a TAB key, as the PC-8001mkII does.
+    /// Whether the machine has a TAB key, as the PC-8001mkII and the PC-8001mkIISR do.
     pub has_tab: bool,
     /// The keys of the host that are pressed and stand for one of the machine, except for KANA.
     pressed: Vec<KeyCode>,
