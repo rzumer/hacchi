@@ -23,6 +23,7 @@ mod ram_card;
 
 use crate::cpu::io::Outputs;
 use crate::ppi::Access;
+use std::ops::RangeInclusive;
 
 pub(super) use disk_port::DiskPort;
 pub use ieee488::Ieee488Switches;
@@ -82,10 +83,10 @@ pub struct BusOutputs {
 }
 
 impl BusOutputs {
-    /// Returns the access of the CPU to an 8255 whose four ports start at the given address.
-    fn ppi_access(&self, first_port: u8) -> Access {
+    /// Returns the access of the CPU to a chip at the given ports.
+    pub(super) fn access(&self, ports: RangeInclusive<u8>) -> Access {
         let port = self.cpu.port();
-        let is_selected = port & 0xFC == first_port;
+        let is_selected = ports.contains(&port);
         Access {
             address: port,
             data: self.cpu.data,

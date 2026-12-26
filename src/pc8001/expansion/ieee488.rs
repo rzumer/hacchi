@@ -89,7 +89,7 @@ impl Ieee488 {
             self.ppi.reset();
             self.enabled = 0;
         }
-        self.ppi.follow_bus(bus.ppi_access(0xD0), previous.ppi_access(0xD0));
+        self.ppi.follow_bus(bus.access(0xD0..=0xD3), previous.access(0xD0..=0xD3));
         if let Some((port, data)) = bus.cpu.ended_io_write(&previous.cpu) {
             match port & 0xFE {
                 0xDC => self.is_holding_nrfd = false,

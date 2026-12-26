@@ -11,9 +11,10 @@ use crate::clock::Domain;
 use crate::disk_unit::Pc8031;
 use crate::pc8001::clock::CPU_EDGE;
 use crate::ppi::{Port, I8255};
+use std::ops::RangeInclusive;
 
-/// The first of the four ports of the 8255. It is selected when A2-A7 are high (see [`super::pc8033`]).
-const PORTS: u8 = 0xFC;
+/// The ports of the 8255. It is selected when A2-A7 are high (see [`super::pc8033`]).
+const PORTS: RangeInclusive<u8> = 0xFC..=0xFF;
 
 /// The 8255 of the port, with the disk unit on its cable, if any.
 ///
@@ -59,8 +60,8 @@ impl DiskPort {
             self.ppi.reset();
         }
 
-        let access = bus.ppi_access(PORTS);
-        self.ppi.follow_bus(access, previous.ppi_access(PORTS));
+        let access = bus.access(PORTS);
+        self.ppi.follow_bus(access, previous.access(PORTS));
 
         // The disk unit goes through the edges of its own clock up to this one before it sees the changes of the 8255.
         self.elapse();
