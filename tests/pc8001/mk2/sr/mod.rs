@@ -3,6 +3,7 @@
 mod alu;
 mod display;
 mod n80sr_basic;
+mod sound;
 
 use super::count_interrupts;
 use super::graphics::{count_loops, display_without_text};
@@ -133,10 +134,10 @@ fn switches(basic: Mk2SrBasic, expected: u8) {
     assert_eq!(expected, run(&mut machine));
 }
 
-/// Ports 30, 40, 50 and 51 are not repeated at the addresses that follow them.
+/// Ports 30, 40, 50 and 51 are not repeated at the addresses that follow them, and neither are those of the YM2203.
 #[test]
 fn unrepeated_ports() {
-    for port in [0x31, 0x32, 0x34, 0x3E, 0x41, 0x4F, 0x52, 0x57] {
+    for port in [0x31, 0x32, 0x34, 0x3E, 0x41, 0x46, 0x47, 0x4F, 0x52, 0x57] {
         assert_eq!(0xFF, run(&mut mk2sr(&[0xDB, port, HALT])), "port {port:02X}");
     }
     // Bit 3 of port 30 starts the motor of the tape.

@@ -136,6 +136,8 @@ mod interrupt_mask {
 mod level {
     pub const SERIAL: u8 = 0;
     pub const VERTICAL_RETRACE: u8 = 1;
+    /// That of the YM2203 of a PC-8001mkIISR.
+    pub const SOUND: u8 = 4;
 }
 
 /// The version of BASIC that the machine starts with, which DIP switch 8 selects (UM appendix 3).
@@ -220,8 +222,10 @@ pub(super) struct Mk2 {
     can_stop_cpu: bool,
     interrupts: InterruptController,
     was_vertical_retrace: bool,
-    /// The flip-flop that holds the interrupt of the vertical retrace until it is acknowledged.
+    /// The flip-flops that hold the interrupts of the vertical retrace and of the YM2203 of a PC-8001mkIISR until they
+    /// are acknowledged.
     is_retrace_requesting: bool,
+    is_sound_requesting: bool,
     pub disk_port: DiskPort,
     ram_cards: RamCards,
     pub kanji_rom: KanjiRom,
@@ -251,6 +255,7 @@ impl Mk2 {
             interrupts: InterruptController::new(1, 2),
             was_vertical_retrace: false,
             is_retrace_requesting: false,
+            is_sound_requesting: false,
             disk_port: DiskPort::default(),
             ram_cards: RamCards::new(ram_cards),
             kanji_rom: KanjiRom::default(),
@@ -286,6 +291,7 @@ impl Mk2 {
         }
         if let Some(sr) = &mut self.sr {
             sr.write_port(address, data);
+            self.is_sound_requesting |= sr.sound.update_interrupt(sr.is_sound_masked());
         }
         if let Some(display) = &mut self.graphics.sr {
             display.write_port(address, data);
@@ -379,9 +385,19 @@ impl Mk2 {
         }
     }
 
-    /// Updates the circuits after an edge of the CPU clock, given the state of the bus after it and after the previous
-    /// one, and the outputs of the CRT controller and of the USART that request interrupts. Returns the signals that
-    /// they drive.
+    /// Updates the YM2203 of a PC-8001mkIISR after an edge of the CPU clock, given the number of clock cycles that have
+    /// elapsed, and the state of the bus after this edge and after the previous one.
+    pub fn update_sound(&mut self, time: u64, bus: &BusOutputs, previous: &BusOutputs) {
+        if let Some(sr) = &mut self.sr {
+            if sr.sound.clock_edge(time, bus, previous, sr.is_sound_masked()) {
+                self.is_sound_requesting = true;
+            }
+        }
+    }
+
+    /// Updates the other circuits after an edge of the CPU clock, given the state of the bus after it and after the
+    /// previous one, and the outputs of the CRT controller and of the USART that request interrupts. Returns the
+    /// signals that they drive.
     pub fn clock_edge(
         &mut self,
         bus: &BusOutputs,
@@ -395,6 +411,7 @@ impl Mk2 {
             self.interrupt_mask = 0;
             self.plane = None;
             self.can_stop_cpu = false;
+            self.is_sound_requesting = false;
             if let Some(sr) = &mut self.sr {
                 sr.reset();
             }
@@ -426,10 +443,14 @@ impl Mk2 {
         self.is_retrace_requesting &= is_retrace_enabled;
         self.was_vertical_retrace = is_vertical_retrace;
         let levels = u8::from(is_serial_enabled && rxrdy) << level::SERIAL
-            | u8::from(self.is_retrace_requesting) << level::VERTICAL_RETRACE;
+            | u8::from(self.is_retrace_requesting) << level::VERTICAL_RETRACE
+            | u8::from(self.is_sound_requesting) << level::SOUND;
         let (vector, int) = self.interrupts.clock_edge(bus, previous, levels);
         if vector == Some(level::VERTICAL_RETRACE << 1) {
             self.is_retrace_requesting = false;
+        }
+        if vector == Some(level::SOUND << 1) {
+            self.is_sound_requesting = false;
         }
 
         BusInputs {

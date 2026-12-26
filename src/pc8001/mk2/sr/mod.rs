@@ -1,6 +1,7 @@
 //! The circuits that the PC-8001mkIISR has in addition to those of the PC-8001mkII: the ROM of N80SR-BASIC, two more
 //! planes of graphics RAM with other graphics modes (see [`display`]) and a circuit that writes to several planes at
-//! once (see [`alu`]), and a high speed mode, where the CPU can use this RAM while it is displayed.
+//! once (see [`alu`]), a high speed mode, where the CPU can use this RAM while it is displayed, and a YM2203 (see
+//! [`sound`]).
 //!
 //! No schematic of the whole machine was found. Its behavior comes from these sources:
 //! - ROM: the ROMs of the machine. The addresses are those of N80SR-BASIC 1.0 unless noted.
@@ -61,8 +62,7 @@
 //!   keyboard (I/O, September 1986, pp. 164 and 165).
 //!
 //! The following is not emulated:
-//! - The YM2203 at ports 44 and 45. Its status always reads as 0, as N80SR-BASIC would otherwise give up its
-//!   initialization with an error (ROM 5D5F).
+//! - The sound of the YM2203.
 //! - Port 0A, where N80SR-BASIC reads TAB, HELP and other keys that the keyboard of the PC-8001 does not have (ROM
 //!   0891). They always read as released.
 //! - The second level of the kanji ROM.
@@ -87,6 +87,7 @@
 
 mod alu;
 mod display;
+mod sound;
 
 use super::super::board::FLOATING_BUS;
 use super::super::expansion::RamCard;
@@ -94,6 +95,7 @@ use super::super::ROM_SIZE;
 use crate::cpu::io::Outputs;
 use alu::Alu;
 pub use display::Display;
+use sound::Sound;
 
 /// The size of the ROM of N80SR-BASIC: 32 KB at 0000-7FFF, then the 8 KB of its graphics routines.
 pub const N80SR_ROM_SIZE: usize = 5 * ROM_SIZE;
@@ -107,8 +109,6 @@ const GRAPHICS_WAIT_STATES: u8 = 2;
 /// The ports of the circuits.
 mod port {
     pub const MODE: u8 = 0x33;
-    /// The status of the YM2203, for reads.
-    pub const SOUND_STATUS: u8 = 0x44;
     /// The selected plane, for reads.
     pub const GRAPHICS_RAM: u8 = 0x5C;
     pub const ROM: u8 = 0x71;
@@ -116,6 +116,7 @@ mod port {
 
 /// The signals controlled by port 33.
 mod mode {
+    pub const SOUND_MASK: u8 = 1 << 1;
     pub const SECOND_PAGE_IN_FRONT: u8 = 1 << 2;
     pub const GRAPHICS_IN_FRONT: u8 = 1 << 3;
     pub const HIRAGANA: u8 = 1 << 4;
@@ -176,6 +177,7 @@ pub struct Sr {
     /// Whether bit 0 of port 71 selects the ROM with the graphics routines, for which it is 0.
     is_graphics_rom_selected: bool,
     pub alu: Alu,
+    pub sound: Sound,
     /// The number of WAIT states that the CPU was asked for since the access to memory began.
     wait_states: u8,
 }
@@ -189,6 +191,7 @@ impl Sr {
             mode: 0,
             is_graphics_rom_selected: false,
             alu: Alu::default(),
+            sound: Sound::default(),
             wait_states: 0,
         }
     }
@@ -212,10 +215,10 @@ impl Sr {
     pub fn read_port(&self, address: u8, plane: Option<usize>) -> Option<u8> {
         match address {
             port::MODE => Some(self.mode),
-            port::SOUND_STATUS => Some(0),
             port::GRAPHICS_RAM => Some(0b1111_1000 | plane.map_or(0, |plane| 1 << plane)),
             port::ROM => Some(0b1111_1110 | u8::from(!self.is_graphics_rom_selected)),
-            _ => None,
+            // The chip only gives a value while the CPU reads it.
+            _ => self.sound.chip.read(),
         }
     }
 
@@ -240,6 +243,10 @@ impl Sr {
 
     pub fn has_hiragana(&self) -> bool {
         self.mode & mode::HIRAGANA != 0
+    }
+
+    pub fn is_sound_masked(&self) -> bool {
+        self.mode & mode::SOUND_MASK != 0
     }
 
     /// Updates the circuit that requests WAIT states, on a rising edge of the CPU clock, given the outputs that the CPU

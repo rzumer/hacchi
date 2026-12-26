@@ -356,6 +356,7 @@ impl Board {
         self.bus_inputs = if let Some(expansion) = &mut self.expansion {
             expansion.clock_edge(&self.bus_outputs, &previous)
         } else if let Some(mk2) = &mut self.mk2 {
+            mk2.update_sound(self.elapsed_edges / 2, &self.bus_outputs, &previous);
             let (vrtc, rxrdy) = (self.crtc.outputs().vrtc, self.serial.usart.rxrdy());
             mk2.clock_edge(&self.bus_outputs, &previous, vrtc, rxrdy)
         } else {

@@ -425,7 +425,7 @@ pub fn interrupt_counter(setup: &[u8], vector: u8, mask: u8, status: u8) -> (Vec
 
 /// Returns a program that sets interrupt mode 2, with its vector table at C000, then runs the given instructions. The
 /// interrupt with the given vector runs the given handler.
-fn program_with_handler(instructions: &[u8], vector: u8, handler: &[u8]) -> Vec<u8> {
+pub fn program_with_handler(instructions: &[u8], vector: u8, handler: &[u8]) -> Vec<u8> {
     const HANDLER: u8 = 0x40;
     #[rustfmt::skip]
     let mut program = vec![
