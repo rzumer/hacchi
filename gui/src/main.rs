@@ -165,8 +165,8 @@ fn settings_path() -> Option<PathBuf> {
     Some(directory.join("settings.ron"))
 }
 
-/// Runs the emulator. ROM images, tapes, disks and a state can be given as arguments, and replace those that were last
-/// open.
+/// Runs the emulator. ROM images, tapes, disks, and a state or a snapshot can be given as arguments. ROM images and
+/// disks replace those that were last open.
 fn main() -> Result<(), EventLoopError> {
     let settings_path = settings_path();
     // The paths are saved, and the program can be launched from another directory the next time.

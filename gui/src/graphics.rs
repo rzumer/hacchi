@@ -1,4 +1,4 @@
-//! The graphics API that draws the windows, which the user calls the renderer.
+//! The choice of the renderer, which is the graphics API that draws the windows.
 
 use egui::Ui;
 use egui_wgpu::{NativeAdapterSelectorMethod, RenderState};

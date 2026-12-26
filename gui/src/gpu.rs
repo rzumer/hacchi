@@ -61,8 +61,8 @@ impl Program {
         Self { pipeline, uniforms }
     }
 
-    /// Gives the shader its uniforms, and returns what binds them and the resources that are given, in the order of
-    /// their numbers in the shader.
+    /// Writes the uniforms of the shader, and returns the bindings of these and of the given resources, in the order of
+    /// their numbers in the shader. All draws of a submission use the uniforms that were written last.
     pub fn bind(
         &self,
         device: &wgpu::Device,

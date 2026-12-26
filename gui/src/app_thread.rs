@@ -2,15 +2,15 @@
 //!
 //! - The main thread opens the windows and the file dialogs, receives the events of the host, and draws the windows on
 //!   the screen. This is the work of [`crate::window_manager`].
-//! - The thread of the application runs the emulated PC-8001 with its peripherals. It also prepares the contents of the
-//!   windows, such as their menus and settings, and applies what the user does in them. This is the work of [`App`].
+//! - The thread of the application runs the machine with its peripherals. It also prepares the contents of the windows,
+//!   such as their menus and settings, and applies what the user does in them. This is the work of [`App`].
 //!
-//! Opening a window can stop the main thread for several frames of the PC-8001, which keeps running in the meantime.
+//! Opening a window can stop the main thread for several frames of the machine, which keeps running in the other one.
 //! The contents of the windows are not prepared in the main thread, because they read and change the state of the
-//! PC-8001 directly, and the CPU cannot be shared between threads as it uses `Rc`.
+//! machine directly, and the CPU cannot be shared between threads as it uses `Rc`.
 //!
 //! The main thread calls the application for the contents of the windows and for keyboard events, and waits for the
-//! result. The PC-8001 runs between these calls.
+//! result. The machine runs between these calls.
 
 use crate::app::App;
 use std::sync::mpsc::{self, Sender};
@@ -33,8 +33,8 @@ impl AppThread {
     /// Starts the thread, with the application that the given function returns. It runs until the program ends.
     pub fn new(create: impl FnOnce() -> App + Send + 'static) -> Self {
         let (sender, messages) = mpsc::channel();
-        // Another thread waits for the time of the next update. Waiting for a message until then is not precise enough,
-        // as it can last for 16 ms more on Windows.
+        // Another thread sleeps until the time of the next update, which Rust does with a high-resolution timer on
+        // Windows. Waiting for a message until then can last for 16 ms more.
         let (update_times, times) = mpsc::channel::<Instant>();
         let updates = sender.clone();
         thread::spawn(move || {
@@ -65,7 +65,7 @@ impl AppThread {
         Self(sender)
     }
 
-    /// Calls a function in the thread of the application, and returns what it does.
+    /// Calls a function in the thread of the application, and returns its result.
     ///
     /// # Panics
     ///

@@ -176,9 +176,9 @@ pub struct WindowManager {
 }
 
 impl WindowManager {
-    /// The time between two checks of the display of the main window, on which the user can turn HDR on and off or change
-    /// the brightness of the windows in SDR at any time. Windows only reports this to programs that use the Windows
-    /// Runtime (`DisplayInformation.AdvancedColorInfoChanged`), and a check takes less than 0.1 ms on average.
+    /// The time between two checks of the display of the main window, on which the user can turn HDR on and off or
+    /// change the brightness of the windows in SDR at any time. Windows only reports this to programs that use the
+    /// Windows Runtime (`DisplayInformation.AdvancedColorInfoChanged`), and a check takes less than 0.1 ms on average.
     const DISPLAY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
     /// Opens the main window with the size and the position that it last had, and the files that are given.
@@ -269,7 +269,8 @@ impl WindowManager {
         let index = self.windows.iter().position(|window| window.window.id() == id);
         let Some(index) = index else { return };
         let window = &mut self.windows[index];
-        // egui does not distinguish the numeric keypad from the other digits, nor both SHIFT keys from each other.
+        // The keyboard of the machine needs the events of winit, as egui takes the digits of the numeric keypad for
+        // those of the main keys, and ignores some keys, such as KANA.
         if matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_)) {
             let event = event.clone();
             if self.app.call(move |app| app.keyboard.process_event(&event)) {
@@ -306,7 +307,7 @@ impl WindowManager {
             },
             WindowEvent::Occluded(is_occluded) => window.info.occluded = Some(*is_occluded),
             WindowEvent::Resized(_) => {
-                // The size in the event can be outdated. It is 0 for a window of Windows that is minimized.
+                // The size in the event can be outdated. That of a minimized window is 0 on Windows.
                 let size = window.window.inner_size();
                 let sides = (NonZeroU32::new(size.width), NonZeroU32::new(size.height));
                 if let (Some(width), Some(height)) = sides {
@@ -494,7 +495,7 @@ impl WindowManager {
             (window.kind, window.take_input(&context))
         };
         let inputs: Vec<_> = indices.iter().map(take_input).collect();
-        // A single call prepares the contents of all windows, since any call can have to wait for a frame of the
+        // A single call prepares the contents of all windows, since each call may have to wait for a frame of the
         // machine.
         let make_contents = {
             let context = context.clone();
@@ -644,7 +645,7 @@ fn extend_full_screen(window: &Window, size: PhysicalSize<u32>) {
     }
 }
 
-/// Runs the timers that are due. Windows only does so once no window has to be drawn, which is always the case while the
+/// Runs the timers that are due. Windows only does so once no window has to be drawn, which never happens while the
 /// machine runs, and scrolling with a touchpad depends on one of them.
 #[cfg(windows)]
 fn dispatch_timers() {
