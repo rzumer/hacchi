@@ -309,6 +309,12 @@ fn status_register() {
     assert_eq!(vec![0x10, 0x10, 0x10, 0x90], log(&mut system, 0x04));
     assert_eq!(vec![0x10, 0x10, 0x10, 0x10, 0x50, 0xD0], log(&mut system, 0x00));
     system.result();
+    // Recalibrate, which still shows CB at the end. The bit of the drive only follows after 20 µs (microcode), so that
+    // the last value is 90 in the log. This is left out.
+    assert_eq!(vec![0x10, 0x10, 0x10, 0x90], log(&mut system, 0x07));
+    assert_eq!(vec![0x10, 0x10, 0x91], log(&mut system, 0x00));
+    system.run_until(0.0001, |system| system.fdc.status() == 0x81);
+    assert_eq!(vec![0x20, 0], system.sense_interrupt());
 
     // Sense Interrupt Status and an invalid command, during a seek.
     system.command(&[0x0F, 0x00, 1]);
@@ -366,7 +372,8 @@ fn slow_seek_command() {
         system.run_until(0.1, |system| system.drives.0[0].cylinder() == cylinder);
         (system.clocks - start) as f64 / 8192.0
     };
-    assert!(step(1) < 0.01);
+    // The seek begins 44 µs after RQM.
+    assert!(step(1) < 0.03);
     let interval = step(2);
     assert!((12.4..12.5).contains(&interval), "{interval} cycles");
 }
