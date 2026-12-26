@@ -129,8 +129,9 @@ impl AppWindow {
         let primitives = context.tessellate(output.shapes, scale);
         if let Some(surface) = &mut self.hdr_surface {
             if !surface.paint(&self.window, scale, primitives, textures) {
-                // The next check of the display creates it again.
-                self.hdr_surface = None;
+                // If the display is still in HDR, its next check creates the surface again.
+                self.leave_hdr(painter);
+                self.window.request_redraw();
             }
         } else {
             painter.paint_and_update_textures(
@@ -144,6 +145,13 @@ impl AppWindow {
             );
         }
         output.viewport_output.into_iter().map(|(id, output)| (id, output.commands)).collect()
+    }
+
+    /// Replaces the surface in HDR with one in SDR, since a window can only have one.
+    fn leave_hdr(&mut self, painter: &mut Painter) {
+        self.hdr_surface = None;
+        let surface = painter.set_window(self.id, Some(self.window.clone()));
+        pollster::block_on(surface).expect("the window had this surface before");
     }
 }
 
@@ -159,7 +167,8 @@ pub struct WindowManager {
     next_frame: Option<Instant>,
     /// The position and the size that the main window was last saved with.
     placement: Option<WindowSettings>,
-    /// When to check the display of the main window again, or `None` if the graphics card cannot draw in HDR.
+    /// When to check the display of the main window again, or `None` if the host is not Windows, the only one where HDR
+    /// is supported.
     next_display_check: Option<Instant>,
 }
 
@@ -229,10 +238,6 @@ impl WindowManager {
         let main = AppWindow::new(event_loop, &proxy, &mut graphics, None, window)?;
 
         let state = graphics.painter.render_state();
-        let supports_hdr = cfg!(windows)
-            && state
-                .as_ref()
-                .is_some_and(|state| HdrSurface::is_supported(state, main.window.clone()));
         let app = AppThread::new({
             let context = graphics.context.clone();
             move || App::new(&context, state.as_ref(), settings, Audio::new(), files)
@@ -244,11 +249,9 @@ impl WindowManager {
             proxy,
             next_frame: None,
             placement,
-            next_display_check: supports_hdr.then(Instant::now),
+            next_display_check: cfg!(windows).then(Instant::now),
         };
-        if supports_hdr {
-            manager.check_display();
-        }
+        manager.check_display();
         manager.draw(event_loop);
         let main = &manager.windows[0].window;
         if let Some(placement) = &placement {
@@ -392,17 +395,15 @@ impl WindowManager {
             (Some(white), Some(surface)) if surface.white == white => return,
             (Some(white), Some(surface)) => surface.white = white,
             (Some(white), None) => {
+                let state = painter.render_state().expect("the window has a surface");
+                if !HdrSurface::is_supported(&state, main.window.clone()) {
+                    return;
+                }
                 // A window can only have one surface.
                 painter.gc_viewports(&others.iter().map(|window| window.id).collect());
-                let state = painter.render_state().expect("the window has been drawn");
-                let surface = HdrSurface::new(state, main.window.clone(), white);
-                main.hdr_surface = Some(surface);
+                main.hdr_surface = Some(HdrSurface::new(state, main.window.clone(), white));
             }
-            (None, Some(_)) => {
-                main.hdr_surface = None;
-                let surface = painter.set_window(main.id, Some(main.window.clone()));
-                pollster::block_on(surface).expect("the window had this surface before");
-            }
+            (None, Some(_)) => main.leave_hdr(painter),
         }
         self.next_frame = Some(Instant::now());
     }
