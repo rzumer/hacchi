@@ -1,5 +1,6 @@
 //! The ROM images of the machine, which have to be provided by the user.
 
+use crate::settings::Model;
 use hacchi::disk_unit;
 use hacchi::pc8001::{
     self, Expansion, CHARACTER_ROM_SIZE, KANJI_ROM_SIZE, PC8011_PROM_AREA_SIZE, PROM_SIZE,
@@ -96,11 +97,11 @@ impl Kind {
         }
     }
 
-    /// Returns whether the PC-8001mkII or the PC-8001 can use an image of this kind.
-    pub fn is_for(self, is_mk2: bool) -> bool {
+    /// Returns whether a model can use an image of this kind.
+    pub fn is_for(self, model: Model) -> bool {
         match self {
-            Self::N80Basic | Self::KanjiRom => is_mk2,
-            Self::NBasic | Self::Pc8011Proms | Self::Pc8012Prom => !is_mk2,
+            Self::NBasic | Self::Pc8011Proms | Self::Pc8012Prom => model == Model::Pc8001,
+            Self::N80Basic | Self::KanjiRom => model != Model::Pc8001,
             Self::Characters | Self::ExpansionRom | Self::DiskUnit => true,
         }
     }
