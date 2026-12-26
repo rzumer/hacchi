@@ -337,6 +337,32 @@ fn vertical_retrace_interrupt() {
     assert!(machine.is_vertical_retrace());
 }
 
+/// The interrupt of the vertical retrace is taken if port E6 disables it after its beginning, when the controller has
+/// already latched the request, but not if this port only enables it then.
+#[test_case(0b010, 0b000, 1; "disabled")]
+#[test_case(0b000, 0b010, 0; "enabled")]
+fn interrupt_mask_during_retrace(before: u8, after: u8, expected: u8) {
+    let mut setup = display_program(FORMAT_25_ROWS);
+    setup.extend([out(0xE4, 0xFF), out(0xE6, before)].concat());
+    #[rustfmt::skip]
+    setup.extend([
+        0xDB, 0x40, 0xE6, 0x20, // IN A, (0x40); AND 0x20
+        0x20, 0xFA,             // JR NZ, -6
+        0xDB, 0x40, 0xE6, 0x20, // IN A, (0x40); AND 0x20
+        0x28, 0xFA,             // JR Z, -6
+    ]);
+    let (program, idle) = interrupt_counter(&setup, 0x02, after, 0xFF);
+    let mut machine = mk2(&program);
+    while machine.cpu().registers[RegisterPairType::PC] != idle {
+        machine.step();
+    }
+    for _ in 0..50 {
+        machine.step();
+    }
+    assert!(machine.is_vertical_retrace());
+    assert_eq!(expected, machine.peek(0xC100));
+}
+
 /// The calendar goes on from the time that it is given. Its battery keeps it out of the test mode, which it would
 /// otherwise be in until a program ends it, and where its fields count faster.
 #[test]
