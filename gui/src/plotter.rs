@@ -94,15 +94,16 @@ impl PlotterWindow {
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(row_size, layout, |ui| {
             let (lamp, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+            // The lamp has the same color, and the keys the same places and symbols, as in a photograph of the plotter
+            // (m&p COMPUTER 6, September 1980, p. 43).
             let color = if plotter.is_alarm_lit() {
-                Color32::from_rgb(250, 60, 50)
+                Color32::from_rgb(255, 180, 50)
             } else {
-                Color32::from_rgb(70, 20, 20)
+                Color32::from_rgb(75, 52, 16)
             };
             ui.painter().circle_filled(lamp.center(), 4.0, color);
             ui.label("ALARM");
             ui.separator();
-            // The keys have the same places and symbols as on the plotter.
             let (keys, _) = ui.allocate_exact_size(KEYS_SIZE, egui::Sense::hover());
             for (key, label, direction, start, end) in [
                 (PositionKey::Left, "Left", Vec2::LEFT, vec2(0.0, 0.0), vec2(0.25, 1.0)),
