@@ -705,6 +705,9 @@ impl Emulator {
         // The speakers keep what they have played, and the disk unit its step pulses. All of them have to be taken,
         // whether they are heard or not.
         let mut samples = machine.pc8001.speaker().take_samples();
+        if self.model == Model::Pc8001Mk2Sr {
+            samples.iter_mut().for_each(|sample| *sample *= Audio::MK2SR_LEVEL);
+        }
         let pcg_samples =
             machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
         let tape_samples = machine.pc8001.recorder_speaker().take_samples();

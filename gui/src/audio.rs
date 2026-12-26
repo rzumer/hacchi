@@ -147,6 +147,10 @@ pub struct Audio {
 impl Audio {
     /// How much of the range of the host the sound takes up.
     const VOLUME: f32 = 0.5;
+    /// The factor for the samples of a PC-8001mkIISR, which go from -1.6 to 3.7 because of its YM2203, and not from 0
+    /// to 1 as on the other machines. The highest one is then as loud as the host can play. The filter can turn a jump
+    /// from one end to the other into a sample of 5.3, but the loudest chord of BASIC only reaches 2.4.
+    pub const MK2SR_LEVEL: f32 = 1.0 / (3.7 * Self::VOLUME);
 
     /// Opens the default output device, if there is one that can be used.
     pub fn new() -> Option<Self> {
@@ -194,8 +198,9 @@ impl Audio {
         self.sample_rate
     }
 
-    /// Plays samples of the speaker of the machine, which tell how much of the time its input was on, from 0 to 1. The
-    /// sounds of a PCG-8100 or a PCG-8200, of the printers, of the disk drives and of the tape may be added to them.
+    /// Plays samples of the speaker of the machine, which tell how much of the time its input was on, from 0 to 1.
+    /// Those of a PC-8001mkIISR must be multiplied by [`Self::MK2SR_LEVEL`]. The sounds of a PCG-8100 or a PCG-8200, of
+    /// the printers, of the disk drives and of the tape may be added to them.
     ///
     /// In turbo mode, the sound is shortened to keep up with the machine, without changing its pitch. Otherwise, the
     /// machine has to run at the speed that this returns until the next call, as a factor of its original speed.
@@ -311,6 +316,15 @@ mod tests {
             let last = samples[count - 1];
             assert!((last - (-1.0_f32).exp()).abs() < 0.01, "{sample_rate} Hz: {last}");
         }
+    }
+
+    /// The highest sample of a PC-8001mkIISR uses the whole range of the host.
+    #[test]
+    fn mk2sr_level() {
+        let samples = [0.0, 3.7].map(|sample| [sample * Audio::MK2SR_LEVEL; 1000]).concat();
+        let played = Filter::default().apply(&samples, 48_000);
+        let peak = played.iter().fold(0.0, |peak: f32, sample| peak.max(sample.abs()));
+        assert!((0.99..=1.0).contains(&(peak * Audio::VOLUME)), "{peak}");
     }
 
     /// The machine keeps its original speed while nothing plays the samples that wait.
