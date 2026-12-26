@@ -827,6 +827,32 @@ fn read_multitrack() {
     assert_eq!(vec![0x04, 0x00, 0x00, 0, 1, 2, 1], system.result());
 }
 
+/// The side that MT goes on with depends on H, not on the head. A track read has MT too, and a scan that came to an
+/// even EOT begins side 1 with STP (microcode).
+#[test]
+fn multitrack_sides() {
+    let mut system =
+        System::with_track(&[Sector { id: Id { c: 0, h: 1, r: 1, n: 1 }, ..sector(1, 1) }]);
+    system.command(&[0xC6, 0x00, 0, 1, 1, 1, 1, 0x20, 0xFF]);
+    assert_eq!([1; 256], *system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 1, 1, 1], system.result());
+    system.command(&[0xC6, 0x00, 0, 1, 1, 1, 1, 0x20, 0xFF]);
+    system.read_execution(Some(256));
+    assert_eq!(vec![0x00, 0x00, 0x00, 1, 0, 1, 1], system.result());
+
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0xC2, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    // A track read does not wait for the index hole again, and so goes on with the second sector of side 1.
+    assert_eq!([data(0, 0, 1), data(0, 1, 2)].concat(), system.read_execution(None));
+    assert_eq!(vec![0x44, 0x84, 0x00, 0, 1, 1, 1], system.result());
+
+    for eot in [3, 4] {
+        let command = [0xD1, 0x00, 0, 0, eot - 2, 1, eot, 0x20, 2];
+        assert_eq!(vec![0x04, 0x00, 0x04, 0, 1, eot, 1], system.scan(&command, 1));
+    }
+}
+
 /// A sector that is not on the track ends the command after the second index pulse.
 #[test]
 fn sector_not_found() {

@@ -149,14 +149,13 @@ impl Upd765a {
         bytes: &[u8],
         drives: &mut impl DriveSet,
     ) {
-        let head = bytes[1] >> 2 & 1;
         let mut execution = Execution {
             command,
-            head,
+            head: bytes[1] >> 2 & 1,
             density: if bytes[0] & 0x40 != 0 { Density::Mfm } else { Density::Fm },
-            is_multitrack: bytes[0] & 0x80 != 0 && command != Command::ReadTrack,
+            is_multitrack: bytes[0] & 0x80 != 0,
             is_skipping: bytes[0] & 0x20 != 0,
-            st0: head << 2 | self.unit,
+            st0: 0,
             st1: 0,
             st2: 0,
             stage: Stage::IdMark(0),
@@ -696,10 +695,8 @@ impl Upd765a {
             // After TC, the ID register points at the next sector (1984, p. 6-9).
             if is_last {
                 self.id[2] = 1;
-                if execution.is_multitrack {
-                    self.id[1] ^= 1;
-                }
-                if !execution.is_multitrack || execution.head == 1 {
+                self.id[1] ^= u8::from(execution.is_multitrack);
+                if !execution.is_multitrack || self.id[1] & 1 == 0 {
                     self.id[0] = self.id[0].wrapping_add(1);
                 }
             } else {
@@ -708,11 +705,14 @@ impl Upd765a {
             return self.finish(execution, delay::RESULT);
         }
         if is_last {
-            if execution.is_multitrack && execution.head == 0 {
-                execution.head = 1;
-                execution.st0 |= st0::HD;
+            // MT goes on with the other side if H is that of side 0, whatever the head is (microcode). A track read
+            // does so too, although NEC gives a 0 for MT in its code (1984, p. 6-6). A scan that came to an even EOT
+            // goes on with STP, which is the first even sector if only these are compared (microcode).
+            if execution.is_multitrack && self.id[1] & 1 == 0 {
+                execution.head ^= 1;
                 self.id[1] ^= 1;
-                self.id[2] = 1;
+                let is_even = execution.command.is_scan() && self.id[2] & 1 == 0;
+                self.id[2] = if is_even { step } else { 1 };
             } else if execution.command.is_scan() {
                 return self.end_of_scan(execution);
             } else {
@@ -738,11 +738,12 @@ impl Upd765a {
     /// Begins the result phase of a command that read or wrote a track, with an interrupt.
     fn end(&mut self, execution: &Execution) {
         let [c, h, r, n] = self.id;
+        let st0 = execution.st0 | execution.head << 2 | self.unit;
         // The unit of the head unload time is 16 ms at 8 MHz. With 0, a cycle that began during the command makes the
         // count go on from 255, so that the head stays loaded for 256 cycles (microcode). Without one, the polling
         // begins and selects other units, so that the head loads again for the next command.
         self.unload_cycles = self.head_unload << 4;
-        self.result(vec![execution.st0, execution.st1, execution.st2, c, h, r, n]);
+        self.result(vec![st0, execution.st1, execution.st2, c, h, r, n]);
         // EXM and DIO fall before DIO announces the result.
         self.status = msr::CB;
     }
