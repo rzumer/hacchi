@@ -102,9 +102,11 @@ impl Upd765a {
     /// (roudoudou, episode 5; Kevin Thacker, `fdctest3`, read_track_dtl), since the count of the bytes still holds the
     /// clock bits of the address mark (microcode).
     fn transfer_size(&self, execution: &Execution) -> usize {
-        match (self.id[3], execution.density, execution.command.is_write()) {
-            (0, Density::Mfm, false) => 80,
-            (0, ..) => self.sector_size().min(self.parameters[2].into()),
+        match (self.id[3], execution.density) {
+            // The last parameter of a scan is STP, not DTL (1982, p. 466).
+            (0, _) if execution.command.is_scan() => self.sector_size(),
+            (0, Density::Mfm) if !execution.command.is_write() => 80,
+            (0, _) => self.sector_size().min(self.parameters[2].into()),
             _ => self.sector_size(),
         }
     }
@@ -507,15 +509,14 @@ impl Upd765a {
             Stage::Data { left, transferred } => {
                 execution.field.push(value);
                 *left -= 1;
-                if execution.command.is_scan() {
-                    // The last two bytes are the CRC.
-                    if *left >= 2 {
-                        self.compare(execution, value);
-                    }
-                } else if *transferred > 0 {
+                if *transferred > 0 {
                     *transferred -= 1;
-                    self.data = value;
-                    self.request(execution);
+                    if execution.command.is_scan() {
+                        self.compare(execution, value);
+                    } else {
+                        self.data = value;
+                        self.request(execution);
+                    }
                 }
             }
             _ => {}
@@ -622,6 +623,15 @@ impl Upd765a {
             }
             command => {
                 execution.st2 &= !(st2::WC | st2::BC);
+                if command.is_scan() {
+                    execution.is_scan_met = true;
+                    execution.is_scan_equal = true;
+                    // The scan asks for the first byte at once. If SK skipped the last sector, the byte for it is still
+                    // there (microcode).
+                    if !execution.is_control_mark {
+                        self.request(execution);
+                    }
+                }
                 if command.is_write() {
                     Stage::Writing { bytes: self.data_field_outputs(execution), done: 0 }
                 } else {
@@ -636,30 +646,23 @@ impl Upd765a {
         // The other mark sets CM (1982, p. 476), even if the sector is then skipped (Intel, 82077 data sheet, 1988,
         // p. 7-52) or overruns (Kevin Thacker, `fdc_read`, d_ov_dd).
         let is_deleted = mark == mark::DELETED_DATA;
-        let is_other = is_deleted != (execution.command == Command::ReadDeletedData);
-        if is_other {
+        execution.is_control_mark = is_deleted != (execution.command == Command::ReadDeletedData);
+        if execution.is_control_mark {
             execution.st2 |= st2::CM;
         }
-        // SK skips such a sector. Without it, the sector is read whole and ends the command, except for a track read
-        // (okuyam2y, pull request 201).
-        if is_other && execution.is_skipping {
-            return self.next_sector(execution);
-        }
-        execution.is_control_mark = is_other && execution.command != Command::ReadTrack;
+        // SK skips such a sector, but the next one is only looked for after all of its bytes (microcode).
+        let is_skipped = execution.is_control_mark && execution.is_skipping;
+        let transferred = if is_skipped { 0 } else { self.transfer_size(execution) };
         execution.field = field_start(execution.density, mark);
-        execution.stage = Stage::Data {
-            left: self.sector_size() + 2,
-            transferred: self.transfer_size(execution),
-        };
-        if execution.command.is_scan() {
-            execution.is_scan_met = true;
-            execution.is_scan_equal = true;
-            self.request(execution);
-        }
+        execution.stage = Stage::Data { left: self.sector_size() + 2, transferred };
     }
 
     /// Checks a sector that was read, with its CRC.
     fn check_sector(&mut self, execution: &mut Execution) {
+        // Neither the CRC, TC nor an overrun counts for a sector that SK skips (microcode).
+        if execution.is_control_mark && execution.is_skipping {
+            return self.next_sector(execution);
+        }
         if crc(execution.field.iter().copied()) != 0 {
             execution.st1 |= st1::DE;
             execution.st2 |= st2::DD;
@@ -690,11 +693,14 @@ impl Upd765a {
 
     /// Goes on after a sector that was read or written, or after a format.
     fn end_of_sector(&mut self, execution: &mut Execution) {
+        // A sector with the other data address mark ends the command, except for a track read (okuyam2y, pull request
+        // 201).
+        let is_last = execution.is_control_mark && execution.command != Command::ReadTrack;
         if execution.has_overrun {
             // The ID register stays on the sector (Kevin Thacker, `fdc_read`, d_ov_d).
             execution.st0 |= st0::ABNORMAL;
             execution.st1 |= st1::OR;
-        } else if execution.command != Command::Format && !execution.is_control_mark {
+        } else if execution.command != Command::Format && !is_last {
             if !execution.has_ended {
                 return self.next_sector(execution);
             }
