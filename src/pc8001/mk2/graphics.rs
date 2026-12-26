@@ -39,7 +39,12 @@
 //! (UM p. 6-2) matches the photograph in the manual to within a dot horizontally and a tenth of a line vertically.
 //!
 //! The following is assumed:
-//! - The 23 character clocks for the CPU are the first ones of the retrace.
+//! - The 23 character clocks for the CPU begin with the second one of the retrace. On the first PC-8801, the end of the
+//!   picture, which two latches delay from HRTC, clears the flip-flop that stops the CPU. The 24th character clock of
+//!   HRTC sets it again outside of the vertical retrace, and both take effect 1.25 character clocks later (K88 pp. 253,
+//!   254, 261 and 262). This leaves 22 to the CPU, as on the PC-8801MA2. The 23rd is taken to be the last one here,
+//!   since the first one only depends on the end of the picture. A retrace that ends before the flip-flop is set again
+//!   does not stop the CPU, as was seen on the PC-8801MA2.
 //! - The attributes of the text other than its color have no effect on the graphics, and a dot of black text hides them
 //!   like any other.
 //! - The graphics fill the part of the screen where the CRT controller displays text, and each of its characters takes
@@ -48,11 +53,12 @@
 
 use super::sr::{Display, PLANES};
 use crate::crtc;
+use std::ops::Range;
 
 /// The size of a plane of the graphics RAM. The PC-8001mkII has one, and the PC-8001mkIISR has three.
 pub const PLANE_SIZE: usize = 0x4000;
-/// The number of character clocks for which the CPU can use the graphics RAM in each horizontal retrace.
-const CPU_CHARACTERS: u8 = 23;
+/// The character clocks of each horizontal retrace, from 1, for which the CPU can use the graphics RAM.
+const CPU_CHARACTERS: Range<u8> = 2..25;
 
 /// The bits of port 31 that control the graphics. Bits 5 to 7 are the selected color, in the order that
 /// [`Monitor`](crate::monitor::Monitor) expects.
@@ -84,6 +90,8 @@ pub struct Graphics {
     byte: Option<u8>,
     /// The number of character clocks that have elapsed in the horizontal retrace.
     retrace_characters: u8,
+    /// Whether the RAM is reserved for the display, from before the first byte of a line until after its last one.
+    is_reserved: bool,
     /// The circuit for the graphics of N80SR mode, which only a PC-8001mkIISR has.
     pub sr: Option<Display>,
 }
@@ -91,7 +99,15 @@ pub struct Graphics {
 impl Graphics {
     pub fn new(sr: Option<Display>) -> Self {
         let planes = vec![vec![0; PLANE_SIZE]; if sr.is_some() { PLANES } else { 1 }];
-        Self { planes, mode: 0, address: 0, byte: None, retrace_characters: 0, sr }
+        Self {
+            planes,
+            mode: 0,
+            address: 0,
+            byte: None,
+            retrace_characters: 0,
+            is_reserved: false,
+            sr,
+        }
     }
 
     /// Returns whether the graphics are displayed, outside of the retraces.
@@ -101,7 +117,7 @@ impl Graphics {
 
     /// Returns whether graphics are displayed or about to be, which stops the CPU while the graphics RAM is selected.
     pub fn is_using_ram(&self) -> bool {
-        self.is_on() && (self.byte.is_some() || self.retrace_characters > CPU_CHARACTERS)
+        self.is_on() && self.is_reserved
     }
 
     /// Proceeds to the next 8 dots, on an edge of the character clock of the CRT controller.
@@ -109,17 +125,21 @@ impl Graphics {
         let mut address = None;
         if crtc.vrtc {
             self.address = 0;
-            self.retrace_characters = 0;
-        } else if crtc.hrtc {
-            self.retrace_characters = self.retrace_characters.saturating_add(1);
-        } else {
-            self.retrace_characters = 0;
+        } else if !crtc.hrtc {
             address = Some(usize::from(self.address) % PLANE_SIZE);
             self.address = self.address.wrapping_add(1);
         }
         self.byte = address.map(|address| self.planes[0][address]);
         if let Some(sr) = &mut self.sr {
             sr.load(self.mode, &self.planes, address);
+        }
+
+        self.retrace_characters =
+            if crtc.hrtc { self.retrace_characters.saturating_add(1) } else { 0 };
+        if self.retrace_characters == CPU_CHARACTERS.start {
+            self.is_reserved = false;
+        } else if self.retrace_characters == CPU_CHARACTERS.end && !crtc.vrtc {
+            self.is_reserved = true;
         }
     }
 
@@ -140,5 +160,39 @@ impl Graphics {
             let colors = if has_color_set { [0, selected] } else { [selected, text_color] };
             std::array::from_fn(|dot| colors[usize::from(byte >> (7 - dot) & 1)])
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Goes through a line, and returns the character clocks of its horizontal retrace for which the CPU can use the
+    /// RAM.
+    fn cpu_characters(graphics: &mut Graphics, retrace: u8, vrtc: bool) -> Vec<u8> {
+        let mut is_free = |hrtc| {
+            graphics.load(&crtc::Outputs { hrtc, vrtc, ..Default::default() });
+            !graphics.is_using_ram()
+        };
+        let characters = (1..=retrace).filter(|_| is_free(true)).collect();
+        for _ in 0..80 {
+            is_free(false);
+        }
+        characters
+    }
+
+    /// The CPU can use the RAM from the second character of a retrace, and until the 25th one of the last horizontal
+    /// retrace before the next line that is displayed. It never stops if the horizontal retrace is shorter.
+    #[test]
+    fn time_for_cpu() {
+        let mut graphics = Graphics::new(None);
+        graphics.mode = mode::DISPLAY;
+        cpu_characters(&mut graphics, 32, false);
+        assert_eq!(Vec::from_iter(2..25), cpu_characters(&mut graphics, 32, false));
+        assert_eq!(Vec::from_iter(2..=32), cpu_characters(&mut graphics, 32, true));
+        assert_eq!(Vec::from_iter(1..=32), cpu_characters(&mut graphics, 32, true));
+        assert_eq!(Vec::from_iter(1..25), cpu_characters(&mut graphics, 32, false));
+        assert_eq!(Vec::from_iter(2..=24), cpu_characters(&mut graphics, 24, false));
+        assert_eq!(Vec::from_iter(1..=24), cpu_characters(&mut graphics, 24, false));
     }
 }

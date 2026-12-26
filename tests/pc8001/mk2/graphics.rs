@@ -147,8 +147,8 @@ pub fn count_loops(configuration: impl Into<Model>, setup: &[u8], mode: u8, ram:
     loops
 }
 
-/// While the graphics RAM is selected and displayed, the CPU only runs during the retraces, except for the last 9
-/// characters of each horizontal one. The display takes 200 lines of 80 characters out of 256 lines of 112 characters.
+/// While the graphics RAM is selected and displayed, the CPU only runs during the retraces, except for 9 characters of
+/// each horizontal one. The display takes 200 lines of 80 characters out of 256 lines of 112 characters.
 #[test]
 fn cpu_stop() {
     let expected = count_loops(MK2, &[], DISPLAY, MAIN_RAM);
