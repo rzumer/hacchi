@@ -28,6 +28,9 @@ const Z80CCFSCR_REF_NEC: &[u8] = include_bytes!("img/z80ccfscr-nec.png");
 const Z80CCFSCR_REF_ST_CMOS: &[u8] = include_bytes!("img/z80ccfscr-st-cmos.png");
 const Z80CCFSCR_REF_ZILOG: &[u8] = include_bytes!("img/z80ccfscr-zilog.png");
 
+/// The length of the loader and of the TAP headers, which precede the program on each tape.
+const TAP_OFFSET: usize = 0x5B;
+
 /// Compare ZX Spectrum screen memory contents with a reference image and ensure they match.
 fn compare_screen_memory(cpu: &System, reference_image: &[u8]) {
     const SCREEN_WIDTH: u32 = 256;
@@ -72,7 +75,8 @@ fn compare_screen_memory(cpu: &System, reference_image: &[u8]) {
 
     const BORDER_HORIZONTAL: u32 = 48; // Reference image border (underscan) width
     const BORDER_VERTICAL: u32 = 24; // Reference image border (underscan) height
-                                     // Decode the reference image.
+
+    // Decode the reference image.
     let mut reader = ImageReader::new(Cursor::new(reference_image));
     reader.set_format(ImageFormat::Png);
     let mut ref_img: RgbImage = reader.decode().unwrap().into();
@@ -94,14 +98,22 @@ fn compare_screen_memory(cpu: &System, reference_image: &[u8]) {
     }
 }
 
+/// Runs a test of the program on a tape, from its entry point and the address of its lookup table of tests.
 fn run_exerciser_test(
-    input_bytes: &[u8],
+    tape: &[u8],
     pc_start: u16,
-    mut cpu_init: impl FnMut(&mut System),
+    test_table: u16,
+    test_idx: usize,
 ) -> Result<(), &str> {
     let mut cpu = System::default();
     cpu.power_on();
+    cpu.variant = match test_idx {
+        003 | 004 => Z80Variant::NEC, // Tests for SCF/CCF behavior specific to NEC variants
+        005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
+        _ => Z80Variant::NMOS,
+    };
 
+    let input_bytes = &tape[TAP_OFFSET..];
     // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this
     // value.
     cpu.bus.memory[0x8000..input_bytes.len() + 0x8000].copy_from_slice(input_bytes);
@@ -112,7 +124,16 @@ fn run_exerciser_test(
     cpu.bus.memory.write_byte(0x1601, 0xC9);
     cpu.registers[RegisterPairType::PC] = pc_start; // Test start program location
     cpu.registers[RegisterPairType::SP] = 0xFFFE;
-    cpu_init(&mut cpu);
+    cpu.registers[RegisterPairType::HL] = test_table + 2 * test_idx as u16; // Test location lookup table entry
+    cpu.registers[SingleRegisterType::C] = test_idx as u8; // Test case number (zero-indexed)
+
+    // Non-default tests are skipped unless the error counter (B register) is non-zero,
+    // because the first test cases are expected to fail on variants.
+    cpu.registers[SingleRegisterType::B] = (cpu.variant != Z80Variant::NMOS) as u8;
+    // The 0xFE port is set during each test case, but it is validated beforehand for IN tests.
+    // The order of operations doesn't matter when all tests run sequentially, but since we
+    // jump to test cases directly, we need to initialize it here.
+    cpu.bus.ports[0xFE] = 0b1011_1111;
 
     let mut output_line = String::new(); // Output line buffer
     let mut tab_alignment = 0; // 16-bit alignment parameter sent after a TAB character
@@ -216,395 +237,199 @@ fn run_exerciser_test(
     }
 }
 
-#[ignore]
-#[test_case(000; "SELF TEST")]
-#[test_case(001; "SCF")]
-#[test_case(002; "CCF")]
-#[test_case(003; "SCF (NEC)")]
-#[test_case(004; "CCF (NEC)")]
-#[test_case(005; "SCF (ST)")]
-#[test_case(006; "CCF (ST)")]
-#[test_case(007; "SCF+CCF")]
-#[test_case(008; "CCF+SCF")]
-#[test_case(009; "DAA")]
-#[test_case(010; "CPL")]
-#[test_case(011; "NEG")]
-#[test_case(012; "NEG'")]
-#[test_case(013; "ADD A,N")]
-#[test_case(014; "ADC A,N")]
-#[test_case(015; "SUB A,N")]
-#[test_case(016; "SBC A,N")]
-#[test_case(017; "AND N")]
-#[test_case(018; "XOR N")]
-#[test_case(019; "OR N")]
-#[test_case(020; "CP N")]
-#[test_case(021; "ALO A,A")]
-#[test_case(022; "ALO A,[B,C]")]
-#[test_case(023; "ALO A,[D,E]")]
-#[test_case(024; "ALO A,[H,L]")]
-#[test_case(025; "ALO A,(HL)")]
-#[test_case(026; "ALO A,[HX,LX]")]
-#[test_case(027; "ALO A,[HY,LY]")]
-#[test_case(028; "ALO A,(XY)")]
-#[test_case(029; "RLCA")]
-#[test_case(030; "RRCA")]
-#[test_case(031; "RLA")]
-#[test_case(032; "RRA")]
-#[test_case(033; "RLD")]
-#[test_case(034; "RRD")]
-#[test_case(035; "RLC A")]
-#[test_case(036; "RRC A")]
-#[test_case(037; "RL A")]
-#[test_case(038; "RR A")]
-#[test_case(039; "SLA A")]
-#[test_case(040; "SRA A")]
-#[test_case(041; "SLIA A")]
-#[test_case(042; "SRL A")]
-#[test_case(043; "RLC [R,(HL)]")]
-#[test_case(044; "RRC [R,(HL)]")]
-#[test_case(045; "RL [R,(HL)]")]
-#[test_case(046; "RR [R,(HL)]")]
-#[test_case(047; "SLA [R,(HL)]")]
-#[test_case(048; "SRA [R,(HL)]")]
-#[test_case(049; "SLIA [R,(HL)]")]
-#[test_case(050; "SRL [R,(HL)]")]
-#[test_case(051; "SRO (XY)")]
-#[test_case(052; "SRO (XY),R")]
-#[test_case(053; "INC A")]
-#[test_case(054; "DEC A")]
-#[test_case(055; "INC [R,(HL)]")]
-#[test_case(056; "DEC [R,(HL)]")]
-#[test_case(057; "INC X")]
-#[test_case(058; "DEC X")]
-#[test_case(059; "INC (XY)")]
-#[test_case(060; "DEC (XY)")]
-#[test_case(061; "INC RR")]
-#[test_case(062; "DEC RR")]
-#[test_case(063; "INC XY")]
-#[test_case(064; "DEC XY")]
-#[test_case(065; "ADD HL,RR")]
-#[test_case(066; "ADD IX,RR")]
-#[test_case(067; "ADD IY,RR")]
-#[test_case(068; "ADC HL,RR")]
-#[test_case(069; "SBC HL,RR")]
-#[test_case(070; "BIT N,A")]
-#[test_case(071; "BIT N,(HL)")]
-#[test_case(072; "BIT N,[R,(HL)]")]
-#[test_case(073; "BIT N,(XY)")]
-#[test_case(074; "BIT N,(XY),R")]
-#[test_case(075; "SET N,A")]
-#[test_case(076; "SET N,(HL)")]
-#[test_case(077; "SET N,[R,(HL)]")]
-#[test_case(078; "SET N,(XY)")]
-#[test_case(079; "SET N,(XY),R")]
-#[test_case(080; "RES N,A")]
-#[test_case(081; "RES N,(HL)")]
-#[test_case(082; "RES N,[R,(HL)]")]
-#[test_case(083; "RES N,(XY)")]
-#[test_case(084; "RES N,(XY),R")]
-#[test_case(085; "LDI")]
-#[test_case(086; "LDD")]
-#[test_case(087; "LDIR")]
-#[test_case(088; "LDDR")]
-#[test_case(089; "LDIR->NOP'")]
-#[test_case(090; "LDDR->NOP'")]
-#[test_case(091; "CPI")]
-#[test_case(092; "CPD")]
-#[test_case(093; "CPIR")]
-#[test_case(094; "CPDR")]
-#[test_case(095; "IN A,(N)")]
-#[test_case(096; "IN R,(C)")]
-#[test_case(097; "IN (C)")]
-#[test_case(098; "INI")]
-#[test_case(099; "IND")]
-#[test_case(100; "INIR")]
-#[test_case(101; "INDR")]
-#[test_case(102; "INIR->NOP'")]
-#[test_case(103; "INDR->NOP'")]
-#[test_case(104; "OUT (N),A")]
-#[test_case(105; "OUT (C),R")]
-#[test_case(106; "OUT (C),0")]
-#[test_case(107; "OUTI")]
-#[test_case(108; "OUTD")]
-#[test_case(109; "OTIR")]
-#[test_case(110; "OTDR")]
-#[test_case(111; "JP NN")]
-#[test_case(112; "JP CC,NN")]
-#[test_case(113; "JP (HL)")]
-#[test_case(114; "JP (XY)")]
-#[test_case(115; "JR N")]
-#[test_case(116; "JR CC,N")]
-#[test_case(117; "DJNZ N")]
-#[test_case(118; "CALL NN")]
-#[test_case(119; "CALL CC,NN")]
-#[test_case(120; "RET")]
-#[test_case(121; "RET CC")]
-#[test_case(122; "RETN")]
-#[test_case(123; "RETI")]
-#[test_case(124; "RETI/RETN")]
-#[test_case(125; "PUSH+POP RR")]
-#[test_case(126; "POP+PUSH AF")]
-#[test_case(127; "PUSH+POP XY")]
-#[test_case(128; "EX DE,HL")]
-#[test_case(129; "EX AF,AF'")]
-#[test_case(130; "EXX")]
-#[test_case(131; "EX (SP),HL")]
-#[test_case(132; "EX (SP),XY")]
-#[test_case(133; "LD [R,(HL)],[R,(HL)]")]
-#[test_case(134; "LD [X,(XY)],[X,(XY)]")]
-#[test_case(135; "LD R,(XY)")]
-#[test_case(136; "LD (XY),R")]
-#[test_case(137; "LD [R,(HL)],N")]
-#[test_case(138; "LD X,N")]
-#[test_case(139; "LD (XY),N")]
-#[test_case(140; "LD A,([BC,DE])")]
-#[test_case(141; "LD ([BC,DE]),A")]
-#[test_case(142; "LD A,(NN)")]
-#[test_case(143; "LD (NN),A")]
-#[test_case(144; "LD RR,NN")]
-#[test_case(145; "LD XY,NN")]
-#[test_case(146; "LD HL,(NN)")]
-#[test_case(147; "LD XY,(NN)")]
-#[test_case(148; "LD RR,(NN)")]
-#[test_case(149; "LD (NN),HL")]
-#[test_case(150; "LD (NN),XY")]
-#[test_case(151; "LD (NN),RR")]
-#[test_case(152; "LD SP,HL")]
-#[test_case(153; "LD SP,XY")]
-#[test_case(154; "LD I,A")]
-#[test_case(155; "LD R,A")]
-#[test_case(156; "LD A,I")]
-#[test_case(157; "LD A,R")]
-#[test_case(158; "EI+DI")]
-#[test_case(159; "IM N")]
-fn z80test_standard(test_idx: usize) {
-    const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
-    let cpu_variant = match test_idx {
-        003 | 004 => Z80Variant::NEC, // Tests for SCF/CCF behavior specific to NEC variants
-        005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
-        _ => Z80Variant::NMOS,
+/// Runs a function as a test of each case, given its number. The programs of the suite all have the same cases.
+macro_rules! test_cases {
+    ($function:item) => {
+        #[ignore]
+        #[test_case(000; "SELF TEST")]
+        #[test_case(001; "SCF")]
+        #[test_case(002; "CCF")]
+        #[test_case(003; "SCF (NEC)")]
+        #[test_case(004; "CCF (NEC)")]
+        #[test_case(005; "SCF (ST)")]
+        #[test_case(006; "CCF (ST)")]
+        #[test_case(007; "SCF+CCF")]
+        #[test_case(008; "CCF+SCF")]
+        #[test_case(009; "DAA")]
+        #[test_case(010; "CPL")]
+        #[test_case(011; "NEG")]
+        #[test_case(012; "NEG'")]
+        #[test_case(013; "ADD A,N")]
+        #[test_case(014; "ADC A,N")]
+        #[test_case(015; "SUB A,N")]
+        #[test_case(016; "SBC A,N")]
+        #[test_case(017; "AND N")]
+        #[test_case(018; "XOR N")]
+        #[test_case(019; "OR N")]
+        #[test_case(020; "CP N")]
+        #[test_case(021; "ALO A,A")]
+        #[test_case(022; "ALO A,[B,C]")]
+        #[test_case(023; "ALO A,[D,E]")]
+        #[test_case(024; "ALO A,[H,L]")]
+        #[test_case(025; "ALO A,(HL)")]
+        #[test_case(026; "ALO A,[HX,LX]")]
+        #[test_case(027; "ALO A,[HY,LY]")]
+        #[test_case(028; "ALO A,(XY)")]
+        #[test_case(029; "RLCA")]
+        #[test_case(030; "RRCA")]
+        #[test_case(031; "RLA")]
+        #[test_case(032; "RRA")]
+        #[test_case(033; "RLD")]
+        #[test_case(034; "RRD")]
+        #[test_case(035; "RLC A")]
+        #[test_case(036; "RRC A")]
+        #[test_case(037; "RL A")]
+        #[test_case(038; "RR A")]
+        #[test_case(039; "SLA A")]
+        #[test_case(040; "SRA A")]
+        #[test_case(041; "SLIA A")]
+        #[test_case(042; "SRL A")]
+        #[test_case(043; "RLC [R,(HL)]")]
+        #[test_case(044; "RRC [R,(HL)]")]
+        #[test_case(045; "RL [R,(HL)]")]
+        #[test_case(046; "RR [R,(HL)]")]
+        #[test_case(047; "SLA [R,(HL)]")]
+        #[test_case(048; "SRA [R,(HL)]")]
+        #[test_case(049; "SLIA [R,(HL)]")]
+        #[test_case(050; "SRL [R,(HL)]")]
+        #[test_case(051; "SRO (XY)")]
+        #[test_case(052; "SRO (XY),R")]
+        #[test_case(053; "INC A")]
+        #[test_case(054; "DEC A")]
+        #[test_case(055; "INC [R,(HL)]")]
+        #[test_case(056; "DEC [R,(HL)]")]
+        #[test_case(057; "INC X")]
+        #[test_case(058; "DEC X")]
+        #[test_case(059; "INC (XY)")]
+        #[test_case(060; "DEC (XY)")]
+        #[test_case(061; "INC RR")]
+        #[test_case(062; "DEC RR")]
+        #[test_case(063; "INC XY")]
+        #[test_case(064; "DEC XY")]
+        #[test_case(065; "ADD HL,RR")]
+        #[test_case(066; "ADD IX,RR")]
+        #[test_case(067; "ADD IY,RR")]
+        #[test_case(068; "ADC HL,RR")]
+        #[test_case(069; "SBC HL,RR")]
+        #[test_case(070; "BIT N,A")]
+        #[test_case(071; "BIT N,(HL)")]
+        #[test_case(072; "BIT N,[R,(HL)]")]
+        #[test_case(073; "BIT N,(XY)")]
+        #[test_case(074; "BIT N,(XY),R")]
+        #[test_case(075; "SET N,A")]
+        #[test_case(076; "SET N,(HL)")]
+        #[test_case(077; "SET N,[R,(HL)]")]
+        #[test_case(078; "SET N,(XY)")]
+        #[test_case(079; "SET N,(XY),R")]
+        #[test_case(080; "RES N,A")]
+        #[test_case(081; "RES N,(HL)")]
+        #[test_case(082; "RES N,[R,(HL)]")]
+        #[test_case(083; "RES N,(XY)")]
+        #[test_case(084; "RES N,(XY),R")]
+        #[test_case(085; "LDI")]
+        #[test_case(086; "LDD")]
+        #[test_case(087; "LDIR")]
+        #[test_case(088; "LDDR")]
+        #[test_case(089; "LDIR->NOP'")]
+        #[test_case(090; "LDDR->NOP'")]
+        #[test_case(091; "CPI")]
+        #[test_case(092; "CPD")]
+        #[test_case(093; "CPIR")]
+        #[test_case(094; "CPDR")]
+        #[test_case(095; "IN A,(N)")]
+        #[test_case(096; "IN R,(C)")]
+        #[test_case(097; "IN (C)")]
+        #[test_case(098; "INI")]
+        #[test_case(099; "IND")]
+        #[test_case(100; "INIR")]
+        #[test_case(101; "INDR")]
+        #[test_case(102; "INIR->NOP'")]
+        #[test_case(103; "INDR->NOP'")]
+        #[test_case(104; "OUT (N),A")]
+        #[test_case(105; "OUT (C),R")]
+        #[test_case(106; "OUT (C),0")]
+        #[test_case(107; "OUTI")]
+        #[test_case(108; "OUTD")]
+        #[test_case(109; "OTIR")]
+        #[test_case(110; "OTDR")]
+        #[test_case(111; "JP NN")]
+        #[test_case(112; "JP CC,NN")]
+        #[test_case(113; "JP (HL)")]
+        #[test_case(114; "JP (XY)")]
+        #[test_case(115; "JR N")]
+        #[test_case(116; "JR CC,N")]
+        #[test_case(117; "DJNZ N")]
+        #[test_case(118; "CALL NN")]
+        #[test_case(119; "CALL CC,NN")]
+        #[test_case(120; "RET")]
+        #[test_case(121; "RET CC")]
+        #[test_case(122; "RETN")]
+        #[test_case(123; "RETI")]
+        #[test_case(124; "RETI/RETN")]
+        #[test_case(125; "PUSH+POP RR")]
+        #[test_case(126; "POP+PUSH AF")]
+        #[test_case(127; "PUSH+POP XY")]
+        #[test_case(128; "EX DE,HL")]
+        #[test_case(129; "EX AF,AF'")]
+        #[test_case(130; "EXX")]
+        #[test_case(131; "EX (SP),HL")]
+        #[test_case(132; "EX (SP),XY")]
+        #[test_case(133; "LD [R,(HL)],[R,(HL)]")]
+        #[test_case(134; "LD [X,(XY)],[X,(XY)]")]
+        #[test_case(135; "LD R,(XY)")]
+        #[test_case(136; "LD (XY),R")]
+        #[test_case(137; "LD [R,(HL)],N")]
+        #[test_case(138; "LD X,N")]
+        #[test_case(139; "LD (XY),N")]
+        #[test_case(140; "LD A,([BC,DE])")]
+        #[test_case(141; "LD ([BC,DE]),A")]
+        #[test_case(142; "LD A,(NN)")]
+        #[test_case(143; "LD (NN),A")]
+        #[test_case(144; "LD RR,NN")]
+        #[test_case(145; "LD XY,NN")]
+        #[test_case(146; "LD HL,(NN)")]
+        #[test_case(147; "LD XY,(NN)")]
+        #[test_case(148; "LD RR,(NN)")]
+        #[test_case(149; "LD (NN),HL")]
+        #[test_case(150; "LD (NN),XY")]
+        #[test_case(151; "LD (NN),RR")]
+        #[test_case(152; "LD SP,HL")]
+        #[test_case(153; "LD SP,XY")]
+        #[test_case(154; "LD I,A")]
+        #[test_case(155; "LD R,A")]
+        #[test_case(156; "LD A,I")]
+        #[test_case(157; "LD A,R")]
+        #[test_case(158; "EI+DI")]
+        #[test_case(159; "IM N")]
+        $function
     };
-    let init = |cpu: &mut System| {
-        cpu.variant = cpu_variant;
-        cpu.registers[RegisterPairType::HL] = 0x887A + 2 * test_idx as u16; // Test location lookup table entry
-        cpu.registers[SingleRegisterType::C] = test_idx as u8; // Test case number (zero-indexed)
-        cpu.registers[SingleRegisterType::B] = match cpu.variant {
-            // Non-default tests are skipped unless the error counter (B register) is non-zero,
-            // because the first test cases are expected to fail on variants.
-            Z80Variant::NEC | Z80Variant::ST => 1,
-            Z80Variant::NMOS => 0,
-            _ => unreachable!(),
-        };
-        // The 0xFE port is set during each test case, but it is validated beforehand for IN tests.
-        // The order of operations doesn't matter when all tests run sequentially, but since we
-        // jump to test cases directly, we need to initialize it here.
-        cpu.bus.ports[0xFE] = 0b1011_1111;
-    };
+}
 
-    if let Err(err) = run_exerciser_test(&Z80FULL[TAP_OFFSET..], 0x803D, init) {
-        println!("{:-^32}", "z80flags");
-        if let Err(err) = run_exerciser_test(&Z80FLAGS[TAP_OFFSET..], 0x803E, init) {
-            println!("{:-^32}", "z80doc");
-            if let Err(err) = run_exerciser_test(&Z80DOC[TAP_OFFSET..], 0x803C, init) {
-                println!("{:-^32}", "z80docflags");
-                if let Err(err) = run_exerciser_test(&Z80DOCFLAGS[TAP_OFFSET..], 0x8042, init) {
-                    panic!("z80docflags: {}", err);
+test_cases! {
+    fn z80test_standard(test_idx: usize) {
+        if let Err(err) = run_exerciser_test(Z80FULL, 0x803D, 0x887A, test_idx) {
+            println!("{:-^32}", "z80flags");
+            if let Err(err) = run_exerciser_test(Z80FLAGS, 0x803E, 0x887A, test_idx) {
+                println!("{:-^32}", "z80doc");
+                if let Err(err) = run_exerciser_test(Z80DOC, 0x803C, 0x887A, test_idx) {
+                    println!("{:-^32}", "z80docflags");
+                    if let Err(err) = run_exerciser_test(Z80DOCFLAGS, 0x8042, 0x887A, test_idx) {
+                        panic!("z80docflags: {}", err);
+                    }
+                    panic!("z80doc: {}", err);
                 }
-                panic!("z80doc: {}", err);
+                panic!("z80flags: {}", err);
             }
-            panic!("z80flags: {}", err);
+            panic!("z80full: {}", err);
         }
-        panic!("z80full: {}", err);
     }
 }
 
-#[ignore]
-#[test_case(000; "SELF TEST")]
-#[test_case(001; "SCF")]
-#[test_case(002; "CCF")]
-#[test_case(003; "SCF (NEC)")]
-#[test_case(004; "CCF (NEC)")]
-#[test_case(005; "SCF (ST)")]
-#[test_case(006; "CCF (ST)")]
-#[test_case(007; "SCF+CCF")]
-#[test_case(008; "CCF+SCF")]
-#[test_case(009; "DAA")]
-#[test_case(010; "CPL")]
-#[test_case(011; "NEG")]
-#[test_case(012; "NEG'")]
-#[test_case(013; "ADD A,N")]
-#[test_case(014; "ADC A,N")]
-#[test_case(015; "SUB A,N")]
-#[test_case(016; "SBC A,N")]
-#[test_case(017; "AND N")]
-#[test_case(018; "XOR N")]
-#[test_case(019; "OR N")]
-#[test_case(020; "CP N")]
-#[test_case(021; "ALO A,A")]
-#[test_case(022; "ALO A,[B,C]")]
-#[test_case(023; "ALO A,[D,E]")]
-#[test_case(024; "ALO A,[H,L]")]
-#[test_case(025; "ALO A,(HL)")]
-#[test_case(026; "ALO A,[HX,LX]")]
-#[test_case(027; "ALO A,[HY,LY]")]
-#[test_case(028; "ALO A,(XY)")]
-#[test_case(029; "RLCA")]
-#[test_case(030; "RRCA")]
-#[test_case(031; "RLA")]
-#[test_case(032; "RRA")]
-#[test_case(033; "RLD")]
-#[test_case(034; "RRD")]
-#[test_case(035; "RLC A")]
-#[test_case(036; "RRC A")]
-#[test_case(037; "RL A")]
-#[test_case(038; "RR A")]
-#[test_case(039; "SLA A")]
-#[test_case(040; "SRA A")]
-#[test_case(041; "SLIA A")]
-#[test_case(042; "SRL A")]
-#[test_case(043; "RLC [R,(HL)]")]
-#[test_case(044; "RRC [R,(HL)]")]
-#[test_case(045; "RL [R,(HL)]")]
-#[test_case(046; "RR [R,(HL)]")]
-#[test_case(047; "SLA [R,(HL)]")]
-#[test_case(048; "SRA [R,(HL)]")]
-#[test_case(049; "SLIA [R,(HL)]")]
-#[test_case(050; "SRL [R,(HL)]")]
-#[test_case(051; "SRO (XY)")]
-#[test_case(052; "SRO (XY),R")]
-#[test_case(053; "INC A")]
-#[test_case(054; "DEC A")]
-#[test_case(055; "INC [R,(HL)]")]
-#[test_case(056; "DEC [R,(HL)]")]
-#[test_case(057; "INC X")]
-#[test_case(058; "DEC X")]
-#[test_case(059; "INC (XY)")]
-#[test_case(060; "DEC (XY)")]
-#[test_case(061; "INC RR")]
-#[test_case(062; "DEC RR")]
-#[test_case(063; "INC XY")]
-#[test_case(064; "DEC XY")]
-#[test_case(065; "ADD HL,RR")]
-#[test_case(066; "ADD IX,RR")]
-#[test_case(067; "ADD IY,RR")]
-#[test_case(068; "ADC HL,RR")]
-#[test_case(069; "SBC HL,RR")]
-#[test_case(070; "BIT N,A")]
-#[test_case(071; "BIT N,(HL)")]
-#[test_case(072; "BIT N,[R,(HL)]")]
-#[test_case(073; "BIT N,(XY)")]
-#[test_case(074; "BIT N,(XY),R")]
-#[test_case(075; "SET N,A")]
-#[test_case(076; "SET N,(HL)")]
-#[test_case(077; "SET N,[R,(HL)]")]
-#[test_case(078; "SET N,(XY)")]
-#[test_case(079; "SET N,(XY),R")]
-#[test_case(080; "RES N,A")]
-#[test_case(081; "RES N,(HL)")]
-#[test_case(082; "RES N,[R,(HL)]")]
-#[test_case(083; "RES N,(XY)")]
-#[test_case(084; "RES N,(XY),R")]
-#[test_case(085; "LDI")]
-#[test_case(086; "LDD")]
-#[test_case(087; "LDIR")]
-#[test_case(088; "LDDR")]
-#[test_case(089; "LDIR->NOP'")]
-#[test_case(090; "LDDR->NOP'")]
-#[test_case(091; "CPI")]
-#[test_case(092; "CPD")]
-#[test_case(093; "CPIR")]
-#[test_case(094; "CPDR")]
-#[test_case(095; "IN A,(N)")]
-#[test_case(096; "IN R,(C)")]
-#[test_case(097; "IN (C)")]
-#[test_case(098; "INI")]
-#[test_case(099; "IND")]
-#[test_case(100; "INIR")]
-#[test_case(101; "INDR")]
-#[test_case(102; "INIR->NOP'")]
-#[test_case(103; "INDR->NOP'")]
-#[test_case(104; "OUT (N),A")]
-#[test_case(105; "OUT (C),R")]
-#[test_case(106; "OUT (C),0")]
-#[test_case(107; "OUTI")]
-#[test_case(108; "OUTD")]
-#[test_case(109; "OTIR")]
-#[test_case(110; "OTDR")]
-#[test_case(111; "JP NN")]
-#[test_case(112; "JP CC,NN")]
-#[test_case(113; "JP (HL)")]
-#[test_case(114; "JP (XY)")]
-#[test_case(115; "JR N")]
-#[test_case(116; "JR CC,N")]
-#[test_case(117; "DJNZ N")]
-#[test_case(118; "CALL NN")]
-#[test_case(119; "CALL CC,NN")]
-#[test_case(120; "RET")]
-#[test_case(121; "RET CC")]
-#[test_case(122; "RETN")]
-#[test_case(123; "RETI")]
-#[test_case(124; "RETI/RETN")]
-#[test_case(125; "PUSH+POP RR")]
-#[test_case(126; "POP+PUSH AF")]
-#[test_case(127; "PUSH+POP XY")]
-#[test_case(128; "EX DE,HL")]
-#[test_case(129; "EX AF,AF'")]
-#[test_case(130; "EXX")]
-#[test_case(131; "EX (SP),HL")]
-#[test_case(132; "EX (SP),XY")]
-#[test_case(133; "LD [R,(HL)],[R,(HL)]")]
-#[test_case(134; "LD [X,(XY)],[X,(XY)]")]
-#[test_case(135; "LD R,(XY)")]
-#[test_case(136; "LD (XY),R")]
-#[test_case(137; "LD [R,(HL)],N")]
-#[test_case(138; "LD X,N")]
-#[test_case(139; "LD (XY),N")]
-#[test_case(140; "LD A,([BC,DE])")]
-#[test_case(141; "LD ([BC,DE]),A")]
-#[test_case(142; "LD A,(NN)")]
-#[test_case(143; "LD (NN),A")]
-#[test_case(144; "LD RR,NN")]
-#[test_case(145; "LD XY,NN")]
-#[test_case(146; "LD HL,(NN)")]
-#[test_case(147; "LD XY,(NN)")]
-#[test_case(148; "LD RR,(NN)")]
-#[test_case(149; "LD (NN),HL")]
-#[test_case(150; "LD (NN),XY")]
-#[test_case(151; "LD (NN),RR")]
-#[test_case(152; "LD SP,HL")]
-#[test_case(153; "LD SP,XY")]
-#[test_case(154; "LD I,A")]
-#[test_case(155; "LD R,A")]
-#[test_case(156; "LD A,I")]
-#[test_case(157; "LD A,R")]
-#[test_case(158; "EI+DI")]
-#[test_case(159; "IM N")]
-fn z80test_ccf(test_idx: usize) {
-    const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
-    let cpu_variant = match test_idx {
-        003 | 004 => Z80Variant::NEC, // Tests for SCF/CCF behavior specific to NEC variants
-        005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
-        _ => Z80Variant::NMOS,
-    };
-    let init = |cpu: &mut System| {
-        cpu.variant = cpu_variant;
-        cpu.registers[RegisterPairType::HL] = 0x887F + 2 * test_idx as u16; // Test location lookup table entry
-        cpu.registers[SingleRegisterType::C] = test_idx as u8; // Test case number (zero-indexed)
-        cpu.registers[SingleRegisterType::B] = match cpu.variant {
-            // Non-default tests are skipped unless the error counter (B register) is non-zero,
-            // because the first test cases are expected to fail on variants.
-            Z80Variant::NEC | Z80Variant::ST => 1,
-            Z80Variant::NMOS => 0,
-            _ => unreachable!(),
-        };
-        // The 0xFE port is set during each test case, but it is validated beforehand for IN tests.
-        // The order of operations doesn't matter when all tests run sequentially, but since we
-        // jump to test cases directly, we need to initialize it here.
-        cpu.bus.ports[0xFE] = 0b1011_1111;
-    };
-
-    if let Err(err) = run_exerciser_test(&Z80CCF[TAP_OFFSET..], 0x803C, init) {
-        panic!("z80ccf: {}", err);
+test_cases! {
+    fn z80test_ccf(test_idx: usize) {
+        if let Err(err) = run_exerciser_test(Z80CCF, 0x803C, 0x887F, test_idx) {
+            panic!("z80ccf: {}", err);
+        }
     }
 }
 
@@ -614,13 +439,10 @@ fn z80test_ccf(test_idx: usize) {
 #[test_case(Z80Variant::NEC; "NEC NMOS")]
 #[test_case(Z80Variant::ST; "ST CMOS")]
 fn z80test_ccfscr(variant: Z80Variant) {
-    const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
-
     let mut cpu = System::default();
     cpu.variant = variant;
     cpu.power_on();
 
-    // Truncate the start bytes, which contain the loader and TAP headers.
     let input_bytes = &Z80CCFSCR[TAP_OFFSET..];
     // Load the program at 0x8000 (the origin set in the source code). All address references are relative to this
     // value.
@@ -644,192 +466,10 @@ fn z80test_ccfscr(variant: Z80Variant) {
     compare_screen_memory(&cpu, reference_image);
 }
 
-#[ignore]
-#[test_case(000; "SELF TEST")]
-#[test_case(001; "SCF")]
-#[test_case(002; "CCF")]
-#[test_case(003; "SCF (NEC)")]
-#[test_case(004; "CCF (NEC)")]
-#[test_case(005; "SCF (ST)")]
-#[test_case(006; "CCF (ST)")]
-#[test_case(007; "SCF+CCF")]
-#[test_case(008; "CCF+SCF")]
-#[test_case(009; "DAA")]
-#[test_case(010; "CPL")]
-#[test_case(011; "NEG")]
-#[test_case(012; "NEG'")]
-#[test_case(013; "ADD A,N")]
-#[test_case(014; "ADC A,N")]
-#[test_case(015; "SUB A,N")]
-#[test_case(016; "SBC A,N")]
-#[test_case(017; "AND N")]
-#[test_case(018; "XOR N")]
-#[test_case(019; "OR N")]
-#[test_case(020; "CP N")]
-#[test_case(021; "ALO A,A")]
-#[test_case(022; "ALO A,[B,C]")]
-#[test_case(023; "ALO A,[D,E]")]
-#[test_case(024; "ALO A,[H,L]")]
-#[test_case(025; "ALO A,(HL)")]
-#[test_case(026; "ALO A,[HX,LX]")]
-#[test_case(027; "ALO A,[HY,LY]")]
-#[test_case(028; "ALO A,(XY)")]
-#[test_case(029; "RLCA")]
-#[test_case(030; "RRCA")]
-#[test_case(031; "RLA")]
-#[test_case(032; "RRA")]
-#[test_case(033; "RLD")]
-#[test_case(034; "RRD")]
-#[test_case(035; "RLC A")]
-#[test_case(036; "RRC A")]
-#[test_case(037; "RL A")]
-#[test_case(038; "RR A")]
-#[test_case(039; "SLA A")]
-#[test_case(040; "SRA A")]
-#[test_case(041; "SLIA A")]
-#[test_case(042; "SRL A")]
-#[test_case(043; "RLC [R,(HL)]")]
-#[test_case(044; "RRC [R,(HL)]")]
-#[test_case(045; "RL [R,(HL)]")]
-#[test_case(046; "RR [R,(HL)]")]
-#[test_case(047; "SLA [R,(HL)]")]
-#[test_case(048; "SRA [R,(HL)]")]
-#[test_case(049; "SLIA [R,(HL)]")]
-#[test_case(050; "SRL [R,(HL)]")]
-#[test_case(051; "SRO (XY)")]
-#[test_case(052; "SRO (XY),R")]
-#[test_case(053; "INC A")]
-#[test_case(054; "DEC A")]
-#[test_case(055; "INC [R,(HL)]")]
-#[test_case(056; "DEC [R,(HL)]")]
-#[test_case(057; "INC X")]
-#[test_case(058; "DEC X")]
-#[test_case(059; "INC (XY)")]
-#[test_case(060; "DEC (XY)")]
-#[test_case(061; "INC RR")]
-#[test_case(062; "DEC RR")]
-#[test_case(063; "INC XY")]
-#[test_case(064; "DEC XY")]
-#[test_case(065; "ADD HL,RR")]
-#[test_case(066; "ADD IX,RR")]
-#[test_case(067; "ADD IY,RR")]
-#[test_case(068; "ADC HL,RR")]
-#[test_case(069; "SBC HL,RR")]
-#[test_case(070; "BIT N,A")]
-#[test_case(071; "BIT N,(HL)")]
-#[test_case(072; "BIT N,[R,(HL)]")]
-#[test_case(073; "BIT N,(XY)")]
-#[test_case(074; "BIT N,(XY),R")]
-#[test_case(075; "SET N,A")]
-#[test_case(076; "SET N,(HL)")]
-#[test_case(077; "SET N,[R,(HL)]")]
-#[test_case(078; "SET N,(XY)")]
-#[test_case(079; "SET N,(XY),R")]
-#[test_case(080; "RES N,A")]
-#[test_case(081; "RES N,(HL)")]
-#[test_case(082; "RES N,[R,(HL)]")]
-#[test_case(083; "RES N,(XY)")]
-#[test_case(084; "RES N,(XY),R")]
-#[test_case(085; "LDI")]
-#[test_case(086; "LDD")]
-#[test_case(087; "LDIR")]
-#[test_case(088; "LDDR")]
-#[test_case(089; "LDIR->NOP'")]
-#[test_case(090; "LDDR->NOP'")]
-#[test_case(091; "CPI")]
-#[test_case(092; "CPD")]
-#[test_case(093; "CPIR")]
-#[test_case(094; "CPDR")]
-#[test_case(095; "IN A,(N)")]
-#[test_case(096; "IN R,(C)")]
-#[test_case(097; "IN (C)")]
-#[test_case(098; "INI")]
-#[test_case(099; "IND")]
-#[test_case(100; "INIR")]
-#[test_case(101; "INDR")]
-#[test_case(102; "INIR->NOP'")]
-#[test_case(103; "INDR->NOP'")]
-#[test_case(104; "OUT (N),A")]
-#[test_case(105; "OUT (C),R")]
-#[test_case(106; "OUT (C),0")]
-#[test_case(107; "OUTI")]
-#[test_case(108; "OUTD")]
-#[test_case(109; "OTIR")]
-#[test_case(110; "OTDR")]
-#[test_case(111; "JP NN")]
-#[test_case(112; "JP CC,NN")]
-#[test_case(113; "JP (HL)")]
-#[test_case(114; "JP (XY)")]
-#[test_case(115; "JR N")]
-#[test_case(116; "JR CC,N")]
-#[test_case(117; "DJNZ N")]
-#[test_case(118; "CALL NN")]
-#[test_case(119; "CALL CC,NN")]
-#[test_case(120; "RET")]
-#[test_case(121; "RET CC")]
-#[test_case(122; "RETN")]
-#[test_case(123; "RETI")]
-#[test_case(124; "RETI/RETN")]
-#[test_case(125; "PUSH+POP RR")]
-#[test_case(126; "POP+PUSH AF")]
-#[test_case(127; "PUSH+POP XY")]
-#[test_case(128; "EX DE,HL")]
-#[test_case(129; "EX AF,AF'")]
-#[test_case(130; "EXX")]
-#[test_case(131; "EX (SP),HL")]
-#[test_case(132; "EX (SP),XY")]
-#[test_case(133; "LD [R,(HL)],[R,(HL)]")]
-#[test_case(134; "LD [X,(XY)],[X,(XY)]")]
-#[test_case(135; "LD R,(XY)")]
-#[test_case(136; "LD (XY),R")]
-#[test_case(137; "LD [R,(HL)],N")]
-#[test_case(138; "LD X,N")]
-#[test_case(139; "LD (XY),N")]
-#[test_case(140; "LD A,([BC,DE])")]
-#[test_case(141; "LD ([BC,DE]),A")]
-#[test_case(142; "LD A,(NN)")]
-#[test_case(143; "LD (NN),A")]
-#[test_case(144; "LD RR,NN")]
-#[test_case(145; "LD XY,NN")]
-#[test_case(146; "LD HL,(NN)")]
-#[test_case(147; "LD XY,(NN)")]
-#[test_case(148; "LD RR,(NN)")]
-#[test_case(149; "LD (NN),HL")]
-#[test_case(150; "LD (NN),XY")]
-#[test_case(151; "LD (NN),RR")]
-#[test_case(152; "LD SP,HL")]
-#[test_case(153; "LD SP,XY")]
-#[test_case(154; "LD I,A")]
-#[test_case(155; "LD R,A")]
-#[test_case(156; "LD A,I")]
-#[test_case(157; "LD A,R")]
-#[test_case(158; "EI+DI")]
-#[test_case(159; "IM N")]
-fn z80test_memptr(test_idx: usize) {
-    const TAP_OFFSET: usize = 0x5B; // Length of the loader and TAP headers to truncate from the input
-    let cpu_variant = match test_idx {
-        003 | 004 => Z80Variant::NEC, // Tests for SCF/CCF behavior specific to NEC variants
-        005 | 006 => Z80Variant::ST, // Tests for SCF/CCF behavior specific to STMicroelectronics variants
-        _ => Z80Variant::NMOS,
-    };
-    let init = |cpu: &mut System| {
-        cpu.variant = cpu_variant;
-        cpu.registers[RegisterPairType::HL] = 0x887A + 2 * test_idx as u16; // Test location lookup table entry
-        cpu.registers[SingleRegisterType::C] = test_idx as u8; // Test case number (zero-indexed)
-        cpu.registers[SingleRegisterType::B] = match cpu.variant {
-            // Non-default tests are skipped unless the error counter (B register) is non-zero,
-            // because the first test cases are expected to fail on variants.
-            Z80Variant::NEC | Z80Variant::ST => 1,
-            Z80Variant::NMOS => 0,
-            _ => unreachable!(),
-        };
-        // The 0xFE port is set during each test case, but it is validated beforehand for IN tests.
-        // The order of operations doesn't matter when all tests run sequentially, but since we
-        // jump to test cases directly, we need to initialize it here.
-        cpu.bus.ports[0xFE] = 0b1011_1111;
-    };
-
-    if let Err(err) = run_exerciser_test(&Z80MEMPTR[TAP_OFFSET..], 0x803F, init) {
-        panic!("z80memptr: {}", err);
+test_cases! {
+    fn z80test_memptr(test_idx: usize) {
+        if let Err(err) = run_exerciser_test(Z80MEMPTR, 0x803F, 0x887A, test_idx) {
+            panic!("z80memptr: {}", err);
+        }
     }
 }
