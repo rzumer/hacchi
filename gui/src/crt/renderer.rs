@@ -54,11 +54,10 @@ pub struct Renderer {
     picture: TextureView,
     /// The picture that the next frame uploads to this texture, if it has changed.
     next_picture: Option<Arc<ColorImage>>,
-    /// The light of the phosphors when they were last struck, and the time since, in the targets of the last frame and
-    /// of the next one.
-    light: [[TextureView; 2]; 2],
-    /// Which of [`Self::light`] holds the last frame.
-    last: usize,
+    /// The light of the phosphors when they were last struck, and the time since, as of the last frame.
+    last: [TextureView; 2],
+    /// The same as of the next frame.
+    next: [TextureView; 2],
     /// The light that the phosphors emit now.
     emitted: TextureView,
     /// The light of each line after it is spread horizontally.
@@ -66,7 +65,7 @@ pub struct Renderer {
     /// The size of the spots that this light comes from, multiplied by it.
     spots: TextureView,
     /// The targets and the kernel of the halation of the last faceplate.
-    returned: Option<Halation>,
+    halation_targets: Option<Halation>,
     /// Reads textures with linear interpolation.
     linear: wgpu::Sampler,
     /// What the program of the screen reads, once the other passes have drawn it.
@@ -102,12 +101,12 @@ impl Renderer {
                 TextureUsages::COPY_DST,
             ),
             next_picture: None,
-            light: [[target(), target()], [target(), target()]],
-            last: 0,
+            last: [target(), target()],
+            next: [target(), target()],
             emitted: target(),
             lines: target(),
             spots: target(),
-            returned: None,
+            halation_targets: None,
             linear: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
@@ -148,35 +147,37 @@ impl Renderer {
         let now = Instant::now();
         let elapsed = now - std::mem::replace(&mut self.last_time, now);
 
-        let next = 1 - self.last;
-        let [last_light, last_age] = &self.light[self.last];
-        let [light, age] = &self.light[next];
+        let [light, age] = &self.last;
         let bindings = self.signal.bind(
             &self.device,
             &self.queue,
             &tube.signal_uniforms(elapsed.as_secs_f32()),
             &[
                 BindingResource::TextureView(&self.picture),
-                BindingResource::TextureView(last_light),
-                BindingResource::TextureView(last_age),
+                BindingResource::TextureView(light),
+                BindingResource::TextureView(age),
             ],
         );
+        let [light, age] = &self.next;
         self.signal.draw(encoder, &bindings, &[light, age, &self.emitted]);
-        self.last = next;
+        std::mem::swap(&mut self.last, &mut self.next);
 
         let bindings = self.spot.bind(
             &self.device,
             &self.queue,
             &tube.spot_uniforms(),
-            &[BindingResource::TextureView(light), BindingResource::TextureView(&self.emitted)],
+            &[
+                BindingResource::TextureView(&self.last[0]),
+                BindingResource::TextureView(&self.emitted),
+            ],
         );
         self.spot.draw(encoder, &bindings, &[&self.lines, &self.spots]);
 
         // The targets and the kernel of the halation are prepared again when the faceplate or the screen changes.
         let key = (tube.faceplate, tube.size());
-        let halation = match &self.returned {
+        let halation = match &self.halation_targets {
             Some(halation) if halation.key == key => halation,
-            _ => self.returned.insert(Halation::new(&self.device, &self.queue, key)),
+            _ => self.halation_targets.insert(Halation::new(&self.device, &self.queue, key)),
         };
         let bindings = self.cells.bind(
             &self.device,
