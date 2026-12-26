@@ -2,9 +2,13 @@
 
 use super::mk2::MK2;
 use super::pcg::machine_with_pcg;
+use super::ports::PC8011;
 use super::*;
-use hacchi::pc8001::{StateError, KANJI_ROM_SIZE};
+use hacchi::pc8001::{
+    ExpansionUnit, Mk2Card, Mk2Configuration, PlotterPort, RamCard, StateError, KANJI_ROM_SIZE,
+};
 use hacchi::pcg::{Model::*, Voices};
+use hacchi::printer::Pc8023;
 use hacchi::tape::{Mode, Recorder, Tape};
 use test_case::test_case;
 
@@ -60,6 +64,76 @@ fn restored_machine() {
         assert_eq!(machine.monitor().picture(), other.monitor().picture(), "after {steps} steps");
         assert_eq!(machine.speaker().take_samples(), other.speaker().take_samples());
         assert!(machine.save_state() == other.save_state(), "after {steps} steps");
+    }
+}
+
+/// A machine that is replaced again and again by another one with its state goes on like one that keeps running, while
+/// its program writes random values to random ports and addresses, and stores what it reads from them.
+#[test_case(Configuration {
+    expansion: Some(PC8011), pcg: Some(Voices::Three), ..Configuration::default()
+}; "PC-8011")]
+#[test_case(Configuration {
+    expansion: Some(Expansion::Pc8012 { ram_cards: Default::default() }), ..Configuration::default()
+}; "PC-8012")]
+#[test_case(Mk2Configuration {
+    cards: [Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 1 })), Some(Mk2Card::Pcg8200)], ..MK2
+}; "PC-8001mkII")]
+fn random_ports(configuration: impl Into<Model>) {
+    let model = configuration.into();
+    let mut seed = 1u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as usize
+    };
+    let mut program = display_program(FORMAT_25_ROWS);
+    // The program runs from RAM, as the ports may disable the ROM. The random bytes follow it, at C100-DFFF.
+    #[rustfmt::skip]
+    program.extend([
+        0x21, 0x00, 0x00,       // LD HL, 0
+        0x11, 0x00, 0xC0,       // LD DE, 0xC000
+        0x01, 0x00, 0x20,       // LD BC, 0x2000
+        0xED, 0xB0,             // LDIR
+        0xC3, 0x46, 0xC0,       // JP 0xC046
+        0x21, 0x00, 0xC1,       // LD HL, 0xC100
+        0x4E,                   // LD C, (HL)
+        0x23,                   // INC HL
+        0x46,                   // LD B, (HL)
+        0x23,                   // INC HL
+        0xED, 0x41,             // OUT (C), B
+        0xED, 0x78,             // IN A, (C)
+        0x12,                   // LD (DE), A
+        0x1C,                   // INC E
+        0x0A,                   // LD A, (BC)
+        0x12,                   // LD (DE), A
+        0x1C,                   // INC E
+        0xCB, 0xB8,             // RES 7, B
+        0x02,                   // LD (BC), A
+        0xCB, 0x6C,             // BIT 5, H
+        0x28, 0xEC,             // JR Z, -20
+        0x18, 0xE7,             // JR -25
+    ]);
+    program.resize_with(ROM_SIZE, || random() as u8);
+
+    let new_machine = || {
+        let mut machine = machine_with_configuration(&program, &[0xAA; CHARACTER_ROM_SIZE], model);
+        machine.connect_printer(Pc8023::new(Default::default()));
+        machine.connect_serial_link();
+        machine.serial_link().unwrap().send(&[0x5A; 100]);
+        if let Some(ExpansionUnit::Pc8011(unit)) = machine.expansion() {
+            unit.connect_serial_link(0);
+            machine.connect_plotter(PlotterPort::Pc8011, Default::default());
+        }
+        machine
+    };
+    let (mut machine, mut expected) = (new_machine(), new_machine());
+    for round in 0..50 {
+        let steps = random() % 2000;
+        run(&mut machine, steps);
+        run(&mut expected, steps);
+        let state = machine.save_state();
+        assert!(expected.save_state() == state, "after {round} states");
+        machine = new_machine();
+        assert_eq!(Ok(()), machine.load_state(&state));
     }
 }
 
