@@ -98,9 +98,9 @@ struct Band {
     pixels: Vec<u8>,
     /// The picture, then copies of it that are each half as large as the previous one, known as mipmaps. The thin lines
     /// of the picture would break up if the graphics card reduced it by more than half at once, and egui does not make
-    /// these copies itself when it draws through wgpu.
+    /// these copies itself when it draws through wgpu. They take up 2.6 MB of the memory of the graphics card, so they
+    /// only exist while the strip is in view and has not changed.
     textures: Vec<egui::TextureHandle>,
-    is_changed: bool,
 }
 
 /// What the printer has printed since its paper was last torn off.
@@ -169,7 +169,7 @@ impl Paper {
 
     /// Has the picture uploaded again when it is next drawn.
     pub fn reload_textures(&mut self) {
-        self.bands.values_mut().for_each(|band| band.is_changed = true);
+        self.bands.values_mut().for_each(|band| band.textures.clear());
     }
 
     /// Darkens the pixels that a dot covers, whose center is given in pixels.
@@ -182,9 +182,8 @@ impl Paper {
                 self.bands.entry(y.div_euclid(Self::BAND_HEIGHT as i32)).or_insert_with(|| Band {
                     pixels: vec![u8::MAX; Self::WIDTH * Self::BAND_HEIGHT],
                     textures: vec![],
-                    is_changed: true,
                 });
-            band.is_changed = true;
+            band.textures.clear();
             let row = y.rem_euclid(Self::BAND_HEIGHT as i32) as usize * Self::WIDTH;
             for x in range(center_x).filter(|x| (0..Self::WIDTH as i32).contains(x)) {
                 // The part of the pixel that the dot covers, from the distance between their centers.
@@ -248,9 +247,10 @@ impl Paper {
         for (number, band) in &mut self.bands {
             let rect = part(*number as f32, 1.0);
             if !ui.is_rect_visible(rect) {
+                band.textures.clear();
                 continue;
             }
-            if std::mem::take(&mut band.is_changed) {
+            if band.textures.is_empty() {
                 let reductions = (0..=Self::REDUCTIONS).map(|reduction| {
                     // Each pixel is the average of a square of the picture.
                     let side = 1 << reduction;
@@ -389,6 +389,40 @@ mod tests {
         let (new_paper, last_head) = tops(&mut harness, (0, 61 * LINE));
         assert!(is_near(paper, new_paper));
         assert!(is_near(new_head + line, last_head));
+    }
+
+    /// Only the strips that are in view have textures. The others have them again once the user scrolls back.
+    #[test]
+    fn visible_bands() {
+        let mut paper = Paper::default();
+        let inches: [i32; 40] = std::array::from_fn(|inch| inch as i32);
+        paper.extend(output(inches.map(|inch| mark(Shape::Dots(1), 0, inch * 144))));
+        let mut view =
+            egui_kittest::Harness::builder().with_size(vec2(400.0, 500.0)).build_ui_state(
+                |ui, (paper, head): &mut (Paper, _)| {
+                    paper.show(ui, FormLength::Lines66, (0, *head))
+                },
+                (paper, 0),
+            );
+        // The view is at the end of the paper, which is as far as its last marks.
+        let visible = |view: &egui_kittest::Harness<(Paper, i32)>| -> Vec<_> {
+            let bands = view.state().0.bands.iter();
+            bands.filter(|(_, band)| !band.textures.is_empty()).map(|(number, _)| *number).collect()
+        };
+        view.run_steps(3);
+        let last = visible(&view);
+        assert!(last.contains(&39) && !last.contains(&0) && last.len() < 14, "{last:?}");
+        view.event(egui::Event::PointerMoved(egui::pos2(200.0, 250.0)));
+        view.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 5000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        view.run_steps(60);
+        let first = visible(&view);
+        assert!(first.contains(&0) && !first.contains(&39) && first.len() < 14, "{first:?}");
     }
 
     #[test]
