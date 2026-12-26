@@ -745,9 +745,8 @@ impl Uniforms {
             radius: self.radius,
             distance: VIEWING_DISTANCE,
             sigma: self.spot[1],
-            blooming: self.blooming,
             converged: (self.offsets == [[[0.0; 2]; 3]; 2]).into(),
-            offsets_padding: 0,
+            offsets_padding: [0; 2],
             offsets: std::array::from_fn(|gun| {
                 [center[gun][0], center[gun][1], corner[gun][0], corner[gun][1]]
             }),

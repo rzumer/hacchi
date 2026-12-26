@@ -4,7 +4,7 @@
 //! 1. `signal` turns the voltages of the picture into the light that the beam makes the phosphors emit. It keeps that
 //!    of the last time that each phosphor was struck, and the time since, from which the light that is left is known.
 //!    Its targets have [`SAMPLES`] columns per dot, so that the signal can be filtered.
-//! 2. `spot` spreads the light of each line horizontally, by the size of the beam spot.
+//! 2. `spot` spreads the light of each line horizontally, by the size of the beam spot, which it also gives.
 //! 3. `cells` averages the light of the lines over cells of the screen, and `halation` spreads it by the kernel of the
 //!    faceplate, which gives the light that the glass returns to the screen around each cell (see [`Faceplate`]).
 //! 4. `screen` spreads it vertically, between lines, and draws it on the screen through the glass and the mask, with
@@ -60,6 +60,8 @@ pub struct Renderer {
     last: usize,
     /// The light of each line after it is spread horizontally.
     lines: TextureView,
+    /// The size of the spots that this light comes from, multiplied by it.
+    spots: TextureView,
     /// The targets and the kernel of the halation of the last faceplate.
     returned: Option<Halation>,
     /// Reads textures with linear interpolation.
@@ -85,7 +87,7 @@ impl Renderer {
         let target = || create_target(device, [width * SAMPLES as u32, height]);
         let renderer = Self {
             signal: Program::new::<SignalUniforms>(device, SIGNAL_SHADER, &[LIGHT_FORMAT; 2]),
-            spot: Program::new::<SpotUniforms>(device, SPOT_SHADER, &[LIGHT_FORMAT]),
+            spot: Program::new::<SpotUniforms>(device, SPOT_SHADER, &[LIGHT_FORMAT; 2]),
             cells: Program::new::<[f32; 2]>(device, CELLS_SHADER, &[LIGHT_FORMAT]),
             halation: Program::new::<[i32; 2]>(device, HALATION_SHADER, &[LIGHT_FORMAT]),
             screen: Program::new::<ScreenUniforms>(device, SCREEN_SHADER, &[state.target_format]),
@@ -100,6 +102,7 @@ impl Renderer {
             light: [[target(), target()], [target(), target()]],
             last: 0,
             lines: target(),
+            spots: target(),
             returned: None,
             linear: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -168,7 +171,7 @@ impl Renderer {
             &uniforms.spot(),
             &[BindingResource::TextureView(light), BindingResource::TextureView(age)],
         );
-        self.spot.draw(encoder, &bindings, &[&self.lines]);
+        self.spot.draw(encoder, &bindings, &[&self.lines, &self.spots]);
 
         // The targets and the kernel of the halation are prepared again when the faceplate or the screen changes.
         let key = (uniforms.halation, uniforms.glass);
@@ -208,6 +211,7 @@ impl Renderer {
             &uniforms.screen(pixels, height, halation.total),
             &[
                 BindingResource::TextureView(&self.lines),
+                BindingResource::TextureView(&self.spots),
                 BindingResource::TextureView(&halation.returned),
                 BindingResource::Sampler(&self.linear),
             ],
@@ -331,9 +335,8 @@ pub struct ScreenUniforms {
     pub radius: f32,
     pub distance: f32,
     pub sigma: f32,
-    pub blooming: f32,
     pub converged: u32,
-    pub offsets_padding: u32,
+    pub offsets_padding: [u32; 2],
     pub offsets: [[f32; 4]; 3],
     pub mask: i32,
     pub pitch: f32,

@@ -14,13 +14,6 @@ fn spread(low: f32, high: f32, sigma: vec3f) -> vec3f {
     return 0.5 * (erf(high * scale) - erf(low * scale));
 }
 
-// The standard deviation of the spot of a beam that makes the phosphors emit the given light, from that of the beam
-// with the largest current and from the exponent of the power law that relates its size to its current. The current is
-// taken to be a sixth of the largest one at least (see `Spot`).
-fn spot_size(light: vec3f, sigma: f32, blooming: f32) -> vec3f {
-    return sigma * pow(max(light, vec3f(1.0 / 6.0)), vec3f(blooming));
-}
-
 // The afterglow of each phosphor (see `Afterglow`): the fraction of its light that is left at a reference time after
 // it was struck, that time in seconds, the exponent of the power law that it decays by, the rate at which it decays
 // exponentially, per second, the time after which its power law steepens and the exponent beyond it, and the time after

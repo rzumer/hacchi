@@ -21,10 +21,8 @@ struct Uniforms {
     radius: f32,
     distance: f32,
 
-    // The standard deviation of the spot in lines at the largest current of the beam, and the exponent of the power law
-    // that relates its size to the current.
+    // The standard deviation of the spot in lines at the largest current of the beam.
     sigma: f32,
-    blooming: f32,
 
     // Whether the beams of the guns meet, and otherwise the position of the beam of each gun relative to the raster, in
     // millimeters, at the center of the screen (x and y) and at its corners (z and w).
@@ -51,9 +49,11 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> u: Uniforms;
 // The light of each line, spread horizontally, with several samples per dot.
 @group(0) @binding(1) var u_lines: texture_2d<f32>;
+// The size of the spots that this light comes from, relative to that of the largest current, multiplied by the light.
+@group(0) @binding(2) var u_spots: texture_2d<f32>;
 // The light that the glass returns to each cell of the screen.
-@group(0) @binding(2) var u_halation: texture_2d<f32>;
-@group(0) @binding(3) var u_linear: sampler;
+@group(0) @binding(3) var u_halation: texture_2d<f32>;
+@group(0) @binding(4) var u_linear: sampler;
 
 // Returns the position on the glass that is seen through a point of the plane of the viewport, which touches the
 // faceplate at its center. The viewer looks at the center of the faceplate, which is a sphere.
@@ -183,19 +183,19 @@ fn mask(position: vec2f, pixel: vec2f) -> vec3f {
     return mix(vec3f(1.0), coverage / u.coverage, visibility);
 }
 
-// Returns the light of each gun, averaged over a range of samples of a line.
-fn line_light(line: i32, low: f32, high: f32) -> vec3f {
-    let size = vec2f(textureDimensions(u_lines));
-    var light = vec3f(0.0);
+// Returns the values of a texture of the lines for each gun, averaged over a range of samples of a line.
+fn line_average(lines: texture_2d<f32>, line: i32, low: f32, high: f32) -> vec3f {
+    let size = vec2f(textureDimensions(lines));
+    var sum = vec3f(0.0);
     // Each tap blends two samples, so that taps that are 2 samples apart cover them all.
     let taps = i32(clamp(ceil((high - low) / 2.0), 1.0, 8.0));
     for (var tap = 0; tap < taps; tap++) {
         let x = mix(low, high, (f32(tap) + 0.5) / f32(taps));
         if (x >= 0.0 && x < size.x) {
-            light += textureSampleLevel(u_lines, u_linear, vec2f(x, f32(line) + 0.5) / size, 0.0).rgb;
+            sum += textureSampleLevel(lines, u_linear, vec2f(x, f32(line) + 0.5) / size, 0.0).rgb;
         }
     }
-    return light / f32(taps);
+    return sum / f32(taps);
 }
 
 // Returns the light of each gun, averaged over an area of the picture around a position, in dots and lines.
@@ -208,9 +208,11 @@ fn picture_light(position: vec2f, footprint: vec2f) -> vec3f {
     var light = vec3f(0.0);
     for (var line = first; line <= last; line++) {
         let center = f32(line) + 0.5;
-        let source = line_light(line, low.x * f32(u.samples), high.x * f32(u.samples));
-        let sigma = spot_size(source, u.sigma, u.blooming);
-        light += source * spread(low.y - center, high.y - center, sigma);
+        let source = line_average(u_lines, line, low.x * f32(u.samples), high.x * f32(u.samples));
+        let spots = line_average(u_spots, line, low.x * f32(u.samples), high.x * f32(u.samples));
+        // The mean size of the spots, which is kept above 0 where there is no light.
+        let size = max(spots / max(source, vec3f(1e-6)), vec3f(0.1));
+        light += source * spread(low.y - center, high.y - center, u.sigma * size);
     }
     return light / footprint.y;
 }
