@@ -169,12 +169,12 @@ fn n_basic_listing() {
 
     let plotter = machine.plotter().unwrap();
     assert!(!plotter.is_alarm_lit());
-    // The first line is at 256.8 mm, and the next ones are 10 mm apart.
-    let line = |stroke: &Stroke| (2568 + 99 - stroke.start.y) / 100;
+    // The first line is at 250 mm, and the next ones are 10 mm apart.
+    let line = |stroke: &Stroke| (2500 + 99 - stroke.start.y) / 100;
     let lines: Vec<_> = plotter.take_output().iter().map(line).collect();
     assert!(lines.is_sorted());
     assert_eq!(Some(&1), lines.last());
-    assert_eq!(Point { x: 8, y: 2368 }, plotter.pen_position());
+    assert_eq!(Point { x: 200, y: 2300 }, plotter.pen_position());
 }
 
 /// The plotter is part of the state of the machine, along with the stroke that it is drawing.
