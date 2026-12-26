@@ -99,7 +99,7 @@ mod msr {
     pub const CB: u8 = 1 << 4;
 }
 
-/// The bits of status register 0 (1984, p. 6-5), after the unit number in bits 0 and 1.
+/// The bits of status register 0 (1984, p. 6-5), after the unit number in bits 0 and 1 and the head in bit 2.
 mod st0 {
     /// The interrupt code in bits 6 and 7, which is 0 for a command that ended normally: a command that ended
     /// abnormally, an invalid command, and a change of the READY signal of a drive.
@@ -112,8 +112,6 @@ mod st0 {
     pub const EC: u8 = 1 << 4;
     /// Not Ready.
     pub const NR: u8 = 1 << 3;
-    /// Head Address: the head at the time of the interrupt.
-    pub const HD: u8 = 1 << 2;
 }
 
 /// The bits of status register 1 (1984, p. 6-5).
