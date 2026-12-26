@@ -132,7 +132,7 @@ impl Format {
         Some(self.field(mark, data, known, *has_error))
     }
 
-    /// Returns whether N is 0 in MFM. The µPD765A only reads 80 bytes of such a sector (see `sector_size` in
+    /// Returns whether N is 0 in MFM. The µPD765A only reads 80 bytes of such a sector (see `transfer_size` in
     /// `fdc/execution.rs`), and some images only have the first 40. The rest of their 128 bytes is what the program
     /// that read the disk had in memory, and so are all of them if the controller did not find the data address mark.
     fn is_short(&self, sector: &Sector) -> bool {

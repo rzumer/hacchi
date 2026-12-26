@@ -56,6 +56,10 @@
 //!   sectors that begin in the first 37 bytes or so of a track in MFM, in which Format records a gap. On 75 of the 80
 //!   tracks of a recorded disk, the first ID address mark comes 37 to 39 bytes after the index hole, so that the exact
 //!   time would decide whether their first sector is found.
+//! - The extra bit 1 that a write records before the data address mark if N is 0 in MFM, which NEC does not allow
+//!   (1984, p. 6-11). The mark comes 3 instructions later than for the other sizes (microcode), and the sector cannot
+//!   be read afterwards. Three sectors that were written in this way on two disks have the bit, and a CRC that covers
+//!   it.
 //! - The FAULT input, which Sense Drive Status reports and which ends a write with EC (1984, p. 6-10), and the output
 //!   that resets the fault.
 //! - The bytes that a real controller goes on reading if the disk stops in the middle of a field, since a

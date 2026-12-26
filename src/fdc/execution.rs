@@ -81,22 +81,21 @@ pub(super) struct Execution {
 }
 
 impl Upd765a {
-    /// Returns the size of the data field of a sector, which goes up to 32768 bytes (roudoudou, episode 5). NEC does
-    /// not allow N = 0 in MFM (1984, p. 6-11). The controller then reads 80 bytes (roudoudou, episode 5; Kevin Thacker,
-    /// `fdctest3`, read_track_dtl), and is taken to write as many.
-    fn sector_size(&self, density: Density) -> usize {
-        match (self.id[3], density) {
-            (0, Density::Mfm) => 80,
-            (n, _) => 128 << n.min(8),
-        }
+    /// Returns the size of the data field of a sector, which goes up to 32768 bytes (roudoudou, episode 5). N = 0 makes
+    /// 128 bytes in MFM too (microcode).
+    fn sector_size(&self) -> usize {
+        128 << self.id[3].min(8)
     }
 
     /// Returns the number of bytes of a sector that the processor reads or writes. If N is 0, DTL can make it smaller
-    /// (1984, p. 6-9), except in MFM (roudoudou, episode 5).
-    fn transfer_size(&self, density: Density) -> usize {
-        match (self.id[3], density) {
-            (0, Density::Fm) => self.sector_size(density).min(self.parameters[2].into()),
-            _ => self.sector_size(density),
+    /// (1984, p. 6-9). NEC does not allow N = 0 in MFM (1984, p. 6-11), where a read transfers 80 bytes whatever DTL is
+    /// (roudoudou, episode 5; Kevin Thacker, `fdctest3`, read_track_dtl), since the count of the bytes still holds the
+    /// clock bits of the address mark (microcode).
+    fn transfer_size(&self, execution: &Execution) -> usize {
+        match (self.id[3], execution.density, execution.command.is_write()) {
+            (0, Density::Mfm, false) => 80,
+            (0, ..) => self.sector_size().min(self.parameters[2].into()),
+            _ => self.sector_size(),
         }
     }
 
@@ -107,13 +106,13 @@ impl Upd765a {
         let density = execution.density;
         let is_deleted = execution.command == Command::WriteDeletedData;
         let mark = if is_deleted { mark::DELETED_DATA } else { mark::DATA };
-        let size = self.transfer_size(density);
+        let size = self.transfer_size(execution);
         let gap2 = if density == Density::Mfm { 22 } else { 11 };
         let mut outputs = vec![Output::Skip; gap2];
         outputs.extend(address_mark(density, mark));
         outputs.extend(vec![Output::Processor; size]);
         // Zeros fill the rest of the sector (Intel, 82077 data sheet, 1988, p. 7-51).
-        outputs.extend(vec![Output::Byte(0); self.sector_size(density) - size]);
+        outputs.extend(vec![Output::Byte(0); self.sector_size() - size]);
         outputs.extend([Output::Crc, Output::Crc, Output::Byte(gap_byte(density))]);
         outputs
     }
@@ -136,7 +135,7 @@ impl Upd765a {
             outputs.extend([Output::Crc; 2]);
             outputs.extend(gap(gap2));
             outputs.extend(address_mark(density, mark::DATA));
-            outputs.extend(vec![Output::Byte(filler); self.sector_size(density)]);
+            outputs.extend(vec![Output::Byte(filler); self.sector_size()]);
             outputs.extend([Output::Crc; 2]);
             outputs.extend(gap(gap3));
         }
@@ -645,8 +644,8 @@ impl Upd765a {
         execution.is_control_mark = is_other && execution.command != Command::ReadTrack;
         execution.field = field_start(execution.density, mark);
         execution.stage = Stage::Data {
-            left: self.sector_size(execution.density) + 2,
-            transferred: self.transfer_size(execution.density),
+            left: self.sector_size() + 2,
+            transferred: self.transfer_size(execution),
         };
         // An overrun on the last byte of a sector is only reported by scans (NEC, µPD765A/B data sheet, p. 5-7; Kevin
         // Thacker, `fdc_read` and `fdc_write`, d_data_rc).
