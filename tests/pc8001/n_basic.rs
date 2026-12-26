@@ -446,11 +446,11 @@ fn n_basic_tape_image() {
     recorder.set_mode(Mode::Record);
     run_tape(&mut machine, &mut recorder);
 
-    let bytes = recorder.tape().to_cmt();
+    let bytes = recorder.tape().to_cmt(InputCircuit::PC8001);
     assert_eq!([&[0xD3; 10][..], b"abc\0\0\0"].concat(), bytes[..16]);
     assert_eq!([0; 12], bytes[bytes.len() - 12..]);
 
-    let image = recorder.tape().to_t88();
+    let image = recorder.tape().to_t88(InputCircuit::PC8001);
     let mut recorder = Recorder::new(Tape::from_t88(&image).unwrap());
     recorder.set_mode(Mode::Play);
     let mut machine = boot();
@@ -510,7 +510,7 @@ fn n_basic_cmt_image() {
     }
     type_text(&mut machine, "mon\nwd100,d102");
     run_tape(&mut machine, &mut recorder);
-    let image = recorder.tape().to_cmt();
+    let image = recorder.tape().to_cmt(InputCircuit::PC8001);
 
     let mut recorder = Recorder::new(Tape::from_cmt(&image).unwrap());
     recorder.set_mode(Mode::Play);

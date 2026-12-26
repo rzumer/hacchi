@@ -36,7 +36,7 @@ mod divider {
 /// The number of clock cycles for which an edge of the cassette signal holds the counter of the demodulator in reset.
 /// A delay of 11 kΩ and 220 pF makes this pulse (IC76, R59 and C108; R47 and C79 on the PC-8001mkII), which lasts for
 /// 1.7 µs if the gate switches at half the supply voltage.
-const RESET_DURATION: u64 = 7;
+pub(crate) const RESET_DURATION: u64 = 7;
 
 /// A rate of the cassette interface.
 #[derive(Clone, Copy, PartialEq)]
@@ -390,6 +390,10 @@ impl SerialInterface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pc8001::clock::Divider;
+    use crate::tape::{InputCircuit, Tape};
+    use std::collections::BTreeSet;
+    use test_case::test_case;
 
     /// A character starts on the first falling edge of the clock after it is written. Selecting another channel gives
     /// this edge if the clock goes from high to low.
@@ -406,5 +410,90 @@ mod tests {
 
         interface.set_settings(0x20, 0);
         assert!(!interface.usart.txd());
+    }
+
+    /// A tape is converted to the bytes that the interface receives, even if its edges are so far from their places
+    /// that these are not the right ones, or are lost. Bit 4 of the settings selects 1200 baud on the PC-8001mkII.
+    #[test_case(false, 0x08, 220)]
+    #[test_case(true, 0x08, 220)]
+    #[test_case(true, 0x18, 180)]
+    fn tape_conversion(is_mk2: bool, settings: u8, max_shift: u64) {
+        const TICK: u64 = 832;
+        const USART_CONTROL: u8 = 0x21;
+        const FRAMING_ERROR: u8 = 0x20;
+
+        let is_fast = settings & 0x10 != 0;
+        let mut seed = 1u32;
+        let mut random = |end: u64| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            u64::from(seed >> 8) % end
+        };
+        for _ in 0..100 {
+            // 16 bytes between two tones of 2400 Hz.
+            let frames =
+                (0..16).map(|_| random(256) << 1 | 0b11 << 9).collect::<Vec<_>>().into_iter();
+            let bits = frames.flat_map(|frame| (0..11).map(move |bit| frame >> bit & 1));
+            let bits = [1; 20].into_iter().chain(bits).chain([1; 20]);
+            let mut edges = vec![0];
+            for bit in bits {
+                let (length, count) = if bit == 1 { (TICK, 8) } else { (2 * TICK, 4) };
+                for _ in 0..if is_fast { count / 2 } else { count } {
+                    edges.push(edges[edges.len() - 1] + length);
+                }
+            }
+            for edge in &mut edges[2..] {
+                *edge = *edge + random(2 * max_shift) - max_shift;
+            }
+            // At 600 baud, most edges are lost at 4 places, where 9 intervals become 3.
+            for _ in 0..if is_fast { 0 } else { 4 } {
+                let start = 2 + random(edges.len() as u64 - 12) as usize;
+                for index in start..start + 3 {
+                    edges.drain(index..index + 2);
+                }
+            }
+
+            let mut interface = SerialInterface::new(is_mk2);
+            interface.usart.write(USART_CONTROL, 0xCE);
+            interface.usart.write(USART_CONTROL, 0x14);
+            interface.set_settings(settings, 0);
+            // The bytes, and whether each one lacks a stop bit.
+            let mut received = vec![];
+            let mut time = Divider::DURATIONS[0] - 1;
+            for edge in &edges[1..] {
+                while time < *edge {
+                    let value = Divider::value(time);
+                    interface.set_divider(value, time);
+                    time += Divider::DURATIONS[(value & 1) as usize];
+                    if interface.usart.rxrdy() {
+                        let has_error = interface.usart.read(USART_CONTROL) & FRAMING_ERROR != 0;
+                        received.push((interface.usart.read(0x20), has_error));
+                        interface.usart.write(USART_CONTROL, 0x14);
+                    }
+                }
+                interface.set_tape_input(!interface.tape_input, *edge);
+            }
+            // At 1200 baud, the few bytes between two errors may not be recognized.
+            if is_fast && received.iter().any(|(_, has_error)| *has_error) {
+                continue;
+            }
+
+            let circuit = if is_mk2 { InputCircuit::PC8001_MK2 } else { InputCircuit::PC8001 };
+            let intervals = edges.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            let converted = Tape::from_intervals(intervals).to_cmt(circuit);
+            // The numbers of converted bytes that can match those received so far. After an error, a byte can begin in
+            // the middle of the missing stop bit, and is then left out as well.
+            let mut counts = BTreeSet::from([0]);
+            let mut had_error = false;
+            for (byte, has_error) in received {
+                if !has_error {
+                    let is_same = |count: &&usize| converted.get(**count) == Some(&byte);
+                    let same = counts.iter().filter(is_same).map(|count| count + 1);
+                    let left_out = counts.iter().copied().filter(|_| had_error);
+                    counts = same.chain(left_out).collect();
+                }
+                had_error = has_error;
+            }
+            assert!(counts.contains(&converted.len()));
+        }
     }
 }
