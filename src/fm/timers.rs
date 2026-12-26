@@ -52,27 +52,29 @@ impl Timers {
     }
 
     /// Runs one internal clock. The timers count on one of the 12 clocks of a sample, and timer B overflows on the next
-    /// one. A flag is not set on the clock that resets it.
-    pub fn clock(&mut self, is_count: bool, is_overflow: bool) {
-        if is_count {
-            self.count();
-        }
+    /// one. A flag is not set on the clock that resets it. Returns whether timer A begins a period.
+    pub fn clock(&mut self, is_count: bool, is_overflow: bool) -> bool {
+        let is_period_start = is_count && self.count();
         if is_overflow && self.count_b == LIMIT_B {
             self.count_b = self.start_b;
             self.flags |= self.control >> control::ENABLE & B;
         }
         self.flags &= !(self.control >> control::RESET);
         self.control &= !((A | B) << control::RESET);
+        is_period_start
     }
 
-    fn count(&mut self) {
+    /// Makes the timers count. Returns whether timer A begins a period.
+    fn count(&mut self) -> bool {
         let loaded = self.control >> control::LOAD & (A | B);
         let was_loaded = std::mem::replace(&mut self.loaded, loaded);
+        let mut is_period_start = loaded & A != 0;
         if was_loaded & A == 0 {
             self.count_a = self.start_a;
         } else {
             self.count_a += 1;
-            if self.count_a == LIMIT_A {
+            is_period_start = self.count_a == LIMIT_A;
+            if is_period_start {
                 self.count_a = self.start_a;
                 self.flags |= self.control >> control::ENABLE & A;
             }
@@ -84,6 +86,7 @@ impl Timers {
         } else if self.prescaler == 0 {
             self.count_b += 1;
         }
+        is_period_start
     }
 
     /// Returns the flags at their place in the status register.

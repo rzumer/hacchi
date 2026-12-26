@@ -1,5 +1,5 @@
 //! An emulator of the Yamaha YM2203 (OPN), a sound chip that has three channels of FM synthesis, an SSG, which is a
-//! sound generator with the functions of a YM2149, two timers and two I/O ports. The FM synthesis is yet to come.
+//! sound generator with the functions of a YM2149, two timers and two I/O ports.
 //!
 //! Comments refer to the following documents:
 //! - The manual: Yamaha, "OPN YM2203 アプリケーションマニュアル" (LSI-1422032), August 1991.
@@ -25,20 +25,39 @@
 //!   OP-O, which changes with it, on the falling edges (figure A-6, p. 11). They agree on the other divisions.
 //! - A port that is an output is read as the levels of its pins, which the circuit around the chip is assumed to pull
 //!   low more strongly than the chip pulls them high (data sheet, p. 8).
+//! - The level of an envelope has 10 bits, for 96 dB (manual, table 3-9, p. 26). The model keeps it in 16 bits, so that
+//!   a carry out of the lower 10, which only a key of the CSM mode can cause, changes the attacks that follow.
+//! - A sum of the FM channels that has more than 16 bits is clipped to the nearest limit. The model goes to the
+//!   opposite limit, which would be a loud noise and is assumed to be an error.
+//! - In the CSM mode, timer A turns the keys of channel 3 on when it starts as well, as in the model. nukeykt's models
+//!   of the YM3438 and of the YM2151, which come from the dies of these chips, do the same. The manual says that only
+//!   an overflow does this (p. 16). Nemesis, who tested a YM2612, writes that it looks at the mode when the timer
+//!   expires and not when it is loaded (<https://gendev.spritesmind.net/forum/viewtopic.php?start=75&t=386>), but
+//!   describes no test of the start.
 //! - Registers have random values when the chip is powered on, and are zeros here. The chip must be reset for at least
 //!   12 internal clocks, which are 72 periods with a division of 6 (data sheet, p. 9). Some registers of the model
 //!   survive a shorter reset, and this is not emulated.
+//! - A reset clears the levels of the envelopes at once, since the manual says that it clears all registers (p. 15).
+//!   The model takes 15 internal clocks to clear all of them, or 27 with an alternating shape of the SSG type (A, B, E
+//!   or F), which is longer than the data sheet demands. Its integers also have more bits than the levels, and what
+//!   remains in them after any reset can alter the next attack.
+//! - The word that is being sent when a reset begins reaches the converter as a whole. In the model, it can be garbled.
 //! - Register 21 is for tests of the chip, and must stay at 0 (manual, p. 16). It has no effect here.
 
 mod clock;
 mod converter;
+mod envelope;
+mod operator;
+mod phase;
 mod ssg;
+mod synthesizer;
 mod timers;
 
 use crate::ppi::Access;
-use clock::{Division, Edge, InternalClock, Prescaler, WriteStrobe};
+use clock::{Division, Event, InternalClock, Prescaler, WriteStrobe};
 pub use converter::Ym3014;
 use ssg::Ssg;
+use synthesizer::Synthesizer;
 use timers::Timers;
 
 /// How long the bits of a read that the chip does not drive keep their last value, in periods of φM at the frequency of
@@ -109,9 +128,14 @@ pub struct Ym2203 {
     latch: u8,
     address_strobe: WriteStrobe,
     data_strobe: WriteStrobe,
+    /// The last address that belongs to the FM part, and whether it is still selected.
     address: u8,
-    /// The register to write on the next internal clock, and its data.
+    is_selected: bool,
+    /// The register below 30 to write on the next internal clock, and its data.
     write: Option<(u8, u8)>,
+    /// The last data, and whether it is written to the selected register, from 30 on, whenever its slot reaches it.
+    data: u8,
+    is_writing: bool,
     /// The number of internal clocks before the chip stops being busy.
     busy_clocks: u8,
     /// The position of the internal clock in the sample.
@@ -119,6 +143,9 @@ pub struct Ym2203 {
     /// The number of internal clocks since the sum of a sample was complete.
     clocks_since_sum: u8,
     timers: Timers,
+    synthesizer: Synthesizer,
+    /// The last word that the converter has taken.
+    word: u16,
 }
 
 impl Default for Ym2203 {
@@ -144,11 +171,16 @@ impl Default for Ym2203 {
             address_strobe: WriteStrobe::default(),
             data_strobe: WriteStrobe::default(),
             address: 0,
+            is_selected: false,
             write: None,
+            data: 0,
+            is_writing: false,
             busy_clocks: 0,
             position: 0,
             clocks_since_sum: u8::MAX,
             timers: Timers::default(),
+            synthesizer: Synthesizer::default(),
+            word: synthesizer::SILENCE,
         }
     }
 }
@@ -213,6 +245,12 @@ impl Ym2203 {
         self.ssg.voltages()
     }
 
+    /// Returns the word that the converter of the FM part, a [`Ym3014`], took last. It takes one per sample, on the
+    /// falling edge of SH.
+    pub fn fm_output(&self) -> u16 {
+        self.word
+    }
+
     /// Returns whether the chip requests an interrupt, by pulling IRQ low.
     pub fn irq(&self) -> bool {
         self.timers.flags() != 0
@@ -243,10 +281,10 @@ impl Ym2203 {
             && self.data_strobe.is_idle()
     }
 
-    /// Runs the chip with constant inputs for the given number of periods of φM, or until IRQ or an analog output
-    /// changes. Returns the number of periods that have passed.
+    /// Runs the chip with constant inputs for the given number of periods of φM, or until IRQ, an analog output or the
+    /// word of the converter changes. Returns the number of periods that have passed.
     pub fn run(&mut self, periods: u64) -> u64 {
-        let outputs = |chip: &Self| (chip.irq(), chip.ssg.levels());
+        let outputs = |chip: &Self| (chip.irq(), chip.ssg.levels(), chip.word);
         let initial_outputs = outputs(self);
         let mut elapsed = 0;
         while elapsed < periods && outputs(self) == initial_outputs {
@@ -301,27 +339,49 @@ impl Ym2203 {
     /// Runs the FM part for half a period, given the latch of the bus and whether IC is active.
     fn run_fm_half_period(&mut self, division: Division, latch: u8, is_reset: bool) {
         match self.clock.run_half_period(division) {
-            Some(Edge::Rising) => {
+            Some(Event::RisingEdge) => {
                 self.address_strobe.rising_edge();
                 self.data_strobe.rising_edge();
                 self.is_fm_reset = self.was_reset;
+                self.take_word();
             }
-            Some(Edge::Falling) => self.falling_edge(latch, is_reset),
+            Some(Event::FallingEdge) => self.falling_edge(latch, is_reset),
+            Some(Event::RepeatedSerialClock) => {
+                let half_clock = 2 * self.position + usize::from(self.clock.is_high());
+                self.synthesizer.repeat_bit(half_clock);
+            }
             None => {}
+        }
+    }
+
+    /// Lets the converter take the word on the rising edge of the internal clock on which SH falls.
+    fn take_word(&mut self) {
+        if self.clock.is_high() && self.clocks_since_sum == 9 {
+            self.word = self.synthesizer.word();
         }
     }
 
     fn falling_edge(&mut self, latch: u8, is_reset: bool) {
         if let Some((register, data)) = self.write.take() {
             self.timers.write(register, data);
+            self.synthesizer.write_mode(register, data);
         }
         self.run_clock();
 
+        let was_selected = self.is_selected;
         let is_data = self.data_strobe.falling_edge();
-        self.write = is_data.then_some((self.address, latch));
-        if self.address_strobe.falling_edge() {
-            self.address = latch;
+        if is_data {
+            self.data = latch;
+            self.write = was_selected.then_some((self.address, latch));
         }
+        if self.address_strobe.falling_edge() {
+            self.is_writing = false;
+            self.is_selected = latch >= 0x20;
+            if self.is_selected {
+                self.address = latch;
+            }
+        }
+        self.is_writing |= is_data && was_selected;
 
         if is_reset {
             self.busy_clocks = 0;
@@ -332,18 +392,28 @@ impl Ym2203 {
         }
 
         if self.is_fm_reset {
-            self.address = 0;
+            self.is_selected = false;
+            self.is_writing = false;
             self.timers.reset();
         }
     }
 
     /// Runs one internal clock.
     fn run_clock(&mut self) {
-        self.position = if self.is_fm_reset { 0 } else { (self.position + 1) % SLOTS };
+        let position = (self.position + 1) % SLOTS;
+        self.position = if self.is_fm_reset { 0 } else { position };
         // The sum has all slots at position 10. The chip counts with a shift register, which a reset does not clear.
         self.clocks_since_sum =
             if self.position == 10 { 0 } else { self.clocks_since_sum.saturating_add(1) };
-        self.timers.clock(self.clocks_since_sum == 5, self.clocks_since_sum == 6);
+        if self.timers.clock(self.clocks_since_sum == 5, self.clocks_since_sum == 6) {
+            self.synthesizer.key_on_csm();
+        }
+        if self.is_fm_reset {
+            self.synthesizer.reset(position);
+        } else {
+            let write = self.is_writing.then_some((self.address, self.data));
+            self.synthesizer.clock(position, write);
+        }
         self.busy_clocks = self.busy_clocks.saturating_sub(1);
     }
 }
