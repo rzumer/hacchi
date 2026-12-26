@@ -4,17 +4,22 @@
 //! drawn by a beam whose spot has a size, the light falls on phosphors through a mask, and it is seen through curved
 //! glass, which returns part of it to the screen around bright areas.
 //!
-//! The deflection also distorts the raster, as pincushion for instance. Data displays of the time allowed the edges of
-//! the raster to bow by 1 to 1.25% of its size (Teleray 10 Series, August 1980, a 12" tube of 90°), or any part of the
-//! picture to move by 2% of its height (Ball TV-50/90/120, November 1977), either way. Nothing tells how much these
-//! monitors kept, or in which direction, so it is left out.
+//! Two errors of the deflection are left out, since they vary from one monitor to another and only their limits are
+//! known:
+//! - The raster is distorted, as pincushion for instance. Data displays of the time allowed its edges to bow by 1 to
+//!   1.25% of its size (Teleray 10 Series, August 1980, a 12" tube of 90°), or any part of the picture to move by 2% of
+//!   its height (Ball TV-50/90/120, November 1977), either way.
+//! - The beams of the three guns of a color tube miss each other. NEC allows 0.5 mm at the center of the screen and
+//!   1 mm at its periphery for the PC-8049, the successor of the PC-8043 (product database). The photograph of a
+//!   monitor in an advertisement for the PC-8042 and the PC-8043 shows much less, as red, green and blue match within
+//!   about 0.1 mm (月刊ASCII, October 1980, p. 23).
 //!
 //! Sources:
 //! - JB-1201M: the specifications of the PC-8041, which NEC also sold under that name (NEC, "PC-8001B Micro Computer
 //!   User's Manual", 1981, p. 5). They are in NEC's "PC-6001A User's Guide", p. 87, and in the manual of the SD426, the
 //!   same monitor sold by Scientific-Atlanta, pp. B1-1 to B1-3 (<https://archive.org/details/manualsplus_07010>, 1984).
-//! - Product database: NEC's pages with the specifications of the PC-8041 (`d030-1.html`), PC-8042 (`d031-1.html`) and
-//!   PC-8043 (`d032-1.html`), which the Wayback Machine has under
+//! - Product database: NEC's pages with the specifications of the PC-8041 (`d030-1.html`), PC-8042 (`d031-1.html`),
+//!   PC-8043 (`d032-1.html`) and PC-8049 (`d038-1.html`), which the Wayback Machine has under
 //!   <https://support.nec-lavie.jp/support/product/data/spec/dsp/>.
 //! - JC-1203DHE: NEC, "JC-1203DHE Service Manual" (<https://archive.org/details/manual_JC1203DEH_SM_NEC_EN>), which
 //!   describes the circuits and the tube of a later color monitor, with the size and the weight of the PC-8043.
@@ -308,15 +313,6 @@ impl Mask {
     }
 }
 
-/// How far the beams of the guns may miss each other, in millimeters, at the center of the screen and at its
-/// periphery. The guns are side by side, red on the left and blue on the right, so the beams are taken to miss each
-/// other horizontally.
-#[derive(Clone, Copy)]
-pub struct Convergence {
-    center: f32,
-    periphery: f32,
-}
-
 /// The faceplate of a tube. Its front surface reflects part of the light that the phosphors emit into the glass, which
 /// falls on the screen around where it was emitted, and which the screen sends back to the viewer. This is halation,
 /// whose model is that of Law (pp. 516-520).
@@ -472,7 +468,6 @@ pub struct Tube {
     spot: Spot,
     phosphors: [Phosphor; 3],
     mask: Option<Mask>,
-    convergence: Option<Convergence>,
     faceplate: Faceplate,
     amplifier: Amplifier,
 }
@@ -498,7 +493,6 @@ impl Tube {
             spot: Spot::from_resolution(210.0, 640.0),
             phosphors: [Phosphor::p31(); 3],
             mask: None,
-            convergence: None,
             faceplate: Faceplate::new(0.5, None),
             amplifier: Amplifier::PC8041,
         }
@@ -506,8 +500,7 @@ impl Tube {
 
     /// The PC-8042, which displays 340 dots across a screen of the same size as that of the PC-8043, with a mask of
     /// 0.63 mm (product database). The type of its mask is that of its successor, the PC-8048K, which has slots
-    /// (NEC, 月刊ASCII, September 1982, p. 22). Nothing is known of its guns, which are taken to be those of the
-    /// PC-8043.
+    /// (NEC, 月刊ASCII, September 1982, p. 22).
     fn pc8042() -> Self {
         let mask = Mask { kind: MaskKind::Slots, pitch: 0.63 };
         Self {
@@ -521,11 +514,8 @@ impl Tube {
 
     /// The PC-8043, which displays 680 dots by 230 lines on its screen of 243x183 mm, with a mask of 0.31 mm (product
     /// database). A photograph in an advertisement agrees with this, as it shows about 690 dots by 240 lines between
-    /// the edges of the screen (月刊ASCII, October 1980, p. 23). The text on that screen says "PRECISION IN-LINE
-    /// ELECTRON GUN", so its guns are side by side. The type of its mask is that of its successor, the PC-8049K, which
-    /// has dots (NEC, 月刊ASCII, September 1982, p. 23). Its beams miss each other by 0.5 mm at most at the
-    /// center of the screen, and by 1 mm at its periphery, which is what NEC gives for the PC-8049 (NEC's product
-    /// database).
+    /// the edges of the screen (月刊ASCII, October 1980, p. 23). The type of its mask is that of its successor, the
+    /// PC-8049K, which has dots (NEC, 月刊ASCII, September 1982, p. 23).
     fn pc8043() -> Self {
         let mask = Mask { kind: MaskKind::Dots, pitch: 0.31 };
         Self {
@@ -535,7 +525,6 @@ impl Tube {
             spot: Spot::from_resolution(243.0, 680.0),
             phosphors: Phosphor::p22(),
             mask: Some(mask),
-            convergence: Some(Convergence { center: 0.5, periphery: 1.0 }),
             faceplate: Faceplate::new(Self::COLOR_TRANSMISSION, Some(mask)),
             amplifier: Amplifier::PC8043,
         }
@@ -651,8 +640,6 @@ pub struct Uniforms {
     /// The kind of mask, or 0 for none, its pitch, the fraction of the screen that each color covers, and the width of
     /// the penumbra of its shadows.
     mask: (i32, f32, f32, f32),
-    /// The offset of the beam of each gun, in millimeters, at the center of the screen and at its corners.
-    offsets: [[[f32; 2]; 3]; 2],
     /// The faceplate whose halation is drawn.
     halation: Faceplate,
     /// The natural frequency of the video amplifiers in radians per dot, and their damping ratio.
@@ -667,12 +654,6 @@ impl Uniforms {
     fn new(tube: &Tube) -> Self {
         let [dot_width, line_height] = tube.dot;
         let size = tube.size();
-        // The red beam is on the left of the green one, and the blue one on its right.
-        let offsets = match tube.convergence {
-            Some(convergence) => [convergence.center, convergence.periphery]
-                .map(|distance| [[-distance / 2.0, 0.0], [0.0; 2], [distance / 2.0, 0.0]]),
-            None => [[[0.0; 2]; 3]; 2],
-        };
         Self {
             gamma: tube.gamma,
             spot: [tube.spot.sigma / dot_width, tube.spot.sigma / line_height],
@@ -686,7 +667,6 @@ impl Uniforms {
                 Some(mask) => (mask.kind as i32, mask.pitch, mask.coverage(), mask.penumbra()),
                 None => (0, 1.0, 1.0, 0.0),
             },
-            offsets,
             halation: tube.faceplate,
             amplifier: [tube.amplifier.natural_frequency(), tube.amplifier.damping()],
         }
@@ -738,7 +718,6 @@ impl Uniforms {
     /// Returns the uniforms of the shader that draws the screen in the given area of a window of the given height, in
     /// pixels, with the fraction of the light of a large area that the halation adds to it.
     fn screen(&self, area: Rect, height: f32, halation_total: f32) -> ScreenUniforms {
-        let [center, corner] = self.offsets;
         ScreenUniforms {
             samples: renderer::SAMPLES as i32,
             height,
@@ -749,11 +728,6 @@ impl Uniforms {
             radius: self.radius,
             distance: VIEWING_DISTANCE,
             sigma: self.spot[1],
-            converged: (self.offsets == [[[0.0; 2]; 3]; 2]).into(),
-            offsets_padding: [0; 2],
-            offsets: std::array::from_fn(|gun| {
-                [center[gun][0], center[gun][1], corner[gun][0], corner[gun][1]]
-            }),
             mask: self.mask.0,
             pitch: self.mask.1,
             coverage: self.mask.2,
@@ -761,7 +735,6 @@ impl Uniforms {
             slot_height: Mask::SLOT_HEIGHT,
             penumbra: self.mask.3,
             halation_total,
-            padding: 0,
             phosphors: self.phosphors.map(|[red, green, blue]| [red, green, blue, 0.0]),
         }
     }
@@ -964,18 +937,6 @@ mod tests {
         let [width, height] = Tube::pc8041().dot;
         assert_close(231.0 / 687.0, width, 0.03 * width);
         assert_close(175.0 / 233.5, height, 0.03 * height);
-    }
-
-    /// The beams of the outer guns miss the green one by half of the allowed distance each.
-    #[test]
-    fn convergence() {
-        let uniforms = Uniforms::new(&Tube::pc8043());
-        assert_eq!([[-0.25, 0.0], [0.0, 0.0], [0.25, 0.0]], uniforms.offsets[0]);
-        assert_eq!([[-0.5, 0.0], [0.0, 0.0], [0.5, 0.0]], uniforms.offsets[1]);
-
-        // The green monitor has a single gun.
-        let uniforms = Uniforms::new(&Tube::new(Model::Pc8041));
-        assert_eq!([[[0.0; 2]; 3]; 2], uniforms.offsets);
     }
 
     /// The shaders compile, and take the uniforms and the textures that they are given.
