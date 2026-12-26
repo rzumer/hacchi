@@ -141,6 +141,13 @@ impl Tape {
                     ticks.extend(std::iter::repeat_n(Some(true), *length as usize))
                 }
                 Area::Data(bytes) | Area::FastData(bytes) => {
+                    // The 8251 needs a 1 before a start bit, and the machine always sends one before data. If there is
+                    // silence instead, its last 3 ticks are a 1, from an odd one on, where a 1 makes the signal high.
+                    // The end of the silence looks like a start bit, which the 8251 discards if it then finds this 1.
+                    let start = (ticks.len() / 2 * 2).saturating_sub(3);
+                    for tick in &mut ticks[start..] {
+                        tick.get_or_insert(true);
+                    }
                     let is_fast = matches!(area, Area::FastData(_));
                     let bit_ticks = if is_fast { Self::FAST_BIT_TICKS } else { Self::BIT_TICKS };
                     for byte in bytes {
@@ -158,8 +165,8 @@ impl Tape {
         let mut level = false;
         for (index, tick) in ticks.iter().enumerate() {
             let next_level = match tick {
-                // Without a tone, the signal stays where it is.
-                None => level,
+                // Silence begins with a change, which ends the last interval of the tone before it.
+                None => level != (index > 0 && ticks[index - 1].is_some()),
                 // The clock of 2400 Hz rises on even ticks, where the signal changes.
                 Some(_) if index % 2 == 0 => !level,
                 // It falls on odd ticks, where a 1 forces the signal to be high.
@@ -557,13 +564,26 @@ mod tests {
     #[test]
     fn signal() {
         let tape = Tape::from_areas(&[Area::Mark(4), Area::Data(vec![0x00]), Area::Mark(4)]);
-        let ticks: Vec<_> = tape.intervals().iter().map(|interval| interval / Tape::TICK).collect();
+        let ticks = |tape: &Tape| -> Vec<u64> {
+            tape.intervals().iter().map(|interval| interval / Tape::TICK).collect()
+        };
         // The signal rises at once, so the low level that every tape begins with does not last, and the first half
         // period is twice as long, as the signal is already high where a 1 would force it to be. A byte of zeros is
         // then 9 bits of the lower tone, between the higher tone of the marks and of its own stop bits.
         let expected = [vec![0, 2, 1, 1], vec![2; 36], vec![1; 16 + 4]].concat();
-        assert_eq!(expected, ticks);
+        assert_eq!(expected, ticks(&tape));
         assert_eq!(96 * Tape::TICK, tape.duration());
+
+        // Silence does not extend the last interval of a tone. Before data, it ends with 3 ticks of a 1, so that the
+        // start bit has two intervals of 2 ticks as after any other 1.
+        let data = [vec![2, 2], vec![1; 4], vec![2; 14], vec![1; 8]].concat();
+        for (mark, silence, expected) in
+            [(0, 10, vec![7, 1, 1, 1]), (0, 11, vec![7, 1, 1, 1]), (2, 10, vec![0, 2, 7, 1, 1, 1])]
+        {
+            let areas = [Area::Mark(mark), Area::Blank(silence), Area::FastData(vec![0x01])];
+            let expected = [expected, data.clone()].concat();
+            assert_eq!(expected, ticks(&Tape::from_areas(&areas))[..expected.len()]);
+        }
     }
 
     /// Asserts that areas are the same, but for the tick where a tone begins or ends. That depends on the level of the
@@ -655,6 +675,11 @@ mod tests {
         let tape = Tape::from_intervals(ticks.iter().map(|ticks| ticks * Tape::TICK).collect());
         let areas = tape.areas(circuit);
         assert_eq!([Area::Mark(10), Area::Blank(100), Area::Data(vec![0x90])], areas[..3]);
+
+        // It is kept between two bytes, but for the 1 before the second one.
+        let tape = Tape::from_areas(&[Area::Data(vec![1]), Area::Blank(100), Area::Data(vec![2])]);
+        let expected = [Area::Data(vec![1]), Area::Blank(97), Area::Mark(3), Area::Data(vec![2])];
+        assert_eq!(expected.to_vec(), tape.areas(circuit));
     }
 
     /// Bytes are also found if every change of tone is spread over two intervals of 1.5 ticks, which is common in
