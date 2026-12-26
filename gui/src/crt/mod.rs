@@ -551,7 +551,6 @@ impl Tube {
         SpotUniforms {
             sigma: self.spot.sigma / self.dot[0] * renderer::SAMPLES as f32,
             blooming: Spot::BLOOMING,
-            padding: Default::default(),
         }
     }
 

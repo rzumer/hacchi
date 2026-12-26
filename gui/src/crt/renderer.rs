@@ -316,7 +316,6 @@ pub struct SignalUniforms {
 pub struct SpotUniforms {
     pub sigma: f32,
     pub blooming: f32,
-    pub padding: [u32; 2],
 }
 
 /// The uniforms of `screen.wgsl`.
@@ -340,4 +339,28 @@ pub struct ScreenUniforms {
     pub halation_total: f32,
     pub padding: u32,
     pub phosphors: [[f32; 4]; 3],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga::{front::wgsl, AddressSpace, TypeInner};
+
+    /// The uniforms take up as much space as in the shaders. wgpu only checks that they are not smaller.
+    #[test]
+    fn uniforms() {
+        for (shader, size) in [
+            (SIGNAL_SHADER, size_of::<SignalUniforms>()),
+            (SPOT_SHADER, size_of::<SpotUniforms>()),
+            (SCREEN_SHADER, size_of::<ScreenUniforms>()),
+        ] {
+            let module = wgsl::parse_str(shader).unwrap();
+            let mut variables = module.global_variables.iter().map(|(_, variable)| variable);
+            let uniforms = variables.find(|variable| variable.space == AddressSpace::Uniform);
+            let TypeInner::Struct { span, .. } = module.types[uniforms.unwrap().ty].inner else {
+                panic!("the uniforms are not in a structure");
+            };
+            assert_eq!(size, span as usize);
+        }
+    }
 }
