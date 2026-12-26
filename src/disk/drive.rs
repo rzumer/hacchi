@@ -180,7 +180,18 @@ impl Drive {
 
     /// Returns the track that is read or written when the given head is selected, if it is formatted.
     pub fn track(&self, head: u8) -> Option<&Track> {
-        self.disk.as_ref()?.track(self.cylinder, head.min(self.heads - 1))
+        self.disk.as_ref()?.track(self.disk_cylinder(), head.min(self.heads - 1))
+    }
+
+    /// Returns the cylinder of the disk that is under the heads. The drives have 48 tracks per inch. On a disk with 96,
+    /// whose cylinder 0 has the same radius, cylinder n of the drive is cylinder 2n (TEAC, table of the FD-55 series;
+    /// ECMA-70 and ECMA-78, 2nd editions, 1986, p. 10). Its tracks are 0.155 mm wide and 0.265 mm apart, so that a head
+    /// for tracks of 0.300 mm only reads this one, whose weaker signal is taken to be enough. A write also erases the
+    /// area between the tracks of the drive, where the next cylinders are. This is left out, as no drive here reads
+    /// them.
+    fn disk_cylinder(&self) -> u8 {
+        let is_96_tpi = self.disk.as_ref().is_some_and(|disk| disk.is_96_tpi);
+        self.cylinder << u8::from(is_96_tpi)
     }
 
     /// Returns the byte whose first cell is under the given head, if the track is formatted with the given density. A
@@ -195,7 +206,7 @@ impl Drive {
     /// controller formats it, while a real one would get the nominal length.
     pub fn write(&mut self, head: u8, density: Density, byte: TrackByte) {
         let position = self.position_in(self.track_length(head, density));
-        let index = super::track_index(self.cylinder, head.min(self.heads - 1));
+        let index = super::track_index(self.disk_cylinder(), head.min(self.heads - 1));
         let Some(disk) = self.disk.as_mut().filter(|disk| !disk.is_write_protected) else {
             return;
         };

@@ -154,5 +154,6 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
         }
         disk.tracks[index] = Some(Track::new(density, &sectors));
     }
+    disk.find_track_pitch();
     Ok(disk)
 }

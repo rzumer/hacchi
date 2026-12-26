@@ -92,13 +92,22 @@ pub fn track_index(cylinder: u8, head: u8) -> usize {
 pub struct Disk {
     /// The tracks of each side, interleaved, as numbered by [`track_index`]. A missing track is unformatted.
     pub tracks: Vec<Option<Track>>,
+    /// Whether the disk has 96 tracks per inch, as those of 80 cylinders (2DD), rather than 48.
+    pub is_96_tpi: bool,
     pub is_write_protected: bool,
 }
 
 impl Disk {
-    /// Returns a disk that was never formatted, with the given number of tracks.
+    /// Returns a disk of 48 tracks per inch that was never formatted, with the given number of tracks.
     pub fn unformatted(tracks: usize) -> Self {
-        Self { tracks: vec![None; tracks], is_write_protected: false }
+        Self { tracks: vec![None; tracks], is_96_tpi: false, is_write_protected: false }
+    }
+
+    /// Finds the number of tracks per inch from the tracks, as most formats of images do not give it. Disks with 48
+    /// have 40 cylinders, and their images up to 43. If a track beyond cylinder 43 is formatted, a drive with 96 is
+    /// taken to have read the disk. It also finds the cylinders of a disk with 48, at every second step.
+    fn find_track_pitch(&mut self) {
+        self.is_96_tpi = self.tracks.iter().skip(track_index(44, 0)).any(Option::is_some);
     }
 
     /// Returns a track, if it is formatted.
