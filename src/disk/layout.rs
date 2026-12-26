@@ -253,7 +253,12 @@ impl<'a> Layout<'a> {
 
 /// Returns the cells of a track with the given sectors, from the index hole on.
 pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
-    let format = Format::new(density);
+    let mut format = Format::new(density);
+    // NEC only gives a gap for 5 sectors of 1024 bytes on disks of 3½ inch (p. 6-11). Of 13 recorded disks for the
+    // PC-8801 with this format, 10 have the same one.
+    if sectors.len() == 5 && sectors.iter().all(|sector| sector.id.n == 3) {
+        format.data[3] = 116;
+    }
     let nominal_length = density.track_length() * BYTE_CELLS;
     // Some disks have longer tracks, which hold more sectors. The firmware of the PC-8031-2W reads a byte in 115 clock
     // periods (from 02FE to 0316), and a byte of an MFM track of the usual length passes in 128, so it can read tracks
