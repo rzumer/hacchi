@@ -3,12 +3,6 @@
 use super::{delay, msr, st0, st1, st2, Command, DriveSet, Phase, Upd765a};
 use crate::disk::{crc, mark, Density, TrackByte, BYTE_CELLS};
 
-/// The longest a data address mark can come after an ID field, in bytes. No document gives it for this controller. The
-/// FDC176X takes 43 bytes in MFM (Standard Microsystems, 1983 Data Catalog, p. 351), of which Gap 2, the sync bytes and
-/// the mark are 38, and the rest a margin for the jitter of a write splice. The window is taken to be the same in FM,
-/// where the FDC176X takes 30 bytes.
-const DATA_MARK_WINDOW: usize = 43;
-
 /// What a command that reads or writes a track is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -482,11 +476,16 @@ impl Upd765a {
             }
             Stage::DataMark { bytes, syncs } => {
                 *bytes += 1;
+                // The controller looks for the mark for a fixed time after the ID field, 1 ms at 8 MHz
+                // (PC-9800シリーズ テクニカルデータブック BIOS編, 1992, p. 232), which is 62 bytes in MFM and 31 in FM.
+                // This time is taken to begin after the CRC and to include the mark. In the standard format, the mark
+                // ends after 38 bytes in MFM and 18 in FM, and on 54 recorded disks after 35 to 40 and 18 or 19.
+                let window = if density == Density::Mfm { 62 } else { 31 };
                 match find_address_mark(syncs) {
                     Some(mark @ (mark::DATA | mark::DELETED_DATA)) => {
                         self.on_data_mark(execution, mark);
                     }
-                    None if *bytes <= DATA_MARK_WINDOW => {}
+                    None if *bytes < window => {}
                     // Another ID field, or no mark in time, means that the sector has no data field (1984, p. 6-5).
                     _ => {
                         execution.st0 |= st0::ABNORMAL;

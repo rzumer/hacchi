@@ -721,6 +721,34 @@ fn damaged_sectors() {
     }
 }
 
+/// The controller finds a data address mark up to 1 ms after the ID field at a clock of 8 MHz (PC-9800シリーズ
+/// テクニカルデータブック BIOS編, 1992, p. 232). This is 62 bytes in MFM and 31 in FM, where the standard format has 38
+/// and 18.
+#[test]
+fn data_mark_window() {
+    // The first ID field ends after 168 bytes in MFM and 86 in FM.
+    for (density, command, id_end, extra) in
+        [(Density::Mfm, 0x46, 168, 62 - 38), (Density::Fm, 0x06, 86, 31 - 18)]
+    {
+        for (extra, st1, st2) in [(extra, 0x80, 0x00), (extra + 1, 0x01, 0x01)] {
+            // Gap 2 is longer.
+            let sector = Sector { density, ..sector(1, 1) };
+            let mut cells: Vec<bool> = Track::new(density, &[sector]).cells().collect();
+            let gap = (id_end + 1) * 16;
+            let byte = cells[gap..gap + 16].repeat(extra);
+            cells.splice(gap..gap, byte);
+            let mut disk = Disk::unformatted(84);
+            disk.tracks[0] = Some(Track::from_cells(density, &cells));
+            let mut system = System::new();
+            system.drives.0[0].insert(disk);
+            system.ready();
+            system.command(&[command, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+            assert_eq!(st1 == 0x80, system.read_execution(None) == [1; 256]);
+            assert_eq!(vec![0x40, st1, st2, 0, 0, 1, 1], system.result());
+        }
+    }
+}
+
 #[test]
 fn data_crc_error() {
     let mut system = System::new();
