@@ -2,6 +2,7 @@
 
 use super::{delay, msr, st0, st1, st2, Command, DriveSet, Phase, Upd765a};
 use crate::disk::{crc, mark, Density, TrackByte};
+use std::mem;
 
 /// What a command that reads or writes a track is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,7 +21,7 @@ pub(super) enum Stage {
     /// Transferring a data field and its CRC, of which the given number of bytes is left, and of which the given
     /// number goes to the processor.
     Data { left: usize, transferred: usize },
-    /// Writing bytes, from the given list, of which the given number is done.
+    /// Writing bytes, from the given list, of which the given number is prepared.
     Writing { bytes: Vec<Output>, done: usize },
     /// Waiting for the end of the execution phase, for the given number of clock periods.
     Ending(u32),
@@ -35,8 +36,9 @@ pub(super) enum Output {
     Mark(u8),
     /// The first byte that the CRC of a field covers, which has missing clock bits too.
     FieldStart(u8),
-    /// A byte from the processor.
-    Processor,
+    /// A byte from the processor, which is taken from the data register the given number of instructions of the
+    /// microprogram after the beginning of the byte before it.
+    Processor(usize),
     /// The next byte of the CRC of the field.
     Crc,
     /// The time of a byte, in which the track is left as it is.
@@ -64,6 +66,12 @@ pub(super) struct Execution {
     /// of the bytes.
     position: Option<usize>,
     cell: usize,
+    /// The byte that passes under the head.
+    byte: TrackByte,
+    /// The byte that a write has prepared, to be recorded after the one that passes under the head, and whether it
+    /// records that one.
+    next: Option<TrackByte>,
+    pub(super) is_writing: bool,
     /// The bytes of the field that is being read or written, for its CRC.
     field: Vec<u8>,
     /// Whether the last byte that the controller gave or asked for is still waiting for the processor.
@@ -109,13 +117,17 @@ impl Upd765a {
         let is_deleted = execution.command == Command::WriteDeletedData;
         let mark = if is_deleted { mark::DELETED_DATA } else { mark::DATA };
         let size = self.transfer_size(execution);
-        let gap2 = if density == Density::Mfm { 22 } else { 11 };
+        // 2 bytes of Gap 2 have passed when the first one of the list begins.
+        let gap2 = if density == Density::Mfm { 20 } else { 9 };
         let mut outputs = vec![Output::Skip; gap2];
         outputs.extend(address_mark(density, mark));
-        outputs.extend(vec![Output::Processor; size]);
+        // The microprogram counts the bytes in blocks of 128, and takes 3 instructions longer at the end of each one.
+        outputs.extend(
+            (1..=size).map(|count| Output::Processor(if count % 128 == 0 { 7 } else { 4 })),
+        );
         // Zeros fill the rest of the sector (Intel, 82077 data sheet, 1988, p. 7-51).
         outputs.extend(vec![Output::Byte(0); self.sector_size() - size]);
-        outputs.extend([Output::Crc, Output::Crc, gap_byte(density)]);
+        outputs.extend([Output::Crc, Output::Crc, gap_byte(density), Output::Skip]);
         outputs
     }
 
@@ -134,7 +146,7 @@ impl Upd765a {
         let gap2 = if density == Density::Mfm { 22 } else { 11 };
         let mut outputs = vec![gap_byte(density); gap];
         outputs.extend(address_mark(density, mark::ID));
-        outputs.extend([Output::Processor; 4]);
+        outputs.extend([Output::Processor(4); 4]);
         outputs.extend([Output::Crc; 2]);
         outputs.extend(vec![gap_byte(density); gap2]);
         outputs.extend(address_mark(density, mark::DATA));
@@ -164,6 +176,9 @@ impl Upd765a {
             was_index: false,
             position: None,
             cell: 0,
+            byte: TrackByte::default(),
+            next: None,
+            is_writing: false,
             field: Vec::new(),
             is_waiting: false,
             has_ended: false,
@@ -227,7 +242,7 @@ impl Upd765a {
     /// Advances the execution phase by a clock period.
     pub(super) fn execute(&mut self, drives: &mut impl DriveSet) {
         let Phase::Execution(mut execution) =
-            std::mem::replace(&mut self.phase, Phase::Command(Vec::new()))
+            mem::replace(&mut self.phase, Phase::Command(Vec::new()))
         else {
             return;
         };
@@ -235,7 +250,7 @@ impl Upd765a {
         match &mut execution.stage {
             Stage::HeadLoad { cycles, clocks } => {
                 if *cycles > 0 {
-                    *cycles -= u32::from(std::mem::take(&mut self.is_cycle_due));
+                    *cycles -= u32::from(mem::take(&mut self.is_cycle_due));
                 } else if *clocks > 0 {
                     *clocks -= 1;
                     // The status only shows the execution phase once the head is loaded (roudoudou, episodes 2 and
@@ -292,7 +307,7 @@ impl Upd765a {
         if is_searching && !drives.is_ready(self.unit) {
             self.drive_states[usize::from(self.unit)].is_ready = false;
             execution.st0 |= st0::ABNORMAL | st0::NR;
-            return self.finish(execution, 0);
+            return self.finish(execution);
         }
 
         let index = drives.index(self.unit);
@@ -318,6 +333,7 @@ impl Upd765a {
                 execution.stage = Stage::Writing { bytes, done: 0 };
                 // The first byte starts at the next cell.
                 execution.cell = execution.density.byte_cells() - 1;
+                self.prepare_byte(execution);
             }
             Stage::Index => execution.stage = Stage::IdMark(0),
             Stage::Writing { .. } if execution.command == Command::Format => {
@@ -332,7 +348,7 @@ impl Upd765a {
                 }
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= if execution.has_found_id { st1::ND } else { st1::MA };
-                self.finish(execution, 0);
+                self.finish(execution);
             }
             _ => {}
         }
@@ -352,31 +368,52 @@ impl Upd765a {
                 *syncs = 0;
             }
         }
-        if execution.cell == 0 {
-            match execution.stage {
-                Stage::Writing { .. } => self.write_byte(execution, drives),
-                _ => self.read_byte(execution, drives),
+        match &execution.stage {
+            Stage::Writing { .. } if execution.cell == 0 => {
+                execution.is_writing = execution.next.is_some();
+                if let Some(byte) = execution.next.take() {
+                    drives.write(self.unit, execution.head, execution.density, byte);
+                }
             }
+            // The microprogram prepares a byte while the one before it is recorded. An instruction takes as long as a
+            // cell.
+            Stage::Writing { bytes, done } if execution.next.is_none() => {
+                let instructions = match bytes.get(*done) {
+                    Some(&Output::Processor(instructions)) => instructions,
+                    _ => 4,
+                };
+                if execution.cell == instructions {
+                    self.prepare_byte(execution);
+                }
+            }
+            _ if execution.cell == 0 => {
+                let byte = drives.read(self.unit, execution.head, execution.density);
+                let last = mem::replace(&mut execution.byte, byte.unwrap_or_default());
+                self.read_byte(execution, last);
+            }
+            _ => {}
         }
     }
 
-    /// Records the next byte of the list from the cell under the head on, and requests the one after it from the
-    /// processor in time.
-    fn write_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
+    /// Prepares the next byte of the list, which is recorded once the one that passes under the head has ended, and
+    /// asks the processor for the one after it.
+    fn prepare_byte(&mut self, execution: &mut Execution) {
         let density = execution.density;
-        let is_format = execution.command == Command::Format;
         let Stage::Writing { bytes, done } = &mut execution.stage else { return };
         if *done == bytes.len() {
+            // The controller goes on a byte after the last one that it records (microcode).
+            if !execution.is_writing {
+                return self.end_of_sector(execution);
+            }
             // Format records all its sectors even if they go past the index hole (Kevin Thacker, `fdctest3`,
             // format_mfm_sc_all), unless TC ends it with an earlier one. After the last sector, it fills the track up
             // to the index hole. If the hole came before the last ID field, this takes another revolution and erases
             // sectors (microcode).
             let is_last = execution.has_ended || self.id[2] == self.parameters[0];
-            if !is_format || is_last && execution.index_pulses > 0 {
-                return self.end_of_sector(execution);
-            }
             *done = 0;
-            *bytes = if is_last {
+            *bytes = if is_last && execution.index_pulses > 0 {
+                vec![Output::Skip]
+            } else if is_last {
                 vec![gap_byte(density)]
             } else {
                 self.id[2] = self.id[2].wrapping_add(1);
@@ -398,9 +435,9 @@ impl Upd765a {
             }
             // After an overrun, the last value of the register fills the rest of the sector (microcode), as Kevin
             // Thacker notes of a UM8272 (`fdc_write`, dd_ov_fill). After TC, zeros fill a data field (1982, p. 471).
-            Output::Processor => {
+            Output::Processor(_) => {
                 let value = self.data;
-                if execution.has_ended && !is_format {
+                if execution.has_ended && execution.command != Command::Format {
                     self.data = 0;
                 }
                 (value, false)
@@ -411,23 +448,19 @@ impl Upd765a {
             Output::Skip => return,
         };
         execution.field.push(value);
-        let byte = TrackByte { value, is_mark };
-        drives.write(self.unit, execution.head, density, byte);
+        execution.next = Some(TrackByte { value, is_mark });
 
-        if next == Some(Output::Processor) {
+        if matches!(next, Some(Output::Processor(_))) {
             // The index hole only ends a format after its last ID field.
             execution.index_pulses = 0;
             self.request(execution);
         }
     }
 
-    /// Handles a byte whose first cell passes under the head. A real controller only has it after its last cell, so that
-    /// the requests and the end of a read come about a byte early here, but with the right times between them.
-    fn read_byte(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
+    /// Handles a byte that has passed under the head. The controller checks the CRC of a field a byte after its end
+    /// (microcode).
+    fn read_byte(&mut self, execution: &mut Execution, TrackByte { value, is_mark }: TrackByte) {
         let density = execution.density;
-        let byte = drives.read(self.unit, execution.head, density);
-        let value = byte.map_or(0, |byte| byte.value);
-        let is_mark = byte.is_some_and(|byte| byte.is_mark);
         // Returns the byte if it is an address mark, and counts the bytes A1 with a missing clock bit that precede one
         // in MFM, of which all three are taken to be needed.
         let find_address_mark = |syncs: &mut u8| {
@@ -446,20 +479,19 @@ impl Upd765a {
                     execution.stage = Stage::IdField(6);
                 }
             }
+            Stage::IdField(0) => self.on_id(execution),
             Stage::IdField(left) => {
                 execution.field.push(value);
                 *left -= 1;
-                if *left == 0 {
-                    self.on_id(execution);
-                }
             }
             Stage::DataMark { bytes, syncs } => {
                 *bytes += 1;
                 // The controller looks for the mark for a fixed time after the ID field, 1 ms at 8 MHz
                 // (PC-9800シリーズ テクニカルデータブック BIOS編, 1992, p. 232), which is 62 bytes in MFM and 31 in FM.
-                // This time is taken to begin after the CRC and to include the mark. In the standard format, the mark
-                // ends after 38 bytes in MFM and 18 in FM, and on 54 recorded disks after 35 to 40 and 18 or 19.
-                let window = if density == Density::Mfm { 62 } else { 31 };
+                // This time is taken to begin after the CRC, a byte before the search, and to include the mark. In the
+                // standard format, the mark ends after 38 bytes in MFM and 18 in FM, and on 54 recorded disks after 35
+                // to 40 and 18 or 19.
+                let window = if density == Density::Mfm { 61 } else { 30 };
                 match find_address_mark(syncs) {
                     Some(mark @ (mark::DATA | mark::DELETED_DATA)) => {
                         self.on_data_mark(execution, mark);
@@ -470,25 +502,23 @@ impl Upd765a {
                         execution.st0 |= st0::ABNORMAL;
                         execution.st1 |= st1::MA;
                         execution.st2 |= st2::MD;
-                        self.finish(execution, 0);
+                        self.finish(execution);
                     }
                 }
             }
+            Stage::Data { left: 0, .. } => self.check_sector(execution),
             Stage::Data { left, transferred } => {
                 execution.field.push(value);
                 *left -= 1;
-                let left = *left;
-                // The last two bytes are the CRC.
-                let is_data = left >= 2;
-                if is_data && execution.command.is_scan() {
-                    self.compare(execution, value);
-                } else if is_data && *transferred > 0 {
+                if execution.command.is_scan() {
+                    // The last two bytes are the CRC.
+                    if *left >= 2 {
+                        self.compare(execution, value);
+                    }
+                } else if *transferred > 0 {
                     *transferred -= 1;
                     self.data = value;
                     self.request(execution);
-                }
-                if left == 0 {
-                    self.check_sector(execution);
                 }
             }
             _ => {}
@@ -525,9 +555,10 @@ impl Upd765a {
     /// DMA, this raises RQM and INT together (NEC, Application Note 8, figure 3). With DMA, the request goes
     /// unanswered.
     ///
-    /// The processor has until the next byte to answer, 32 µs at 4 MHz in MFM. NEC only guarantees 26 µs (1982, p.
-    /// 470), since the interval between two requests varies (Application Note 8, p. 1), but the slowest loop that works
-    /// for roudoudou answers some requests after almost 32 µs (episode 2).
+    /// The processor has until the next request to answer, 32 µs at 4 MHz in MFM. In a write, this is only 26 µs once
+    /// in every 128 bytes (microcode), the time that NEC guarantees (1982, p. 470 and 471; Application Note 8, p. 1)
+    /// and that roudoudou confirmed with a test (episode 2). The slowest loop of the same episode answers some requests
+    /// after almost 32 µs, which is in time for a read.
     fn request(&mut self, execution: &mut Execution) {
         if execution.has_ended || execution.has_overrun {
             return;
@@ -560,7 +591,7 @@ impl Upd765a {
             Command::ReadId => {
                 self.id = id;
                 if is_valid {
-                    return self.finish(execution, delay::RESULT);
+                    return self.finish(execution);
                 }
                 Stage::IdMark(0)
             }
@@ -590,7 +621,7 @@ impl Upd765a {
             _ if !is_valid => {
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= st1::DE;
-                return self.finish(execution, 0);
+                return self.finish(execution);
             }
             command => {
                 execution.st2 &= !(st2::WC | st2::BC);
@@ -639,7 +670,7 @@ impl Upd765a {
             // d_ov_de). A track read goes on after it (1984, p. 6-10; okuyam2y, pull request 243).
             if execution.command != Command::ReadTrack {
                 execution.st0 |= st0::ABNORMAL;
-                return self.finish(execution, delay::RESULT);
+                return self.finish(execution);
             }
         }
         // A scan ends with the first sector that meets its condition, and with a deleted one (1982, p. 473). SH says
@@ -655,7 +686,7 @@ impl Upd765a {
                 execution.is_waiting = false;
                 return self.next_sector(execution);
             }
-            return self.finish(execution, delay::RESULT);
+            return self.finish(execution);
         }
         self.end_of_sector(execution);
     }
@@ -681,7 +712,7 @@ impl Upd765a {
                 }
             }
         }
-        self.finish(execution, delay::RESULT);
+        self.finish(execution);
     }
 
     /// Goes on to the next sector, or ends the command after the last one.
@@ -708,15 +739,16 @@ impl Upd765a {
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= st1::EN;
             }
-            return self.finish(execution, delay::RESULT);
+            return self.finish(execution);
         }
         execution.index_pulses = 0;
         execution.stage = Stage::IdMark(0);
     }
 
-    /// Ends the execution phase after the given number of clock periods.
-    fn finish(&mut self, execution: &mut Execution, delay: u32) {
-        execution.stage = Stage::Ending(delay);
+    /// Ends the execution phase once another byte has passed (microcode).
+    fn finish(&mut self, execution: &mut Execution) {
+        let byte = 8 * execution.density.byte_cells() as u32;
+        execution.stage = Stage::Ending(byte + delay::RESULT);
         self.status &= !msr::RQM;
     }
 

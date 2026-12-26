@@ -838,6 +838,75 @@ fn read_data_with_tc() {
     assert_eq!(vec![0x00, 0x00, 0x00, 1, 0, 1, 1], system.result());
 }
 
+/// The controller gives a byte once it has passed under the head, and TC still counts until it checks the sector, a
+/// byte after the CRC (microcode).
+#[test]
+fn read_times() {
+    let mut system = System::new();
+    system.ready();
+    // TC comes 8 clock periods before the check, and as many after it, when it ends the command with the second sector.
+    for (delay, result) in [
+        (3 * 128 - 8, [0x00, 0x00, 0x00, 0, 0, 2, 1]),
+        (3 * 128 + 8, [0x00, 0x00, 0x00, 1, 0, 1, 1]),
+    ] {
+        system.command(&[0x46, 0x00, 0, 0, 1, 1, 2, 0x20, 0xFF]);
+        // The data of the first sector follows 206 bytes.
+        for end in 206 + 1..=206 + 256 {
+            system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
+            assert_eq!(Some(end * 16), system.drives.0[0].position(0));
+            system.fdc.read_data();
+            system.tick();
+        }
+        (0..delay).for_each(|_| system.tick());
+        system.fdc.terminal_count();
+        assert_eq!(result, *system.result());
+    }
+}
+
+/// A write asks for each byte 4 instructions of the microprogram after the beginning of the one two places before it,
+/// or 7 for the first of each further 128 bytes (microcode).
+#[test]
+fn write_times() {
+    let mut system = System::new();
+    system.ready();
+    let assert_request = |system: &mut System, byte: usize, instructions| {
+        system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
+        let position = (byte - 2) * 16 + instructions;
+        assert_eq!(Some(position), system.drives.0[0].position(0));
+        system.fdc.write_data(0);
+        system.tick();
+    };
+    // The data of the first sector follows 206 bytes, and its ID 162 bytes.
+    system.command(&[0x45, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    for index in 0..256 {
+        assert_request(&mut system, 206 + index, if index == 128 { 7 } else { 4 });
+    }
+    system.result();
+    system.command(&[0x4D, 0x00, 1, 1, 0x33, 0xE5]);
+    for index in 0..4 {
+        assert_request(&mut system, 162 + index, 4);
+    }
+}
+
+/// The interrupt at the end of a read comes about 90 µs after the CRC in MFM (Kevin Thacker, `fdc_time`,
+/// rd_after_sector_timing; okuyam2y, pull request 228), of which the controller waits for two bytes. These take 64 µs
+/// longer in FM (microcode).
+#[test]
+fn result_times() {
+    for (density, command, time) in [(Density::Mfm, 0x46, 90), (Density::Fm, 0x06, 154)] {
+        let mut system = System::with_track(&[Sector { density, ..sector(1, 1) }]);
+        system.command(&[command, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+        for _ in 0..256 {
+            system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
+            system.fdc.read_data();
+        }
+        // The last byte is followed by the two of the CRC.
+        let start = system.clocks + 2 * 8 * density.byte_cells() as u64;
+        system.run_until(0.001, |system| system.fdc.int());
+        assert_eq!(time, (system.clocks - start) / 4, "{density:?}");
+    }
+}
+
 /// With MT, the read goes on with the other side.
 #[test]
 fn read_multitrack() {
@@ -1093,13 +1162,15 @@ fn track_read_overrun() {
 }
 
 /// The slowest loop that serves the controller in time on a CPC polls RQM every 7 µs, transfers the byte 25 µs after it
-/// is set, and polls again 5 µs later. One that takes a microsecond longer fails (roudoudou, episode 2).
+/// is set, and polls again 5 µs later. One that takes a microsecond longer fails (roudoudou, episode 2). This holds for
+/// a read. A write leaves only 26 µs from a request to the next one once in every 128 bytes (microcode), the time that
+/// roudoudou and NEC give, and thus 19 µs to this loop.
 #[test]
 fn transfer_time() {
-    let has_overrun = |microseconds: u64, phase: u64| {
+    let has_overrun = |command: u8, microseconds: u64, phase: u64| {
         let mut system = System::new();
         system.ready();
-        system.command(&[0x46, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+        system.command(&[command, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
         system.run_until(1.0, |system| system.fdc.status() & EXM != 0);
         let mut wait = phase;
         loop {
@@ -1107,6 +1178,7 @@ fn transfer_time() {
             wait = 7 * 4;
             if system.fdc.status() & (RQM | EXM) == RQM | EXM {
                 (0..microseconds * 4).for_each(|_| system.tick());
+                // The direction does not matter.
                 system.fdc.read_data();
                 wait = 5 * 4;
             } else if system.fdc.status() & EXM == 0 {
@@ -1114,8 +1186,10 @@ fn transfer_time() {
             }
         }
     };
-    assert!((0..7 * 4).all(|phase| !has_overrun(25, phase)));
-    assert!((0..7 * 4).any(|phase| has_overrun(26, phase)));
+    for (command, microseconds) in [(0x46, 25), (0x45, 19)] {
+        assert!((0..7 * 4).all(|phase| !has_overrun(command, microseconds, phase)));
+        assert!((0..7 * 4).any(|phase| has_overrun(command, microseconds + 1, phase)));
+    }
 }
 
 /// The results of Scan Equal, Scan Low or Equal and Scan High or Equal for a byte of the disk and one of the processor
@@ -1775,9 +1849,9 @@ fn disk_removed_during_sector() {
             system.tick();
         }
         assert_eq!(result, *system.result(), "{command:02X}");
-        // 200 bytes and the CRC.
+        // 200 bytes, the CRC, and for the write also the bytes up to the next search.
         let bytes = (system.clocks - start) as f64 / (density.byte_cells() * 8) as f64;
-        assert!((201.0..208.0).contains(&bytes), "{command:02X} {bytes}");
+        assert!((201.0..213.0).contains(&bytes), "{command:02X} {bytes}");
     }
 }
 
