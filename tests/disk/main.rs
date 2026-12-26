@@ -224,13 +224,14 @@ fn repeated_sectors() {
 /// firmware of the PC-8031-2W after 256 bytes in MFM. The sectors share the room that is left if there is less.
 #[test]
 fn sector_gaps() {
-    // Without its data and its gap, a sector takes 62 bytes in MFM and 33 in FM. The start of the track and 5 sectors
-    // of 1024 bytes leave 674 bytes.
+    // Without its data and its gap, a sector takes 62 bytes in MFM and 33 in FM. The start of the track and 18 sectors
+    // of 256 bytes leave 380 bytes.
     for (density, count, n, distance) in [
         (Density::Mfm, 16, 1, 62 + 256 + 51),
+        (Density::Mfm, 18, 1, 62 + 256 + 21),
         (Density::Mfm, 8, 2, 62 + 512 + 80),
         (Density::Mfm, 4, 3, 62 + 1024 + 240),
-        (Density::Mfm, 5, 3, 62 + 1024 + 134),
+        (Density::Mfm, 5, 3, 62 + 1024 + 116),
         (Density::Fm, 16, 0, 33 + 128 + 25),
         (Density::Fm, 8, 1, 33 + 256 + 48),
         (Density::Fm, 4, 2, 33 + 512 + 135),
