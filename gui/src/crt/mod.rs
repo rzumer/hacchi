@@ -97,8 +97,8 @@ impl std::fmt::Display for Model {
 /// US 5,825,124 gives its afterglow relative to the peak of the light after an excitation, which is longer than that
 /// of a point of a raster ("at most 0.5% of the maximum afterglow intensity peak"), and is taken as an upper bound of
 /// that fraction.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Afterglow {
+#[derive(Clone, Copy)]
+struct Afterglow {
     level: f32,
     /// In seconds.
     time: f32,
@@ -121,7 +121,7 @@ impl Afterglow {
     /// exponent of about 1.2 from 8 ms to 100 ms. That exponent, the upper end of the range of Leverenz, is taken.
     const TAIL_EXPONENT: f32 = 1.2;
     /// The time after which nothing is left of the light of a phosphor, in seconds, which no source measures beyond.
-    pub const END: f32 = 1.0;
+    const END: f32 = 1.0;
 
     /// Returns the afterglow of a phosphor that decays by a power law, from the fraction of its light that is left at
     /// two times. Beyond the later one, its decay steepens.
@@ -166,7 +166,7 @@ impl Afterglow {
 
 /// A phosphor.
 #[derive(Clone, Copy)]
-pub struct Phosphor {
+struct Phosphor {
     /// The chromaticity of its light, in the CIE 1931 space.
     chromaticity: [f32; 2],
     afterglow: Afterglow,
@@ -215,7 +215,7 @@ impl Phosphor {
 
 /// The spot of the beam on the phosphors, whose profile is a gaussian.
 #[derive(Clone, Copy)]
-pub struct Spot {
+struct Spot {
     /// The standard deviation of the profile in millimeters, at the largest current of the beam.
     sigma: f32,
 }
@@ -237,8 +237,8 @@ impl Spot {
 }
 
 /// The kind of the mask of a color tube, which lets the beam of each gun only reach the phosphors of its color.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MaskKind {
+#[derive(Clone, Copy)]
+enum MaskKind {
     /// Round holes in front of dots of phosphor, which are arranged in triangles of red, green and blue on rows.
     Dots = 1,
     /// Slots in front of vertical stripes of phosphor, which are offset by half a slot from one triad to the next.
@@ -247,7 +247,7 @@ pub enum MaskKind {
 
 /// The mask of a color tube.
 #[derive(Clone, Copy)]
-pub struct Mask {
+struct Mask {
     kind: MaskKind,
     /// The pitch in millimeters, which is the distance between two dots of the same color that are next to each other,
     /// or the width of a triad of stripes.
@@ -302,7 +302,7 @@ impl Mask {
 /// on contrast (p. 520). It is included here with Fresnel's equations, as it is all of the halation that is nearer than
 /// the first ring.
 #[derive(Clone, Copy, PartialEq)]
-pub struct Faceplate {
+struct Faceplate {
     /// The thickness of the glass at the center of the screen, in millimeters. Compton gives 8.3 mm for the standard
     /// 12" faceplate of monochrome tubes, which is taken for all of these tubes.
     thickness: f32,
@@ -334,7 +334,7 @@ impl Faceplate {
     /// function keys of N-BASIC, the halation is within 6% of that of cells of 1 mm on 90% of the area with the color
     /// tubes, and within 15% with the green one, whose halation is fainter. Smaller cells take much longer to draw, as
     /// each one adds up the light of all the others.
-    pub const CELL: f32 = 4.0;
+    const CELL: f32 = 4.0;
 
     /// Returns the faceplate of a tube whose glass transmits the given fraction of light, behind which the phosphors
     /// cover the screen but where the mask has a black matrix.
@@ -396,7 +396,7 @@ impl Faceplate {
 
     /// Returns the light that each cell of a grid sends back to the viewer at the cell at the center of the grid,
     /// relative to its own light, row by row, and the number of cells on each side of the center.
-    pub fn kernel(&self, cell: [f32; 2]) -> (Vec<f32>, [usize; 2]) {
+    fn kernel(&self, cell: [f32; 2]) -> (Vec<f32>, [usize; 2]) {
         const SUBDIVISIONS: usize = 8;
         let radius = cell.map(|size| (Self::REACH / size).ceil() as usize);
         let [width, height] = radius.map(|radius| 2 * radius + 1);
@@ -430,7 +430,7 @@ impl Faceplate {
 
 /// A monitor: its tube, and the circuits that drive it.
 #[derive(Clone, Copy)]
-pub struct Tube {
+struct Tube {
     /// The width of a dot and the distance between two lines on the screen, in millimeters.
     dot: [f32; 2],
     spot: Spot,
@@ -503,7 +503,7 @@ impl Tube {
     }
 
     /// Returns the tube of the given monitor.
-    pub fn new(model: Model) -> Self {
+    fn new(model: Model) -> Self {
         match model {
             Model::Pc8041 => Self::pc8041(),
             Model::Pc8042 => Self::pc8042(),
@@ -641,41 +641,35 @@ const SRGB_FROM_XYZ: [[f32; 3]; 3] =
 pub struct Crt {
     /// The monitor that is emulated, if any, rather than the output of the machine displayed as it is.
     pub monitor: Option<Model>,
-    /// The shaders, or why they cannot be used.
-    renderer: Result<Arc<Mutex<Renderer>>, String>,
+    /// The shaders, if they can be used.
+    renderer: Option<Arc<Mutex<Renderer>>>,
 }
 
 impl Crt {
     /// Prepares the shaders with the graphics card that draws the interface, if there is one and it supports them.
     pub fn new(state: Option<&RenderState>, monitor: Option<Model>) -> Self {
-        let renderer = state
-            .ok_or_else(|| "The interface does not use wgpu.".to_string())
-            .and_then(|state| Renderer::new(state, Monitor::WIDTH, Monitor::HEIGHT))
-            .map(|renderer| Arc::new(Mutex::new(renderer)));
-        Self { monitor, renderer }
+        let renderer = state.and_then(Renderer::new);
+        Self { monitor, renderer: renderer.map(|renderer| Arc::new(Mutex::new(renderer))) }
     }
 
     /// Replaces the picture that the tube displays, whose colors are the voltages of the guns.
     pub fn set_picture(&self, picture: Arc<ColorImage>) {
         // The lock is poisoned if the graphics device was lost while the main thread drew a frame.
-        let renderer = self.renderer.as_ref().ok().and_then(|renderer| renderer.lock().ok());
+        let renderer = self.renderer.as_ref().and_then(|renderer| renderer.lock().ok());
         if let Some(mut renderer) = renderer {
             renderer.set_picture(picture);
         }
     }
 
-    /// Returns what draws the picture through the tube of the monitor, in the given area, if a monitor is emulated.
-    pub fn callback(&self, rect: Rect) -> Option<egui::PaintCallback> {
-        let renderer = self.renderer.clone().ok()?;
-        let callback = Callback { renderer, tube: Tube::new(self.monitor?), rect };
-        Some(egui_wgpu::Callback::new_paint_callback(rect, callback))
-    }
-
     /// Draws the picture through the tube of the monitor, if one is emulated. Returns false if it is left to the
     /// caller to display it as it is.
     pub fn paint(&self, painter: &egui::Painter, rect: Rect) -> bool {
-        let callback = self.callback(rect);
-        callback.map(|callback| painter.add(callback)).is_some()
+        let (Some(renderer), Some(model)) = (self.renderer.clone(), self.monitor) else {
+            return false;
+        };
+        let callback = Callback { renderer, tube: Tube::new(model), rect };
+        painter.add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+        true
     }
 }
 
@@ -853,7 +847,7 @@ mod tests {
     #[test]
     fn shaders() {
         let state = create_state();
-        let mut renderer = Renderer::new(&state, Monitor::WIDTH, Monitor::HEIGHT).unwrap();
+        let mut renderer = Renderer::new(&state).unwrap();
         let size = [Monitor::WIDTH, Monitor::HEIGHT];
         renderer.set_picture(Arc::new(ColorImage::filled(size, egui::Color32::WHITE)));
         let window = ScreenDescriptor { size_in_pixels: [800, 600], pixels_per_point: 1.0 };

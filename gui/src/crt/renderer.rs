@@ -17,6 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use egui::epaint::ViewportInPixels;
 use egui::{ColorImage, Rect};
 use egui_wgpu::{RenderState, ScreenDescriptor};
+use hacchi::monitor::Monitor;
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
@@ -77,15 +78,15 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Compiles the programs and creates the textures for a picture of the given size in dots and lines. This fails
-    /// where the graphics card cannot draw in floating-point textures, or compile the programs.
-    pub fn new(state: &RenderState, width: usize, height: usize) -> Result<Self, String> {
+    /// Compiles the programs and creates the textures. Returns none if the graphics card cannot draw in floating-point
+    /// textures, or compile the programs.
+    pub fn new(state: &RenderState) -> Option<Self> {
         let device = &state.device;
         // An error that no scope catches ends the program.
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
 
-        let [width, height] = [width as u32, height as u32];
+        let [width, height] = [Monitor::WIDTH as u32, Monitor::HEIGHT as u32];
         let target = || create_target(device, [width * SAMPLES as u32, height]);
         let renderer = Self {
             signal: Program::new::<SignalUniforms>(device, SIGNAL_SHADER, &[LIGHT_FORMAT; 3]),
@@ -119,10 +120,7 @@ impl Renderer {
         };
 
         let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
-        match errors.into_iter().flatten().next() {
-            Some(error) => Err(error.to_string()),
-            None => Ok(renderer),
-        }
+        errors.iter().all(Option::is_none).then_some(renderer)
     }
 
     /// Replaces the picture, whose colors are the voltages of the guns.
