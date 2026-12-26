@@ -452,6 +452,38 @@ fn contradictory_end() {
     assert_eq!(disk.sectors()[1..], track.sectors()[1..]);
 }
 
+/// If an outer sector only gives the clock bits of an ID field, those of another ID can be the same, here with the
+/// records F5 and F7. Their CRCs are not.
+#[test]
+fn ambiguous_clock_bits() {
+    let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+    let position = id_marks(&disk)[0] + 300 * 16 + 1;
+    write_field(&mut disk, position, 0xFE, &[0, 0, 0xF7, 3]);
+    let sector = numbered_sectors(Density::Mfm, 1, 2).remove(0);
+    let other = Sector { id: Id { c: 0, h: 0, r: 0xF5, n: 2 }, ..sector };
+    let image = [disk.sectors().remove(0), other];
+    let sectors = Track::new(Density::Mfm, &image).sectors();
+    assert_eq!(image[0].data.as_ref().unwrap().0, sectors[0].data.as_ref().unwrap().0);
+    assert_eq!(image[1], sectors[1]);
+}
+
+/// A wrong CRC of an ID field is not in the image, so the sector is found without it.
+#[test]
+fn overlapping_id_error() {
+    for shift in 0..2 {
+        let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+        let position = id_marks(&disk)[0] + 300 * 16 + shift;
+        write_field(&mut disk, position, 0xFE, &[0, 0, 2, 1]);
+        write_field(&mut disk, position + 44 * 16, 0xFB, &[2; 256]);
+        disk.write(Density::Mfm, position + 20 * 16, TrackByte { value: 0x55, is_mark: false });
+        let sectors = disk.sectors();
+        assert!(sectors[1].has_id_error);
+        let track = Track::new(Density::Mfm, &sectors);
+        assert_eq!(id_distances(&disk), id_distances(&track));
+        assert_eq!(sectors[1..], track.sectors()[1..]);
+    }
+}
+
 /// Several sectors of a disk can have the same ID. If an image only has one of them, with the next one in its data, the
 /// track still has its usual length.
 #[test]

@@ -14,7 +14,8 @@
 //! An image gives the data bits of the sectors, which are half of their cells in MFM, and their address marks. The
 //! clock bits, the CRCs and the gaps are made here. Where sectors overlap, a cell that one of them gives is never
 //! replaced by one that is made here. If the sectors are an odd number of cells apart, each gives the clock bits of the
-//! other, and both read as in the image.
+//! other, and both read as in the image. The clock bits of two ID fields can be the same, so their CRCs are compared
+//! too.
 
 use super::{cells, crc, mark, Density, Id, Sector, TrackByte, TRACK_CELLS};
 use std::collections::HashSet;
@@ -176,13 +177,11 @@ impl Layout {
         self.gaps.push((self.cells.len(), missing, self.format.encode(None, &filler)));
     }
 
-    /// Lays out a sector where the data of an earlier one has its ID field, or else after the last one. In FM, an ID
-    /// field is shorter than the 8 bytes that are compared, so it is never found. A single known image has sectors that
-    /// overlap in FM.
+    /// Lays out a sector where the data of an earlier one has its ID field, or else after the last one.
     fn push(&mut self, format: Format, sector: &Sector) {
         let byte_cells = format.density.byte_cells();
         let field = format.id_field(sector);
-        let id = match self.find(self.mark_end..MAXIMUM_LENGTH, &field, 8 * byte_cells) {
+        let id = match self.find_id(&format, sector, self.mark_end..MAXIMUM_LENGTH) {
             Some(position) => {
                 // What follows the data of the earlier sector is not its CRC.
                 self.cells.truncate(self.data_end);
@@ -224,7 +223,8 @@ impl Layout {
         let field = format.field(mark, data, known, *has_error);
         // The place of a data field varies by some cells, as it is written again after the disk is formatted.
         let search = id_end..id_end + 2 * gap.len();
-        let start = self.find(search, &field, 4 * byte_cells).unwrap_or(id_end + gap.len());
+        let start = field.get(..4 * byte_cells).and_then(|mark| self.find(search, mark, &[]));
+        let start = start.unwrap_or(id_end + gap.len());
         let missing = start.saturating_sub(self.cells.len());
         self.cells.extend_from_slice(&gap[gap.len() - missing..]);
         self.record(start, &field);
@@ -237,9 +237,7 @@ impl Layout {
     /// the index hole, which is `index_distance` cells.
     fn finish(&mut self, first: Option<&Sector>, index_distance: usize) -> Option<Vec<Vec<Cell>>> {
         let first = first.and_then(|first| {
-            let field = Format::new(first.density).id_field(first);
-            let length = 8 * first.density.byte_cells();
-            self.find(self.mark_end..self.cells.len(), &field, length)
+            self.find_id(&Format::new(first.density), first, self.mark_end..self.cells.len())
         });
         // A sector can also have the ID of the first one in its data without going on over the index hole. Then the
         // track has no gap yet, and is shorter than a revolution.
@@ -274,28 +272,44 @@ impl Layout {
         self.fields.push((start, field.to_vec()));
     }
 
-    /// Returns the position of a field in the known cells of a range, of which the given number of cells is compared.
-    /// The known cells are its data bits, or its clock bits if it starts an odd number of cells away from the sector
-    /// that gives them. The first position is the right one, as long sectors have the field again after a revolution.
-    fn find(&self, range: Range<usize>, field: &[Cell], length: usize) -> Option<usize> {
+    /// Returns the position of the ID field of a sector in the data of the earlier ones. In FM, an ID field is shorter
+    /// than the 8 bytes that are compared, so it is never found. A single known image has sectors that overlap in FM,
+    /// and another one has an FM sector that is in the data of its MFM sectors.
+    fn find_id(&self, format: &Format, sector: &Sector, range: Range<usize>) -> Option<usize> {
+        let field = format.id_field(sector);
+        let (field, crc) = field.split_at_checked(8 * format.density.byte_cells())?;
+        // The image does not have a wrong CRC, and sectors that contradict each other do not always show the right one.
+        let is_known = !sector.has_id_error && !self.is_contradictory;
+        self.find(range, field, if is_known { crc } else { &[] })
+    }
+
+    /// Returns the position of a field in the known cells of a range, from its first cells. The known cells are its
+    /// data bits, or its clock bits if it starts an odd number of cells away from the sector that gives them. In that
+    /// case, the clock bits of the given CRC are compared too, as far as they are known. The first position is the
+    /// right one, as long sectors have the field again after a revolution.
+    fn find(&self, range: Range<usize>, field: &[Cell], crc: &[Cell]) -> Option<usize> {
         let bit = |bits: u64, bit: bool| bits << 1 | u64::from(bit);
-        let start = field.get(..length)?;
         let [clock_bits, data_bits] = [0, 1].map(|first| {
-            start.iter().skip(first).step_by(2).fold(0, |bits, cell| bit(bits, cell.has_transition))
+            field.iter().skip(first).step_by(2).fold(0, |bits, cell| bit(bits, cell.has_transition))
         });
         // The last even cells, and the last odd ones, each with whether they are known.
-        let mask = u64::MAX >> (64 - length / 2);
+        let mask = u64::MAX >> (64 - field.len() / 2);
         let find_in = |position: usize, cells: &[Cell]| {
-            let end = range.end.clamp(position, position + cells.len()) - position;
-            let cells = cells.get(range.start - position..end)?;
+            let cells = cells.get(range.start - position..)?;
+            let has_crc = |cells: &[Cell]| {
+                cells.iter().zip(crc).step_by(2).all(|(cell, other)| {
+                    !cell.is_known || cell.has_transition == other.has_transition
+                })
+            };
             let mut last = [(0, 0); 2];
-            let end = cells.iter().enumerate().position(|(index, cell)| {
-                let (cells, known) = last[index % 2];
+            let end = cells.iter().take(range.len()).enumerate().position(|(index, cell)| {
+                let (bits, known) = last[index % 2];
                 last[index % 2] =
-                    (bit(cells, cell.has_transition) & mask, bit(known, cell.is_known) & mask);
-                last[index % 2] == (data_bits, mask) || last[(index + 1) % 2] == (clock_bits, mask)
+                    (bit(bits, cell.has_transition) & mask, bit(known, cell.is_known) & mask);
+                last[index % 2] == (data_bits, mask)
+                    || last[(index + 1) % 2] == (clock_bits, mask) && has_crc(&cells[index + 1..])
             })?;
-            Some(range.start + end.checked_sub(start.len() - 1)?)
+            Some(range.start + end.checked_sub(field.len() - 1)?)
         };
         if self.is_contradictory {
             self.fields.iter().filter_map(|(position, cells)| find_in(*position, cells)).min()
