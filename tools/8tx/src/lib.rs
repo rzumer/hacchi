@@ -201,8 +201,9 @@ impl Server {
                 received.extend(data);
                 return ACK;
             }
-            // The PC-8001 sends a block again if it did not receive the answer to it.
-            if number == last_number && !received.is_empty() {
+            // The PC-8001 sends a block again if it did not receive the answer to it. Before the first block of data,
+            // this is the request.
+            if number == last_number {
                 return ACK;
             }
             self.upload = None;
@@ -523,11 +524,13 @@ mod tests {
         assert_eq!("+", request(&mut server, "Pcommon.txt"));
     }
 
-    /// Blocks with errors are refused, and blocks whose answer was lost are taken once.
+    /// Blocks with errors are refused, and requests and blocks of data whose answer was lost are taken once.
     #[test]
     fn retransmission() {
         let (mut server, folder) = server(&[]);
-        assert_eq!("+", request(&mut server, "Pfile"));
+        for _ in 0..2 {
+            assert_eq!("+", request(&mut server, "Pfile"));
+        }
         let first = block(1, &[1; DATA_LENGTH]);
         for index in 1..BLOCK_LENGTH {
             let mut wrong = first.clone();
