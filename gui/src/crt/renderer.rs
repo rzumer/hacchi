@@ -7,8 +7,8 @@
 //! 2. `spot` spreads the light of each line horizontally, by the size of the beam spot, which it also gives.
 //! 3. `cells` averages the light of the lines over cells of the screen, and `halation` spreads it by the kernel of the
 //!    faceplate, which gives the light that the glass returns to the screen around each cell (see [`Faceplate`]).
-//! 4. `screen` spreads it vertically, between lines, and draws it on the screen through the glass and the mask, with
-//!    the light that the glass returns. It draws in the window in SDR, and in a [`PictureTarget`] in HDR.
+//! 4. `screen` spreads the light of the lines vertically, and draws it on the screen through the glass and the mask,
+//!    with the light that the glass returns. It draws in the window in SDR, and in a [`PictureTarget`] in HDR.
 
 use super::{Faceplate, Tube};
 use crate::gpu::{begin_pass, create_target, create_texture, write_texture, Program, LIGHT_FORMAT};

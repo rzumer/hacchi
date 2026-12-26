@@ -25,7 +25,8 @@ use winit::window::Window;
 /// It has the size of the window. The callbacks of egui find it in their resources.
 ///
 /// The luminance of the real monitors is not reproduced, as it depends on their brightness control. A color data tube
-/// of the time gives about 80 cd/m² for white (Philips, "Electron Tubes", book T8, 1986, p. 759).
+/// of the time gives about 80 cd/m² for white (Philips, "Electron Tubes", book T8, 1986, p. 759), and the characters of
+/// a PC-8001 on a green PC-8050K were set to 65 cd/m² in a study (産業医学 26, 1984, p. 297).
 pub struct PictureTarget(pub TextureView);
 
 /// Returns whether the graphics card can draw on a surface in the scRGB space. Some drivers, such as that of AMD for
