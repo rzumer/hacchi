@@ -189,9 +189,8 @@ impl Default for Wx4671 {
             is_alarm_pending: false,
             position: Point::default(),
             is_pen_down: false,
-            // Solid lines, and horizontal characters (月刊マイコン, p. 229). Their size is 3 (m&p COMPUTER, p. 45), and
-            // always so in printer mode (p. 46, although the height of 2.1 mm that it gives there is that of size 2).
-            // 月刊マイコン gives 4, but the MP1000 also starts with 3 (MP2300 User's Manual, p. 10-5).
+            // Solid lines, and horizontal characters of size 3 (manual, pp. 149-150). 月刊マイコン gives size 4 (p. 229),
+            // which is that of printer mode.
             is_dashed: false,
             size: 3,
             rotation: 0,
@@ -242,14 +241,14 @@ impl Wx4671 {
     /// The number of characters in a line and of lines on a sheet in printer mode (CHIP, p. 32).
     const LINE_LENGTH: i32 = 97;
     const LINES: i32 = 26;
-    /// The distance between two lines, if they are spread over the height of the plotting area.
-    const LINE_PITCH: i32 = Self::HEIGHT / Self::LINES;
 
-    /// Returns a plotter that is turned on in the given mode. In printer mode, the pen first goes to the top left
-    /// corner (CHIP, p. 32).
+    /// Returns a plotter that is turned on in the given mode. In printer mode, the pen first goes to the place of the
+    /// first character, and the characters are 3.5 mm high (プロッタ入門, frames 48 and 49). m&p COMPUTER gives size 3 and
+    /// 2.1 mm (p. 46), which do not match.
     pub fn new(mode: Mode) -> Self {
         let mut plotter = Self { mode, ..Self::default() };
         if mode == Mode::Printer {
+            plotter.size = 4;
             plotter.is_alarm_pending = plotter.travel_to_next_character().is_err();
             plotter.phase = Phase::Moving;
         }
@@ -444,10 +443,13 @@ impl Wx4671 {
     }
 
     /// Moves the pen to the place of the next character in printer mode, on the first line if the sheet is full.
+    ///
+    /// The first character is 20 mm from the left edge and 250 mm from the bottom one (プロッタ入門, frame 32), so that 97
+    /// characters fill the width of the area. The distance between two lines is not given. It is taken to be 10 mm, as
+    /// the last of the 26 lines is then on the bottom edge.
     fn travel_to_next_character(&mut self) -> Result<(), Alarm> {
-        // Characters go up to 2 units to the left of their origin and 8 units above it, and must not leave the area.
-        let x = (2 + self.column * Self::CHARACTER_PITCH) * self.scale();
-        let y = Self::HEIGHT - 8 * self.scale() - self.line_count % Self::LINES * Self::LINE_PITCH;
+        let x = 200 + self.column * Self::CHARACTER_PITCH * self.scale();
+        let y = 2500 - self.line_count % Self::LINES * 100;
         self.travel_to(Point { x, y })
     }
 
@@ -1085,22 +1087,23 @@ mod tests {
         }
     }
 
-    /// The pen goes to the top left corner when printer mode is selected, and to the next line, 10 mm lower, after each
-    /// terminator but a line feed that follows a carriage return.
+    /// The pen goes to the place of the first character when printer mode is selected, and to the next line, 10 mm
+    /// lower, after each terminator but a line feed that follows a carriage return.
     #[test]
     fn printer_mode() {
         let mut plotter = Wx4671::new(Mode::Printer);
         assert_eq!(Point::default(), plotter.pen_position());
         plotter.advance(6 * SECOND, 0, false);
-        assert_eq!(Point { x: 8, y: 2568 }, plotter.pen_position());
+        assert_eq!(Point { x: 200, y: 2500 }, plotter.pen_position());
 
-        // L is 1.6 mm wide and 2.8 mm high.
-        let letter = |x, y| path(&[(x, y + 28), (x, y), (x + 16, y)]);
-        assert_eq!([letter(8, 2568), letter(36, 2568)].concat(), draw_with(&mut plotter, "LL\r"));
-        assert_eq!(Point { x: 8, y: 2468 }, plotter.pen_position());
-        assert_eq!(letter(64, 2468), draw_with(&mut plotter, "  L"));
+        // L is 2 mm wide and 3.5 mm high.
+        let letter = |x, y| path(&[(x, y + 35), (x, y), (x + 20, y)]);
+        let letters = [letter(200, 2500), letter(235, 2500)].concat();
+        assert_eq!(letters, draw_with(&mut plotter, "LL\r"));
+        assert_eq!(Point { x: 200, y: 2400 }, plotter.pen_position());
+        assert_eq!(letter(270, 2400), draw_with(&mut plotter, "  L"));
         assert!(draw_with(&mut plotter, "\r\n\n\r").is_empty());
-        assert_eq!(Point { x: 8, y: 2068 }, plotter.pen_position());
+        assert_eq!(Point { x: 200, y: 2000 }, plotter.pen_position());
         assert!(!plotter.is_alarm_lit());
     }
 
@@ -1111,7 +1114,7 @@ mod tests {
             let expected = draw_with(&mut Wx4671::new(Mode::Printer), character);
             let mut strokes =
                 draw_with(&mut Wx4671::new(Mode::Printer), &char::from(code).to_string());
-            assert_eq!(Some([(8, 2564), (24, 2564)]), strokes.pop());
+            assert_eq!(Some([(200, 2495), (220, 2495)]), strokes.pop());
             assert_eq!(expected, strokes);
         }
     }
@@ -1124,26 +1127,33 @@ mod tests {
         send(&mut plotter, &[b' '; 96]);
         for is_alarm_lit in [false, true] {
             send(&mut plotter, b"L");
-            let (start, end) = (Point { x: 2696, y: 2596 }, Point { x: 2696, y: 2568 });
+            let (start, end) = (Point { x: 3560, y: 2535 }, Point { x: 3560, y: 2500 });
             assert_eq!(Stroke { start, end }, plotter.take_output()[0]);
             assert_eq!(is_alarm_lit, plotter.is_alarm_lit());
         }
         send(&mut plotter, b"\n");
         assert!(!plotter.is_alarm_lit());
-        assert_eq!(Point { x: 8, y: 2468 }, plotter.pen_position());
+        assert_eq!(Point { x: 200, y: 2400 }, plotter.pen_position());
     }
 
-    /// The plotter waits after line 26, with the pen at the top left corner, until the user presses the +Y key.
+    /// The plotter waits after line 26, with the pen at the place of the first character, until the user presses the +Y
+    /// key.
     #[test]
     fn full_sheet() {
         let mut plotter = Wx4671::new(Mode::Printer);
         for _ in 0..25 {
             // These characters go the furthest to the left, above and under the others.
             draw_with(&mut plotter, "_{g");
+            assert!(!plotter.is_alarm_lit());
         }
-        assert_eq!(2, draw_with(&mut plotter, "L").len());
+        // The last line is on the edge of the area, where the lower end of g does not fit.
+        send(&mut plotter, b"gL");
+        assert!(plotter.is_alarm_lit());
+        let (start, end) = (Point { x: 235, y: 0 }, Point { x: 255, y: 0 });
+        assert_eq!(Some(Stroke { start, end }), plotter.take_output().pop());
+        send(&mut plotter, b"\n");
         assert!(plotter.is_waiting_for_sheet());
-        assert_eq!(Point { x: 8, y: 2568 }, plotter.pen_position());
+        assert_eq!(Point { x: 200, y: 2500 }, plotter.pen_position());
 
         plotter.advance(0, b'L', true);
         plotter.advance(0, b'L', false);
@@ -1153,7 +1163,7 @@ mod tests {
         plotter.set_key(Some(PositionKey::Up));
         plotter.advance(SECOND, b'L', false);
         assert!(!plotter.is_waiting_for_sheet() && !plotter.is_busy() && !plotter.is_alarm_lit());
-        assert_eq!([(8, 2596), (8, 2568)], draw_with(&mut plotter, "")[0]);
+        assert_eq!([(200, 2535), (200, 2500)], draw_with(&mut plotter, "")[0]);
     }
 
     /// A drawing of m&p COMPUTER that took about 20 minutes (pp. 46-47): 35 groups of 16 squares inside each other,
