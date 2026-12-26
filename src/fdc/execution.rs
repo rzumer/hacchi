@@ -70,7 +70,7 @@ pub(super) struct Execution {
     pub(super) is_waiting: bool,
     /// Whether the transfer has ended, with TC or an overrun.
     pub(super) has_ended: bool,
-    /// Whether an ID address mark was found since the search for the current sector began.
+    /// Whether the command has found an ID address mark.
     has_found_id: bool,
     /// Whether the data address mark of the current sector is not the one that the command reads, which ends it after
     /// the sector (control mark).
@@ -341,10 +341,6 @@ impl Upd765a {
                 }
                 execution.st0 |= st0::ABNORMAL;
                 execution.st1 |= if execution.has_found_id { st1::ND } else { st1::MA };
-                // Read ID adds ND to MA (1984, p. 6-10) if it only finds ID fields with errors (1982, p. 475).
-                if execution.command == Command::ReadId && execution.has_found_id {
-                    execution.st1 |= st1::MA;
-                }
                 self.finish(execution, 0);
             }
             _ => {}
@@ -584,12 +580,15 @@ impl Upd765a {
         let is_match = id == self.id;
 
         execution.stage = match execution.command {
-            // Read ID reports the first ID field without error (1982, p. 472).
-            Command::ReadId if is_valid => {
+            // Read ID ends with the first ID field without error (1982, p. 472). If there is none, it reports the last
+            // one with ND (microcode), to which NEC adds MA (1984, p. 6-10).
+            Command::ReadId => {
                 self.id = id;
-                return self.finish(execution, delay::RESULT);
+                if is_valid {
+                    return self.finish(execution, delay::RESULT);
+                }
+                Stage::IdMark(0)
             }
-            Command::ReadId => Stage::IdMark(0),
             // A track read takes every sector as it comes, and sets ND for those that are not the one of its ID
             // register (1984, p. 6-10). This is always so on a CPC, whose sector numbers begin at C1 (roudoudou,
             // episode 5).
@@ -728,7 +727,6 @@ impl Upd765a {
             self.id[2] = self.id[2].wrapping_add(step);
         }
         execution.index_pulses = 0;
-        execution.has_found_id = false;
         execution.stage = Stage::IdMark(0);
     }
 

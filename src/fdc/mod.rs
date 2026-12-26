@@ -124,7 +124,8 @@ mod st1 {
     pub const ND: u8 = 1 << 2;
     /// Not Writable: the disk is protected from writes.
     pub const NW: u8 = 1 << 1;
-    /// Missing Address Mark: no ID address mark was found, or no data address mark after an ID field, with MD.
+    /// Missing Address Mark: the command has found no ID address mark, or no data address mark after an ID field, with
+    /// MD.
     pub const MA: u8 = 1 << 0;
 }
 
