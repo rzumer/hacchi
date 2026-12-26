@@ -1,4 +1,6 @@
 //! The circuits that connect the CPU to memory and peripherals.
+//!
+//! The sources on the PC-8001mkII are abbreviated as in [`super::mk2`].
 
 use super::clock::{Divider, VideoClock, CPU_EDGE};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
@@ -37,10 +39,10 @@ pub(super) const FLOATING_BUS: u8 = 0xFF;
 
 /// The peripheral selected by an I/O address.
 ///
-/// A7 tells internal ports from those of the expansion bus (IC16), and a decoder selects a peripheral from A4-A6 (IC17).
-/// Each one occupies a block of 16 addresses as a result, where its registers are repeated, except for the keyboard and
-/// the DMA controller, which decode A0-A3. PC-8001活用研究 (p. 326) lists all these images of the documented addresses,
-/// and PC-Techknow 8000 (p. 245 and 246) those of ports 10 to 40.
+/// A7 separates internal ports from those of the expansion bus (IC16), and a decoder selects a peripheral from A4-A6
+/// (IC17). Each one occupies a block of 16 addresses as a result, where its registers are repeated, except for the
+/// keyboard and the DMA controller, which decode A0-A3. PC-8001活用研究 (p. 326) lists all these images of the documented
+/// addresses, and PC-Techknow 8000 (pp. 245-246) those of ports 10 to 40.
 #[derive(Clone, Copy, PartialEq)]
 enum Port {
     /// 00-0F: the rows of the keyboard, for reads.
@@ -86,7 +88,8 @@ mod settings {
     pub const COLOR: u8 = 1 << 1; // Active low
 }
 
-/// The signals controlled by port 40 (IC26). The others are not connected.
+/// The signals controlled by port 40 (IC26). The others are not connected, except for bits 6 and 7 on the PC-8001mkII,
+/// which are outputs of the general-purpose connector (K2 p. 183).
 mod control {
     pub const PRINTER_STROBE: u8 = 1 << 0; // Active low
     pub const CALENDAR_STROBE: u8 = 1 << 1;
@@ -95,7 +98,9 @@ mod control {
     pub const SPEAKER: u8 = 1 << 5;
 }
 
-/// The signals read from port 40 (IC25). The buffer only has 6 outputs, so the last two bits are left floating.
+/// The signals read from port 40 (IC25). The buffer only has 6 outputs, so the last two bits are left floating. This is
+/// also the case on the PC-8001mkII (PS, IC17). K2 gives them as inputs of the general-purpose connector (p. 182), but
+/// these are only connected to port 30 (PS, IC41).
 mod status {
     pub const PRINTER_BUSY: u8 = 1 << 0;
     pub const PRINTER_WAITING: u8 = 1 << 1;
@@ -106,7 +111,7 @@ mod status {
     pub const UNUSED: u8 = 0b1100_0000;
 }
 
-/// The board of the PC-8001, excluding the CPU.
+/// The board of a PC-8001 or of a PC-8001mkII, excluding the CPU.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Board {
     pub memory: Memory,
@@ -274,7 +279,8 @@ impl Board {
         } else if self.cpu.is_io_read() {
             self.read_port(pins, !previous.is_io_read());
         } else if self.cpu.iorq && self.cpu.m1 {
-            // The board has no source of interrupts, and leaves the vector to the expansion bus.
+            // The board of the PC-8001 has no source of interrupts. The vector comes from the expansion bus, or from
+            // the interrupt controller of a PC-8001mkII.
             pins.data.set(self.bus_data());
         }
         if previous.is_io_read() && !self.cpu.is_io_read() {
@@ -296,11 +302,11 @@ impl Board {
         // The speaker is on while the tone is high, if the output port lets it through (IC9, p. 7). PC-8001マシン語活用
         // ハンドブック describes it likewise, as the AND of this bit and of a 2.4 kHz clock.
         //
-        // This signal switches a transistor that drives the speaker through a transformer (TR1). The capacitor in
-        // between would cut a level that is held for more than a few milliseconds (C2, 2.2 µF, with R3 and R4), but
-        // the tone never lasts for more than 208 µs. With the values of the parts list, the transistor gets 1.6 mA
-        // or more whenever the signal is high, which is enough to switch it on. The current of the speaker is
-        // therefore this signal. What the transformer and the speaker make of it is not emulated, for lack of their
+        // This signal switches the transistor that drives the winding of the speaker (TR1). The capacitor in between
+        // would cut a level that is held for more than a few milliseconds (C2, 2.2 µF, with R3 and R4), but the tone
+        // never stays high for more than 208 µs. With the values of the parts list, the transistor gets 1.6 mA or more
+        // whenever the signal is high, which is enough to switch it on. The voltage across the speaker and its resistor
+        // (R1) therefore follows this signal. What the speaker makes of it is not emulated, for lack of its
         // characteristics.
         let is_speaker_on = self.control & control::SPEAKER != 0 && self.divider.tone();
         if is_speaker_on != self.is_speaker_on {
@@ -352,19 +358,22 @@ impl Board {
         // by the next one (IC35, IC43 and IC51, p. 4). This inserts a WAIT state in opcode fetches, and in other read
         // cycles while A15 is inactive, which is when they come from ROM.
         //
-        // The circuit does not distinguish I/O read cycles: it only knows the RD output of the CPU, through a signal
-        // of its own that both pages of the schematic name IRD, rather than the memory read signal that selects ROMs
-        // next to it. Since the upper half of the address is then either the A or the B register, I/O reads also get
-        // an additional WAIT state if it is lower than 80h. This follows from the schematic alone: no document
-        // mentions it, and no measurement of an I/O cycle on a real PC-8001 was found.
+        // The circuit does not distinguish I/O read cycles, since it receives the RD output of the CPU (IRD, pp. 2 and
+        // 4) rather than the memory read signal that selects ROMs next to it. The upper half of the address is then
+        // either the A or the B register, so I/O reads also get an additional WAIT state if it is lower than 80h. This
+        // follows from the schematic alone: no document mentions it, and no measurement of an I/O cycle on a real
+        // PC-8001 was found.
         //
         // The PC-8001mkII inserts one in opcode fetches, but not in other reads from memory, unless DIP switch 2 adds
-        // it for the sake of slow ROMs (UM p. 12-3). The durations of two programs on a real one confirm this, 54.23 s
-        // from RAM and 1930 s in BASIC, against 54.24 s and 1930.7 s here
-        // (<http://web.archive.org/web/20040705001521/http://cdlmaster.ld.infoseek.co.jp:80/data88/bench88.htm>, 1).
+        // it for the sake of slow ROMs (UM p. 12-3). The durations of a program on a real one confirm this, 54.23 s in
+        // machine code and 1930 s in BASIC, against 54.24 s and 1930.7 s here
+        // (<http://web.archive.org/web/20040705001521/http://cdlmaster.ld.infoseek.co.jp:80/data88/bench88.htm>, 1-b
+        // and 1-a).
         // With the switch on, opcode fetches are assumed to keep a single one, and I/O reads, which the manual does not
         // mention, to have none in either case. Both were measured on a PC-8801FH at 4 MHz, which has the same switch
-        // and the same WAIT state in opcode fetches (<http://www7b.biglobe.ne.jp/~crazyunit/pc88.html>).
+        // and the same WAIT state in opcode fetches (<http://www7b.biglobe.ne.jp/~crazyunit/pc88.html>). On the first
+        // PC-8801, opcode fetches do not get a second one either, but I/O reads would get one, as its circuit receives
+        // the RD output of the CPU like that of the PC-8001 (K88 p. 239).
         let has_wait_state = self.cpu.m1
             || match &self.mk2 {
                 None => self.cpu.address & 0x8000 == 0,

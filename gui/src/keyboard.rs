@@ -11,7 +11,9 @@ pub type Position = (usize, usize);
 pub type Binding = (Position, bool);
 
 /// The TAB key of the PC-8001mkII, which has the effect of CTRL and I (PC-8001mkII User's Manual, p. 4-5). It is
-/// outside of the matrix, where all positions belong to other keys, so it is taken to close the contacts of both.
+/// outside of the matrix, where all positions belong to other keys. Gates pull down the columns of both keys when their
+/// rows are read, that of I from the second time on (GORRY, <https://github.com/gorry/P8MK2KB>). Here, the key closes
+/// the contacts of both at once.
 pub const TAB: Position = (10, 0);
 const TAB_CONTACTS: [Position; 2] = [Keyboard::CTRL, (3, 1)];
 

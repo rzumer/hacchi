@@ -2,23 +2,26 @@
 //! graphics (see [`graphics`]), an interrupt controller, the port for a mini disk unit, two slots for cards and
 //! a connector for a kanji ROM (see [`kanji_rom`]).
 //!
-//! The rest of the board is that of the PC-8001. A photograph of a real one
-//! (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals, 15.9744 MHz for the CPU
-//! and 14.31818 MHz for the display, and the same chips: a µPD780C-1, a µPD8257C-5, a µPD8251C, a µPD1990AC and
-//! a µPD3301AC-2, which is a later version of the CRT controller. The other circuits are in four gate arrays, whose
-//! contents are not documented. Their behavior comes from these sources:
+//! The rest of the board works mostly like that of the PC-8001. Its differences, such as the WAIT states and the serial
+//! interface, are described where they are emulated (see [`super::board`] and [`super::serial`]). A photograph of a
+//! real one (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals, 15.9744 MHz
+//! for the CPU and 14.31818 MHz for the display, and the same chips: a µPD780C-1, a µPD8257C-5, a µPD8251C,
+//! a µPD1990AC and a µPD3301AC-2, which is a later version of the CRT controller. Four gate arrays take the place of
+//! many logic chips. Their contents are not documented, so the behavior of the machine comes from these sources:
 //! - UM: PC-8001mkII User's Manual (NEC, 1983).
 //! - K2: PC-8001mkII 解析マニュアル II (川村清, 1984), which describes each port.
-//! - TK2: PC-Techknow 8801mkII (Systemsoft), on the machine of the same year that has the same interrupts.
 //! - PS: an incomplete schematic, traced from a real board by pedroskw
 //!   (<https://github.com/pedroskw/NEC-PC8001mkII-Schematic>), with some of the connections of the gate arrays.
+//! - TK2: PC-Techknow 8801mkII (System Soft, 1985), on the PC-8801mkII, which has the same interrupts.
+//! - K88: PC-8801 N88-BASIC 解析マニュアル (川村清, 1982), with the schematic of the first PC-8801, which uses ordinary
+//!   logic chips for the memory map, the interrupts and the reset.
 //!
 //! The memory map has these additions (UM pp. 12-1 to 12-7):
 //! - The ROM fills 0000-7FFF. Its last 8 KB, which hold the extensions of N80-BASIC, share their addresses with the
 //!   expansion ROM, which is optional (IC3). Bit 0 of port 31 selects the ROM of the machine (K2 pp. 180-181). A reset
 //!   clears this port (PS, IC42), and the ROM sets it as it starts.
 //! - Bits 0 and 4 of port E2 let the RAM at 0000-7FFF be read and written. Bit 1 of port 31 allows both, whatever
-//!   port E2 says (K2 pp. 198-199).
+//!   port E2 says (K2 pp. 198-199). The CPU reads the ROM after a reset (K2 p. 199).
 //! - This RAM is bank 0 of a PC-8012-02. The slots take others, and PC-8801-02 cards, which replace it while port E3
 //!   selects them (UM pp. 12-3 to 12-6).
 //! - Writing any value to port 5C selects the graphics RAM at 8000-BFFF, and port 5F the main RAM (K2 pp. 187 and 190).
@@ -36,33 +39,37 @@
 //!
 //! The sources leave out the following, which is assumed:
 //! - The reset signal has the timing of that of the PC-8001 (see [`super::reset`]), although a gate array makes it from
-//!   the button (PS, IC23).
-//! - A reset selects the ROM in place of the RAM (K2 p. 199), and the main RAM, where the ROM puts its stack without
-//!   writing to port 5F first. It also disables the interrupts of port E6. The RAM at 0000-7FFF can be written after
-//!   it, as NEC describes this RAM as bank 0 of a PC-8012-02 (UM p. 12-3), which has that state (see
-//!   [`super::expansion`]).
+//!   the button (PS, IC23). The first PC-8801 makes the pulse of its button with the same circuit (K88 p. 237), and the
+//!   gate array of the PC-8801mkII also receives M1 (TK2 p. 310). At power-on, the signal may last longer than here,
+//!   since the photograph shows the comparator (µPC311) that makes it last for about 0.35 s on the first PC-8801.
+//! - A reset selects the main RAM, where the ROM puts its stack without writing to port 5F first. It also disables the
+//!   interrupts of port E6. The RAM at 0000-7FFF can be written after it, as NEC describes this RAM as bank 0 of
+//!   a PC-8012-02 (UM p. 12-3), which has that state (see [`super::expansion`]).
 //! - Reading port E2 gives the bits inverted, as with the PC-8801-02N (TK2 p. 29), and as measured on a PC-8801MA
 //!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/173>). K2 gives them as they are written (p. 198), but has no
-//!   program that reads them. Neither does the ROM.
+//!   program that reads them, and the ROM never does.
 //! - While a RAM card can be read, its ROMKILL signal blocks reads and writes of the ROM and of the RAM of the machine
 //!   at 0000-7FFF, whatever port 31 says. A card that can only be written does not drive this signal, so the RAM of the
-//!   machine also receives the writes that port E2 or port 31 allows. The PC-8801 (川村清, PC-8801 N88-BASIC
-//!   解析マニュアル, 1982, pp. 239 and 241) and the PC-8801mkII (TK2 pp. 27-28) work this way.
+//!   machine also receives the writes that port E2 or port 31 allows. The first PC-8801 (K88 pp. 239 and 241) and the
+//!   PC-8801mkII (TK2 pp. 27-28) work this way.
 //! - The DMA controller reads the text from the main RAM even while port 5C selects the graphics RAM for the CPU. The
-//!   first PC-8801 works this way, as the AEN output of the controller prevents this selection (川村清, PC-8801 N88-BASIC
-//!   解析マニュアル, 1982, p. 239). The gate array that selects the memory has the same pins as that of the PC-8801mkII, as
-//!   far as PS shows them (IC32; TK2 p. 311, GF-2), and AEN is one of them.
-//! - The interrupt controller works like the µPB8214 of the PC-8012, which TK2 also describes for the PC-8801mkII
-//!   (pp. 270-271 and 340), although the board has no such chip.
-//! - The interrupt of the vertical retrace comes at its start, as on the PC-8801mkII, where it comes each time that the
-//!   display of a screen ends (TK2 p. 274). K2 disagrees, as it has the interrupt at the falling edge of VRTC (p. 203).
-//!   The gate array of the interrupts receives the same signal as port 40 (PS, IC17 and IC23), which is high during the
-//!   retrace, so this would be its end.
+//!   first PC-8801 works this way, as the AEN output of the controller prevents this selection (K88 p. 239). The gate
+//!   array that selects the memory (IC32) has the same pins as that of the PC-8801mkII (TK2 p. 311, GF-2), as far as
+//!   PS shows them, and AEN is one of them. Below 8000, the DMA controller is taken to read what the CPU would, as on
+//!   the first PC-8801.
+//! - The interrupt controller works like the µPB8214 and the µPB8212 of the PC-8012 and of the first PC-8801
+//!   (K88 pp. 244-246), which TK2 also describes for the PC-8801mkII (pp. 270-271 and 340), although the board has no
+//!   such chips.
+//! - The interrupt of the vertical retrace comes at its start, as on the first PC-8801, where the rising edge of VRTC
+//!   sets a flip-flop (K88 p. 245, IC112), and on the PC-8801mkII, where it comes each time that the display of a
+//!   screen ends (TK2 p. 274). K2 disagrees, as it has the interrupt at the falling edge of VRTC (p. 203). The gate
+//!   array of the interrupts receives the same signal as port 40 (PS, IC17 and IC23), which is high during the retrace,
+//!   so this would be its end.
 //! - This interrupt is only requested if port E6 enables it when the retrace begins. Disabling it later clears the
 //!   flip-flop of the request, but the CPU still takes one that the µPB8212 of the controller has already latched, as
-//!   on the first PC-8801 (川村清, PC-8801 N88-BASIC 解析マニュアル, 1982, pp. 244-246). A PC-8801FH, which is newer, drops it
-//!   instead (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/148>). The serial interface requests its own as long as
-//!   RxRDY is active.
+//!   on the first PC-8801 (K88 pp. 244-246). A PC-8801FH, which is newer, drops it instead
+//!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/148>). The serial interface requests its own as long as RxRDY
+//!   is active.
 //! - Ports 31, 5C and 5F are not repeated, and writes to 5D and 5E have no effect. These select other graphics RAMs on
 //!   the PC-8801mkII (TK2 p. 103).
 
@@ -239,7 +246,7 @@ impl Mk2 {
     /// Returns the value of a byte if these circuits hold the memory at its address, or `None` if the rest of the board
     /// does.
     ///
-    /// Like [`Self::write`], it is not inlined, as this slows down the PC-8001 by 1 to 2%.
+    /// Like [`Self::write`], it is not inlined, as inlining it slows down the PC-8001 by 1 to 2%.
     #[inline(never)]
     pub fn read(&self, address: u16) -> Option<u8> {
         let offset = usize::from(address);

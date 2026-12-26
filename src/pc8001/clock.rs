@@ -7,8 +7,8 @@
 //!
 //! These signals are thus seen as if they took 125 ns to change, which is in line with the delays of real ones. NEC
 //! gives those of most outputs of the CRT controller as 400 ns at most after its clock, or 300 ns for its faster
-//! version and for INT, and it gives neither typical values nor the delay of DRQ (µPD3301-1 and µPD3301-2 data sheet,
-//! December 1980, p. 470).
+//! version and for INT. It gives no typical values, and the delay of DRQ only after DACK, as 250 ns at most (µPD3301-1
+//! and µPD3301-2 data sheet, December 1980, p. 470).
 
 use crate::clock::{self, Clock, Duration};
 
@@ -28,8 +28,8 @@ pub type VideoClock = Clock<{ clock::period(4 * 315_000_000, 88) }>;
 /// Unlike the clocks above, these are derived from the same crystal as the CPU clock, so their edges coincide with
 /// its own. The counter that makes the CPU clock has another output at half its frequency, φS (IC47, 1.9968 MHz), which
 /// changes on the falling edges of the CPU clock. A second counter divides it by 13 (IC54), and a third one divides
-/// the result by every power of 2 up to 256 (IC87). NEC documents the first output of the latter as a clock of 76.8 kHz
-/// with a duty cycle of 50% (PC-8011B Expansion Unit Reference Manual, SCLOCK).
+/// the result by every power of 2 up to 256 (IC87). NEC documents the first output of IC87 as a clock of 76.8 kHz with
+/// a duty cycle of 50% (PC-8011B Expansion Unit Reference Manual, p. 6-5, SCLOCK).
 ///
 /// The PC-8001mkII also has a clock of 153.6 kHz, for a rate of 9600 baud (PC-8001mkII User's Manual, p. 13-9). A gate
 /// array makes it, so its duty cycle is assumed to be that of the last output of IC54, which is high for 5 counts out

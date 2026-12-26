@@ -187,8 +187,9 @@ fn printer() {
 }
 
 /// A printer goes on when the machine is turned off and on: it prints what it has received, and its paper stays where
-/// it is. It neither takes the state of a machine that starts for a strobe, nor misses the first byte. Here, this byte
-/// ends a command that begins before the machine is turned off, and that enhances the next character.
+/// it is. It does not receive a byte from the strobe signal, which is active when a machine starts, and does not miss
+/// the first byte that is sent. Here, this byte ends a command that begins before the machine is turned off, and that
+/// enhances the next character.
 #[test]
 fn printer_with_its_own_power() {
     let send = |bytes: &[u8]| {

@@ -8,11 +8,14 @@ use super::clock::CPU_FREQUENCY;
 ///
 /// The reset button does not drive the signal: it clears a flip-flop (IC43) through a filter that removes its bounces
 /// (R77, C98 and IC42). Once the button is released, the next opcode fetch sets the flip-flop again, and a gate (IC35)
-/// compares its output with a copy that is delayed by R34 and C77, which makes a short pulse. As a result, holding the
-/// button does not have any effect, and neither the machine cycle that precedes the reset nor the refresh of dynamic
-/// memory is disturbed, as the CPU completes an opcode fetch if its reset begins there. This is presumably the purpose
-/// of the circuit: the manual of the PC-8011 expansion unit warns that the contents of memory can be lost if the CPU
-/// stops refreshing it for too long.
+/// compares its output with a copy that is delayed by R34 and C77, which makes a short pulse. The filter also delays
+/// the release by about 3 ms (10 kΩ and 1 µF), which is left out, since releasing the button later has the same effect.
+/// As a result of this circuit, holding the button does not have any effect, and neither the machine cycle that
+/// precedes the reset nor the refresh of dynamic memory is disturbed, as the CPU completes an opcode fetch if its reset
+/// begins there. This is presumably the purpose of the circuit: the manual of the PC-8011 expansion unit warns that the
+/// contents of memory can be lost if the CPU stops refreshing it for too long (PC-8011B Expansion Unit Reference
+/// Manual, p. 6-4). The first PC-8801 makes the pulse of its button with the same circuit (川村清, PC-8801 N88-BASIC
+/// 解析マニュアル, 1982, p. 237).
 ///
 /// C98 starts out discharged like C81, so the flip-flop is also cleared at power-on, and the first opcode fetch that
 /// follows the power-on reset triggers the pulse as well.
@@ -30,13 +33,14 @@ pub(super) struct ResetCircuit {
 impl ResetCircuit {
     /// The duration of the power-on reset in CPU clock edges, or about 70 ms.
     ///
-    /// This is the time that R33 takes to bring C81 to the positive threshold of a 74LS14, which is typically 1.6 V, with
-    /// the help of the current that comes out of its input (0.14 mA, Texas Instruments). The actual duration depends on
-    /// the tolerance of these parts, and on how fast the power supply rises.
+    /// R33 brings C81 to the positive threshold of a 74LS14 in this time, with the help of the current that comes out
+    /// of its input. The typical values (1.6 V and 0.14 mA, Texas Instruments, SDLS049C, p. 5) give 63 ms, and
+    /// thresholds from 1.4 to 1.9 V give 54 to 78 ms. 70 ms is a round value in this range, as the actual duration also
+    /// depends on the tolerance of these parts, and on how fast the power supply rises.
     const POWER_ON_EDGES: u32 = Self::edges(70_000);
 
     /// The duration of the pulse in CPU clock edges. NEC gives it as approximately 20 µs (PC-8011B Expansion Unit
-    /// Reference Manual, RESET signal of the bus).
+    /// Reference Manual, p. 6-4).
     ///
     /// This agrees with the parts: it is the time that the output of a 74LS14 takes to bring C77 (0.22 µF) to
     /// the threshold of a 74LS27 through R34 (100 Ω), which is in the order of a third of the product of the capacitance

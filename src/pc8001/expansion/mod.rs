@@ -103,7 +103,7 @@ impl BusOutputs {
 pub struct BusInputs {
     /// The value that a device puts on DB0-DB7, during a read cycle or an interrupt acknowledge cycle.
     pub data: Option<u8>,
-    /// INT, which goes straight to the CPU. The board has no source of interrupts.
+    /// INT, which goes straight to the CPU. The board of the PC-8001 has no source of interrupts.
     pub int: bool,
     /// NMI, which goes straight to the CPU.
     pub nmi: bool,
