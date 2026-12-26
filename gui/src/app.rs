@@ -1220,6 +1220,8 @@ impl App {
                 self.keycaps.is_powered = self.emulator.is_powered();
                 self.keycaps.show(ui, &mut self.keyboard, false);
             });
+        } else {
+            self.keycaps.release();
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(
             ui,
@@ -2203,6 +2205,20 @@ mod tests {
         window.key_press(Key::Escape);
         window.run_steps(5);
         assert!(window.state().keyboard.is_connected);
+    }
+
+    /// A modifier that was left down on the drawn keyboard is released once this keyboard is hidden.
+    #[test]
+    fn hidden_keycaps() {
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        window.state_mut().has_keycaps = true;
+        window.run_steps(2);
+        window.query_all_by_label("SHIFT").next().unwrap().click();
+        window.run_steps(2);
+        assert_eq!(1, window.state().keycaps.pressed().count());
+        window.state_mut().has_keycaps = false;
+        window.run_steps(2);
+        assert_eq!(0, window.state().keycaps.pressed().count());
     }
 
     #[test]
