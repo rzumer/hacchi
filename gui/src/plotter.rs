@@ -107,7 +107,9 @@ impl PlotterWindow {
                 (PositionKey::Right, "Right", Vec2::RIGHT, vec2(0.75, 0.0), vec2(1.0, 1.0)),
             ] {
                 let area = Rect::from_min_max(keys.lerp_inside(start), keys.lerp_inside(end));
-                let response = ui.put(area.shrink(1.0), egui::Button::new(""));
+                // A button that only senses clicks would be released after 0.8 seconds.
+                let button = egui::Button::new("").sense(egui::Sense::drag());
+                let response = ui.put(area.shrink(1.0), button);
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 if response.is_pointer_button_down_on() {
                     self.key = Some(key);
@@ -264,6 +266,11 @@ mod tests {
         window.run_steps(3);
         let position = window.state().1.pen_position();
         assert!(position.x == 0 && position.y > 0);
+        // The pen still moves after a second. Each step lasts a quarter of a second.
+        window.run_steps(4);
+        let position = window.state().1.pen_position();
+        window.run_steps(1);
+        assert!(window.state().1.pen_position().y > position.y);
         window.drop_at(up);
         window.run_steps(3);
         let position = window.state().1.pen_position();

@@ -15,8 +15,8 @@
 
 use crate::keyboard::{HostKeyboard, Position, TAB};
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind,
-    Ui, Vec2,
+    pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Role, Sense, Stroke,
+    StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use hacchi::pc8001::Keyboard;
 use winit::keyboard::KeyCode;
@@ -313,6 +313,12 @@ impl Keycaps {
         self.pictures.borrow_mut().clear();
     }
 
+    /// Releases all keys, which the user cannot do once the keyboard is hidden.
+    pub fn release(&mut self) {
+        self.held = None;
+        self.latched.clear();
+    }
+
     /// Returns the keys that are pressed on this keyboard.
     pub fn pressed(&self) -> impl Iterator<Item = Position> + '_ {
         self.held.iter().chain(&self.latched).copied()
@@ -342,11 +348,13 @@ impl Keycaps {
         }
 
         let mut held = None;
-        let mut is_released = false;
         for (index, key) in self.keys.iter().enumerate() {
             let corner = origin + unit * vec2(key.x + 0.25, f32::from(key.row) + 0.25);
             let rect = Rect::from_min_size(corner, unit * vec2(key.width, 1.0)).shrink(unit * 0.04);
-            let response = ui.interact(rect, ui.scope_id().with(("key", index)), Sense::click());
+            // A key that only sensed clicks would be released after 0.8 seconds or as soon as the pointer moves.
+            let sense = Sense::click_and_drag();
+            let response = ui.interact(rect, ui.scope_id().with(("key", index)), sense);
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, key.name()));
 
             if is_editing {
                 if response.clicked() {
@@ -362,10 +370,11 @@ impl Keycaps {
                         None => self.latched.push(key.position),
                     }
                 }
-            } else if response.is_pointer_button_down_on() {
+            } else if response.is_pointer_button_down_on()
+                // A tap can begin and end within a frame, in which the key is then pressed.
+                || response.clicked() && self.held != Some(key.position)
+            {
                 held = Some(key.position);
-            } else if response.drag_stopped() || response.clicked() {
-                is_released = true;
             }
 
             let is_pressed = held == Some(key.position)
@@ -395,10 +404,10 @@ impl Keycaps {
         }
 
         // A modifier that was clicked stays down for one key.
-        if is_released && self.held.is_some() {
+        if self.held.is_some() && held != self.held {
             self.latched.clear();
         }
-        self.held = held.filter(|_| !is_editing);
+        self.held = held;
     }
 
     /// Shows the keys of the host that stand for the selected key, each with a button to remove it, and binds the
@@ -724,6 +733,8 @@ fn draw_mk2_badge(ui: &Ui, origin: egui::Pos2, unit: f32, is_powered: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
 
     /// Every key of the matrix has a place on the keyboard, as does the TAB key of the PC-8001mkII. Keys do not
     /// overlap.
@@ -768,5 +779,44 @@ mod tests {
         assert_eq!("KANA", name(Keyboard::KANA));
         assert_eq!("Up / Down", name((8, 1)));
         assert_eq!("Space", name((9, 6)));
+    }
+
+    /// A key stays pressed for as long as the button is held on it, and then releases the modifiers. A tap within one
+    /// frame presses it as well.
+    #[test]
+    fn held_keys() {
+        const A: Position = (2, 1);
+        let builder = Harness::builder().with_context_setup(load_badge_fonts);
+        let mut window = builder.with_size(40.0 * SIZE).build_ui_state(
+            |ui, (keycaps, keyboard): &mut (Keycaps, _)| keycaps.show(ui, keyboard, false),
+            (Keycaps::new(), HostKeyboard::default()),
+        );
+        let pressed =
+            |window: &Harness<(Keycaps, _)>| -> Vec<_> { window.state().0.pressed().collect() };
+        window.query_all_by_label("SHIFT").next().unwrap().click();
+        window.run_steps(2);
+        assert_eq!(vec![Keyboard::SHIFT], pressed(&window));
+
+        let key = window.get_by_label("A").rect().center();
+        window.hover_at(key);
+        window.drag_at(key);
+        // Each step lasts a quarter of a second.
+        window.run_steps(8);
+        assert_eq!(vec![A, Keyboard::SHIFT], pressed(&window));
+        window.drop_at(key);
+        window.run_steps(1);
+        assert!(pressed(&window).is_empty());
+
+        let button = |pressed| egui::Event::PointerButton {
+            pos: key,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        window.input_mut().events.extend([button(true), button(false)]);
+        window.run_steps(1);
+        assert_eq!(vec![A], pressed(&window));
+        window.run_steps(1);
+        assert!(pressed(&window).is_empty());
     }
 }
