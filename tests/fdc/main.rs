@@ -866,6 +866,11 @@ fn read_times() {
         system.fdc.terminal_count();
         assert_eq!(result, *system.result());
     }
+
+    // A scan asks for its first byte once it has checked the ID field, which ends after 168 bytes.
+    system.command(&[0x51, 0x00, 0, 0, 1, 1, 1, 0x20, 1]);
+    system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
+    assert_eq!(Some((168 + 1) * 16), system.drives.0[0].position(0));
 }
 
 /// A write asks for each byte 4 instructions of the microprogram after the beginning of the one two places before it,
@@ -1034,6 +1039,15 @@ fn deleted_data() {
     // An overrun keeps CM (Kevin Thacker, `fdc_read`, d_ov_dd).
     system.command(&[0x46, 0x00, 0, 0, 9, 1, 9, 0x20, 0xFF]);
     assert_eq!(vec![0x40, 0x10, 0x40, 0, 0, 9, 1], system.result());
+}
+
+/// A sector that SK skips still passes by, here with 1024 bytes that go up to the fourth ID field (microcode).
+#[test]
+fn skipped_sector() {
+    let sectors = [1, 2, 3, 4, 5].map(|r| Sector { is_deleted: r == 1, ..sector(r, 1) });
+    let mut system = System::with_track(&sectors);
+    system.command(&[0x62, 0x00, 0, 0, 1, 3, 2, 0x20, 0xFF]);
+    assert_eq!([4; 256], system.read_execution(None)[..256]);
 }
 
 /// A CRC error in the ID field of a sector sets DE (1984 catalog, p. 6-9), and a missing data field MA and MD (1982
@@ -1265,6 +1279,18 @@ fn scan() {
         let command = [command, 0x00, 0, 0, r, 1, eot, 0x20, stp];
         assert_eq!(result, *system.scan(&command, byte), "{command:02X?}");
     }
+
+    // The byte that the scan asks for before a sector that SK skips stays for the next one (microcode).
+    let mut data = vec![7; 256];
+    data[0] = 9;
+    let mut skipping = System::with_track(&[
+        sector(1, 1),
+        Sector { is_deleted: true, ..sector(2, 1) },
+        Sector { data: Some((data, false)), ..sector(3, 1) },
+    ]);
+    skipping.command(&[0x71, 0x00, 0, 0, 1, 1, 3, 0x20, 1]);
+    skipping.write_execution(&[&[0; 257][..], &[9], &[7; 256]].concat(), false);
+    assert_eq!(vec![0x00, 0x00, 0x48, 0, 0, 3, 1], skipping.result());
 
     // An STP of 0 scans the same sector again and again, and each time asks for a byte more than it has (Kevin Thacker,
     // `fdctest3`, scan_equal_stp).
