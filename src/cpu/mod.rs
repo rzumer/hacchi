@@ -89,9 +89,11 @@ impl Core {
     ///
     /// According to tests described in The Undocumented Z80 Documented, AF and SP are set to 0xFFFF, and the other
     /// registers are undefined. As it suggests, set all of them to 0xFFFF. This is also what was found on a Zilog Z80
-    /// with a [clean reset pulse]. A µPD780 had other values, but was only tested with the noisy one of a ZX Spectrum.
+    /// with a [clean reset pulse]. It is only a convention, since they had other values on [three MSX computers], two
+    /// of which have a µPD780C-1, and these were different on each.
     ///
     /// [clean reset pulse]: https://worldofspectrum.org/forums/discussion/34574/
+    /// [three MSX computers]: https://github.com/openMSX/openMSX/issues/595
     pub fn power_on(&mut self) {
         use RegisterPairType::*;
 

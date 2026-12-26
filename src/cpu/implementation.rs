@@ -59,8 +59,11 @@ impl Core {
                 (self.registers[A] & 0b0000_1000) | (self.registers[F] & 0b0010_0000)
             }
             // This is a simplification for the NEC variant if the previous instruction did not set any flags. On real
-            // hardware, the bits that are set in A but not in the flags are unstable. They are almost always copied at
-            // 2 MHz, at random at 3.5 MHz, and rarely at 6 MHz.
+            // hardware, the bits that are set in A but not in the flags are unstable. On one chip, they are almost
+            // always copied at 2 MHz, at random at 3.5 MHz, and rarely at 6 MHz. At about 3.6 MHz, some others copy A,
+            // or combine it with the flags by AND or, more rarely, by OR:
+            // https://github.com/openMSX/openMSX/issues/595
+            // https://github.com/redcode/Z80_XCF_Flavor/issues/2
             _ => self.registers[A],
         };
 
@@ -905,6 +908,7 @@ impl Core {
         let value = match (source, self.variant) {
             // According to MAME documentation:
             // "OUT (C),0 outputs 0 on NMOS Z80, $FF on CMOS Z80".
+            // Several NEC µPD780C-1 were measured to do the former: https://github.com/openMSX/openMSX/issues/595
             (OctetImplied(0), Z80Variant::CMOS | Z80Variant::ST) => 0xFF,
             _ => self.read_octet(source).await,
         };
