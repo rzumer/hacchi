@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, Write};
 use std::path::PathBuf;
 
 /// The control characters of XMODEM.
@@ -318,17 +317,21 @@ impl Server {
     fn end_upload(&mut self) -> Option<u8> {
         let Upload { path, is_replacement, data } = self.upload.take()?;
         let data = without_padding(&data);
-        let write = || -> io::Result<()> {
-            let mut options = File::options();
-            options.write(true).create(true).truncate(true).create_new(!is_replacement);
-            options.open(&path)?.write_all(data)
-        };
-        match write() {
+        // The data goes to another file first, so that an error does not damage the one that it replaces.
+        let temporary = self.folder.join("8tx.tmp");
+        let result = fs::write(&temporary, data).and_then(|()| {
+            // This fails if the file is read-only, or if another program has created it in the meantime.
+            File::options().write(true).create_new(!is_replacement).open(&path)?;
+            // The canonical path keeps the case of the old name and follows links.
+            fs::rename(&temporary, path.canonicalize()?)
+        });
+        match result {
             Ok(()) => {
                 println!("Received {} ({} bytes).", path.display(), data.len());
                 Some(ACK)
             }
             Err(error) => {
+                let _ = fs::remove_file(&temporary);
                 println!("Cannot write {}: {error}.", path.display());
                 Some(CAN)
             }
@@ -487,6 +490,17 @@ mod tests {
         assert_eq!(b"old"[..], fs::read(folder.path().join("file")).unwrap());
         assert_eq!(vec![ACK], send(&mut server, &[EOT]));
         assert_eq!(b"new"[..], fs::read(folder.path().join("file")).unwrap());
+        assert_eq!(1, folder.path().read_dir().unwrap().count());
+    }
+
+    /// The old file stays as it is if the new one cannot be written, here because of a folder with its temporary name.
+    #[test]
+    fn write_error() {
+        let (mut server, folder) = server(&[("file", b"old")]);
+        fs::create_dir(folder.path().join("8tx.tmp")).unwrap();
+        assert_eq!("+", request(&mut server, "Rfile"));
+        assert_eq!(vec![CAN], upload(&mut server, b"new"));
+        assert_eq!(b"old"[..], fs::read(folder.path().join("file")).unwrap());
     }
 
     /// Files are only written in the folder, under names that Windows allows.
