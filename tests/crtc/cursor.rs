@@ -82,7 +82,7 @@ fn cursor_blinking() {
 }
 
 /// Bit 0 of LOAD CURSOR POSITION disables the cursor (Enri). The position has to be sent in both cases
-/// (Monthly Micom, February 1981, p. 164).
+/// (月刊マイコン, February 1981, p. 164).
 #[test]
 fn cursor_disable() {
     let mut system = system_with_cursor(0b10, 8, 0);
@@ -116,7 +116,7 @@ fn cursor_output() {
 }
 
 /// The light pen registers hold the character and row counters, and bit 7 of the former is set during the horizontal
-/// retrace, where the count restarts from 0 (Enri, and Monthly Micom, January 1981, p. 130). LP is reset by the second
+/// retrace, where the count restarts from 0 (Enri, and 月刊マイコン, January 1981, p. 130). LP is reset by the second
 /// read that follows the command (p. 128).
 #[test]
 fn light_pen_position() {
@@ -145,7 +145,7 @@ fn light_pen_position() {
 }
 
 /// A position is recorded for each rising edge of LPEN, and held until both coordinates were read
-/// (Monthly Micom, January 1981, p. 128).
+/// (月刊マイコン, January 1981, p. 128).
 #[test]
 fn light_pen_hold() {
     let mut system = system_with_cursor(0b10, 8, 0);

@@ -440,7 +440,7 @@ fn test_mode_steps() {
     }
 }
 
-// Monthly Micom (October 1979, p. 141): the chip is in test mode when it is powered on, until
+// 月刊マイコン (October 1979, p. 141): the chip is in test mode when it is powered on, until
 // a timing pulse command is given.
 #[test]
 fn power_on_in_test_mode() {

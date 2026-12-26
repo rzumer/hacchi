@@ -5,7 +5,7 @@
 //! which is referred to as the manual.
 //!
 //! These describe the µPD1990AC, which the PC-8001mkII has. The PC-8001 has its predecessor, the
-//! µPD1990C ("PC-8001活用研究", 1982, p. 340), whose data sheet was not found. Monthly Micom (October
+//! µPD1990C ("PC-8001活用研究", 1982, p. 340), whose data sheet was not found. 月刊マイコン (October
 //! 1979, p. 141) reproduces its pins, commands and block diagram. The only difference is that CS also
 //! gates OUT ENBL, which is not emulated, since both are always active in the PC-8001.
 //!
@@ -106,7 +106,7 @@ pub struct Upd1990 {
 impl Default for Upd1990 {
     /// Returns a chip that was just powered on.
     ///
-    /// The µPD1990C is then in test mode, which a timing pulse command must end (Monthly Micom,
+    /// The µPD1990C is then in test mode, which a timing pulse command must end (月刊マイコン,
     /// October 1979, p. 141; Morrow Designs, p. 37). Such a command is the first one that N-BASIC
     /// gives (ROM 164C). The rest of the state of the chip is not documented. Here, everything is
     /// zero, which is not a valid date, and the shift register is held, although the command for it

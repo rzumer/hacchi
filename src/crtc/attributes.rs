@@ -2,7 +2,7 @@
 
 /// The attributes in effect at some point of the screen.
 ///
-/// Monthly Micom (February 1981, pp. 165-168) lists three durations, which apply from the character where an attribute
+/// 月刊マイコン (February 1981, pp. 165-168) lists three durations, which apply from the character where an attribute
 /// is set:
 /// - the vertical line affects a single character
 /// - the underline and the overline last until they are reset, or until the end of the row
@@ -29,11 +29,11 @@ pub(crate) struct Attributes {
 impl Attributes {
     /// Sets attributes from the code of a character attribute.
     ///
-    /// The codes are described by Enri and Monthly Micom (February 1981, pp. 165-168), which disagree on two points:
+    /// The codes are described by Enri and 月刊マイコン (February 1981, pp. 165-168), which disagree on two points:
     /// - Bits 7 to 5 of color codes are green, red and blue to Enri. This matches the PC-8001 schematic, where LC3, LC2
-    ///   and LC1 lead to G, R and B. To Monthly Micom and Interface (pp. 116-117), they are blue, green and red, which
+    ///   and LC1 lead to G, R and B. To 月刊マイコン and Interface (pp. 116-117), they are blue, green and red, which
     ///   must be the names that NEC intended for these pins.
-    /// - Bit 3 of monochrome codes is 0 to Enri, but the highlight to Monthly Micom and Interface. The latter must be
+    /// - Bit 3 of monochrome codes is 0 to Enri, but the highlight to 月刊マイコン and Interface. The latter must be
     ///   right, since no other attribute would activate HLGT.
     pub fn apply(&mut self, code: u8, color: bool) {
         let bit = |n: u8| code >> n & 1 != 0;
@@ -86,7 +86,7 @@ impl Default for Attributes {
 
 /// A special control character, which takes the place of an attribute.
 ///
-/// It is identified by its column, 60h or E0h according to Enri, which Monthly Micom (February 1981, p. 168) advises
+/// It is identified by its column, 60h or E0h according to Enri, which 月刊マイコン (February 1981, p. 168) advises
 /// against for unused attributes. okuyam2y observed on a PC-8801FH that any column with bits 6-4 equal to 110 works,
 /// but only in the last attribute of a row. M88 only checks the last attribute as well.
 ///
@@ -142,7 +142,7 @@ mod tests {
         ]
     }
 
-    /// The GVUOHRBS code, from Monthly Micom (February 1981, p. 166).
+    /// The GVUOHRBS code, from 月刊マイコン (February 1981, p. 166).
     #[test]
     fn monochrome_code_bits() {
         for n in 0..8 {

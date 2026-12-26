@@ -16,7 +16,7 @@
 //!   with a note on the cursor.
 //! - The LSI handbook: the 1997 edition of "マイコン周辺LSI規格表" (CQ Publishing, pp. 120-121), which describes
 //!   the function of each pin.
-//! - Monthly Micom (月刊マイコン): articles from January 1981 (pp. 128-130 and 174-179) and February 1981 (pp. 164-170)
+//! - 月刊マイコン (Monthly Micom): articles from January 1981 (pp. 128-130 and 174-179) and February 1981 (pp. 164-170)
 //!   on the PC-8001, which cover initialization, the light pen and attributes.
 //! - Interface (インターフェース, June 1981, pp. 110-121): an article on the PC-8001 that repeats what NEC says of the
 //!   pins and of the attributes. It could only be read through the text search of the National Diet Library
@@ -65,7 +65,7 @@ const WRITE_DELAY: u8 = 2;
 /// records the position.
 ///
 /// The column that NEC's light pen gives on a PC-8001 is at least 4 characters too high, due to delays in the pen and in
-/// the "internal processing" (Monthly Micom, January 1981, p. 130). N88-BASIC subtracts 6 on a PC-8801 (ASCII, February
+/// the "internal processing" (月刊マイコン, January 1981, p. 130). N88-BASIC subtracts 6 on a PC-8801 (ASCII, February
 /// 1986, p. 179). The board accounts for 1 of the 4, since a character appears one clock after the chip outputs it. The
 /// other 3 are attributed to the chip, which verifies the signal twice (日本電気技報, October 1980, pp. 67-69).
 const LIGHT_PEN_DELAY: u8 = 3;
@@ -320,7 +320,7 @@ impl Upd3301 {
         match self.parameter {
             Parameter::LightPenColumn => self.parameter = Parameter::LightPenRow,
             Parameter::LightPenRow => {
-                // The second read resets LP, according to Monthly Micom (January 1981, p. 128). The technical memo
+                // The second read resets LP, according to 月刊マイコン (January 1981, p. 128). The technical memo
                 // (p. 84) only states that it is reset after the execution of the command.
                 self.events.light_pen = false;
                 self.parameter = Parameter::None;
@@ -438,7 +438,7 @@ impl Upd3301 {
                 self.events.underrun = false;
                 self.reverse_screen = command & 1 != 0;
                 // The command does not disturb a display that is already running: software sends it at any time to
-                // reverse the screen of the PC-8001, or to restore it (Monthly Micom, January 1981, p. 129).
+                // reverse the screen of the PC-8001, or to restore it (月刊マイコン, January 1981, p. 129).
                 if self.display == Display::Stopped {
                     self.display = Display::Starting;
                 }
@@ -482,7 +482,7 @@ impl Upd3301 {
 
     /// Records the values of the counters after a rising edge of LPEN.
     ///
-    /// They are then held for as long as LP is set (Monthly Micom, January 1981, p. 128), so a new signal cannot replace
+    /// They are then held for as long as LP is set (月刊マイコン, January 1981, p. 128), so a new signal cannot replace
     /// them before the CPU has read both. What is recorded during the vertical retrace is not documented. The row is
     /// taken to be that of the internal counter, which starts over, and HR to only stand for the horizontal retrace.
     fn sample_light_pen(&mut self, level: bool) {
@@ -615,7 +615,7 @@ impl Upd3301 {
             rvv: attributes.reverse != self.reverse_screen,
             vsp: attributes.secret || attributes.blink && self.blink_phase() == 0 || is_attribute,
             // The vertical line is output on SL0 (LSI handbook, p. 121). The PC-8001 has no circuit for this pin nor
-            // for HLGT, so both attributes have no effect there (Monthly Micom, February 1981, p. 165).
+            // for HLGT, so both attributes have no effect there (月刊マイコン, February 1981, p. 165).
             sl0: attributes.vertical_line,
             // The overline appears on the first line of a row and the underline on the last one, regardless of their
             // number (okuyam2y, PC88_MiSTer #98, #269 and #278).

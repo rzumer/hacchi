@@ -49,7 +49,7 @@ pub(crate) struct ScreenFormat {
 impl ScreenFormat {
     /// Sets the fields held by the given parameter, from 0 to 4. Other parameters do not exist, and are ignored.
     ///
-    /// The fields come from Enri. Monthly Micom (January 1981) describes the same ones with the values used by N-BASIC.
+    /// The fields come from Enri. 月刊マイコン (January 1981) describes the same ones with the values used by N-BASIC.
     /// NEC prohibits more than 80 characters or 20 attributes, less than 3 lines, less than 6 characters of horizontal
     /// retrace, and the attribute modes 011, 110 and 111 (technical memo, pp. 81-83). Nothing is known to enforce it,
     /// so these values are decoded like the others.
@@ -141,7 +141,7 @@ mod tests {
         format
     }
 
-    /// The values that N-BASIC uses for 25 rows, as listed by Monthly Micom (January 1981, pp. 177-178)
+    /// The values that N-BASIC uses for 25 rows, as listed by 月刊マイコン (January 1981, pp. 177-178)
     /// and by the initialization routine of the PC-8001mkII analysis manual II (p. 185).
     #[test]
     fn n_basic_25_rows() {
@@ -169,7 +169,7 @@ mod tests {
         );
     }
 
-    /// The values that N-BASIC uses for 20 rows, from Monthly Micom (January 1981).
+    /// The values that N-BASIC uses for 20 rows, from 月刊マイコン (January 1981).
     #[test]
     fn n_basic_20_rows() {
         let format = format([0xCE, 0x93, 0x69, 0xBE, 0x13]);
@@ -182,7 +182,7 @@ mod tests {
     fn field_limits() {
         let lowest = format([0; 5]);
         assert_eq!(lowest.dma_mode, DmaMode::Burst);
-        // Two characters per row, as noted by Monthly Micom (January 1981).
+        // Two characters per row, as noted by 月刊マイコン (January 1981).
         assert_eq!((lowest.characters, lowest.rows, lowest.lines), (2, 1, 1));
         assert_eq!((lowest.horizontal_retrace, lowest.vertical_retrace), (2, 1));
         assert_eq!((lowest.blink_unit, lowest.attributes), (8, 1));
@@ -195,7 +195,7 @@ mod tests {
         assert!(highest.spaced_rows && highest.cursor_blinks && highest.block_cursor);
     }
 
-    /// The attribute modes of SCREEN FORMAT 5, from Enri and Monthly Micom (February 1981, p. 165).
+    /// The attribute modes of SCREEN FORMAT 5, from Enri and 月刊マイコン (February 1981, p. 165).
     #[test]
     fn attribute_modes() {
         // (parameter, non-transparent, color, attribute area)
