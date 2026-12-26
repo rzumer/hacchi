@@ -1240,8 +1240,8 @@ fn data_length() {
     assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 2, 0], system.result());
 }
 
-/// A track read with N = 0 in MFM gives 80 bytes whatever DTL is, although NEC does not allow it (Kevin Thacker,
-/// `fdctest3`, read_track_dtl).
+/// A read with N = 0 in MFM gives 80 bytes whatever DTL is, although NEC does not allow it (Kevin Thacker, `fdctest3`,
+/// read_track_dtl). It still reads 128 bytes with their CRC, and a write takes DTL bytes as in FM (microcode).
 #[test]
 fn data_length_mfm() {
     let mut system = System::with_track(&[sector(0xC1, 2)]);
@@ -1250,6 +1250,16 @@ fn data_length_mfm() {
         assert_eq!([0xC1; 80], *system.read_execution(None));
         assert_eq!(vec![0x40, 0xA4, 0x20, 0, 0, 1, 0], system.result());
     }
+
+    let mut system = System::with_track(&[sector(1, 0)]);
+    system.command(&[0x46, 0x00, 0, 0, 1, 0, 1, 0x20, 0xFF]);
+    assert_eq!([1; 80], *system.read_execution(None));
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 1, 0], system.result());
+    system.command(&[0x45, 0x00, 0, 0, 1, 0, 1, 0x20, 100]);
+    system.write_execution(&[2; 100], false);
+    assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 1, 0], system.result());
+    let data = [[2; 100].as_slice(), &[0; 28]].concat();
+    assert_eq!(Some((data, false)), system.drives.0[0].track(0).unwrap().sectors()[0].data);
 }
 
 /// The sectors of a track that a faster or a slower drive recorded, which is shorter or longer, are read and written
