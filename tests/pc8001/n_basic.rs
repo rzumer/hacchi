@@ -3,7 +3,7 @@
 //!
 //! Durations are compared with those of a real PC-8001 according to PC Techknow 8000, by Systemsoft.
 
-use super::ports::pc8011;
+use super::expansion::pc8011;
 use super::*;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{d88, imd};

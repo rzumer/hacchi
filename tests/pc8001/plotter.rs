@@ -1,7 +1,8 @@
 //! Tests of the connection of a plotter to the machine.
 
+use super::expansion::{pc8011, PC8011};
 use super::n_basic::{boot, run_frames, type_text};
-use super::ports::{pc8011, run, PC8011, WAIT};
+use super::ports::{run, WAIT};
 use super::*;
 use hacchi::clock::{period, MILLISECOND};
 use hacchi::cpu::register::SingleRegisterType;

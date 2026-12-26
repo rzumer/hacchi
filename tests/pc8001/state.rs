@@ -1,8 +1,8 @@
 //! Tests of saved states.
 
+use super::expansion::PC8011;
 use super::mk2::MK2;
 use super::pcg::machine_with_pcg;
-use super::ports::PC8011;
 use super::*;
 use hacchi::pc8001::{
     ExpansionUnit, Mk2Card, Mk2Configuration, PlotterPort, RamCard, StateError, KANJI_ROM_SIZE,

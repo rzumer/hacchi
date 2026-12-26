@@ -1,6 +1,7 @@
 //! Tests of the IEEE-488 interface of the PC-8011.
 
-use super::ports::{pc8011, run, PC8011, WAIT};
+use super::expansion::{pc8011, PC8011};
+use super::ports::{run, WAIT};
 use super::*;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::pc8001::Ieee488Switches;

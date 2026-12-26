@@ -3,8 +3,9 @@
 mod graphics;
 
 use super::display::{dots, COLOR, COLUMNS_80, LEFT_80_COLUMNS, TOP};
+use super::expansion::{interrupt_counter, read_ram_banks, BANK_SELECTIONS};
 use super::n_basic::{boot_with_configuration, read_screen, type_text};
-use super::ports::{interrupt_counter, read_ram_banks, run, BANK_SELECTIONS};
+use super::ports::run;
 use super::*;
 use hacchi::calendar::Time;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
