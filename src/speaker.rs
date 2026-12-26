@@ -1,13 +1,14 @@
-//! An emulator of a speaker that digital signals turn on and off, such as that of the NEC PC-8001.
+//! An emulator of a speaker, such as that of the NEC PC-8001, which a digital signal turns on and off.
 
 use crate::clock::{Duration, SECOND};
 use std::collections::VecDeque;
 
 /// A speaker, which turns its input into audio samples for the host to play. Its input is the sum of one or more
-/// channels, such as the voices of a sound generator, which are each on or off.
+/// channels, such as the voices of a sound generator. Their levels can change at any time, and are 0 or 1 for digital
+/// signals.
 ///
-/// The sample of a channel is the fraction of its duration during which the channel was on, from 0 to 1. Averaging the
-/// input reduces the aliasing that reading it once per sample would cause, and does not model the speaker itself.
+/// The sample of a channel is the average of its level for the duration of the sample. Averaging the input reduces the
+/// aliasing that reading it once per sample would cause, and does not model the speaker itself.
 ///
 /// The frequency response of a real speaker is not emulated. In particular, a speaker does not reproduce the DC
 /// component of its input, which is left for whoever plays the samples to remove.
@@ -22,9 +23,9 @@ pub struct Speaker {
 struct Channel {
     /// The position within the current sample, as a fraction of [`SECOND`].
     phase: u64,
-    /// The time since the current sample began, and how much of it the channel was on for.
+    /// The time since the current sample began, and the integral of the level over this time.
     time: Duration,
-    active_time: Duration,
+    integral: f64,
     samples: VecDeque<f32>,
 }
 
@@ -53,7 +54,8 @@ impl Speaker {
     }
 
     /// Drives a channel, numbered from 0, at a constant level for the given time.
-    pub fn drive(&mut self, channel: usize, is_on: bool, mut duration: Duration) {
+    pub fn drive(&mut self, channel: usize, level: impl Into<f32>, mut duration: Duration) {
+        let level = f64::from(level.into());
         let channel = &mut self.channels[channel];
         while duration > 0 {
             // Go up to the end of the current sample at most.
@@ -61,7 +63,7 @@ impl Speaker {
             let elapsed = remaining.min(duration);
             duration -= elapsed;
             channel.time += elapsed;
-            channel.active_time += if is_on { elapsed } else { 0 };
+            channel.integral += level * elapsed as f64;
             channel.phase += elapsed * self.sample_rate;
 
             if channel.phase >= SECOND {
@@ -69,10 +71,10 @@ impl Speaker {
                 if channel.samples.len() as u64 >= Self::MAX_DURATION * self.sample_rate {
                     channel.samples.pop_front();
                 }
-                let sample = channel.active_time as f64 / channel.time as f64;
+                let sample = channel.integral / channel.time as f64;
                 channel.samples.push_back(sample as f32);
                 channel.time = 0;
-                channel.active_time = 0;
+                channel.integral = 0.0;
             }
         }
     }
@@ -104,7 +106,9 @@ mod tests {
         for input in 0..30 {
             speaker.drive(0, input < 10 || input % 2 == 0 && input < 20, MILLISECOND);
         }
-        assert_eq!(vec![1.0, 0.5, 0.0], speaker.take_samples());
+        speaker.drive(0, -0.5_f32, 4 * MILLISECOND);
+        speaker.drive(0, 2.0_f32, 6 * MILLISECOND);
+        assert_eq!(vec![1.0, 0.5, 0.0, 1.0], speaker.take_samples());
         assert!(speaker.take_samples().is_empty());
     }
 

@@ -229,7 +229,8 @@ impl Pc8001 {
     /// Returns the speaker, in order to take the audio samples that it produces.
     ///
     /// It plays a tone of 2400 Hz for as long as bit 5 of port 40 is set. Programs make other sounds by changing that
-    /// bit faster.
+    /// bit faster. The samples of this tone go from 0 to 1. A PC-8001mkIISR adds the sound of its YM2203 to them, which
+    /// can go from -1.6 to 2.7.
     pub fn speaker(&mut self) -> &mut Speaker {
         self.board.speaker()
     }
