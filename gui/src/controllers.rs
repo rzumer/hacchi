@@ -6,26 +6,39 @@ use gilrs::ev::filter::axis_dpad_to_button;
 use gilrs::ev::AxisOrBtn;
 use gilrs::{Axis, Button, Filter, Gamepad, GilrsBuilder};
 use hacchi::pc8001::Keyboard;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::thread;
 use std::time::Duration;
 use winit::event_loop::EventLoopProxy;
 
-/// The buttons of a controller that press a key of the machine, with the position of this key.
+/// The buttons of a controller, with their names in the interface, and the position of the key of the machine that each
+/// one is bound to unless the user decides otherwise. The left stick also presses those of the D-pad. The names tell
+/// where the buttons are, as their marks depend on the maker. The host keeps the guide button for itself.
 ///
 /// The keys are those of a home-made joystick for the PC-8001mkIISR (I/O, September 1986, p. 165): 2, 4, 6 and 8 of the
 /// numeric keypad for the directions, X or SPACE for one button, and Z or RETURN for the other, chosen with switches.
 /// Here, each of these four keys has a button. The JOY-88SR, which was sold for this machine, has the same ones
 /// (テクノポリス, May 1985, p. 93). It can also press 1, 3, 7 and 9 for the diagonals, which press two keys here.
-const BUTTONS: [(Button, Position); 8] = [
-    (Button::DPadUp, (1, 0)),    // 8
-    (Button::DPadDown, (0, 2)),  // 2
-    (Button::DPadLeft, (0, 4)),  // 4
-    (Button::DPadRight, (0, 6)), // 6
-    (Button::South, (9, 6)),     // SPACE
-    (Button::East, Keyboard::RETURN),
-    (Button::West, (5, 0)),  // X
-    (Button::North, (5, 2)), // Z
+#[rustfmt::skip]
+pub const BUTTONS: [(Button, &str, Option<Position>); 18] = [
+    (Button::DPadUp, "Joystick up", Some((1, 0))), // 8
+    (Button::DPadDown, "Joystick down", Some((0, 2))), // 2
+    (Button::DPadLeft, "Joystick left", Some((0, 4))), // 4
+    (Button::DPadRight, "Joystick right", Some((0, 6))), // 6
+    (Button::South, "Bottom face button", Some((9, 6))), // SPACE
+    (Button::East, "Right face button", Some(Keyboard::RETURN)),
+    (Button::West, "Left face button", Some((5, 0))), // X
+    (Button::North, "Top face button", Some((5, 2))), // Z
+    (Button::C, "C button", None),
+    (Button::Z, "Z button", None),
+    (Button::LeftTrigger, "Left shoulder", None),
+    (Button::RightTrigger, "Right shoulder", None),
+    (Button::LeftTrigger2, "Left trigger", None),
+    (Button::RightTrigger2, "Right trigger", None),
+    (Button::Select, "Select button", None),
+    (Button::Start, "Start button", None),
+    (Button::LeftThumb, "Left stick button", None),
+    (Button::RightThumb, "Right stick button", None),
 ];
 
 /// The state of the controllers.
@@ -33,13 +46,34 @@ const BUTTONS: [(Button, Position); 8] = [
 pub struct Controllers {
     /// The buttons that are pressed on any of them.
     pub pressed: HashSet<Button>,
+    /// The buttons that the user has bound to another key of the machine than the default one, or to none.
+    pub bindings: HashMap<Button, Option<Position>>,
 }
 
 impl Controllers {
+    /// Returns the position of the key that a button is bound to, if any.
+    pub fn position(&self, button: Button) -> Option<Position> {
+        let default = || BUTTONS.iter().find(|(other, ..)| *other == button)?.2;
+        self.bindings.get(&button).copied().unwrap_or_else(default)
+    }
+
     /// Returns the positions of the keys that the controllers press.
     pub fn positions(&self) -> Vec<Position> {
-        let pressed = BUTTONS.iter().filter(|(button, _)| self.pressed.contains(button));
-        pressed.map(|(_, position)| *position).collect()
+        self.pressed.iter().filter_map(|button| self.position(*button)).collect()
+    }
+
+    /// Returns the buttons that are bound to the key at the given position.
+    pub fn buttons(&self, position: Position) -> Vec<Button> {
+        let buttons = BUTTONS.iter().map(|(button, ..)| *button);
+        buttons.filter(|button| self.position(*button) == Some(position)).collect()
+    }
+
+    /// Returns the bindings that differ from the default ones. Their order is always the same, so that they are only
+    /// saved when they change.
+    pub fn changed_bindings(&self) -> Vec<(Button, Option<Position>)> {
+        let buttons = BUTTONS.iter();
+        let changed = buttons.filter(|(button, _, default)| self.position(*button) != *default);
+        changed.map(|(button, ..)| (*button, self.position(*button))).collect()
     }
 }
 
@@ -65,7 +99,7 @@ pub fn start(proxy: EventLoopProxy<Event>) {
                 continue;
             };
             gilrs.update(&event);
-            for (was_pressed, (button, _)) in pressed.iter_mut().zip(BUTTONS) {
+            for (was_pressed, (button, ..)) in pressed.iter_mut().zip(BUTTONS) {
                 let mut controllers = gilrs.gamepads();
                 let is_pressed =
                     controllers.any(|(_, controller)| presses(&controller, button, *was_pressed));
@@ -109,4 +143,31 @@ fn presses(controller: &Gamepad, button: Button, was_pressed: bool) -> bool {
         }
     };
     levels.iter().any(|level| *level > if was_pressed { 0.4 } else { 0.5 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Buttons press the key that they are bound to, if any. The default bindings are not saved.
+    #[test]
+    fn bindings() {
+        const SPACE: Position = (9, 6);
+        const UP: Position = (8, 1);
+        let mut controllers = Controllers::default();
+        controllers.pressed.extend([Button::South, Button::Start]);
+        assert_eq!(vec![SPACE], controllers.positions());
+        assert_eq!(vec![Button::South], controllers.buttons(SPACE));
+
+        controllers.bindings.extend([
+            (Button::Start, Some(UP)),
+            (Button::South, None),
+            (Button::East, Some(Keyboard::RETURN)),
+        ]);
+        assert_eq!(vec![UP], controllers.positions());
+        assert_eq!(vec![Button::Start], controllers.buttons(UP));
+        assert!(controllers.buttons(SPACE).is_empty());
+        let expected = vec![(Button::South, None), (Button::Start, Some(UP))];
+        assert_eq!(expected, controllers.changed_bindings());
+    }
 }

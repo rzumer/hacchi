@@ -1,7 +1,10 @@
 //! The correspondence between the keyboard of the host and that of the machine.
 
+use crate::controllers::BUTTONS;
+use gilrs::Button;
 use hacchi::pc8001::Keyboard;
 use std::collections::BTreeMap;
+use std::fmt;
 use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -10,6 +13,27 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 pub type Position = (usize, usize);
 /// A key of the PC-8001 that a key of the host stands for, and whether it presses SHIFT along with it.
 pub type Binding = (Position, bool);
+
+/// What can be bound to a key of the machine: a key of the host or a button of its controllers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    Key(KeyCode),
+    Button(Button),
+}
+
+impl fmt::Display for Input {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Key(key) => {
+                f.write_str(&format!("{key:?}").replace("Key", "").replace("Digit", ""))
+            }
+            Self::Button(button) => {
+                let button = BUTTONS.iter().find(|(other, ..)| other == button);
+                f.write_str(button.map_or("", |(_, name, _)| name))
+            }
+        }
+    }
+}
 
 /// The key of the PC-8001 that each key of the host stands for unless the user decides otherwise, and whether it has to
 /// be combined with SHIFT.
@@ -155,10 +179,10 @@ pub struct HostKeyboard {
     last_positions: Vec<Position>,
     /// The keys of the host that the user has bound to another key of the PC-8001 than the default one, or to none.
     bindings: BTreeMap<KeyCode, Option<Binding>>,
-    /// Whether the next key that is pressed is kept for the interface, which is how the user chooses a key to bind.
-    /// [`Self::set_capturing`] changes it.
+    /// Whether the next key or button that is pressed is kept for the interface, which is how the user chooses what to
+    /// bind. [`Self::set_capturing`] changes it.
     pub is_capturing: bool,
-    captured: Option<KeyCode>,
+    captured: Option<Input>,
 }
 
 impl HostKeyboard {
@@ -213,7 +237,7 @@ impl HostKeyboard {
         self.pressed.clear();
     }
 
-    /// Keeps the next key that is pressed for [`Self::take_captured`], or stops doing so.
+    /// Keeps the next key or button that is pressed for [`Self::take_captured`], or stops doing so.
     pub fn set_capturing(&mut self, is_capturing: bool) {
         self.is_capturing = is_capturing;
         if !is_capturing {
@@ -221,8 +245,8 @@ impl HostKeyboard {
         }
     }
 
-    /// Removes and returns the key that was pressed since [`Self::set_capturing`], if any.
-    pub fn take_captured(&mut self) -> Option<KeyCode> {
+    /// Removes and returns the key or the button that was pressed since [`Self::set_capturing`], if any.
+    pub fn take_captured(&mut self) -> Option<Input> {
         self.captured.take()
     }
 
@@ -231,7 +255,8 @@ impl HostKeyboard {
         match event {
             WindowEvent::KeyboardInput { event, .. } if self.is_capturing => {
                 let PhysicalKey::Code(key) = event.physical_key else { return false };
-                self.capture(key, event.state == ElementState::Pressed && !event.repeat)
+                let is_pressed = event.state == ElementState::Pressed && !event.repeat;
+                self.capture(Input::Key(key), is_pressed)
             }
             WindowEvent::KeyboardInput { event, .. } if self.is_connected => {
                 let PhysicalKey::Code(key) = event.physical_key else { return false };
@@ -248,16 +273,16 @@ impl HostKeyboard {
         }
     }
 
-    /// Keeps a key if it is pressed, and returns whether it can be bound.
-    fn capture(&mut self, key: KeyCode, is_pressed: bool) -> bool {
+    /// Keeps a key or a button if it is pressed, and returns whether it can be bound.
+    pub fn capture(&mut self, input: Input, is_pressed: bool) -> bool {
         use KeyCode::{Meta, SuperLeft, SuperRight, F11};
         // The host keeps some keys for itself, such as the one that opens its menu. F11 is the only way out of full
         // screen, where the menu is hidden.
-        if matches!(key, SuperLeft | SuperRight | Meta | F11) {
+        if matches!(input, Input::Key(SuperLeft | SuperRight | Meta | F11)) {
             return false;
         }
         if is_pressed {
-            self.captured = Some(key);
+            self.captured = Some(input);
         }
         true
     }
@@ -457,11 +482,12 @@ mod tests {
     fn capture() {
         let mut host = HostKeyboard::default();
         host.set_capturing(true);
-        assert!(!host.capture(KeyCode::F11, true) && host.capture(KeyCode::KeyA, false));
+        let key = Input::Key(KeyCode::KeyA);
+        assert!(!host.capture(Input::Key(KeyCode::F11), true) && host.capture(key, false));
         assert_eq!(None, host.take_captured());
-        assert!(host.capture(KeyCode::KeyA, true));
-        assert_eq!(Some(KeyCode::KeyA), host.take_captured());
-        assert!(host.capture(KeyCode::KeyA, true));
+        assert!(host.capture(key, true));
+        assert_eq!(Some(key), host.take_captured());
+        assert!(host.capture(key, true));
         host.set_capturing(false);
         assert_eq!(None, host.take_captured());
     }
@@ -472,7 +498,7 @@ mod tests {
         let builder = Harness::builder().with_context_setup(load_badge_fonts);
         let mut window = builder.with_size(vec2(800.0, 400.0)).build_ui_state(
             |ui, (keycaps, host): &mut (Keycaps, HostKeyboard)| {
-                keycaps.show_bindings(ui, host);
+                keycaps.show_bindings(ui, host, &mut Default::default());
                 keycaps.show(ui, host, true);
             },
             (Keycaps::new(), HostKeyboard::default()),

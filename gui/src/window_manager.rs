@@ -358,7 +358,10 @@ impl WindowManager {
                 return;
             }
             Event::Button(button, is_pressed) => {
-                return self.app.send(move |app| app.set_button(button, is_pressed));
+                self.app.send(move |app| app.set_button(button, is_pressed));
+                // The layout window may be waiting for it while the machine is paused.
+                self.next_frame = Some(Instant::now());
+                return;
             }
             Event::Accessibility(event) => event,
         };

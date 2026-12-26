@@ -6,6 +6,7 @@ use crate::roms::Kind;
 use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
+use gilrs::Button;
 use hacchi::pc8001::{Ieee488Switches, Mk2SrConfiguration, PlotterPort, Ram, SerialRate};
 use hacchi::pcg::Voices;
 use hacchi::{disk_unit, plotter, printer};
@@ -89,6 +90,8 @@ pub struct Settings {
     pub has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
     pub key_bindings: Vec<(KeyCode, Option<keyboard::Binding>)>,
+    /// The buttons of the controllers that the user has bound to another key than the default one, or to none.
+    pub button_bindings: Vec<(Button, Option<keyboard::Position>)>,
 }
 
 impl Settings {
@@ -146,6 +149,7 @@ impl Default for Settings {
             serial_connections: Default::default(),
             has_keycaps: false,
             key_bindings: Vec::new(),
+            button_bindings: Vec::new(),
         }
     }
 }
@@ -235,6 +239,7 @@ mod tests {
                 ..Default::default()
             },
             key_bindings: vec![(KeyCode::KeyA, Some(((1, 2), true))), (KeyCode::KeyB, None)],
+            button_bindings: vec![(Button::DPadUp, Some((8, 1))), (Button::South, None)],
             ..Settings::default()
         };
         settings.save(&path).unwrap();
@@ -244,6 +249,7 @@ mod tests {
         assert_eq!(settings.rom_images, loaded.rom_images);
         assert_eq!((settings.model, settings.pc8001mk2sr), (loaded.model, loaded.pc8001mk2sr));
         assert_eq!(settings.key_bindings, loaded.key_bindings);
+        assert_eq!(settings.button_bindings, loaded.button_bindings);
 
         // Only an attempt to write a read-only file fails.
         let writable = std::fs::metadata(&path).unwrap().permissions();

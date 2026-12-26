@@ -18,7 +18,7 @@ cpal = "0.18.2"
 egui = { version = "0.38", default-features = false, features = ["default_fonts", "serde"] }
 egui-wgpu = { version = "0.38", features = ["wayland", "winit", "x11"] }
 flate2 = "1.1"
-gilrs = "0.11.2"
+gilrs = { version = "0.11.2", features = ["serde-serialize"] }
 hacchi = { path = "..", features = ["state"] }
 hound = "3.5"
 jiff = "1.1"
