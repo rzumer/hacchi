@@ -21,8 +21,8 @@ fn name(api: Backend) -> &'static str {
 pub struct Choice {
     /// The API, or none if the program chooses it.
     pub api: Option<Backend>,
-    /// The choice that the program was launched with.
-    launch_api: Option<Backend>,
+    /// The choice that the graphics device was created with.
+    device_api: Option<Backend>,
     /// The APIs that can draw on this host.
     available: Vec<Backend>,
     /// The API and the graphics card that draw the windows.
@@ -30,14 +30,14 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// Takes note of the API that the program was launched with, of what draws the windows, and of what could.
+    /// Takes note of the API that the graphics device was created with, of what draws the windows, and of what could.
     pub fn new(api: Option<Backend>, state: &RenderState) -> Self {
         let apis: Vec<_> =
             state.available_adapters.iter().map(|adapter| adapter.get_info().backend).collect();
         let available = Backend::ALL.into_iter().filter(|api| apis.contains(api)).collect();
         let info = state.adapter.get_info();
         let current = format!("{} on {}", name(info.backend), info.name);
-        Self { api, launch_api: api, available, current }
+        Self { api, device_api: api, available, current }
     }
 
     /// Shows the choices.
@@ -48,7 +48,7 @@ impl Choice {
         }
         ui.separator();
         ui.weak(format!("In use: {}", self.current));
-        if self.api != self.launch_api {
+        if self.api != self.device_api {
             ui.weak("The change takes effect at the next launch.");
         }
     }
@@ -78,7 +78,7 @@ fn select_adapter(
         (info.backend != api, speed)
     };
     let adapter = adapters.iter().filter(is_usable).min_by_key(rank);
-    adapter.cloned().ok_or_else(|| "No graphics card can draw the window.".to_string())
+    adapter.cloned().ok_or_else(|| "no graphics card can draw the window".to_string())
 }
 
 #[cfg(test)]

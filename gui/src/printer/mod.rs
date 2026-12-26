@@ -159,6 +159,11 @@ impl Paper {
         self.marks.extend(output.marks.into_iter().map(|mark| Mark { y: mark.y + offset, ..mark }));
     }
 
+    /// Has the picture uploaded again when it is next drawn.
+    pub fn reload_textures(&mut self) {
+        self.bands.values_mut().for_each(|band| band.is_changed = true);
+    }
+
     /// Darkens the pixels that a dot covers, whose center is given in pixels.
     fn draw_dot(&mut self, center_x: f32, center_y: f32) {
         let radius = DOT_SIZE * Self::RESOLUTION / 2.0;

@@ -17,9 +17,10 @@ use crate::roms::Kind;
 use crate::serial::{self, SerialPort};
 use crate::settings::{Settings, SettingsDraft};
 use egui::collapsing_header::CollapsingState;
+use egui::epaint::{ImageDelta, TextureAtlas};
 use egui::{
-    vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureOptions, Ui, Vec2,
-    ViewportCommand, ViewportId,
+    vec2, Color32, ColorImage, Context, Key, Rect, TextureHandle, TextureId, TextureOptions, Ui,
+    Vec2, ViewportCommand, ViewportId,
 };
 use egui_wgpu::RenderState;
 use hacchi::disk_unit::Model;
@@ -219,6 +220,25 @@ impl App {
         app.open_files(files);
         app.emulator.restore_disks(settings.disks);
         app
+    }
+
+    /// Releases the graphics device that draws the interface, until [`Self::set_graphics`] gives another one.
+    pub fn release_graphics(&mut self) {
+        self.crt = crate::crt::Crt::new(None, self.crt.monitor);
+    }
+
+    /// Has another graphics device draw the interface. The shaders and the textures were lost with the last one.
+    pub fn set_graphics(&mut self, ctx: &Context, state: &RenderState) {
+        self.crt = crate::crt::Crt::new(Some(state), self.crt.monitor);
+        self.renderer = graphics::Choice::new(self.renderer.api, state);
+        let font = ctx.fonts(|fonts| fonts.image());
+        let font = ImageDelta::full(font, TextureAtlas::texture_options());
+        ctx.tex_manager().write().set(TextureId::default(), font);
+        self.update_texture();
+        self.update_keycaps();
+        for printout in &mut self.printouts {
+            printout.paper.reload_textures();
+        }
     }
 
     /// Does something that removes the tape or some of the disks, once their changes are saved. The user is asked first
@@ -2049,6 +2069,57 @@ mod tests {
         assert_eq!("chosen.rom", draft.rom_paths[0]);
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
+    }
+
+    /// egui panics once the graphics device is lost, and another device draws the interface with the same textures.
+    #[test]
+    fn lost_graphics_device() {
+        use crate::gpu::tests::create_state;
+        use egui::epaint::Primitive;
+        use egui_wgpu::ScreenDescriptor;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let context = Context::default();
+        let roms = [rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE)];
+        let files = roms.iter().map(|rom| rom.path().into()).collect();
+        let settings = Settings { has_keycaps: true, ..Settings::default() };
+        let state = create_state();
+        let mut app = App::new(&context, Some(&state), settings, None, files);
+        let strike = hacchi::printer::Strike { x: 0, y: 0, pins: 0xFF };
+        let output = hacchi::printer::Output { strikes: vec![(0, strike)], ..Default::default() };
+        app.printouts[0].paper.extend(output);
+
+        // Draws the main window and the paper, whose textures all have to be there.
+        let draw = |app: &mut App, RenderState { device, queue, renderer, .. }: &RenderState| {
+            let output = context.run_ui(Default::default(), |ui| {
+                app.show(ui);
+                app.show_window(ui, SecondaryWindow::Printer(PrinterPort::Machine));
+            });
+            let mut renderer = renderer.write();
+            let mut textures = output.textures_delta;
+            for (id, deltas) in textures.set.drain() {
+                for delta in deltas {
+                    renderer.update_texture(device, queue, id, &delta);
+                }
+            }
+            textures.free.drain().for_each(|id| renderer.free_texture(&id));
+            let primitives = context.tessellate(output.shapes, 1.0);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let screen = ScreenDescriptor { size_in_pixels: [800, 600], pixels_per_point: 1.0 };
+            renderer.update_buffers(device, queue, &mut encoder, &primitives, &screen);
+            for primitive in primitives {
+                if let Primitive::Mesh(mesh) = primitive.primitive {
+                    assert!(renderer.texture(&mesh.texture_id).is_some(), "{:?}", mesh.texture_id);
+                }
+            }
+        };
+        draw(&mut app, &state);
+        state.device.destroy();
+        assert!(catch_unwind(AssertUnwindSafe(|| draw(&mut app, &state))).is_err());
+        app.release_graphics();
+        let state = create_state();
+        app.set_graphics(&context, &state);
+        draw(&mut app, &state);
     }
 
     /// The machine has the keyboard, except while a menu is open.

@@ -789,8 +789,10 @@ impl Crt {
 
     /// Replaces the picture that the tube displays, whose colors are the voltages of the guns.
     pub fn set_picture(&self, picture: Arc<ColorImage>) {
-        if let Ok(renderer) = &self.renderer {
-            renderer.lock().unwrap().set_picture(picture);
+        // The lock is poisoned if the graphics device was lost while the main thread drew a frame.
+        let renderer = self.renderer.as_ref().ok().and_then(|renderer| renderer.lock().ok());
+        if let Some(mut renderer) = renderer {
+            renderer.set_picture(picture);
         }
     }
 
@@ -844,7 +846,8 @@ impl egui_wgpu::CallbackTrait for Callback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::tests::create_state;
+    use crate::gpu::{create_target, tests::create_state};
+    use crate::hdr::PictureTarget;
 
     fn assert_close(expected: f32, actual: f32, tolerance: f32) {
         assert!((expected - actual).abs() <= tolerance, "expected {expected}, got {actual}");
@@ -982,6 +985,29 @@ mod tests {
             renderer.prepare(&mut encoder, &window, area, &uniforms, None);
             state.queue.submit([encoder.finish()]);
         }
+    }
+
+    /// The first frame in HDR panics if the graphics device is lost, as its shader cannot be compiled. The machine can
+    /// still replace the picture.
+    #[test]
+    fn lost_graphics_device() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let state = create_state();
+        let crt = Crt::new(Some(&state), Some(Model::ALL[0]));
+        let target = PictureTarget(create_target(&state.device, [640, 400]));
+        state.device.destroy();
+        let draw = AssertUnwindSafe(|| {
+            let mut encoder = state.device.create_command_encoder(&Default::default());
+            let window = ScreenDescriptor { size_in_pixels: [640, 400], pixels_per_point: 1.0 };
+            let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+            let uniforms = Uniforms::new(&Tube::new(Model::ALL[0]));
+            let mut renderer = crt.renderer.as_ref().unwrap().lock().unwrap();
+            renderer.prepare(&mut encoder, &window, area, &uniforms, Some(&target));
+        });
+        assert!(catch_unwind(draw).is_err());
+        let size = [Monitor::WIDTH, Monitor::HEIGHT];
+        crt.set_picture(Arc::new(ColorImage::filled(size, egui::Color32::WHITE)));
     }
 
     /// Returns the light that a faceplate returns over the whole screen, relative to that of a point, by integrating

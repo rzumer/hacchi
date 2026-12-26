@@ -21,6 +21,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use wgpu::Backend;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -169,6 +170,8 @@ pub struct WindowManager {
     /// When to check the display of the main window again, or `None` if the host is not Windows, the only one where HDR
     /// is supported.
     next_display_check: Option<Instant>,
+    /// When the graphics device was lost in the last minute.
+    losses: Vec<Instant>,
 }
 
 impl WindowManager {
@@ -223,16 +226,7 @@ impl WindowManager {
             placement.initialize_window(&window);
         }
 
-        let mut setup = WgpuSetupCreateNew::from_display_handle(event_loop.owned_display_handle());
-        setup.native_adapter_selector = settings.renderer.map(graphics::adapter_selector);
-        let configuration = WgpuConfiguration {
-            // A second frame in the queue can delay the picture by a refresh of the display.
-            surface: SurfaceConfig::LOW_LATENCY,
-            wgpu_setup: setup.into(),
-            ..Default::default()
-        };
-        let painter = Painter::new(context.clone(), configuration, false, Default::default());
-        let painter = pollster::block_on(painter);
+        let painter = create_painter(event_loop, &context, settings.renderer);
         let mut graphics = Graphics { context, painter, textures: TexturesDelta::default() };
         let main = AppWindow::new(event_loop, &proxy, &mut graphics, None, window)?;
 
@@ -249,6 +243,7 @@ impl WindowManager {
             next_frame: None,
             placement,
             next_display_check: cfg!(windows).then(Instant::now),
+            losses: vec![],
         };
         manager.check_display();
         manager.draw(event_loop);
@@ -383,6 +378,47 @@ impl WindowManager {
             }
         }
         [self.next_frame, self.next_display_check].into_iter().flatten().min()
+    }
+
+    /// Draws the windows with another graphics device after the last one was lost, which happens when the driver of the
+    /// graphics card is updated, or when it resets a card that has stopped responding. The windows stay open, and the
+    /// machine keeps running. This fails if no graphics card can draw the windows, or if too many devices were lost
+    /// shortly before.
+    pub fn replace_device(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
+        /// The number of devices that can be replaced in a minute, as the update of a driver can take several. If it
+        /// is the windows that make the card stop responding, they do so again, and Windows crashes after five resets
+        /// in a minute by default (`TdrLimitCount`).
+        const MAX_LOSSES: usize = 3;
+
+        self.losses.retain(|time| time.elapsed() < Duration::from_secs(60));
+        self.losses.push(Instant::now());
+        if self.losses.len() > MAX_LOSSES {
+            return Err("this has happened several times in a minute".into());
+        }
+
+        let api = self.settings().renderer;
+        // Direct3D 12 does not create another device for the same card before the lost one is released.
+        self.app.call(|app| {
+            // The program may not survive the failure of a driver.
+            app.emulator.save_changes(true);
+            app.release_graphics();
+        });
+        self.windows[0].hdr_surface = None;
+        let Graphics { context, painter, textures } = &mut self.graphics;
+        *painter = create_painter(event_loop, context, api);
+        for window in &self.windows {
+            pollster::block_on(painter.set_window(window.id, Some(window.window.clone())))?;
+            // The device may have been lost while a window was being opened.
+            window.window.set_visible(true);
+        }
+
+        // The application uploads all textures again.
+        textures.clear();
+        let context = context.clone();
+        let state = painter.render_state().expect("the windows have surfaces");
+        self.app.call(move |app| app.set_graphics(&context, &state));
+        self.next_frame = Some(Instant::now());
+        Ok(())
     }
 
     /// Gives the main window a surface in HDR while its display is in HDR, and one in SDR otherwise.
@@ -556,6 +592,24 @@ impl WindowManager {
         let placement = self.placement;
         Settings { placement, zoom, ..self.app.call(|app| app.settings()) }
     }
+}
+
+/// Returns what draws the windows, through the given graphics API if there is one. It only creates its device for the
+/// first window.
+fn create_painter(
+    event_loop: &ActiveEventLoop,
+    context: &Context,
+    api: Option<Backend>,
+) -> Painter {
+    let mut setup = WgpuSetupCreateNew::from_display_handle(event_loop.owned_display_handle());
+    setup.native_adapter_selector = api.map(graphics::adapter_selector);
+    let configuration = WgpuConfiguration {
+        // A second frame in the queue can delay the picture by a refresh of the display.
+        surface: SurfaceConfig::LOW_LATENCY,
+        wgpu_setup: setup.into(),
+        ..Default::default()
+    };
+    pollster::block_on(Painter::new(context.clone(), configuration, false, Default::default()))
 }
 
 /// Makes the main window a pixel taller than the monitor when it becomes as large as it in full screen.

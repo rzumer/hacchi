@@ -30,6 +30,7 @@ mod window_manager;
 
 use settings::Settings;
 use std::env;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use window_manager::WindowManager;
@@ -50,21 +51,41 @@ struct Program {
     files: Vec<PathBuf>,
     proxy: EventLoopProxy<window_manager::Event>,
     window_manager: Option<WindowManager>,
-    /// Why the main window could not be opened, if it could not.
+    /// The message for the user, if the program ends because it cannot draw its windows.
     error: Option<String>,
     last_save: Instant,
 }
 
 impl Program {
-    /// Asks for the next frame, and saves the settings regularly, in case the program does not exit normally.
-    fn update(&mut self, event_loop: &ActiveEventLoop) {
+    /// Processes an event, then asks for the next frame, and saves the settings regularly, in case the program does not
+    /// exit normally.
+    fn update(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        process_event: impl FnOnce(&mut WindowManager),
+    ) {
         const SAVE_INTERVAL: Duration = Duration::from_secs(30);
 
         let Some(manager) = &mut self.window_manager else { return };
-        event_loop.set_control_flow(match manager.update() {
-            Some(time) => ControlFlow::WaitUntil(time),
-            None => ControlFlow::Wait,
+        let update = AssertUnwindSafe(|| {
+            process_event(manager);
+            manager.update()
         });
+        // Many functions of egui and wgpu panic once the graphics device is lost. It does not matter what state this
+        // leaves the graphics in, as all of them are replaced. The next event draws the windows again, so that another
+        // loss is caught as well.
+        let next_update = panic::catch_unwind(update)
+            .or_else(|_| manager.replace_device(event_loop).map(|()| Some(Instant::now())));
+        match next_update {
+            Ok(Some(time)) => event_loop.set_control_flow(ControlFlow::WaitUntil(time)),
+            Ok(None) => event_loop.set_control_flow(ControlFlow::Wait),
+            Err(error) => {
+                self.error = Some(format!(
+                    "{NAME} has to close because the graphics card has stopped responding: {error}."
+                ));
+                event_loop.exit();
+            }
+        }
         if self.last_save.elapsed() >= SAVE_INTERVAL {
             self.save_settings();
         }
@@ -89,29 +110,29 @@ impl ApplicationHandler<window_manager::Event> for Program {
         match WindowManager::new(event_loop, self.proxy.clone(), settings, files) {
             Ok(manager) => self.window_manager = Some(manager),
             Err(error) => {
-                self.error = Some(error.to_string());
+                // Without this, a renderer that does not work could never be changed.
+                if let Some(path) = &self.settings_path {
+                    let _ = Settings { renderer: None, ..Settings::load(path) }.save(path);
+                }
+                self.error = Some(format!(
+                    "The window could not be created: {error}.\nThe driver of the graphics card may be missing."
+                ));
                 event_loop.exit();
             }
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if let Some(manager) = &mut self.window_manager {
-            manager.process_event(event_loop, id, event);
-        }
         // `about_to_wait` is not called while the user moves or resizes a window on Windows.
-        self.update(event_loop);
+        self.update(event_loop, |manager| manager.process_event(event_loop, id, event));
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: window_manager::Event) {
-        if let Some(manager) = &mut self.window_manager {
-            manager.process_user_event(event);
-        }
-        self.update(event_loop);
+        self.update(event_loop, |manager| manager.process_user_event(event));
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.update(event_loop);
+        self.update(event_loop, |_| ());
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
@@ -164,14 +185,7 @@ fn main() -> Result<(), EventLoopError> {
     event_loop.run_app(&mut program)?;
 
     if let Some(error) = program.error {
-        // Without this, a renderer that does not work could never be changed.
-        if let Some(path) = &program.settings_path {
-            let _ = Settings { renderer: None, ..Settings::load(path) }.save(path);
-        }
-        let message = format!(
-            "The window could not be created: {error}.\nThe driver of the graphics card may be missing."
-        );
-        let dialog = rfd::MessageDialog::new().set_title(NAME).set_description(message);
+        let dialog = rfd::MessageDialog::new().set_title(NAME).set_description(error);
         dialog.set_level(rfd::MessageLevel::Error).show();
         std::process::exit(1);
     }
