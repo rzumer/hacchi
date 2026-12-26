@@ -45,6 +45,26 @@ fn ports() {
     }
 }
 
+/// The pins of the I/O ports of the chip are open. They read as high while they are inputs, and as the levels that the
+/// chip gives them while they are outputs (YM2203 manual, p. 41).
+#[test]
+fn open_pins() {
+    let mut program = [write(0x0E, 0x5A), write(0x0F, 0x3C)].concat();
+    program.extend([0x21, 0x00, 0xC1]); // LD HL, 0xC100
+    for directions in [0x3F, 0xFF] {
+        program.extend(write(0x07, directions));
+        for register in [0x0E, 0x0F] {
+            program.extend(out(ADDRESS, register));
+            program.extend([0xDB, DATA, 0x77, 0x23]); // IN A, (DATA); LD (HL), A; INC HL
+        }
+    }
+    program.push(HALT);
+    let mut machine = mk2sr(&program);
+    run_until_halt(&mut machine);
+    let values = [0xC100, 0xC101, 0xC102, 0xC103].map(|address| machine.peek(address));
+    assert_eq!([0xFF, 0xFF, 0x5A, 0x3C], values);
+}
+
 /// Timer B overflows every 1152 * (256 - NB) clock cycles (YM2203 manual, p. 17), and interrupts the CPU each time that
 /// it sets its flag. The interrupt only comes once if the handler does not reset the flag.
 #[test_case(START_TIMER_B, 100; "flag reset")]
