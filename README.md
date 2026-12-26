@@ -41,6 +41,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `disk_unit` | PC-8031 disk units |
 | `dma` | 8257 DMA controller |
 | `fdc` | µPD765A floppy disk controller |
+| `fm` | YM2203 FM sound chip |
 | `ieee488` | Lines of the IEEE-488 bus |
 | `monitor` | Color monitor |
 | `pc8001` | PC-8001, PC-8001mkII and PC-8001mkIISR main boards, and expansion units |
