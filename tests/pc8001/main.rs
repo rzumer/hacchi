@@ -1,6 +1,7 @@
 //! Tests of the PC-8001 as a whole, through programs that run in place of N-BASIC.
 
 mod display;
+mod expansion;
 mod ieee488;
 mod mk2;
 mod n_basic;
