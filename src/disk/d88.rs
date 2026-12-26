@@ -19,7 +19,7 @@
 //! | 00     | 4    | C, H, R and N, as recorded in the ID field                                   |
 //! | 04     | 2    | The number of sectors of the track                                           |
 //! | 06     | 1    | 40 for FM, 00 for MFM                                                        |
-//! | 07     | 1    | 10 for a deleted data address mark, 00 otherwise                             |
+//! | 07     | 1    | 10 for a deleted data address mark, 00 otherwise (see below)                 |
 //! | 08     | 1    | The status that the BIOS of the PC-9801 returned when the sector was read    |
 //! | 0E     | 2    | The size of the data that follows, which can differ from what N calls for    |
 //!
@@ -31,6 +31,15 @@
 //! others. A sector with the status A0 can have data, which Read A Track still reads (µPD765A, 1984 Microcomputer
 //! Catalog, p. 6-10). As a sector has a single status, a CRC error in its data field is not written if its ID field has
 //! one.
+//!
+//! For a deleted data address mark, 35 of 7,247 images have 01 instead of 10. On one of their tracks, the data of other
+//! sectors shows the address marks and CRCs of three such sectors, which are those of deleted data. Any value but 0 is
+//! taken for one, as in MAME.
+//!
+//! In some images, sectors with the status A0 or F0 have a size of 0, but 128 << N bytes follow all the same, or 256 if
+//! N is over 7. These are skipped if the header of the next sector only follows after them, which has the same number
+//! of sectors. Tracks of such images can also have fewer sectors than this number, and end where the next track starts,
+//! or where the image ends.
 //!
 //! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
@@ -44,6 +53,7 @@
 
 use super::{Density, Disk, Id, Sector, Track};
 use crate::bytes;
+use std::collections::HashSet;
 
 const TRACKS: usize = 164;
 const HEADER_SIZE: usize = 688;
@@ -105,15 +115,28 @@ fn track_sectors(image: &[u8]) -> Result<Vec<Vec<&[u8]>>, Error> {
         let mut sectors = Vec::new();
         if offset != 0 && offset < image.len() {
             let mut start = offset;
-            for _ in 0..u16_at(image, offset + 4)? {
+            let count = u16_at(image, offset + 4)?;
+            let next = offsets.iter().copied().filter(|next| *next > offset).min();
+            let track_end = next.unwrap_or(image.len());
+            for _ in 0..count {
+                if start >= track_end {
+                    break;
+                }
                 let end = start + SECTOR_HEADER_SIZE + u16_at(image, start + 0x0E)?;
-                sectors.push(image.get(start..end).ok_or(Error::Truncated)?);
-                start = end;
+                let sector = image.get(start..end).ok_or(Error::Truncated)?;
+                sectors.push(sector);
+                let is_header = |start| u16_at(image, start + 4) == Ok(count);
+                let unread = if sector[3] < 8 { 128 << sector[3] } else { 256 };
+                let has_unread = sector.len() == SECTOR_HEADER_SIZE
+                    && matches!(sector[8], status::ID_CRC_ERROR | status::NO_DATA)
+                    && !is_header(end)
+                    && is_header(end + unread);
+                start = if has_unread { end + unread } else { end };
             }
         }
         Ok(sectors)
     };
-    offsets.into_iter().map(sectors).collect()
+    offsets.iter().copied().map(sectors).collect()
 }
 
 /// Reads the first disk of an image.
@@ -147,7 +170,7 @@ fn read_sector(sector: &[u8]) -> Sector {
     Sector {
         id: Id { c: header[0], h: header[1], r: header[2], n: header[3] },
         density: if header[6] & 0x40 != 0 { Density::Fm } else { Density::Mfm },
-        is_deleted: header[7] & 0x10 != 0 || status == status::DELETED,
+        is_deleted: header[7] != 0x00 || status == status::DELETED,
         has_id_error: status == status::ID_CRC_ERROR,
         data: has_data.then(|| (data.to_vec(), status == status::DATA_CRC_ERROR)),
     }
@@ -188,7 +211,8 @@ pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
 /// Returns the records of a track of an image, where those of the sectors that were written since the disk was read are
 /// replaced. A sector that was written can lie in the data of others, whose records then change with it, as a
 /// controller that reads them gets the bytes that were written. If the ID fields are not the same as when the disk was
-/// read, the track was formatted, and all of its records are replaced.
+/// read, the track was formatted, and all of its records are replaced. They also are if several sectors have the same
+/// ID, as their records can be copies or in another order (see `layout.rs`).
 fn update_track(records: &[&[u8]], original: Option<&Track>, track: Option<&Track>) -> Vec<u8> {
     if track == original {
         return records.concat();
@@ -197,7 +221,9 @@ fn update_track(records: &[&[u8]], original: Option<&Track>, track: Option<&Trac
     let ids = |sectors: &[(Sector, Vec<bool>)]| -> Vec<_> {
         sectors.iter().map(|(sector, _)| (sector.id, sector.has_id_error)).collect()
     };
-    if ids(&original) != ids(&current) {
+    let mut unique = HashSet::new();
+    let has_repeated_ids = original.iter().any(|(sector, _)| !unique.insert(sector.id));
+    if has_repeated_ids || ids(&original) != ids(&current) {
         return track_image(track);
     }
     let mut sectors = original.iter().zip(&current).peekable();
