@@ -26,7 +26,8 @@ use egui_wgpu::RenderState;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    Basic, Pc8011ResetMode, Ram, SerialRate, MK2_SLOTS, PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
+    Basic, Mk2SrBasic, Pc8011ResetMode, Ram, RamCard, RamCardJumpers, SerialRate, MK2_SLOTS,
+    PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::{Mode, MAX_LOAD_LEVEL};
@@ -1285,6 +1286,36 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
                     ui.radio_value(basic, Basic::N, "N-BASIC");
                 });
             }
+            settings::Model::Pc8001Mk2Sr => {
+                ui.label("Starts with");
+                ui.horizontal(|ui| {
+                    let basic = &mut draft.pc8001mk2sr.basic;
+                    ui.radio_value(basic, Mk2SrBasic::N80Sr, "N80SR-BASIC");
+                    ui.radio_value(basic, Mk2SrBasic::N80, "N80-BASIC");
+                    ui.radio_value(basic, Mk2SrBasic::N, "N-BASIC");
+                });
+                ui.end_row();
+                // This has no effect in N80SR-BASIC, but still matters to a machine that starts with it, as holding
+                // SHIFT starts N80-BASIC instead.
+                ui.label("Speed mode");
+                ui.horizontal(|ui| {
+                    let has_standard_speed = &mut draft.pc8001mk2sr.has_standard_speed;
+                    ui.radio_value(has_standard_speed, false, "High speed");
+                    ui.radio_value(has_standard_speed, true, "Standard");
+                });
+                ui.end_row();
+                let label = ui.label("RAM card");
+                // The machine has bank 0 of a PC-8012-02 itself.
+                let small_card = RamCard::Pc8012_02(RamCardJumpers::bank(1));
+                let large_card = RamCard::Pc8801_02 { number: 0 };
+                let cards = [
+                    (None, "None"),
+                    (Some(small_card), "PC-8012-02 (32 KB)"),
+                    (Some(large_card), "PC-8801-02 (128 KB)"),
+                ];
+                let card = &mut draft.pc8001mk2sr.ram_card;
+                show_choice(ui, "RAM card", card, &cards).labelled_by(label.id);
+            }
         }
         ui.end_row();
 
@@ -1292,12 +1323,18 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
         let rates = &mut draft.peripherals.serial_rates;
         configure_serial_rate(ui, "Serial port", SerialPort::Machine, is_mk2, rates);
     });
-    if draft.model == settings::Model::Pc8001Mk2 {
-        let mk2 = &mut draft.pc8001mk2;
-        ui.checkbox(&mut mk2.has_memory_wait, "Memory wait");
-        configure_ram_cards(ui, &mut mk2.ram_cards, 0, MK2_SLOTS - usize::from(mk2.has_pcg));
-        let has_free_slot = mk2.ram_cards.pc8012_02 + mk2.ram_cards.pc8801_02 < MK2_SLOTS;
-        ui.add_enabled(has_free_slot, egui::Checkbox::new(&mut mk2.has_pcg, "PCG-8200"));
+    match draft.model {
+        settings::Model::Pc8001 => {}
+        settings::Model::Pc8001Mk2 => {
+            let mk2 = &mut draft.pc8001mk2;
+            ui.checkbox(&mut mk2.has_memory_wait, "Memory wait");
+            configure_ram_cards(ui, &mut mk2.ram_cards, 0, MK2_SLOTS - usize::from(mk2.has_pcg));
+            let has_free_slot = mk2.ram_cards.pc8012_02 + mk2.ram_cards.pc8801_02 < MK2_SLOTS;
+            ui.add_enabled(has_free_slot, egui::Checkbox::new(&mut mk2.has_pcg, "PCG-8200"));
+        }
+        settings::Model::Pc8001Mk2Sr => {
+            ui.checkbox(&mut draft.pc8001mk2sr.has_memory_wait, "Memory wait");
+        }
     }
 }
 
@@ -1591,7 +1628,7 @@ mod tests {
     use crate::roms::N_BASIC_SIZE;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
-    use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
+    use hacchi::pc8001::{Mk2SrConfiguration, CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
     use hacchi::pcg::Voices;
     use std::io::{Seek, Write};
     use tempfile::NamedTempFile;
@@ -2156,6 +2193,28 @@ mod tests {
         click(&mut window, "OK");
         assert!(window.state().emulator.machine.is_none());
         window.get_by_label("The ROM images of the PC-8001mkII are missing");
+
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        window.run_steps(5);
+        click(&mut window, "PC-8001mkIISR");
+        let absent = [&labels[..], &["PC-8801-02 RAM cards", "PCG-8200"]].concat();
+        assert!(absent.iter().all(|label| window.query_by_label(label).is_none()));
+        for label in ["N80SR-BASIC ROM", "N80-BASIC ROM", "Character generator ROM", "Kanji ROM"] {
+            window.get_by_label(label);
+        }
+        choose(&mut window, "None", "PC-8801-02 (128 KB)");
+        for label in ["Standard", "Memory wait", "N80-BASIC"] {
+            click(&mut window, label);
+        }
+        let expected = Mk2SrConfiguration {
+            basic: Mk2SrBasic::N80,
+            has_memory_wait: true,
+            has_standard_speed: true,
+            ram_card: Some(RamCard::Pc8801_02 { number: 0 }),
+        };
+        assert_eq!(expected, draft(&window).pc8001mk2sr);
+        click(&mut window, "OK");
+        window.get_by_label("The ROM images of the PC-8001mkIISR are missing");
     }
 
     /// The machine keeps running while a file dialog is open, but the windows cannot be used. The file is then given to

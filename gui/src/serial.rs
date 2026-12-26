@@ -31,7 +31,7 @@ impl SerialPort {
         }
     }
 
-    /// Returns the rates that the port can be set to on the PC-8001mkII or on the PC-8001.
+    /// Returns the rates that the port can be set to on the PC-8001mkII and the PC-8001mkIISR, or on the PC-8001.
     pub fn rates(self, is_mk2: bool) -> &'static [SerialRate] {
         if is_mk2 && self == Self::Machine {
             SerialRate::PC8001_MK2
