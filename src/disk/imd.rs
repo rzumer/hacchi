@@ -148,7 +148,8 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
                 density,
                 is_deleted: matches!(kind, 3 | 4 | 7 | 8),
                 has_id_error: false,
-                // A sector whose data could not be read is taken to have no data field.
+                // A sector whose data could not be read is taken to have no data field, as the image does not give the
+                // reason. By default, ImageDisk also leaves out data with a CRC error (`IMD.TXT`, section 2.1.10).
                 data: data.map(|data| (data, kind >= 5)),
             });
         }

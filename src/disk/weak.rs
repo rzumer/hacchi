@@ -9,8 +9,9 @@
 //! kept stays as it is: its differences are taken for wear, which a program would get past by reading it again.
 //!
 //! The dumps of 13 disks of the PC-8801 were compared in this way. Those without such protections have no weak cell.
-//! One of the others has about 630 in each protected sector, of which 45% have a transition on average, taken here as
-//! a half.
+//! One of the others has about 630 in each protected sector. On four disks, 40 to 48% of these cells have a transition,
+//! taken here as a half. Two transitions in a row are rarer than this gives, which is left out, as it also depends on
+//! the drive that made the dump.
 
 use super::{Density, Track};
 

@@ -51,7 +51,9 @@
 //!   that reads would miss sectors that they find there.
 //! - The time that the controller skips after an index pulse, with VCO Sync inactive, about 1.2 ms at 4 MHz (NEC, 1987
 //!   Microcomputer Products Data Book, Vol. 2, p. 6-54; トランジスタ技術 SPECIAL No.11, 1988, p. 66). It misses the
-//!   sectors that begin in the first 37 bytes or so of a track in MFM, in which Format records a gap.
+//!   sectors that begin in the first 37 bytes or so of a track in MFM, in which Format records a gap. On 75 of the 80
+//!   tracks of a recorded disk, the first ID address mark comes 37 to 39 bytes after the index hole, so that the exact
+//!   time would decide whether their first sector is found.
 //! - The FAULT input, which Sense Drive Status reports and which ends a write with EC (1984, p. 6-10), and the output
 //!   that resets the fault.
 //! - The unit select outputs during Sense Drive Status, which selects its drive for a few µs (NEC, Application Note 8,

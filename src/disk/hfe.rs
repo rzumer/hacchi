@@ -161,7 +161,8 @@ fn read_side(image: &[u8], entry: usize, head: usize) -> Result<Vec<u8>, Error> 
 }
 
 /// Returns the cells of a side of version 3 from the index pulse on, and whether each of them is weak. No byte of cells
-/// is a command, as they do not have a transition in 4 cells in a row.
+/// is a command, as they do not have a transition in 4 cells in a row, except for bytes FF in FM at 125 kbit/s. No
+/// image is known that has those.
 fn run_commands(side: &[u8]) -> (Vec<bool>, Vec<bool>) {
     let (mut cells, mut weak_cells) = (Vec::new(), Vec::new());
     let mut index_pulse = None;
@@ -172,6 +173,8 @@ fn run_commands(side: &[u8]) -> (Vec<bool>, Vec<bool>) {
                 index_pulse.get_or_insert(cells.len());
                 continue;
             }
+            // The duration is left out, so that the cells are evenly spaced over a revolution. On 53 recorded disks for
+            // the PC-8801, the speed over the length of a sector is within 1.7% of the average.
             command::CELL_DURATION => {
                 bytes.next();
                 continue;
