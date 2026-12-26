@@ -756,8 +756,8 @@ fn seek_not_ready() {
 }
 
 /// A drive that stops being ready ends a command with NR while the controller looks for a sector, but not within the
-/// last one (Kevin Thacker, `fdc_read`, d_rc, d_1st_rc and d_data_rc; `fdc_write`, d_rc). A format that waits for the
-/// index hole after its sectors is taken to end too.
+/// last one (Kevin Thacker, `fdc_read`, d_rc, d_1st_rc and d_data_rc; `fdc_write`, d_rc), nor while a format waits for
+/// the index hole after its sectors (microcode).
 #[test]
 fn ready_lost_during_command() {
     for (command, count, result) in [
@@ -765,7 +765,8 @@ fn ready_lost_during_command() {
         (&[0x46, 0x00, 0, 0, 1, 1, 9, 0x20, 0xFF], 512, [0x48, 0x00, 0x00, 0, 0, 3, 1]),
         (&[0x46, 0x00, 0, 0, 1, 1, 2, 0x20, 0xFF], 512, [0x40, 0x80, 0x00, 0, 0, 2, 1]),
         (&[0x45, 0x00, 0, 0, 1, 1, 9, 0x20, 0xFF], 512, [0x48, 0x00, 0x00, 0, 0, 3, 1]),
-        (&[0x4D, 0x00, 1, 2, 0x33, 0xE5], 8, [0x48, 0x00, 0x00, 0, 2, 2, 1]),
+        (&[0x4A, 0x00], 0, [0x48, 0x00, 0x00, 0, 0, 0, 0]),
+        (&[0x4D, 0x00, 1, 2, 0x33, 0xE5], 8, [0x00, 0x00, 0x00, 0, 2, 2, 1]),
     ] {
         let mut system = System::new();
         system.ready();
@@ -783,10 +784,31 @@ fn ready_lost_during_command() {
         }
         system.drives.1 = false;
         assert_eq!(result, *system.result(), "{command:02X?}");
-        // The change is not reported again.
+        // The polling only reports the change if the command did not.
+        system.run_until(1.0, |system| system.fdc.unit_select() == 3);
         system.command(&[0x08]);
-        assert_eq!(vec![0x80], system.result());
+        let is_reported = result[0] & 0x08 != 0;
+        assert_eq!(if is_reported { vec![0x80] } else { vec![0xC8, 0] }, system.result());
     }
+}
+
+/// While it waits for the index hole or reads an ID field, the controller does not look at READY (microcode).
+#[test]
+fn ready_not_sampled() {
+    let mut system = System::with_track(&[sector(1, 1)]);
+    system.command(&[0x42, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    system.run_until(1.0, |system| system.fdc.status() & EXM != 0);
+    system.drives.1 = false;
+    (0..1000).for_each(|_| system.tick());
+    system.drives.1 = true;
+    assert_eq!([1; 256], *system.read_execution(None));
+    system.result();
+
+    system.command(&[0x4A, 0x00]);
+    // The ID field ends after 168 bytes.
+    system.run_until(1.0, |system| system.drives.0[0].position(0) == Some(165 * 16));
+    system.drives.1 = false;
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 1, 1], system.result());
 }
 
 /// Read Data without TC ends after the last sector with EN, and the ID register stays on it.
@@ -1629,12 +1651,38 @@ fn format_past_index() {
     system.command(&[0x46, 0x00, 0, 0, 1, 2, 10, 0x2A, 0xFF]);
     assert_eq!([0xE5; 10 * 512], *system.read_execution(None));
     assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 10, 2], system.result());
+}
 
-    // INDEX also becomes active when the disk is removed, which ends the command.
-    system.command(&[0x4D, 0x00, 1, 16, 0x33, 0xE5]);
-    system.write_execution(&[0, 0, 1, 1], false);
-    system.drives.0[0].eject();
-    assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 16, 1], system.result());
+/// If the disk is removed while the controller reads or writes a sector, it goes on to its end at the same rate, as it
+/// does not look at READY there (microcode). A read then has a CRC error.
+#[test]
+fn disk_removed_during_sector() {
+    for (command, density, result) in [
+        (0x46, Density::Mfm, [0x40, 0x20, 0x20, 0, 0, 1, 1]),
+        (0x06, Density::Fm, [0x40, 0x20, 0x20, 0, 0, 1, 1]),
+        (0x45, Density::Mfm, [0x48, 0x00, 0x00, 0, 0, 2, 1]),
+    ] {
+        let mut system = System::with_track(&[Sector { density, ..sector(1, 1) }]);
+        system.command(&[command, 0x00, 0, 0, 1, 1, 2, 0x20, 0xFF]);
+        let mut start = 0;
+        for count in 0..256 {
+            if count == 56 {
+                system.drives.0[0].eject();
+                start = system.clocks;
+            }
+            system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
+            if system.fdc.status() & DIO != 0 {
+                system.fdc.read_data();
+            } else {
+                system.fdc.write_data(0);
+            }
+            system.tick();
+        }
+        assert_eq!(result, *system.result(), "{command:02X}");
+        // 200 bytes and the CRC.
+        let bytes = (system.clocks - start) as f64 / (density.byte_cells() * 8) as f64;
+        assert!((201.0..208.0).contains(&bytes), "{command:02X} {bytes}");
+    }
 }
 
 /// A Read ID that fails reports the ID register, in which the last seek has left its cylinder, in C for unit 0 and in H

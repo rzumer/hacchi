@@ -282,17 +282,11 @@ impl Upd765a {
 
     /// Handles the READY and INDEX signals of the drive, and the cells that pass under the head.
     fn follow_drive(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
-        // A drive that stops being ready ends the command with NR while the controller looks for a sector, but not
-        // within a data field (Kevin Thacker, `fdc_read`, d_rc and d_data_rc), and Read ID goes on without an end
-        // (`fdc_gen`, read_id_rc). A command that waits for the index hole is taken to end too.
-        let is_searching = match &execution.stage {
-            Stage::Data { .. } => false,
-            // Format waits for the index hole after its last sector.
-            Stage::Writing { bytes, done } => {
-                execution.command == Command::Format && *done >= bytes.len()
-            }
-            _ => execution.command != Command::ReadId,
-        };
+        // A drive that stops being ready ends the command with NR, but not within a data field (Kevin Thacker,
+        // `fdc_read`, d_rc and d_data_rc). The controller only looks at READY while it searches for an address mark
+        // (microcode). Thacker notes that Read ID hangs instead (`fdc_gen`, read_id_rc), which the microcode does if
+        // the disk stops while zeros pass under the head. This is left out.
+        let is_searching = matches!(execution.stage, Stage::IdMark(_) | Stage::DataMark { .. });
         if is_searching && !drives.is_ready(self.unit) {
             self.drive_states[usize::from(self.unit)].is_ready = false;
             execution.st0 |= st0::ABNORMAL | st0::NR;
@@ -301,19 +295,21 @@ impl Upd765a {
 
         let index = drives.index(self.unit);
         if index && !execution.was_index {
-            self.on_index(execution, drives);
+            self.on_index(execution);
         }
         execution.was_index = index;
 
+        // If the disk stops or is removed, bytes still come at 8 clock periods per cell. For a write, this is the clock
+        // of the controller, and for a read, that of the data separator, which gets no pulses.
         let position = drives.position(self.unit, execution.head);
-        if position.is_some() && position != execution.position {
+        if position != execution.position || position.is_none() && self.timer % 8 == 0 {
             execution.position = position;
             self.on_cell(execution, drives);
         }
     }
 
     /// Handles the beginning of an index pulse.
-    fn on_index(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
+    fn on_index(&mut self, execution: &mut Execution) {
         match execution.stage {
             Stage::Index if execution.command == Command::Format => {
                 let bytes = self.format_outputs(execution.density);
@@ -323,11 +319,6 @@ impl Upd765a {
             }
             Stage::Index => execution.stage = Stage::IdMark(0),
             Stage::Writing { .. } if execution.command == Command::Format => {
-                // INDEX also becomes active when the disk is removed. No cell passes under the head afterwards, so the
-                // command is taken to end at once rather than after its last sector.
-                if drives.position(self.unit, execution.head).is_none() {
-                    return self.finish(execution, delay::RESULT);
-                }
                 execution.index_pulses = 1;
             }
             // Index pulses only count while a sector is looked for (okuyam2y, pull request 243). The search fails at
