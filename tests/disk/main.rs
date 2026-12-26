@@ -516,6 +516,96 @@ fn data_address_mark_at_end_of_outer_sector() {
     }
 }
 
+/// Returns a track with places of 256 bytes, 369 bytes apart. From the third one on, one has the ID of sector 3 with
+/// 512 bytes for each of the given bytes, which fills its place. So each of these sectors runs into the next one.
+fn track_with_repeated_sector(fillers: &[u8]) -> Track {
+    let mut disk = Track::new(Density::Mfm, &sectors(0, 0));
+    for (id, &filler) in id_marks(&disk)[2..].iter().zip(fillers) {
+        write_field(&mut disk, id - 12 * 16, 0xFE, &[0, 0, 3, 2]);
+        write_field(&mut disk, id + 32 * 16, 0xFB, &[filler; 256]);
+    }
+    disk
+}
+
+/// A program that looks for a sector by its ID finds the first one of those with this ID each time. The others are then
+/// copies of it in the image, and only known from the data of the sector before them.
+#[test]
+fn copies_of_repeated_sector() {
+    for fillers in [[0, 1], [0, 0]] {
+        let disk = track_with_repeated_sector(&fillers);
+        let sectors = disk.sectors();
+        let mut image = sectors.clone();
+        image[3] = image[2].clone();
+        let track = Track::new(Density::Mfm, &image);
+        assert_eq!(id_distances(&disk), id_distances(&track));
+        let read = track.sectors();
+        assert_eq!(sectors[..3], read[..3]);
+        assert_eq!(sectors[4..], read[4..]);
+
+        // Each sector of the track can be written and saved.
+        let records = image.iter().map(|sector| {
+            let Id { c, h, r, n } = sector.id;
+            ([c, h, r, n], 0x00, sector.data.as_ref().unwrap().0.clone())
+        });
+        let image = d88_image(&records.collect::<Vec<_>>());
+        let mut disk = d88::read(&image).unwrap();
+        for id in id_marks(&track) {
+            let mut track = track.clone();
+            write_field(&mut track, id + 32 * 16, 0xFB, &[0xE5; 256]);
+            disk.tracks[0] = Some(track);
+            let saved = d88::read(&d88::update(&image, &disk).unwrap()).unwrap();
+            let [written, saved] = [&disk, &saved].map(|disk| disk.track(0, 0).unwrap().sectors());
+            assert_eq!(written, saved);
+        }
+    }
+}
+
+/// The first sector with an ID can also be far from the next one.
+#[test]
+fn distant_copy_of_repeated_sector() {
+    let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 4, 3));
+    for (index, id) in id_marks(&disk)[1..3].iter().enumerate() {
+        write_field(&mut disk, id + 300 * 16, 0xFE, &[0, 0, 5, 1]);
+        write_field(&mut disk, id + 344 * 16, 0xFB, &[index as u8; 256]);
+    }
+    let sectors = disk.sectors();
+    let mut image = sectors.clone();
+    image[4] = image[2].clone();
+    assert_eq!([5, 5], [2, 4].map(|sector| image[sector].id.r));
+    assert_eq!(sectors, Track::new(Density::Mfm, &image).sectors());
+}
+
+/// Two sectors that are the same can be in the data of another one, which ends before the second one here.
+#[test]
+fn equal_inner_sectors() {
+    let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+    let id = id_marks(&disk)[0];
+    for position in [300, 800] {
+        write_field(&mut disk, id + position * 16, 0xFE, &[0, 0, 2, 1]);
+        write_field(&mut disk, id + (position + 44) * 16, 0xFB, &[2; 256]);
+    }
+    let sectors = disk.sectors();
+    assert_eq!(sectors[1], sectors[2]);
+    assert_eq!(sectors, Track::new(Density::Mfm, &sectors).sectors());
+}
+
+/// An image can have the sectors with the same ID in another order than the disk, which the data of the sector before
+/// each of them shows.
+#[test]
+fn order_of_repeated_sectors() {
+    let disk = track_with_repeated_sector(&[0, 1, 2]);
+    let sectors = disk.sectors();
+    let mut image = sectors.clone();
+    image.swap(3, 4);
+    let track = Track::new(Density::Mfm, &image);
+    // The next sector follows the 512 bytes of the last one here, which lose their end.
+    assert_eq!(id_distances(&disk)[..4], id_distances(&track)[..4]);
+    let starts = |sectors: Vec<Sector>| -> Vec<Vec<u8>> {
+        sectors[..5].iter().map(|sector| sector.data.as_ref().unwrap().0[..256].to_vec()).collect()
+    };
+    assert_eq!(starts(sectors), starts(track.sectors()));
+}
+
 /// Several sectors of a disk can have the same ID. If an image only has one of them, with the next one in its data, the
 /// track still has its usual length.
 #[test]

@@ -20,9 +20,12 @@
 //! What the data of an outer sector shows is on the disk, while the record of an inner one in the image is only what a
 //! program got when it looked for this ID, and some images were changed later. If the two differ, the first of these
 //! rules that applies decides:
-//! 1. If N is 0 in MFM, the record can be what the program had in memory. It is not used, and the sector only has what
-//!    the disk shows.
-//! 2. Otherwise, the image was changed, and the record replaces what the disk shows.
+//! 1. If a later record with the same ID has the data that the disk shows, it is taken, as some images do not have such
+//!    records in the order of the disk.
+//! 2. If an earlier record is the same, this one is a copy, as a program always finds the first of several sectors with
+//!    the same ID. If N is 0 in MFM, the record can be what the program had in memory. In both cases, it is not used,
+//!    and the sector only has what the disk shows.
+//! 3. Otherwise, the image was changed, and the record replaces what the disk shows.
 
 use super::{cells, crc, mark, Density, Id, Sector, TrackByte, TRACK_CELLS};
 use std::collections::HashSet;
@@ -199,13 +202,33 @@ impl Layout {
         self.gaps.push((self.cells.len(), missing, self.format.encode(None, &filler)));
     }
 
-    /// Lays out a sector where the data of an earlier one has its ID field, or else after the last one.
-    fn push(&mut self, format: Format, sector: &Sector) {
+    /// Lays out the sector at the given index where the data of an earlier one has its ID field, or else after the last
+    /// one. A later sector with the same ID can take its place first (rule 1 above).
+    fn push(&mut self, format: Format, sectors: &mut [&Sector], index: usize) {
         let byte_cells = format.density.byte_cells();
-        let id_field = format.id_field(sector);
-        let place = self.find_id(&format, sector, self.mark_end..MAXIMUM_LENGTH);
-        let is_unread = format.is_short(sector)
-            && place.is_some_and(|place| !self.has_data(&format, place, sector));
+        let (earlier, sectors) = sectors.split_at_mut(index);
+        let id_field = format.id_field(sectors[0]);
+        let place = self.find_id(&format, sectors[0], self.mark_end..MAXIMUM_LENGTH);
+
+        let id = sectors[0].id;
+        let matching = place.map_or(Some(0), |place| {
+            sectors
+                .iter()
+                .position(|sector| sector.id == id && self.has_data(&format, place, sector))
+        });
+        sectors.swap(0, matching.unwrap_or(0));
+        let sector = sectors[0];
+        // A sector with an equal one in its data would have another one in that, and so on. So the record is a copy
+        // even if the disk shows the same first bytes. The next sector is assumed to follow at the same distance.
+        let distance = match &self.fields[..] {
+            [.., (id, _), (data, cells)] if earlier.last() == Some(&sector) => {
+                place.filter(|place| *place < data + cells.len()).map(|place| place - id)
+            }
+            _ => None,
+        };
+        let is_unread = distance.is_some()
+            || matching.is_none() && (format.is_short(sector) || earlier.contains(&sector));
+
         let id = match place {
             Some(position) => {
                 // What follows the data of the earlier sector is not its CRC.
@@ -248,6 +271,13 @@ impl Layout {
             if self.agrees(start, mark) {
                 self.record(start, mark);
                 self.mark_end = start + mark.len();
+            }
+            if let Some(distance) = distance {
+                let end = id + distance - format.gap(1).len() * byte_cells;
+                let missing = end.saturating_sub(self.cells.len()) / byte_cells;
+                let filler = vec![format.filler; missing];
+                self.cells.extend(format.encode(self.cells.last(), &filler));
+                self.gap = 1;
             }
             return;
         }
@@ -387,13 +417,14 @@ fn lay_out(density: Density, sectors: &[Sector], is_contradictory: bool) -> Layo
     let index_distance = usual_start.len();
     let pass = |start: &[Vec<Cell>]| {
         let mut layout = Layout::new(format, start, is_contradictory);
-        for sector in sectors {
-            layout.push(format_of(sector.density), sector);
+        let mut sectors: Vec<_> = sectors.iter().collect();
+        for index in 0..sectors.len() {
+            layout.push(format_of(sectors[index].density), &mut sectors, index);
             if layout.mark_end > MAXIMUM_LENGTH {
                 break;
             }
         }
-        let start = layout.finish(sectors.first(), index_distance);
+        let start = layout.finish(sectors.first().copied(), index_distance);
         (layout, start)
     };
     let (mut layout, start) = pass(&[usual_start]);

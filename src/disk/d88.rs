@@ -53,6 +53,7 @@
 
 use super::{Density, Disk, Id, Sector, Track};
 use crate::bytes;
+use std::collections::HashSet;
 
 const TRACKS: usize = 164;
 const HEADER_SIZE: usize = 688;
@@ -210,7 +211,8 @@ pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
 /// Returns the records of a track of an image, where those of the sectors that were written since the disk was read are
 /// replaced. A sector that was written can lie in the data of others, whose records then change with it, as a
 /// controller that reads them gets the bytes that were written. If the ID fields are not the same as when the disk was
-/// read, the track was formatted, and all of its records are replaced.
+/// read, the track was formatted, and all of its records are replaced. They also are if several sectors have the same
+/// ID, as their records can be copies or in another order (see `layout.rs`).
 fn update_track(records: &[&[u8]], original: Option<&Track>, track: Option<&Track>) -> Vec<u8> {
     if track == original {
         return records.concat();
@@ -219,7 +221,9 @@ fn update_track(records: &[&[u8]], original: Option<&Track>, track: Option<&Trac
     let ids = |sectors: &[(Sector, Vec<bool>)]| -> Vec<_> {
         sectors.iter().map(|(sector, _)| (sector.id, sector.has_id_error)).collect()
     };
-    if ids(&original) != ids(&current) {
+    let mut unique = HashSet::new();
+    let has_repeated_ids = original.iter().any(|(sector, _)| !unique.insert(sector.id));
+    if has_repeated_ids || ids(&original) != ids(&current) {
         return track_image(track);
     }
     let mut sectors = original.iter().zip(&current).peekable();
