@@ -391,7 +391,9 @@ pub enum Mode {
 
 /// A cassette recorder, which plays a tape to the cassette interface of a computer, or records its signal on it.
 ///
-/// The tape only moves while the computer lets the motor run, through the remote control plug.
+/// The tape only moves while the computer lets the motor run, through the remote control plug. It starts and stops at
+/// once here. Recordings of real tapes lack the first 0.2 to 0.5 s of the signal after a start, and their tape moved on
+/// by about 0.2 s after a stop.
 #[derive(Default)]
 pub struct Recorder {
     tape: Tape,
@@ -504,6 +506,9 @@ impl Recorder {
     /// Lets time pass, in units of [`Tape::RATE`], with the given state of the motor control and of the signal that
     /// the computer sends. Returns the signal that the recorder sends to the computer while it plays the tape, and the
     /// time until this signal changes.
+    ///
+    /// The recorder sends nothing while it records, since an ordinary one only connects its earphone output when it
+    /// plays (Tandy CCR-81 Service Manual, p. 4). NEC's data recorders are assumed to do the same.
     pub fn advance(
         &mut self,
         duration: u64,
