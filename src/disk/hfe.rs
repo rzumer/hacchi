@@ -166,13 +166,18 @@ fn read_side(image: &[u8], entry: usize, head: usize) -> Result<Vec<u8>, Error> 
     Ok(side)
 }
 
-/// Returns the cells of a side of version 3, and whether each of them is weak. No byte of cells is a command, as they
-/// do not have a transition in 4 cells in a row.
+/// Returns the cells of a side of version 3 from the index pulse on, and whether each of them is weak. No byte of cells
+/// is a command, as they do not have a transition in 4 cells in a row.
 fn run_commands(side: &[u8]) -> (Vec<bool>, Vec<bool>) {
     let (mut cells, mut weak_cells) = (Vec::new(), Vec::new());
+    let mut index_pulse = None;
     let mut bytes = side.iter().map(|byte| byte.reverse_bits());
     while let Some(byte) = bytes.next() {
         let (skipped_cells, byte) = match byte {
+            command::INDEX => {
+                index_pulse.get_or_insert(cells.len());
+                continue;
+            }
             command::CELL_DURATION => {
                 bytes.next();
                 continue;
@@ -180,7 +185,6 @@ fn run_commands(side: &[u8]) -> (Vec<bool>, Vec<bool>) {
             command::SKIP => (bytes.next().unwrap_or(0) % 8, bytes.next().unwrap_or(0)),
             byte => (0, byte),
         };
-        // The index pulse starts with the track.
         if byte < command::NOTHING || byte == command::WEAK {
             let is_weak = byte == command::WEAK;
             let bits = if is_weak { 0 } else { byte };
@@ -188,6 +192,11 @@ fn run_commands(side: &[u8]) -> (Vec<bool>, Vec<bool>) {
             weak_cells.resize(cells.len(), is_weak);
         }
     }
+    // The pulse can start anywhere in the image, such as 2.5 ms before the end in those that HxC's software makes from
+    // D88 images.
+    let index_pulse = index_pulse.unwrap_or(0);
+    cells.rotate_left(index_pulse);
+    weak_cells.rotate_left(index_pulse);
     (cells, weak_cells)
 }
 
