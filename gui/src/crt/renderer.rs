@@ -310,11 +310,8 @@ pub struct SignalUniforms {
     pub damping: f32,
     pub noise: f32,
     pub monochrome: u32,
-    pub reflection_delay: f32,
-    pub reflection_level: f32,
     pub frame: u32,
     pub samples: i32,
-    pub padding: [u32; 2],
 }
 
 /// The uniforms of `spot.wgsl`.
@@ -351,6 +348,6 @@ pub struct ScreenUniforms {
     pub slot_height: f32,
     pub penumbra: f32,
     pub halation_total: f32,
-    pub white: f32,
+    pub padding: u32,
     pub phosphors: [[f32; 4]; 3],
 }

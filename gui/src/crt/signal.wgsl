@@ -16,9 +16,6 @@ struct Uniforms {
     // is that of a single gun, which carries the same noise on the three channels.
     noise: f32,
     monochrome: u32,
-    // The delay of the reflection of the signal on the cable in dots, and its level (see `Reflection`).
-    reflection_delay: f32,
-    reflection_level: f32,
     // A number that changes with each frame, from which the noise is made.
     frame: u32,
     // The number of samples per dot.
@@ -83,7 +80,7 @@ fn normal_noise(position: vec2i) -> vec3f {
 fn main(@builtin(position) fragment: vec4f) -> Output {
     let position = vec2i(fragment.xy);
     let x = (f32(position.x) + 0.5) / f32(u.samples);
-    var voltage = amplified(x, position.y) + u.reflection_level * amplified(x - u.reflection_delay, position.y);
+    var voltage = amplified(x, position.y);
     let noise = normal_noise(position);
     voltage += u.noise * select(noise, noise.xxx, u.monochrome != 0u);
     let struck = pow(max(voltage, vec3f(0.0)), vec3f(u.gamma));

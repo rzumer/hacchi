@@ -16,6 +16,8 @@
 //! - Product database: NEC's pages with the specifications of the PC-8041 (`d030-1.html`), PC-8042 (`d031-1.html`) and
 //!   PC-8043 (`d032-1.html`), which the Wayback Machine has under
 //!   <https://support.nec-lavie.jp/support/product/data/spec/dsp/>.
+//! - JC-1203DHE: NEC, "JC-1203DHE Service Manual" (<https://archive.org/details/manual_JC1203DEH_SM_NEC_EN>), which
+//!   describes the circuits and the tube of a later color monitor, with the size and the weight of the PC-8043.
 //! - RCA: "RCA Phosphors", TPM-1508A (1961), which gives the decay and the color of standard phosphors.
 //! - BT.601: ITU-R Recommendation BT.601-7 (2011), table 2.6.1, which gives the colors of the phosphors of the tubes
 //!   of the time for 525-line systems, from SMPTE RP 145.
@@ -43,7 +45,7 @@ use egui_wgpu::{wgpu, CallbackResources, RenderState, ScreenDescriptor};
 use hacchi::monitor::Monitor;
 use renderer::{AfterglowUniforms, Renderer, ScreenUniforms, SignalUniforms, SpotUniforms};
 use serde::{Deserialize, Serialize};
-use signal::{Amplifier, Reflection};
+use signal::Amplifier;
 use std::sync::{Arc, Mutex};
 
 /// The monitors that NEC sold with the PC-8001, all of which have a 12" tube (NEC, 月刊マイコン, October 1979, p. 2).
@@ -655,7 +657,6 @@ pub struct Uniforms {
     noise: f32,
     /// Whether the tube has a single gun.
     is_monochrome: bool,
-    reflection: Reflection,
 }
 
 impl Uniforms {
@@ -690,7 +691,6 @@ impl Uniforms {
             amplifier: [tube.amplifier.natural_frequency(), tube.amplifier.damping()],
             noise: signal::NOISE,
             is_monochrome: tube.mask.is_none(),
-            reflection: Reflection::default(),
         }
     }
 
@@ -724,11 +724,8 @@ impl Uniforms {
             damping: self.amplifier[1],
             noise: self.noise,
             monochrome: self.is_monochrome.into(),
-            reflection_delay: self.reflection.delay,
-            reflection_level: self.reflection.level,
             frame,
             samples: renderer::SAMPLES as i32,
-            padding: Default::default(),
         }
     }
 
@@ -769,7 +766,7 @@ impl Uniforms {
             slot_height: Mask::SLOT_HEIGHT,
             penumbra: self.mask.3,
             halation_total,
-            white: (1.0 + self.reflection.level).powf(self.gamma),
+            padding: 0,
             phosphors: self.phosphors.map(|[red, green, blue]| [red, green, blue, 0.0]),
         }
     }

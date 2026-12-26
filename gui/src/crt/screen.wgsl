@@ -44,9 +44,6 @@ struct Uniforms {
     // The fraction of the light of a large area that the glass adds to it (see `Faceplate`).
     halation_total: f32,
 
-    // The light of white areas, which is more than 1, as the reflection adds to the signal (see `Reflection`).
-    white: f32,
-
     // The color that each phosphor emits, in the linear sRGB space.
     phosphors: mat3x3f,
 }
