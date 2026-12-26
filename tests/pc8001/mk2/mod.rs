@@ -418,24 +418,33 @@ fn basic(basic: Basic, title: &str) {
     assert!(screen.contains("12:34:0"), "unexpected screen:\n{screen}");
 }
 
-/// `INKEY$` reads the row of CTRL before that of I. A loop on it never gets I from TAB, even if the key is pressed
-/// between both reads.
-#[test_case(MK2; "PC-8001mkII")]
-#[test_case(MK2SR; "PC-8001mkIISR")]
-#[ignore]
-fn tab_key(configuration: impl Into<Model>) {
+/// Presses the given keys one after the other while a program loops on `INKEY$`, and returns the codes that it gets.
+pub fn read_codes(
+    configuration: impl Into<Model>,
+    keys: &[(usize, usize)],
+    press: impl Fn(&mut Pc8001, &[(usize, usize)]),
+) -> Vec<u8> {
     const CODES: u16 = 50_000;
     let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], configuration);
     let program = format!(
         "1 n={CODES}\n2 a$=inkey$:if len(a$)=0 then 2\n3 poke n,asc(a$):n=n+1:goto 2\nrun\n"
     );
     type_text(&mut machine, &program);
-    for _ in 0..60 {
-        for (keys, frames) in [(&[Keyboard::TAB][..], 5), (&[], 4)] {
-            machine.keyboard().set_keys(keys);
+    for key in keys {
+        for (keys, frames) in [(&[*key][..], 5), (&[], 4)] {
+            press(&mut machine, keys);
             run_frames(&mut machine, frames);
         }
     }
-    let codes: Vec<_> = (CODES..CODES + 60).map(|address| machine.peek(address)).collect();
-    assert_eq!(vec![0x09; 60], codes);
+    (CODES..).map(|address| machine.peek(address)).take_while(|code| *code != 0).collect()
+}
+
+/// `INKEY$` reads the row of CTRL before that of I. A loop on it never gets I from TAB, even if the key is pressed
+/// between both reads.
+#[test_case(MK2; "PC-8001mkII")]
+#[test_case(MK2SR; "PC-8001mkIISR")]
+#[ignore]
+fn tab_key(configuration: impl Into<Model>) {
+    let press = |machine: &mut Pc8001, keys: &[_]| machine.keyboard().set_keys(keys);
+    assert_eq!(vec![0x09; 60], read_codes(configuration, &[Keyboard::TAB; 60], press));
 }

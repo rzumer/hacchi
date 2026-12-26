@@ -358,6 +358,10 @@ fn mk2_sr() {
         assert!(state == other.save_state());
     }
     assert_eq!(Err(StateError::Roms), new_machine(0x00).load_state(&state));
+
+    // The contacts of a joystick are part of the state.
+    other.set_joystick(&[(0, 6)]);
+    assert!(state != other.save_state());
 }
 
 /// The YM2203 of a PC-8001mkIISR goes on in the middle of a note.
