@@ -132,9 +132,11 @@ fn display_output(
 
         // Skips the output until the server pauses, except the last line, which is usually a prompt.
         server.set_read_timeout(Some(Duration::from_millis(300)))?;
+        let mut is_skipped = false;
         loop {
             if let Some(end) = codes.iter().rposition(|&code| code == b'\n') {
                 codes.drain(..=end);
+                is_skipped = true;
             }
             let Ok(length @ 1..) = server.read(&mut buffer) else { break };
             let (output, answer) = telnet.receive(&buffer[..length]);
@@ -142,7 +144,10 @@ fn display_output(
             codes.extend(display.convert(&output));
         }
         server.set_read_timeout(None)?;
-        pc8001.write_all(b"\r\n")?;
+        // If no line was skipped, the last one goes on where it was, as when INS DEL corrects what is typed.
+        if is_skipped {
+            pc8001.write_all(b"\r\n")?;
+        }
         pc8001.write_all(codes.make_contiguous())?;
     }
 }
@@ -209,6 +214,29 @@ mod tests {
             pc8001.read_to_string(&mut displayed).unwrap();
             assert!(displayed.ends_with("\r\n$ "));
             assert!(displayed.len() < 100);
+            drop(pc8001);
+        });
+    }
+
+    /// A line that is corrected while a part of it is still being displayed is not cut in two.
+    #[test]
+    fn correction() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (mut pc8001, stream) = connection();
+        std::thread::scope(|scope| {
+            scope.spawn(|| connect(&address, &stream));
+            let (mut server, _) = listener.accept().unwrap();
+            server.write_all(b"login: rook").unwrap();
+            pc8001.read_exact(&mut [0; 4]).unwrap();
+            // INS DEL
+            pc8001.write_all(b"\x08").unwrap();
+            server.read_exact(&mut [0]).unwrap();
+            server.write_all(b"\x08 \x08").unwrap();
+            drop(server);
+            let mut displayed = String::new();
+            pc8001.read_to_string(&mut displayed).unwrap();
+            assert_eq!("n: rook\x1D \x1D", displayed);
             drop(pc8001);
         });
     }
