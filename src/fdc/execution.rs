@@ -115,32 +115,31 @@ impl Upd765a {
         outputs.extend(vec![Output::Processor; size]);
         // Zeros fill the rest of the sector (Intel, 82077 data sheet, 1988, p. 7-51).
         outputs.extend(vec![Output::Byte(0); self.sector_size() - size]);
-        outputs.extend([Output::Crc, Output::Crc, Output::Byte(gap_byte(density))]);
+        outputs.extend([Output::Crc, Output::Crc, gap_byte(density)]);
         outputs
     }
 
-    /// Returns the bytes of a track that Format records from the index (1984, p. 6-13). An SC or a GPL of 0 stands for
-    /// 256 (Kevin Thacker, `fdctest3`, format_sc_all and format_GPL_all).
-    fn format_outputs(&self, density: Density) -> Vec<Output> {
-        let [sectors, gap3, filler] = self.parameters;
-        let sectors = if sectors == 0 { 256 } else { usize::from(sectors) };
-        let gap3 = if gap3 == 0 { 256 } else { usize::from(gap3) };
-        let gap = |count| vec![Output::Byte(gap_byte(density)); count];
-        let (gap4a, gap1, gap2) = if density == Density::Mfm { (80, 50, 22) } else { (40, 26, 11) };
-
-        let mut outputs = gap(gap4a);
+    /// Returns the bytes that Format records from the index hole to the end of the first sector (1984, p. 6-13).
+    fn track_start_outputs(&self, density: Density) -> Vec<Output> {
+        let (gap4a, gap1) = if density == Density::Mfm { (80, 50) } else { (40, 26) };
+        let mut outputs = vec![gap_byte(density); gap4a];
         outputs.extend(address_mark(density, mark::INDEX));
-        outputs.extend(gap(gap1));
-        for _ in 0..sectors {
-            outputs.extend(address_mark(density, mark::ID));
-            outputs.extend([Output::Processor; 4]);
-            outputs.extend([Output::Crc; 2]);
-            outputs.extend(gap(gap2));
-            outputs.extend(address_mark(density, mark::DATA));
-            outputs.extend(vec![Output::Byte(filler); self.sector_size()]);
-            outputs.extend([Output::Crc; 2]);
-            outputs.extend(gap(gap3));
-        }
+        outputs.extend(self.sector_outputs(density, gap1));
+        outputs
+    }
+
+    /// Returns the bytes of a sector that Format records, after the given number of bytes of a gap, up to the first
+    /// byte of the next gap (1984, p. 6-13).
+    fn sector_outputs(&self, density: Density, gap: usize) -> Vec<Output> {
+        let gap2 = if density == Density::Mfm { 22 } else { 11 };
+        let mut outputs = vec![gap_byte(density); gap];
+        outputs.extend(address_mark(density, mark::ID));
+        outputs.extend([Output::Processor; 4]);
+        outputs.extend([Output::Crc; 2]);
+        outputs.extend(vec![gap_byte(density); gap2]);
+        outputs.extend(address_mark(density, mark::DATA));
+        outputs.extend(vec![Output::Byte(self.parameters[2]); self.sector_size()]);
+        outputs.extend([Output::Crc, Output::Crc, gap_byte(density)]);
         outputs
     }
 
@@ -254,11 +253,11 @@ impl Upd765a {
                     }
                     execution.stage = match command {
                         // The IDs that the processor gives do not enter the ID register. H is the number of blocks of
-                        // 128 bytes in a sector, and R the number of sectors (Kevin Thacker, `fdctest3`,
-                        // format_sc_all, format_filler_all and format_norm_8k).
+                        // 128 bytes in a sector, and R counts the sectors up to SC, of which 0 stands for 256 (Kevin
+                        // Thacker, `fdctest3`, format_sc_all, format_filler_all and format_norm_8k).
                         Command::Format => {
-                            self.id[1] = (1 << self.id[3].min(8)) as u8;
-                            self.id[2] = self.parameters[0];
+                            self.id[1] = (self.sector_size() / 128) as u8;
+                            self.id[2] = 1;
                             Stage::Index
                         }
                         // A track read counts its sectors in R up to EOT, from 1 whatever R the command gives. An EOT
@@ -315,7 +314,7 @@ impl Upd765a {
     fn on_index(&mut self, execution: &mut Execution) {
         match execution.stage {
             Stage::Index if execution.command == Command::Format => {
-                let bytes = self.format_outputs(execution.density);
+                let bytes = self.track_start_outputs(execution.density);
                 execution.stage = Stage::Writing { bytes, done: 0 };
                 // The first byte starts at the next cell.
                 execution.cell = execution.density.byte_cells() - 1;
@@ -364,20 +363,29 @@ impl Upd765a {
     /// Records the next byte of the list from the cell under the head on, and requests the one after it from the
     /// processor in time.
     fn write_byte(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
+        let density = execution.density;
+        let is_format = execution.command == Command::Format;
         let Stage::Writing { bytes, done } = &mut execution.stage else { return };
-        let output = match bytes.get(*done) {
-            Some(&output) => output,
-            // Format fills the rest of the track until the index pulse. If its sectors go past it, they are still all
-            // written (Kevin Thacker, `fdctest3`, format_mfm_sc_all), and the command is taken to end after the last
-            // one, since this only overwrites a little of the gap at the beginning of the track (roudoudou, episode 4).
-            None if execution.command == Command::Format => {
-                if execution.index_pulses > 0 {
-                    return self.end_of_sector(execution);
-                }
-                Output::Byte(gap_byte(execution.density))
+        if *done == bytes.len() {
+            // Format records all its sectors even if they go past the index hole (Kevin Thacker, `fdctest3`,
+            // format_mfm_sc_all), unless TC ends it with an earlier one. After the last sector, it fills the track up
+            // to the index hole. If the hole came before the last ID field, this takes another revolution and erases
+            // sectors (microcode).
+            let is_last = execution.has_ended || self.id[2] == self.parameters[0];
+            if !is_format || is_last && execution.index_pulses > 0 {
+                return self.end_of_sector(execution);
             }
-            None => return self.end_of_sector(execution),
-        };
+            *done = 0;
+            *bytes = if is_last {
+                vec![gap_byte(density)]
+            } else {
+                self.id[2] = self.id[2].wrapping_add(1);
+                // The first byte of Gap 3 is already recorded. A GPL of 0 stands for 256 (Kevin Thacker, `fdctest3`,
+                // format_GPL_all).
+                self.sector_outputs(density, self.parameters[1].wrapping_sub(1).into())
+            };
+        }
+        let output = bytes[*done];
         *done += 1;
         let next = bytes.get(*done).copied();
 
@@ -389,11 +397,10 @@ impl Upd765a {
                 (value, true)
             }
             // After an overrun, the last value of the register fills the rest of the sector (microcode), as Kevin
-            // Thacker notes of a UM8272 (`fdc_write`, dd_ov_fill). After TC, zeros do (1982, p. 471), and are taken to
-            // fill the ID fields that a format still has to write.
+            // Thacker notes of a UM8272 (`fdc_write`, dd_ov_fill). After TC, zeros fill a data field (1982, p. 471).
             Output::Processor => {
                 let value = self.data;
-                if execution.has_ended {
+                if execution.has_ended && !is_format {
                     self.data = 0;
                 }
                 (value, false)
@@ -405,9 +412,11 @@ impl Upd765a {
         };
         execution.field.push(value);
         let byte = TrackByte { value, is_mark };
-        drives.write(self.unit, execution.head, execution.density, byte);
+        drives.write(self.unit, execution.head, density, byte);
 
         if next == Some(Output::Processor) {
+            // The index hole only ends a format after its last ID field.
+            execution.index_pulses = 0;
             self.request(execution);
         }
     }
@@ -726,11 +735,8 @@ impl Upd765a {
 }
 
 /// Returns the byte that fills the gaps (1984, p. 6-13).
-fn gap_byte(density: Density) -> u8 {
-    match density {
-        Density::Mfm => 0x4E,
-        Density::Fm => 0xFF,
-    }
+fn gap_byte(density: Density) -> Output {
+    Output::Byte(if density == Density::Mfm { 0x4E } else { 0xFF })
 }
 
 /// Returns the first bytes that the CRC of a field covers: the address mark, after three bytes A1 in MFM.

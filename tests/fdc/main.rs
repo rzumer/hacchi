@@ -1684,8 +1684,9 @@ fn format_result() {
 }
 
 /// Format asks for the IDs of all its sectors even if they do not fit on the track (Kevin Thacker, `fdctest3`,
-/// format_mfm_sc_all), and ends after the last one. Ten sectors of 512 bytes with a Gap 3 of 48 bytes, which are 116
-/// bytes too long, thus only overwrite the gap at the beginning of the track (roudoudou, episode 4).
+/// format_mfm_sc_all). Ten sectors of 512 bytes with a Gap 3 of 48 bytes, which are 116 bytes too long, only overwrite
+/// the gap at the beginning of the track (roudoudou, episode 4). If the last ID field comes after the index hole, the
+/// controller fills the rest of the track until it comes again (microcode).
 #[test]
 fn format_past_index() {
     let mut system = System::new();
@@ -1701,6 +1702,51 @@ fn format_past_index() {
     system.command(&[0x46, 0x00, 0, 0, 1, 2, 10, 0x2A, 0xFF]);
     assert_eq!([0xE5; 10 * 512], *system.read_execution(None));
     assert_eq!(vec![0x40, 0x80, 0x00, 0, 0, 10, 2], system.result());
+
+    // The index hole comes within the 17th of these sectors, which take 369 bytes each.
+    system.command(&[0x4D, 0x00, 1, 19, 51, 0xE5]);
+    let ids: Vec<u8> = (1..=19).flat_map(|r| [0, 0, r, 1]).collect();
+    system.write_execution(&ids, false);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 19, 1], system.result());
+    let sectors = system.drives.0[0].track(0).unwrap().sectors();
+    assert_eq!(vec![18, 19], sectors.iter().map(|sector| sector.id.r).collect::<Vec<_>>());
+}
+
+/// An SC or a GPL of 0 stands for 256 (Kevin Thacker, `fdctest3`, format_sc_all and format_GPL_all).
+#[test]
+fn format_counts_of_zero() {
+    let mut system = System::new();
+    system.ready();
+    system.command(&[0x4D, 0x00, 0, 0, 1, 0xE5]);
+    system.write_execution(&[0; 4 * 256], false);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 1, 0, 0], system.result());
+
+    system.command(&[0x4D, 0x00, 1, 2, 0, 0xE5]);
+    system.write_execution(&[0, 0, 1, 1, 0, 0, 2, 1], false);
+    assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 2, 1], system.result());
+    // The second ID address mark follows 146 bytes, the first sector, the gap and 12 zeros.
+    let mark = (146 + 318 + 256 + 12) * 16;
+    let byte = system.drives.0[0].track(0).unwrap().read(Density::Mfm, mark);
+    assert_eq!(TrackByte { value: 0xA1, is_mark: true }, byte);
+}
+
+/// TC ends a format after the sector in process. The gap after the last sector goes up to the index hole, at which the
+/// command ends (microcode).
+#[test]
+fn end_of_format() {
+    let mut system = System::new();
+    system.ready();
+    let ids: Vec<u8> = (1..=16).flat_map(|r| [0, 0, r, 1]).collect();
+    // The 16 sectors end 11 bytes before the index hole.
+    for (count, r) in [(8, 2), (64, 16)] {
+        system.command(&[0x4D, 0x00, 1, 16, 67, 0xE5]);
+        system.write_execution(&ids[..count], true);
+        system.run_until(1.0, |system| system.fdc.int());
+        assert!(system.drives.0[0].position(0).unwrap() < 5 * 16);
+        assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, r, 1], system.result());
+        let sectors = system.drives.0[0].track(0).unwrap().sectors();
+        assert_eq!(usize::from(r), sectors.len());
+    }
 }
 
 /// If the disk is removed while the controller reads or writes a sector, it goes on to its end at the same rate, as it
