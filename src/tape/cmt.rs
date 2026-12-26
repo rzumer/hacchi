@@ -67,8 +67,8 @@ impl Tape {
 
     /// Writes the tape as a CMT image, which is made of the bytes that a computer with the given circuit receives,
     /// without the tones and silences in between. Their rate is lost, as those of a CMT image are read at 600 baud.
-    /// Fewer than 8 bytes in a row at 1200 baud are not recognized, and data at 300 baud, which the PC-8001 can also
-    /// record, gives wrong bytes.
+    /// Single bytes at 1200 baud are not recognized, and data at 300 baud, which the PC-8001 can also record, gives
+    /// wrong bytes.
     pub fn to_cmt(&self, circuit: InputCircuit) -> Vec<u8> {
         let data = self.areas(circuit).into_iter().filter_map(|area| match area {
             Area::Data(bytes) | Area::FastData(bytes) => Some(bytes),

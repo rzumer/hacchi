@@ -189,9 +189,8 @@ mod tests {
         let expected = [Area::Blank(24000), Area::FastData(b"ABCDEF".to_vec())];
         let tape = Tape::from_areas(&expected);
         assert_eq!(Ok(&tape), Tape::from_t88(&example).as_ref());
-        // Its data is too short for its rate to be found, but its signal is kept.
         assert_eq!(Ok(&tape), Tape::from_t88(&tape.to_t88(InputCircuit::PC8001)).as_ref());
-        assert!(tape.to_cmt(InputCircuit::PC8001).is_empty());
+        assert_eq!(b"ABCDEF", &tape.to_cmt(InputCircuit::PC8001)[..]);
     }
 
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes.
