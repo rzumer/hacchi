@@ -190,12 +190,16 @@ impl Tape {
     ///
     /// Both rates have the same tones, so nothing but the bytes tells them apart. Those at 1200 baud soon lack a stop
     /// bit when they are read at 600 baud, and the other way around. A series of bytes is therefore at 1200 baud if it
-    /// goes on for longer at this rate. If it is too short to be sure of that, its tones are returned instead, which
-    /// describe its signal as well.
+    /// goes on for longer at this rate.
+    ///
+    /// As noise can look like a few bytes, a short series at 1200 baud is only taken for data if the signal changes as
+    /// often from each start bit to the next as the bits in between make it. In 36 recordings of real tapes, this is
+    /// the case of all but 2 of the 21,641 pairs of bytes at this rate, and of 68 of the 223,583 pairs that data at 600
+    /// baud and noise give.
     fn areas(&self, circuit: InputCircuit) -> Vec<Area> {
         const COUNTER_PERIOD: u64 = Tape::TICK / 16;
-        /// The shortest series of bytes that is taken for data at 1200 baud, as noise can look like a few bytes. The
-        /// shortest one in the images of six tapes of the PC-8801 has 9 bytes, noise aside.
+        /// The shortest series of bytes that is taken for data at 1200 baud without this check, which fails if there is
+        /// another number of stop bits.
         const MIN_FAST_BYTES: usize = 8;
 
         let mut time = 0;
@@ -212,12 +216,17 @@ impl Tape {
             InputCircuit::PC8001_MK2.clocks(2 * length)
         });
         fast.retain(|fast| {
-            // The last byte does not count, as it can be made of the end of one at 600 baud and of the tone after it.
-            let length = fast.last_start - fast.range.start;
-            overlapping(&slow, &fast.range).all(|slow| slow.range.len() < length)
+            let mut others = overlapping(&slow, &fast.range);
+            // The last byte at the wrong rate does not count, as it can be made of the end of one at the right rate and
+            // of the tone after it.
+            if fast.is_regular {
+                others.all(|slow| slow.last_start - slow.range.start < fast.range.len())
+            } else {
+                let length = fast.last_start - fast.range.start;
+                fast.bytes.len() >= MIN_FAST_BYTES && others.all(|slow| slow.range.len() < length)
+            }
         });
         slow.retain(|slow| overlapping(&fast, &slow.range).next().is_none());
-        fast.retain(|fast| fast.bytes.len() >= MIN_FAST_BYTES);
 
         let slow = slow.into_iter().map(|slow| (slow.range, Area::Data(slow.bytes)));
         let fast = fast.into_iter().map(|fast| (fast.range, Area::FastData(fast.bytes)));
@@ -273,6 +282,9 @@ struct Series {
     range: Range<usize>,
     /// The first interval of the last byte.
     last_start: usize,
+    /// Whether there are several bytes, and as many intervals from each start bit to the next as the bits in between
+    /// make.
+    is_regular: bool,
 }
 
 /// Returns the bytes that the 8251 receives, given the lengths of the intervals in periods of the counter, the number
@@ -327,10 +339,20 @@ fn receive(
                         .iter()
                         .all(|length| tone(*length).is_some()) =>
             {
+                // A 1 is made of as many intervals as it has ticks, and a 0 of half as many. The two stop bits are 1s.
+                let last = series.bytes[series.bytes.len() - 1];
+                let length = (11 + 2 + last.count_ones() as usize) * bit_ticks / 2;
+                series.is_regular = (series.is_regular || series.bytes.len() == 1)
+                    && start - series.last_start == length;
                 series.bytes.push(byte);
                 (series.last_start, series.range.end) = (start, end);
             }
-            _ => all.push(Series { bytes: vec![byte], range: start..end, last_start: start }),
+            _ => all.push(Series {
+                bytes: vec![byte],
+                range: start..end,
+                last_start: start,
+                is_regular: false,
+            }),
         }
     }
 
@@ -613,7 +635,12 @@ mod tests {
     #[test_case(InputCircuit::PC8001_MK2)]
     fn rates(circuit: InputCircuit) {
         let all: Vec<u8> = (0..=255).collect();
-        for bytes in [vec![0x00; 20], vec![0xFF; 20], vec![0x55; 20], vec![0xD3; 9], all] {
+        let long = [vec![0x00; 20], vec![0xFF; 20], vec![0x55; 20], vec![0xD3; 9], all];
+        let short = (0..=255u8).flat_map(|byte| {
+            let other = byte.wrapping_mul(29);
+            [vec![byte, other], vec![other, byte, !byte]]
+        });
+        for bytes in long.into_iter().chain(short) {
             let areas = [
                 Area::Space(400),
                 Area::Mark(100),
