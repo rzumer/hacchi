@@ -186,6 +186,8 @@ fn main() -> Result<(), EventLoopError> {
     event_loop.run_app(&mut program)?;
 
     if let Some(error) = program.error {
+        // On Linux, the dialog needs zenity, which may not be installed.
+        eprintln!("{error}");
         let dialog = rfd::MessageDialog::new().set_title(NAME).set_description(error);
         dialog.set_level(rfd::MessageLevel::Error).show();
         std::process::exit(1);
