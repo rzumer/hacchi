@@ -21,6 +21,16 @@ impl Division {
             Division::Half => 2,
         }
     }
+
+    /// Returns the half periods of φM in which the prescaler sends pulses to the master and to the slave of the
+    /// flip-flop that generates the internal clock, in a cycle of 6 that begins with bit 0.
+    fn pulses(self) -> [u8; 2] {
+        match self {
+            Division::Sixth => [0b000110, 0b100000],
+            Division::Third => [0b010010, 0b001001],
+            Division::Half => [0b010101, 0b101010],
+        }
+    }
 }
 
 /// A request that a write makes. It goes through two flip-flops on φM, so the circuit that waits for it sees it two
@@ -113,42 +123,49 @@ impl Prescaler {
 pub struct InternalClock {
     /// The half period of φM, in a cycle of 6 that only begins 3 periods after a reset does.
     phase: i8,
-    /// Whether the master of the flip-flop is ready for the next change of its slave.
+    /// The pulse of the master of the flip-flop, which is also the clock of the serial output, φS.
+    is_master_pulse: bool,
+    /// Whether the master is ready for the next change of the slave.
     is_ready: bool,
     is_high: bool,
 }
 
-/// An edge of the internal clock.
+/// What the generator of the internal clock does in half a period of φM.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Edge {
-    Rising,
-    Falling,
+pub enum Event {
+    RisingEdge,
+    FallingEdge,
+    /// φS rises again before the internal clock changes, since the division has.
+    RepeatedSerialClock,
 }
 
 impl InternalClock {
+    pub fn is_high(&self) -> bool {
+        self.is_high
+    }
+
     /// Restarts the clock when a reset begins, and returns whether this makes it fall.
     pub fn reset(&mut self) -> bool {
         std::mem::replace(self, Self { phase: -6, ..Self::default() }).is_high
     }
 
-    /// Runs half a period of φM, and returns the edge in it.
-    pub fn run_half_period(&mut self, division: Division) -> Option<Edge> {
-        // The half periods in which the master and the slave of the flip-flop change, from bit 0.
-        let (master, slave) = match division {
-            Division::Sixth => (0b000110, 0b100000),
-            Division::Third => (0b010010, 0b001001),
-            Division::Half => (0b010101, 0b101010),
-        };
+    /// Runs half a period of φM.
+    pub fn run_half_period(&mut self, division: Division) -> Option<Event> {
+        let [master, slave] = division.pulses();
         let phase = self.phase;
         self.phase = if phase == 5 { 0 } else { phase + 1 };
         let is_pulse = |pulses: u8| phase >= 0 && pulses >> phase & 1 != 0;
 
-        self.is_ready |= is_pulse(master);
+        let was_master_pulse = std::mem::replace(&mut self.is_master_pulse, is_pulse(master));
+        if self.is_master_pulse {
+            let was_ready = std::mem::replace(&mut self.is_ready, true);
+            return (was_ready && !was_master_pulse).then_some(Event::RepeatedSerialClock);
+        }
         if !(is_pulse(slave) && std::mem::take(&mut self.is_ready)) {
             return None;
         }
         self.is_high = !self.is_high;
-        Some(if self.is_high { Edge::Rising } else { Edge::Falling })
+        Some(if self.is_high { Event::RisingEdge } else { Event::FallingEdge })
     }
 }
 
