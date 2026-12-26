@@ -28,9 +28,9 @@
 //!   of the time for 525-line systems, from SMPTE RP 145.
 //! - BT.1886: ITU-R Recommendation BT.1886 (2011), which gives the response of a tube to the voltage of the signal.
 //! - Tektronix: C. DeVere, "Circuit Concepts: Cathode-Ray Tubes" (Tektronix, 1967), fig. 11-2, which gives the decay
-//!   of P31 from 10 µs to 10 s after a long excitation.
-//! - Leverenz: H. W. Leverenz, "An Introduction to Luminescence of Solids" (1950), fig. 138, which gives how the decay
-//!   of zinc sulfide phosphors steepens from 10 ms to 10 s.
+//!   of P31 after a long excitation, from 10 µs to between 0.3 and 2 s.
+//! - Leverenz: H. W. Leverenz, "An Introduction to Luminescence of Solids" (1950), fig. 138, which gives the exponent
+//!   of the decay of zinc sulfide and zinc cadmium sulfide screens from 3 ms to 10 s.
 //! - US 5,825,124: Matsushita, "Cathode-ray tube having activated green and blue phosphors" (1998), table 1, which
 //!   gives the time after which 1% of the light of the phosphors of a color tube is left, and what is left of it 8 and
 //!   16 ms after they were last struck.
@@ -39,7 +39,8 @@
 //! - Law: R. R. Law, "Contrast in Kinescopes", Proc. IRE, August 1939, pp. 511-524, which models the light that the
 //!   glass returns to the screen.
 //! - Morrell et al.: A. M. Morrell, H. B. Law, E. G. Ramberg and E. W. Herold, "Color Television Picture Tubes"
-//!   (1974), which gives the transmission of the glass and the reflectance of the screen of color tubes.
+//!   (1974), which gives the transmission of the glass, the proportions of the black matrix and the reflectance of the
+//!   screen of color tubes.
 //! - Compton: K. Compton, "CRT glass—not just sand", Information Display, November 1990, which gives the thickness
 //!   and the transmission of the glass of monochrome tubes.
 
@@ -56,7 +57,7 @@ use std::sync::{Arc, Mutex};
 
 /// The monitors that NEC sold with the PC-8001, all of which have a 12" tube (NEC, 月刊マイコン, October 1979, p. 2).
 /// The green one takes the monochrome video output, which is composite, and the color ones take the color output,
-/// which is separate digital RGB, and nothing else (NEC's product database).
+/// which is separate digital RGB, and nothing else (product database).
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub enum Model {
     /// The green monitor.
@@ -94,9 +95,9 @@ impl std::fmt::Display for Model {
 /// and nothing is left after [`Afterglow::END`].
 ///
 /// The fraction is relative to the light of a phosphor that the beam keeps striking, which is what the eye sees of it.
-/// US 5,825,124 gives its afterglow relative to the peak of the light after an excitation, which is longer than that
-/// of a point of a raster ("at most 0.5% of the maximum afterglow intensity peak"), and is taken as an upper bound of
-/// that fraction.
+/// US 5,825,124 gives its afterglow relative to the peak of the light after an excitation whose length it does not
+/// give, but which only takes about 0.2 ms to bring the light to that peak (fig. 1). A longer excitation leaves more
+/// light, as that of P31 does (see [`Phosphor::p31`]), so the actual fraction may be larger than that of the patent.
 #[derive(Clone, Copy)]
 struct Afterglow {
     level: f32,
@@ -114,13 +115,14 @@ struct Afterglow {
 impl Afterglow {
     /// The exponent of the power law of zinc sulfides beyond the last time that US 5,825,124 gives, 16 ms. The
     /// exponents that are fitted to its times, 0.66 and 0.85, would leave light without end, since the light that a
-    /// power law leaves over time only converges for exponents above 1. The phosphors that Leverenz gives decay with
-    /// exponents of 0.85 to 1.2 from 10 ms to 1 s (fig. 138), the end of the curve of P31 with an exponent of about 1
+    /// power law leaves over time only converges for exponents above 1. The screens that Leverenz gives decay with
+    /// exponents of 0.8 to 1.25 from 10 ms to 1 s (fig. 138), the end of the curve of P31 with an exponent of about 1
     /// (RCA, p. 16), and Groner et al. find about 1.3 for P31 ("On the Confounding Effects of Phosphor Persistence in
     /// Oscilloscopic Displays", Vision Research 33, 1993, p. 917). The curves of P31 that Tektronix gives decay with an
-    /// exponent of about 1.2 from 8 ms to 100 ms. That exponent, the upper end of the range of Leverenz, is taken.
+    /// exponent of about 1.2 from 8 ms to 100 ms, which is taken for all of them.
     const TAIL_EXPONENT: f32 = 1.2;
-    /// The time after which nothing is left of the light of a phosphor, in seconds, which no source measures beyond.
+    /// The time after which nothing is left of the light of a phosphor, in seconds. Less than 0.005% of it is left by
+    /// then, a seventh of the first step above black of sRGB with 8 bits per channel.
     const END: f32 = 1.0;
 
     /// Returns the afterglow of a phosphor that decays by a power law, from the fraction of its light that is left at
@@ -174,11 +176,11 @@ struct Phosphor {
 
 impl Phosphor {
     /// Returns the phosphors of a color tube, which make up P22 in red, green and blue. No document gives those of
-    /// NEC's monitors. Their colors are those of SMPTE RP 145 (BT.601), which are close to those of the tubes of the
-    /// time. Their afterglow is that of the phosphors of US 5,825,124, which are Y2O2S:Eu in red, ZnS:Cu,Al in green
-    /// and ZnS:Ag in blue. The red one leaves 1% of its light after 1.9 ms, 0.25% after 8 ms and nothing after 16 ms.
-    /// An exponential decay through the first two leaves 0.04% then. The others are compounds of zinc sulfide, which
-    /// decay by a power law (RCA, p. 13).
+    /// NEC's monitors. Their colors are those of SMPTE RP 145 (BT.601), which are close to those of data tubes such as
+    /// the M34EAQ00X (Philips, "Electron Tubes", book T8, 1986, p. 752). Their afterglow is that of the phosphors of
+    /// US 5,825,124, which are Y2O2S:Eu in red, ZnS:Cu,Al in green and ZnS:Ag in blue. The red one leaves 1% of its
+    /// light after 1.9 ms, 0.25% after 8 ms and nothing after 16 ms. An exponential decay through the first two leaves
+    /// 0.04% then. The others are compounds of zinc sulfide, which decay by a power law (RCA, p. 13).
     fn p22() -> [Self; 3] {
         [
             Self {
@@ -199,12 +201,12 @@ impl Phosphor {
     /// Returns the green phosphor P31, that of the PC-8041 (JB-1201M). It is ZnS:Cu, and its color is that of RCA
     /// (p. 7).
     ///
-    /// RCA only gives the time it takes to fall to 10% after a short excitation, 38 µs. Tektronix gives its decay after
-    /// a pulse of 5 ms, which brings it to about its steady light, as it rises to 90% of it in about 500 µs. This is
-    /// what is left of a phosphor that the beam stops striking. Read from the figure, it is about 1.3% after 8 ms for a
-    /// current of 0.1 µA/cm² and about 0.7% for 10 µA/cm², relative to the light after 10 µs, and it then decays by a
-    /// power law whose exponent is about 1.2 up to 100 ms for both. The density of the current of the tube of the
-    /// PC-8041 is not known, and 0.9% is taken between them.
+    /// RCA only gives its decay for 600 µs, after an excitation whose length it does not give (p. 16). Tektronix gives
+    /// it for 0.3 s or more after a pulse of 5 ms, which brings it to about its steady light, as it rises to 90% of it
+    /// in about 500 µs. This is what is left of a phosphor that the beam stops striking. Read from the figure, it is
+    /// about 1.3% after 8 ms for a current of 0.1 µA/cm² and about 0.7% for 10 µA/cm², relative to the light after
+    /// 10 µs, and it then decays by a power law whose exponent is about 1.2 up to 100 ms for both. The density of the
+    /// current of the tube of the PC-8041 is not known, and 0.9% is taken between them.
     fn p31() -> Self {
         Self {
             chromaticity: [0.245, 0.523],
@@ -229,7 +231,9 @@ impl Spot {
 
     /// Returns the spot of a monitor that NEC says can display a number of dots across a width in millimeters. No
     /// document gives the size of the spot, so it is taken to be as wide as one of these dots at half of its peak,
-    /// which makes dots that are next to each other just distinct.
+    /// which makes dots that are next to each other just distinct. NEC also gives a resolution of 800 lines at the
+    /// center of the screen of the PC-8041 (JB-1201M), which agrees with this spot: the light between lines of that
+    /// pitch is only 4% lower than on them.
     fn from_resolution(width: f32, dots: f32) -> Self {
         let full_width_at_half_maximum = 2.0 * (2.0 * 2f32.ln()).sqrt();
         Self { sigma: width / dots / full_width_at_half_maximum }
@@ -241,7 +245,8 @@ impl Spot {
 enum MaskKind {
     /// Round holes in front of dots of phosphor, which are arranged in triangles of red, green and blue on rows.
     Dots = 1,
-    /// Slots in front of vertical stripes of phosphor, which are offset by half a slot from one triad to the next.
+    /// Slots in front of vertical stripes of phosphor. The slots of a triad are offset vertically from those of the
+    /// next one by half of the distance between two slots.
     Slots = 2,
 }
 
@@ -255,19 +260,23 @@ struct Mask {
 }
 
 impl Mask {
-    /// The radius of the dots of phosphor, and the width of the stripes, as a fraction of the space between them and
-    /// the next ones. The tubes of the monitors have a black matrix, which fills the rest. No document gives its
-    /// proportions, which are chosen.
+    /// The diameter of the dots of phosphor, and the width of the stripes, as a fraction of the distance between the
+    /// centers of two neighbors. A black matrix fills the rest. That of NEC's tubes is of the negative type
+    /// (JC-1203DHE, p. 5, and NEC, 月刊ASCII, October 1980, p. 23), a typical example of which has dots of 0.36 mm at
+    /// 0.46 mm from each other, or 0.78 (Morrell et al., fig. 5.43). The stripes are given the same proportion, which
+    /// no document gives.
     const FILL: f32 = 0.8;
-    /// The height of a slot, as a fraction of the pitch. The bridge that separates it from the next one takes the
-    /// rest. No document gives it either.
+    /// The height of a slot, as a fraction of the distance between the tops of two slots, which is taken to be the
+    /// pitch of the triads. The bridge between them takes the rest. No document gives either for these tubes. Morrell
+    /// et al. only say that the bridges are short next to the slots (p. 38).
     const SLOT_HEIGHT: f32 = 0.9;
     /// The diameter of the beams in the deflection plane, as a fraction of the distance between them. A stripe is as
     /// wide as that distance magnified by q/p, the ratio of the distances from the mask to the screen and to the
-    /// deflection plane, and the beam spreads the shadow of an edge of the mask over its diameter times q/p
-    /// (Morrell et al., eq. 4.35), so its penumbra is this fraction of the width of a stripe. Guns side by side fill a
-    /// neck three times as wide as the distance between them (p. 38), so they are as wide as it, and their beams are
-    /// typically 0.3 times as wide as the guns (p. 36). No document gives it for the tubes of the monitors.
+    /// deflection plane, and the beam spreads the shadow of an edge of the mask over its diameter times q/p (Morrell et
+    /// al., eq. 4.35), so its penumbra is this fraction of the width of a stripe. Guns side by side, as NEC's are
+    /// (月刊ASCII, October 1980, p. 23), fill a neck three times as wide as the distance between them (p. 38), so they
+    /// are as wide as it, and their beams are typically 0.3 times as wide as the guns (p. 36). No document gives it for
+    /// the tubes of the monitors.
     const BEAM: f32 = 0.3;
 
     /// Returns the fraction of the screen that the phosphors of each color cover.
@@ -298,9 +307,9 @@ impl Mask {
 /// it returns, the phosphors that touch the glass take it in and send part of it back, and the rest is reflected again,
 /// further away (eqs. 13-15). The glass absorbs light along its path.
 ///
-/// Law leaves the light that is reflected within the critical angle out of these equations, and only estimates its effect
-/// on contrast (p. 520). It is included here with Fresnel's equations, as it is all of the halation that is nearer than
-/// the first ring.
+/// Law leaves the light that is reflected within the critical angle out of these equations, and only estimates its
+/// effect on contrast (p. 520). It is included here with Fresnel's equations, as it is all of the halation that is
+/// nearer than the first ring.
 #[derive(Clone, Copy, PartialEq)]
 struct Faceplate {
     /// The thickness of the glass at the center of the screen, in millimeters. Compton gives 8.3 mm for the standard
@@ -319,8 +328,9 @@ impl Faceplate {
     /// The index of refraction of the glass, which Law takes to be "in the neighborhood of 1.5" for the glasses
     /// commonly available (p. 519).
     const INDEX: f32 = 1.5;
-    /// The fraction of the glass that the phosphors touch, which Law gives for the screens of his time (p. 519). No
-    /// document gives that of later ones.
+    /// The fraction of the glass that the phosphors touch. Law gives 30% for the usual screens of 1939, on which the
+    /// phosphors were sprayed, and 20% for those on which they settled from a liquid (p. 523). No document gives that
+    /// of later ones.
     const CONTACT: f32 = 0.3;
     /// The fraction of the light that the surface of the glass reflects when it comes from all directions in the
     /// vacuum, which is the mean of [`Self::surface_reflectance`] for them.
@@ -330,10 +340,10 @@ impl Faceplate {
     /// The distance from a point of the screen within which the light that it returns is counted, in millimeters,
     /// which covers 98% of that of the color tubes.
     const REACH: f32 = 128.0;
-    /// The size of the cells over which the light of the screen is averaged to draw halation, in millimeters. Around the
-    /// function keys of N-BASIC, the halation is within 6% of that of cells of 1 mm on 90% of the area with the color
-    /// tubes, and within 15% with the green one, whose halation is fainter. Smaller cells take much longer to draw, as
-    /// each one adds up the light of all the others.
+    /// The size of the cells over which the light of the screen is averaged to draw halation, in millimeters. On the
+    /// screen that N-BASIC starts with, where the halation is brighter than a thousandth of white, it is within 6% of
+    /// that of cells of 1 mm on 90% of the area. Smaller cells take much longer to draw, as each one adds up the light
+    /// of all the others.
     const CELL: f32 = 4.0;
 
     /// Returns the faceplate of a tube whose glass transmits the given fraction of light, behind which the phosphors
@@ -381,8 +391,8 @@ impl Faceplate {
                 let tangent = distance / m;
                 let secant = (1.0 + tangent * tangent).sqrt();
                 let front = Self::surface_reflectance(tangent);
-                // Where the phosphors do not touch the glass, its back surface reflects light as well. The rest of the
-                // light goes from the glass to the phosphors, and as much of it from the phosphors to the glass.
+                // Where the phosphors do not touch the glass, its back surface reflects light as well. The light
+                // crosses that surface twice, from the phosphors to the glass and back, and loses that part each time.
                 let back = (1.0 - Self::CONTACT) * front;
                 (1.0 - back).powi(2)
                     * front.powi(order)
@@ -394,8 +404,8 @@ impl Faceplate {
         rings * self.reflectance / emitted
     }
 
-    /// Returns the light that each cell of a grid sends back to the viewer at the cell at the center of the grid,
-    /// relative to its own light, row by row, and the number of cells on each side of the center.
+    /// Returns the halation at the center of a grid of cells for the light of each cell, relative to that light, row by
+    /// row, and the number of cells on each side of the center.
     fn kernel(&self, cell: [f32; 2]) -> (Vec<f32>, [usize; 2]) {
         const SUBDIVISIONS: usize = 8;
         let radius = cell.map(|size| (Self::REACH / size).ceil() as usize);
@@ -447,12 +457,13 @@ impl Tube {
     /// The radius of the faceplate, which is a sphere, in millimeters. No document gives that of NEC's monitors. The
     /// standard one at the time was about 1.63 times the diagonal of the tube (US 4,887,001), which is 12".
     const RADIUS: f32 = 1.63 * 12.0 * 25.4;
-    /// The exponent of the power law that turns the voltage of a gun into the light of the phosphors. BT.1886 gives
-    /// 2.4 as a satisfactory match to the tubes that it replaces.
+    /// The exponent of the power law that turns the voltage of a gun into the light of the phosphors. BT.1886 gives 2.4
+    /// as a satisfactory match to the tubes that it replaces. This agrees with the only point of that curve that NEC
+    /// gives, about 50% of the brightness for 75% of the swing of the signal (JC-1203DHE, p. 9).
     const GAMMA: f32 = 2.4;
-    /// The fraction of the light that the glass of the color tubes transmits. Tubes with a black matrix had evolved to
-    /// about 85% by 1973, "the highest value it is practical to get without objectionable tint" (Morrell et al., p.
-    /// 121). That of NEC's monitors is not known, and they have no filter (NEC's product database).
+    /// The fraction of the light that the glass of the color tubes transmits. This is that of the JC-1203DHE (p. 5),
+    /// which Morrell et al. also give for tubes with a black matrix of the same type (p. 121). The PC-8042 and the
+    /// PC-8043 have no filter in front of the glass (product database).
     const COLOR_TRANSMISSION: f32 = 0.85;
 
     /// The PC-8041, NEC's green monitor, which takes the monochrome output. NEC gives an area of 210x150 mm (product
@@ -460,7 +471,8 @@ impl Tube {
     /// by 14.61 ms of the signal, or 687 dots by 233 lines. A single gun lights all of its phosphor. The glass of 12"
     /// monochrome tubes was tinted, as that of the M31-330 of Philips, a tube of 90° for data displays with the same
     /// phosphor, which transmits about 50% of the light ("Monitor tubes M31-330 series", March 1978, p. 2), and as
-    /// Compton's standard tint, which transmits 42% through 10.16 mm, or 49% through 8.3 mm.
+    /// Compton's standard tint, which transmits 42% through 10.16 mm, or 49% through 8.3 mm. The PC-8041 does not have
+    /// the green filter of the SD426 (product database).
     fn pc8041() -> Self {
         Self {
             dot: [210.0 / 640.0, 150.0 / 200.0],
@@ -532,7 +544,8 @@ impl Tube {
                 time: padded(|afterglow| afterglow.time),
                 exponent: padded(|afterglow| afterglow.exponent),
                 rate: padded(|afterglow| afterglow.time_constant.recip()),
-                // The shaders take the largest number of single precision for a knee that is infinite.
+                // Shaders may assume that no value is infinite (WGSL, 15.7.2), so they get the largest number of
+                // single precision instead.
                 knee: padded(|afterglow| afterglow.knee.min(f32::MAX)),
                 tail: values(|afterglow| afterglow.tail_exponent),
                 end: Afterglow::END,
@@ -617,7 +630,8 @@ impl Tube {
 /// The distance from the eye of the viewer to the screen, in millimeters. DIN 66234 asks for a distance that can be set
 /// between 450 and 600 mm, and sizes characters for 500 mm, as their smallest height of 18 minutes of arc is 2.6 mm (H.
 /// Koch, "German standards for display work stations", Displays, July 1984, pp. 132-133). ISO 9241-3 (1992) asks for
-/// 400 mm at least.
+/// 400 mm at least. A study of work with a PC-8001 and a green monitor of NEC also has 500 mm (産業医学 26, 1984,
+/// p. 297).
 const VIEWING_DISTANCE: f32 = 500.0;
 
 /// Returns the distances from the center of the plane that touches the faceplate at which the edges of the picture

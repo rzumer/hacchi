@@ -130,7 +130,7 @@ fn slot_light(low: f32, high: f32, offset: f32) -> f32 {
 }
 
 // Returns how much of the area of a pixel on the glass, around a position, the slots of each color light. The stripes
-// of a triad are red, green and blue from the left. The slots of a triad are offset by half a slot from those of the
+// of a triad are red, green and blue from the left. The slots of a triad are offset by half a pitch from those of the
 // next one. The stripes are continuous, and only the shadows of the bridges between the slots cut them (Morrell et
 // al., fig. 4.10), so the area is that of their overlaps with the pixel across, times the light of the slots down,
 // which has no steps where their edges cross it.
@@ -239,7 +239,7 @@ fn smooth_halation(position: vec2f) -> vec3f {
             + g1.x * textureSampleLevel(u_halation, u_linear, vec2f(h1.x, h1.y), 0.0).rgb);
 }
 
-// Returns the light of a pixel, in the linear sRGB space. The colors that sRGB does not have have negative components.
+// Returns the light of a pixel, in the linear sRGB space. Colors outside of the gamut of sRGB have negative components.
 fn screen_light(fragment: vec4f) -> vec3f {
     let on_glass = glass(((fragment.xy - u.origin) / u.size - 0.5) * 2.0 * u.edges);
     // The position in the picture, as fractions of its size, and in dots and lines.

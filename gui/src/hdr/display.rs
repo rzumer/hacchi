@@ -46,8 +46,8 @@ mod windows {
         DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: kind, size, adapterId: adapter, id }
     }
 
-    /// Returns the luminance of white in SDR windows on the display of a window, in cd/m², if that display is in HDR. The
-    /// user can change it in the settings of Windows.
+    /// Returns the luminance of white in SDR windows on the display of a window, in cd/m², if that display is in HDR.
+    /// The user can change it in the settings of Windows.
     pub fn sdr_white(window: &Window) -> Option<f32> {
         let name = window.current_monitor()?.name()?;
         let (mut path_count, mut mode_count) = (0, 0);

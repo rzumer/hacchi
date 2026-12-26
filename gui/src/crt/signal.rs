@@ -19,7 +19,8 @@ const DOT_FREQUENCY: f32 = 4.0 * 315e6 / 88.0;
 
 /// The video amplifiers of a monitor, whose response is taken to be that of a second-order system, which rises past
 /// the level of a step and rings around it before it settles. The 1084P overshoots by 5% at most, which is taken for
-/// the amplifiers of all of these monitors, and gives the damping ratio of the system.
+/// the amplifiers of all of these monitors, and gives the damping ratio of the system. This is close to the 4.3% of the
+/// system with the flattest response.
 #[derive(Clone, Copy)]
 pub struct Amplifier {
     /// The bandwidth of the amplifiers at -3 dB, in Hz.
@@ -30,8 +31,9 @@ impl Amplifier {
     /// The amplifier of the PC-8041, whose response is within 3 dB up to 20 MHz (JB-1201M, see [`super`]).
     pub const PC8041: Self = Self { bandwidth: 20e6 };
     /// The amplifiers of the PC-8042 and of the PC-8043. NEC does not give their bandwidth, which is taken to be that
-    /// of the RGB amplifiers of the 1084P, a later monitor whose models display 640 dots across like the PC-8043, or
-    /// fewer like the PC-8042: 15 MHz and 8 MHz at least.
+    /// of the RGB amplifiers of the 1084P, a later monitor that was made with several tubes. It is 15 MHz at least with
+    /// the finest one, which displays 690 dots across, about as many as the PC-8043, and 8 MHz at least with the
+    /// others, which display 390 to 690 dots.
     pub const PC8042: Self = Self { bandwidth: 8e6 };
     pub const PC8043: Self = Self { bandwidth: 15e6 };
 
