@@ -36,6 +36,10 @@
 //! sectors shows the address marks and CRCs of three such sectors, which are those of deleted data. Any value but 0 is
 //! taken for one, as in MAME.
 //!
+//! In some images, sectors with the status A0 or F0 have a size of 0, but 128 << N bytes follow all the same, or 256 if
+//! N is over 7. These bytes are skipped if the next header only follows after them. It is recognized by the number of
+//! sectors, which is the same in all headers of a track, and by its status, which always ends in 0.
+//!
 //! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
 //! Files that hold several disks one after the other are read up to the first one.
 //!
@@ -109,10 +113,21 @@ fn track_sectors(image: &[u8]) -> Result<Vec<Vec<&[u8]>>, Error> {
         let mut sectors = Vec::new();
         if offset != 0 && offset < image.len() {
             let mut start = offset;
-            for _ in 0..u16_at(image, offset + 4)? {
+            let count = u16_at(image, offset + 4)?;
+            let is_header = |start| {
+                u16_at(image, start + 4) == Ok(count)
+                    && image.get(start + 8).is_some_and(|status| status & 0x0F == 0)
+            };
+            for _ in 0..count {
                 let end = start + SECTOR_HEADER_SIZE + u16_at(image, start + 0x0E)?;
-                sectors.push(image.get(start..end).ok_or(Error::Truncated)?);
-                start = end;
+                let sector = image.get(start..end).ok_or(Error::Truncated)?;
+                sectors.push(sector);
+                let unread = if sector[3] < 8 { 128 << sector[3] } else { 256 };
+                let has_unread = sector.len() == SECTOR_HEADER_SIZE
+                    && matches!(sector[8], status::ID_CRC_ERROR | status::NO_DATA)
+                    && !is_header(end)
+                    && is_header(end + unread);
+                start = if has_unread { end + unread } else { end };
             }
         }
         Ok(sectors)
