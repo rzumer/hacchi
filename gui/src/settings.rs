@@ -76,10 +76,14 @@ impl Settings {
         ron::from_str(&contents).unwrap_or_default()
     }
 
-    /// Writes the settings in a file. Returns a message for the user if it fails.
+    /// Writes the settings in a file, unless it already holds them. Returns a message for the user if it fails.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let contents = ron::ser::to_string_pretty(self, Default::default());
-        files::write(path, contents.map_err(|error| files::unusable(path, error))?.as_bytes())
+        let contents = contents.map_err(|error| files::unusable(path, error))?;
+        if std::fs::read_to_string(path).is_ok_and(|saved| saved == contents) {
+            return Ok(());
+        }
+        files::write(path, contents.as_bytes())
     }
 }
 
@@ -187,12 +191,13 @@ mod tests {
     use crate::machine::PrinterPort;
 
     /// The settings are the same once saved and read again, and the default ones without a file or with an invalid one.
+    /// They are only written if they have changed.
     #[test]
     fn saved_settings() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.ron");
         assert_eq!(None, Settings::load(&path).renderer);
-        let settings = Settings {
+        let mut settings = Settings {
             window_sizes: [
                 (SecondaryWindow::Settings, Vec2::new(560.0, 420.5)),
                 (SecondaryWindow::Printer(PrinterPort::DiskUnit), Vec2::new(300.0, 400.0)),
@@ -210,6 +215,16 @@ mod tests {
         assert_eq!((1.25, Some(Backend::Dx12)), (loaded.zoom, loaded.renderer));
         assert_eq!(settings.rom_images, loaded.rom_images);
         assert_eq!(settings.key_bindings, loaded.key_bindings);
+
+        // Only an attempt to write a read-only file fails.
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        assert_eq!(Ok(()), settings.save(&path));
+        settings.zoom = 1.5;
+        assert!(settings.save(&path).is_err());
+        std::fs::set_permissions(&path, writable).unwrap();
 
         std::fs::write(&path, "(zoom: 2.0").unwrap();
         assert_eq!(1.0, Settings::load(&path).zoom);
