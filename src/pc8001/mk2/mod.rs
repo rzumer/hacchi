@@ -185,8 +185,7 @@ pub(super) struct Mk2 {
     pub expansion_rom: Vec<u8>,
     lower_ram: Vec<u8>,
     pub graphics: Graphics,
-    /// The last values written to ports 31, E2 and E6.
-    mode: u8,
+    /// The last values written to ports E2 and E6.
     lower_ram_access: u8,
     interrupt_mask: u8,
     is_graphics_ram_selected: bool,
@@ -211,7 +210,6 @@ impl Mk2 {
             expansion_rom: Vec::new(),
             lower_ram: vec![0; LOWER_RAM_SIZE],
             graphics: Graphics::default(),
-            mode: 0,
             lower_ram_access: lower_ram::WRITE,
             interrupt_mask: 0,
             is_graphics_ram_selected: false,
@@ -227,10 +225,7 @@ impl Mk2 {
     /// Writes to an I/O port.
     pub fn write_port(&mut self, address: u8, data: u8) {
         match address {
-            port::MODE => {
-                self.mode = data;
-                self.graphics.set_mode(data);
-            }
+            port::MODE => self.graphics.mode = data,
             port::GRAPHICS_RAM => self.is_graphics_ram_selected = true,
             port::MAIN_RAM => self.is_graphics_ram_selected = false,
             port::LOWER_RAM => self.lower_ram_access = data,
@@ -250,10 +245,11 @@ impl Mk2 {
             if self.ram_cards.is_rom_killed() {
                 return Some(FLOATING_BUS);
             }
-            if self.lower_ram_access & lower_ram::READ != 0 || self.mode & mode::LOWER_RAM != 0 {
+            let mode = self.graphics.mode;
+            if self.lower_ram_access & lower_ram::READ != 0 || mode & mode::LOWER_RAM != 0 {
                 return Some(self.lower_ram[offset]);
             }
-            if address >= EXPANSION_ROM && self.mode & mode::N80_BASIC_ROM == 0 {
+            if address >= EXPANSION_ROM && mode & mode::N80_BASIC_ROM == 0 {
                 let offset = usize::from(address - EXPANSION_ROM);
                 return Some(self.expansion_rom.get(offset).copied().unwrap_or(FLOATING_BUS));
             }
@@ -271,8 +267,8 @@ impl Mk2 {
     pub fn write(&mut self, address: u16, value: u8) -> bool {
         let offset = usize::from(address);
         if offset < LOWER_RAM_SIZE {
-            let is_writable =
-                self.lower_ram_access & lower_ram::WRITE != 0 || self.mode & mode::LOWER_RAM != 0;
+            let is_writable = self.lower_ram_access & lower_ram::WRITE != 0
+                || self.graphics.mode & mode::LOWER_RAM != 0;
             if is_writable && !self.ram_cards.is_rom_killed() {
                 self.lower_ram[offset] = value;
             }
@@ -298,8 +294,7 @@ impl Mk2 {
         rxrdy: bool,
     ) -> BusInputs {
         if bus.reset {
-            self.mode = 0;
-            self.graphics.set_mode(0);
+            self.graphics.mode = 0;
             self.lower_ram_access = lower_ram::WRITE;
             self.interrupt_mask = 0;
             self.is_graphics_ram_selected = false;

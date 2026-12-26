@@ -74,8 +74,8 @@ const CYAN: u8 = 0b101;
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Graphics {
     pub ram: Vec<u8>,
-    /// The value of port 31.
-    mode: u8,
+    /// The value of port 31, whose two lower bits belong to the memory map (see the parent module).
+    pub mode: u8,
     /// The address of the next byte to display.
     address: u16,
     /// The byte on the screen, or `None` during the retraces.
@@ -91,11 +91,6 @@ impl Default for Graphics {
 }
 
 impl Graphics {
-    /// Sets the mode and the selected color, given the value of port 31.
-    pub fn set_mode(&mut self, mode: u8) {
-        self.mode = mode;
-    }
-
     /// Returns whether graphics are displayed or about to be, which stops the CPU while the graphics RAM is selected.
     pub fn is_using_ram(&self) -> bool {
         let is_reserved = self.byte.is_some() || self.retrace_characters > CPU_CHARACTERS;
