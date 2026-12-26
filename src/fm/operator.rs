@@ -25,6 +25,10 @@ static EXPONENTIAL: LazyLock<[u16; 256]> = LazyLock::new(|| {
 /// Returns the output of an operator, of 14 bits with its sign, for a phase of 10 bits and for a level of 10 bits, in
 /// steps of 0.09375 dB.
 pub fn output(phase: u16, level: u16) -> i32 {
+    // The output is then 0 at every phase.
+    if level == 0x3FF {
+        return 0;
+    }
     let quarter = if phase & 1 << 8 != 0 { !phase } else { phase } & 0xFF;
     let attenuation = (SINE[usize::from(quarter)] + 4 * level).min(0xFFF);
     let mantissa = 1 << 10 | EXPONENTIAL[usize::from(attenuation & 0xFF)];
