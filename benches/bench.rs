@@ -9,7 +9,8 @@ use criterion::{Criterion, Throughput};
 use dez80::register::RegisterPairType;
 use hacchi::disk_unit::{self, Model, Pc8031};
 use hacchi::pc8001::{
-    Configuration, Expansion, Pc8001, CHARACTER_ROM_SIZE, PC8012_SLOTS, ROM_SIZE,
+    self, Configuration, Expansion, Mk2Configuration, Pc8001, CHARACTER_ROM_SIZE, PC8012_SLOTS,
+    ROM_SIZE,
 };
 use hacchi::tape::{Mode, Recorder, Tape};
 use std::time::Duration;
@@ -119,8 +120,8 @@ fn rom<const SIZE: usize>(contents: impl IntoIterator<Item = u8>) -> [u8; SIZE] 
     rom
 }
 
-/// Returns a PC-8001 that displays 80x25 characters and runs the given loop.
-fn create_pc8001(expansion: Option<Expansion>, main_loop: &[u8]) -> Pc8001 {
+/// Returns a machine that displays 80x25 characters and runs the given loop.
+fn create_pc8001(configuration: impl Into<pc8001::Model>, main_loop: &[u8]) -> Pc8001 {
     #[rustfmt::skip]
     const DISPLAY: [(u8, u8); 15] = [
         (0x51, 0x00), (0x50, 0xCE), (0x50, 0x98), (0x50, 0x67), (0x50, 0xDE), (0x50, 0x13), (0x51, 0x43),
@@ -134,7 +135,7 @@ fn create_pc8001(expansion: Option<Expansion>, main_loop: &[u8]) -> Pc8001 {
     let mut machine = Pc8001::with_configuration(
         [Some(&rom), None, None, None],
         &[0; CHARACTER_ROM_SIZE],
-        Configuration { expansion, ..Configuration::default() },
+        configuration,
     );
     for _ in 0..3 {
         machine.run_frame();
@@ -143,13 +144,17 @@ fn create_pc8001(expansion: Option<Expansion>, main_loop: &[u8]) -> Pc8001 {
 }
 
 /// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and runs a loop, alone and with
-/// each expansion unit. The CPU has to run at 4 MHz for the machine to keep up with real time.
+/// each expansion unit, and the PC-8001mkII with and without graphics. The CPU has to run at 4 MHz for the machine to
+/// keep up with real time.
 ///
-/// The loop reads and writes memory, except in the last benchmark, where it reads the port of the disk unit all the time,
-/// as it does during a transfer.
+/// The loop reads and writes memory, except in the benchmark that reads the port of the disk unit all the time, as
+/// during a transfer.
 fn bench_pc8001(c: &mut Criterion) {
     // LD HL, 0xC000; LD A, (HL); LD (HL), A; INC L; JR -5
     const MEMORY_LOOP: &[u8] = &[0x21, 0x00, 0xC0, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
+    // LD A, 0x0C; OUT (0x31), A, which displays the graphics, then the same loop
+    const GRAPHICS_LOOP: &[u8] =
+        &[0x3E, 0x0C, 0xD3, 0x31, 0x21, 0x00, 0xC0, 0x7E, 0x77, 0x2C, 0x18, 0xFB];
     // IN A, (0xFE); JR -4
     const PORT_LOOP: &[u8] = &[0xDB, 0xFE, 0x18, 0xFC];
     // LD HL, 0x4000; LD A, (HL); LD (HL), A; INC L; JR -5
@@ -157,18 +162,23 @@ fn bench_pc8001(c: &mut Criterion) {
 
     let pc8011 = Expansion::Pc8011 { reset_mode: Default::default(), memory_packs: 2 };
     let pc8012 = Expansion::Pc8012 { ram_cards: [None; PC8012_SLOTS] };
+    let with_expansion =
+        |expansion| Configuration { expansion: Some(expansion), ..Configuration::default() }.into();
+    let mk2 = pc8001::Model::from(Mk2Configuration::default());
     let machines = [
-        ("Frame", None, false, MEMORY_LOOP),
-        ("Frame with a PC-8033", Some(Expansion::Pc8033), false, MEMORY_LOOP),
-        ("Frame with a PC-8011", Some(pc8011), false, MEMORY_LOOP),
-        ("Frame with a PC-8012", Some(pc8012), false, MEMORY_LOOP),
-        ("Frame with a disk unit", Some(Expansion::Pc8033), true, MEMORY_LOOP),
-        ("Frame that polls a disk unit", Some(Expansion::Pc8033), true, PORT_LOOP),
+        ("Frame", Configuration::default().into(), false, MEMORY_LOOP),
+        ("Frame with a PC-8033", with_expansion(Expansion::Pc8033), false, MEMORY_LOOP),
+        ("Frame with a PC-8011", with_expansion(pc8011), false, MEMORY_LOOP),
+        ("Frame with a PC-8012", with_expansion(pc8012), false, MEMORY_LOOP),
+        ("Frame with a disk unit", with_expansion(Expansion::Pc8033), true, MEMORY_LOOP),
+        ("Frame that polls a disk unit", with_expansion(Expansion::Pc8033), true, PORT_LOOP),
+        ("Frame of a PC-8001mkII", mk2, false, MEMORY_LOOP),
+        ("Frame of a PC-8001mkII with graphics", mk2, false, GRAPHICS_LOOP),
     ];
 
     let mut group = c.benchmark_group("PC-8001");
-    for (name, expansion, has_disk_unit, main_loop) in machines {
-        let mut machine = create_pc8001(expansion, main_loop);
+    for (name, model, has_disk_unit, main_loop) in machines {
+        let mut machine = create_pc8001(model, main_loop);
         if has_disk_unit {
             let firmware: [u8; disk_unit::ROM_SIZE] = rom(DISK_UNIT_LOOP);
             let unit = Pc8031::new(&firmware, Model::Pc8031_2W, false);
@@ -187,7 +197,7 @@ fn bench_tape(c: &mut Criterion) {
     // LD A, 0x0B; OUT (0x30), A, which lets the motor of the recorder run; JR -2
     const LOOP: &[u8] = &[0x3E, 0x0B, 0xD3, 0x30, 0x18, 0xFE];
 
-    let mut machine = create_pc8001(None, LOOP);
+    let mut machine = create_pc8001(Configuration::default(), LOOP);
     // Two minutes of a tone of 2400 Hz, which is more than the benchmark plays.
     let mut recorder =
         Recorder::new(Tape::from_intervals(vec![(Tape::RATE / 4800).into(); 2 * 60 * 4800]));
