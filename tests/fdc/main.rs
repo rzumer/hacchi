@@ -928,6 +928,23 @@ fn damaged_sectors() {
     }
 }
 
+/// Read ID reports ND and the last ID field if all of them have a CRC error (microcode). MA means that a command has
+/// found no ID address mark at all, so that one that goes on with an unformatted side 1 ends with ND (microcode).
+#[test]
+fn id_fields_not_found() {
+    let sectors = [3, 4].map(|r| Sector { has_id_error: true, ..sector(r, 1) });
+    let mut system = System::with_track(&sectors);
+    system.command(&[0x4A, 0x00]);
+    assert_eq!(vec![0x40, 0x04, 0x00, 0, 0, 4, 1], system.result());
+    system.command(&[0x4A, 0x04]);
+    assert_eq!([0x44, 0x01, 0x00], system.result()[..3]);
+
+    let mut system = System::with_track(&[sector(1, 1)]);
+    system.command(&[0xC6, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+    assert_eq!([1; 256], *system.read_execution(None));
+    assert_eq!(vec![0x44, 0x04, 0x00, 0, 1, 1, 1], system.result());
+}
+
 /// The controller finds a data address mark up to 1 ms after the ID field at a clock of 8 MHz (PC-9800シリーズ
 /// テクニカルデータブック BIOS編, 1992, p. 232). This is 62 bytes in MFM and 31 in FM, where the standard format has 38
 /// and 18.
