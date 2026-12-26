@@ -45,8 +45,12 @@
 //!   254, 261 and 262). This leaves 22 to the CPU, as on the PC-8801MA2. The 23rd is taken to be the last one here,
 //!   since the first one only depends on the end of the picture. A retrace that ends before the flip-flop is set again
 //!   does not stop the CPU, as was seen on the PC-8801MA2.
-//! - The attributes of the text other than its color have no effect on the graphics, and a dot of black text hides them
-//!   like any other.
+//! - The graphics in the color of the text are combined with it before the reverse attribute, like the cursor.
+//!   A reversed cell then has the selected color where either has a dot, and that of the text elsewhere. The first
+//!   PC-8801 (K88 p. 253), a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/267>) and the PC-8001mkIISR
+//!   in N80SR mode (see [`super::sr`]) work this way, but no source shows it on the PC-8001mkII.
+//! - The attributes have no effect on the graphics of the other modes, and a dot of black text hides those of any mode,
+//!   as on the first PC-8801 (K88 p. 262).
 //! - The graphics fill the part of the screen where the CRT controller displays text, and each of its characters takes
 //!   the next byte. A program that sets another format than the 80 characters and 200 lines of N80-BASIC therefore
 //!   shifts the lines, or displays the last 384 bytes of the RAM and then the first ones again.
@@ -143,9 +147,16 @@ impl Graphics {
         }
     }
 
-    /// Returns the colors of the current 8 dots from the left, given that of the text, or `None` if no graphics are
+    /// Returns which of the current 8 dots have the color of the text, and are combined with it. The first dot from the
+    /// left is the upper bit.
+    pub fn text_dots(&self) -> u8 {
+        let has_text_color = self.mode & (mode::FOUR_COLORS | mode::COLOR_SET) == 0;
+        self.byte.filter(|_| self.is_on() && has_text_color).unwrap_or(0)
+    }
+
+    /// Returns the colors of the current 8 dots from the left where there is no text, or `None` if no graphics are
     /// displayed. Those of N80SR mode come from [`Display::color`] instead.
-    pub fn colors(&self, text_color: u8) -> Option<[u8; 8]> {
+    pub fn colors(&self) -> Option<[u8; 8]> {
         let byte = self.byte.filter(|_| self.is_on())?;
         let selected = self.mode >> mode::COLOR_SHIFT;
         let has_color_set = self.mode & mode::COLOR_SET != 0;
@@ -157,7 +168,8 @@ impl Graphics {
             };
             std::array::from_fn(|dot| colors[usize::from(byte >> (6 - dot / 2 * 2) & 0b11)])
         } else {
-            let colors = if has_color_set { [0, selected] } else { [selected, text_color] };
+            // The dots that have the color of the text belong to it (see [`Self::text_dots`]).
+            let colors = if has_color_set { [0, selected] } else { [selected; 2] };
             std::array::from_fn(|dot| colors[usize::from(byte >> (7 - dot) & 1)])
         })
     }
