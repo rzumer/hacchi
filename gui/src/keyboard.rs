@@ -5,22 +5,11 @@ use std::collections::BTreeMap;
 use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-/// A position in the keyboard matrix, which is a row followed by a column (schematic, p. 1).
+/// A position in the keyboard matrix, which is a row followed by a column (schematic, p. 1), or that of
+/// [`Keyboard::TAB`].
 pub type Position = (usize, usize);
 /// A key of the PC-8001 that a key of the host stands for, and whether it presses SHIFT along with it.
 pub type Binding = (Position, bool);
-
-/// The TAB key of the PC-8001mkII and of the PC-8001mkIISR, which has the effect of CTRL and I (PC-8001mkII User's
-/// Manual, p. 4-5). It is outside of the matrix, where all positions belong to other keys. Gates pull down the columns
-/// of both keys when their rows are read, that of I from the second time on (schematic by GORRY,
-/// <https://github.com/gorry/P8MK2KB>). Here, the key closes the contacts of both at once.
-///
-/// The two machines have the same keyboard: photographs of its board show the same number, TC-824 M-694715, and the
-/// three chips of this circuit at the same places (<https://electrelic.com/electrelic/node/201> and
-/// <https://posfie.com/@mucom88/p/VW6Im9D?page=3>). N80SR-BASIC also reads a TAB key at port 0A, which is that of the
-/// PC-8801mkII. The PORT connector of the PC-8001mkIISR takes its keyboard (マイコンBASICマガジン, March 1985, p. 32).
-pub const TAB: Position = (10, 0);
-const TAB_CONTACTS: [Position; 2] = [Keyboard::CTRL, (3, 1)];
 
 /// The key of the PC-8001 that each key of the host stands for unless the user decides otherwise, and whether it has to
 /// be combined with SHIFT.
@@ -124,7 +113,7 @@ const DEFAULT_BINDINGS: &[(KeyCode, Position, bool)] = {
         (F5, (9, 5), false),
         (Space, (9, 6), false),
         (Escape, (9, 7), false),
-        (Tab, TAB, false),
+        (Tab, Keyboard::TAB, false),
 
         // The KANA key stays down until it is pressed again, like Caps Lock. winit reports neither key on macOS, so
         // KANA is in the menu and on the drawn keyboard there, unless the user binds another key to it.
@@ -162,6 +151,8 @@ pub struct HostKeyboard {
     pressed: Vec<KeyCode>,
     /// Whether the KANA key is down. It stays in this position until it is pressed again.
     pub is_kana_locked: bool,
+    /// The keys of the machine that were pressed during the last frame.
+    last_positions: Vec<Position>,
     /// The keys of the host that the user has bound to another key of the PC-8001 than the default one, or to none.
     bindings: BTreeMap<KeyCode, Option<Binding>>,
     /// Whether the next key that is pressed is kept for the interface, which is how the user chooses a key to bind.
@@ -185,7 +176,7 @@ impl HostKeyboard {
             Some(binding) => *binding,
             None => default_position(key),
         };
-        binding.filter(|(position, _)| self.has_tab || *position != TAB)
+        binding.filter(|(position, _)| self.has_tab || *position != Keyboard::TAB)
     }
 
     /// Returns the keys of the host that stand for a key of the PC-8001, and whether each one presses SHIFT with it.
@@ -305,17 +296,16 @@ impl HostKeyboard {
         positions
     }
 
-    /// Returns the corresponding state of the keyboard of the machine, along with other keys that are pressed.
-    pub fn state(&self, others: impl IntoIterator<Item = Position>) -> Keyboard {
-        let mut keyboard = Keyboard::default();
-        for position in self.positions().into_iter().chain(others) {
-            let contacts = if position == TAB { &TAB_CONTACTS[..] } else { &[position] };
-            for (row, column) in contacts {
-                keyboard.set_key(*row, *column, true);
-            }
+    /// Returns the keys to press during the next frame. BASIC reads SHIFT before the other keys, so it could read a key
+    /// without the change of SHIFT that a key of the host makes along with it. Such a key follows a frame later.
+    pub fn next_positions(&mut self) -> Vec<Position> {
+        let mut positions = self.positions();
+        let is_shifted = |positions: &[Position]| positions.contains(&Keyboard::SHIFT);
+        if is_shifted(&positions) != is_shifted(&self.last_positions) {
+            positions.retain(|key| *key == Keyboard::SHIFT || self.last_positions.contains(key));
         }
-
-        keyboard
+        self.last_positions.clone_from(&positions);
+        positions
     }
 }
 
@@ -326,15 +316,6 @@ mod tests {
     use egui::vec2;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
-
-    /// Returns a keyboard with the given keys pressed.
-    fn keyboard(positions: &[Position]) -> Keyboard {
-        let mut keyboard = Keyboard::default();
-        for (row, column) in positions {
-            keyboard.set_key(*row, *column, true);
-        }
-        keyboard
-    }
 
     /// Keys in opposite corners of the matrix, the numeric keypad, and the keys of other layouts.
     #[test]
@@ -367,24 +348,42 @@ mod tests {
             (KeyCode::ShiftLeft, false, &[(2, 1)]),
         ] {
             assert!(host.set_key(key, is_pressed));
-            assert_eq!(keyboard(expected), host.state([]), "{key:?}, {is_pressed}");
+            assert_eq!(expected, host.positions(), "{key:?}, {is_pressed}");
         }
 
         host.set_connected(false);
-        assert_eq!(keyboard(&[]), host.state([]));
+        assert!(host.positions().is_empty());
     }
 
-    /// The TAB key presses CTRL and I. The PC-8001 does not have it, so it is left to the interface there.
+    /// A key that presses or releases SHIFT along with another key only presses that one in the next frame.
+    #[test]
+    fn delay_after_shift() {
+        let mut host = HostKeyboard::default();
+        for (key, is_pressed, expected) in [
+            (KeyCode::ArrowDown, true, [&[Keyboard::SHIFT][..], &[(8, 1), Keyboard::SHIFT]]),
+            (KeyCode::ArrowDown, false, [&[], &[]]),
+            (KeyCode::ShiftLeft, true, [&[Keyboard::SHIFT], &[Keyboard::SHIFT]]),
+            (KeyCode::ArrowDown, true, [&[], &[(8, 1)]]),
+            (KeyCode::KeyA, true, [&[(8, 1), (2, 1)], &[(8, 1), (2, 1)]]),
+        ] {
+            host.set_key(key, is_pressed);
+            for expected in expected {
+                assert_eq!(expected, host.next_positions(), "{key:?}, {is_pressed}");
+            }
+        }
+    }
+
+    /// The PC-8001 has no TAB key, so it is left to the interface there.
     #[test]
     fn tab() {
         let mut host = HostKeyboard::default();
         assert!(!host.set_key(KeyCode::Tab, true));
-        assert_eq!(keyboard(&[]), host.state([]));
+        assert!(host.positions().is_empty());
 
         host.has_tab = true;
         assert!(host.set_key(KeyCode::Tab, true));
-        assert_eq!(keyboard(&[Keyboard::CTRL, (3, 1)]), host.state([]));
-        assert_eq!(vec![(KeyCode::Tab, false)], host.host_keys(TAB));
+        assert_eq!(vec![Keyboard::TAB], host.positions());
+        assert_eq!(vec![(KeyCode::Tab, false)], host.host_keys(Keyboard::TAB));
     }
 
     /// The KANA key remains down until it is pressed again.
@@ -395,7 +394,7 @@ mod tests {
             [(true, &[Keyboard::KANA][..]), (false, &[Keyboard::KANA]), (true, &[]), (false, &[])]
         {
             assert!(host.set_key(KeyCode::CapsLock, is_pressed));
-            assert_eq!(keyboard(expected), host.state([]));
+            assert_eq!(expected, host.positions());
         }
     }
 
@@ -404,7 +403,7 @@ mod tests {
     fn unmapped_keys() {
         let mut host = HostKeyboard::default();
         assert!(!host.set_key(KeyCode::F11, true));
-        assert_eq!(keyboard(&[]), host.state([]));
+        assert!(host.positions().is_empty());
     }
 
     /// A key of the host can be bound to another key of the PC-8001, or to none, and the default binding comes back
@@ -427,7 +426,7 @@ mod tests {
         assert!(host.host_keys((2, 1)).is_empty());
         assert!(host.set_key(KeyCode::KeyA, true) && host.set_key(KeyCode::F12, true));
         assert!(!host.set_key(KeyCode::Pause, true));
-        assert_eq!(keyboard(&[(2, 2), Keyboard::STOP]), host.state([]));
+        assert_eq!(vec![(2, 2), Keyboard::STOP], host.positions());
 
         host.bind(KeyCode::KeyA, Some(((2, 1), false)));
         assert_eq!(2, host.bindings().len());
