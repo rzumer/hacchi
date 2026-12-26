@@ -1,4 +1,4 @@
-//! A picture of the keyboard of the PC-8001 or of the PC-8001mkII, whose keys can be clicked.
+//! A picture of the keyboard of the PC-8001, of the PC-8001mkII or of the PC-8001mkIISR, whose keys can be clicked.
 //!
 //! The position of the keys and their legends follow the key layout chart of パソコンPCシリーズ 8001・6001 ハンドブック
 //! (朝日ソノラマ, 1982, pp. 6-7), and a photograph of a PC-8001 (Wikimedia Commons, "PC-8001 keyboard.jpg"), which also
@@ -10,13 +10,22 @@
 //! (Wikimedia Commons, "NEC PC-8001mkII.png"), after correcting its perspective with the rows and the columns of the
 //! keys. It also gives the colors of the case and of the dark keys.
 //!
+//! The PC-8001mkIISR has the same keys at the same places, as a photograph confirms
+//! (<https://akiba-pc.watch.impress.co.jp/docs/column/retrohard/1099025.html>). The legends that differ follow NEC's
+//! reference card, and the colors a photograph on the same page
+//! (<https://hachibitto.com/jvcc/makers/view_model.php?id=78>), compared with the color of the light keys.
+//!
 //! The graphic character that each key gives with GRPH is what N-BASIC 1.1 puts on the screen for it. On the keyboard
 //! of the photograph, these characters are on stickers on the front of the keys. Here, they take the place of the
 //! legends while GRPH is down.
 
 use crate::keyboard::{HostKeyboard, Position, TAB};
+use crate::settings::Model;
+use egui::emath::Rot2;
+use egui::epaint::TextShape;
+use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Role, Sense, Stroke,
+    pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Role, Sense, Stroke,
     StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use hacchi::pc8001::Keyboard;
@@ -37,13 +46,20 @@ const CHARACTER_OFFSETS: [Vec2; 4] =
 
 const CASE: Color32 = Color32::from_rgb(72, 66, 62);
 const MK2_CASE: Color32 = Color32::from_rgb(94, 81, 57);
+const MK2SR_CASE: Color32 = Color32::from_rgb(219, 221, 202);
+/// The openings of the case of the PC-8001mkIISR for the keys, and its part with the name of the machine.
+const MK2SR_OPENING: Color32 = Color32::from_rgb(20, 13, 5);
+const MK2SR_NAMEPLATE: Color32 = Color32::from_rgb(112, 94, 79);
 const LIGHT_KEY: Color32 = Color32::from_rgb(204, 200, 182);
 const DARK_KEY: Color32 = Color32::from_rgb(138, 136, 114);
 const MK2_DARK_KEY: Color32 = Color32::from_rgb(180, 165, 127);
+const MK2SR_DARK_KEY: Color32 = Color32::from_rgb(131, 121, 105);
 const PRESSED_KEY: Color32 = Color32::from_rgb(232, 150, 60);
 const SELECTED_KEY: Color32 = Color32::from_rgb(110, 170, 230);
 const LIT_LAMP: Color32 = Color32::from_rgb(60, 190, 80);
 const UNLIT_LAMP: Color32 = Color32::from_rgb(30, 62, 36);
+const LIT_N80SR_LAMP: Color32 = Color32::from_rgb(230, 50, 80);
+const UNLIT_N80SR_LAMP: Color32 = Color32::from_rgb(62, 22, 26);
 const LIGHT_LEGEND: Color32 = Color32::from_rgb(240, 240, 232);
 const DARK_LEGEND: Color32 = Color32::from_rgb(40, 38, 36);
 
@@ -82,6 +98,8 @@ enum Legend {
     /// The directions of two arrows, one above the other: 0 for up, then clockwise. The upper one is that of the key
     /// with SHIFT.
     Arrows([u8; 2]),
+    /// The bent arrow of the RETURN keys of the PC-8001mkIISR.
+    Return,
 }
 
 struct Key {
@@ -108,6 +126,7 @@ impl Key {
             }
             Legend::Arrows([2, _]) => "Up / Down".to_string(),
             Legend::Arrows(_) => "Right / Left".to_string(),
+            Legend::Return => "RETURN".to_string(),
         }
     }
 }
@@ -115,9 +134,11 @@ impl Key {
 /// The legend of a key with characters, and its position in the matrix.
 type CharacterKey = (&'static [u8; 4], Position);
 
-/// Returns the keys of the PC-8001mkII or of the PC-8001.
-fn keys(is_mk2: bool) -> Vec<Key> {
-    use Legend::{Arrows, Characters, Words};
+/// Returns the keys of a model.
+fn keys(model: Model) -> Vec<Key> {
+    use Legend::{Arrows, Characters, Return, Words};
+    let is_mk2 = model != Model::Pc8001;
+    let is_mk2sr = model == Model::Pc8001Mk2Sr;
     // The keys of the PC-8001mkII take up 19.75 widths, from half a key further to the left, and those of the PC-8001
     // 19.5. Both are at the center of the case.
     let left = if is_mk2 { 0.375 } else { 0.0 };
@@ -151,7 +172,7 @@ fn keys(is_mk2: bool) -> Vec<Key> {
                 (b"0 \xDC\xA6", (6, 0)),
                 (b"-=\xCE ", (5, 7)),
                 (b"^ \xCD ", (5, 6)),
-                (b"\\ \xB0 ", (5, 4)),
+                (if is_mk2sr { b"\\|\xB0 " } else { b"\\ \xB0 " }, (5, 4)),
             ],
         ),
         (
@@ -218,13 +239,15 @@ fn keys(is_mk2: bool) -> Vec<Key> {
     if is_mk2 {
         add(-0.5, 1, 1.0, Words(&[b"ESC"]), (9, 7));
         add(0.0, 2, 1.0, Words(&[b"TAB"]), TAB);
-        add(13.0, 2, 1.75, Words(&[b"RETURN"]), Keyboard::RETURN);
+        let legend = if is_mk2sr { Return } else { Words(&[b"RETURN"]) };
+        add(13.0, 2, 1.75, legend, Keyboard::RETURN);
     } else {
         add(0.0, 2, 1.0, Words(&[b"ESC"]), (9, 7));
         add(13.0, 2, 1.5, Words(&[b"RETURN"]), Keyboard::RETURN);
     }
     add(0.25, 3, 1.0, Words(&[b"CTRL"]), Keyboard::CTRL);
-    add(13.25, 3, 1.0, Words(&[b"\xB6", b"\xC5"]), Keyboard::KANA);
+    let kana: &[&[u8]] = if is_mk2sr { &[b"\xB6\xC5"] } else { &[b"\xB6", b"\xC5"] };
+    add(13.25, 3, 1.0, Words(kana), Keyboard::KANA);
     add(0.0, 4, 1.75, Words(&[b"SHIFT"]), Keyboard::SHIFT);
     add(12.75, 4, 1.75, Words(&[b"SHIFT"]), Keyboard::SHIFT);
     let (graph, pad) = if is_mk2 { (2.75, 15.25) } else { (2.5, 15.5) };
@@ -245,6 +268,7 @@ fn keys(is_mk2: bool) -> Vec<Key> {
     for (row, keys) in pad_rows.into_iter().enumerate() {
         for (column, (label, position)) in keys.into_iter().enumerate() {
             let legend = match label {
+                b"RET" if is_mk2sr => Return,
                 b"RET" => Words(&[b"RET"]),
                 _ => Characters([label[0], b' ', b' ', b' ']),
             };
@@ -265,8 +289,8 @@ struct PendingBinding {
 /// The keyboard that is drawn under the picture, or in the window where its keys are bound to those of the host.
 pub struct Keycaps {
     keys: Vec<Key>,
-    /// Whether this is the keyboard of the PC-8001mkII.
-    is_mk2: bool,
+    /// The model that the keyboard belongs to.
+    model: Model,
     /// The contents of the character generator of the machine, with which the legends are written.
     characters: Vec<u8>,
     /// Pictures of all the characters, in rows of 16, for each number of pixels that a dot was drawn with.
@@ -278,6 +302,8 @@ pub struct Keycaps {
     selected: Option<Position>,
     /// Whether the machine is powered on, which its lamp shows.
     pub is_powered: bool,
+    /// Whether the lamp N80SR-BASIC of the PC-8001mkIISR is lit.
+    pub is_n80sr_lamp_lit: bool,
     /// Whether the next key of the host that is bound presses SHIFT along with the selected key.
     is_binding_with_shift: bool,
     pending: Option<PendingBinding>,
@@ -288,23 +314,24 @@ impl Keycaps {
     pub const PROPORTIONS: f32 = SIZE.y / SIZE.x;
     pub fn new() -> Self {
         Self {
-            keys: keys(false),
-            is_mk2: false,
+            keys: keys(Model::default()),
+            model: Model::default(),
             characters: Vec::new(),
             pictures: Default::default(),
             held: None,
             latched: Vec::new(),
             selected: None,
             is_powered: true,
+            is_n80sr_lamp_lit: false,
             is_binding_with_shift: false,
             pending: None,
         }
     }
 
-    /// Shows the keyboard of the PC-8001mkII or that of the PC-8001.
-    pub fn set_model(&mut self, is_mk2: bool) {
-        self.is_mk2 = is_mk2;
-        self.keys = keys(is_mk2);
+    /// Shows the keyboard of another model.
+    pub fn set_model(&mut self, model: Model) {
+        self.model = model;
+        self.keys = keys(model);
         self.deselect();
     }
 
@@ -336,8 +363,11 @@ impl Keycaps {
     /// pressed is bound to it.
     pub fn show(&mut self, ui: &mut Ui, keyboard: &mut HostKeyboard, is_editing: bool) {
         let area = ui.available_rect_before_wrap();
-        let (case, dark_key) =
-            if self.is_mk2 { (MK2_CASE, MK2_DARK_KEY) } else { (CASE, DARK_KEY) };
+        let (case, dark_key) = match self.model {
+            Model::Pc8001 => (CASE, DARK_KEY),
+            Model::Pc8001Mk2 => (MK2_CASE, MK2_DARK_KEY),
+            Model::Pc8001Mk2Sr => (MK2SR_CASE, MK2SR_DARK_KEY),
+        };
         ui.painter().rect_filled(area, CornerRadius::ZERO, case);
 
         let unit = (area.size() / SIZE).min_elem();
@@ -345,16 +375,26 @@ impl Keycaps {
         let host_keys = keyboard.positions();
         let is_graph =
             self.latched.contains(&Keyboard::GRAPH) || host_keys.contains(&Keyboard::GRAPH);
-        if self.is_mk2 {
-            draw_mk2_badge(ui, origin, unit, self.is_powered);
-        } else {
-            draw_badge(ui, origin, unit, self.is_powered);
+        match self.model {
+            Model::Pc8001 => draw_badge(ui, origin, unit, self.is_powered),
+            Model::Pc8001Mk2 => draw_mk2_badge(ui, origin, unit, self.is_powered),
+            Model::Pc8001Mk2Sr => {
+                draw_mk2sr_badge(ui, origin, unit, self.is_powered, self.is_n80sr_lamp_lit);
+            }
+        }
+        let key_area = |key: &Key| {
+            let corner = origin + unit * vec2(key.x + 0.25, f32::from(key.row) + 0.25);
+            Rect::from_min_size(corner, unit * vec2(key.width, 1.0))
+        };
+        if self.model == Model::Pc8001Mk2Sr {
+            for key in &self.keys {
+                ui.painter().rect_filled(key_area(key).expand(unit * 0.06), 0.0, MK2SR_OPENING);
+            }
         }
 
         let mut held = None;
         for (index, key) in self.keys.iter().enumerate() {
-            let corner = origin + unit * vec2(key.x + 0.25, f32::from(key.row) + 0.25);
-            let rect = Rect::from_min_size(corner, unit * vec2(key.width, 1.0)).shrink(unit * 0.04);
+            let rect = key_area(key).shrink(unit * 0.04);
             // A key that only sensed clicks would be released after 0.8 seconds or as soon as the pointer moves.
             let sense = Sense::click_and_drag();
             let response = ui.interact(rect, ui.scope_id().with(("key", index)), sense);
@@ -384,11 +424,14 @@ impl Keycaps {
             let is_pressed = held == Some(key.position)
                 || self.latched.contains(&key.position)
                 || host_keys.contains(&key.position);
-            // Keys with a word or an arrow are darker than those with characters, as is the space bar.
+            // Keys with a word or an arrow are darker than those with characters, as is the space bar. On the
+            // PC-8001mkIISR, the keys *, + and = of the numeric keypad are dark as well.
             let is_dark = match &key.legend {
                 Legend::Words(words) => !words.is_empty(),
-                Legend::Arrows(_) => true,
-                Legend::Characters(_) => false,
+                Legend::Arrows(_) | Legend::Return => true,
+                Legend::Characters(_) => {
+                    self.model == Model::Pc8001Mk2Sr && matches!(key.position, (1, 2..=4))
+                }
             };
             let color = match (self.selected == Some(key.position), is_pressed, is_dark) {
                 (true, ..) => SELECTED_KEY,
@@ -606,6 +649,13 @@ impl Keycaps {
                     );
                 }
             }
+            Legend::Return => {
+                let size = vec2(rect.width() * 0.42, unit * 0.2);
+                let corner = center + size / 2.0;
+                let stroke = Stroke::new(unit * CHARACTER_SIZE * 0.12, color);
+                ui.painter().vline(corner.x, corner.y - size.y..=corner.y, stroke);
+                ui.painter().arrow(corner, vec2(-size.x, 0.0), stroke);
+            }
         }
     }
 }
@@ -710,29 +760,68 @@ fn draw_badge(ui: &Ui, origin: egui::Pos2, unit: f32, is_powered: bool) {
     painter.circle_filled(lamp, unit * 0.17, if is_powered { LIT_LAMP } else { UNLIT_LAMP });
 }
 
-/// Draws the name of the PC-8001mkII and its power lamp, a thin one next to the word POWER, above the numeric keypad.
-/// On the machine, the name is higher, on a part of the case that is not drawn here. The photograph shows the lamp
-/// turned off, but others show that it has the color of that of the PC-8001.
-fn draw_mk2_badge(ui: &Ui, origin: egui::Pos2, unit: f32, is_powered: bool) {
+/// Draws the name of the PC-8001mkII or of the PC-8001mkIISR. `line` is the upper end of the line between its two
+/// parts, and all other positions and sizes are multiplied by `scale`.
+fn draw_mk2_name(ui: &Ui, line: Pos2, scale: f32, model: Model) {
     let painter = ui.painter();
-    let write = |anchor: Align2, x: f32, y: f32, size: f32, font: &str, text: &str| {
-        let font = FontId::new(unit * size, FontFamily::Name(font.into()));
-        painter.text(origin + unit * vec2(x, y), anchor, text, font, Color32::WHITE)
+    let write = |anchor: Align2, offset: Vec2, size: f32, font: &str, text: &str| {
+        let font = FontId::new(scale * size, FontFamily::Name(font.into()));
+        painter.text(line + scale * offset, anchor, text, font, Color32::WHITE);
     };
     // The letters NEC are placed by their right edge, as their width depends on the font.
-    write(Align2::RIGHT_CENTER, 16.82, 0.25, 0.34, LOGO_FONT, "NEC");
-    let divider = origin + unit * vec2(16.9, 0.12);
-    painter.vline(
-        divider.x,
-        divider.y..=divider.y + unit * 0.57,
-        Stroke::new(unit * 0.03, Color32::WHITE),
-    );
-    write(Align2::LEFT_CENTER, 16.96, 0.31, 0.44, MODEL_FONT, "PC-8001mkII");
-    write(Align2::LEFT_CENTER, 16.96, 0.6, 0.16, KIND_FONT, "PERSONAL COMPUTER");
+    write(Align2::RIGHT_CENTER, vec2(-0.13, 0.13), 0.34, LOGO_FONT, "NEC");
+    let stroke = Stroke::new(scale * 0.03, Color32::WHITE);
+    painter.vline(line.x, line.y..=line.y + scale * 0.57, stroke);
+    let size = if model == Model::Pc8001Mk2Sr { 0.38 } else { 0.44 };
+    write(Align2::LEFT_CENTER, vec2(0.06, 0.19), size, MODEL_FONT, &model.to_string());
+    write(Align2::LEFT_CENTER, vec2(0.06, 0.48), 0.16, KIND_FONT, "PERSONAL COMPUTER");
+}
 
-    let lamp = Rect::from_center_size(origin + unit * vec2(18.72, 0.88), unit * vec2(0.3, 0.08));
-    painter.rect_filled(lamp, 0.0, if is_powered { LIT_LAMP } else { UNLIT_LAMP });
-    write(Align2::LEFT_CENTER, 19.03, 0.88, 0.17, KIND_FONT, "POWER");
+/// Draws the name of the PC-8001mkII and its power lamp above the numeric keypad. On the machine, the name is higher,
+/// on a part of the case that is not drawn here. The lamp is a thin one next to the word POWER. The photograph shows
+/// it turned off, but others show that it has the color of that of the PC-8001.
+fn draw_mk2_badge(ui: &Ui, origin: Pos2, unit: f32, is_powered: bool) {
+    draw_mk2_name(ui, origin + unit * vec2(16.9, 0.12), unit, Model::Pc8001Mk2);
+    let painter = ui.painter();
+    let lamp = origin + unit * vec2(18.72, 0.88);
+    let color = if is_powered { LIT_LAMP } else { UNLIT_LAMP };
+    painter.rect_filled(Rect::from_center_size(lamp, unit * vec2(0.3, 0.08)), 0.0, color);
+    let font = FontId::new(unit * 0.17, FontFamily::Name(KIND_FONT.into()));
+    let label = lamp + unit * vec2(0.31, 0.0);
+    painter.text(label, Align2::LEFT_CENTER, "POWER", font, Color32::WHITE);
+}
+
+/// Draws the name of the PC-8001mkIISR on the left, and its two lamps above the numeric keypad, with labels that go up
+/// at 50 degrees. The places, the sizes and this angle come from two photographs on the page of NEC's reference card,
+/// whose perspective was corrected with the openings of the case. On the machine, the name is larger and above the
+/// function keys, on a dark part of the case that is not drawn here, and the lamps are 0.35 key widths higher.
+fn draw_mk2sr_badge(ui: &Ui, origin: Pos2, unit: f32, is_powered: bool, is_n80sr_lamp_lit: bool) {
+    let painter = ui.painter();
+    let corner = origin + unit * vec2(0.065, 0.19);
+    let nameplate = Rect::from_min_size(corner, unit * vec2(2.9, 0.51));
+    painter.rect_filled(nameplate, 0.0, MK2SR_NAMEPLATE);
+    draw_mk2_name(ui, corner + unit * vec2(0.725, 0.05), unit * 0.73, Model::Pc8001Mk2Sr);
+
+    let power_color = if is_powered { LIT_LAMP } else { UNLIT_LAMP };
+    let n80sr_color = if is_n80sr_lamp_lit { LIT_N80SR_LAMP } else { UNLIT_N80SR_LAMP };
+    // The horizontal position of each lamp, its color, and the parts of its label with their sizes.
+    let lamps = [
+        (18.15, power_color, &[("POWER", 0.17)][..]),
+        (19.02, n80sr_color, &[("N", 0.17), ("80SR", 0.1), ("-BASIC", 0.17)]),
+    ];
+    let rotation = Rot2::from_angle(-50f32.to_radians());
+    for (x, color, parts) in lamps {
+        let lamp = origin + unit * vec2(x, 0.99);
+        painter.circle_filled(lamp, unit * 0.1, color);
+        let mut label = LayoutJob::default();
+        for &(text, size) in parts {
+            let font = FontId::new(unit * size, FontFamily::Name(KIND_FONT.into()));
+            label.append(text, 0.0, TextFormat::simple(font, DARK_LEGEND));
+        }
+        let label = painter.layout_job(label);
+        let corner = lamp + rotation * vec2(unit * 0.26, unit * 0.03 - label.size().y / 2.0);
+        painter.add(TextShape::new(corner, label, DARK_LEGEND).with_angle(rotation.angle()));
+    }
 }
 
 #[cfg(test)]
@@ -741,12 +830,13 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
 
-    /// Every key of the matrix has a place on the keyboard, as does the TAB key of the PC-8001mkII. Keys do not
-    /// overlap.
+    /// Every key of the matrix has a place on the keyboard, as does the TAB key of the PC-8001mkII and of the
+    /// PC-8001mkIISR. Keys do not overlap.
     #[test]
     fn layout() {
-        for is_mk2 in [false, true] {
-            let keys = keys(is_mk2);
+        for model in Model::ALL {
+            let keys = keys(model);
+            let has_tab = model != Model::Pc8001;
             for row in 0..10 {
                 for column in 0..8 {
                     assert!(
@@ -756,8 +846,8 @@ mod tests {
                 }
             }
             // Both SHIFT keys and both RETURN keys share a position.
-            assert_eq!(80 + 2 + usize::from(is_mk2), keys.len());
-            assert_eq!(is_mk2, keys.iter().any(|key| key.position == TAB));
+            assert_eq!(80 + 2 + usize::from(has_tab), keys.len());
+            assert_eq!(has_tab, keys.iter().any(|key| key.position == TAB));
 
             for (index, key) in keys.iter().enumerate() {
                 for other in &keys[index + 1..] {
@@ -775,15 +865,18 @@ mod tests {
     /// Keys are named after their legends.
     #[test]
     fn names() {
-        let keys = keys(false);
-        let name = |position| keys.iter().find(|key| key.position == position).unwrap().name();
-        assert_eq!("STOP", name(Keyboard::STOP));
-        assert_eq!("1!", name((6, 1)));
-        assert_eq!("¥", name((5, 4)));
-        assert_eq!("HOME CLR", name((8, 0)));
-        assert_eq!("KANA", name(Keyboard::KANA));
-        assert_eq!("Up / Down", name((8, 1)));
-        assert_eq!("Space", name((9, 6)));
+        for (model, yen) in [(Model::Pc8001, "¥"), (Model::Pc8001Mk2Sr, "¥|")] {
+            let keys = keys(model);
+            let name = |position| keys.iter().find(|key| key.position == position).unwrap().name();
+            assert_eq!("STOP", name(Keyboard::STOP));
+            assert_eq!("RETURN", name(Keyboard::RETURN));
+            assert_eq!("1!", name((6, 1)));
+            assert_eq!(yen, name((5, 4)));
+            assert_eq!("HOME CLR", name((8, 0)));
+            assert_eq!("KANA", name(Keyboard::KANA));
+            assert_eq!("Up / Down", name((8, 1)));
+            assert_eq!("Space", name((9, 6)));
+        }
     }
 
     /// A key stays pressed for as long as the button is held on it, and then releases the modifiers. A tap within one
