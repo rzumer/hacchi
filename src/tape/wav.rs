@@ -94,9 +94,9 @@ impl InputCircuit {
     /// Returns the voltages of the reference of the comparator while its output is high and while it is low, relative
     /// to half the supply voltage.
     ///
-    /// The output is an open collector, whose low level is taken to be 0 V. On the PC-8001, the reference is therefore
-    /// about 81 mV above the middle while the output is high, and 92 mV below while it is low. On the PC-8001mkII, it
-    /// is 33 mV above and 32 mV below.
+    /// The output is an open collector, whose low level of about 0.1 V is neglected (UPC271, UPC311 data sheet, Renesas
+    /// R03DS0151EJ0200, p. 5). On the PC-8001, the reference is therefore about 81 mV above the middle while the output
+    /// is high, and 92 mV below while it is low. On the PC-8001mkII, it is 33 mV above and 32 mV below.
     fn thresholds(self) -> (f64, f64) {
         let [supply, output, upper, lower] = self.divider;
         let reference = |node: f64| node * lower / (upper + lower) - SUPPLY / 2.0;
