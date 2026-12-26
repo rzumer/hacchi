@@ -108,17 +108,22 @@ mod tests {
         let cycles =
             || app.call(|app| app.emulator.machine.as_ref().unwrap().pc8001.elapsed_cycles());
         let wait = || thread::sleep(Duration::from_millis(100));
+        // A busy computer can take longer than that to run the machine.
+        let is_running = || {
+            let start = cycles();
+            (0..100).any(|_| {
+                wait();
+                cycles() > start
+            })
+        };
 
-        let start = cycles();
-        wait();
-        assert!(cycles() > start);
+        assert!(is_running());
         app.call(|app| app.emulator.is_paused = true);
         let start = cycles();
         wait();
         assert_eq!(start, cycles());
         app.call(|app| app.emulator.is_paused = false);
-        wait();
-        assert!(cycles() > start);
+        assert!(is_running());
         // The thread does not end with the test.
         app.call(|app| app.emulator.is_paused = true);
     }
