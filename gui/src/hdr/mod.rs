@@ -16,8 +16,8 @@ use egui_wgpu::{RenderState, ScreenDescriptor, SurfaceConfig};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use wgpu::{
-    BindingResource, CurrentSurfaceTexture, Surface, SurfaceColorSpace, SurfaceColorSpaces,
-    SurfaceConfiguration, TextureUsages, TextureView,
+    Adapter, BindingResource, CurrentSurfaceTexture, Surface, SurfaceColorSpace,
+    SurfaceColorSpaces, SurfaceConfiguration, TextureUsages, TextureView,
 };
 use winit::window::Window;
 
@@ -27,6 +27,13 @@ use winit::window::Window;
 /// The luminance of the real monitors is not reproduced, as it depends on their brightness control. A color data tube
 /// of the time gives about 80 cd/m² for white (Philips, "Electron Tubes", book T8, 1986, p. 759).
 pub struct PictureTarget(pub TextureView);
+
+/// Returns whether the graphics card can draw on a surface in the scRGB space. Some drivers, such as that of AMD for
+/// Vulkan, do not offer it while the display is in SDR.
+fn supports_scrgb(surface: &Surface, adapter: &Adapter) -> bool {
+    let color_spaces = surface.get_capabilities(adapter).color_spaces(LIGHT_FORMAT);
+    color_spaces.contains(SurfaceColorSpaces::EXTENDED_SRGB_LINEAR)
+}
 
 /// A surface in the scRGB space, which the main window is drawn on instead of the surface of egui.
 pub struct HdrSurface {
@@ -40,11 +47,8 @@ pub struct HdrSurface {
 impl HdrSurface {
     /// Returns whether the graphics card can draw a window in HDR through the current API.
     pub fn is_supported(state: &RenderState, window: Arc<Window>) -> bool {
-        state.instance.create_surface(window).is_ok_and(|surface| {
-            let capabilities = surface.get_capabilities(&state.adapter);
-            let color_spaces = capabilities.color_spaces(LIGHT_FORMAT);
-            color_spaces.contains(SurfaceColorSpaces::EXTENDED_SRGB_LINEAR)
-        })
+        let surface = state.instance.create_surface(window);
+        surface.is_ok_and(|surface| supports_scrgb(&surface, &state.adapter))
     }
 
     /// Creates the surface of a window, which must not have another one, with the luminance of the white of the
@@ -79,12 +83,23 @@ impl HdrSurface {
     pub fn resize(&mut self, width: NonZeroU32, height: NonZeroU32) {
         self.configuration.width = width.get();
         self.configuration.height = height.get();
-        self.surface.configure(&self.painter.state.device, &self.configuration);
+        self.configure();
         self.painter.resize([width.get(), height.get()]);
     }
 
+    /// Applies the configuration to the surface if it still supports the scRGB space, as wgpu would panic otherwise.
+    /// Returns whether it does.
+    fn configure(&self) -> bool {
+        let RenderState { adapter, device, .. } = &self.painter.state;
+        let is_supported = supports_scrgb(&self.surface, adapter);
+        if is_supported {
+            self.surface.configure(device, &self.configuration);
+        }
+        is_supported
+    }
+
     /// Draws the contents of the window, as [`egui_wgpu::winit::Painter::paint_and_update_textures`] does. Returns
-    /// false if the surface is lost, in which case it has to be created again.
+    /// false if the surface cannot be used anymore.
     pub fn paint(
         &mut self,
         window: &Window,
@@ -92,24 +107,23 @@ impl HdrSurface {
         primitives: Vec<ClippedPrimitive>,
         textures: &mut TexturesDelta,
     ) -> bool {
-        let RenderState { device, queue, .. } = &self.painter.state;
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
             }
             CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(device, &self.configuration);
                 window.request_redraw();
-                return true;
+                return self.configure();
             }
-            CurrentSurfaceTexture::Lost => return false,
             // The window cannot be seen, or the frame is late.
-            _ => return true,
+            CurrentSurfaceTexture::Occluded | CurrentSurfaceTexture::Timeout => return true,
+            // The second one means that the graphics device is lost.
+            CurrentSurfaceTexture::Lost | CurrentSurfaceTexture::Validation => return false,
         };
         let target = frame.texture.create_view(&Default::default());
         self.painter.paint(&target, self.white / 80.0, pixels_per_point, primitives, textures);
         window.pre_present_notify();
-        queue.present(frame);
+        self.painter.state.queue.present(frame);
         true
     }
 }
