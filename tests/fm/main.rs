@@ -231,7 +231,10 @@ fn model(has_resets: bool, expected: u64) {
 fn run_lengths() {
     let mut single = silent_chip();
     let mut whole = single.clone();
-    for step in random_program(true) {
+    // Resets that are much shorter than the data sheet allows (p. 9) have to work as well.
+    let idle = |is_reset, periods| Step { access: Access::default(), is_reset, periods };
+    let short_resets = (0..50).flat_map(|i| [idle(true, 1 + i % 5), idle(false, 100 + i)]);
+    for step in random_program(true).into_iter().chain(short_resets) {
         for chip in [&mut single, &mut whole] {
             chip.set_bus(step.access);
             chip.set_reset(step.is_reset);

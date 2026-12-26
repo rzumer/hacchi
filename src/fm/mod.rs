@@ -272,7 +272,8 @@ impl Ym2203 {
 
     /// Returns whether no write or reset is in progress or about to take effect.
     fn is_idle(&self) -> bool {
-        let is_reset = self.is_reset || self.was_reset || self.is_fm_reset;
+        let is_reset =
+            self.is_reset || self.was_reset || self.is_fm_reset || self.clock.is_stopped();
         let is_writing = self.access.is_write || self.write.is_some();
         !is_reset
             && !is_writing
@@ -288,10 +289,58 @@ impl Ym2203 {
         let initial_outputs = outputs(self);
         let mut elapsed = 0;
         while elapsed < periods && outputs(self) == initial_outputs {
-            self.run_period();
-            elapsed += 1;
+            elapsed += if self.is_idle() {
+                self.run_idle(periods - elapsed)
+            } else {
+                self.run_period();
+                1
+            };
         }
         elapsed
+    }
+
+    /// Runs the chip for the given number of periods, or until an output changes, while no access or reset is in
+    /// progress. The outputs may also be the same when it stops earlier. Returns the number of periods that have
+    /// passed.
+    fn run_idle(&mut self, limit: u64) -> u64 {
+        let division = self.prescaler.division();
+        let edges = self.edges_to_fm_output();
+        let mut periods = limit.min(self.clock.periods_to_edge(division, edges));
+
+        // The SSG and the FM part are independent, and only change on the edges of their clocks.
+        let levels = self.ssg.levels();
+        let mut time = self.prescaler.time_to_ssg_clock();
+        while time <= periods {
+            self.ssg.run_half_period(false, None);
+            self.ssg.run_half_period(true, None);
+            if self.ssg.levels() != levels {
+                periods = time;
+            }
+            time += division.ssg_period();
+        }
+        self.prescaler.skip(periods);
+        self.ssg.run_half_period(self.prescaler.ssg_clock(true), None);
+
+        for _ in 0..self.clock.skip(division, periods) {
+            self.run_clock();
+        }
+        self.take_word();
+        self.time += periods;
+        periods
+    }
+
+    /// Returns the number of edges of the internal clock until the FM part can change IRQ or the word. The timers set
+    /// their flags at the beginning of clocks 5 and 6 after a sum, and the converter takes the word in the middle of
+    /// clock 9.
+    fn edges_to_fm_output(&self) -> u64 {
+        // A clock begins with a falling edge.
+        let is_high = u64::from(self.clock.is_high());
+        match 2 * u64::from(self.clocks_since_sum) + is_high {
+            edge @ ..10 => 10 - edge,
+            edge @ ..12 => 12 - edge,
+            edge @ ..19 => 19 - edge,
+            _ => 2 * (15 - self.position as u64) - is_high,
+        }
     }
 
     fn run_period(&mut self) {

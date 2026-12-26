@@ -22,6 +22,15 @@ impl Division {
         }
     }
 
+    /// Returns the period of the clock of the SSG, in periods of φM.
+    pub fn ssg_period(self) -> u64 {
+        match self {
+            Division::Sixth => 4,
+            Division::Third => 2,
+            Division::Half => 1,
+        }
+    }
+
     /// Returns the half periods of φM in which the prescaler sends pulses to the master and to the slave of the
     /// flip-flop that generates the internal clock, in a cycle of 6 that begins with bit 0.
     fn pulses(self) -> [u8; 2] {
@@ -115,6 +124,18 @@ impl Prescaler {
     pub fn is_idle(&self) -> bool {
         self.selection.is_idle()
     }
+
+    /// Returns the number of periods until the clock of the SSG rises, while no division is being selected.
+    pub fn time_to_ssg_clock(&self) -> u64 {
+        let period = self.division().ssg_period();
+        // The clock rises in the middle of its period.
+        period - (u64::from(self.position) + period / 2) % period
+    }
+
+    /// Runs the given number of periods, while no division is being selected.
+    pub fn skip(&mut self, periods: u64) {
+        self.position = ((u64::from(self.position) + periods) % 4) as u8;
+    }
 }
 
 /// The generator of the internal clock. It is a flip-flop that changes on every pulse of the prescaler.
@@ -144,6 +165,11 @@ impl InternalClock {
         self.is_high
     }
 
+    /// Returns whether a reset has stopped the clock, and it has not started again yet.
+    pub fn is_stopped(&self) -> bool {
+        self.phase < 0
+    }
+
     /// Restarts the clock when a reset begins, and returns whether this makes it fall.
     pub fn reset(&mut self) -> bool {
         std::mem::replace(self, Self { phase: -6, ..Self::default() }).is_high
@@ -166,6 +192,28 @@ impl InternalClock {
         }
         self.is_high = !self.is_high;
         Some(if self.is_high { Event::RisingEdge } else { Event::FallingEdge })
+    }
+
+    /// Returns the number of periods of φM in which the given number of edges takes place, while no division is being
+    /// selected.
+    pub fn periods_to_edge(&self, division: Division, edges: u64) -> u64 {
+        let [_, slave] = division.pulses().map(u16::from);
+        let first = ((slave | slave << 6) >> self.phase).trailing_zeros() + 1;
+        // Consecutive edges are half a period apart.
+        (u64::from(first) + (edges - 1) * division.period()).div_ceil(2)
+    }
+
+    /// Runs the given number of periods of φM, while no division is being selected. Returns the number of falling
+    /// edges.
+    pub fn skip(&mut self, division: Division, periods: u64) -> u64 {
+        let was_high = self.is_high;
+        // The pulses repeat every 3 periods, after which only the level of the clock can be different.
+        let mut edges = periods / 3 * (6 / division.period());
+        for _ in 0..periods % 3 * 2 {
+            edges += u64::from(self.run_half_period(division).is_some());
+        }
+        self.is_high = was_high != (edges % 2 != 0);
+        (edges + u64::from(was_high)) / 2
     }
 }
 
