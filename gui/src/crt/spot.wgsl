@@ -28,16 +28,16 @@ fn main(@builtin(position) fragment: vec4f) -> Output {
     let radius = i32(ceil(3.0 * u.sigma));
     var light = vec3f(0.0);
     var spot = vec3f(0.0);
-    for (var offset = -radius; offset <= radius; offset++) {
-        let x = position.x - offset;
-        if (x < 0 || x >= width) {
+    for (var x = max(position.x - radius, 0); x <= min(position.x + radius, width - 1); x++) {
+        let emitted = textureLoad(u_emitted, vec2i(x, position.y), 0).rgb;
+        // Most of the picture is usually black.
+        if (all(emitted == vec3f(0.0))) {
             continue;
         }
-        let sample_position = vec2i(x, position.y);
         // The current is taken to be a sixth of the largest one at least.
-        let size = pow(max(textureLoad(u_struck, sample_position, 0).rgb, vec3f(1.0 / 6.0)), vec3f(u.blooming));
-        let source = textureLoad(u_emitted, sample_position, 0).rgb
-            * spread(f32(offset) - 0.5, f32(offset) + 0.5, u.sigma * size);
+        let size = pow(max(textureLoad(u_struck, vec2i(x, position.y), 0).rgb, vec3f(1.0 / 6.0)), vec3f(u.blooming));
+        let offset = f32(position.x - x);
+        let source = emitted * spread(offset - 0.5, offset + 0.5, u.sigma * size);
         light += source;
         spot += source * size;
     }
