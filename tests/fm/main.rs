@@ -168,7 +168,7 @@ fn random_program(has_resets: bool) -> Vec<Step> {
         for (address, data) in [(ADDRESS, register), (DATA, data)] {
             let access = Access { address, data: data as u8, is_read: false, is_write: true };
             let is_reset = has_resets && next(100) == 0;
-            let periods = if is_reset { 72 + next(200) } else { 1 + next(4) };
+            let periods = if is_reset { 72 + next(200) } else { 2 + next(4) };
             program.push(Step { access, is_reset, periods: periods.into() });
             let periods = 1 << next(12);
             program.push(Step { access: Access::default(), is_reset: false, periods });
@@ -190,8 +190,8 @@ fn silent_chip() -> Ym2203 {
 /// The outputs change at the same times and to the same values as in the model of nukeykt, from whose outputs these
 /// checksums were calculated. The one with resets leaves out the words of the FM part, since the model can keep levels
 /// of the envelopes over a reset.
-#[test_case::test_case(false, 0x85FE_1F7F_34CB_E524; "without resets")]
-#[test_case::test_case(true, 0x15D9_8B4E_764B_5826; "with resets")]
+#[test_case::test_case(false, 0x22A9_9C5C_3BBE_D5F8; "without resets")]
+#[test_case::test_case(true, 0x2641_A526_0576_6A27; "with resets")]
 fn model(has_resets: bool, expected: u64) {
     let mut chip = silent_chip();
     let outputs = |chip: &Ym2203| {

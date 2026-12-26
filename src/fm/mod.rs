@@ -21,6 +21,8 @@
 //!   to the end (pull request 153), and the model takes 108 to 113 from the falling edge of WR.
 //! - Address 2D after 2E does not change the divisions. The manual gives those of 2E for both addresses together, but
 //!   not the order in which they are written (table 3-3, p. 20).
+//! - A read also begins in the middle of a period, but gives the status from the beginning of this period. The flags
+//!   can change in between with a division of 3.
 //! - With a division of 2, the internal clock changes on the rising edges of φM, as in the model. The data sheet shows
 //!   OP-O, which changes with it, on the falling edges (figure A-6, p. 11). They agree on the other divisions.
 //! - A port that is an output is read as the levels of its pins, which the circuit around the chip is assumed to pull
@@ -96,11 +98,14 @@ pub enum Port {
 /// A Yamaha YM2203.
 ///
 /// The circuit around the chip sets the levels of its inputs, then runs it for as long as they last with [`Self::run`].
-/// Periods begin with a falling edge of φM, and the outputs are those at the end of the last one that it ran.
+/// Periods begin with a falling edge of φM, and the outputs are those at the end of the last one that it ran. A write
+/// only begins in the middle of the next period, since a processor with the same clock begins it on a rising edge.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ym2203 {
     access: Access,
+    /// Whether the write has yet to begin, in the middle of the next period.
+    is_write_starting: bool,
     is_reset: bool,
     /// The levels that the circuit around the chip drives on the pins of the ports.
     inputs: [u8; 2],
@@ -154,6 +159,7 @@ impl Default for Ym2203 {
     fn default() -> Self {
         Self {
             access: Access::default(),
+            is_write_starting: false,
             is_reset: false,
             inputs: [0xFF; 2],
             time: 0,
@@ -190,6 +196,8 @@ impl Ym2203 {
     /// register or the status, and high for data.
     pub fn set_bus(&mut self, access: Access) {
         let is_read_start = access.is_read && !self.access.is_read;
+        self.is_write_starting =
+            access.is_write && (self.is_write_starting || !self.access.is_write);
         self.access = access;
         if !is_read_start {
             return;
@@ -359,6 +367,9 @@ impl Ym2203 {
         if self.is_reset {
             self.latch = 0;
         }
+        // What changes on the edge with which a write begins still depends on the byte that was in the latch before.
+        let is_write_starting = std::mem::take(&mut self.is_write_starting);
+        let latch = if is_write_starting { previous_latch } else { self.latch };
 
         // The internal clock only follows the prescaler in the next period.
         let division = self.prescaler.division();
@@ -369,8 +380,9 @@ impl Ym2203 {
             self.ssg.select(data);
         }
         let ssg_data = is_data_write.then_some(data);
-        self.ssg.run_half_period(self.prescaler.ssg_clock(false), ssg_data);
-        self.prescaler.select(self.latch, is_address_write, self.is_reset);
+        let first_ssg_data = ssg_data.filter(|_| !is_write_starting);
+        self.ssg.run_half_period(self.prescaler.ssg_clock(false), first_ssg_data);
+        self.prescaler.select(latch, is_address_write, self.is_reset);
         self.ssg.run_half_period(self.prescaler.ssg_clock(true), ssg_data);
 
         if self.is_reset && !self.was_reset && self.clock.reset() {
@@ -381,7 +393,7 @@ impl Ym2203 {
         self.run_fm_half_period(division, previous_latch, self.was_reset);
         self.address_strobe.request(is_address_write && !self.is_reset);
         self.data_strobe.request(is_data_write);
-        self.run_fm_half_period(division, self.latch, self.is_reset);
+        self.run_fm_half_period(division, latch, self.is_reset);
         self.was_reset = self.is_reset;
     }
 
