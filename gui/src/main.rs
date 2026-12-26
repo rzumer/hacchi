@@ -8,6 +8,7 @@ mod app_thread;
 mod audio;
 mod autosave;
 mod cassette;
+mod controllers;
 mod crt;
 mod disks;
 mod drive_sounds;

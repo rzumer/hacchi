@@ -15,11 +15,12 @@ NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with suppor
 | Printers | PC-8023 and PC-8023A-C, connected to the computer or to the disk unit |
 | Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |
 | Character generator | HAL Laboratory PCG-8100, with 1 or 3 voices, and PCG-8200 |
+| Joystick | Digital joystick for the PORT connector of the PC-8001mkIISR, controlled with a game controller |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
 Disks are read from D88, HFE, IMD and SCP (flux) images and written to D88 and HFE (version 3) images. Tapes are read and written as T88 images, CSW images, CMT images and WAV recordings.
 
-The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards and the PCG-8200 for now, and that of the PC-8001mkIISR only RAM cards. The general-purpose connector of the PC-8001mkII and the PORT connector of the PC-8001mkIISR are not yet supported.
+The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards and the PCG-8200 for now, and that of the PC-8001mkIISR only RAM cards. The general-purpose connector of the PC-8001mkII is not yet supported, nor is the keyboard of the PC-8801mkII on the PORT connector of the PC-8001mkIISR.
 
 ## Design
 

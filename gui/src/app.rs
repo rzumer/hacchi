@@ -2,6 +2,7 @@
 
 use crate::audio::Audio;
 use crate::cassette::{self, Cassette};
+use crate::controllers::Controllers;
 use crate::disks;
 use crate::emulator::{Emulator, Medium, SNAPSHOT_EXTENSION, STATE_EXTENSION};
 use crate::expansion::{ExpansionUnit, RamCardChoice};
@@ -23,6 +24,7 @@ use egui::{
     Ui, Vec2, ViewportCommand, ViewportId,
 };
 use egui_wgpu::RenderState;
+use gilrs::Button;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
@@ -170,6 +172,7 @@ struct Printout {
 pub struct App {
     pub emulator: Emulator,
     pub keyboard: HostKeyboard,
+    controllers: Controllers,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
     plotter_window: PlotterWindow,
@@ -216,6 +219,7 @@ impl App {
         let mut app = Self {
             emulator: Emulator::new(&settings, audio),
             keyboard: HostKeyboard::default(),
+            controllers: Controllers::default(),
             printouts: Default::default(),
             plotter_window: Default::default(),
             open_windows: BTreeSet::new(),
@@ -376,6 +380,15 @@ impl App {
         self.emulator.next_run().filter(|_| self.pending_action.is_none())
     }
 
+    /// Presses or releases a button of the controllers.
+    pub fn set_button(&mut self, button: Button, is_pressed: bool) {
+        if is_pressed {
+            self.controllers.pressed.insert(button);
+        } else {
+            self.controllers.pressed.remove(&button);
+        }
+    }
+
     /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter. It
     /// is paused while the user is asked about unsaved changes, as it could make others in the meantime.
     fn run_machine(&mut self) {
@@ -385,6 +398,14 @@ impl App {
         }
         let mut keys = self.keyboard.next_positions();
         keys.extend(self.keycaps.pressed());
+        // The controllers are connected to the machine along with the keyboard. Without the focus, Windows reports some
+        // of them as pushed to the top left.
+        if !self.keyboard.is_connected {
+            self.controllers.pressed.clear();
+        }
+        if let Some(machine) = &mut self.emulator.machine {
+            machine.pc8001.set_joystick(&self.controllers.positions());
+        }
         let is_updated = self.emulator.run(&keys);
         if is_updated.is_some() {
             self.update_printouts();
@@ -2346,12 +2367,11 @@ mod tests {
         assert_eq!(0, window.state().keycaps.pressed().count());
     }
 
-    /// The lamp N80SR-BASIC is lit while the machine is powered on in N80SR mode.
-    #[test]
-    fn n80sr_lamp() {
-        // The program selects this mode, whose ROM only has HALT here: LD A, 80; OUT (33), A
+    /// Returns a window with a PC-8001mkIISR that runs the given program in the place of N80-BASIC. The ROM of
+    /// N80SR-BASIC only has HALT.
+    fn mk2sr_window(program: &[u8]) -> Harness<'static, App> {
         let mut n80_basic = [0; N80_BASIC_SIZE];
-        n80_basic[..4].copy_from_slice(&[0x3E, 0x80, 0xD3, 0x33]);
+        n80_basic[..program.len()].copy_from_slice(program);
         n80_basic[0x184E..0x1851].copy_from_slice(b"1.6");
         let roms = [&n80_basic[..], &[0x76; N80SR_ROM_SIZE], &[0; 2 * CHARACTER_ROM_SIZE]];
         let roms = roms.map(|contents| {
@@ -2359,7 +2379,43 @@ mod tests {
             file.write_all(contents).unwrap();
             file
         });
-        let mut window = harness(roms.iter().map(|rom| rom.path().into()).collect());
+        harness(roms.iter().map(|rom| rom.path().into()).collect())
+    }
+
+    /// The buttons of the controllers press keys while the machine has the keyboard.
+    #[test]
+    fn controllers() {
+        #[rustfmt::skip]
+        let mut window = mk2sr_window(&[
+            0xDB, 0x00, 0x32, 0x00, 0xC0, // IN A, (0); LD (0xC000), A
+            0xDB, 0x09, 0x32, 0x09, 0xC0, // IN A, (9); LD (0xC009), A
+            0x18, 0xF4,                   // JR -12
+        ]);
+        window.state_mut().emulator.is_turbo = true;
+        let press = |window: &mut Harness<App>, button, is_pressed| {
+            window.state_mut().set_button(button, is_pressed);
+            window.run_steps(2);
+            let machine = window.state().emulator.machine.as_ref().unwrap();
+            [0xC000, 0xC009].map(|address| machine.pc8001.peek(address))
+        };
+        window.run_steps(5);
+        assert_eq!([0xBF, 0xFF], press(&mut window, Button::DPadRight, true));
+        assert_eq!([0xBF, 0xBF], press(&mut window, Button::South, true));
+        assert_eq!([0xFF, 0xBF], press(&mut window, Button::DPadRight, false));
+
+        // The buttons are released once a menu opens. Those that are pressed then have no effect, even afterwards.
+        click(&mut window, "Machine");
+        assert_eq!([0xFF; 2], press(&mut window, Button::DPadRight, true));
+        window.key_press(Key::Escape);
+        window.run_steps(5);
+        assert!(window.state().keyboard.is_connected);
+        assert_eq!([0xFF; 2], press(&mut window, Button::DPadRight, false));
+    }
+
+    /// The lamp N80SR-BASIC is lit while the machine is powered on in N80SR mode.
+    #[test]
+    fn n80sr_lamp() {
+        let mut window = mk2sr_window(&[0x3E, 0x80, 0xD3, 0x33]); // LD A, 0x80; OUT (0x33), A
         window.state_mut().layout.has_keycaps = true;
         window.run_steps(5);
         assert!(window.state().keycaps.is_n80sr_lamp_lit);

@@ -3,6 +3,7 @@
 use crate::app::{main_window_size, App, Layout, SecondaryWindow, MENU_HEIGHT};
 use crate::app_thread::AppThread;
 use crate::audio::Audio;
+use crate::controllers;
 use crate::graphics;
 use crate::hdr::{display, HdrSurface};
 use crate::settings::Settings;
@@ -15,6 +16,7 @@ use egui_wgpu::winit::Painter;
 use egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetupCreateNew};
 use egui_winit::accesskit_winit::{self, WindowEvent as AccessibilityEvent};
 use egui_winit::WindowSettings;
+use gilrs::Button;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::num::NonZeroU32;
@@ -31,6 +33,8 @@ use winit::window::{Window, WindowId};
 pub enum Event {
     /// The windows have to be drawn at the given time.
     Redraw(Instant),
+    /// A button of the controllers was pressed (`true`) or released, which winit does not report.
+    Button(Button, bool),
     /// A screen reader has made a request.
     Accessibility(accesskit_winit::Event),
 }
@@ -237,6 +241,7 @@ impl WindowManager {
             let context = graphics.context.clone();
             move || App::new(&context, state.as_ref(), settings, Audio::new(), files)
         });
+        controllers::start(proxy.clone());
         let mut manager = Self {
             app,
             graphics,
@@ -351,6 +356,9 @@ impl WindowManager {
             Event::Redraw(time) => {
                 self.next_frame = Some(self.next_frame.map_or(time, |next| next.min(time)));
                 return;
+            }
+            Event::Button(button, is_pressed) => {
+                return self.app.send(move |app| app.set_button(button, is_pressed));
             }
             Event::Accessibility(event) => event,
         };
