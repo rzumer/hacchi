@@ -162,22 +162,6 @@ impl Afterglow {
             tail_exponent: 0.0,
         }
     }
-
-    /// Returns the fraction of its light that a phosphor emits a time after it was struck, in seconds. This is the
-    /// function of the shaders.
-    #[cfg(test)]
-    fn remaining(&self, age: f32) -> f32 {
-        if age == 0.0 {
-            return 1.0;
-        }
-        if age >= Self::END {
-            return 0.0;
-        }
-        let decay = (age.min(self.knee) / self.time).powf(-self.exponent)
-            * (age / self.knee).max(1.0).powf(-self.tail_exponent)
-            * (-(age - self.time) / self.time_constant).exp();
-        (self.level * decay).min(1.0)
-    }
 }
 
 /// A phosphor.
@@ -736,29 +720,44 @@ mod tests {
         assert!((expected - actual).abs() <= tolerance, "expected {expected}, got {actual}");
     }
 
+    /// Returns the fraction of its light that a phosphor emits a time after it was struck, in seconds, as `signal.wgsl`
+    /// computes it.
+    fn remaining(afterglow: &Afterglow, age: f32) -> f32 {
+        if age == 0.0 {
+            return 1.0;
+        }
+        if age >= Afterglow::END {
+            return 0.0;
+        }
+        let decay = (age.min(afterglow.knee) / afterglow.time).powf(-afterglow.exponent)
+            * (age / afterglow.knee).max(1.0).powf(-afterglow.tail_exponent)
+            * (-(age - afterglow.time) / afterglow.time_constant).exp();
+        (afterglow.level * decay).min(1.0)
+    }
+
     /// The phosphors of US 5,825,124 have the afterglow that it gives at 8 and 16 ms, and at 1.9 ms for the red one.
     #[test]
     fn afterglow() {
         let [red, green, blue] = Phosphor::p22().map(|phosphor| phosphor.afterglow);
-        assert_close(0.01, red.remaining(1.9e-3), 1e-6);
-        assert_close(0.0025, red.remaining(8e-3), 1e-6);
-        assert_close(0.0, red.remaining(16e-3), 5e-4);
+        assert_close(0.01, remaining(&red, 1.9e-3), 1e-6);
+        assert_close(0.0025, remaining(&red, 8e-3), 1e-6);
+        assert_close(0.0, remaining(&red, 16e-3), 5e-4);
         for (afterglow, at_8, at_16) in [(green, 0.0095, 0.006), (blue, 0.009, 0.005)] {
-            assert_close(at_8, afterglow.remaining(8e-3), 1e-6);
-            assert_close(at_16, afterglow.remaining(16e-3), 1e-6);
+            assert_close(at_8, remaining(&afterglow, 8e-3), 1e-6);
+            assert_close(at_16, remaining(&afterglow, 16e-3), 1e-6);
             // Beyond 16 ms, the light decays with an exponent of 1.2, until nothing is left after 1 s.
-            assert_close(at_16 * (100.0f32 / 16.0).powf(-1.2), afterglow.remaining(0.1), 1e-7);
-            assert_eq!(0.0, afterglow.remaining(1.0));
+            assert_close(at_16 * (100.0f32 / 16.0).powf(-1.2), remaining(&afterglow, 0.1), 1e-7);
+            assert_eq!(0.0, remaining(&afterglow, 1.0));
         }
 
         // P31 decays with the exponent of the tails of zinc sulfides from 8 ms, as Tektronix measures it.
         let p31 = Phosphor::p31().afterglow;
-        assert_close(0.009, p31.remaining(8e-3), 1e-7);
-        assert_close(0.009 * (1000.0f32 / 60.0 / 8.0).powf(-1.2), p31.remaining(1.0 / 60.0), 1e-7);
-        assert!((p31.remaining(1.0 / 60.0) - 0.0037).abs() < 1e-4, "{}", p31.remaining(1.0 / 60.0));
+        assert_close(0.009, remaining(&p31, 8e-3), 1e-7);
+        assert_close(0.009 * (100.0f32 / 8.0).powf(-1.2), remaining(&p31, 0.1), 1e-7);
+        assert_close(0.0037, remaining(&p31, 1.0 / 60.0), 1e-4);
         // A phosphor that has just been struck emits all of its light.
-        assert_eq!(1.0, green.remaining(0.0));
-        assert_eq!(1.0, green.remaining(1e-9));
+        assert_eq!(1.0, remaining(&green, 0.0));
+        assert_eq!(1.0, remaining(&green, 1e-9));
     }
 
     /// The spot is as wide as a dot at half of its peak.

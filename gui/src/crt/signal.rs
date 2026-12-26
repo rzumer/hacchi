@@ -51,18 +51,6 @@ impl Amplifier {
         let ratio = (1.0 - 2.0 * zeta2 + (4.0 * zeta2 * zeta2 - 4.0 * zeta2 + 2.0).sqrt()).sqrt();
         2.0 * std::f32::consts::PI * self.bandwidth / ratio / DOT_FREQUENCY
     }
-
-    /// Returns the response to a step at time 0 at a time in dots, as the shader computes it.
-    #[cfg(test)]
-    fn step(&self, time: f32) -> f32 {
-        if time <= 0.0 {
-            return 0.0;
-        }
-        let (zeta, omega) = (self.damping(), self.natural_frequency());
-        let damped = omega * (1.0 - zeta * zeta).sqrt();
-        1.0 - (-zeta * omega * time).exp()
-            * ((damped * time).cos() + zeta / (1.0 - zeta * zeta).sqrt() * (damped * time).sin())
-    }
 }
 
 #[cfg(test)]
@@ -73,11 +61,17 @@ mod tests {
     #[test]
     fn amplifiers() {
         for amplifier in [Amplifier::PC8041, Amplifier::PC8042, Amplifier::PC8043] {
-            let peak =
-                (1..4000).map(|step| amplifier.step(step as f32 * 0.001)).fold(0.0, f32::max);
+            let (zeta, omega) = (amplifier.damping(), amplifier.natural_frequency());
+            // This is `step_response` in `signal.wgsl`.
+            let damped = omega * (1.0 - zeta * zeta).sqrt();
+            let response = |time: f32| {
+                1.0 - (-zeta * omega * time).exp()
+                    * ((damped * time).cos()
+                        + zeta / (1.0 - zeta * zeta).sqrt() * (damped * time).sin())
+            };
+            let peak = (1..4000).map(|step| response(step as f32 * 0.001)).fold(0.0, f32::max);
             assert!((peak - 1.05).abs() < 1e-3, "{peak}");
 
-            let (zeta, omega) = (amplifier.damping(), amplifier.natural_frequency());
             let frequency = 2.0 * std::f32::consts::PI * amplifier.bandwidth / DOT_FREQUENCY;
             let gain = omega * omega
                 / ((omega * omega - frequency * frequency).powi(2)
