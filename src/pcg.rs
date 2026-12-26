@@ -34,19 +34,23 @@
 //! The behavior of the unit itself is known for what programs use. The rest is that of the circuit of 高橋, and the unit
 //! may differ:
 //! - The picture is disturbed during a write pulse, as every character is then displayed with the byte that is being
-//!   written. The same happens with the real unit in a way that is not documented, and programs only write during the
-//!   vertical retrace to avoid it (内藤時浩, <https://codeknowledge.livedoor.blog/archives/15456428.html>).
+//!   written. The screen of the real unit flashes for each byte that a BASIC program writes (月刊マイコン, October 1980,
+//!   p. 133), but what it displays then is not documented. Programs only write during the vertical retrace to avoid
+//!   it (内藤時浩, <https://codeknowledge.livedoor.blog/archives/15456428.html>).
 //! - The ROM is displayed for as long as bit 5 of port 02 is set, even if the switch is on.
 //! - Software can read the 8253, and the unit then keeps the read cycle from the machine.
 //!
 //! An owner of the unit notes that its sound does not stop on a reset
 //! (<http://upd780c1.g1.xrea.com/n80/list3/hal/index.html>). Port 02 therefore keeps its value, although the reset
-//! clears it in the circuit of 高橋.
+//! clears it in the circuit of 高橋. The photographs of 高木 show 74LS75 latches on the CPU board, which have no clear
+//! input.
 //!
 //! The RAM is written at the end of the write pulse, according to Enri. The PasocomMini PC-8001, a replica of the
 //! machine and of its PCG-8100 by HAL研究所, does the same (a reader's comment on
-//! <https://codeknowledge.livedoor.blog/archives/17896072.html>). The circuit of 高橋 and the board described below
-//! write at the beginning, which only matters if software changes the address or the data during the pulse.
+//! <https://codeknowledge.livedoor.blog/archives/17896072.html>). The circuit of 高橋, the PCG-6500 of HAL研究所 for the
+//! PET (schematic by InsaneDruid, <https://github.com/InsaneDruid/PCG-6500>) and the board described below write
+//! shortly after the beginning, although Enri gives the same rule for this board. The difference only matters if
+//! software changes the address or the data during the pulse.
 //!
 //! The contents of the RAM are random when the unit is powered on, and are zeros here. The 8253 also starts in an
 //! unknown state, which makes a sound on rare occasions (Enri), but not here. The units with 3 voices only play a voice
@@ -62,7 +66,8 @@
 //! The later units also have a switch that software controls (Enri; advertisement of HAL研究所, I/O, August 1983,
 //! p. 393). No document gives its port, so it is not emulated.
 //!
-//! The circuit that mixes the voices of later units is not known. Each one is as loud here as that of the first units.
+//! The circuit that mixes the voices of later units is not known. Each one is as loud here as that of the first units,
+//! since the voices of the PCG-8200 are also equally loud, as described below.
 //!
 //! # PCG-8200
 //!
@@ -151,7 +156,9 @@ pub enum Model {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Voices {
     /// The first units only connect counter 0 of the 8253 to the amplifier. The clock of counter 2 is the output of
-    /// counter 1, and the gates of both are always high (高橋, pp. 309 and 311).
+    /// counter 1, according to the manual (高橋, p. 309). This makes the timer of up to 17 minutes that HAL研究所
+    /// advertised (I/O, December 1980, p. 34). The gates of both are taken to be always high, as in the circuit of 高橋
+    /// (p. 311).
     One = 1,
     /// Later units connect all three counters to the amplifier, each one with a switch (Enri; 紺野). They also play the
     /// sound of software for the first units, if it sets the mode of counter 0.
@@ -274,7 +281,8 @@ impl Pcg8100 {
 
         // The ports of a PCG-8200 and the 8253 take the data at the end of the write signal. In the circuit of 高橋,
         // port 02 takes it at the beginning, and the latches of ports 00 and 01 let it through during the signal, while
-        // the CPU does not change it.
+        // the CPU does not change it. The 74LS75 latches of the first units also let the data through (photographs of
+        // 高木), but which ports they serve is not known.
         let ended_write = self.cpu.ended_io_write(&previous);
         let is_write_starting = self.cpu.is_io_write() && !previous.is_io_write();
         let write = match self.model {
@@ -330,7 +338,9 @@ impl Pcg8100 {
     /// Returns the address in the RAM that software has selected. The manual of the PCG-8100 counts bit 2 of port 02 as
     /// the last bit of the address (高橋, p. 309), but its program leaves this bit clear to copy characters 80 to FF
     /// (芸夢狂人, p. 130), and Enri writes that it is not used. The unit is therefore taken to only copy the second half
-    /// of the ROM. The corrected circuit of 高橋 selects the half with this bit.
+    /// of the ROM. HAL's PCG-700 for the MZ-700 also only copies the second half of a character set, and selects one of
+    /// the two sets of this machine with this bit (<https://www.idealine.info/sharpmz/mz-700/pcg700_05.htm>). The
+    /// corrected circuit of 高橋 selects the half with it.
     fn ram_address(&self) -> usize {
         let address = u16::from_be_bytes([self.control & control::UPPER_ADDRESS, self.address]);
         self.written_bank() * BANK_SIZE + usize::from(address)
