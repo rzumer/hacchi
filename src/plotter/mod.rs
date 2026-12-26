@@ -426,16 +426,19 @@ impl Wx4671 {
         Ok(())
     }
 
-    /// Writes a character in printer mode, and moves the pen to the place of the next one. If the line is full, the
-    /// character is written over the last one, and the ALARM lamp lights until the next terminator (プロッタ入門, frame
-    /// 89).
+    /// Writes a character in printer mode, and moves the pen to the place of the next one.
+    ///
+    /// A code without a character is replaced by an underline (manual, p. 151). If the line is full, the character is
+    /// written over the last one. In both cases, the ALARM lamp lights until the next terminator (プロッタ入門, frame 89).
     fn write(&mut self, code: u8) -> Result<(), Alarm> {
         let is_line_full = self.column == Self::LINE_LENGTH;
         self.column -= i32::from(is_line_full);
         self.travel_to_next_character()?;
         self.column += 1;
-        self.print(&[code])?;
-        if is_line_full {
+
+        let character = font::character(code);
+        self.print([character.unwrap_or(font::UNDERLINE)])?;
+        if is_line_full || character.is_none() {
             Err(Alarm)
         } else {
             Ok(())
@@ -456,9 +459,11 @@ impl Wx4671 {
     /// Carries out a command, given its letter and what follows it. The commands are in m&p COMPUTER (pp. 45-46), and
     /// what they do without parameters in 月刊マイコン (p. 229).
     fn execute(&mut self, letter: u8, text: &[u8]) -> Result<(), Alarm> {
-        // The text of P cannot be empty (月刊マイコン, p. 229).
+        // The text of P cannot be empty (月刊マイコン, p. 229). P ignores codes without a character (manual, p. 150). The
+        // manual also says that they light the ALARM lamp and terminate the current command (p. 151), which is taken to
+        // concern the other commands.
         if letter == b'P' && !text.is_empty() {
-            return self.print(text);
+            return self.print(text.iter().filter_map(|code| font::character(*code)));
         }
 
         let parameters = Self::parameters(text)?;
@@ -585,11 +590,8 @@ impl Wx4671 {
     }
 
     /// Draws characters from the pen, which is at the bottom left corner of the first one, and ends where the next one
-    /// would be. The codes 0Eh to 1Fh and 7Fh leave a space, as on the MP1000 (MP2300 User's Manual, p. 10-5).
-    ///
-    /// In printer mode, codes without a character are written as underlined characters (CHIP, p. 32). The article does
-    /// not say which ones. They are taken to be those of the caret notation: an underlined N for 0Eh, and so on.
-    fn print(&mut self, text: &[u8]) -> Result<(), Alarm> {
+    /// would be.
+    fn print(&mut self, characters: impl IntoIterator<Item = Shape>) -> Result<(), Alarm> {
         let origin = self.position;
         let scale = self.scale();
         let rotation = self.rotation;
@@ -607,14 +609,8 @@ impl Wx4671 {
             origin + Point { x, y }
         };
         let mut offset = 0;
-        for code in text {
-            let locate = |x, y| locate(offset + x, y);
-            if self.mode == Mode::Printer && !(0x20..=0x7E).contains(code) {
-                self.draw_shape(font::character(code ^ 0x40), locate)?;
-                self.draw_shape(&[&[(0, -1), (4, -1)]], locate)?;
-            } else {
-                self.draw_shape(font::character(*code), locate)?;
-            }
+        for shape in characters {
+            self.draw_shape(shape, |x, y| locate(offset + x, y))?;
             offset += Self::CHARACTER_PITCH;
         }
         self.travel_to(locate(offset, 0))
@@ -948,12 +944,11 @@ mod tests {
     /// Every character has a shape, and they are all different.
     #[test]
     fn character_shapes() {
-        let shapes: Vec<_> = (0x21..=0x7E).map(font::character).collect();
+        let shapes: Vec<_> = (0x21..=0x7E).map(|code| font::character(code).unwrap()).collect();
         for (index, shape) in shapes.iter().enumerate() {
             assert!(!shape.is_empty() && shape.iter().all(|points| points.len() > 1));
             assert!(!shapes[..index].contains(shape));
         }
-        assert!([0x0E, 0x1F, 0x20, 0x7F].iter().all(|code| font::character(*code).is_empty()));
     }
 
     #[test]
@@ -1107,16 +1102,23 @@ mod tests {
         assert!(!plotter.is_alarm_lit());
     }
 
-    /// Codes without a character are underlined characters in printer mode.
+    /// In printer mode, codes 0E to 1F are replaced by underlines with the ALARM lamp lit, until the next terminator. P
+    /// ignores them. Code 7F is a space.
     #[test]
-    fn underlined_characters() {
-        for (code, character) in [(0x0E, "N"), (0x1F, "_"), (0x7F, "?")] {
-            let expected = draw_with(&mut Wx4671::new(Mode::Printer), character);
-            let mut strokes =
-                draw_with(&mut Wx4671::new(Mode::Printer), &char::from(code).to_string());
-            assert_eq!(Some([(200, 2495), (220, 2495)]), strokes.pop());
-            assert_eq!(expected, strokes);
+    fn codes_without_character() {
+        let mut plotter = Wx4671::new(Mode::Printer);
+        for (x, code) in [(200, 0x0E), (235, 0x1F)] {
+            send(&mut plotter, &[code]);
+            let (start, end) = (Point { x, y: 2495 }, Point { x: x + 20, y: 2495 });
+            assert_eq!(vec![Stroke { start, end }], plotter.take_output());
+            assert!(plotter.is_alarm_lit());
         }
+        assert!(draw_with(&mut plotter, "\n\x7F").is_empty());
+        assert!(!plotter.is_alarm_lit());
+
+        let mut plotter = Wx4671::default();
+        assert_eq!(draw(&["PA B"]), draw_with(&mut plotter, "PA\x0E\x7F\x1FB"));
+        assert!(!plotter.is_alarm_lit());
     }
 
     /// Each character is written when it is received. After 97 characters, the next ones are written over the last one

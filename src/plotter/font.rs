@@ -33,16 +33,20 @@ pub(super) const MARKS: [&[(i32, i32)]; 6] = [
     ],
 ];
 
-/// Returns the shape of a character, from its bottom left corner. The control codes, the space and DEL have none.
-pub(super) fn character(code: u8) -> Shape {
-    let index = usize::from(code).checked_sub(FIRST);
-    index.and_then(|index| CHARACTERS.get(index)).copied().unwrap_or_default()
+/// Returns the shape of a character, from its bottom left corner, or `None` for the control codes, which have no
+/// character. DEL is another space (manual, p. 151).
+pub(super) fn character(code: u8) -> Option<Shape> {
+    match code {
+        0x00..=0x1F => None,
+        0x20 | 0x7F.. => Some(&[]),
+        _ => Some(CHARACTERS[usize::from(code) - 0x21]),
+    }
 }
 
-/// The first code that has a shape.
-const FIRST: usize = 0x21;
+/// The underline that replaces a code without a character in printer mode. No document gives its position.
+pub(super) const UNDERLINE: Shape = &[&[(0, -1), (4, -1)]];
 
-/// The shapes of the characters from [`FIRST`].
+/// The shapes of the characters from 21h.
 #[rustfmt::skip]
 const CHARACTERS: [Shape; 94] = [
     &[&[(2, 2), (2, 7), (3, 7), (2, 2)], &[(1, 0), (3, 0), (2, 1), (1, 0)]], // 21
