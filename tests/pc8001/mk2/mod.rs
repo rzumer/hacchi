@@ -4,7 +4,7 @@ mod graphics;
 pub mod sr;
 
 use super::display::{dots, COLOR, COLUMNS_80, LEFT_80_COLUMNS, TOP};
-use super::expansion::{interrupt_counter, read_ram_banks, BANK_SELECTIONS};
+use super::expansion::{interrupt_counter, interrupt_delay, read_ram_banks, BANK_SELECTIONS};
 use super::n_basic::{boot_with_configuration, read_screen, type_text};
 use super::ports::run;
 use super::*;
@@ -12,9 +12,11 @@ use hacchi::calendar::Time;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{self, Pc8031};
 use hacchi::pc8001::{
-    Basic, Mk2Card, Mk2Configuration, RamCard, RamCardJumpers, KANJI_ROM_SIZE, MK2_SLOTS,
+    Basic, Mk2Card, Mk2Configuration, RamCard, RamCardJumpers, SerialRate, KANJI_ROM_SIZE,
+    MK2_SLOTS,
 };
 use hacchi::serial::SerialInputs;
+use sr::MK2SR;
 use test_case::test_case;
 
 pub const MK2: Mk2Configuration =
@@ -320,6 +322,25 @@ fn interrupts() {
     assert_eq!(60, count_interrupts(MK2, 0x04, 0b001, 0xFF));
     assert_eq!(6, count_interrupts(MK2, 0x02, 0b010, 0xFF));
     assert_eq!(0, count_interrupts(MK2, 0x04, 0b000, 0xFF));
+}
+
+/// The real-time interrupt comes from the last output of the divider of the serial clocks, which rises when the others
+/// go back to 0. Here, the previous output is the clock of the USART, which sends alternating bits, each from a falling
+/// edge of this clock. The interrupt therefore comes at the beginning of every other bit. The CPU takes it at the end
+/// of the current instruction or of the next one, and reaches the handler 19 clock cycles later.
+#[test_case(MK2; "PC-8001mkII")]
+#[test_case(MK2SR; "PC-8001mkIISR")]
+fn real_time_interrupt_phase(configuration: impl Into<Model>) {
+    // Each bit lasts for a period of the clock. The start bit, those of the byte and the stop bit alternate.
+    let setup = [out(0x30, 0x20), out(0x21, 0x4D), out(0x21, 0x01), out(0x20, 0x55)].concat();
+    let (program, idle) = interrupt_counter(&setup, 0x04, 0b001, 0xFF);
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    machine.set_serial_rate(SerialRate::Baud75);
+
+    for _ in 0..4 {
+        let delay = interrupt_delay(&mut machine, idle, |machine| machine.serial_outputs().txd);
+        assert!((19..=32).contains(&delay), "{delay}");
+    }
 }
 
 /// A byte that the USART has received asks for an interrupt with vector 00 until it is read. Its handler stops its

@@ -26,13 +26,13 @@
 //! - Two µPD8251C, at ports C0 and C1 for the first channel and C2 and C3 for the second. 月刊マイコン gives
 //!   these addresses with all 8 bits (June 1981, p. 82, figure 1). Switch SW2 gives each channel a clock for
 //!   transmission and reception at one of 5 rates, 4800 to 300 baud with a factor of 16 (tables 3-3 and 3-4). The clock
-//!   for 4800 baud has the frequency of SCLOCK, 76.8 kHz, and the others are taken to come from a binary counter of its
-//!   periods. The connector has TxD, RxD, RTS, CTS, DSR and DTR (月刊マイコン, p. 82, table 1), and no clock, so that
+//!   for 4800 baud has the frequency of SCLOCK, 76.8 kHz, and the others are taken to come from the next outputs of the
+//!   divider that gives the real-time interrupt, as on the PC-8801 (川村清, PC-8801 N88-BASIC 解析マニュアル, 1982,
+//!   p. 248). The connector has TxD, RxD, RTS, CTS, DSR and DTR (月刊マイコン, p. 82, table 1), and no clock, so that
 //!   only the asynchronous mode is of use.
 //! - RxRDY of each channel requests an interrupt on levels 4 and 5 for as long as it is active, as on the PC-8801
-//!   (川村清, PC-8801 N88-BASIC 解析マニュアル, 1982, p. 245). The handlers of the manual only read the data to clear
-//!   the request (pp. 7-6 to 7-8). A reset of the PC-8001 is taken to reset the chips. N-BASIC only programs them with
-//!   its INIT statement (p. 3-6).
+//!   (川村清, p. 245). The handlers of the manual only read the data to clear the request (pp. 7-6 to 7-8). A reset of
+//!   the PC-8001 is taken to reset the chips. N-BASIC only programs them with its INIT statement (p. 3-6).
 //! - The channels have the levels of RS-232C (table 3-2). While nothing is connected, RxD is taken to be low, which is
 //!   idle, and CTS and DSR high, as the resistors at the receivers of the PC-8801 set them (川村清, p. 248).
 //! - Port B0 reads 8 inputs, and port B1 writes 8 outputs. Port B2 reads 4 inputs on bits 0 to 3, and the others are
@@ -236,7 +236,7 @@ pub struct Pc8011 {
     reset_mode: ResetMode,
     mode: MemoryMode,
     serial: [SerialChannel; SERIAL_CHANNELS],
-    /// The count of the periods of SCLOCK that makes the clocks of the serial channels.
+    /// The number of periods of SCLOCK that have ended, whose bits are the clocks of the serial channels.
     sclock_periods: u8,
     parallel_inputs: ParallelInputs,
     parallel_outputs: ParallelOutputs,
@@ -392,7 +392,7 @@ impl Device for Pc8011 {
         };
 
         if bus.sclock != previous.sclock {
-            self.sclock_periods = self.sclock_periods.wrapping_add(u8::from(bus.sclock));
+            self.sclock_periods = self.sclock_periods.wrapping_add(u8::from(!bus.sclock));
             let divider = self.sclock_periods << 1 | u8::from(bus.sclock);
             for channel in &mut self.serial {
                 channel.clock_edge(divider);

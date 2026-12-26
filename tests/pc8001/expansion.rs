@@ -472,6 +472,36 @@ fn real_time_interrupt(
     assert!(expected.contains(&machine.peek(0xC100)), "{} interrupts", machine.peek(0xC100));
 }
 
+/// Runs a program of [`interrupt_counter`] until its next interrupt, and returns the number of clock cycles between the
+/// last change of a TxD line and the handler.
+pub fn interrupt_delay(machine: &mut Pc8001, idle: u16, txd: impl Fn(&mut Pc8001) -> bool) -> u64 {
+    let (mut level, mut last_change) = (txd(machine), 0);
+    loop {
+        let was_idle = machine.cpu().registers[RegisterPairType::PC] == idle;
+        machine.step();
+        if txd(machine) != level {
+            level = !level;
+            last_change = machine.elapsed_cycles();
+        }
+        if was_idle && machine.cpu().registers[RegisterPairType::PC] != idle {
+            return machine.elapsed_cycles() - last_change;
+        }
+    }
+}
+
+/// The clocks of the serial channels of the PC-8011 come from the same divider as its real-time interrupt. The USART
+/// sends alternating bits here, each from a falling edge of its clock. The interrupt therefore comes at the beginning
+/// of a bit, as on the PC-8001mkII.
+#[test]
+fn pc8011_real_time_interrupt_phase() {
+    let setup = [out(0xC1, 0x4D), out(0xC1, 0x01), out(0xC0, 0x55)].concat();
+    let (program, idle) = interrupt_counter(&setup, 0x04, 0x01, 0xFF);
+    let mut machine = machine_with_expansion(&program, PC8011);
+    let txd = |machine: &mut Pc8001| pc8011(machine).serial_outputs(0).txd;
+    let delay = interrupt_delay(&mut machine, idle, txd);
+    assert!((19..=35).contains(&delay), "{delay}");
+}
+
 /// A write to port E4 that accepts a pending request gives an interrupt after the next instruction. The write starts
 /// after the rising edge of T2, so the 8214 activates INT from TW to T3, and the CPU samples its INT input at the end
 /// of this pulse, when the µPB8212 has yet to request the interrupt.

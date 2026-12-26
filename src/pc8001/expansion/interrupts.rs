@@ -31,7 +31,9 @@
 //!   level clears, as the manual has external devices do for their requests (figure 7-2). The PC-8012 also latches
 //!   those of its slots (堀口, pp. 136-137, see [`super::pc8012`]). Without a flip-flop, a request that is still there
 //!   once the handler writes the current status again would be taken again. The flip-flop also stays clear while
-//!   the interrupt is disabled, as it is after a reset. The counter is never reset.
+//!   the interrupt is disabled, as it is after a reset. On the PC-8801, its clock is the last output of a divider that
+//!   is never reset, and whose first one has the frequency of SCLOCK (pp. 245 and 248). Here, a counter of the falling
+//!   edges of SCLOCK stands for the other outputs, and sets the flip-flop when the last one rises.
 //! - Port E6 takes its data at the end of a write. 月刊マイコン asks programs to disable the interrupts of the µPB8214
 //!   before they disable the real-time interrupt, but leaves out the reason (p. 124).
 //!
@@ -109,9 +111,11 @@ impl InterruptController {
             self.is_timer_enabled = data & 1 != 0;
             self.is_timer_requesting &= self.is_timer_enabled;
         }
-        if bus.sclock && !previous.sclock {
+        if !bus.sclock && previous.sclock {
             self.timer_count = (self.timer_count + 1) % TIMER_DIVISOR;
-            self.is_timer_requesting |= self.is_timer_enabled && self.timer_count == 0;
+            // The last output of the counter is high for the second half of its period.
+            self.is_timer_requesting |=
+                self.is_timer_enabled && self.timer_count == TIMER_DIVISOR / 2;
         }
 
         // The interrupt acknowledge cycle reads the vector, which clears the request of the µPB8212, and that of the
@@ -209,10 +213,10 @@ mod tests {
         };
 
         run(Some((STATUS_PORT, 0xFF)));
-        for _ in 2..TIMER_DIVISOR {
+        for _ in 2..TIMER_DIVISOR / 2 {
             run(None);
         }
-        // The 128th period starts with this write, and the next interrupt comes 128 periods later.
+        // The 64th period ends during this write, and the next interrupt comes 128 periods later.
         run(Some((TIMER_PORT, 1)));
         assert!((0..TIMER_DIVISOR).all(|_| !run(None)));
         assert!((0..3).any(|_| run(None)));
