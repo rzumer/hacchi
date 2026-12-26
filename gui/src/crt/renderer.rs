@@ -10,7 +10,7 @@
 //! 4. `screen` spreads it vertically, between lines, and draws it on the screen through the glass and the mask, with
 //!    the light that the glass returns. It draws in the window in SDR, and in a [`PictureTarget`] in HDR.
 
-use super::{Faceplate, Uniforms};
+use super::{Faceplate, Tube};
 use crate::gpu::{begin_pass, create_target, create_texture, write_texture, Program, LIGHT_FORMAT};
 use crate::hdr::PictureTarget;
 use bytemuck::{Pod, Zeroable};
@@ -23,6 +23,8 @@ use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
 
 /// The number of samples of each line of the signal per dot.
 pub const SAMPLES: usize = 4;
+/// An age beyond which nothing is left of the light of a phosphor, in seconds.
+const LONG_AGO: f32 = 1000.0;
 
 const SIGNAL_SHADER: &str = include_str!("signal.wgsl");
 const SPOT_SHADER: &str = concat!(include_str!("common.wgsl"), include_str!("spot.wgsl"));
@@ -140,7 +142,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         window: &ScreenDescriptor,
         area: Rect,
-        uniforms: &Uniforms,
+        tube: &Tube,
         target: Option<&PictureTarget>,
     ) {
         if let Some(picture) = self.next_picture.take() {
@@ -149,7 +151,7 @@ impl Renderer {
 
         let now = Instant::now();
         // A frame that has never been drawn was struck long ago.
-        let elapsed = self.last_time.map_or(Uniforms::LONG_AGO, |time| (now - time).as_secs_f32());
+        let elapsed = self.last_time.map_or(LONG_AGO, |time| (now - time).as_secs_f32());
         self.last_time = Some(now);
 
         let next = 1 - self.last;
@@ -158,7 +160,7 @@ impl Renderer {
         let bindings = self.signal.bind(
             &self.device,
             &self.queue,
-            &uniforms.signal(elapsed),
+            &tube.signal_uniforms(elapsed),
             &[
                 BindingResource::TextureView(&self.picture),
                 BindingResource::TextureView(last_light),
@@ -171,13 +173,13 @@ impl Renderer {
         let bindings = self.spot.bind(
             &self.device,
             &self.queue,
-            &uniforms.spot(),
+            &tube.spot_uniforms(),
             &[BindingResource::TextureView(light), BindingResource::TextureView(&self.emitted)],
         );
         self.spot.draw(encoder, &bindings, &[&self.lines, &self.spots]);
 
         // The targets and the kernel of the halation are prepared again when the faceplate or the screen changes.
-        let key = (uniforms.halation, uniforms.glass);
+        let key = (tube.faceplate, tube.size());
         let halation = match &self.returned {
             Some(halation) if halation.key == key => halation,
             _ => self.returned.insert(Halation::new(&self.device, &self.queue, key)),
@@ -211,7 +213,7 @@ impl Renderer {
         let bindings = program.bind(
             &self.device,
             &self.queue,
-            &uniforms.screen(pixels, height, halation.total),
+            &tube.screen_uniforms(pixels, height, halation.total),
             &[
                 BindingResource::TextureView(&self.lines),
                 BindingResource::TextureView(&self.spots),
