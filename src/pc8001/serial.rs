@@ -458,12 +458,13 @@ mod tests {
             interface.set_settings(settings, 0);
             // The bytes, and whether each one lacks a stop bit.
             let mut received = vec![];
-            let mut time = Divider::DURATIONS[0] - 1;
+            let mut divider = Divider::new(is_mk2);
+            let mut time = 0;
             for edge in &edges[1..] {
-                while time < *edge {
-                    let value = Divider::value(time);
+                while time + 1 < *edge {
+                    time += 1;
+                    let Some(value) = divider.falling_edge() else { continue };
                     interface.set_divider(value, time);
-                    time += Divider::DURATIONS[(value & 1) as usize];
                     if interface.usart.rxrdy() {
                         let has_error = interface.usart.read(USART_CONTROL) & FRAMING_ERROR != 0;
                         received.push((interface.usart.read(0x20), has_error));
