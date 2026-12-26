@@ -1,12 +1,14 @@
-//! Tests of the graphics of N80SR-BASIC, which draws through the ALU. The effects of the statements come from its
-//! Reference Manual (NEC, 1985), chapter 2.
+//! Tests of the graphics of N80SR-BASIC, which draws through the ALU, and of its music. The effects of the statements
+//! come from its Reference Manual (NEC, 1985), chapter 2.
 
+use super::sound::frequency;
 use super::MK2SR;
 use crate::display::{LEFT_80_COLUMNS, TOP};
 use crate::n_basic::{boot_with_configuration, disk_unit, power_on, run_frames, type_text};
 use crate::*;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
+use hacchi::pc8001::SAMPLE_RATE;
 use test_case::test_case;
 
 /// Clears the screen and runs statements, which are in graphics mode 0 unless they select another one.
@@ -129,4 +131,33 @@ fn roll(mode: u8, dot_width: u8) {
     ] {
         assert_eq!(expected, line(&machine, y), "down and right, line {y}");
     }
+}
+
+/// `PLAY` plays the notes that the manual describes (pp. 2-144 to 2-151): octave 4 has the A of 440 Hz, and a quarter
+/// note lasts for half a second at tempo 120. BASIC counts the overflows of timer B during a note, which come every
+/// 14.1 ms, and rounds their number down. In the FM part, a note gets a block that is one less than its octave (N96 is
+/// equal to N0 there, p. 2-147), so that a voice with a multiple of 1, like the sine wave of voice 20, sounds an octave
+/// lower.
+#[test_case(r#""","","","v15l4a""#, 440.0; "SSG")]
+#[test_case(r#""","","","v15t60o5l8c""#, 523.25; "SSG with tempo and octave")]
+#[test_case(r#""@20v15l4a""#, 220.0; "FM")]
+#[ignore]
+fn play(channels: &str, expected_frequency: f64) {
+    /// The time between two overflows, in seconds, with the value CF that BASIC writes to register 26.
+    const TIMER_PERIOD: f64 = 1152.0 * 49.0 / 3_993_600.0;
+    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], MK2SR);
+    type_text(&mut machine, &format!("play {channels}"));
+    machine.speaker().take_samples();
+    type_text(&mut machine, "\n");
+    run_frames(&mut machine, 40);
+    let samples = machine.speaker().take_samples();
+    let is_heard = |sample: &f32| sample.abs() > 0.05;
+    let start = samples.iter().position(is_heard).unwrap();
+    let end = samples.iter().rposition(is_heard).unwrap();
+
+    let frequency = frequency(&samples[start..=end]);
+    assert!((frequency / expected_frequency - 1.0).abs() < 0.003, "{frequency} Hz");
+    // The tone can begin or end with a silent half of its period.
+    let overflows = (end - start) as f64 / SAMPLE_RATE as f64 / TIMER_PERIOD;
+    assert_eq!((0.5 / TIMER_PERIOD).floor(), overflows.ceil(), "{overflows} overflows");
 }

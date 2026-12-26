@@ -1,6 +1,7 @@
 //! Tests of saved states.
 
 use super::expansion::PC8011;
+use super::mk2::sr::sound::{write, FM_NOTE};
 use super::mk2::{sr::MK2SR, MK2};
 use super::pcg::machine_with_pcg;
 use super::*;
@@ -357,6 +358,32 @@ fn mk2_sr() {
         assert!(state == other.save_state());
     }
     assert_eq!(Err(StateError::Roms), new_machine(0x00).load_state(&state));
+}
+
+/// The YM2203 of a PC-8001mkIISR goes on in the middle of a note.
+#[test]
+fn ym2203() {
+    // The note of the FM part decays, and the SSG has a tone with an envelope.
+    let notes =
+        [(0x6C, 0x08), (0x07, 0x3E), (0x00, 0x7F), (0x08, 0x10), (0x0C, 0x02), (0x0D, 0x0E)];
+    let registers = notes.iter().chain(FM_NOTE);
+    let mut program: Vec<u8> =
+        registers.flat_map(|&(register, data)| write(register, data)).collect();
+    program.extend([0x18, 0xFE]); // JR -2
+    let new_machine = || machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], MK2SR);
+    let mut machine = new_machine();
+    for steps in [100, 777, 54_321] {
+        run(&mut machine, steps);
+        let state = machine.save_state();
+        let mut other = new_machine();
+        assert_eq!(Ok(()), other.load_state(&state));
+        run(&mut machine, 10_000);
+        run(&mut other, 10_000);
+        let samples = [&mut machine, &mut other].map(|machine| machine.speaker().take_samples());
+        assert_eq!(samples[0], samples[1], "after {steps} steps");
+        assert!(steps == 100 || samples[0].iter().any(|sample| *sample > 0.3));
+        assert!(machine.save_state() == other.save_state(), "after {steps} steps");
+    }
 }
 
 /// A state saved with a disk unit holds it, without its firmware, and is refused without a unit with the same firmware.

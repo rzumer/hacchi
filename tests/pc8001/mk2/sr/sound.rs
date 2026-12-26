@@ -4,6 +4,7 @@ use super::{mk2sr, SR_MODE};
 use crate::expansion::program_with_handler;
 use crate::ports::{registers, run};
 use crate::*;
+use hacchi::pc8001::SAMPLE_RATE;
 use test_case::test_case;
 
 /// The ports of the chip. Reading the first one gives its status.
@@ -22,7 +23,7 @@ const VECTOR: u8 = 4 << 1;
 
 /// Returns instructions that write to a register of the chip, then wait for more than the 83 clock cycles that the chip
 /// takes (YM2203 manual, p. 9).
-fn write(register: u8, data: u8) -> Vec<u8> {
+pub fn write(register: u8, data: u8) -> Vec<u8> {
     let wait = [0x06, 0x08, 0x10, 0xFE]; // LD B, 8; DJNZ -2
     [out(ADDRESS, register), out(DATA, data), wait].concat()
 }
@@ -86,4 +87,75 @@ fn interrupt_mask(before: [u8; 2], after: [u8; 2], expected: bool) {
     let handler = [0x3E, 0x5A, HALT]; // LD A, 0x5A
     let mut machine = mk2sr(&program_with_handler(&instructions, VECTOR, &handler));
     assert_eq!(expected, run(&mut machine) == 0x5A);
+}
+
+/// Returns the samples of the speaker for a tenth of a second, after the program has written the given registers of the
+/// chip and the given value of port 40.
+fn samples(chip_registers: &[(u8, u8)], control: u8) -> Vec<f32> {
+    // The first sample of the FM part after a reset is always the lowest one, which this leaves out.
+    let mut program = [0x06, 0x00, 0x10, 0xFE].to_vec(); // LD B, 0; DJNZ -2
+    program.extend(chip_registers.iter().flat_map(|&(register, data)| write(register, data)));
+    program.extend(out(0x40, control));
+    program.push(HALT);
+    let mut machine = mk2sr(&program);
+    run_until_halt(&mut machine);
+    machine.speaker().take_samples();
+    let start = machine.elapsed_cycles();
+    while machine.elapsed_cycles() - start < CPU_FREQUENCY / 10 {
+        machine.step();
+    }
+    machine.speaker().take_samples()
+}
+
+/// The note A4 of slot 4 of channel 1, the only one that sounds, at its full level.
+pub const FM_NOTE: &[(u8, u8)] = &[
+    (0xB0, 0x07), // Algorithm 7, where every slot is heard
+    (0x3C, 0x01), // The frequency of the note
+    (0x5C, 0x1F), // The shortest attack
+    (0xA4, 0x24), // Block 4, F-number 1040
+    (0xA0, 0x10),
+    (0x28, 0x80), // The key of the slot
+];
+
+/// The register that turns the tones and the noise of the SSG off, so that the outputs of its channels stay at their
+/// volume.
+const NO_TONE: (u8, u8) = (0x07, 0x3F);
+
+/// The amplifier adds up the sounds with the levels of the circuit of the PC-8801mkIISR. It turns the tone of port 40,
+/// from 0 to 5.8 V, into 5.04 V, a channel of the SSG at its full volume (1.237 V) into 1.89 V, and a slot of the FM
+/// part at its full level (0.623 V) into 3.90 V. The lowest and highest samples are given relative to the tone.
+#[test_case(&[NO_TONE], 0x00, [0.0, 0.0]; "silence")]
+#[test_case(&[NO_TONE], 0x20, [0.0, 1.0]; "tone of port 40")]
+#[test_case(&[NO_TONE, (0x08, 0x0F)], 0x00, [0.374, 0.374]; "SSG")]
+#[test_case(&[NO_TONE, (0x08, 0x0F), (0x09, 0x0F), (0x0A, 0x0F)], 0x00, [1.123, 1.123]; "three channels")]
+#[test_case(&[NO_TONE, (0x08, 0x0F)], 0x20, [0.374, 1.374]; "SSG and tone")]
+#[test_case(FM_NOTE, 0x00, [-0.386, 0.386]; "FM")]
+fn levels(chip_registers: &[(u8, u8)], control: u8, expected: [f32; 2]) {
+    let samples = samples(chip_registers, control);
+    assert_eq!(4800, samples.len());
+    let lowest = samples.iter().copied().fold(f32::INFINITY, f32::min);
+    let highest = samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let differences = [lowest - expected[0], highest - expected[1]];
+    assert!(differences.iter().all(|difference| difference.abs() < 0.006), "{lowest} to {highest}");
+}
+
+/// The clock of the chip is that of the CPU. The tone of the SSG has a period of 32 * TP clock cycles (YM2203 manual,
+/// p. 40), and that of the FM part 72 * 2^20 / (F * 2^(block - 1)) (p. 34).
+#[test_case(&[(0x07, 0x3E), (0x08, 0x0F), (0x00, 0x1C), (0x01, 0x01)], 3_993_600.0 / 32.0 / 284.0; "SSG")]
+#[test_case(FM_NOTE, 3_993_600.0 / 72.0 * 1040.0 * 8.0 / 1_048_576.0; "FM")]
+fn frequencies(chip_registers: &[(u8, u8)], expected: f64) {
+    let frequency = frequency(&samples(chip_registers, 0));
+    assert!((frequency / expected - 1.0).abs() < 0.001, "{frequency} Hz");
+}
+
+/// Returns the frequency of a tone, in Hz, from its rising edges, which are interpolated between two samples.
+pub fn frequency(samples: &[f32]) -> f64 {
+    let average = samples.iter().sum::<f32>() / samples.len() as f32;
+    let edges: Vec<f64> = samples
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair[0] < average && pair[1] >= average)
+        .map(|(index, pair)| index as f64 + f64::from((average - pair[0]) / (pair[1] - pair[0])))
+        .collect();
+    SAMPLE_RATE as f64 * (edges.len() - 1) as f64 / (edges[edges.len() - 1] - edges[0])
 }

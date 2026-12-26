@@ -62,7 +62,6 @@
 //!   keyboard (I/O, September 1986, pp. 164 and 165).
 //!
 //! The following is not emulated:
-//! - The sound of the YM2203.
 //! - Port 0A, where N80SR-BASIC reads TAB, HELP and other keys that the keyboard of the PC-8001 does not have (ROM
 //!   0891). They always read as released.
 //! - The second level of the kanji ROM.

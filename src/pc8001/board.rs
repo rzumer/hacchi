@@ -206,6 +206,7 @@ impl Board {
                 calendar::Upd1990::with_battery(),
             ),
         };
+        let is_sr = matches!(model, Model::Pc8001Mk2Sr(_));
         let mut board = Self {
             memory: Memory::new(roms, pc8001.ram),
             dmac: dma::I8257::default(),
@@ -219,7 +220,8 @@ impl Board {
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
             divider: Divider::new(mk2.is_some()),
-            speaker: Speaker::new(super::SAMPLE_RATE, 1),
+            // The second channel is for the YM2203.
+            speaker: Speaker::new(super::SAMPLE_RATE, if is_sr { 2 } else { 1 }),
             recorder_speaker: Speaker::new(super::SAMPLE_RATE, 1),
             elapsed_edges: 0,
             is_speaker_on: false,
@@ -227,7 +229,7 @@ impl Board {
             last_speaker_edge: 0,
             cpu: Outputs::default(),
             wait: false,
-            has_write_wait: mk2.as_ref().is_some_and(|mk2| mk2.sr.is_some()),
+            has_write_wait: is_sr,
             dma_request: false,
             dma_upper_address: 0,
             printer_data: 0,
@@ -356,7 +358,8 @@ impl Board {
         self.bus_inputs = if let Some(expansion) = &mut self.expansion {
             expansion.clock_edge(&self.bus_outputs, &previous)
         } else if let Some(mk2) = &mut self.mk2 {
-            mk2.update_sound(self.elapsed_edges / 2, &self.bus_outputs, &previous);
+            let time = self.elapsed_edges / 2;
+            mk2.update_sound(time, &self.bus_outputs, &previous, &mut self.speaker);
             let (vrtc, rxrdy) = (self.crtc.outputs().vrtc, self.serial.usart.rxrdy());
             mk2.clock_edge(&self.bus_outputs, &previous, vrtc, rxrdy)
         } else {
@@ -701,6 +704,10 @@ impl Board {
 
     pub fn speaker(&mut self) -> &mut Speaker {
         self.update_speakers();
+        // The channels must have been driven for the same time. Instructions end on an even number of clock edges.
+        if let Some(sr) = self.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
+            sr.sound.run(self.elapsed_edges / 2, &mut self.speaker);
+        }
         &mut self.speaker
     }
 

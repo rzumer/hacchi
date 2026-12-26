@@ -3,7 +3,7 @@
 mod alu;
 mod display;
 mod n80sr_basic;
-mod sound;
+pub mod sound;
 
 use super::count_interrupts;
 use super::graphics::{count_loops, display_without_text};

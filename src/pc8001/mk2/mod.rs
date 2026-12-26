@@ -88,6 +88,7 @@ pub mod sr;
 use super::board::FLOATING_BUS;
 use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, RamCard, RamCards};
 use crate::cpu::io::Outputs;
+use crate::speaker::Speaker;
 pub use graphics::Graphics;
 use graphics::PLANE_SIZE;
 use kanji_rom::KanjiRom;
@@ -386,10 +387,17 @@ impl Mk2 {
     }
 
     /// Updates the YM2203 of a PC-8001mkIISR after an edge of the CPU clock, given the number of clock cycles that have
-    /// elapsed, and the state of the bus after this edge and after the previous one.
-    pub fn update_sound(&mut self, time: u64, bus: &BusOutputs, previous: &BusOutputs) {
+    /// elapsed, and the state of the bus after this edge and after the previous one. Its sound goes to the speaker.
+    pub fn update_sound(
+        &mut self,
+        time: u64,
+        bus: &BusOutputs,
+        previous: &BusOutputs,
+        speaker: &mut Speaker,
+    ) {
         if let Some(sr) = &mut self.sr {
-            if sr.sound.clock_edge(time, bus, previous, sr.is_sound_masked()) {
+            let is_masked = sr.is_sound_masked();
+            if sr.sound.clock_edge(time, bus, previous, is_masked, speaker) {
                 self.is_sound_requesting = true;
             }
         }
