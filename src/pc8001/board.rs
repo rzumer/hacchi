@@ -26,11 +26,11 @@ use crate::tape::{Mode, Recorder};
 /// The value read when nothing drives the data bus.
 ///
 /// The CPU reads the bus through a buffer (IC21), whose inputs are joined by those of the output latches (IC14, IC15,
-/// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply current
-/// themselves, and are only low when something draws it. The PC-8001mkII has such inputs on the data bus of its CPU as
-/// well (PS, see [`super::mk2`], IC28 and IC31). No measurement on either machine was found to confirm it, but unused
-/// ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>). This machine may have pull-up
-/// resistors on this bus though, like the PC-8801mkII (TK2 p. 306, MR13) and the PC-8001mkIISR (TM, see
+/// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply
+/// current themselves, and are only low when something draws it. The PC-8001mkII has such inputs on the data bus of its
+/// CPU as well (PS, see [`super::mk2`], IC28 and IC31). No measurement on either machine was found to confirm it, but
+/// unused ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>). This machine may have
+/// pull-up resistors on this bus though, like the PC-8801mkII (TK2 p. 306, MR13) and the PC-8001mkIISR (TM, see
 /// [`super::mk2::sr`], MR24).
 ///
 /// When a device on the expansion bus drives the data bus at the same time as the board, which working hardware never
@@ -123,8 +123,8 @@ pub(super) struct Board {
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
     pub video: Video,
-    /// The PCG-8100, which is between the CPU and the board, or the PCG-8200 in a slot of a PC-8001mkII, if any. It takes
-    /// the place of the character generator.
+    /// The PCG-8100, which is between the CPU and the board, or the PCG-8200 in a slot of a PC-8001mkII, if any. It
+    /// takes the place of the character generator.
     pub pcg: Option<Box<Pcg8100>>,
     pub monitor: Monitor,
     pub serial: SerialInterface,
@@ -252,8 +252,8 @@ impl Board {
 
     /// Advances the board past an edge of the CPU clock, which the CPU has already gone through.
     ///
-    /// Synchronous circuits act on the state that signals had before the edge. Then, the other ones follow the resulting
-    /// changes, as they settle before the next edge.
+    /// Synchronous circuits act on the state that signals had before the edge. Then, the other ones follow the
+    /// resulting changes, as they settle before the next edge.
     pub fn clock_edge(&mut self, pins: &PinSet) {
         self.elapsed_edges += 1;
 
@@ -460,8 +460,8 @@ impl Board {
 
         let dack = outputs.dack[2];
         self.crtc.set_dack(dack);
-        // The flip-flop that holds the request is cleared as soon as it is acknowledged. The DMA controller always finds
-        // it inactive at the end of a transfer as a result, and releases the bus after every byte.
+        // The flip-flop that holds the request is cleared as soon as it is acknowledged. The DMA controller always
+        // finds it inactive at the end of a transfer as a result, and releases the bus after every byte.
         self.dma_request &= !dack;
     }
 
@@ -658,7 +658,8 @@ impl Board {
 
     /// Returns the value that the memory of the board outputs at the given address.
     ///
-    /// A ROM socket is selected by A13 and A14 when A15 is low, unless the expansion bus disables it (IC8 and IC6, p. 4).
+    /// A ROM socket is selected by A13 and A14 when A15 is low, unless the expansion bus disables it (IC8 and IC6,
+    /// p. 4).
     pub fn read_memory(&self, address: u16) -> u8 {
         if let Some(value) = self.mk2.as_ref().and_then(|mk2| mk2.read(address)) {
             return value;

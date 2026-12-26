@@ -143,9 +143,9 @@ fn create_pc8001(configuration: impl Into<pc8001::Model>, main_loop: &[u8]) -> P
     machine
 }
 
-/// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and runs a loop, alone and with
-/// each expansion unit, and the PC-8001mkII with and without graphics. The CPU has to run at 4 MHz for the machine to
-/// keep up with real time.
+/// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and runs a loop, alone and
+/// with each expansion unit, and the PC-8001mkII with and without graphics. The CPU has to run at 4 MHz for the machine
+/// to keep up with real time.
 ///
 /// The loop reads and writes memory, except in the benchmark that reads the port of the disk unit all the time, as
 /// during a transfer.

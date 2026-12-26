@@ -52,9 +52,10 @@ impl fmt::Display for CswError {
 impl std::error::Error for CswError {}
 
 const SIGNATURE: &[u8; 22] = b"Compressed Square Wave";
-/// The sample rate of the images that are written. Other programs can expand them into audio, for which this is a common
-/// rate. The signal that the PC-8001 records only changes at multiples of 40 samples (1/4800 s), and the edges of
-/// recordings of real tapes move by up to 2.6 µs, a fifth of the unit in which the machine measures the time between them.
+/// The sample rate of the images that are written. Other programs can expand them into audio, for which this is a
+/// common rate. The signal that the PC-8001 records only changes at multiples of 40 samples (1/4800 s), and the edges
+/// of recordings of real tapes move by up to 2.6 µs, a fifth of the unit in which the machine measures the time between
+/// them.
 const SAMPLE_RATE: u32 = 192_000;
 const TERMINATOR: u8 = 0x1A;
 const RLE: u8 = 1;

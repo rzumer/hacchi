@@ -394,8 +394,8 @@ mod tests {
         assert_eq!(expected, send(&mut link, FORMAT, expected.len()));
     }
 
-    /// Turning off RTS or DTR lets the character that is being sent end, then keeps the next one from starting until both
-    /// are on again.
+    /// Turning off RTS or DTR lets the character that is being sent end, then keeps the next one from starting until
+    /// both are on again.
     #[test]
     fn pausing() {
         let characters = [waveform("0 1000001 0 1", 16, 16), waveform("0 1100001 1 1", 16, 16)];

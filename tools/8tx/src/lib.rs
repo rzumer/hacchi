@@ -25,7 +25,8 @@ const MAX_FILE_LENGTH: usize = 2 * 40 * 16 * RECORD_LENGTH;
 /// The character that DISK BASIC writes after the last one of a sequential file.
 const END_MARK: u8 = 0x1A;
 
-/// The addresses where N-BASIC stores a program, with 32 KB and 16 KB of RAM. The links between its lines depend on them.
+/// The addresses where N-BASIC stores a program, with 32 KB and 16 KB of RAM. The links between its lines depend on
+/// them.
 const PROGRAM_ADDRESSES: [usize; 2] = [0x8021, 0xC021];
 
 fn checksum(data: &[u8]) -> u8 {

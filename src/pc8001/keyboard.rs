@@ -1,7 +1,7 @@
 /// The keyboard, which is a matrix of 10 rows of 8 keys (schematic, p. 1).
 ///
-/// Every row corresponds to an I/O port, and every key to a bit of it, which is 0 when the key is pressed. Some keys share
-/// a position: both SHIFT keys, and the RETURN keys of the main and of the numeric pads.
+/// Every row corresponds to an I/O port, and every key to a bit of it, which is 0 when the key is pressed. Some keys
+/// share a position: both SHIFT keys, and the RETURN keys of the main and of the numeric pads.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Keyboard {
@@ -51,10 +51,10 @@ impl Keyboard {
     /// Reads a row, as selected by address lines A0-A3 through a BCD decoder (IC69).
     /// The columns are pulled up, so they are high for addresses that do not select any row.
     ///
-    /// The decoder pulls the selected row down, and leaves the other ones floating. A key connects its row to its column,
-    /// so a column that is low in turn pulls down the other rows that have a key pressed in it, and with them the columns
-    /// of their other keys. This is how three keys at the corners of a rectangle make the fourth one appear as pressed.
-    /// The diodes prevent it in one direction: a column cannot pull down a row through them.
+    /// The decoder pulls the selected row down, and leaves the other ones floating. A key connects its row to its
+    /// column, so a column that is low in turn pulls down the other rows that have a key pressed in it, and with them
+    /// the columns of their other keys. This is how three keys at the corners of a rectangle make the fourth one appear
+    /// as pressed. The diodes prevent it in one direction: a column cannot pull down a row through them.
     pub(super) fn read(&self, address: u8) -> u8 {
         let selected = usize::from(address & 0x0F);
         if selected >= Self::ROWS {

@@ -672,8 +672,8 @@ mod tests {
         assert_same_areas(&areas(), &tape.areas(circuit));
     }
 
-    /// A byte is also found if the signal is lost during the stop bits before it, as the machine still receives a 1 until
-    /// the next change.
+    /// A byte is also found if the signal is lost during the stop bits before it, as the machine still receives a 1
+    /// until the next change.
     #[test_case(InputCircuit::PC8001)]
     #[test_case(InputCircuit::PC8001_MK2)]
     fn bytes_after_dropout(circuit: InputCircuit) {
