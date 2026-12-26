@@ -71,8 +71,11 @@ impl Machine {
     /// frame on a 60 Hz display.
     const TURBO_SLICE: Duration = Duration::from_millis(15);
 
-    /// Returns a machine of the given model that was just powered on, unless some of its ROM images are missing. The
-    /// clock of the PC-8001mkII has a battery, so it shows the time of the host.
+    /// Returns a machine of the given model that was just powered on, unless some of its ROM images are missing.
+    ///
+    /// The clocks of the PC-8001mkII and of the PC-8001mkIISR have a battery, so they show the time of the host.
+    /// N80SR-BASIC would not start with a clock that was never set, since it reads it again until the month is not 0,
+    /// or until the STOP key is pressed (ROM 1385).
     pub fn new(roms: &Roms, model: pc8001::Model, now: Instant) -> Option<Self> {
         let (basic, characters) = roms.contents(model)?;
         let mut sockets = [None; ROM_SOCKETS];
@@ -92,7 +95,11 @@ impl Machine {
 
         let mut pc8001 = Pc8001::with_configuration(sockets, characters, model);
         pc8001.set_expansion_proms(proms);
-        if let pc8001::Model::Pc8001Mk2(_) = model {
+        if let pc8001::Model::Pc8001Mk2Sr(_) = model {
+            pc8001.set_n80sr_rom(roms.image(Kind::N80SrBasic).try_into().ok()?);
+            pc8001.set_hiragana(roms.image(Kind::Mk2SrCharacters).last_chunk()?);
+        }
+        if !matches!(model, pc8001::Model::Pc8001(_)) {
             pc8001.calendar().set_time(calendar_time(ZonedDateTime::now().datetime()));
             if let Ok(kanji_rom) = roms.image(Kind::KanjiRom).try_into() {
                 pc8001.connect_kanji_rom(kanji_rom);
@@ -359,7 +366,7 @@ impl Machine {
     /// Sets the rate of a serial port. This does nothing if the machine does not have the port, or if the port does not
     /// have the rate, as when it was chosen for another machine.
     pub fn set_serial_rate(&mut self, port: SerialPort, rate: SerialRate) {
-        let is_mk2 = matches!(self.pc8001.model(), pc8001::Model::Pc8001Mk2(_));
+        let is_mk2 = !matches!(self.pc8001.model(), pc8001::Model::Pc8001(_));
         if !port.rates(is_mk2).contains(&rate) {
             return;
         }
@@ -450,6 +457,7 @@ mod tests {
         n80_basic[..12].copy_from_slice(&[
             0x3E, 0x01, 0xD3, 0x31, 0xD3, 0xEA, 0xDB, 0xE8, 0x32, 0x00, 0xC0, 0x76,
         ]);
+        n80_basic[0x184E..0x1851].copy_from_slice(b"1.3");
         open("n80-basic", n80_basic, Kind::N80Basic);
         open("font", vec![0; CHARACTER_ROM_SIZE], Kind::Characters);
         open("expansion", vec![2; ROM_SIZE], Kind::ExpansionRom);
@@ -472,6 +480,50 @@ mod tests {
         roms.close(Kind::ExpansionRom);
         assert_eq!([1, 0xFF, 0xFF], bytes(&new(&roms, pc8001)));
         assert_eq!([3, 0xFF, 0xFF], bytes(&new(&roms, mk2)));
+    }
+
+    /// The PC-8001mkIISR needs its three ROM images. Port 33 selects the ROM of N80SR-BASIC and the characters with
+    /// hiragana. The clock shows the time of the host.
+    #[test]
+    fn mk2sr() {
+        use crate::roms::N80_BASIC_SIZE;
+        use hacchi::pc8001::{Mk2SrConfiguration, CHARACTER_ROM_SIZE, N80SR_ROM_SIZE};
+
+        // The program displays the text at F300 in the format of N-BASIC, then selects both.
+        #[rustfmt::skip]
+        let ports = [
+            (0x51, 0x00), (0x50, 0xCE), (0x50, 0x98), (0x50, 0x67), (0x50, 0xDE), (0x50, 0x13), (0x51, 0x43),
+            (0x68, 0x80), (0x64, 0x00), (0x64, 0xF3), (0x65, 0xB7), (0x65, 0x8B), (0x68, 0xC4), (0x51, 0x20),
+            (0x33, 0x90),
+        ];
+        // LD A, value; OUT (port), A
+        let instructions = ports.into_iter().flat_map(|(port, value)| [0x3E, value, 0xD3, port]);
+        let mut n80_basic: Vec<_> = instructions.collect();
+        n80_basic.resize(N80_BASIC_SIZE, 0);
+        n80_basic[0x184E..0x1851].copy_from_slice(b"1.6");
+        let characters = [[0; CHARACTER_ROM_SIZE], [0xFF; CHARACTER_ROM_SIZE]].concat();
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut roms = Roms::default();
+        let new =
+            |roms: &Roms| Machine::new(roms, Mk2SrConfiguration::default().into(), Instant::now());
+        for (kind, contents) in [
+            (Kind::Mk2SrN80Basic, n80_basic),
+            (Kind::N80SrBasic, vec![0x76; N80SR_ROM_SIZE]), // HALT
+            (Kind::Mk2SrCharacters, characters),
+        ] {
+            assert!(new(&roms).is_none());
+            let path = directory.path().join(kind.label());
+            std::fs::write(&path, contents).unwrap();
+            roms.open(&path, Some(kind)).unwrap();
+        }
+        let mut machine = new(&roms).unwrap();
+        assert_ne!(0, machine.pc8001.calendar().time().month);
+        for _ in 0..10 {
+            machine.run_frame();
+        }
+        assert_eq!(0x76, machine.pc8001.peek(0));
+        assert!(machine.pc8001.monitor().picture().iter().any(|color| *color != 0));
     }
 
     #[test]

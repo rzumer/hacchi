@@ -400,6 +400,15 @@ impl Pc8001 {
         self.board.serial.is_motor_on()
     }
 
+    /// Returns whether the lamp N80SR-BASIC of a PC-8001mkIISR is lit. It is taken to show bit 7 of port 33, which
+    /// selects N80SR mode, since it is off once SHIFT has started N80-BASIC, although DIP switch 1 is on (安立隆一 and
+    /// 安立雅子, PC-8001mkIISRプログラミング入門, ナツメ社, 1985, frame 55 of
+    /// <https://dl.ndl.go.jp/pid/12631347>).
+    pub fn is_n80sr_lamp_lit(&self) -> bool {
+        let display = self.board.mk2.as_ref().and_then(|mk2| mk2.graphics.sr.as_ref());
+        display.is_some_and(|display| display.is_n80sr_mode())
+    }
+
     /// Returns the calendar clock, in order to set its time. That of the PC-8001mkII and of the PC-8001mkIISR has
     /// a battery, which keeps it running while the machine is powered off (PC-8001mkII User's Manual, p. 3-6).
     pub fn calendar(&mut self) -> &mut Upd1990 {

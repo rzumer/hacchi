@@ -15,7 +15,7 @@ use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
 use crate::roms::Kind;
 use crate::serial::{self, SerialPort};
-use crate::settings::{Settings, SettingsDraft};
+use crate::settings::{self, Settings, SettingsDraft};
 use egui::collapsing_header::CollapsingState;
 use egui::epaint::{ImageDelta, TextureAtlas};
 use egui::{
@@ -26,8 +26,8 @@ use egui_wgpu::RenderState;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    self, Basic, Pc8011ResetMode, Ram, SerialRate, MK2_SLOTS, PC8012_SLOTS, PC8013_SLOTS,
-    RAM_CARD_BANKS,
+    Basic, Mk2SrBasic, Pc8011ResetMode, Ram, RamCard, RamCardJumpers, SerialRate, MK2_SLOTS,
+    PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::{Mode, MAX_LOAD_LEVEL};
@@ -314,10 +314,10 @@ impl App {
 
     /// Gives the model of the machine and its characters to the pictures of its keyboard.
     fn update_keycaps(&mut self) {
-        let is_mk2 = matches!(self.emulator.model(), pc8001::Model::Pc8001Mk2(_));
-        self.keyboard.has_tab = is_mk2;
-        self.keycaps.set_model(is_mk2);
-        self.layout_keycaps.set_model(is_mk2);
+        let model = self.emulator.model;
+        self.keyboard.has_tab = model != settings::Model::Pc8001;
+        self.keycaps.set_model(model);
+        self.layout_keycaps.set_model(model);
         if let Some(characters) = self.emulator.characters() {
             self.keycaps.set_characters(characters);
             self.layout_keycaps.set_characters(characters);
@@ -513,7 +513,7 @@ impl App {
                 let has_drive_sound =
                     has_sound && has_drives && self.emulator.drive_sounds.is_some();
                 let has_tape_sound = has_sound && self.emulator.peripherals.has_cassette;
-                let has_pcg_sound = has_sound && self.emulator.model().pcg().is_some();
+                let has_pcg_sound = has_sound && self.emulator.configuration().pcg().is_some();
                 let sounds = [
                     ("Printer sound", has_printer_sound, &mut self.emulator.printer_volume),
                     ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
@@ -574,7 +574,7 @@ impl App {
                 let printer = SecondaryWindow::Printer(PrinterPort::Machine);
                 self.show_window_button(ui, "Show the printer…", printer);
                 self.show_window_button(ui, "Show the plotter…", SecondaryWindow::Plotter);
-                let pcg = self.emulator.model().pcg();
+                let pcg = self.emulator.configuration().pcg();
                 let has_pcg_switch = matches!(pcg, Some(hacchi::pcg::Model::Pcg8100(_)));
                 ui.add_enabled_ui(has_pcg_switch, |ui| {
                     ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
@@ -677,11 +677,7 @@ impl App {
     fn show_missing_roms(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 3.0);
-            ui.heading(match self.emulator.model() {
-                pc8001::Model::Pc8001(_) => "The ROM images of the PC-8001 are missing",
-                pc8001::Model::Pc8001Mk2(_) => "The ROM images of the PC-8001mkII are missing",
-                pc8001::Model::Pc8001Mk2Sr(_) => "The ROM images of the PC-8001mkIISR are missing",
-            });
+            ui.heading(format!("The ROM images of the {} are missing", self.emulator.model));
             ui.add_space(12.0);
             if ui.button("Settings…").clicked() {
                 self.open_window(ui.ctx(), SecondaryWindow::Settings);
@@ -730,12 +726,12 @@ impl App {
             ui.heading("Machine");
             ui.add_space(8.0);
             configure_machine(ui, &mut draft);
-            let is_mk2 = draft.mk2.is_some();
+            let is_pc8001 = draft.model == settings::Model::Pc8001;
 
             ui.add_space(24.0);
             ui.heading("ROM images");
             for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
-                if !kind.is_for(is_mk2) {
+                if !kind.is_for(draft.model) {
                     continue;
                 }
                 ui.add_space(12.0);
@@ -762,7 +758,7 @@ impl App {
                 });
             }
 
-            if !is_mk2 {
+            if is_pc8001 {
                 ui.add_space(24.0);
                 ui.heading("Expansion unit");
                 ui.add_space(8.0);
@@ -783,7 +779,7 @@ impl App {
             let is_connected = peripherals.has_printer;
             configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
             plotter::show_setting(ui, &mut draft);
-            if !is_mk2 {
+            if is_pc8001 {
                 pcg::show_setting(ui, &mut draft);
             }
             let peripherals = &mut draft.peripherals;
@@ -1226,6 +1222,9 @@ impl App {
             let frame = egui::Frame::new();
             egui::Panel::bottom("keyboard").exact_size(height).frame(frame).show(ui, |ui| {
                 self.keycaps.is_powered = self.emulator.is_powered();
+                let machine = self.emulator.machine.as_ref();
+                self.keycaps.is_n80sr_lamp_lit = self.keycaps.is_powered
+                    && machine.is_some_and(|machine| machine.pc8001.is_n80sr_lamp_lit());
                 self.keycaps.show(ui, &mut self.keyboard, false);
             });
         } else {
@@ -1268,40 +1267,77 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
     egui::Grid::new("machine").num_columns(2).show(ui, |ui| {
         ui.label("Model");
         ui.horizontal(|ui| {
-            let basic = draft.mk2.unwrap_or_default();
-            ui.radio_value(&mut draft.mk2, None, "PC-8001");
-            ui.radio_value(&mut draft.mk2, Some(basic), "PC-8001mkII");
+            for model in settings::Model::ALL {
+                ui.radio_value(&mut draft.model, model, model.to_string());
+            }
         });
         ui.end_row();
 
-        let is_mk2 = draft.mk2.is_some();
-        match &mut draft.mk2 {
-            None => {
+        match draft.model {
+            settings::Model::Pc8001 => {
                 ui.label("RAM");
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut draft.ram, Ram::Kb16, "16 KB");
                     ui.radio_value(&mut draft.ram, Ram::Kb32, "32 KB");
                 });
             }
-            Some(basic) => {
+            settings::Model::Pc8001Mk2 => {
                 ui.label("Starts with");
                 ui.horizontal(|ui| {
+                    let basic = &mut draft.pc8001mk2.basic;
                     ui.radio_value(basic, Basic::N80, "N80-BASIC");
                     ui.radio_value(basic, Basic::N, "N-BASIC");
                 });
             }
+            settings::Model::Pc8001Mk2Sr => {
+                ui.label("Starts with");
+                ui.horizontal(|ui| {
+                    let basic = &mut draft.pc8001mk2sr.basic;
+                    ui.radio_value(basic, Mk2SrBasic::N80Sr, "N80SR-BASIC");
+                    ui.radio_value(basic, Mk2SrBasic::N80, "N80-BASIC");
+                    ui.radio_value(basic, Mk2SrBasic::N, "N-BASIC");
+                });
+                ui.end_row();
+                // This has no effect in N80SR-BASIC, but still matters to a machine that starts with it, as holding
+                // SHIFT starts N80-BASIC instead.
+                ui.label("Speed mode");
+                ui.horizontal(|ui| {
+                    let has_standard_speed = &mut draft.pc8001mk2sr.has_standard_speed;
+                    ui.radio_value(has_standard_speed, false, "High speed");
+                    ui.radio_value(has_standard_speed, true, "Standard");
+                });
+                ui.end_row();
+                let label = ui.label("RAM card");
+                // The machine has bank 0 of a PC-8012-02 itself.
+                let small_card = RamCard::Pc8012_02(RamCardJumpers::bank(1));
+                let large_card = RamCard::Pc8801_02 { number: 0 };
+                let cards = [
+                    (None, "None"),
+                    (Some(small_card), "PC-8012-02 (32 KB)"),
+                    (Some(large_card), "PC-8801-02 (128 KB)"),
+                ];
+                let card = &mut draft.pc8001mk2sr.ram_card;
+                show_choice(ui, "RAM card", card, &cards).labelled_by(label.id);
+            }
         }
         ui.end_row();
 
+        let is_mk2 = draft.model != settings::Model::Pc8001;
         let rates = &mut draft.peripherals.serial_rates;
         configure_serial_rate(ui, "Serial port", SerialPort::Machine, is_mk2, rates);
     });
-    if draft.mk2.is_some() {
-        ui.checkbox(&mut draft.has_memory_wait, "Memory wait");
-        let cards = &mut draft.mk2_cards;
-        configure_ram_cards(ui, &mut cards.ram, 0, MK2_SLOTS - usize::from(cards.has_pcg));
-        let has_free_slot = cards.ram.pc8012_02 + cards.ram.pc8801_02 < MK2_SLOTS;
-        ui.add_enabled(has_free_slot, egui::Checkbox::new(&mut cards.has_pcg, "PCG-8200"));
+    match draft.model {
+        settings::Model::Pc8001 => {}
+        settings::Model::Pc8001Mk2 => {
+            let mk2 = &mut draft.pc8001mk2;
+            ui.checkbox(&mut mk2.has_memory_wait, "Memory wait");
+            configure_ram_cards(ui, &mut mk2.ram_cards, 0, MK2_SLOTS - usize::from(mk2.has_pcg));
+            let has_free_slot = mk2.ram_cards.pc8012_02 + mk2.ram_cards.pc8801_02 < MK2_SLOTS;
+            ui.add_enabled(has_free_slot, egui::Checkbox::new(&mut mk2.has_pcg, "PCG-8200"));
+        }
+        settings::Model::Pc8001Mk2Sr => {
+            ui.checkbox(&mut draft.pc8001mk2sr.has_memory_wait, "Memory wait");
+        }
     }
 }
 
@@ -1592,10 +1628,12 @@ fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
 mod tests {
     use super::*;
     use crate::expansion::Pc8011Choice;
-    use crate::roms::N_BASIC_SIZE;
+    use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
-    use hacchi::pc8001::{CHARACTER_ROM_SIZE, PC8011_PROM_AREA_SIZE};
+    use hacchi::pc8001::{
+        Mk2SrConfiguration, CHARACTER_ROM_SIZE, N80SR_ROM_SIZE, PC8011_PROM_AREA_SIZE,
+    };
     use hacchi::pcg::Voices;
     use std::io::{Seek, Write};
     use tempfile::NamedTempFile;
@@ -2129,6 +2167,7 @@ mod tests {
         let labels = ["N-BASIC ROM", "PC-8011 PROMs", "32 KB", "PC-8033", "PCG-8100"];
         assert!(labels.iter().all(|label| window.query_by_label(label).is_some()));
         assert!(window.query_by_label("PCG-8200").is_none());
+        assert!(!window.state().keyboard.has_tab);
 
         click(&mut window, "PC-8001mkII");
         assert!(labels.iter().all(|label| window.query_by_label(label).is_none()));
@@ -2138,28 +2177,51 @@ mod tests {
         // A PCG-8200 needs one of the two slots, which RAM cards can both take.
         let draft = |window: &Harness<App>| window.state().settings_draft.clone().unwrap();
         for (ram_cards, has_pcg) in [(2, false), (1, true)] {
-            let cards = &mut window.state_mut().settings_draft.as_mut().unwrap().mk2_cards;
-            cards.ram.pc8801_02 = ram_cards;
+            let mk2 = &mut window.state_mut().settings_draft.as_mut().unwrap().pc8001mk2;
+            mk2.ram_cards.pc8801_02 = ram_cards;
             window.run_steps(5);
             click(&mut window, "PCG-8200");
-            assert_eq!(has_pcg, draft(&window).mk2_cards.has_pcg);
+            assert_eq!(has_pcg, draft(&window).pc8001mk2.has_pcg);
         }
         click(&mut window, "N-BASIC");
         window.get_by_value("300 baud").click();
         window.run_steps(5);
         click(&mut window, "9600 baud");
-        assert_eq!(Some(Basic::N), draft(&window).mk2);
         assert_eq!(SerialRate::Baud9600, draft(&window).peripherals.serial_rates[0]);
 
         click(&mut window, "PC-8001");
-        assert_eq!(None, draft(&window).mk2);
+        assert_eq!(settings::Model::Pc8001, draft(&window).model);
         assert_eq!(SerialRate::Baud300, draft(&window).peripherals.serial_rates[0]);
 
-        // The PC-8001mkII does not start without its own ROM image.
+        // The PC-8001mkII still has its options, and does not start without its own ROM image.
         click(&mut window, "PC-8001mkII");
+        assert_eq!(Basic::N, draft(&window).pc8001mk2.basic);
         click(&mut window, "OK");
         assert!(window.state().emulator.machine.is_none());
         window.get_by_label("The ROM images of the PC-8001mkII are missing");
+
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        window.run_steps(5);
+        click(&mut window, "PC-8001mkIISR");
+        let absent = [&labels[..], &["PC-8801-02 RAM cards", "PCG-8200"]].concat();
+        assert!(absent.iter().all(|label| window.query_by_label(label).is_none()));
+        for label in ["N80SR-BASIC ROM", "N80-BASIC ROM", "Character generator ROM", "Kanji ROM"] {
+            window.get_by_label(label);
+        }
+        choose(&mut window, "None", "PC-8801-02 (128 KB)");
+        for label in ["Standard", "Memory wait", "N80-BASIC"] {
+            click(&mut window, label);
+        }
+        let expected = Mk2SrConfiguration {
+            basic: Mk2SrBasic::N80,
+            has_memory_wait: true,
+            has_standard_speed: true,
+            ram_card: Some(RamCard::Pc8801_02 { number: 0 }),
+        };
+        assert_eq!(expected, draft(&window).pc8001mk2sr);
+        click(&mut window, "OK");
+        assert!(window.state().keyboard.has_tab);
+        window.get_by_label("The ROM images of the PC-8001mkIISR are missing");
     }
 
     /// The machine keeps running while a file dialog is open, but the windows cannot be used. The file is then given to
@@ -2282,6 +2344,28 @@ mod tests {
         assert_eq!(0, window.state().keycaps.pressed().count());
     }
 
+    /// The lamp N80SR-BASIC is lit while the machine is powered on in N80SR mode.
+    #[test]
+    fn n80sr_lamp() {
+        // The program selects this mode, whose ROM only has HALT here: LD A, 80; OUT (33), A
+        let mut n80_basic = [0; N80_BASIC_SIZE];
+        n80_basic[..4].copy_from_slice(&[0x3E, 0x80, 0xD3, 0x33]);
+        n80_basic[0x184E..0x1851].copy_from_slice(b"1.6");
+        let roms = [&n80_basic[..], &[0x76; N80SR_ROM_SIZE], &[0; 2 * CHARACTER_ROM_SIZE]];
+        let roms = roms.map(|contents| {
+            let mut file = NamedTempFile::new().unwrap();
+            file.write_all(contents).unwrap();
+            file
+        });
+        let mut window = harness(roms.iter().map(|rom| rom.path().into()).collect());
+        window.state_mut().layout.has_keycaps = true;
+        window.run_steps(5);
+        assert!(window.state().keycaps.is_n80sr_lamp_lit);
+        window.state_mut().emulator.power_off();
+        window.run_steps(1);
+        assert!(!window.state().keycaps.is_n80sr_lamp_lit);
+    }
+
     #[test]
     fn menus() {
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
@@ -2312,7 +2396,7 @@ mod tests {
             click(&mut window, "Machine");
         }
         click(&mut window, "Settings…");
-        let kinds = Kind::ALL.into_iter().filter(|kind| kind.is_for(false));
+        let kinds = Kind::ALL.into_iter().filter(|kind| kind.is_for(settings::Model::Pc8001));
         assert_eq!(kinds.count(), window.query_all_by_label("Browse…").count());
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
@@ -2571,7 +2655,7 @@ mod tests {
         let mut without_unit = draft.clone();
         without_unit.peripherals.has_disk_unit = false;
         let mut without_basic = draft.clone();
-        without_basic.mk2 = Some(Basic::default());
+        without_basic.model = settings::Model::Pc8001Mk2;
         without_basic.rom_paths[Kind::N80Basic as usize] = path.display().to_string();
         for draft in [without_unit, without_basic] {
             window.state_mut().settings_draft = Some(draft);

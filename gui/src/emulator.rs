@@ -5,15 +5,15 @@ use crate::audio::Audio;
 use crate::cassette::Cassette;
 use crate::disks;
 use crate::drive_sounds::DriveSounds;
-use crate::expansion::{ExpansionChoice, Mk2CardChoice};
+use crate::expansion::{ExpansionChoice, Mk2Choice};
 use crate::files;
 use crate::machine::{Machine, PrinterPort};
 use crate::printer::Sound;
 use crate::roms::{Kind, Roms};
 use crate::serial::{Connection, SerialPort};
-use crate::settings::{Peripherals, SavedDisk, Settings, SettingsDraft};
+use crate::settings::{Model, Peripherals, SavedDisk, Settings, SettingsDraft};
 use hacchi::disk_unit::{self, Pc8031, MAX_DRIVES};
-use hacchi::pc8001::{self, Basic, Configuration, Keyboard, Mk2Configuration, CHARACTER_ROM_SIZE};
+use hacchi::pc8001::{self, Configuration, Keyboard, Mk2SrConfiguration, CHARACTER_ROM_SIZE};
 use hacchi::plotter::Wx4671;
 use hacchi::printer;
 use hacchi::serial::Link;
@@ -51,12 +51,11 @@ pub struct Emulator {
     roms: Roms,
     /// The machine, once its ROM images are open.
     pub machine: Option<Machine>,
-    /// The BASIC that the PC-8001mkII starts with, if this is the machine rather than the PC-8001.
-    mk2: Option<Basic>,
-    /// Whether the memory wait of the PC-8001mkII is on.
-    has_memory_wait: bool,
-    /// The cards in the slots of the PC-8001mkII.
-    mk2_cards: Mk2CardChoice,
+    /// The model that the user has chosen.
+    pub model: Model,
+    /// The options of the PC-8001mkII and those of the PC-8001mkIISR.
+    pc8001mk2: Mk2Choice,
+    pc8001mk2sr: Mk2SrConfiguration,
     /// The hardware of the PC-8001 that stays the same while it runs.
     pc8001_configuration: Configuration,
     /// The unit on the expansion bus that the user has chosen, and what each of the other ones contains if it is
@@ -114,9 +113,9 @@ impl Emulator {
         let mut emulator = Self {
             roms,
             machine: None,
-            mk2: settings.mk2,
-            has_memory_wait: settings.has_memory_wait,
-            mk2_cards: settings.mk2_cards,
+            model: settings.model,
+            pc8001mk2: settings.pc8001mk2,
+            pc8001mk2sr: settings.pc8001mk2sr,
             pc8001_configuration,
             expansion: settings.expansion,
             peripherals: settings.peripherals,
@@ -168,9 +167,9 @@ impl Emulator {
             peripherals: self.peripherals,
             pcg: self.pc8001_configuration.pcg,
             is_pcg_switch_on: self.is_pcg_switch_on,
-            mk2: self.mk2,
-            has_memory_wait: self.has_memory_wait,
-            mk2_cards: self.mk2_cards,
+            model: self.model,
+            pc8001mk2: self.pc8001mk2,
+            pc8001mk2sr: self.pc8001mk2sr,
             ram: self.pc8001_configuration.ram,
             expansion: self.expansion,
             disks: self.saved_disks(),
@@ -187,9 +186,9 @@ impl Emulator {
         let path = |kind| self.roms.path(kind).map(|path| path.display().to_string());
         SettingsDraft {
             rom_paths: Kind::ALL.map(|kind| path(kind).unwrap_or_default()),
-            mk2: self.mk2,
-            has_memory_wait: self.has_memory_wait,
-            mk2_cards: self.mk2_cards,
+            model: self.model,
+            pc8001mk2: self.pc8001mk2,
+            pc8001mk2sr: self.pc8001mk2sr,
             ram: self.pc8001_configuration.ram,
             expansion: self.expansion,
             pcg: self.pc8001_configuration.pcg,
@@ -197,22 +196,18 @@ impl Emulator {
         }
     }
 
-    /// Returns the model that the user has chosen, with its configuration.
-    pub fn model(&self) -> pc8001::Model {
-        match self.mk2 {
-            Some(basic) => pc8001::Model::Pc8001Mk2(Mk2Configuration {
-                basic,
-                has_memory_wait: self.has_memory_wait,
-                cards: self.mk2_cards.cards(),
-            }),
-            None => pc8001::Model::Pc8001(self.pc8001_configuration),
+    /// Returns the configuration of the model that the user has chosen.
+    pub fn configuration(&self) -> pc8001::Model {
+        match self.model {
+            Model::Pc8001 => self.pc8001_configuration.into(),
+            Model::Pc8001Mk2 => self.pc8001mk2.configuration().into(),
+            Model::Pc8001Mk2Sr => self.pc8001mk2sr.into(),
         }
     }
 
     /// Returns the number of drives that the disk unit has once the given settings are applied. It is 0 if the unit is
     /// not connected, or if the machine cannot start.
     pub fn drive_count(&self, draft: &SettingsDraft) -> usize {
-        let basic = if draft.mk2.is_some() { Kind::N80Basic } else { Kind::NBasic };
         let has_rom = |kind: Kind| {
             let path = draft.rom_paths[kind as usize].trim();
             // An open image stays open if the new one is not valid.
@@ -220,7 +215,8 @@ impl Emulator {
             let can_open = || Roms::default().open(path.as_ref(), Some(kind)).is_ok();
             !path.is_empty() && (is_open || can_open())
         };
-        let has_roms = [basic, Kind::Characters, Kind::DiskUnit].into_iter().all(has_rom);
+        let required = Kind::REQUIRED.into_iter().filter(|kind| kind.is_for(draft.model));
+        let has_roms = required.chain([Kind::DiskUnit]).all(has_rom);
         let peripherals = &draft.peripherals;
         if has_roms && peripherals.has_disk_unit && draft.missing_for_disk_unit().is_none() {
             peripherals.disk_unit_model.drives(peripherals.has_disk_unit_expansion)
@@ -239,7 +235,7 @@ impl Emulator {
             let path = Path::new(path.trim());
             let is_open = !self.roms.image(kind).is_empty();
             // An image that was not available at launch is tried again if the machine can use it.
-            let can_skip = is_open || !kind.is_for(draft.mk2.is_some());
+            let can_skip = is_open || !kind.is_for(draft.model);
             if can_skip && self.roms.path(kind) == Some(path) {
                 continue;
             }
@@ -257,16 +253,16 @@ impl Emulator {
                 }
             }
         }
-        let model = self.model();
-        self.mk2 = draft.mk2;
-        self.has_memory_wait = draft.has_memory_wait;
-        self.mk2_cards = draft.mk2_cards;
+        let configuration = self.configuration();
+        self.model = draft.model;
+        self.pc8001mk2 = draft.pc8001mk2;
+        self.pc8001mk2sr = draft.pc8001mk2sr;
         self.pc8001_configuration = Configuration {
             ram: draft.ram,
             expansion: draft.expansion.expansion(&self.roms),
             pcg: draft.pcg,
         };
-        is_changed |= model != self.model();
+        is_changed |= configuration != self.configuration();
         self.expansion = draft.expansion;
         // N-BASIC and DISK BASIC only set up the disk unit when they start, so the machine must restart if it changes.
         let (old, new) = (self.peripherals, draft.peripherals);
@@ -283,8 +279,8 @@ impl Emulator {
         !has_failed
     }
 
-    /// Opens files according to their type. ROM images start the machine again, unless none of them are valid and it
-    /// has already started. N-BASIC selects the PC-8001, and N80-BASIC the PC-8001mkII.
+    /// Opens files according to their type. The image of a BASIC selects the model that it belongs to. ROM images
+    /// start the machine again if its model uses one of them, or if it has not started yet.
     ///
     /// Tape images go to the cassette recorder, and disk images to the drives of the disk unit, from the first one. A
     /// state or a snapshot is loaded once the machine has started. Returns whether a tape and a disk were inserted.
@@ -310,12 +306,13 @@ impl Emulator {
             }
             match self.roms.open(&path, None) {
                 Ok(kind) => {
-                    is_changed = true;
                     match kind {
-                        Kind::NBasic => self.mk2 = None,
-                        Kind::N80Basic => self.mk2 = self.mk2.or(Some(Basic::default())),
+                        Kind::NBasic => self.model = Model::Pc8001,
+                        Kind::N80Basic => self.model = Model::Pc8001Mk2,
+                        Kind::N80SrBasic | Kind::Mk2SrN80Basic => self.model = Model::Pc8001Mk2Sr,
                         _ => {}
                     }
+                    is_changed |= kind.is_for(self.model);
                 }
                 Err(error) => self.errors.push(error),
             }
@@ -533,7 +530,8 @@ impl Emulator {
 
     /// Starts the machine again with a snapshot of its RAM from a file. The peripherals stay connected.
     fn load_snapshot(&mut self, path: &Path) {
-        let Some(mut machine) = Machine::new(&self.roms, self.model(), Instant::now()) else {
+        let Some(mut machine) = Machine::new(&self.roms, self.configuration(), Instant::now())
+        else {
             self.errors.push("A snapshot can only be loaded once the ROM images are open.".into());
             return;
         };
@@ -559,7 +557,7 @@ impl Emulator {
 
     /// Starts the machine from its initial state.
     fn power_on(&mut self) {
-        let machine = Machine::new(&self.roms, self.model(), Instant::now());
+        let machine = Machine::new(&self.roms, self.configuration(), Instant::now());
         self.replace_machine(machine);
     }
 
@@ -586,11 +584,11 @@ impl Emulator {
     /// ports.
     fn connect_peripherals(&mut self) {
         let peripherals = self.peripherals;
-        let circuit =
-            if self.mk2.is_some() { InputCircuit::PC8001_MK2 } else { InputCircuit::PC8001 };
+        let is_pc8001 = self.model == Model::Pc8001;
+        let circuit = if is_pc8001 { InputCircuit::PC8001 } else { InputCircuit::PC8001_MK2 };
         self.errors.extend(self.cassette.set_circuit(circuit).err());
-        // All expansion units have a port for a disk unit, as does the PC-8001mkII.
-        let has_disk_port = self.mk2.is_some() || self.pc8001_configuration.expansion.is_some();
+        // All expansion units have a port for a disk unit, as do the PC-8001mkII and the PC-8001mkIISR.
+        let has_disk_port = !is_pc8001 || self.pc8001_configuration.expansion.is_some();
         let has_disk_unit = peripherals.has_disk_unit && has_disk_port;
         let firmware = self.roms.image(Kind::DiskUnit).try_into().ok();
         let firmware = firmware.filter(|_| has_disk_unit);
@@ -647,7 +645,7 @@ impl Emulator {
 
     /// Returns the contents of the character generator, if the machine has its ROM images.
     pub fn characters(&self) -> Option<&[u8; CHARACTER_ROM_SIZE]> {
-        self.roms.contents(self.model()).map(|(_, characters)| characters)
+        self.roms.contents(self.configuration()).map(|(_, characters)| characters)
     }
 
     /// Runs the machine and its peripherals up to the present, with the given state of the keys. Returns whether it has
@@ -707,6 +705,9 @@ impl Emulator {
         // The speakers keep what they have played, and the disk unit its step pulses. All of them have to be taken,
         // whether they are heard or not.
         let mut samples = machine.pc8001.speaker().take_samples();
+        if self.model == Model::Pc8001Mk2Sr {
+            samples.iter_mut().for_each(|sample| *sample *= Audio::MK2SR_LEVEL);
+        }
         let pcg_samples =
             machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
         let tape_samples = machine.pc8001.recorder_speaker().take_samples();
@@ -803,8 +804,11 @@ mod tests {
     use crate::machine::PrinterSwitch;
     use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
     use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
-    use hacchi::disk_unit::{Model, ROM_SIZE as DISK_UNIT_ROM_SIZE};
-    use hacchi::pc8001::{Ieee488Switches, Mk2Card, PlotterPort, Ram, RamCard, SerialRate};
+    use hacchi::disk_unit::ROM_SIZE as DISK_UNIT_ROM_SIZE;
+    use hacchi::pc8001::{
+        Basic, Ieee488Switches, Mk2Card, Mk2Configuration, Mk2SrBasic, PlotterPort, Ram, RamCard,
+        SerialRate, N80SR_ROM_SIZE,
+    };
     use hacchi::pcg::{Model::Pcg8100, Model::Pcg8200, Voices};
     use hacchi::plotter::Mode;
     use hacchi::printer::Country;
@@ -913,7 +917,7 @@ mod tests {
             ieee488_switches: Ieee488Switches { address: 12, is_slave: true },
             has_cassette: true,
             has_disk_unit: true,
-            disk_unit_model: Model::Pc8031_1V,
+            disk_unit_model: disk_unit::Model::Pc8031_1V,
             has_disk_unit_expansion: true,
             has_disk_unit_printer: true,
             disk_unit_printer: printer::Configuration {
@@ -949,19 +953,20 @@ mod tests {
         draft.expansion.unit = ExpansionUnit::None;
         assert!(emulator.apply_settings(&draft));
         assert!(emulator.disk_unit().is_none());
-        assert_eq!(Some(Pcg8100(Voices::One)), emulator.model().pcg());
+        assert_eq!(Some(Pcg8100(Voices::One)), emulator.configuration().pcg());
 
-        emulator.open_files([file(&directory, "n80-basic.rom", &[0; N80_BASIC_SIZE])]);
+        let mut n80_basic = [0; N80_BASIC_SIZE];
+        n80_basic[0x184E..0x1851].copy_from_slice(b"1.3");
+        emulator.open_files([file(&directory, "n80-basic.rom", &n80_basic)]);
         let model = |emulator: &Emulator| emulator.machine.as_ref().unwrap().pc8001.model();
         let mk2 = Mk2Configuration::default();
         assert_eq!(pc8001::Model::Pc8001Mk2(mk2), model(&emulator));
-        assert!(emulator.disk_unit().is_some() && emulator.model().pcg().is_none());
+        assert!(emulator.disk_unit().is_some() && emulator.configuration().pcg().is_none());
 
         let mut draft = emulator.settings_draft();
-        draft.mk2 = Some(Basic::N);
-        draft.has_memory_wait = true;
-        draft.mk2_cards.ram.pc8801_02 = 1;
-        draft.mk2_cards.has_pcg = true;
+        let ram_cards = RamCardChoice { pc8012_02: 0, pc8801_02: 1 };
+        draft.pc8001mk2 =
+            Mk2Choice { basic: Basic::N, has_memory_wait: true, ram_cards, has_pcg: true };
         draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud9600;
         assert!(emulator.apply_settings(&draft));
         let settings = emulator.settings();
@@ -972,7 +977,7 @@ mod tests {
         let cards = [Mk2Card::Pcg8200, Mk2Card::Ram(RamCard::Pc8801_02 { number: 0 })].map(Some);
         let mk2 = Mk2Configuration { basic: Basic::N, has_memory_wait: true, cards };
         assert_eq!(pc8001::Model::Pc8001Mk2(mk2), model(&other));
-        assert_eq!(Some(Pcg8200), other.model().pcg());
+        assert_eq!(Some(Pcg8200), other.configuration().pcg());
         let serial_rate = |emulator: &mut Emulator| {
             emulator.machine.as_mut().unwrap().serial_rate(SerialPort::Machine)
         };
@@ -980,8 +985,63 @@ mod tests {
 
         other.open_files([directory.path().join("n-basic.rom")]);
         assert!(matches!(model(&other), pc8001::Model::Pc8001(_)));
-        assert_eq!(Some(Pcg8100(Voices::One)), other.model().pcg());
+        assert_eq!(Some(Pcg8100(Voices::One)), other.configuration().pcg());
         assert_eq!(Some(SerialRate::Baud300), serial_rate(&mut other));
+    }
+
+    /// The PC-8001mkIISR is selected by the image of either of its BASICs, and starts once it has all three images. It
+    /// has the port for a disk unit and the serial rates of the PC-8001mkII. Its options are restored with the
+    /// settings, and its state from a file.
+    #[test]
+    fn mk2sr() {
+        let directory = tempdir().unwrap();
+        let mut n80_basic = [0; N80_BASIC_SIZE];
+        n80_basic[0x184E..0x1851].copy_from_slice(b"1.6");
+        let images = [
+            file(&directory, "n80-basic.rom", &n80_basic),
+            file(&directory, "n80sr-basic.rom", &[0; N80SR_ROM_SIZE]),
+            file(&directory, "font-sr.rom", &[0; 2 * CHARACTER_ROM_SIZE]),
+        ];
+        for image in &images[..2] {
+            let mut emulator = emulator_with_disk_unit(&directory);
+            emulator.open_files([image.clone()]);
+            assert_eq!(Model::Pc8001Mk2Sr, emulator.model);
+            assert!(emulator.machine.is_none());
+        }
+
+        let mut emulator = emulator_with_disk_unit(&directory);
+        emulator.open_files(images);
+        assert!(emulator.errors.is_empty());
+        let mut draft = emulator.settings_draft();
+        draft.expansion.unit = ExpansionUnit::None;
+        draft.pc8001mk2sr = Mk2SrConfiguration {
+            basic: Mk2SrBasic::N80,
+            has_memory_wait: true,
+            has_standard_speed: true,
+            ram_card: Some(RamCard::Pc8801_02 { number: 0 }),
+        };
+        draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud9600;
+        assert_eq!(2, emulator.drive_count(&draft));
+        assert!(emulator.apply_settings(&draft));
+        assert_eq!(2, emulator.disk_unit().unwrap().drive_count());
+
+        let mut other = Emulator::new(&emulator.settings(), None);
+        other.open_files([]);
+        assert_eq!(draft, other.settings_draft());
+        let machine = other.machine.as_mut().unwrap();
+        assert_eq!(pc8001::Model::from(draft.pc8001mk2sr), machine.pc8001.model());
+        assert_eq!(Some(SerialRate::Baud9600), machine.serial_rate(SerialPort::Machine));
+
+        emulator.is_turbo = true;
+        assert_eq!(Some(true), emulator.run(Keyboard::default()));
+        let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
+        // An image that only the other models use does not start the machine again.
+        let characters = file(&directory, "font.rom", &[0; CHARACTER_ROM_SIZE]);
+        for path in [file(&directory, "machine.state", &state), characters] {
+            other.open_files([path]);
+            assert!(other.errors.is_empty());
+            assert!(state == other.machine.as_mut().unwrap().pc8001.save_state());
+        }
     }
 
     /// A state restores the machine in another emulator, with its printer, the configuration of the printer, and the
@@ -1113,7 +1173,7 @@ mod tests {
         draft.ram = Ram::Kb32;
         assert!(emulator.apply_settings(&draft));
         assert_eq!([Some(false), Some(false)], are_selected(&mut emulator));
-        draft.peripherals.disk_unit_model = Model::Pc8031;
+        draft.peripherals.disk_unit_model = disk_unit::Model::Pc8031;
         assert!(emulator.apply_settings(&draft));
         assert_eq!([Some(false), Some(false)], are_selected(&mut emulator));
 
@@ -1122,7 +1182,7 @@ mod tests {
         assert_eq!([Some(true), Some(false)], are_selected(&mut emulator));
 
         // The PC-80S31 has no printer port.
-        draft.peripherals.disk_unit_model = Model::Pc80S31;
+        draft.peripherals.disk_unit_model = disk_unit::Model::Pc80S31;
         assert!(emulator.apply_settings(&draft));
         assert_eq!([Some(true), None], are_selected(&mut emulator));
     }
@@ -1314,10 +1374,13 @@ mod tests {
 
         emulator.open_tape(&path);
         assert_eq!(read(InputCircuit::PC8001), emulator.cassette.recorder.tape());
-        emulator.mk2 = Some(Basic::default());
+        emulator.model = Model::Pc8001Mk2;
         emulator.power_on();
         assert_eq!(read(InputCircuit::PC8001_MK2), emulator.cassette.recorder.tape());
+        // The PC-8001mkIISR has the same circuit.
         emulator.eject_tape();
+        emulator.model = Model::Pc8001Mk2Sr;
+        emulator.power_on();
         emulator.open_tape(&path);
         assert_eq!(read(InputCircuit::PC8001_MK2), emulator.cassette.recorder.tape());
 
@@ -1325,7 +1388,7 @@ mod tests {
         recorder.set_mode(Mode::Record);
         recorder.advance(1000, true, false);
         let tape = recorder.tape();
-        emulator.mk2 = None;
+        emulator.model = Model::Pc8001;
         emulator.power_on();
         assert_eq!(tape, emulator.cassette.recorder.tape());
     }

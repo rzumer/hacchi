@@ -1,4 +1,4 @@
-//! The correspondence between the keyboard of the host and that of the PC-8001 or of the PC-8001mkII.
+//! The correspondence between the keyboard of the host and that of the machine.
 
 use hacchi::pc8001::Keyboard;
 use std::collections::BTreeMap;
@@ -10,10 +10,15 @@ pub type Position = (usize, usize);
 /// A key of the PC-8001 that a key of the host stands for, and whether it presses SHIFT along with it.
 pub type Binding = (Position, bool);
 
-/// The TAB key of the PC-8001mkII, which has the effect of CTRL and I (PC-8001mkII User's Manual, p. 4-5). It is
-/// outside of the matrix, where all positions belong to other keys. Gates pull down the columns of both keys when their
-/// rows are read, that of I from the second time on (GORRY, <https://github.com/gorry/P8MK2KB>). Here, the key closes
-/// the contacts of both at once.
+/// The TAB key of the PC-8001mkII and of the PC-8001mkIISR, which has the effect of CTRL and I (PC-8001mkII User's
+/// Manual, p. 4-5). It is outside of the matrix, where all positions belong to other keys. Gates pull down the columns
+/// of both keys when their rows are read, that of I from the second time on (schematic by GORRY,
+/// <https://github.com/gorry/P8MK2KB>). Here, the key closes the contacts of both at once.
+///
+/// The two machines have the same keyboard: photographs of its board show the same number, TC-824 M-694715, and the
+/// three chips of this circuit at the same places (<https://electrelic.com/electrelic/node/201> and
+/// <https://posfie.com/@mucom88/p/VW6Im9D?page=3>). N80SR-BASIC also reads a TAB key at port 0A, which is that of the
+/// PC-8801mkII. The PORT connector of the PC-8001mkIISR takes its keyboard (マイコンBASICマガジン, March 1985, p. 32).
 pub const TAB: Position = (10, 0);
 const TAB_CONTACTS: [Position; 2] = [Keyboard::CTRL, (3, 1)];
 
@@ -151,7 +156,7 @@ pub struct HostKeyboard {
     /// Whether the keyboard is connected to the machine, as opposed to the interface. [`Self::set_connected`] changes
     /// it.
     pub is_connected: bool,
-    /// Whether the machine has a TAB key, as the PC-8001mkII does.
+    /// Whether the machine has a TAB key, as the PC-8001mkII and the PC-8001mkIISR do.
     pub has_tab: bool,
     /// The keys of the host that are pressed and stand for one of the machine, except for KANA.
     pressed: Vec<KeyCode>,

@@ -1,7 +1,7 @@
 //! The window of the plotter, with the sheet of paper that it draws on, and its setting.
 
 use crate::expansion::ExpansionUnit;
-use crate::settings::SettingsDraft;
+use crate::settings::{Model, SettingsDraft};
 use egui::{pos2, vec2, Color32, Pos2, Rect, Ui, Vec2};
 use hacchi::pc8001::PlotterPort;
 use hacchi::plotter::{Mode, Point, PositionKey, Stroke, Wx4671};
@@ -28,7 +28,7 @@ fn position(point: Point) -> Pos2 {
 
 /// Shows the choice of the port of the plotter and of its mode.
 pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
-    let has_pc8011 = draft.mk2.is_none() && draft.expansion.unit == ExpansionUnit::Pc8011;
+    let has_pc8011 = draft.model == Model::Pc8001 && draft.expansion.unit == ExpansionUnit::Pc8011;
     let peripherals = &mut draft.peripherals;
     // The printer port only takes one of them, which is the last one that the user has chosen.
     if peripherals.has_printer && peripherals.plotter == Some(PlotterPort::Printer) {
@@ -198,7 +198,6 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use hacchi::clock::{MILLISECOND, SECOND};
-    use hacchi::pc8001::Basic;
 
     /// Returns a plotter that has carried out the given commands.
     fn plotter(commands: &[u8]) -> Wx4671 {
@@ -243,7 +242,7 @@ mod tests {
         window.run();
         assert_eq!(Mode::Printer, window.state().peripherals.plotter_mode);
 
-        window.state_mut().mk2 = Some(Basic::default());
+        window.state_mut().model = Model::Pc8001Mk2;
         window.run();
         window.get_by_label("Printer mode").click();
         window.run();

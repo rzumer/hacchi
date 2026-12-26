@@ -1,20 +1,43 @@
 //! The settings, which are saved in a file, and those that the user changes in the Settings window.
 
 use crate::app::SecondaryWindow;
-use crate::expansion::{ExpansionChoice, ExpansionUnit, Mk2CardChoice};
+use crate::expansion::{ExpansionChoice, ExpansionUnit, Mk2Choice};
 use crate::roms::Kind;
 use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
-use hacchi::disk_unit::Model;
-use hacchi::pc8001::{Basic, Ieee488Switches, PlotterPort, Ram, SerialRate};
+use hacchi::pc8001::{Ieee488Switches, Mk2SrConfiguration, PlotterPort, Ram, SerialRate};
 use hacchi::pcg::Voices;
-use hacchi::{plotter, printer};
+use hacchi::{disk_unit, plotter, printer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use wgpu::Backend;
 use winit::keyboard::KeyCode;
+
+/// The models of the machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Model {
+    #[default]
+    Pc8001,
+    Pc8001Mk2,
+    Pc8001Mk2Sr,
+}
+
+impl Model {
+    pub const ALL: [Self; 3] = [Self::Pc8001, Self::Pc8001Mk2, Self::Pc8001Mk2Sr];
+}
+
+impl fmt::Display for Model {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pc8001 => "PC-8001",
+            Self::Pc8001Mk2 => "PC-8001mkII",
+            Self::Pc8001Mk2Sr => "PC-8001mkIISR",
+        })
+    }
+}
 
 /// The state of the program that is restored at the next launch.
 #[derive(Deserialize, Serialize)]
@@ -49,12 +72,11 @@ pub struct Settings {
     /// The number of voices of the PCG-8100, if one is connected, and whether the switch on its front is on.
     pub pcg: Option<Voices>,
     pub is_pcg_switch_on: bool,
-    /// The BASIC that the PC-8001mkII starts with, if this is the machine rather than the PC-8001.
-    pub mk2: Option<Basic>,
-    /// Whether the memory wait of the PC-8001mkII is on.
-    pub has_memory_wait: bool,
-    /// The cards in the slots of the PC-8001mkII.
-    pub mk2_cards: Mk2CardChoice,
+    /// The model of the machine. The other ones keep their options until they are chosen again.
+    pub model: Model,
+    /// The options of the PC-8001mkII and those of the PC-8001mkIISR.
+    pub pc8001mk2: Mk2Choice,
+    pub pc8001mk2sr: Mk2SrConfiguration,
     /// The RAM of the PC-8001.
     pub ram: Ram,
     /// The unit on the expansion bus of the PC-8001.
@@ -115,9 +137,9 @@ impl Default for Settings {
             peripherals: Peripherals::default(),
             pcg: None,
             is_pcg_switch_on: false,
-            mk2: None,
-            has_memory_wait: false,
-            mk2_cards: Mk2CardChoice::default(),
+            model: Model::default(),
+            pc8001mk2: Mk2Choice::default(),
+            pc8001mk2sr: Mk2SrConfiguration::default(),
             ram: Ram::default(),
             expansion: Default::default(),
             disks: Vec::new(),
@@ -143,10 +165,10 @@ pub struct Peripherals {
     pub ieee488_switches: Ieee488Switches,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
-    /// Whether a disk unit is connected to the PC-8001mkII or to the expansion unit.
+    /// Whether a disk unit is connected to the machine or to its expansion unit.
     pub has_disk_unit: bool,
     /// The model of the disk unit, and whether it has the drives of its expansion.
-    pub disk_unit_model: Model,
+    pub disk_unit_model: disk_unit::Model,
     pub has_disk_unit_expansion: bool,
     /// Whether a printer is connected to the printer port of the disk unit, and its configuration.
     pub has_disk_unit_printer: bool,
@@ -160,11 +182,10 @@ pub struct Peripherals {
 pub struct SettingsDraft {
     /// The location of each ROM image, in the order of [`Kind::ALL`].
     pub rom_paths: [String; Kind::ALL.len()],
-    /// The BASIC that the PC-8001mkII starts with, if this is the machine. The RAM, the expansion unit and the PCG-8100
-    /// are those of the PC-8001.
-    pub mk2: Option<Basic>,
-    pub has_memory_wait: bool,
-    pub mk2_cards: Mk2CardChoice,
+    /// The model of the machine. The RAM, the expansion unit and the PCG-8100 are those of the PC-8001.
+    pub model: Model,
+    pub pc8001mk2: Mk2Choice,
+    pub pc8001mk2sr: Mk2SrConfiguration,
     pub ram: Ram,
     pub expansion: ExpansionChoice,
     pub pcg: Option<Voices>,
@@ -175,7 +196,7 @@ impl SettingsDraft {
     /// Returns why a disk unit cannot be connected, if it cannot. It needs its firmware, and the PC-8001 also needs an
     /// expansion unit.
     pub fn missing_for_disk_unit(&self) -> Option<&'static str> {
-        if self.mk2.is_none() && self.expansion.unit == ExpansionUnit::None {
+        if self.model == Model::Pc8001 && self.expansion.unit == ExpansionUnit::None {
             Some("Needs an expansion unit")
         } else if self.rom_paths[Kind::DiskUnit as usize].trim().is_empty() {
             Some("Needs the disk unit ROM")
@@ -189,6 +210,7 @@ impl SettingsDraft {
 mod tests {
     use super::*;
     use crate::machine::PrinterPort;
+    use hacchi::pc8001::{Mk2SrBasic, RamCard, RamCardJumpers};
 
     /// The settings are the same once saved and read again, and the default ones without a file or with an invalid one.
     /// They are only written if they have changed.
@@ -206,6 +228,12 @@ mod tests {
             zoom: 1.25,
             renderer: Some(Backend::Dx12),
             rom_images: [(Kind::KanjiRom, "C:\\ROM\\漢字.rom".into())].into(),
+            model: Model::Pc8001Mk2Sr,
+            pc8001mk2sr: Mk2SrConfiguration {
+                basic: Mk2SrBasic::N,
+                ram_card: Some(RamCard::Pc8012_02(RamCardJumpers::bank(1))),
+                ..Default::default()
+            },
             key_bindings: vec![(KeyCode::KeyA, Some(((1, 2), true))), (KeyCode::KeyB, None)],
             ..Settings::default()
         };
@@ -214,6 +242,7 @@ mod tests {
         assert_eq!(settings.window_sizes, loaded.window_sizes);
         assert_eq!((1.25, Some(Backend::Dx12)), (loaded.zoom, loaded.renderer));
         assert_eq!(settings.rom_images, loaded.rom_images);
+        assert_eq!((settings.model, settings.pc8001mk2sr), (loaded.model, loaded.pc8001mk2sr));
         assert_eq!(settings.key_bindings, loaded.key_bindings);
 
         // Only an attempt to write a read-only file fails.
