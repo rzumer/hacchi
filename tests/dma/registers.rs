@@ -1,5 +1,5 @@
 //! Validates the registers as seen by the CPU, according to Intel's MCS-85 User's Manual, September 1978,
-//! p. 5-74 to 5-76.
+//! pp. 5-74 to 5-76.
 
 use super::{read, read_register, write_register, AUTO_LOAD, MODE_SET, STATUS, UPDATE};
 use hacchi::dma::I8257;

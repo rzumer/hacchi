@@ -103,7 +103,7 @@ impl ScreenFormat {
 impl Default for ScreenFormat {
     /// The format is undefined until it is programmed. The one that N-BASIC uses for 80x25 characters is chosen,
     /// so that software waiting for the vertical retrace before programming the chip gets a realistic signal. The Intel
-    /// 8275 also outputs HRTC and VRTC at power-up, with a random timing (1981 data sheet, p. 1-370).
+    /// 8275 also outputs HRTC and VRTC at power-on, with a random timing (1981 data sheet, p. 1-370).
     fn default() -> Self {
         let mut format = ScreenFormat {
             dma_mode: DmaMode::Character,

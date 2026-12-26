@@ -1,6 +1,6 @@
 //! Reproduces the DMA mode waveforms of Intel's data sheet, edge by edge (MCS-85 User's Manual, September 1978,
-//! p. 5-84 and 5-85). NEC shows the same sequences in a single diagram (1981 Microcomputer Catalog, p. 621).
-//! The edge that each signal refers to is taken from the A.C. characteristics tables, p. 5-82 and 5-83.
+//! pp. 5-84 and 5-85). NEC shows the same sequences in a single diagram (1981 Microcomputer Catalog, p. 621).
+//! The edge that each signal refers to is taken from the A.C. characteristics tables, pp. 5-82 and 5-83.
 
 use super::{program, EXTENDED_WRITE, MODE_SET, READ, VERIFY, WRITE};
 use hacchi::dma::{Outputs, I8257};

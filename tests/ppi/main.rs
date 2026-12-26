@@ -1,5 +1,5 @@
 //! Tests of the 8255A through its registers and pins, according to Intel's data sheet (1979 Peripheral Design Handbook,
-//! p. 1-52 to 1-72) and to the assumptions that the documentation of the module lists.
+//! pp. 1-52 to 1-72) and to the assumptions that the documentation of the module lists.
 
 use hacchi::ppi::{Access, Port, PortOutputs, I8255};
 

@@ -1,13 +1,13 @@
 //! A clock-edge-precise emulator of the Intel 8257 programmable DMA controller, and its NEC µPD8257 equivalent.
 //!
 //! It is based on the following documents, which comments refer to by the name of their author:
-//! - Intel, "8257/8257-5 Programmable DMA Controller", MCS-85 User's Manual, September 1978, p. 5-69 to 5-85.
-//! - NEC, "µPD8257-5 Programmable DMA Controller", 1981 Microcomputer Catalog, p. 617 to 624, and "µPD8257 Programmable
-//!   DMA Controller", 1987 Microcomputer Data Book, Vol. 2, p. 8-79 to 8-89.
+//! - Intel, "8257/8257-5 Programmable DMA Controller", MCS-85 User's Manual, September 1978, pp. 5-69 to 5-85.
+//! - NEC, "µPD8257-5 Programmable DMA Controller", 1981 Microcomputer Catalog, pp. 617 to 624, and "µPD8257
+//!   Programmable DMA Controller", 1987 Microcomputer Data Book, Vol. 2, pp. 8-79 to 8-89.
 //!
 //! Their timing diagrams agree to the clock edge, but only Intel describes the registers. Some corner cases are not
 //! covered by any of them, and are noted as such where they arise. The edge that each signal refers to is listed in the
-//! A.C. characteristics tables (Intel, p. 5-82 and 5-83, and NEC, p. 620).
+//! A.C. characteristics tables (Intel, pp. 5-82 and 5-83, and NEC, p. 620).
 //!
 //! The chip never handles the data it transfers. It borrows the system bus from the CPU, then addresses the memory and
 //! a peripheral at the same time, so that one of them drives the data bus while the other one reads it. Therefore, it
@@ -242,7 +242,7 @@ impl I8257 {
             }
             State::S0 => {
                 // Peripherals may withdraw their request as soon as HLDA is active, which is before this edge, since
-                // the minimum hold time T_QH is 0 (Intel, p. 5-82 and 5-84). In that case, the channel that was
+                // the minimum hold time T_QH is 0 (Intel, pp. 5-82 and 5-84). In that case, the channel that was
                 // selected last is served. The text asks for the request to be held until DACK instead (Intel, p. 5-77,
                 // and NEC, p. 622).
                 // Requests that are withdrawn or disabled before HLDA is active are not documented. They are served

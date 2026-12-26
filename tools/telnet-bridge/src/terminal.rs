@@ -164,7 +164,7 @@ mod tests {
         // Colors, a window title with both of its ends, a character set, and a keypad mode.
         let output = "\x1B[01;34mbin\x1B[0m \x1B]0;title\x07a\x1B]0;title\x1B\\b\x1B(Bc\x1B=d";
         assert_eq!("bin abcd", convert(output));
-        // A line end stops a sequence that is wrong.
+        // A line ending stops a sequence that is wrong.
         assert_eq!("b", convert("\x1B]0;a\nb"));
     }
 

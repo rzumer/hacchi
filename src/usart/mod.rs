@@ -7,18 +7,18 @@
 //!
 //! Comments refer to the following documents by the name of their author, with the year if needed:
 //! - Lionel Smith, "Using the 8251 Universal Synchronous/Asynchronous Receiver/Transmitter", Intel
-//!   application note reprinted in the 1979 Peripheral Design Handbook, p. 2-84 to 2-113.
+//!   application note reprinted in the 1979 Peripheral Design Handbook, pp. 2-84 to 2-113.
 //!   It describes the 8251 in detail. Its appendix A, "8251 design hints", lists its pitfalls.
-//! - NEC, "µPD8251", 1977 Microcomputer Catalog, p. 215 to 230.
-//! - NEC, "µPD8251, µPD8251A", 1979 Microcomputer Catalog, p. 331 to 348.
+//! - NEC, "µPD8251", 1977 Microcomputer Catalog, pp. 215 to 230.
+//! - NEC, "µPD8251, µPD8251A", 1979 Microcomputer Catalog, pp. 331 to 348.
 //! - NEC, "µPD8251A, µPD8251AF", 1984 Microcomputer Catalog, p. 6-187 and following.
 //!   It lists defects of the µPD8251A along with the corrected behavior of the µPD8251AF.
-//! - Intel, "8251A", 1979 Peripheral Design Handbook, p. 1-25 to 1-40.
+//! - Intel, "8251A", 1979 Peripheral Design Handbook, pp. 1-25 to 1-40.
 //! - Intel, "8251A", November 1986, order number 205222-002.
-//! - Adam Osborne, "An Introduction to Microcomputers", volume II, 1977, p. 4-65 to 4-84, on the 8251.
-//! - AMD, "Am8251, Am9551", 1980 MOS/LSI Data Book, p. 7-36 to 7-42, Oki, "MSM82C51A-2", January
-//!   1998, Mitsubishi, "M5L8251AP", 1980 LSI Data Book, p. 9-39 to 9-46, and NEC, "µPD71051",
-//!   p. 5C-1 to 5C-19. These are compatible chips, which are only referred to where Intel and NEC
+//! - Adam Osborne, "An Introduction to Microcomputers", volume II, 1977, pp. 4-65 to 4-84, on the 8251.
+//! - AMD, "Am8251, Am9551", 1980 MOS/LSI Data Book, pp. 7-36 to 7-42, Oki, "MSM82C51A-2", January
+//!   1998, Mitsubishi, "M5L8251AP", 1980 LSI Data Book, pp. 9-39 to 9-46, and NEC, "µPD71051",
+//!   pp. 5C-1 to 5C-19. These are compatible chips, which are only referred to where Intel and NEC
 //!   are silent on the original ones.
 //!
 //! The transmitter and the receiver each have their own clock, whose edges the system signals by

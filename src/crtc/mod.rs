@@ -199,7 +199,7 @@ pub struct Upd3301 {
 }
 
 impl Default for Upd3301 {
-    /// Returns a stopped controller. The chip has no reset pin, and its actual state is undefined on power-up.
+    /// Returns a stopped controller. The chip has no reset pin, and its actual state is undefined at power-on.
     fn default() -> Self {
         let mut crtc = Upd3301 {
             format: ScreenFormat::default(),

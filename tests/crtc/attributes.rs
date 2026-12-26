@@ -92,7 +92,7 @@ fn equivalent_columns() {
     }
 }
 
-/// The columns that mark unused attributes: 50h on N-BASIC and 80h on N88-BASIC. Bit 7 is ignored, so the latter is
+/// The columns that mark unused attributes: 50h in N-BASIC and 80h in N88-BASIC. Bit 7 is ignored, so the latter is
 /// the first column (okuyam2y reports that 85h is column 5 on a PC-8801FH).
 #[test]
 fn unused_columns() {

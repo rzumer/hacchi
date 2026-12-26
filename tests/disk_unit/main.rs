@@ -120,7 +120,7 @@ fn interrupt_acknowledge() {
     let mut unit = unit_with(Model::default(), false, &program);
 
     let mut instruction = Vec::new();
-    // The controller ends the command in a few cycles of its polling, as the head is already on track 0.
+    // The controller ends the command in a few polling cycles, as the head is already on track 0.
     for _ in 0..100 * 8192 {
         unit.run(1);
         let pins = &unit.cpu().pins;
@@ -365,7 +365,7 @@ fn data_separator() {
 /// only the lamp of its drive is on.
 #[test]
 fn lamps() {
-    /// Returns the light of the lamps for 10 cycles of the polling, once the given program has run for as long.
+    /// Returns the light of the lamps for 10 polling cycles, once the given program has run for as long.
     fn levels(program: &[u8]) -> [f32; 4] {
         let mut unit = unit_with(Model::default(), true, program);
         for _ in 0..2 {
@@ -383,7 +383,7 @@ fn lamps() {
     assert_eq!([0.0, 1.0, 0.0, 0.0], levels(&read_id));
 }
 
-/// Seek sends a step pulse in the next cycle of the polling, of 8192 clock periods, then every 13 cycles with a step
+/// Seek sends a step pulse in the next polling cycle, of 8192 clock periods, then every 13 cycles with a step
 /// rate of 3. The unit gives the time of each one since they were last taken.
 #[test]
 fn step_pulses() {

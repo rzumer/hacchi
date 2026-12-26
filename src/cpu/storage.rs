@@ -106,9 +106,9 @@ mod tests {
         // Write to one register pair in the set.
         rs[AF] = 0x0FF0;
 
-        // Ensure that the BC register pair neighbours AF as expected.
+        // Ensure that the BC register pair neighbors AF as expected.
         assert_eq!((AF as usize) + 1, BC as usize);
-        // Ensure that the written pair's neighbour is untouched.
+        // Ensure that the written pair's neighbor is untouched.
         assert_eq!(0, rs[BC]);
 
         // Ensure that the written pair's high and low registers were changed.

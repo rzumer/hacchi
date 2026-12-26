@@ -2,22 +2,22 @@
 //!
 //! Comments refer to the following documents by the name of their author:
 //! - Intel, "8214 Priority Interrupt Control Unit", 8080 Microcomputer Systems User's Manual, September 1975,
-//!   p. 5-153 to 5-162. Its logic diagram is the reference here (p. 5-153).
-//! - NEC, "µPB8214", 1981 Microcomputer Catalog, p. 553 to 559, which has the same diagram, and which the PC-8011B
+//!   pp. 5-153 to 5-162. Its logic diagram is the reference here (p. 5-153).
+//! - NEC, "µPB8214", 1981 Microcomputer Catalog, pp. 553 to 559, which has the same diagram, and which the PC-8011B
 //!   Expansion Unit Reference Manual reprints (appendix C).
 //!
 //! The chip compares the highest of 8 requests, R0 to R7 where R7 is the highest, with a current status that software
-//! writes, and asks for an interrupt for one clock period if the request is higher. Its signals, active low unless
+//! writes, and requests an interrupt for one clock period if the request is higher. Its signals, active low unless
 //! stated otherwise, are:
 //! - R0 to R7, the requests.
 //! - B0 to B2 and SGS (Status Group Select), the current status, which the chip loads while ECS (Enable Current Status)
 //!   is low. Its 3 bits are the complement of those of B0 to B2. SGS high disables the comparison, so that any request
 //!   is accepted.
 //! - CLK, whose rising edge loads the INT flip-flop, and INTE (Interrupt Enable), active high, which lets it be set.
-//! - INT, the request for an interrupt, which is an open collector output, so that the INT outputs of several chips
+//! - INT, the interrupt request, which is an open-collector output, so that the INT outputs of several chips
 //!   can be joined.
-//! - A0 to A2, the complement of the number of the highest request, which ELR (Enable Level Read) enables. They are open
-//!   collector outputs as well.
+//! - A0 to A2, the complement of the number of the highest request, which ELR (Enable Level Read) enables. They are
+//!   open-collector outputs as well.
 //! - ETLG (Enable This Level Group), active high, which enables the chip, and ENLG (Enable Next Level Group), active
 //!   high, which enables the next one in a cascade when this one has no request and does not compare.
 //!
@@ -28,13 +28,13 @@
 //! - The INT flip-flop is set by a rising edge of CLK while there is a request, ETLG is high, the request is higher
 //!   than the current status or the comparison is disabled, INT DIS is clear and INTE is high.
 //! - The INT line sets the INT DIS flip-flop, which the rising edge of ECS clears. INT therefore lasts a single clock
-//!   period, and the chip asks for no other interrupt until its current status is written again. As the line is
+//!   period, and the chip requests no other interrupt until its current status is written again. As the line is
 //!   joined between chips, an interrupt from any of them disables all of them (NEC, p. 556).
 //!
 //! NEC's text says that SGS low disables the comparison (p. 557), and Intel's does not say which level does (p. 5-155).
 //! In both diagrams, it is the high level, through the inverting input and output of the current status register.
-//! 月刊マイコン says the same of the PC-8011 (June 1981, p. 122 and 123), whose data bits go straight to B0 to B2 and SGS
-//! as in Intel's typical circuits (p. 5-157 and 5-158). NEC's text also requires ELR to be low for an interrupt
+//! 月刊マイコン says the same of the PC-8011 (June 1981, pp. 122 and 123), whose data bits go straight to B0 to B2 and SGS
+//! as in Intel's typical circuits (pp. 5-157 and 5-158). NEC's text also requires ELR to be low for an interrupt
 //! (p. 556), whereas in both diagrams it only enables A0 to A2, as Intel's text says (p. 5-156).
 //!
 //! The chip has no reset input, so its state is unknown at power-on. It is taken to have its interrupts disabled until

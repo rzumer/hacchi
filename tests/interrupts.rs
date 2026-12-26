@@ -280,7 +280,7 @@ fn test_nested_nmi() {
     let mut cpu = System::default();
     cpu.registers[RegisterPairType::PC] = 0;
 
-    // Enable the interrupts flip-flops to test.
+    // Initialize the interrupt flip-flops to test.
     cpu.iff1 = true;
     cpu.iff2 = true;
 

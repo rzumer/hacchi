@@ -1,4 +1,4 @@
-//! Validates the sequence of DMA cycles according to Intel's MCS-85 User's Manual, September 1978, p. 5-70 to 5-77.
+//! Validates the sequence of DMA cycles according to Intel's MCS-85 User's Manual, September 1978, pp. 5-70 to 5-77.
 
 use super::{
     program, read_register, AUTO_LOAD, MODE_SET, READ, ROTATING_PRIORITY, STATUS, TC_STOP, UPDATE,
