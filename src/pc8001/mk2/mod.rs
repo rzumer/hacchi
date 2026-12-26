@@ -28,7 +28,8 @@
 //!
 //! The interrupt controller has 8 levels: the serial interface (0), the vertical retrace (1), the real-time interrupt
 //! (2) and the slots (3 to 7). The vector is twice the level (UM p. 14-3). Bits 2, 1 and 0 of port E6 enable the first
-//! three (K2 p. 203).
+//! three (K2 p. 203). The real-time interrupt comes from the last output of the divider of the serial clocks, whose
+//! first one is SCLOCK (PS, IC48 and IC23).
 //!
 //! The ports of the PC-8001 are repeated at the same other addresses, except that the CRT controller is only at 50-57,
 //! and port 30 only at the even addresses of 30-3F for writes (PS, IC19 and IC25 to IC27). Reads from any of 30-3F give
@@ -70,6 +71,7 @@
 //!   on the first PC-8801 (K88 pp. 244-246). A PC-8801FH, which is newer, drops it instead
 //!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/148>). The serial interface requests its own as long as RxRDY
 //!   is active.
+//! - The real-time interrupt is requested when its clock rises, as on the first PC-8801 (K88 pp. 245 and 248).
 //! - Ports 31, 5C and 5F are not repeated, and writes to 5D and 5E have no effect. These select other graphics RAMs on
 //!   the PC-8801mkII (TK2 p. 103).
 //!
