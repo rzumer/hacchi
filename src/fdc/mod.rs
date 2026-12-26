@@ -64,7 +64,7 @@
 //!   that resets the fault.
 
 use crate::disk::{Density, TrackByte};
-use execution::{Execution, Output, Stage};
+use execution::{Execution, Stage};
 
 mod execution;
 
@@ -210,11 +210,11 @@ mod delay {
     /// execution phase, and from DIO to RQM before the first byte of a result: about 10 µs, since the logs show nearly
     /// all of these states once.
     pub const TRANSITION: u32 = 40;
-    /// From the last byte that a command reads or writes to the end of EXM. The interrupt that begins the result phase
-    /// comes two transitions later, which makes about 90 µs, as on the PC-8801FH (pull request 228) and on a CPC (Kevin
-    /// Thacker, `fdc_time`, rd_after_sector_timing). Only reads were measured, and the same is assumed of the other
-    /// commands.
-    pub const RESULT: u32 = 280;
+    /// From the end of the byte that follows the check of a sector to the end of EXM. The interrupt that begins the
+    /// result phase comes two transitions later. For a read in MFM, this makes about 90 µs from the CRC, as on the
+    /// PC-8801FH (pull request 228) and on a CPC (Kevin Thacker, `fdc_time`, rd_after_sector_timing). The others were
+    /// not measured. In the microcode, they take up to 14 µs longer, or 38 µs if the sector is not found.
+    pub const RESULT: u32 = 24;
     /// From the start of a command that reads or writes to EXM when the head is still loaded: 90 to 100 µs after the
     /// last byte of Read ID. The same delay is taken to follow the head load time.
     pub const LOADED_HEAD: u32 = 270;
@@ -465,9 +465,7 @@ impl Upd765a {
 
     /// Returns whether the write enable output (WE) is active, while the controller writes to the disk.
     pub fn write_enable(&self) -> bool {
-        let Phase::Execution(execution) = &self.phase else { return false };
-        matches!(&execution.stage, Stage::Writing { bytes, done }
-            if bytes.get(done.saturating_sub(1)) != Some(&Output::Skip))
+        matches!(&self.phase, Phase::Execution(execution) if execution.is_writing)
     }
 
     /// Activates the TC input, which ends a transfer. It has no effect outside of the execution phase (okuyam2y, pull
