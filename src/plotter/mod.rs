@@ -8,19 +8,20 @@
 //! 147-151, <https://archive.org/details/IA41545106_0007>). They have the drawing of the self-test, the commands and
 //! the codes. Comments refer to them as the manual, with the pages of the thesis. The emulator also follows these
 //! publications:
-//! - プロッタ入門, ラジオ技術社, October 1980, a book on this plotter, with its handshake and its panel. It was only read
-//!   in the excerpts that the full-text search of the National Diet Library shows
+//! - プロッタ入門, ラジオ技術社, October 1980, a book on this plotter, with its handshake, its panel, its errors and its
+//!   printer mode. It was only read in the excerpts that the full-text search of the National Diet Library shows
 //!   (<https://dl.ndl.go.jp/pid/12627359>), so a copy would have to confirm what comes from it. Comments give the
 //!   frames of the library's scan, which have two pages each.
 //! - Interface Age, May 1981, pp. 58-62, with the circuit and the timing of the interface, the commands and the marks.
-//! - 月刊マイコン, August 1981, pp. 227-236, with the settings at power-up and the parameters that can be omitted.
+//! - 月刊マイコン, August 1981, pp. 227-236, with the parameters that can be omitted.
 //! - m&p COMPUTER 6, September 1980, pp. 42-47, which describes each command.
 //! - CHIP, January 1981, pp. 30-33, with the speed and the terminators.
-//! - Mikro+Kleincomputer 80-4, pp. 11-13, with the errors and the drawing of the self-test.
-//! - CBM/PET News 82-5, pp. 18-21, with the subroutines of the maker's manual for the computers of Commodore.
+//! - Mikro+Kleincomputer 80-4, pp. 11-13, with the drawing of the self-test.
+//! - CBM/PET News 82-5, pp. 15-21, with a plot, its program and the subroutines of the maker for the computers of
+//!   Commodore.
 //!
-//! Where they leave something open, it follows the MP1000, a later plotter of the same maker which has the commands of
-//! the WX4671 among others (Western Graphtec, MP2300 User's Manual, chapter 10-1).
+//! Where they leave something open, it follows the MP1000, a later plotter of the same maker that takes the commands of
+//! the WX4671 (Mikro+Kleincomputer 84-3, p. 11; Western Graphtec, MP2300 User's Manual, chapter 10-1).
 //!
 //! The self-test, which the four keys of the panel start at power-up, and the PEN UP switch are not emulated.
 
@@ -195,7 +196,7 @@ impl Default for Wx4671 {
             is_dashed: false,
             size: 3,
             rotation: 0,
-            // No article gives the initial length of the dashes. This is that of the MP1000 (MP2300 User's Manual,
+            // No document gives the initial length of the dashes. This is that of the MP1000 (MP2300 User's Manual,
             // p. 10-1).
             dash_length: 30,
             line_count: 0,
@@ -219,7 +220,9 @@ impl Wx4671 {
     /// and the second one, in machine language, plots 1000 points over 33 cm in about 25 s (S. Hellmann, dissertation,
     /// Erlangen, 1981, p. 107).
     const READ_DURATION: Duration = MILLISECOND;
-    /// The time that a motor takes for 0.1 mm, at 50 mm/s (CHIP, p. 32). No document mentions an acceleration.
+    /// The time that a motor takes for 0.1 mm, at 50 mm/s (CHIP, p. 32). The speed is constant, unlike that of high-end
+    /// plotters (プロッタ入門, frame 92), although a paper on the WX4671 mentions a function to accelerate and decelerate
+    /// (電気学会電子計測研究会資料 EM, 1979, <https://dl.ndl.go.jp/pid/13077705>, frame 12).
     const STEP_DURATION: Duration = 2 * MILLISECOND;
     /// The time that the pen takes for 0.1 mm while a key of the panel is held, at about 20 mm/s (m&p COMPUTER, p. 43).
     const KEY_STEP_DURATION: Duration = 5 * MILLISECOND;
@@ -235,9 +238,10 @@ impl Wx4671 {
 
     /// The codes that end a command, whichever is used (CHIP, p. 31).
     const TERMINATORS: RangeInclusive<u8> = 0x00..=0x0D;
-    /// The distance between the origins of two characters, which are 4 units wide and 7 high (m&p COMPUTER, p. 46).
+    /// The distance between the origins of two characters, which are 4 units wide and 7 high (manual, p. 150).
     const CHARACTER_PITCH: i32 = 7;
-    /// How far the ticks of an axis go on each side, read from the drawing of the self-test.
+    /// How far the ticks of an axis go on each side, measured in the plot of CBM/PET News (p. 15) and in the drawing of
+    /// the self-test.
     const TICK_LENGTH: i32 = 5;
 
     /// The number of characters in a line and of lines on a sheet in printer mode (CHIP, p. 32).
@@ -494,7 +498,7 @@ impl Wx4671 {
         }
     }
 
-    /// Carries out a command, given its letter and what follows it. The commands are in m&p COMPUTER (pp. 45-46), and
+    /// Carries out a command, given its letter and what follows it. The commands are in the manual (pp. 149-150), and
     /// what they do without parameters in 月刊マイコン (p. 229).
     fn execute(&mut self, letter: u8, text: &[u8]) -> Result<(), Alarm> {
         // The text of P cannot be empty (月刊マイコン, p. 229). P ignores codes without a character (manual, p. 150). The
@@ -558,9 +562,9 @@ impl Wx4671 {
 
     /// Draws a line of the selected type from the pen to the given point, where the pen stays down.
     ///
-    /// Whether the dashes of a line go on from those of the previous one is not known. Each line is taken to begin with
-    /// a dash, as on the MP1000 (MP2300 User's Manual, p. 10-7). The end of a line is a dot if a dash would begin
-    /// there, as in the drawing of the self-test.
+    /// A line begins with a dash (manual, p. 150). Whether the dashes continue from one line of a curve to the next is
+    /// not known, and they are taken not to. The end of a line is a dot if a dash would begin there, as in the drawing
+    /// of the self-test.
     fn draw_line(&mut self, end: Point) -> Result<(), Alarm> {
         if !self.is_dashed {
             self.set_pen(true);
@@ -580,9 +584,9 @@ impl Wx4671 {
         Ok(())
     }
 
-    /// Draws an axis from the pen, with the given number of intervals and a tick at both ends of each. The pen stays at
-    /// the end of the axis, since the subroutines for the computers of Commodore move it back before they draw another
-    /// one (CBM/PET News, p. 18).
+    /// Draws an axis from the pen, which stays down at its end (manual, p. 149). The axis has the given number of
+    /// intervals and a tick at both ends of each. The manual only mentions the tick after each interval, but the axes
+    /// in CBM/PET News also begin with one (p. 15).
     fn draw_axis(&mut self, is_horizontal: bool, interval: i32, count: i32) -> Result<(), Alarm> {
         let start = self.position;
         // Returns the point at the given distances from the start, along the axis and across it.
@@ -622,9 +626,8 @@ impl Wx4671 {
         let rotation = self.rotation;
         let locate = |x: i32, y: i32| {
             let (x, y) = (scale * x, scale * y);
-            // The articles give angles of 0 to 270 degrees, without their direction. They are taken to be
-            // counterclockwise, as on the MP2300 (User's Manual, p. 7-46). The FP-215 of Tandy, which has similar
-            // commands, turns them clockwise (Operation Manual, p. 22).
+            // The direction of writing turns counterclockwise (manual, p. 150). It also does in a plot of the MP1000
+            // that was published with its program (Mikro+Kleincomputer 84-3, p. 12).
             let (x, y) = match rotation {
                 0 => (x, y),
                 1 => (-y, x),
