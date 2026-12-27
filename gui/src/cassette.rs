@@ -105,11 +105,11 @@ impl Cassette {
     pub fn apply_load_level(&mut self, library: &Library) -> Result<(), String> {
         let Some(item) = &self.item else { return Ok(()) };
         let tape = library.read_tape(item, self.load_level)?;
-        let (mode, position) = (self.recorder.mode(), self.recorder.position());
-        self.recorder = Recorder::new(tape);
+        let last = std::mem::replace(&mut self.recorder, Recorder::new(tape));
         self.recorder.set_mode(Mode::Play);
-        self.recorder.advance(position, true, false);
-        self.recorder.set_mode(mode);
+        self.recorder.advance(last.position(), true, false);
+        self.recorder.set_mode(last.mode());
+        self.recorder.is_paused = last.is_paused;
         Ok(())
     }
 
@@ -250,7 +250,9 @@ mod tests {
             assert_eq!("Tape", cassette.name());
             assert_eq!(["Tape"], *library.labels(crate::library::Kind::Tape));
             assert_eq!(Ok(tape), library.read_tape(cassette.item.as_ref().unwrap(), 1));
-            cassette.recorder.rewind();
+            cassette.recorder.set_mode(Mode::Rewind);
+            cassette.recorder.advance(u64::from(Tape::RATE), true, false);
+            assert_eq!(0, cassette.recorder.position());
         }
         // The tape keeps its protection.
         assert!(cassette.is_protection_adjustable());

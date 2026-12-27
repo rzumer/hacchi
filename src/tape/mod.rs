@@ -21,6 +21,7 @@ mod wav;
 use crate::pc8001::RESET_DURATION;
 pub use check::Check;
 pub use csw::CswError;
+use std::f64::consts::PI;
 use std::fmt;
 use std::ops::Range;
 pub use t88::T88Error;
@@ -391,17 +392,29 @@ pub enum Mode {
     /// Records over the tape from its current position, and stops 90 minutes from the beginning of the tape. What comes
     /// after the recording stays.
     Record,
+    /// Winds the tape back, and stops at its beginning.
+    Rewind,
+    /// Winds the tape forwards, and stops at its end.
+    FastForward,
 }
 
 /// A cassette recorder, which plays a tape to the cassette interface of a computer, or records its signal on it.
 ///
-/// The tape only moves while the computer lets the motor run, through the remote control plug. It starts and stops at
-/// once here. Recordings of real tapes lack the first 0.2 to 0.5 s of the signal after a start, and their tape moved on
-/// by about 0.2 s after a stop.
+/// The tape is only played or recorded while the computer lets the motor run, through the remote control plug. It
+/// starts and stops at once here. Recordings of real tapes lack the first 0.2 to 0.5 s of the signal after a start, and
+/// their tape moved on by about 0.2 s after a stop.
+///
+/// The tape can be wound at any time, as on the data recorders of NEC: a label on the PC-DR330 says that its FF and REW
+/// keys turn the motor while the remote control is off (<https://www.msx.org/wiki/NEC_PC-DR330>). The computer gets no
+/// signal meanwhile.
 #[derive(Default)]
 pub struct Recorder {
     tape: Tape,
     mode: Mode,
+    /// Whether the pause key is down, which holds the tape in play and in record. It is taken to have no effect on
+    /// winding, as on the CCR-81 of Tandy, which has the same keys (Owner's Manual, p. 8), and to stay down until it is
+    /// pressed again, whatever the other keys do.
+    pub is_paused: bool,
     /// The position of the head: the interval of the tape that it is on, and the time since the beginning of it.
     interval: usize,
     time: u64,
@@ -413,6 +426,10 @@ pub struct Recorder {
     /// sums of its intervals, of which there can be tens of millions.
     position: u64,
     duration: u64,
+    /// The position from which the tape is wound, and for how long, so that the steps in which time passes do not
+    /// matter.
+    wind_start: u64,
+    wind_time: u64,
     /// Whether something was recorded since the tape was put in the recorder, or since it was last saved.
     is_modified: bool,
 }
@@ -420,6 +437,20 @@ pub struct Recorder {
 impl Recorder {
     /// The position at which a recording stops.
     const END: u64 = Tape::MAX_DURATION as u64 * Tape::RATE as u64;
+
+    /// The speed of the tape in play, in mm/s.
+    const TAPE_SPEED: f64 = 47.625;
+    /// The radius of the hubs of a cassette in mm (ECMA-34, 3rd edition, 1976, p. 11).
+    const HUB_RADIUS: f64 = 11.0;
+    /// The thickness of the tape of a C-60 in mm, and the duration of a side in seconds. Its tape has a length of 90 m
+    /// (Heinz Ritter, "Tape Questions - Tape Answers", BASF, 1971, table 4).
+    const C60_THICKNESS: f64 = 0.018;
+    const C60_DURATION: f64 = 1890.0;
+    /// The turns per second of the reel that takes up the tape while it is wound. This was measured in videos of the
+    /// PC-6081 (<https://www.youtube.com/watch?v=URpPRwqOGps>) and of the PC-6082
+    /// (<https://www.youtube.com/watch?v=_KrIa_lCMl0>). It winds a C-60 in 92 s, and Matsushita gives 90 s for a data
+    /// recorder of that time (RQ-8200 Service Manual, p. 1).
+    const REEL_SPEED: f64 = 8.6;
 
     /// Returns a recorder with the given tape, at its beginning.
     pub fn new(tape: Tape) -> Self {
@@ -456,14 +487,6 @@ impl Recorder {
     /// Returns the duration of the tape in units of [`Tape::RATE`], including what is being recorded.
     pub fn duration(&self) -> u64 {
         self.duration
-    }
-
-    /// Goes back to the beginning of the tape, and stops.
-    pub fn rewind(&mut self) {
-        self.set_mode(Mode::Stop);
-        self.interval = 0;
-        self.time = 0;
-        self.position = 0;
     }
 
     /// Returns whether something was recorded since the tape was put in the recorder, or since
@@ -504,7 +527,57 @@ impl Recorder {
             self.is_ahead_high = self.interval % 2 == 1;
             intervals[self.interval] = self.time;
         }
+        (self.wind_start, self.wind_time) = (self.position, 0);
         self.mode = mode;
+    }
+
+    /// Moves the head to another position of the tape.
+    fn seek(&mut self, position: u64) {
+        let intervals = &self.tape.intervals;
+        if position < self.position {
+            // At the beginning of the tape, the head is on the first interval, even if this one is empty.
+            let mut distance = self.position - position;
+            while self.interval > 0 && self.time <= distance {
+                distance -= self.time;
+                self.interval -= 1;
+                self.time = intervals[self.interval];
+            }
+            self.time -= distance;
+        } else {
+            self.time += position - self.position;
+            while let Some(interval) = intervals.get(self.interval).filter(|&&n| n <= self.time) {
+                self.time -= interval;
+                self.interval += 1;
+            }
+        }
+        self.position = position;
+    }
+
+    /// Winds the tape for some time.
+    ///
+    /// The reel that takes it up turns at a constant speed, so the tape moves faster as this reel fills. The length of
+    /// the cassette is not known, so it is taken to be that of what is on the tape. A side that is longer than that of
+    /// a C-60 has thinner tape, which takes the same space.
+    fn wind(&mut self, duration: u64) {
+        let seconds = |time: u64| time as f64 / f64::from(Tape::RATE);
+        self.wind_time += duration;
+        let is_forward = self.mode == Mode::FastForward;
+        let start = if is_forward { self.wind_start } else { self.duration - self.wind_start };
+
+        let thickness =
+            Self::C60_THICKNESS * (Self::C60_DURATION / seconds(self.duration)).min(1.0);
+        // From the side, the tape is a ring around the hub. This is the tape per mm² of it, in seconds of play.
+        let density = 1.0 / (thickness * Self::TAPE_SPEED);
+        let hub = PI * Self::HUB_RADIUS.powi(2) * density;
+        let radius = ((seconds(start) + hub) / (PI * density)).sqrt()
+            + Self::REEL_SPEED * seconds(self.wind_time) * thickness;
+        let wound = (PI * radius.powi(2) * density - hub) * f64::from(Tape::RATE);
+
+        let wound = (wound as u64).clamp(start, self.duration);
+        self.seek(if is_forward { wound } else { self.duration - wound });
+        if wound == self.duration {
+            self.mode = Mode::Stop;
+        }
     }
 
     /// Lets time pass, in units of [`Tape::RATE`], with the given state of the motor control and of the signal that
@@ -519,24 +592,16 @@ impl Recorder {
         is_motor_on: bool,
         input: bool,
     ) -> Option<(bool, u64)> {
-        if !is_motor_on {
-            return None;
-        }
-
         match self.mode {
             Mode::Stop => {}
+            Mode::Rewind | Mode::FastForward => self.wind(duration),
+            _ if !is_motor_on || self.is_paused => {}
             Mode::Play => {
-                self.position = (self.position + duration).min(self.duration);
-                self.time += duration;
-                while let Some(interval) = self.tape.intervals.get(self.interval) {
-                    if self.time < *interval {
-                        return Some((self.interval % 2 == 1, interval - self.time));
-                    }
-                    self.time -= interval;
-                    self.interval += 1;
+                self.seek((self.position + duration).min(self.duration));
+                if let Some(interval) = self.tape.intervals.get(self.interval) {
+                    return Some((self.interval % 2 == 1, interval - self.time));
                 }
                 // The recorder stops by itself at the end of the tape.
-                self.time = 0;
                 self.mode = Mode::Stop;
             }
             Mode::Record if self.position >= Self::END => self.set_mode(Mode::Stop),
@@ -784,6 +849,13 @@ pub(crate) mod tests {
         assert_eq!(Err(FileError::Cmt), read(&[0; 300_000]));
     }
 
+    /// Winds a tape of some seconds back to its beginning.
+    fn rewind(recorder: &mut Recorder) {
+        recorder.set_mode(Mode::Rewind);
+        recorder.advance(u64::from(Tape::RATE), true, false);
+        assert_eq!((Mode::Stop, 0), (recorder.mode(), recorder.position()));
+    }
+
     /// A recorder plays back what it has recorded, and only while the motor is on.
     #[test]
     fn recorder() {
@@ -801,7 +873,7 @@ pub(crate) mod tests {
         }
         assert_eq!(signal, recorder.tape());
 
-        recorder.rewind();
+        rewind(&mut recorder);
         recorder.set_mode(Mode::Play);
         let played: Vec<_> = levels(&signal)
             .iter()
@@ -846,7 +918,7 @@ pub(crate) mod tests {
 
         // A recording that ends where the tape has the same level, which it extends, then one that goes past the end of
         // the tape.
-        recorder.rewind();
+        rewind(&mut recorder);
         recorder.set_mode(Mode::Record);
         recorder.advance(120, true, true);
         assert_eq!(vec![0, 150, 30, 220, 100, 100], recorder.tape().intervals());
@@ -861,7 +933,7 @@ pub(crate) mod tests {
         let modes = [Mode::Play, Mode::Record, Mode::Play, Mode::Stop, Mode::Record];
         for step in 0..200 {
             if step % 67 == 66 {
-                recorder.rewind();
+                rewind(&mut recorder);
             }
             recorder.set_mode(modes[step / 7 % modes.len()]);
             recorder.advance(step as u64 * 13 % 40, step % 5 != 0, step % 3 == 0);
@@ -869,6 +941,55 @@ pub(crate) mod tests {
             assert_eq!(passed + recorder.time, recorder.position(), "step {step}");
             assert_eq!(recorder.tape().duration(), recorder.duration(), "step {step}");
         }
+    }
+
+    /// The tape is wound faster and faster, whether the motor is on or not. The seconds that this takes do not depend
+    /// on the direction, nor on the steps in which time passes.
+    #[test_case(1, 4.7)]
+    #[test_case(5, 20.9)]
+    #[test_case(30, 88.8)]
+    #[test_case(45, 131.4)]
+    fn winding(minutes: u64, seconds: f64) {
+        const RATE: u64 = Tape::RATE as u64;
+        let tape = Tape::from_intervals(vec![RATE / 50; minutes as usize * 60 * 50]);
+        let mut recorder = Recorder::new(tape);
+        for (mode, end) in [(Mode::FastForward, minutes * 60 * RATE), (Mode::Rewind, 0)] {
+            recorder.set_mode(mode);
+            let mut steps = 0;
+            while recorder.mode() == mode {
+                assert_eq!(None, recorder.advance(Tape::TICK, false, true));
+                steps += 1;
+                if steps == Tape::TICK_RATE {
+                    // The first second moves the tape by 12.6 s, or by 12.5 s if it is thinner.
+                    let distance = recorder.position().abs_diff(minutes * 60 * RATE - end);
+                    assert!((124..=127).contains(&(distance * 10 / RATE)), "{distance}");
+                }
+            }
+            assert_eq!(end, recorder.position());
+            let time = f64::from(steps) / f64::from(Tape::TICK_RATE);
+            assert!((time - seconds).abs() < 0.1, "{time}");
+        }
+        assert!(!recorder.is_modified());
+    }
+
+    /// The pause key holds the tape in play and in record until it is pressed again, but not while it is wound.
+    #[test]
+    fn pause() {
+        let mut recorder = Recorder::new(Tape::from_intervals(vec![100; 6]));
+        recorder.set_mode(Mode::Play);
+        assert_eq!(Some((true, 50)), recorder.advance(150, true, false));
+        recorder.is_paused = true;
+        for mode in [Mode::Play, Mode::Stop, Mode::Record] {
+            recorder.set_mode(mode);
+            assert_eq!(None, recorder.advance(100, true, true));
+            assert_eq!((mode, 150), (recorder.mode(), recorder.position()));
+        }
+        assert!(!recorder.is_modified());
+        rewind(&mut recorder);
+        recorder.set_mode(Mode::Play);
+        assert_eq!(None, recorder.advance(50, true, false));
+        recorder.is_paused = false;
+        assert_eq!(Some((false, 50)), recorder.advance(50, true, false));
     }
 
     /// A recording stops at the end of the tape, whose images can still be read.
