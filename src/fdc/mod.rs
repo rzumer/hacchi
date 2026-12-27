@@ -33,11 +33,11 @@
 //! - The controller does not report that a drive stops being ready during the command phase or the result phase (Kevin
 //!   Thacker, `fdc_gen`, rc_command and rc_result).
 //!
-//! The drives are seen through [`DriveSet`], which delivers the bytes that pass under the head, from any cell
-//! ([`crate::disk`]). The controller aligns them with an address mark, then takes a byte every 16 cells in MFM, or 32
-//! in FM, until the end of the field, as NEC's earlier µPD372 does (µPD372 User's Manual, p. 28). A read that runs past
-//! the end of a sector thus gets the next ones out of phase if they were recorded by other writes. Flux images of two
-//! protected disks of the PC-8801 give the same bytes in this way as older D88 images of these disks.
+//! The drives are seen through [`DriveSet`], which delivers the cells that a data separator finds. The controller
+//! aligns its bytes with an address mark, then takes one every 16 cells until the end of the field, as NEC's earlier
+//! µPD372 does (µPD372 User's Manual, p. 28). A read that runs past the end of a sector thus gets the next ones out of
+//! phase if they were recorded by other writes. Flux images of two protected disks of the PC-8801 give the same bytes
+//! in this way as older D88 images of these disks.
 //!
 //! Transfers go through the processor. NEC's disk subsystems leave the DRQ output of the controller unconnected and
 //! hold its DACK input inactive (PC-Techknow 8801mkII, p. 324), so that in DMA mode, which the controller starts in,
@@ -45,7 +45,8 @@
 //! command (`fdc_poweron`, dma_po).
 //!
 //! The following parts are left out:
-//! - The low current and precompensation outputs, which make no difference to the tracks of [`crate::disk`].
+//! - The low current output, which makes no difference to the tracks of [`crate::disk`], and the precompensation outputs,
+//!   as the shifts of pulses that they cancel are left out too.
 //! - The time after a data field in which the controller does not look for address marks, for as many bytes as GPL
 //!   gives (Application Note 8, fig. 7 and p. 16), so that a track read with a GPL of C0 skips sectors (roudoudou,
 //!   episode 5). Only Format uses GPL here, because images in the D88 and IMD formats do not have the length of Gap 3.
@@ -72,11 +73,10 @@ pub trait DriveSet {
     fn is_two_sided(&self, unit: u8) -> bool;
     /// Sends a step pulse to a drive, towards the center of the disk if `is_inward`.
     fn step(&mut self, unit: u8, is_inward: bool);
-    /// Returns the position of the cell under a head, while the disk turns.
-    fn position(&self, unit: u8, head: u8) -> Option<usize>;
-    /// Returns the byte whose first cell is under a head, with the given density, if its track is formatted.
-    fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte>;
-    /// Records a byte from the cell under a head on.
+    /// Advances the data separator by a period of the clock of the controller. If a cell of the given density ends
+    /// under a head, returns whether it had a flux transition. Cells also come without a disk.
+    fn read(&mut self, unit: u8, head: u8, density: Density) -> Option<bool>;
+    /// Records a byte from the place under a head on.
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte);
 }
 

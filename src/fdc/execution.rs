@@ -1,7 +1,7 @@
 //! The commands that read and write tracks, in their execution phase.
 
 use super::{delay, msr, st0, st1, st2, Command, DriveSet, Phase, Upd765a};
-use crate::disk::{crc, mark, Density, TrackByte};
+use crate::disk::{cells, crc, mark, Density, TrackByte};
 use std::mem;
 
 /// What a command that reads or writes a track is doing.
@@ -13,7 +13,7 @@ pub(super) enum Stage {
     /// Waiting for the index hole, before a format or a track read.
     Index,
     /// Looking for an ID address mark, or a data address mark, once the given number of cells has passed. The last byte
-    /// of zeros, if any, began the given number of cells ago.
+    /// of zeros, if any, ended the given number of cells ago.
     Search { is_data: bool, skip: usize, zeros: Option<usize> },
     /// Reading an address mark, with the bytes A1 before it in MFM.
     AddressMark { is_data: bool },
@@ -64,12 +64,12 @@ pub(super) struct Execution {
     was_index: bool,
     /// Whether the index hole has passed since the search for the current sector began.
     has_passed_index: bool,
-    /// The position of the last cell that was processed on the track, and within a byte. The latter gives the alignment
-    /// of the bytes.
-    position: Option<usize>,
+    /// The last 16 cells that were read, each with whether it had a flux transition, and the number of those since the
+    /// last byte, which gives the alignment of the bytes.
+    cells: u16,
     cell: usize,
-    /// The byte that passes under the head. While the controller looks for zeros, it is read in MFM, from each cell.
-    byte: u8,
+    /// The number of clock periods since the beginning of the byte that is being written.
+    clock: usize,
     /// The byte that a write has prepared, to be recorded after the one that passes under the head, and whether it
     /// records that one.
     next: Option<TrackByte>,
@@ -92,12 +92,19 @@ pub(super) struct Execution {
     is_scan_equal: bool,
 }
 
+/// The number of cells of a byte that is read, one for the clock and one for the data of each bit.
+const BYTE_CELLS: usize = 16;
+/// The number of clock periods of a cell of [`Density::byte_cells`], and of an instruction of the microprogram.
+const CELL_CLOCKS: usize = 8;
+
+/// The cells of a byte of zeros, which only have the transitions of the clock.
+const ZEROS: u16 = 0xAAAA;
+
 impl Execution {
-    /// Looks for an ID address mark, or a data address mark, after a number of bytes, whose first cell is the one under
-    /// the head.
+    /// Looks for an ID address mark, or a data address mark, after a number of bytes.
     fn search(&mut self, is_data: bool, bytes: usize) {
-        let skip = (bytes * self.density.byte_cells()).saturating_sub(1);
-        self.stage = Stage::Search { is_data, skip, zeros: None };
+        self.cells = 0;
+        self.stage = Stage::Search { is_data, skip: bytes * BYTE_CELLS, zeros: None };
     }
 
     /// Looks for an ID field after the index hole. The controller skips about 1.2 ms at 4 MHz (NEC, 1987 Microcomputer
@@ -198,9 +205,9 @@ impl Upd765a {
             is_index_due: false,
             was_index: false,
             has_passed_index: false,
-            position: None,
+            cells: 0,
             cell: 0,
-            byte: 0,
+            clock: 0,
             next: None,
             is_writing: false,
             field: Vec::new(),
@@ -288,7 +295,6 @@ impl Upd765a {
                         self.status |= msr::DIO;
                     }
                     execution.was_index = drives.index(self.unit);
-                    execution.position = drives.position(self.unit, execution.head);
                     match command {
                         // The IDs that the processor gives do not enter the ID register. H is the number of blocks of
                         // 128 bytes in a sector, and R counts the sectors up to SC, of which 0 stands for 256 (Kevin
@@ -339,65 +345,62 @@ impl Upd765a {
             if execution.command == Command::Format {
                 let bytes = self.track_start_outputs(execution.density);
                 execution.stage = Stage::Writing { bytes, done: 0 };
-                // The first byte starts at the next cell.
-                execution.cell = execution.density.byte_cells() - 1;
                 self.prepare_byte(execution);
+                // The first byte starts at once.
+                execution.clock = execution.density.byte_cells() * CELL_CLOCKS - 1;
             } else {
                 execution.search_after_index();
             }
         }
 
-        // If the disk stops or is removed, bytes still come at 8 clock periods per cell. For a write, this is the clock
-        // of the controller, and for a read, that of the data separator, which gets no pulses.
-        let position = drives.position(self.unit, execution.head);
-        if position != execution.position || position.is_none() && self.timer % 8 == 0 {
-            execution.position = position;
-            self.on_cell(execution, drives);
+        if matches!(execution.stage, Stage::Writing { .. }) {
+            self.write_clock(execution, drives);
+        } else if let Some(cell) = drives.read(self.unit, execution.head, execution.density) {
+            self.on_cell(execution, cell);
         }
     }
 
-    /// Handles a cell that passes under the head.
-    fn on_cell(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
-        execution.cell = (execution.cell + 1) % execution.density.byte_cells();
-        match &execution.stage {
-            Stage::Search { .. } => self.look_for_mark(execution, drives),
-            Stage::Writing { .. } if execution.cell == 0 => {
-                execution.is_writing = execution.next.is_some();
-                if let Some(byte) = execution.next.take() {
-                    drives.write(self.unit, execution.head, execution.density, byte);
-                }
+    /// Advances a write by a clock period.
+    fn write_clock(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
+        let Stage::Writing { bytes, done } = &execution.stage else { return };
+        execution.clock = (execution.clock + 1) % (execution.density.byte_cells() * CELL_CLOCKS);
+        if execution.clock == 0 {
+            execution.is_writing = execution.next.is_some();
+            if let Some(byte) = execution.next.take() {
+                drives.write(self.unit, execution.head, execution.density, byte);
             }
-            // The microprogram prepares a byte while the one before it is recorded. An instruction takes as long as a
-            // cell.
-            Stage::Writing { bytes, done } if execution.next.is_none() => {
-                let instructions = match bytes.get(*done) {
-                    Some(&Output::Processor(instructions)) => instructions,
-                    _ => 4,
-                };
-                if execution.cell == instructions {
-                    self.prepare_byte(execution);
-                }
+        } else if execution.next.is_none() {
+            // The microprogram prepares a byte while the one before it is recorded.
+            let instructions = match bytes.get(*done) {
+                Some(&Output::Processor(instructions)) => instructions,
+                _ => 4,
+            };
+            if execution.clock == instructions * CELL_CLOCKS {
+                self.prepare_byte(execution);
             }
-            _ if execution.cell == 0 => {
-                let byte = drives.read(self.unit, execution.head, execution.density);
-                let last = mem::replace(&mut execution.byte, byte.unwrap_or_default().value);
-                self.read_byte(execution, last);
-            }
-            _ => {}
+        }
+    }
+
+    /// Handles a cell that was read, with whether it had a flux transition.
+    fn on_cell(&mut self, execution: &mut Execution, has_transition: bool) {
+        execution.cells = execution.cells << 1 | u16::from(has_transition);
+        execution.cell = (execution.cell + 1) % BYTE_CELLS;
+        if matches!(execution.stage, Stage::Search { .. }) {
+            self.look_for_mark(execution);
+        } else if execution.cell == 0 {
+            self.read_byte(execution, cells::data_bits(execution.cells));
         }
     }
 
     /// Looks for zeros and the first byte of an address mark after them (microcode), which can start at any cell and
     /// gives the alignment of the bytes that follow.
-    fn look_for_mark(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
+    fn look_for_mark(&mut self, execution: &mut Execution) {
         let density = execution.density;
         let Stage::Search { is_data, skip, zeros } = &mut execution.stage else { return };
         let is_data = *is_data;
-        let read = |density| drives.read(self.unit, execution.head, density).unwrap_or_default();
-        let value = read(Density::Mfm).value;
-        let last = mem::replace(&mut execution.byte, value);
         if *skip > 0 {
             *skip -= 1;
+            execution.cells = 0;
             // The index hole does not count in the bytes that are skipped before a data field (microcode).
             execution.is_index_due &= !is_data;
             return;
@@ -413,15 +416,8 @@ impl Upd765a {
             return execution.search_after_index();
         }
 
-        // Zeros only have clock pulses, every 2 cells in MFM and every 4 in FM. The microcode looks for a byte of them,
-        // in one byte after the other. They count from any cell here.
-        let is_zero = match density {
-            // The clock bits are the data bits of the byte that began a cell earlier.
-            Density::Mfm => value == 0x00 && last == 0xFF,
-            // Read in MFM, the bits in FM are clock and data bits in turn.
-            Density::Fm => value == 0xAA && read(Density::Fm).value == 0x00,
-        };
-        if is_zero {
+        // The microcode looks for a byte of zeros, in one byte after the other. They count from any cell here.
+        if execution.cells == ZEROS {
             // The timer restarts at the first zeros of a data field, whose mark has to come within a cycle
             // (microcode). This is the time of 1 ms at 8 MHz that NEC gives (PC-9800シリーズ テクニカルデータブック
             // BIOS編, 1992, p. 232), and 64 bytes in MFM or 32 in FM.
@@ -431,23 +427,23 @@ impl Upd765a {
             }
             *zeros = Some(0);
         } else {
-            // An ID address mark has to begin within about 16 cells after the zeros in MFM, or 4 in FM (microcode).
-            let end = density.byte_cells() + if density == Density::Mfm { 16 } else { 4 };
+            // An ID address mark has to begin within about 16 cells after the zeros in MFM, or 2 in FM (microcode),
+            // where the data separator gives cells of 4 µs.
+            let end = BYTE_CELLS + if density == Density::Mfm { 16 } else { 2 };
             *zeros = zeros.map(|cells| cells + 1).filter(|&cells| is_data || cells <= end);
         }
-
-        // The cells of the bytes C2 of the index address mark do not count, as they also occur across two bytes of
-        // data.
-        if zeros.is_some() {
-            let byte = read(density);
-            if byte.is_mark && byte.value != mark::MFM_INDEX_SYNC {
-                execution.cell = 0;
-                execution.byte = byte.value;
-                execution.field.clear();
-                execution.stage = Stage::AddressMark { is_data };
-            } else if is_data && mem::take(&mut self.is_cycle_due) {
-                self.miss_data_mark(execution);
-            }
+        if zeros.is_none() {
+            return;
+        }
+        // The bytes C2 before the index address mark do not count, as their cells also occur across two bytes of data.
+        let mark = cells::mark(density, execution.cells);
+        if let Some(byte) = mark.filter(|&byte| byte != mark::MFM_INDEX_SYNC) {
+            execution.cell = 0;
+            execution.field.clear();
+            execution.stage = Stage::AddressMark { is_data };
+            self.read_byte(execution, byte);
+        } else if is_data && mem::take(&mut self.is_cycle_due) {
+            self.miss_data_mark(execution);
         }
     }
 
@@ -670,7 +666,7 @@ impl Upd765a {
                     // (microcode). The next bytes are taken to count from there: on recorded disks of the PC-8801, the
                     // data fields that were written after the format begin 9.6 cells late on average.
                     let instructions = if execution.density == Density::Mfm { 9 } else { 11 };
-                    execution.cell = execution.density.byte_cells() - instructions;
+                    execution.clock = (execution.density.byte_cells() - instructions) * CELL_CLOCKS;
                     return;
                 }
                 if command.is_scan() {

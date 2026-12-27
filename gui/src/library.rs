@@ -1,6 +1,6 @@
 //! The library: the folder that holds the disks, the tapes and the ROM images of the user.
 //!
-//! The files of other programs are imported, which only reads them. Disks become HFE images and tapes CSW images, as
+//! The files of other programs are imported, which only reads them. Disks become SCP images and tapes CSW images, as
 //! these formats hold everything that the machine can read. The label of an item is the name of its file, so the folder
 //! can also be changed outside of the program.
 //!
@@ -67,7 +67,7 @@ impl Kind {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Disk => "hfe",
+            Self::Disk => "scp",
             Self::Tape => "csw",
         }
     }
@@ -275,7 +275,7 @@ impl Library {
     pub fn read_disk(&self, item: &Item) -> Result<Disk, String> {
         let path = self.path(item);
         let mut disk =
-            files::read(&path, |image| hfe::read(image).map_err(|error| error.to_string()))?;
+            files::read(&path, |image| scp::read(image).map_err(|error| error.to_string()))?;
         disk.is_write_protected |= files::is_read_only(&path);
         Ok(disk)
     }
@@ -580,7 +580,7 @@ fn convert_disks(path: &Path, file: &[u8]) -> Result<Vec<(Images, Differences)>,
         disk.is_write_protected |= files::is_read_only(path);
         keep_drive_tracks(&mut tracks, disk.is_96_tpi);
         let image = disk_image(disk);
-        let disk = hfe::read(&image).map_err(|error| error.to_string())?;
+        let disk = scp::read(&image).map_err(|error| error.to_string())?;
         Ok((vec![image], disk.compare(&tracks)))
     };
     disks.into_iter().map(convert).collect()
@@ -589,11 +589,11 @@ fn convert_disks(path: &Path, file: &[u8]) -> Result<Vec<(Images, Differences)>,
 /// Returns the image of a disk, with the tracks that the drives find.
 fn disk_image(mut disk: Disk) -> Vec<u8> {
     keep_drive_tracks(&mut disk.tracks, std::mem::take(&mut disk.is_96_tpi));
-    hfe::write(&disk)
+    scp::write(&disk)
 }
 
-/// Keeps the tracks that the drives find, which only find every second cylinder of a disk with 96 tracks per inch. HFE
-/// images do not have this number, and one with more than 44 cylinders is taken for such a disk.
+/// Keeps the tracks that the drives find, which only find every second cylinder of a disk with 96 tracks per inch. The
+/// number in SCP images is not reliable, and one with more than 44 cylinders is taken for such a disk.
 fn keep_drive_tracks<T>(tracks: &mut Vec<T>, is_96_tpi: bool) {
     if is_96_tpi {
         let mut index = 0..;
@@ -721,6 +721,31 @@ pub(crate) mod tests {
         disk
     }
 
+    /// Returns an HFE image of the first 4 tracks of a disk.
+    fn hfe_image(disk: &Disk) -> Vec<u8> {
+        let mut image = vec![0xFF; 0x400];
+        image[..8].copy_from_slice(b"HXCPICFE");
+        let write_allowed = if disk.is_write_protected { 0x00 } else { 0xFF };
+        image[8..0x15].copy_from_slice(&[0, 2, 2, 0, 250, 0, 0, 0, 7, 1, 1, 0, write_allowed]);
+        for cylinder in 0..2u8 {
+            let entry = [image.len() as u16 / 512, 25_000].map(u16::to_le_bytes);
+            image[0x200 + usize::from(cylinder) * 4..][..4].copy_from_slice(entry.as_flattened());
+            let sides = [0, 1].map(|head| {
+                let track = disk.track(cylinder, head);
+                let cells = track.map_or(vec![false; 100_000], Track::cells);
+                let byte = |cells: &[bool]| {
+                    (0..8).fold(0, |byte, cell| byte | u8::from(cells[cell]) << cell)
+                };
+                let mut bytes: Vec<u8> = cells.chunks(8).map(byte).collect();
+                bytes.resize(12_544, 0);
+                bytes
+            });
+            let blocks = sides[0].chunks(256).zip(sides[1].chunks(256));
+            image.extend(blocks.flat_map(|(side_0, side_1)| [side_0, side_1].concat()));
+        }
+        image
+    }
+
     /// Disks are imported from all formats, and keep their protection from writes. The files are left alone.
     #[test]
     fn disks() {
@@ -728,7 +753,7 @@ pub(crate) mod tests {
         let mut library = library(&directory);
         let mut expected = disk(3, 1);
         expected.is_write_protected = true;
-        let images = [("d88.D88", d88::write(&expected)), ("hfe.hfe", hfe::write(&expected))];
+        let images = [("d88.D88", d88::write(&expected)), ("hfe.hfe", hfe_image(&expected))];
         for (name, image) in images {
             let path = file(&directory, name, &image);
             let items = import(&mut library, &path).unwrap();
@@ -750,13 +775,16 @@ pub(crate) mod tests {
             Some((vec![0x5A; 256], false)),
             read.tracks[0].as_ref().unwrap().sectors()[0].data
         );
-        assert_eq!(["d88", "hfe", "imd"], *library.labels(Kind::Disk));
+        let path = file(&directory, "scp.scp", &scp::write(&expected));
+        let items = import(&mut library, &path).unwrap();
+        assert_eq!(Ok(expected), library.read_disk(&items[0]));
+        assert_eq!(["d88", "hfe", "imd", "scp"], *library.labels(Kind::Disk));
 
-        for name in ["scp.scp", "invalid.d88", "invalid.rom"] {
+        for name in ["invalid.scp", "invalid.d88", "invalid.rom"] {
             let error = import(&mut library, &file(&directory, name, &[0; 16])).unwrap_err();
             assert!(error.contains(&format!("{name} cannot be used: ")), "{error}");
         }
-        assert_eq!(3, library.labels(Kind::Disk).len());
+        assert_eq!(4, library.labels(Kind::Disk).len());
     }
 
     /// Each disk of a D88 file is imported.
@@ -833,7 +861,7 @@ pub(crate) mod tests {
 
         // Lower case letters are the same for both of these, but Windows has two files.
         let greek = library.add_disk("\u{3C9}", &disk(0, 3)).unwrap();
-        std::fs::copy(library.path(&first), directory.path().join("library/Disks/\u{2126}.hfe"))
+        std::fs::copy(library.path(&first), directory.path().join("library/Disks/\u{2126}.scp"))
             .unwrap();
         assert!(library
             .rename(&greek, "\u{2126}")
@@ -1099,7 +1127,7 @@ pub(crate) mod tests {
         assert!(library.labels(Kind::Disk).is_empty() && library.labels(Kind::Tape).is_empty());
         let disk = library.add_disk("b", &disk(0, 1)).unwrap();
         let folder = directory.path().join("library/Disks");
-        std::fs::copy(folder.join("b.hfe"), folder.join("A.HFE")).unwrap();
+        std::fs::copy(folder.join("b.scp"), folder.join("A.SCP")).unwrap();
         std::fs::write(folder.join("c.txt"), "c").unwrap();
         std::fs::create_dir(folder.join("d")).unwrap();
         assert_eq!(["b"], *library.labels(Kind::Disk));
@@ -1108,7 +1136,7 @@ pub(crate) mod tests {
 
         // A disk whose image is read-only is protected.
         assert!(!library.read_disk(&disk).unwrap().is_write_protected);
-        let path = folder.join("b.hfe");
+        let path = folder.join("b.scp");
         let writable = std::fs::metadata(&path).unwrap().permissions();
         let mut read_only = writable.clone();
         read_only.set_readonly(true);
@@ -1116,7 +1144,7 @@ pub(crate) mod tests {
         assert!(library.read_disk(&disk).unwrap().is_write_protected);
         std::fs::set_permissions(&path, writable).unwrap();
         std::fs::remove_file(path).unwrap();
-        assert!(library.read_disk(&disk).unwrap_err().contains("b.hfe cannot be used: "));
+        assert!(library.read_disk(&disk).unwrap_err().contains("b.scp cannot be used: "));
 
         // The folder of a recording stays if it has another file, but it is no longer a tape.
         let tape = Tape::from_cmt(b"tape").unwrap();
