@@ -11,8 +11,8 @@ rust-version = "1.91"
 name = "8tx"
 path = "src/main.rs"
 
-[dev-dependencies]
-tempfile = "3"
+[dependencies]
+tempfile = "3.18"
 
 [lints]
 workspace = true

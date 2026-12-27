@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 /// The control characters of XMODEM.
@@ -328,20 +329,27 @@ impl Server {
         let Upload { path, is_replacement, data } = self.upload.take()?;
         let data = without_padding(&data);
         // The data goes to another file first, so that an error does not damage the one that it replaces.
-        let temporary = self.folder.join("8tx.tmp");
-        let result = fs::write(&temporary, data).and_then(|()| {
-            // This fails if the file is read-only, or if another program has created it in the meantime.
-            File::options().write(true).create_new(!is_replacement).open(&path)?;
-            // The canonical path keeps the case of the old name and follows links.
-            fs::rename(&temporary, path.canonicalize()?)
-        });
-        match result {
+        let write = || -> io::Result<()> {
+            // Use the permissions of an ordinary file, since the PC keeps it after the transfer.
+            let mut temporary =
+                tempfile::Builder::new().make_in(&self.folder, |name| File::create_new(name))?;
+            temporary.write_all(data)?;
+            if is_replacement {
+                // Check that the old file is writable. Its canonical path keeps the case of the name and follows links.
+                File::options().write(true).open(&path)?;
+                temporary.persist(path.canonicalize()?)?;
+            } else {
+                // Another program may have taken the name since the request.
+                temporary.persist_noclobber(&path)?;
+            }
+            Ok(())
+        };
+        match write() {
             Ok(()) => {
                 println!("Received {} ({} bytes).", path.display(), data.len());
                 Some(ACK)
             }
             Err(error) => {
-                let _ = fs::remove_file(&temporary);
                 println!("Cannot write {}: {error}.", path.display());
                 Some(CAN)
             }
@@ -503,14 +511,52 @@ mod tests {
         assert_eq!(1, folder.path().read_dir().unwrap().count());
     }
 
-    /// The old file stays as it is if the new one cannot be written, here because of a folder with its temporary name.
+    /// The name that 8Transfer used for temporary files belongs to the user.
+    #[test]
+    fn temporary_name() {
+        let (mut server, folder) = server(&[]);
+        assert_eq!("+", request(&mut server, "P8tx.tmp"));
+        assert_eq!(vec![ACK], upload(&mut server, b"first\x1A"));
+        assert_eq!(b"first"[..], fs::read(folder.path().join("8tx.tmp")).unwrap());
+        assert_eq!("+", request(&mut server, "R8tx.tmp"));
+        assert_eq!(vec![ACK], upload(&mut server, b"second\x1A"));
+        assert_eq!(b"second"[..], fs::read(folder.path().join("8tx.tmp")).unwrap());
+        assert_eq!(1, folder.path().read_dir().unwrap().count());
+    }
+
+    #[test]
+    fn other_files_are_untouched() {
+        let (mut server, folder) = server(&[("8tx.tmp", b"keep")]);
+        for command in ["Pfile", "Rfile"] {
+            assert_eq!("+", request(&mut server, command));
+            assert_eq!(vec![ACK], upload(&mut server, b"new\x1A"));
+            assert_eq!(b"new"[..], fs::read(folder.path().join("file")).unwrap());
+            assert_eq!(b"keep"[..], fs::read(folder.path().join("8tx.tmp")).unwrap());
+            assert_eq!(2, folder.path().read_dir().unwrap().count());
+        }
+    }
+
+    /// Another program takes the name after the request, but before the end of the transfer.
+    #[test]
+    fn name_taken() {
+        let (mut server, folder) = server(&[]);
+        assert_eq!("+", request(&mut server, "Pfile"));
+        fs::write(folder.path().join("file"), b"other").unwrap();
+        assert_eq!(vec![CAN], upload(&mut server, b"new"));
+        assert_eq!(b"other"[..], fs::read(folder.path().join("file")).unwrap());
+        assert_eq!(1, folder.path().read_dir().unwrap().count());
+    }
+
+    /// The old file stays as it is if the new one cannot be written.
     #[test]
     fn write_error() {
         let (mut server, folder) = server(&[("file", b"old")]);
-        fs::create_dir(folder.path().join("8tx.tmp")).unwrap();
         assert_eq!("+", request(&mut server, "Rfile"));
+        // Make the temporary file impossible to create, leaving the destination writable.
+        server.folder.push("file");
         assert_eq!(vec![CAN], upload(&mut server, b"new"));
         assert_eq!(b"old"[..], fs::read(folder.path().join("file")).unwrap());
+        assert_eq!(1, folder.path().read_dir().unwrap().count());
     }
 
     /// Files are only written in the folder, under names that Windows allows.
