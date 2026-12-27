@@ -20,10 +20,11 @@
 //! maximums. The delays here are in periods of its clock, from the measurements at 4 MHz, and listed with the constants
 //! that hold them.
 //!
-//! The step rate and the head load and unload times are counted in cycles of a free-running timer, of 1.024 ms at 8 MHz
-//! and 2.048 ms at 4 MHz. The microprogram only looks at this timer between commands, when it also polls the drives,
-//! while it waits for the head to load, and while the result of a command that reads or writes waits for the processor.
-//! A cycle that begins during the rest of a command thus counts late, which fits the following facts:
+//! The step rate and the head load and unload times are counted in cycles of a timer, of 1.024 ms at 8 MHz and 2.048 ms
+//! at 4 MHz. It runs freely, but restarts after a reset and at the data field of each sector that a command reads. The
+//! microprogram only looks at it between commands, when it also polls the drives, while it waits for the head to load
+//! or for a data address mark, and while the result of a command that reads or writes waits for the processor. A cycle
+//! that begins during the rest of a command thus counts late, which fits the following facts:
 //! - The interval between the first two step pulses can be up to a cycle too short if the processor takes long to write
 //!   the bytes of Seek (1984, p. 6-12).
 //! - A head load time of 4 ms ends 2.0 to 3.9 ms after the last byte of Read ID, and 1.8 to 3.8 ms after the last byte
@@ -45,17 +46,11 @@
 //!
 //! The following parts are left out:
 //! - The low current and precompensation outputs, which make no difference to the tracks of [`crate::disk`].
-//! - The VCO Sync output, which blanks out the write splices for the data separator, for 24 bytes after an ID field in
-//!   MFM and 12 in FM, and after a data field for as many bytes as GPL gives (Application Note 8, fig. 7 and p. 16). A
-//!   real controller misses the address marks in these bytes, so that a track read with a GPL of C0 skips sectors
-//!   (roudoudou, episode 5). Only Format uses GPL here, because images in the D88 and IMD formats do not have the
-//!   length of Gap 3. The one that [`crate::disk::Track::new`] lays out can be shorter than on the original disk, so
-//!   that reads would miss sectors that they find there.
-//! - The time that the controller skips after an index pulse, with VCO Sync inactive, about 1.2 ms at 4 MHz (NEC, 1987
-//!   Microcomputer Products Data Book, Vol. 2, p. 6-54; トランジスタ技術 SPECIAL No.11, 1988, p. 66). It misses the
-//!   sectors that begin in the first 37 bytes or so of a track in MFM, in which Format records a gap. On 75 of the 80
-//!   tracks of a recorded disk, the first ID address mark comes 37 to 39 bytes after the index hole, so that the exact
-//!   time would decide whether their first sector is found.
+//! - The time after a data field in which the controller does not look for address marks, for as many bytes as GPL
+//!   gives (Application Note 8, fig. 7 and p. 16), so that a track read with a GPL of C0 skips sectors (roudoudou,
+//!   episode 5). Only Format uses GPL here, because images in the D88 and IMD formats do not have the length of Gap 3.
+//!   The one that [`crate::disk::Track::new`] lays out can be shorter than on the original disk, so that reads would
+//!   miss sectors that they find there.
 //! - The extra bit 1 that a write records before the data address mark if N is 0 in MFM, which NEC does not allow
 //!   (1984, p. 6-11). The mark comes 3 instructions later than for the other sizes (microcode), and the sector cannot
 //!   be read afterwards. Three sectors that were written in this way on two disks have the bit, and a CRC that covers

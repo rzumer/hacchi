@@ -12,12 +12,13 @@ pub(super) enum Stage {
     HeadLoad { cycles: u32, clocks: u32 },
     /// Waiting for the index hole, before a format or a track read.
     Index,
-    /// Looking for an ID address mark, after the given number of A1 bytes with a missing clock.
-    IdMark(u8),
+    /// Looking for an ID address mark, or a data address mark, once the given number of cells has passed. The last byte
+    /// of zeros, if any, began the given number of cells ago.
+    Search { is_data: bool, skip: usize, zeros: Option<usize> },
+    /// Reading an address mark, with the bytes A1 before it in MFM.
+    AddressMark { is_data: bool },
     /// Reading an ID field and its CRC, of which the given number of bytes is left.
     IdField(usize),
-    /// Looking for a data address mark, for the given number of bytes so far, after the given number of A1 bytes.
-    DataMark { bytes: usize, syncs: u8 },
     /// Transferring a data field and its CRC, of which the given number of bytes is left, and of which the given
     /// number goes to the processor.
     Data { left: usize, transferred: usize },
@@ -58,16 +59,17 @@ pub(super) struct Execution {
     st1: u8,
     st2: u8,
     pub(super) stage: Stage,
-    /// The index pulses seen since the format or the search for the current sector began, and the last level of the
-    /// pulse.
-    index_pulses: u8,
+    /// Whether an index hole came that the controller has not reacted to yet, and the last level of the index pulse.
+    is_index_due: bool,
     was_index: bool,
+    /// Whether the index hole has passed since the search for the current sector began.
+    has_passed_index: bool,
     /// The position of the last cell that was processed on the track, and within a byte. The latter gives the alignment
     /// of the bytes.
     position: Option<usize>,
     cell: usize,
-    /// The byte that passes under the head.
-    byte: TrackByte,
+    /// The byte that passes under the head. While the controller looks for zeros, it is read in MFM, from each cell.
+    byte: u8,
     /// The byte that a write has prepared, to be recorded after the one that passes under the head, and whether it
     /// records that one.
     next: Option<TrackByte>,
@@ -88,6 +90,25 @@ pub(super) struct Execution {
     /// Whether the data of the last sector that a scan compared meets its condition so far, and whether it is equal.
     is_scan_met: bool,
     is_scan_equal: bool,
+}
+
+impl Execution {
+    /// Looks for an ID address mark, or a data address mark, after a number of bytes, whose first cell is the one under
+    /// the head.
+    fn search(&mut self, is_data: bool, bytes: usize) {
+        let skip = (bytes * self.density.byte_cells()).saturating_sub(1);
+        self.stage = Stage::Search { is_data, skip, zeros: None };
+    }
+
+    /// Looks for an ID field after the index hole. The controller skips about 1.2 ms at 4 MHz (NEC, 1987 Microcomputer
+    /// Products Data Book, Vol. 2, p. 6-54; トランジスタ技術 SPECIAL No.11, 1988, p. 66), of which its VCO Sync output
+    /// is inactive for 1.05 ms in MFM and 1.12 ms in FM (Intel, 8272A, 1983, p. 6-226, fig. 4A). The microcode makes
+    /// this 35 and 20 bytes, or 1 to 2 less for Read A Track, which is left out. The earliest address mark in 83
+    /// recordings of disks comes 38 bytes after the hole.
+    fn search_after_index(&mut self) {
+        self.is_index_due = false;
+        self.search(false, if self.density == Density::Mfm { 35 } else { 20 });
+    }
 }
 
 impl Upd765a {
@@ -173,12 +194,13 @@ impl Upd765a {
             st0: 0,
             st1: 0,
             st2: 0,
-            stage: Stage::IdMark(0),
-            index_pulses: 0,
+            stage: Stage::Index,
+            is_index_due: false,
             was_index: false,
+            has_passed_index: false,
             position: None,
             cell: 0,
-            byte: TrackByte::default(),
+            byte: 0,
             next: None,
             is_writing: false,
             field: Vec::new(),
@@ -265,25 +287,26 @@ impl Upd765a {
                     if self.is_non_dma && !command.is_write() && !command.is_scan() {
                         self.status |= msr::DIO;
                     }
-                    execution.stage = match command {
+                    execution.was_index = drives.index(self.unit);
+                    execution.position = drives.position(self.unit, execution.head);
+                    match command {
                         // The IDs that the processor gives do not enter the ID register. H is the number of blocks of
                         // 128 bytes in a sector, and R counts the sectors up to SC, of which 0 stands for 256 (Kevin
                         // Thacker, `fdctest3`, format_sc_all, format_filler_all and format_norm_8k).
                         Command::Format => {
                             self.id[1] = (self.sector_size() / 128) as u8;
                             self.id[2] = 1;
-                            Stage::Index
+                            execution.stage = Stage::Index;
                         }
                         // A track read counts its sectors in R up to EOT, from 1 whatever R the command gives. An EOT
                         // of 0 stands for 256 sectors (Kevin Thacker, `fdctest3`, read_track_eot).
                         Command::ReadTrack => {
                             self.id[2] = 1;
-                            Stage::Index
+                            execution.stage = Stage::Index;
                         }
-                        _ => Stage::IdMark(0),
-                    };
-                    execution.was_index = drives.index(self.unit);
-                    execution.position = drives.position(self.unit, execution.head);
+                        // The controller skips 3 bytes before each search for a sector (microcode).
+                        _ => execution.search(false, 3),
+                    }
                 }
             }
             Stage::Ending(clocks) => *clocks -= 1,
@@ -299,10 +322,10 @@ impl Upd765a {
     /// Handles the READY and INDEX signals of the drive, and the cells that pass under the head.
     fn follow_drive(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
         // A drive that stops being ready ends the command with NR, but not within a data field (Kevin Thacker,
-        // `fdc_read`, d_rc and d_data_rc). The controller only looks at READY while it searches for an address mark
-        // (microcode). Thacker notes that Read ID hangs instead (`fdc_gen`, read_id_rc), which the microcode does if
-        // the disk stops while zeros pass under the head. This is left out.
-        let is_searching = matches!(execution.stage, Stage::IdMark(_) | Stage::DataMark { .. });
+        // `fdc_read`, d_rc and d_data_rc). The controller only looks at READY while it waits for the zeros before an
+        // address mark (microcode). Thacker notes that Read ID hangs instead (`fdc_gen`, read_id_rc), which the
+        // microcode does if the disk stops while zeros pass under the head. This is left out.
+        let is_searching = matches!(execution.stage, Stage::Search { skip: 0, zeros: None, .. });
         if is_searching && !drives.is_ready(self.unit) {
             self.drive_states[usize::from(self.unit)].is_ready = false;
             execution.st0 |= st0::ABNORMAL | st0::NR;
@@ -310,10 +333,19 @@ impl Upd765a {
         }
 
         let index = drives.index(self.unit);
-        if index && !execution.was_index {
-            self.on_index(execution);
-        }
+        execution.is_index_due |= index && !execution.was_index;
         execution.was_index = index;
+        if execution.stage == Stage::Index && execution.is_index_due {
+            if execution.command == Command::Format {
+                let bytes = self.track_start_outputs(execution.density);
+                execution.stage = Stage::Writing { bytes, done: 0 };
+                // The first byte starts at the next cell.
+                execution.cell = execution.density.byte_cells() - 1;
+                self.prepare_byte(execution);
+            } else {
+                execution.search_after_index();
+            }
+        }
 
         // If the disk stops or is removed, bytes still come at 8 clock periods per cell. For a write, this is the clock
         // of the controller, and for a read, that of the data separator, which gets no pulses.
@@ -324,50 +356,11 @@ impl Upd765a {
         }
     }
 
-    /// Handles the beginning of an index pulse.
-    fn on_index(&mut self, execution: &mut Execution) {
-        match execution.stage {
-            Stage::Index if execution.command == Command::Format => {
-                let bytes = self.track_start_outputs(execution.density);
-                execution.stage = Stage::Writing { bytes, done: 0 };
-                // The first byte starts at the next cell.
-                execution.cell = execution.density.byte_cells() - 1;
-                self.prepare_byte(execution);
-            }
-            Stage::Index => execution.stage = Stage::IdMark(0),
-            Stage::Writing { .. } if execution.command == Command::Format => {
-                execution.index_pulses = 1;
-            }
-            // Index pulses only count while a sector is looked for (okuyam2y, pull request 243). The search fails at
-            // the second one (1984, p. 6-9).
-            Stage::IdMark(_) | Stage::IdField(_) | Stage::DataMark { .. } => {
-                execution.index_pulses += 1;
-                if execution.index_pulses < 2 {
-                    return;
-                }
-                execution.st0 |= st0::ABNORMAL;
-                execution.st1 |= if execution.has_found_id { st1::ND } else { st1::MA };
-                self.finish(execution);
-            }
-            _ => {}
-        }
-    }
-
     /// Handles a cell that passes under the head.
     fn on_cell(&mut self, execution: &mut Execution, drives: &mut impl DriveSet) {
         execution.cell = (execution.cell + 1) % execution.density.byte_cells();
-        // An address mark can start at any cell, and the bytes that follow keep its alignment. The cells of the bytes
-        // C2 of the index address mark do not count, as they also occur across two bytes of data.
-        if let Stage::IdMark(syncs) | Stage::DataMark { syncs, .. } = &mut execution.stage {
-            let byte = drives.read(self.unit, execution.head, execution.density);
-            let is_mark =
-                byte.is_some_and(|byte| byte.is_mark && byte.value != mark::MFM_INDEX_SYNC);
-            if is_mark && execution.cell != 0 {
-                execution.cell = 0;
-                *syncs = 0;
-            }
-        }
         match &execution.stage {
+            Stage::Search { .. } => self.look_for_mark(execution, drives),
             Stage::Writing { .. } if execution.cell == 0 => {
                 execution.is_writing = execution.next.is_some();
                 if let Some(byte) = execution.next.take() {
@@ -387,11 +380,83 @@ impl Upd765a {
             }
             _ if execution.cell == 0 => {
                 let byte = drives.read(self.unit, execution.head, execution.density);
-                let last = mem::replace(&mut execution.byte, byte.unwrap_or_default());
+                let last = mem::replace(&mut execution.byte, byte.unwrap_or_default().value);
                 self.read_byte(execution, last);
             }
             _ => {}
         }
+    }
+
+    /// Looks for zeros and the first byte of an address mark after them (microcode), which can start at any cell and
+    /// gives the alignment of the bytes that follow.
+    fn look_for_mark(&mut self, execution: &mut Execution, drives: &impl DriveSet) {
+        let density = execution.density;
+        let Stage::Search { is_data, skip, zeros } = &mut execution.stage else { return };
+        let is_data = *is_data;
+        let read = |density| drives.read(self.unit, execution.head, density).unwrap_or_default();
+        let value = read(Density::Mfm).value;
+        let last = mem::replace(&mut execution.byte, value);
+        if *skip > 0 {
+            *skip -= 1;
+            // The index hole does not count in the bytes that are skipped before a data field (microcode).
+            execution.is_index_due &= !is_data;
+            return;
+        }
+        if zeros.is_none() && execution.is_index_due {
+            // The command fails at the second index hole after the search for its sector began (1984, p. 6-9).
+            if execution.has_passed_index {
+                execution.st0 |= st0::ABNORMAL;
+                execution.st1 |= if execution.has_found_id { st1::ND } else { st1::MA };
+                return self.finish(execution);
+            }
+            execution.has_passed_index = true;
+            return execution.search_after_index();
+        }
+
+        // Zeros only have clock pulses, every 2 cells in MFM and every 4 in FM. The microcode looks for a byte of them,
+        // in one byte after the other. They count from any cell here.
+        let is_zero = match density {
+            // The clock bits are the data bits of the byte that began a cell earlier.
+            Density::Mfm => value == 0x00 && last == 0xFF,
+            // Read in MFM, the bits in FM are clock and data bits in turn.
+            Density::Fm => value == 0xAA && read(Density::Fm).value == 0x00,
+        };
+        if is_zero {
+            // The timer restarts at the first zeros of a data field, whose mark has to come within a cycle
+            // (microcode). This is the time of 1 ms at 8 MHz that NEC gives (PC-9800シリーズ テクニカルデータブック
+            // BIOS編, 1992, p. 232), and 64 bytes in MFM or 32 in FM.
+            if is_data && zeros.is_none() {
+                self.timer = 0;
+                self.is_cycle_due = false;
+            }
+            *zeros = Some(0);
+        } else {
+            // An ID address mark has to begin within about 16 cells after the zeros in MFM, or 4 in FM (microcode).
+            let end = density.byte_cells() + if density == Density::Mfm { 16 } else { 4 };
+            *zeros = zeros.map(|cells| cells + 1).filter(|&cells| is_data || cells <= end);
+        }
+
+        // The cells of the bytes C2 of the index address mark do not count, as they also occur across two bytes of
+        // data.
+        if zeros.is_some() {
+            let byte = read(density);
+            if byte.is_mark && byte.value != mark::MFM_INDEX_SYNC {
+                execution.cell = 0;
+                execution.byte = byte.value;
+                execution.field.clear();
+                execution.stage = Stage::AddressMark { is_data };
+            } else if is_data && mem::take(&mut self.is_cycle_due) {
+                self.miss_data_mark(execution);
+            }
+        }
+    }
+
+    /// Ends a command that does not find the data field of its sector (1984, p. 6-5).
+    fn miss_data_mark(&mut self, execution: &mut Execution) {
+        execution.st0 |= st0::ABNORMAL;
+        execution.st1 |= st1::MA;
+        execution.st2 |= st2::MD;
+        self.finish(execution);
     }
 
     /// Prepares the next byte of the list, which is recorded once the one that passes under the head has ended, and
@@ -410,7 +475,7 @@ impl Upd765a {
             // sectors (microcode).
             let is_last = execution.has_ended || self.id[2] == self.parameters[0];
             *done = 0;
-            *bytes = if is_last && execution.index_pulses > 0 {
+            *bytes = if is_last && execution.is_index_due {
                 vec![Output::Skip]
             } else if is_last {
                 vec![gap_byte(density)]
@@ -451,59 +516,37 @@ impl Upd765a {
 
         if matches!(next, Some(Output::Processor(_))) {
             // The index hole only ends a format after its last ID field.
-            execution.index_pulses = 0;
+            execution.is_index_due = false;
             self.request(execution);
         }
     }
 
     /// Handles a byte that has passed under the head. The controller checks the CRC of a field a byte after its end
     /// (microcode).
-    fn read_byte(&mut self, execution: &mut Execution, TrackByte { value, is_mark }: TrackByte) {
-        let density = execution.density;
-        // Returns the byte if it is an address mark, and counts the bytes A1 with a missing clock bit that precede one
-        // in MFM, of which all three are taken to be needed.
-        let find_address_mark = |syncs: &mut u8| {
-            let is_sync = is_mark && value == mark::MFM_SYNC;
-            let is_address_mark = match density {
-                Density::Mfm => *syncs >= 3 && !is_sync,
-                Density::Fm => is_mark,
-            };
-            *syncs = if is_sync { syncs.saturating_add(1) } else { 0 };
-            is_address_mark.then_some(value)
-        };
+    fn read_byte(&mut self, execution: &mut Execution, value: u8) {
         match &mut execution.stage {
-            Stage::IdMark(syncs) => {
-                if find_address_mark(syncs) == Some(mark::ID) {
-                    execution.field = field_start(density, mark::ID);
-                    execution.stage = Stage::IdField(6);
+            // Three bytes A1 precede the address mark in MFM. Only the first one, with which the search ends, needs its
+            // missing clock bit here. The microcode also checks that of the second one before an ID address mark.
+            &mut Stage::AddressMark { is_data } => {
+                execution.field.push(value);
+                let is_complete = execution.density == Density::Fm || execution.field.len() == 4;
+                match (is_data, value) {
+                    (_, mark::MFM_SYNC) if !is_complete => {}
+                    (false, mark::ID) if is_complete => {
+                        execution.has_found_id = true;
+                        execution.stage = Stage::IdField(6);
+                    }
+                    (true, mark::DATA | mark::DELETED_DATA) if is_complete => {
+                        self.on_data_mark(execution, value);
+                    }
+                    (true, _) => self.miss_data_mark(execution),
+                    (false, _) => execution.search(false, 0),
                 }
             }
             Stage::IdField(0) => self.on_id(execution),
             Stage::IdField(left) => {
                 execution.field.push(value);
                 *left -= 1;
-            }
-            Stage::DataMark { bytes, syncs } => {
-                *bytes += 1;
-                // The controller looks for the mark for a fixed time after the ID field, 1 ms at 8 MHz
-                // (PC-9800シリーズ テクニカルデータブック BIOS編, 1992, p. 232), which is 62 bytes in MFM and 31 in FM.
-                // This time is taken to begin after the CRC, a byte before the search, and to include the mark. In the
-                // standard format, the mark ends after 38 bytes in MFM and 18 in FM, and on 54 recorded disks after 35
-                // to 40 and 18 or 19.
-                let window = if density == Density::Mfm { 61 } else { 30 };
-                match find_address_mark(syncs) {
-                    Some(mark @ (mark::DATA | mark::DELETED_DATA)) => {
-                        self.on_data_mark(execution, mark);
-                    }
-                    None if *bytes < window => {}
-                    // Another ID field, or no mark in time, means that the sector has no data field (1984, p. 6-5).
-                    _ => {
-                        execution.st0 |= st0::ABNORMAL;
-                        execution.st1 |= st1::MA;
-                        execution.st2 |= st2::MD;
-                        self.finish(execution);
-                    }
-                }
             }
             Stage::Data { left: 0, .. } => self.check_sector(execution),
             Stage::Data { left, transferred } => {
@@ -577,13 +620,12 @@ impl Upd765a {
 
     /// Handles an ID field that was just read, with its CRC.
     fn on_id(&mut self, execution: &mut Execution) {
-        execution.has_found_id = true;
         let is_valid = crc(execution.field.iter().copied()) == 0;
         let [.., c, h, r, n, _, _] = execution.field[..] else { return };
         let id = [c, h, r, n];
         let is_match = id == self.id;
 
-        execution.stage = match execution.command {
+        match execution.command {
             // Read ID ends with the first ID field without error (1982, p. 472). If there is none, it reports the last
             // one with ND (microcode), to which NEC adds MA (1984, p. 6-10).
             Command::ReadId => {
@@ -591,7 +633,7 @@ impl Upd765a {
                 if is_valid {
                     return self.finish(execution);
                 }
-                Stage::IdMark(0)
+                return execution.search(false, 0);
             }
             // A track read takes every sector as it comes, and sets ND for those that are not the one of its ID
             // register (1984, p. 6-10). This is always so on a CPC, whose sector numbers begin at C1 (roudoudou,
@@ -603,7 +645,6 @@ impl Upd765a {
                 if !is_valid {
                     execution.st1 |= st1::DE;
                 }
-                Stage::DataMark { bytes: 0, syncs: 0 }
             }
             _ if !is_match => {
                 // A sector of another cylinder sets WC, or BC if this cylinder is FF (1982, p. 476). NEC gives no
@@ -612,7 +653,7 @@ impl Upd765a {
                 if id[0] != self.id[0] {
                     execution.st2 |= if id[0] == 0xFF { st2::BC } else { st2::WC };
                 }
-                Stage::IdMark(0)
+                return execution.search(false, 0);
             }
             // NEC says that a CRC error in one of the ID fields ends the command (1982, p. 471), which is taken to mean
             // only that of the sector that is looked for.
@@ -623,6 +664,11 @@ impl Upd765a {
             }
             command => {
                 execution.st2 &= !(st2::WC | st2::BC);
+                if command.is_write() {
+                    let bytes = self.data_field_outputs(execution);
+                    execution.stage = Stage::Writing { bytes, done: 0 };
+                    return;
+                }
                 if command.is_scan() {
                     execution.is_scan_met = true;
                     execution.is_scan_equal = true;
@@ -632,13 +678,12 @@ impl Upd765a {
                         self.request(execution);
                     }
                 }
-                if command.is_write() {
-                    Stage::Writing { bytes: self.data_field_outputs(execution), done: 0 }
-                } else {
-                    Stage::DataMark { bytes: 0, syncs: 0 }
-                }
             }
-        };
+        }
+        // The data separator gets no cells for 24 bytes after an ID field in MFM and 12 in FM, where the write splice
+        // of the data field is (Application Note 8, fig. 7 and p. 16). The search begins 28 and 14 bytes after the
+        // field, whose check takes the first one (microcode). This is within the zeros of the standard format.
+        execution.search(true, if execution.density == Density::Mfm { 27 } else { 13 });
     }
 
     /// Handles a data address mark that follows the ID field of the sector that is looked for.
@@ -653,7 +698,6 @@ impl Upd765a {
         // SK skips such a sector, but the next one is only looked for after all of its bytes (microcode).
         let is_skipped = execution.is_control_mark && execution.is_skipping;
         let transferred = if is_skipped { 0 } else { self.transfer_size(execution) };
-        execution.field = field_start(execution.density, mark);
         execution.stage = Stage::Data { left: self.sector_size() + 2, transferred };
     }
 
@@ -744,8 +788,10 @@ impl Upd765a {
             }
             return self.finish(execution);
         }
-        execution.index_pulses = 0;
-        execution.stage = Stage::IdMark(0);
+        // The index hole does not count while a sector passes by (okuyam2y, pull request 243).
+        execution.is_index_due = false;
+        execution.has_passed_index = false;
+        execution.search(false, 3);
     }
 
     /// Ends the execution phase once another byte has passed (microcode).
@@ -772,14 +818,6 @@ impl Upd765a {
 /// Returns the byte that fills the gaps (1984, p. 6-13).
 fn gap_byte(density: Density) -> Output {
     Output::Byte(if density == Density::Mfm { 0x4E } else { 0xFF })
-}
-
-/// Returns the first bytes that the CRC of a field covers: the address mark, after three bytes A1 in MFM.
-fn field_start(density: Density, mark: u8) -> Vec<u8> {
-    match density {
-        Density::Mfm => vec![mark::MFM_SYNC, mark::MFM_SYNC, mark::MFM_SYNC, mark],
-        Density::Fm => vec![mark],
-    }
 }
 
 /// Returns the bytes of an address mark, after the zeros that let the data separator synchronize.
