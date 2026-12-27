@@ -5,9 +5,15 @@
 //! | Offset | Size    | Contents                                                                                 |
 //! |--------|---------|------------------------------------------------------------------------------------------|
 //! | 00     | 3       | `SCP`                                                                                    |
+//! | 03     | 1       | The version of the format                                                                |
+//! | 04     | 1       | The type of the disk                                                                     |
 //! | 05     | 1       | The number of revolutions of each track                                                  |
 //! | 06     | 1       | The first track, numbered as by [`track_index`](super::track_index)                      |
 //! | 07     | 1       | The last track                                                                           |
+//! | 08     | 1       | Flags, of which bit 0 is set if the revolutions start at the index pulse, and bit 3 if   |
+//! |        |         | the times are not exactly those of the disk                                              |
+//! | 0B     | 1       | The unit of the intervals, which is 25 ns multiplied by one more than this               |
+//! | 0C     | 4       | The sum of the bytes from the list of tracks on                                          |
 //! | 10     | 4 × 168 | The offset of each track, or 0 if it is not in the image                                 |
 //!
 //! Each track has a header, whose offsets are relative to its start:
@@ -19,6 +25,13 @@
 //!
 //! Intervals are big-endian numbers of 16 bits, unlike the other numbers. An interval of 0 stands for 65536 without a
 //! transition, which is added to the next one.
+//!
+//! The format has no weak pulses. The images written here list them in an extension block between the list of tracks
+//! and the first track. It comes from g64conv (<https://github.com/markusC64/g64conv>), and the source of Greaseweazle
+//! describes it (`image/scp.py`). Programs leave out what they do not know in it. The block begins with `EXTS` and its
+//! size, and has chunks, each with its name, its size and its data. The chunk `HACC` begins with 1 if the disk is
+//! protected from writes, or 0. Then the index of each track with weak pulses is followed by their number and their
+//! times. An image that has this chunk is read exactly, and any other one is decoded.
 //!
 //! # Decoding
 //!
@@ -33,8 +46,25 @@
 //! The revolutions are taken to start at the index hole. If bit 0 of the byte at 08 is clear, they can start anywhere
 //! on the track. The sectors are then the same, but the index hole is not in its place.
 
-use super::{weak, Disk, Track, TRACK_CELLS};
+use super::cells::Cells;
+use super::track::REVOLUTION;
+use super::{weak, Disk, Pulse, Track, TRACK_CELLS};
 use crate::bytes;
+
+/// The number of tracks that an image can have.
+const TRACKS: usize = 168;
+/// The offset of the extension block, after the list of tracks, where the first track is in other images.
+const EXTENSION: usize = 0x2B0;
+/// The name of the chunk that marks the images of hacchi.
+const CHUNK: &[u8] = b"HACC";
+/// The version of the format, 2.5.
+const VERSION: u8 = 0x25;
+/// The type of a disk of 5¼ inch at double density, of an unlisted manufacturer.
+const DISK_TYPE: u8 = 0x80;
+
+/// The flags in the header: the revolutions start at the index pulse, and the image is not an exact recording, and does
+/// not come from a SuperCard Pro.
+const FLAGS: u8 = 1 << 0 | 1 << 3 | 1 << 7;
 
 /// How much of the distance between a transition and the center of its cell the phase-locked loop adds to its phase and
 /// to its period. The dumps of 23 disks of the PC-8801 give the same sectors with a phase gain of 0.25 to 0.5 and a
@@ -77,110 +107,263 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
         return Err(Error::Header);
     }
     let header = image.get(..0x10).ok_or(Error::Truncated)?;
-    let [revolutions, first, last] = [header[5], header[6], header[7]].map(usize::from);
+    let [revolutions, last] = [5, 7].map(|offset| header[offset]);
+    // The durations are always in units of 25 ns.
+    let unit = u64::from(header[0x0B]) + 1;
 
-    let mut disk = Disk::unformatted(last + 1);
-    for (index, track) in disk.tracks.iter_mut().enumerate().skip(first) {
+    let mut disk = Disk::unformatted(usize::from(last) + 1);
+    let chunk = read_chunk(image);
+    disk.is_write_protected = chunk.as_ref().is_some_and(|chunk| chunk.0);
+    let mut is_blank = true;
+    for (index, track) in disk.tracks.iter_mut().enumerate().skip(header[6].into()) {
         let offset = u32_at(image, 0x10 + index * 4)?;
         if offset == 0 {
             continue;
         }
+        is_blank = false;
         let data = image.get(offset..).ok_or(Error::Truncated)?;
         if !data.starts_with(b"TRK") {
             return Err(Error::Header);
         }
-        let mut flux = Vec::with_capacity(revolutions);
-        for revolution in 0..revolutions {
-            let count = u32_at(data, 0x08 + revolution * 12)?;
-            let offset = u32_at(data, 0x0C + revolution * 12)?;
-            let intervals = data.get(offset..).and_then(|flux| flux.get(..count * 2));
-            flux.push(intervals.ok_or(Error::Truncated)?.as_chunks().0);
+        let mut flux = Vec::with_capacity(revolutions.into());
+        for entry in (4..).step_by(12).take(revolutions.into()) {
+            let [duration, count, offset] = [0, 4, 8].map(|field| u32_at(data, entry + field));
+            let intervals = data.get(offset?..).and_then(|flux| flux.get(..count.ok()? * 2));
+            let intervals = intervals.ok_or(Error::Truncated)?.as_chunks().0;
+            flux.push(Revolution { duration: duration? as u64 / unit, intervals });
         }
-        // A revolution has no transition if the track is blank, or if the image has fewer revolutions than its header
-        // gives.
-        flux.retain(|intervals| intervals.iter().any(|interval| *interval != [0, 0]));
-        *track = read_track(&flux);
+        *track = match &chunk {
+            Some((_, weak_pulses)) => Some(exact_track(flux.first(), weak_pulses.get(index))),
+            None => read_track(flux),
+        };
     }
-    if disk.tracks.iter().all(Option::is_none) {
+    if !is_blank && disk.tracks.iter().all(Option::is_none) {
         return Err(Error::NoSectors);
     }
     disk.find_track_pitch();
     Ok(disk)
 }
 
+/// Returns the contents of the chunk of hacchi, if the image has it: whether the disk is protected from writes, and the
+/// times of the weak pulses of each track.
+fn read_chunk(image: &[u8]) -> Option<(bool, Vec<Vec<u32>>)> {
+    let mut chunks = image.get(EXTENSION..)?.strip_prefix(b"EXTS")?;
+    chunks = chunks.get(4..)?.get(..u32_at(chunks, 0).ok()?)?;
+    loop {
+        let (name, rest) = chunks.split_at_checked(4)?;
+        let data = rest.get(4..)?.get(..u32_at(rest, 0).ok()?)?;
+        if name == CHUNK {
+            let mut numbers = data.as_chunks().0.iter().map(|bytes| u32::from_le_bytes(*bytes));
+            let is_write_protected = numbers.next()? != 0;
+            let mut weak_pulses = vec![Vec::new(); TRACKS];
+            while let Some(index) = numbers.next() {
+                let count = numbers.next()? as usize;
+                *weak_pulses.get_mut(index as usize)? = numbers.by_ref().take(count).collect();
+            }
+            return Some((is_write_protected, weak_pulses));
+        }
+        chunks = &rest[4 + data.len()..];
+    }
+}
+
+/// The flux of a revolution: its duration, and the interval before each transition, in the unit that the header gives.
+struct Revolution<'a> {
+    duration: u64,
+    intervals: &'a [[u8; 2]],
+}
+
+impl Revolution<'_> {
+    /// Returns the time of each transition after that of the last one before the revolution.
+    fn times(&self, mut last: u64) -> impl Iterator<Item = u64> + '_ {
+        self.intervals.iter().filter_map(move |interval| {
+            let interval = u16::from_be_bytes(*interval);
+            last += if interval == 0 { 0x10000 } else { interval.into() };
+            (interval != 0).then_some(last)
+        })
+    }
+}
+
+/// Returns the track of an image that hacchi wrote. The first revolution has all the pulses that are not weak.
+fn exact_track(revolution: Option<&Revolution>, weak_pulses: Option<&Vec<u32>>) -> Track {
+    let weak = weak_pulses.into_iter().flatten().map(|&time| Pulse { time, is_weak: true });
+    let times = revolution.into_iter().flat_map(|revolution| revolution.times(0));
+    let others = times.map(|time| Pulse { time: time as u32, is_weak: false });
+    Track::from_pulses(weak.chain(others))
+}
+
 /// Returns the track from the revolution with the most sectors without errors, then with the most ID fields without
 /// errors, or nothing if there are none.
-fn read_track(revolutions: &[&[[u8; 2]]]) -> Option<Track> {
-    let mut tracks = decode(revolutions);
-    let counts = |track: &Track| {
-        let mut sectors = track.sectors();
-        sectors.retain(|sector| !sector.has_id_error);
+fn read_track(mut revolutions: Vec<Revolution>) -> Option<Track> {
+    // A revolution has no transition if the track is blank, or if the image has fewer of them than its header gives. A
+    // duration that is much too short would give any number of cells.
+    revolutions.retain(|revolution| {
+        revolution.times(0).last().is_some_and(|last| last < 2 * revolution.duration)
+    });
+    let mut decoded = decode(&revolutions);
+    let counts = |(cells, _): &(Cells, Vec<u32>)| {
+        let mut sectors = cells.sectors();
+        sectors.retain(|(sector, _)| !sector.has_id_error);
         let ids = sectors.len();
-        sectors.retain(|sector| matches!(sector.data, Some((_, false))));
+        sectors.retain(|(sector, _)| matches!(sector.data, Some((_, false))));
         (sectors.len(), ids)
     };
-    let counts: Vec<_> = tracks.iter().map(counts).collect();
-    let best = (0..tracks.len()).rev().max_by_key(|&index| counts[index])?;
+    let counts: Vec<_> = decoded.iter().map(counts).collect();
+    let best = (0..decoded.len()).rev().max_by_key(|&index| counts[index])?;
     if counts[best] == (0, 0) {
         return None;
     }
-    let mut track = tracks.swap_remove(best);
-    weak::mark_weak_cells(&mut track, &tracks);
-    Some(track)
+    let (cells, times) = decoded.swap_remove(best);
+    let others: Vec<_> = decoded.into_iter().map(|(cells, _)| cells).collect();
+    let weak_cells = weak::weak_cells(&cells, &others);
+    let pulses = cells.iter().zip(weak_cells).zip(times);
+    let pulses = pulses.filter(|((has_transition, is_weak), _)| *has_transition || *is_weak);
+    Some(Track::from_pulses(pulses.map(|((_, is_weak), time)| Pulse { time, is_weak })))
 }
 
-/// Decodes the intervals of consecutive revolutions, and returns the track that each of them gives.
+/// Decodes consecutive revolutions, and returns the cells of the track that each of them gives, with the time of each
+/// cell in a revolution at the nominal speed.
 ///
 /// The index pulse comes a few cells earlier or later in each revolution, so the cells between two pulses are not a
 /// whole number of turns. The ends of a track are therefore joined at an address mark that two revolutions have in
 /// common. Every byte then follows the last one as on the disk, also in the protected sectors that go on past the index
 /// hole and over the first sectors of the track.
-fn decode(revolutions: &[&[[u8; 2]]]) -> Vec<Track> {
-    let duration = |&interval: &[u8; 2]| match u16::from_be_bytes(interval) {
-        0 => 65536.0,
-        interval => f64::from(interval),
-    };
-    let total_duration: f64 = revolutions.iter().copied().flatten().map(duration).sum();
-    let nominal_period = total_duration / (revolutions.len() * TRACK_CELLS) as f64;
+fn decode(revolutions: &[Revolution]) -> Vec<(Cells, Vec<u32>)> {
+    let total_duration: u64 = revolutions.iter().map(|revolution| revolution.duration).sum();
+    let nominal_period = total_duration as f64 / (revolutions.len() * TRACK_CELLS) as f64;
     let min_period = nominal_period * (1.0 - PERIOD_RANGE);
     let max_period = nominal_period * (1.0 + PERIOD_RANGE);
 
-    let mut cells = Vec::new();
-    // The position of the index hole at the start of each revolution and at the end of the last one.
-    let mut index_holes = vec![0];
-    let (mut time, mut center, mut period) = (0.0, 0.0, nominal_period);
+    // The cells of all revolutions, and their times.
+    let (mut cells, mut times) = (Vec::new(), Vec::new());
+    // The number of cells before each revolution and after the last one, and the time of its index pulse.
+    let mut index_holes = vec![(0, 0.0)];
+    let (mut last, mut end) = (0, 0);
+    // The loop starts with the first transition in the middle of its cell.
+    let first = revolutions.iter().find_map(|revolution| revolution.times(0).next()).unwrap_or(0);
+    let mut center =
+        first as f64 - (first as f64 / nominal_period).round().max(1.0) * nominal_period;
+    let mut period = nominal_period;
     for revolution in revolutions {
-        for interval in *revolution {
-            time += duration(interval);
-            if *interval == [0, 0] {
-                continue;
+        for transition in revolution.times(last) {
+            // The index pulse comes before the first transition of the revolution.
+            if let Some((_, hole)) =
+                index_holes.last_mut().filter(|(count, _)| *count == cells.len())
+            {
+                *hole = f64::min(*hole, transition as f64);
             }
+            let time = transition as f64;
             let count = ((time - center) / period).round().max(1.0);
+            let interval = time - last as f64;
+            times.extend(
+                (1..=count as u32).map(|cell| last as f64 + interval * f64::from(cell) / count),
+            );
             cells.resize(cells.len() + count as usize, false);
             *cells.last_mut().unwrap() = true;
             center += count * period;
             let error = time - center;
             center += error * PHASE_GAIN;
             period = (period + error * PERIOD_GAIN).clamp(min_period, max_period);
+            last = transition;
         }
-        index_holes.push(cells.len());
+        end = last.max(end + revolution.duration);
+        index_holes.push((cells.len(), end as f64));
     }
 
-    let mut tracks: Vec<Track> =
-        index_holes.windows(2).map(|ends| Track::from_cells(&cells[ends[0]..ends[1]])).collect();
+    let revolutions: Vec<Cells> =
+        index_holes.windows(2).map(|ends| Cells::new(&cells[ends[0].0..ends[1].0])).collect();
     let marks: Vec<_> =
-        tracks.windows(2).map(|pair| weak::common_marks(&pair[0], &pair[1])).collect();
-    let Some(last) = marks.len().checked_sub(1) else { return tracks };
-    for (index, track) in tracks.iter_mut().enumerate() {
+        revolutions.windows(2).map(|pair| weak::common_marks(&pair[0], &pair[1])).collect();
+    let track = |index: usize| {
         // Joined at their first mark, two revolutions give the cells of the first one, except for those before the
         // mark. The last revolution is the second one of its pair, and is joined at their last mark instead.
-        let pair = index.min(last);
-        let mark = if index == pair { marks[pair].first() } else { marks[pair].last() };
-        if let Some(&(mark, next_mark)) = mark {
-            let (start, hole) = (index_holes[pair], index_holes[pair + 1]);
-            let cells = [&cells[hole..hole + next_mark], &cells[start + mark..hole]].concat();
-            *track = Track::from_cells(&cells);
+        let pair = index.min(revolutions.len().saturating_sub(2));
+        let marks = marks.get(pair).map_or(&[][..], Vec::as_slice);
+        let mark = if index == pair { marks.first() } else { marks.last() };
+        // The cells after the index pulse, and those of the revolution before it.
+        let (hole, parts, duration) = match mark {
+            Some(&(mark, next_mark)) => {
+                let (start, hole) = (index_holes[pair].0 + mark, index_holes[pair + 1].0);
+                let next = hole + next_mark;
+                // The first cell of a mark has no transition, but the second one does.
+                (
+                    index_holes[pair + 1].1,
+                    [hole..next, start..hole],
+                    times[next + 1] - times[start + 1],
+                )
+            }
+            None => {
+                let [(start, hole), (end, end_time)] = [index_holes[index], index_holes[index + 1]];
+                (hole, [start..end, 0..0], end_time - hole)
+            }
+        };
+        let scale = f64::from(REVOLUTION) / duration;
+        let nominal = |time: f64| ((time * scale).round() as u32).min(REVOLUTION - 1);
+        let [first, second] = parts.clone().map(|part| &times[part]);
+        let first = first.iter().map(|time| nominal(time - hole));
+        let second = second.iter().map(|time| nominal(time - hole + duration));
+        let times = first.chain(second).collect();
+        (Cells::new(&parts.map(|part| &cells[part]).concat()), times)
+    };
+    (0..revolutions.len()).map(track).collect()
+}
+
+/// Writes a disk as an image, from which the same disk is read. A pulse that comes a multiple of 65536 units after the
+/// last one is 25 ns early, as the format cannot give this interval.
+///
+/// If the disk has weak pulses, the image has a second revolution, in which some of them come, for the programs that do
+/// not read their list.
+pub fn write(disk: &Disk) -> Vec<u8> {
+    let tracks = (0..TRACKS as u32).zip(&disk.tracks);
+    let tracks = tracks.filter_map(|(index, track)| Some((index, track.as_ref()?.pulses())));
+    let tracks: Vec<(u32, Vec<Pulse>)> =
+        tracks.map(|(index, pulses)| (index, pulses.collect())).collect();
+    let mut chunk = vec![u32::from(disk.is_write_protected)];
+    for (index, pulses) in &tracks {
+        let weak = pulses.iter().filter(|pulse| pulse.is_weak).map(|pulse| pulse.time);
+        let weak: Vec<u32> = weak.collect();
+        if !weak.is_empty() {
+            chunk.extend([*index, weak.len() as u32]);
+            chunk.extend(weak);
         }
     }
-    tracks
+    let revolutions = if chunk.len() > 1 { 2 } else { 1 };
+    // The disk that is read has at least the 40 cylinders of a 2D disk.
+    let last = tracks.last().map_or(0, |(index, _)| *index).max(79);
+
+    let mut image =
+        [&b"SCP"[..], &[VERSION, DISK_TYPE, revolutions, 0, last as u8, FLAGS]].concat();
+    image.resize(EXTENSION, 0);
+    let size = chunk.len() as u32 * 4;
+    image.extend([&b"EXTS"[..], &(size + 8).to_le_bytes(), CHUNK, &size.to_le_bytes()].concat());
+    image.extend(chunk.into_iter().flat_map(u32::to_le_bytes));
+
+    for (index, pulses) in &tracks {
+        let start = image.len();
+        image[0x10 + *index as usize * 4..][..4].copy_from_slice(&(start as u32).to_le_bytes());
+        image.extend([b'T', b'R', b'K', *index as u8]);
+        image.resize(start + 4 + usize::from(revolutions) * 12, 0);
+        let mut last = 0;
+        for revolution in 0..u32::from(revolutions) {
+            let flux = image.len();
+            for pulse in pulses {
+                if pulse.is_weak && (revolution == 0 || !weak::noise(0, pulse.time as usize)) {
+                    continue;
+                }
+                let mut interval = revolution * REVOLUTION + pulse.time - last;
+                if interval % 0x10000 == 0 {
+                    interval -= 1;
+                }
+                last += interval;
+                image.resize(image.len() + interval as usize / 0x10000 * 2, 0);
+                image.extend((interval as u16).to_be_bytes());
+            }
+            let count = (image.len() - flux) as u32 / 2;
+            let entry = [REVOLUTION, count, (flux - start) as u32].map(u32::to_le_bytes);
+            image[start + 4 + revolution as usize * 12..][..12]
+                .copy_from_slice(entry.as_flattened());
+        }
+    }
+    let checksum = image[0x10..].iter().fold(0u32, |sum, byte| sum.wrapping_add((*byte).into()));
+    image[0x0C..0x10].copy_from_slice(&checksum.to_le_bytes());
+    image
 }

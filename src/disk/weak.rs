@@ -13,7 +13,8 @@
 //! taken here as a half. Two transitions in a row are rarer than this gives, which is left out, as it also depends on
 //! the drive that made the dump.
 
-use super::{Density, Track};
+use super::cells::Cells;
+use super::Density;
 
 /// The number of cells that have to be the same in two revolutions, between two differences, to line them up.
 const MIN_RUN: usize = 64;
@@ -33,8 +34,8 @@ pub fn noise(revolution: u64, position: usize) -> bool {
     (seed ^ seed >> 31) & 1 != 0
 }
 
-/// Makes the cells of a track weak where its other revolutions give something else.
-pub fn mark_weak_cells(track: &mut Track, others: &[Track]) {
+/// Returns whether each cell of a track is weak, which it is where its other revolutions give something else.
+pub fn weak_cells(track: &Cells, others: &[Cells]) -> Vec<bool> {
     let length = track.length();
     let mut has_error = vec![false; length];
     let mut fields = fields(track);
@@ -44,12 +45,12 @@ pub fn mark_weak_cells(track: &mut Track, others: &[Track]) {
         (position..position + field_length).for_each(|cell| has_error[cell % length] = is_wrong);
     }
     if !has_error.contains(&true) {
-        return;
+        return has_error;
     }
 
     // Two revolutions in a row, as the last field can go past the index hole.
     has_error.extend_from_within(..);
-    let cells = |track: &Track| track.cells().chain(track.cells()).collect::<Vec<_>>();
+    let cells = |track: &Cells| track.iter().chain(track.iter()).collect::<Vec<_>>();
     let track_cells = cells(track);
     let mut is_weak = vec![false; 2 * length];
     for other in others {
@@ -65,17 +66,14 @@ pub fn mark_weak_cells(track: &mut Track, others: &[Track]) {
             }
         }
     }
-    for position in 0..2 * length {
-        if is_weak[position] && has_error[position] {
-            track.set_weak(position % length);
-        }
-    }
+    let is_weak = |position: usize| is_weak[position] && has_error[position];
+    (0..length).map(|position| is_weak(position) || is_weak(position + length)).collect()
 }
 
 /// Returns the position of each field of a track, its number of cells, and whether it is read with errors.
-fn fields(track: &Track) -> Vec<(usize, usize, bool)> {
+pub fn fields(track: &Cells) -> Vec<(usize, usize, bool)> {
     let mut fields = Vec::new();
-    for (sector, [id_position, position]) in track.located_sectors() {
+    for (sector, [id_position, position]) in track.sectors() {
         let mark_length = if sector.density == Density::Mfm { 4 } else { 1 };
         let cells = |length: usize| (mark_length + length + 2) * sector.density.byte_cells();
         fields.push((id_position, cells(4), sector.has_id_error));
@@ -87,7 +85,7 @@ fn fields(track: &Track) -> Vec<(usize, usize, bool)> {
 }
 
 /// Returns the positions of the address marks that two revolutions have in common.
-pub fn common_marks(track: &Track, other: &Track) -> Vec<(usize, usize)> {
+pub fn common_marks(track: &Cells, other: &Cells) -> Vec<(usize, usize)> {
     let other_marks: Vec<_> = other.address_marks().collect();
     let mut marks: Vec<(usize, usize)> = Vec::new();
     for (position, density, mark) in track.address_marks() {

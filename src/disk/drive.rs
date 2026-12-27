@@ -26,6 +26,7 @@
 //!   cylinders beyond the 40 that all these drives have. NEC only gives 35 for those with one side, but the firmware of
 //!   the PC-8031BE-1W formats 40 (<https://gitlab.com/retroabandon/pc8001-re>).
 
+use super::track::REVOLUTION;
 use super::{Density, Disk, Track, TrackByte, ROTATION_SPEED, TRACK_CELLS};
 
 /// The duration of the index pulse in milliseconds.
@@ -53,7 +54,7 @@ pub struct Drive {
     /// The number of clock periods in a revolution at the nominal speed, from which TEAC allows a deviation of 1.5%
     /// (FD-50, p. 7; FD-55, p. 107).
     revolution: u64,
-    /// The number of revolutions that the drive made, which changes how it reads weak cells.
+    /// The number of revolutions that the drive made, which changes the weak pulses that come.
     revolutions: u64,
     /// The number of index pulses since the disk began to turn, up to the number that makes the drive ready. It is 0
     /// while the motor is off or there is no disk.
@@ -173,12 +174,6 @@ impl Drive {
         self.revolution
     }
 
-    /// Returns the position of the cell under the given head, while the disk turns.
-    pub fn position(&self, head: u8) -> Option<usize> {
-        let length = self.track(head).map_or(TRACK_CELLS, Track::length);
-        (self.is_motor_on && self.disk.is_some()).then(|| self.position_in(length))
-    }
-
     /// Returns the track that is read or written when the given head is selected, if it is formatted.
     pub fn track(&self, head: u8) -> Option<&Track> {
         self.disk.as_ref()?.track(self.disk_cylinder(), head.min(self.heads - 1))
@@ -195,16 +190,20 @@ impl Drive {
         self.cylinder << u8::from(is_96_tpi)
     }
 
-    /// Returns the byte whose first cell is under the given head, with the given density, if the track is formatted.
-    pub fn read(&self, head: u8, density: Density) -> Option<TrackByte> {
-        let track = self.track(head)?;
-        Some(track.read_during(density, self.revolutions, self.position_in(track.length())))
+    /// Returns whether the given head gives a pulse in each half of the current clock period.
+    pub fn pulses(&self, head: u8) -> [bool; 2] {
+        let [start, end] = [self.angle, self.angle + 1].map(|angle| self.time(angle));
+        let track = self.track(head).filter(|_| self.is_motor_on);
+        let pulse = track.and_then(|track| track.pulse_between(start, end, self.revolutions));
+        pulse.map_or([false; 2], |time| {
+            let is_late = 2 * time >= start + end;
+            [!is_late, is_late]
+        })
     }
 
-    /// Records a byte with the given density from the cell under the given head on. The track keeps its length even if
-    /// the controller formats it, while a real one would get the nominal length.
+    /// Records a byte with the given density, from the current clock period on.
     pub fn write(&mut self, head: u8, density: Density, byte: TrackByte) {
-        let position = self.position_in(self.track(head).map_or(TRACK_CELLS, Track::length));
+        let time = self.time(self.angle);
         let index = super::track_index(self.disk_cylinder(), head.min(self.heads - 1));
         let Some(disk) = self.disk.as_mut().filter(|disk| !disk.is_write_protected) else {
             return;
@@ -215,12 +214,12 @@ impl Drive {
         // The rest of a new track has bytes 00 in MFM.
         let track = disk.tracks[index]
             .get_or_insert_with(|| Track::from_cells(&[true, false].repeat(TRACK_CELLS / 2)));
-        track.write(density, position, byte);
+        track.write(density, time, byte);
         self.is_modified = true;
     }
 
-    /// Returns the position of the cell under the head on a track with the given number of cells.
-    fn position_in(&self, length: usize) -> usize {
-        (self.angle * length as u64 / self.revolution) as usize
+    /// Returns the time of an angle, as in [`super::Pulse`].
+    fn time(&self, angle: u64) -> u32 {
+        (angle * u64::from(REVOLUTION) / self.revolution) as u32
     }
 }

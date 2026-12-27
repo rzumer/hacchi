@@ -91,7 +91,8 @@
 //! PC-8001マシン語活用ハンドブック describes it on the PC-8031 as the middle connector at the back, with the same pins as the
 //! printer connector of the PC-8001, which NEC's manual calls unused and for which NEC provided no software (p. 227).
 //! Its circuit is that of the PC-8001 as well (山内, p. 267; PC-8001 schematics, p. 4):
-//! - Writing port F7 sets the data lines of the printer. Its lower 4 bits also set the window of the data separator.
+//! - Writing port F7 sets the data lines of the printer. Its lower 4 bits also set the window of the data separator
+//!   (see `separator.rs`).
 //! - Writing port F6 sets /PSTB, the strobe signal, to the level of bit 0. PC-Techknow 8801mkII says that it takes the
 //!   level of BUSY instead, whatever the data (p. 342). On the schematic, the input of the flip-flop is on the output
 //!   side of the buffer of BUSY, which is bit 0 of the data bus, and only has the level of BUSY while port F7 is read.
@@ -101,25 +102,6 @@
 //! - A reset makes /PSTB inactive. It is taken to clear the other flip-flop too, as on the PC-8001. The schematic
 //!   connects both the preset and the clear input of that flip-flop to /PSTB, which must be an error, since its state
 //!   would be undefined after each strobe.
-//!
-//! # Data separator
-//!
-//! The data separator tells the disk controller in which cell each pulse from the drive falls. On the PC-8031-2W, it is
-//! a counter of 4 bits that each pulse sets to the value of port F7, and the next cell begins when it overflows (山内,
-//! p. 267). A cell lasts 16 periods of its clock, which is 8 MHz in MFM. With a value of N, a pulse can therefore come
-//! up to N - 1 periods early or 16 - N periods late.
-//!
-//! The firmware starts every drive at 8, and retries a sector that it failed to read with other values on both sides
-//! of it: 6, 0A, 4, 0C, 7, 9, 5 and 0B (table at 07F0). It sets the value of the drive before each read or write
-//! (035B), so that only a program that replaces it in the unit can read with any other.
-//!
-//! The schematic connects the 4 bits in the reverse order, which must be an error: 8 would become 1, which leaves no
-//! margin for early pulses. A simulation of the circuit reads 48399 of the 48461 sectors that hacchi reads in flux
-//! dumps of 51 disks of the PC-8801 with a value of 8, and none with 0 or 1.
-//!
-//! Disks hold cells without the exact times of their pulses, so that every value reads them but 0 and 1. This is not
-//! enough for the copy protection of a disk of the PC-8801, on which some pulses are 0.37 µs early and late in turn.
-//! Its program retries with the next values, and expects that one of them gives other data.
 
 use crate::clock::{self, Clocked, Duration};
 use crate::cpu::io::{Outputs, PinSet};
@@ -128,8 +110,11 @@ use crate::disk::{Density, Drive, TrackByte};
 use crate::fdc::{DriveSet, Upd765a};
 use crate::ppi::{Access, Port, I8255};
 use crate::printer::Pc8023;
+pub use separator::Separator;
 use std::collections::VecDeque;
 use std::{fmt, mem};
+
+mod separator;
 
 /// The size of the firmware.
 pub const ROM_SIZE: usize = 0x800;
@@ -217,7 +202,7 @@ impl fmt::Display for Model {
 }
 
 /// The bit of port F8 that turns on the motor of each drive. The second and the fourth drive share one. Bit 3 enables
-/// write precompensation, which has no effect here, since disk images do not give the exact times of pulses.
+/// write precompensation, which has no effect here, as the shifts of pulses that it cancels are left out too.
 const MOTORS: [u8; MAX_DRIVES] = [0x01, 0x02, 0x04, 0x02];
 
 /// The I/O ports. The board decodes A0 to A7, except A0 for port F8, which is therefore also port F9 (山内, p. 267).
@@ -229,9 +214,6 @@ mod port {
     pub const FDC_DATA: u8 = 0xFB;
     pub const PPI: u8 = 0xFC;
 }
-
-/// The lowest value of port F7 with which the data separator accepts pulses that come early.
-const MIN_WINDOW: u8 = 2;
 
 /// A step pulse that a drive received, which moves its head by a cylinder and makes most of the noise of the drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,8 +235,7 @@ struct UnitDrives {
     /// The model of the unit, which decides how the drives are wired.
     model: Model,
     units: Vec<Drive>,
-    /// The value of the data separator, from the lower 4 bits of port F7.
-    window: u8,
+    separator: Separator,
     /// The time and the step pulses since [`Pc8031::take_step_pulses`] was last called.
     time: Duration,
     step_pulses: VecDeque<StepPulse>,
@@ -300,14 +281,9 @@ impl DriveSet for UnitDrives {
             self.step_pulses.push_back(StepPulse { drive: index, is_inward, time: self.time });
         }
     }
-    fn position(&self, unit: u8, head: u8) -> Option<usize> {
-        self.get(unit).and_then(|drive| drive.position(head))
-    }
-    fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
-        if self.window < MIN_WINDOW {
-            return None;
-        }
-        self.get(unit).and_then(|drive| drive.read(head, density))
+    fn read(&mut self, unit: u8, head: u8, density: Density) -> Option<bool> {
+        let pulses = self.get(unit).map_or([false; 2], |drive| drive.pulses(head));
+        self.separator.follow(density, pulses)
     }
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte) {
         if let Some(drive) = self.units.get_mut(usize::from(unit)) {
@@ -360,7 +336,13 @@ impl Pc8031 {
             ram: vec![0; RAM_SIZE],
             ppi: I8255::default(),
             fdc: Upd765a::default(),
-            drives: UnitDrives { model, units, window: 0, time: 0, step_pulses: VecDeque::new() },
+            drives: UnitDrives {
+                model,
+                units,
+                separator: Separator::default(),
+                time: 0,
+                step_pulses: VecDeque::new(),
+            },
             lit_cycles: [0; MAX_DRIVES],
             printer_data: 0,
             is_printer_strobe_active: false,
@@ -558,7 +540,7 @@ impl Pc8031 {
             port::PRINTER_STROBE => self.is_printer_strobe_active = value & 1 == 0,
             port::PRINTER => {
                 self.printer_data = value;
-                self.drives.window = value & 0x0F;
+                self.drives.separator.set_window(value);
             }
             port::DRIVE_CONTROL..=0xF9 => {
                 for (drive, motor) in self.drives.units.iter_mut().zip(MOTORS) {

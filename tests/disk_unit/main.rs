@@ -2,8 +2,8 @@ mod firmware;
 
 use hacchi::clock::{Clocked, SECOND};
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
-use hacchi::disk::{Density, Disk, Id, Sector, Track};
-use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
+use hacchi::disk::{Density, Disk, Id, Pulse, Sector, Track};
+use hacchi::disk_unit::{Model, Pc8031, Separator, ROM_SIZE};
 use hacchi::ppi::Port;
 use hacchi::printer::{Pc8023, Shape};
 
@@ -312,8 +312,42 @@ fn drive_status() {
     }
 }
 
-/// The lower 4 bits of port F7 set how early and how late a pulse from the disk can come. With 0 and 1, it cannot come
-/// early at all, and Read ID ends without an address mark after two revolutions. The upper 4 bits do not matter.
+/// With a value of N, the data separator finds pulses up to N - 1 counts early or 16 - N counts late in the right cell,
+/// wherever its clock begins. It counts every 125 ns in MFM, and in FM twice in a row every 500 ns.
+#[test]
+fn data_separator_window() {
+    // The largest number of counts within a number of periods of 125 ns.
+    let mfm_counts = |shift: i32| shift;
+    let fm_counts = |shift: i32| shift / 4 * 2 + [0, 1, 2, 2][shift as usize % 4];
+    let formats: [(_, _, &dyn Fn(i32) -> i32); 2] =
+        [(Density::Mfm, 16, &mfm_counts), (Density::Fm, 32, &fm_counts)];
+    for (density, cell, counts) in formats {
+        for (value, shift) in (0..16u8).flat_map(|value| (0..18).map(move |shift| (value, shift))) {
+            let is_found = (0..4).all(|start| {
+                let mut separator = Separator::default();
+                separator.set_window(value);
+                // The pulses are 4 cells apart on average, and come early and late in turn.
+                let pulse = |index: i32| start + 4 * cell * index + index % 2 * shift;
+                let mut cells = 0;
+                let mut pulses = Vec::new();
+                for period in 0..pulse(20) / 2 {
+                    let half = |half: i32| (0..20).any(|index| pulse(index) == 2 * period + half);
+                    if let Some(has_pulse) = separator.follow(density, [half(0), half(1)]) {
+                        cells += 1;
+                        pulses.extend(has_pulse.then_some(cells));
+                    }
+                }
+                pulses.len() == 20 && pulses.windows(2).all(|pair| pair[1] - pair[0] == 4)
+            });
+            let (value, counts) = (i32::from(value), counts(shift));
+            let is_in_window = value > counts && 16 - value >= counts;
+            assert_eq!(is_in_window, is_found, "{density:?} {value} {shift}");
+        }
+    }
+}
+
+/// The lower 4 bits of port F7 set the window of the data separator. If no pulse can come early enough, Read ID ends
+/// without an address mark after two revolutions. The upper 4 bits do not matter.
 #[test]
 fn data_separator() {
     let sector = Sector {
@@ -323,10 +357,22 @@ fn data_separator() {
         has_id_error: false,
         data: Some((vec![0; 256], false)),
     };
-    let track = Track::new(Density::Mfm, &[sector]);
-    for (value, is_readable) in
-        [(0x00, false), (0x01, false), (0xF1, false), (0x02, true), (0x08, true), (0x0F, true)]
-    {
+    // The intervals between the pulses are too short and too long in turn, by 2 of the 16 periods of a cell.
+    let pulses = Track::new(Density::Mfm, &[sector]);
+    let track = Track::from_pulses(
+        (0..)
+            .zip(pulses.pulses())
+            .map(|(index, pulse): (u32, _)| Pulse { time: pulse.time + index % 2 * 10, ..pulse }),
+    );
+    for (value, is_readable) in [
+        (0x00, false),
+        (0xF1, false),
+        (0x02, false),
+        (0xF3, true),
+        (0x08, true),
+        (0x0E, true),
+        (0x0F, false),
+    ] {
         #[rustfmt::skip]
         let program = [
             &[

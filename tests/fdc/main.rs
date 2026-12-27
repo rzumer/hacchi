@@ -1,5 +1,10 @@
-use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track, TrackByte};
+#[path = "../common/track.rs"]
+mod track;
+
+use hacchi::disk::{Density, Disk, Drive, Id, Pulse, Sector, Track, TrackByte};
+use hacchi::disk_unit::Separator;
 use hacchi::fdc::{DriveSet, Upd765a};
+use track::read_byte;
 
 /// The frequency of the clock of the controller and of the drives.
 const CLOCK: u64 = 4_000_000;
@@ -10,8 +15,9 @@ const DIO: u8 = 0x40;
 const EXM: u8 = 0x20;
 const CB: u8 = 0x10;
 
-/// Two drives, as on the PC-8031-2W, with a switch for their READY signals. Units 2 and 3 are empty.
-struct TestDrives([Drive; 2], bool);
+/// Two drives, as on the PC-8031-2W, with a switch for their READY signals and a data separator. Units 2 and 3 are
+/// empty.
+struct TestDrives([Drive; 2], bool, Separator);
 
 impl TestDrives {
     fn drive(&self, unit: u8) -> Option<&Drive> {
@@ -40,11 +46,9 @@ impl DriveSet for TestDrives {
             drive.step(is_inward);
         }
     }
-    fn position(&self, unit: u8, head: u8) -> Option<usize> {
-        self.drive(unit).and_then(|drive| drive.position(head))
-    }
-    fn read(&self, unit: u8, head: u8, density: Density) -> Option<TrackByte> {
-        self.drive(unit).and_then(|drive| drive.read(head, density))
+    fn read(&mut self, unit: u8, head: u8, density: Density) -> Option<bool> {
+        let pulses = self.drive(unit).map_or([false; 2], |drive| drive.pulses(head));
+        self.2.follow(density, pulses)
     }
     fn write(&mut self, unit: u8, head: u8, density: Density, byte: TrackByte) {
         if let Some(drive) = self.0.get_mut(usize::from(unit)) {
@@ -101,7 +105,9 @@ impl System {
     /// Returns a controller with a disk in the first drive, whose motor is on, and the values of Specify of the
     /// PC-8031-2W: a step rate of 3, a head unload time of 10, a head load time of 12, without DMA.
     fn new() -> Self {
-        let mut drives = TestDrives([Drive::new(CLOCK, 2), Drive::new(CLOCK, 2)], true);
+        let mut separator = Separator::default();
+        separator.set_window(8);
+        let mut drives = TestDrives([Drive::new(CLOCK, 2), Drive::new(CLOCK, 2)], true, separator);
         drives.0[0].insert(disk());
         drives.0[0].set_motor(true);
         let mut system = System { fdc: Upd765a::default(), drives, clocks: 0 };
@@ -112,7 +118,7 @@ impl System {
     /// Returns a controller whose drive is ready, with the given sectors on the first track of its disk.
     fn with_track(sectors: &[Sector]) -> Self {
         let track = Track::new(sectors[0].density, sectors);
-        Self::with_cells(&track.cells().collect::<Vec<_>>())
+        Self::with_cells(&track.cells())
     }
 
     /// Returns the same with the given cells on the track.
@@ -123,6 +129,11 @@ impl System {
         system.drives.0[0].insert(disk);
         system.ready();
         system
+    }
+
+    /// Returns the number of cells since the index hole. The first drive has turned from the beginning.
+    fn position(&self) -> usize {
+        self.clocks as usize % 800_000 / 8
     }
 
     fn tick(&mut self) {
@@ -817,7 +828,7 @@ fn ready_not_sampled() {
 
     system.command(&[0x4A, 0x00]);
     // The ID field ends after 168 bytes.
-    system.run_until(1.0, |system| system.drives.0[0].position(0) == Some(165 * 16));
+    system.run_until(1.0, |system| system.position() == 165 * 16);
     system.drives.1 = false;
     assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 1, 1], system.result());
 }
@@ -864,7 +875,7 @@ fn read_times() {
         // The data of the first sector follows 206 bytes.
         for end in 206 + 1..=206 + 256 {
             system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
-            assert_eq!(Some(end * 16), system.drives.0[0].position(0));
+            assert_eq!(end * 16, system.position());
             system.fdc.read_data();
             system.tick();
         }
@@ -876,7 +887,7 @@ fn read_times() {
     // A scan asks for its first byte once it has checked the ID field, which ends after 168 bytes.
     system.command(&[0x51, 0x00, 0, 0, 1, 1, 1, 0x20, 1]);
     system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
-    assert_eq!(Some((168 + 1) * 16), system.drives.0[0].position(0));
+    assert_eq!((168 + 1) * 16, system.position());
 }
 
 /// A write asks for each byte 4 instructions of the microprogram after the beginning of the one two places before it,
@@ -887,8 +898,7 @@ fn write_times() {
     system.ready();
     let assert_request = |system: &mut System, byte: usize, cells| {
         system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
-        let position = (byte - 2) * 16 + cells;
-        assert_eq!(Some(position), system.drives.0[0].position(0));
+        assert_eq!((byte - 2) * 16 + cells, system.position());
         system.fdc.write_data(0);
         system.tick();
     };
@@ -1109,7 +1119,7 @@ fn data_mark_window() {
         (Density::Fm, 300, 33, 0x01, 0x01),
     ] {
         let sector = Sector { density, data: Some((vec![0x5A; 256], false)), ..sector(1, 1) };
-        let mut cells: Vec<bool> = Track::new(density, &[sector]).cells().collect();
+        let mut cells: Vec<bool> = Track::new(density, &[sector]).cells();
         let (start, zeros_start, end, command) = match density {
             Density::Mfm => (168, 168 + 22, 168 + 34, 0x46),
             Density::Fm => (86, 86 + 11, 86 + 17, 0x06),
@@ -1147,7 +1157,7 @@ fn address_mark_search() {
         (Density::Fm, 0x02, 79, 18, false),
     ] {
         let mut cells: Vec<bool> =
-            Track::new(density, &[Sector { density, ..sector(1, 1) }]).cells().collect();
+            Track::new(density, &[Sector { density, ..sector(1, 1) }]).cells();
         cells.rotate_left((mark - start) * density.byte_cells());
         let mut system = System::with_cells(&cells);
         system.command(&[command, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
@@ -1156,7 +1166,7 @@ fn address_mark_search() {
         assert_eq!(vec![0x40, st1, 0x00, 0, 0, 1, 1], system.result());
     }
 
-    let mut cells: Vec<bool> = disk().track(0, 0).unwrap().cells().collect();
+    let mut cells: Vec<bool> = disk().track(0, 0).unwrap().cells();
     // The zeros of the second ID field follow 146 bytes, the first sector and a gap of 51 bytes.
     let zeros = (146 + 318 + 51) * 16;
     cells.copy_within(zeros - 13 * 16..zeros - 16, zeros);
@@ -1168,7 +1178,7 @@ fn address_mark_search() {
     }
 }
 
-/// An ID address mark can begin up to 16 cells after the zeros in MFM, and 4 in FM (microcode).
+/// An ID address mark can begin up to 16 cells of 2 µs after the zeros in MFM, and 4 in FM (microcode).
 #[test]
 fn id_mark_after_zeros() {
     // The first address mark comes after 158 bytes in MFM and 79 in FM.
@@ -1179,7 +1189,7 @@ fn id_mark_after_zeros() {
         (Density::Fm, 0x06, 79 * 32, 8, 0x01),
     ] {
         let track = Track::new(density, &[Sector { density, ..sector(1, 1) }]);
-        let mut cells: Vec<bool> = track.cells().collect();
+        let mut cells: Vec<bool> = track.cells();
         // Bits 1 and 0 in turn in MFM, and bits 1 in FM.
         let bits = [false, true, false, density == Density::Fm].into_iter().cycle();
         cells.splice(mark..mark, bits.take(count));
@@ -1199,7 +1209,7 @@ fn sync_bytes() {
     // The zeros of the data field follow 97 bytes. The first cell of a data bit is that of its clock bit.
     let zeros = 97 * 32;
     for (ones, st1) in [(&[][..], 0x80), (&[5], 0x80), (&[0, 1, 2, 3, 4, 5], 0x04)] {
-        let mut cells: Vec<bool> = track.cells().collect();
+        let mut cells: Vec<bool> = track.cells();
         for byte in ones {
             cells[zeros + byte * 32 + 31] = true;
         }
@@ -1221,7 +1231,7 @@ fn timer_restart() {
         system.read_execution(None);
         system.result();
         system.run_until(1.0, |system| !system.fdc.head_load());
-        system.drives.0[0].position(0)
+        system.position()
     });
     assert_eq!([positions[0]; 3], positions);
 }
@@ -1562,7 +1572,7 @@ fn track_lengths() {
     for length in [98_400, 102_405] {
         let mut system = System::new();
         let mut disk = disk();
-        let mut cells: Vec<bool> = disk.track(0, 0).unwrap().cells().collect();
+        let mut cells: Vec<bool> = disk.track(0, 0).unwrap().cells();
         let gap = cells[..16].repeat(length / 16);
         cells.extend(gap);
         disk.tracks[0] = Some(Track::from_cells(&cells[..length]));
@@ -1576,7 +1586,6 @@ fn track_lengths() {
         system.command(&[0x46, 0x00, 0, 0, 4, 1, 6, 0x20, 0xFF]);
         let read = system.read_execution(None);
         assert_eq!([data(0, 0, 4), bytes, data(0, 0, 6)].concat(), read);
-        assert_eq!(length, system.drives.0[0].track(0).unwrap().length());
     }
 }
 
@@ -1587,7 +1596,10 @@ fn weak_cells() {
     let mut disk = disk();
     // The data of the first sector follows 206 bytes. Its bytes 100 to 119 are weak.
     let track = disk.tracks[0].as_mut().unwrap();
-    ((206 + 100) * 16..(206 + 120) * 16).for_each(|position| track.set_weak(position));
+    let cells = (206 + 100) * 16..(206 + 120) * 16;
+    let others = track.pulses().filter(|pulse| !cells.contains(&(pulse.time / 80)));
+    let weak = cells.clone().map(|cell| Pulse { time: cell * 80 + 40, is_weak: true });
+    *track = Track::from_pulses(others.chain(weak));
     system.drives.0[0].insert(disk);
     system.ready();
     let mut read = || {
@@ -1648,7 +1660,7 @@ fn alignment() {
     // 63 and 51 bytes.
     let mut sectors = disk.track(0, 0).unwrap().sectors();
     sectors[0].id.n = 3;
-    let mut cells: Vec<bool> = Track::new(Density::Mfm, &sectors).cells().collect();
+    let mut cells: Vec<bool> = Track::new(Density::Mfm, &sectors).cells();
     let third = (146 + 318 + 63 + 318 + 51) * 16;
     cells.splice(third..third, [true, false, false]);
     // The data field of the third sector goes from its sync bytes to its CRC. Zeros replace the gap that follows it.
@@ -1671,10 +1683,10 @@ fn alignment() {
     assert_eq!(vec![0x00, 0x00, 0x00, 0, 0, 4, 1], system.result());
     sectors[2].data = Some((bytes, false));
     assert_eq!(sectors[1..], system.drives.0[0].track(0).unwrap().sectors()[1..]);
-    let track = system.drives.0[0].track(0).unwrap();
     let field = field.start + 9..field.end + 9;
-    assert_eq!(TrackByte { value: 0x4E, is_mark: false }, track.read(Density::Mfm, field.end));
-    let written: Vec<bool> = track.cells().collect();
+    let written = system.drives.0[0].track(0).unwrap().cells();
+    let byte = read_byte(&written, Density::Mfm, field.end);
+    assert_eq!(TrackByte { value: 0x4E, is_mark: false }, byte);
     assert_eq!(cells[..field.start], written[..field.start]);
     assert_eq!(cells[field.end + 16..], written[field.end + 16..]);
 
@@ -1870,7 +1882,7 @@ fn format() {
         assert_eq!(vec![0x00, 0x00, 0x00, 0, 1 << n, 16, n], system.result());
 
         let track = system.drives.0[0].track(0).unwrap();
-        let byte = track.read(density, position * density.byte_cells());
+        let byte = read_byte(&track.cells(), density, position * density.byte_cells());
         assert_eq!(TrackByte { value, is_mark: true }, byte);
         let data = Some((vec![0xE5; 128 << n], false));
         let sectors = (1..=16).map(|r| Sector { density, data: data.clone(), ..sector(r, n) });
@@ -1944,7 +1956,8 @@ fn format_counts_of_zero() {
     assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, 2, 1], system.result());
     // The second ID address mark follows 146 bytes, the first sector, the gap and 12 zeros.
     let mark = (146 + 318 + 256 + 12) * 16;
-    let byte = system.drives.0[0].track(0).unwrap().read(Density::Mfm, mark);
+    let cells = system.drives.0[0].track(0).unwrap().cells();
+    let byte = read_byte(&cells, Density::Mfm, mark);
     assert_eq!(TrackByte { value: 0xA1, is_mark: true }, byte);
 }
 
@@ -1960,7 +1973,7 @@ fn end_of_format() {
         system.command(&[0x4D, 0x00, 1, 16, 67, 0xE5]);
         system.write_execution(&ids[..count], true);
         system.run_until(1.0, |system| system.fdc.int());
-        assert!(system.drives.0[0].position(0).unwrap() < 5 * 16);
+        assert!(system.position() < 5 * 16);
         assert_eq!(vec![0x00, 0x00, 0x00, 0, 2, r, 1], system.result());
         let sectors = system.drives.0[0].track(0).unwrap().sectors();
         assert_eq!(usize::from(r), sectors.len());

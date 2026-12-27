@@ -821,7 +821,7 @@ mod tests {
     use crate::expansion::{ExpansionUnit, RamCardChoice};
     use crate::machine::PrinterSwitch;
     use crate::roms::tests::{image, remove};
-    use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track};
+    use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track, TrackByte};
     use hacchi::disk_unit::Model::{Pc8031_2W, Pc80S31};
     use hacchi::pc8001::{
         Basic, Ieee488Switches, Mk2Card, Mk2Configuration, Mk2SrBasic, PlotterPort, Ram, RamCard,
@@ -919,12 +919,13 @@ mod tests {
     fn write(emulator: &mut Emulator, track: &Track) {
         let drive = drive(emulator, 0);
         drive.set_motor(true);
-        for _ in 0..drive.revolution() {
-            let position = drive.position(0).unwrap();
-            if position.is_multiple_of(Density::Mfm.byte_cells()) {
-                drive.write(0, Density::Mfm, track.read(Density::Mfm, position));
-            }
-            drive.tick();
+        for byte in track.cells().chunks(16) {
+            // The second bit of each two is that of the data.
+            let value = byte.chunks(2).fold(0, |value, bits| value << 1 | u8::from(bits[1]));
+            // The other fields do not have the bytes with missing clock bits.
+            let is_mark = matches!(value, 0xA1 | 0xC2);
+            drive.write(0, Density::Mfm, TrackByte { value, is_mark });
+            (0..drive.revolution() / 6250).for_each(|_| drive.tick());
         }
     }
 
@@ -1435,7 +1436,7 @@ mod tests {
         emulator.library.delete(&disk).unwrap();
         emulator.library.delete(&tape).unwrap();
         let mut emulator = restore();
-        for (error, name) in emulator.errors.iter().zip(["tape.csw", "system.hfe"]) {
+        for (error, name) in emulator.errors.iter().zip(["tape.csw", "system.scp"]) {
             assert!(error.contains(&format!("{name} cannot be used: ")), "{error}");
         }
         assert_eq!([None, None], disk_labels(&emulator));
@@ -1724,7 +1725,7 @@ mod tests {
         assert!(emulator.errors.is_empty());
 
         // A file cannot take the place of a directory.
-        let path = directory.path().join("library/Disks/disk.hfe");
+        let path = directory.path().join("library/Disks/disk.scp");
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         write(&mut emulator, &track(0x3C));
