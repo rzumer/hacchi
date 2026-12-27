@@ -1,7 +1,7 @@
 //! The cassette recorder, whose tape is saved in the library.
 
 use crate::autosave::Autosave;
-use crate::library::{Item, Library};
+use crate::library::{Item, Kind, Library};
 use hacchi::tape::{Check, InputCircuit, Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 
 /// The label of the first tape that is recorded without being in the library.
@@ -115,24 +115,18 @@ impl Cassette {
 
     /// Saves what was recorded on the tape once recording has paused, or at once if `is_urgent`.
     pub fn save_changes(&mut self, library: &mut Library, is_urgent: bool) -> Result<(), String> {
-        let is_due = self.autosave.is_due(self.recorder.is_modified(), is_urgent);
+        let is_modified = self.recorder.is_modified();
         self.recorder.clear_modified();
-        if !is_due {
-            return Ok(());
-        }
-        self.checks.clear();
-        let tape = self.recorder.tape();
-        let result = match &self.item {
-            Some(item) => library.write_tape(item, &tape),
-            None => library.add_tape(NEW_LABEL, &tape).map(|item| self.item = Some(item)),
-        };
-        self.autosave.set_saved(result.is_ok());
-        result
+        self.autosave.update(is_modified, is_urgent, || {
+            self.checks.clear();
+            let item = self.item.get_or_insert_with(|| library.new_item(Kind::Tape, NEW_LABEL));
+            library.tape_writer(item, self.recorder.tape())
+        })
     }
 
     /// Returns whether the tape has changes that are not saved.
     pub fn has_changes(&self) -> bool {
-        self.recorder.is_modified() || self.autosave.has_changes
+        self.recorder.is_modified() || self.autosave.has_changes()
     }
 
     /// Replaces the tape with a blank one, which has no length until something is recorded on it.
@@ -155,7 +149,7 @@ impl Cassette {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::{convert, tests::recording};
+    use crate::library::{convert, tests::add_tape, tests::recording};
     use hacchi::tape::MAX_LOAD_LEVEL;
     use tempfile::{tempdir, TempDir};
 
@@ -180,7 +174,7 @@ mod tests {
         let mut cassette = Cassette::default();
         assert!(!cassette.is_load_level_adjustable(&library));
         let circuit = InputCircuit::PC8001;
-        cassette.insert(&library.add_tape("tape", &tape).unwrap(), &library, circuit).unwrap();
+        cassette.insert(&add_tape(&mut library, "tape", &tape), &library, circuit).unwrap();
         let check = Some(Check { bytes: 20, errors: 0 });
         assert_eq!(check, cassette.check());
         assert!(!cassette.is_load_level_adjustable(&library));
@@ -230,7 +224,7 @@ mod tests {
         image.extend(b"\x01\x01\x20\0\x64\0\0\0\x70\x03\0\0\x14\0\xCC\x01");
         image.extend([0x55; 20]);
         image.extend([0; 4]);
-        let item = library.add_tape("tape", &Tape::from_t88(&image).unwrap()).unwrap();
+        let item = add_tape(&mut library, "tape", &Tape::from_t88(&image).unwrap());
         let mut cassette = Cassette::default();
         cassette.insert(&item, &library, InputCircuit::PC8001).unwrap();
         assert_eq!(Some(Check::default()), cassette.check());

@@ -169,7 +169,7 @@ impl Library {
             let entries = std::fs::read_dir(self.folder.join(kind.folder()));
             let mut labels: Vec<_> =
                 entries.into_iter().flatten().flatten().filter_map(label).collect();
-            labels.sort_by_cached_key(|label| (label.to_lowercase(), label.clone()));
+            labels.sort_by_cached_key(|label| sort_key(label));
             labels.dedup();
             self.labels[kind as usize] = labels;
         }
@@ -241,47 +241,47 @@ impl Library {
         Ok(item)
     }
 
-    /// Adds an item with the given label, which gets a number if there is another one.
-    fn add(&mut self, kind: Kind, name: &str, images: &Images) -> Result<Item, String> {
+    /// Returns an item that the library did not have, with the given label or with a number after it. It is listed from
+    /// now on, although its image has yet to be written.
+    pub fn new_item(&mut self, kind: Kind, label: &str) -> Item {
         // A file can have been added to the folder since the items were looked up.
         let is_free = |item: &Item| {
             self.item(kind, &item.label).is_none()
                 && !self.path(item).exists()
                 && !(kind == Kind::Tape && self.recording(&item.label).exists())
         };
-        let mut items = (1..).map(|number| Item { kind, label: numbered(name, number) });
+        let mut items = (1..).map(|number| Item { kind, label: numbered(label, number) });
         let item = items.find(is_free).expect("there are enough numbers");
-        if let [image] = &images[..] {
-            self.write(&item, image)?;
+        let labels = &mut self.labels[kind as usize];
+        let index = labels.partition_point(|label| sort_key(label) < sort_key(&item.label));
+        labels.insert(index, item.label.clone());
+        item
+    }
+
+    /// Adds an item with the given label, which gets a number if there is another one.
+    fn add(&mut self, kind: Kind, label: &str, images: &Images) -> Result<Item, String> {
+        let item = self.new_item(kind, label);
+        let result = if let [image] = &images[..] {
+            write(&self.path(&item), image)
         } else {
             let folder = self.recording(&item.label);
-            create_folder(&folder)?;
             let mut levels = level_paths(&folder).zip(images);
-            let result = levels.try_for_each(|(path, image)| files::write(&path, image));
+            let result = levels.try_for_each(|(path, image)| write(&path, image));
             if result.is_err() {
                 // The levels that could be written would otherwise look like a recording.
                 let _ = remove_recording(&folder);
             }
-            result?;
+            result
+        };
+        if result.is_err() {
+            self.refresh();
         }
-        self.refresh();
-        Ok(item)
+        result.map(|()| item)
     }
 
-    /// Writes the only image of an item.
-    fn write(&self, item: &Item, image: &[u8]) -> Result<(), String> {
-        let path = self.path(item);
-        create_folder(path.parent().expect("items are in a folder"))?;
-        files::write(&path, image)
-    }
-
-    /// Adds a disk, or a tape without a recording at several levels.
-    pub fn add_disk(&mut self, name: &str, disk: &Disk) -> Result<Item, String> {
-        self.add(Kind::Disk, name, &vec![disk_image(disk)])
-    }
-
-    pub fn add_tape(&mut self, name: &str, tape: &Tape) -> Result<Item, String> {
-        self.add(Kind::Tape, name, &vec![tape.to_csw()])
+    /// Adds a disk with the given label, which gets a number if there is another one.
+    pub fn add_disk(&mut self, label: &str, disk: &Disk) -> Result<Item, String> {
+        self.add(Kind::Disk, label, &vec![disk_image(disk)])
     }
 
     /// Reads a disk. It is protected from writes if its image is read-only.
@@ -292,8 +292,14 @@ impl Library {
         Ok(disk)
     }
 
-    pub fn write_disk(&self, item: &Item, disk: &Disk) -> Result<(), String> {
-        self.write(item, &disk_image(disk))
+    /// Returns a function that writes a disk, for a thread.
+    pub fn disk_writer(
+        &self,
+        item: &Item,
+        disk: &Disk,
+    ) -> impl FnOnce() -> Result<(), String> + Send + 'static {
+        let (path, disk) = (self.path(item), disk.clone());
+        move || write(&path, &disk_image(&disk))
     }
 
     /// Checks what a computer with the given circuit receives from a tape at each load level. Returns this and the best
@@ -323,14 +329,18 @@ impl Library {
         files::read(&path, |image| Tape::from_csw(image).map_err(|error| error.to_string()))
     }
 
-    /// Writes a tape. It takes the place of a recording, whose other load levels are no longer those of this tape.
-    pub fn write_tape(&self, item: &Item, tape: &Tape) -> Result<(), String> {
-        let is_recording = self.is_recording(item);
-        self.write(item, &tape.to_csw())?;
-        if is_recording {
-            remove_recording(&self.recording(&item.label))?;
+    /// Returns a function that writes a tape, for a thread. The tape takes the place of a recording, whose other load
+    /// levels are no longer those of this tape.
+    pub fn tape_writer(
+        &self,
+        item: &Item,
+        tape: Tape,
+    ) -> impl FnOnce() -> Result<(), String> + Send + 'static {
+        let (path, folder) = (self.path(item), self.recording(&item.label));
+        move || {
+            write(&path, &tape.to_csw())?;
+            remove_recording(&folder)
         }
-        Ok(())
     }
 
     /// Returns whether a tape is protected from writes.
@@ -487,6 +497,11 @@ impl Library {
     }
 }
 
+/// Returns what the labels are sorted by.
+fn sort_key(label: &str) -> (String, String) {
+    (label.to_lowercase(), label.to_string())
+}
+
 /// Returns the label that a file of a known kind gives to what it holds. Windows leaves out dots and spaces at the end
 /// of a name.
 fn file_label(path: &Path) -> String {
@@ -517,6 +532,12 @@ fn level_path(folder: &Path, load_level: u8) -> PathBuf {
 /// Returns the locations of the images of a recording, from load level 1 to [`MAX_LOAD_LEVEL`].
 fn level_paths(folder: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     (1..=MAX_LOAD_LEVEL).map(|level| level_path(folder, level))
+}
+
+/// Writes an image, whose folder is created if it is not there yet.
+fn write(path: &Path, image: &[u8]) -> Result<(), String> {
+    create_folder(path.parent().expect("images are in a folder"))?;
+    files::write(path, image)
 }
 
 fn create_folder(folder: &Path) -> Result<(), String> {
@@ -714,6 +735,11 @@ pub(crate) mod tests {
         convert(path, CIRCUIT)?.iter().map(|conversion| library.import(conversion)).collect()
     }
 
+    /// Adds a tape that is not a recording to a library.
+    pub(crate) fn add_tape(library: &mut Library, label: &str, tape: &Tape) -> Item {
+        library.add(Kind::Tape, label, &vec![tape.to_csw()]).unwrap()
+    }
+
     /// Returns a WAV file whose channels have the signals of the given tapes.
     pub(crate) fn recording(tapes: &[&Tape]) -> Vec<u8> {
         const RATE: u32 = 44_100;
@@ -900,7 +926,7 @@ pub(crate) mod tests {
         assert_eq!(Some((first.clone(), true)), library.find(&new));
         assert_eq!(Some((second, true)), library.find(&other));
         assert_eq!(Some((first.clone(), false)), library.find(&changed));
-        library.write_disk(&first, &disk(0, 3)).unwrap();
+        library.disk_writer(&first, &disk(0, 3))().unwrap();
         assert_eq!(Some((first.clone(), false)), library.find(&new));
         assert_eq!(None, library.find(&conversion(Kind::Tape, "game", 1)));
 
@@ -953,8 +979,8 @@ pub(crate) mod tests {
         let copy = library.duplicate(&item).unwrap();
         assert_eq!("wav (2)", copy.label);
         assert!(library.is_recording(&copy));
-        assert!(library.write_tape(&single, &tape).is_err());
-        library.write_tape(&item, &tape).unwrap();
+        assert!(library.tape_writer(&single, tape.clone())().is_err());
+        library.tape_writer(&item, tape.clone())().unwrap();
         assert!(!library.is_recording(&item) && !library.recording("wav").exists());
         assert_eq!(Ok(tape), library.read_tape(&item, 1));
         assert!(library.is_recording(&copy));
@@ -1044,7 +1070,7 @@ pub(crate) mod tests {
 
         let copy = library.duplicate(&first).unwrap();
         assert_eq!("Disk v1.0 (2)", copy.label);
-        library.write_disk(&first, &disk(0, 3)).unwrap();
+        library.disk_writer(&first, &disk(0, 3))().unwrap();
         assert_eq!(disk(0, 1).tracks[0], library.read_disk(&copy).unwrap().tracks[0]);
 
         let path = directory.path().join("exported.d88");
@@ -1052,7 +1078,7 @@ pub(crate) mod tests {
         let exported = d88::read(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(disk(0, 3).tracks[0], exported.tracks[0]);
         let tape = Tape::from_cmt(b"tape").unwrap();
-        let item = library.add_tape("Tape", &tape).unwrap();
+        let item = add_tape(&mut library, "Tape", &tape);
         let path = directory.path().join("exported.t88");
         library.export(&item, &path, CIRCUIT, None).unwrap();
         assert_eq!(tape.to_t88(CIRCUIT), std::fs::read(&path).unwrap());
@@ -1197,7 +1223,7 @@ pub(crate) mod tests {
         let item = &import(&mut library, &path).unwrap()[0];
         let notes = directory.path().join("library/Tapes/tape/notes.txt");
         std::fs::write(&notes, "").unwrap();
-        library.write_tape(item, &tape).unwrap();
+        library.tape_writer(item, tape.clone())().unwrap();
         library.refresh();
         assert_eq!(["tape"], *library.labels(Kind::Tape));
         library.delete(item).unwrap();

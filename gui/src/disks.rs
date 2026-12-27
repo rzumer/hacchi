@@ -1,7 +1,7 @@
 //! The disks in the drives of the disk unit, whose changes are saved in the library.
 
 use crate::autosave::Autosave;
-use crate::library::{Item, Library};
+use crate::library::{Item, Kind, Library};
 use hacchi::disk::Drive;
 
 /// Where the disk in a drive is saved.
@@ -44,7 +44,9 @@ impl Image {
     /// saved along with its data.
     pub fn set_write_protected(&mut self, drive: &mut Drive, is_protected: bool) {
         drive.set_write_protected(is_protected);
-        self.autosave.has_changes |= self.item.is_some();
+        if self.item.is_some() {
+            self.autosave.set_changed();
+        }
     }
 
     /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`.
@@ -54,20 +56,19 @@ impl Image {
         drive: &mut Drive,
         is_urgent: bool,
     ) -> Result<(), String> {
-        let is_due = self.autosave.is_due(drive.is_modified(), is_urgent);
+        let is_modified = drive.is_modified();
         drive.clear_modified();
-        let Some(disk) = drive.disk().filter(|_| is_due) else { return Ok(()) };
-        let result = match &self.item {
-            Some(item) => library.write_disk(item, disk),
-            None => library.add_disk(&self.new_label, disk).map(|item| self.item = Some(item)),
-        };
-        self.autosave.set_saved(result.is_ok());
-        result
+        let Some(disk) = drive.disk() else { return Ok(()) };
+        self.autosave.update(is_modified, is_urgent, || {
+            let item = || library.new_item(Kind::Disk, &self.new_label);
+            let item = self.item.get_or_insert_with(item);
+            library.disk_writer(item, disk)
+        })
     }
 
     /// Returns whether the disk in the drive has changes that are not saved.
     pub fn has_changes(&self, drive: &Drive) -> bool {
-        drive.disk().is_some() && (drive.is_modified() || self.autosave.has_changes)
+        drive.disk().is_some() && (drive.is_modified() || self.autosave.has_changes())
     }
 
     /// Returns the name of the disk in the drive.

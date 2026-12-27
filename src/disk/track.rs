@@ -2,6 +2,7 @@
 
 use super::cells::{self, Cells};
 use super::{layout, weak, Density, Sector, TrackByte, TRACK_CELLS};
+use std::sync::Arc;
 
 /// The duration of a revolution at 300 revolutions per minute, in units of 25 ns.
 pub const REVOLUTION: u32 = 8_000_000;
@@ -28,8 +29,9 @@ pub struct Pulse {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "state", serde(from = "Vec<u32>", into = "Vec<u32>"))]
 pub struct Track {
-    /// The pulse in each µs, as its time since the beginning of the slot plus 1, or 0 if there is none.
-    slots: Vec<u8>,
+    /// The pulse in each µs, as its time since the beginning of the slot plus 1, or 0 if there is none. The copies of a
+    /// track share them until one of these is written, so that a disk can be copied at once while it turns.
+    slots: Arc<[u8]>,
 }
 
 /// The state of a track is the list of the intervals between its pulses, in half units. A weak pulse comes half a unit
@@ -70,17 +72,9 @@ impl Track {
 
     /// Returns a track with the given pulses. If several fall in the same µs, it only has the first one.
     pub fn from_pulses(pulses: impl IntoIterator<Item = Pulse>) -> Self {
-        let mut track = Self { slots: vec![0; (REVOLUTION / SLOT) as usize] };
-        pulses.into_iter().for_each(|pulse| track.add(pulse));
-        track
-    }
-
-    /// Adds a pulse, unless its slot has one. One at the index hole comes 25 ns later, as SCP images cannot give it.
-    fn add(&mut self, pulse: Pulse) {
-        let time = pulse.time.max(1);
-        if let Some(slot @ 0) = self.slots.get_mut((time / SLOT) as usize) {
-            *slot = ((time % SLOT) as u8 + 1) | if pulse.is_weak { WEAK } else { 0 };
-        }
+        let mut slots = vec![0; (REVOLUTION / SLOT) as usize];
+        pulses.into_iter().for_each(|pulse| add(&mut slots, pulse));
+        Self { slots: slots.into() }
     }
 
     /// Returns a track with the given cells, each of which is whether it has a transition. They are evenly spaced over
@@ -103,7 +97,7 @@ impl Track {
     pub fn pulses(&self) -> impl Iterator<Item = Pulse> + '_ {
         (0..)
             .step_by(SLOT as usize)
-            .zip(&self.slots)
+            .zip(&*self.slots)
             .filter_map(|(start, slot)| pulse(start, *slot))
     }
 
@@ -163,13 +157,23 @@ impl Track {
             .any(|(_, pulse)| !pulse.is_weak);
         let end = start + density.byte_cells() as u32 * CELL;
         let erased: Vec<_> = self.pulses_between(start, end).map(|(index, _)| index).collect();
-        erased.into_iter().for_each(|index| self.slots[index] = 0);
+        let slots = Arc::make_mut(&mut self.slots);
+        erased.into_iter().for_each(|index| slots[index] = 0);
         let cells = cells::encode(density, byte, last_bit);
         for (cell, start) in (0..density.byte_cells()).rev().zip((start..).step_by(CELL as usize)) {
             if cells >> cell & 1 != 0 {
-                self.add(Pulse { time: (start + CELL / 2) % REVOLUTION, is_weak: false });
+                add(slots, Pulse { time: (start + CELL / 2) % REVOLUTION, is_weak: false });
             }
         }
+    }
+}
+
+/// Adds a pulse to the slots of a track, unless its slot has one. One at the index hole comes 25 ns later, as SCP
+/// images cannot give it.
+fn add(slots: &mut [u8], pulse: Pulse) {
+    let time = pulse.time.max(1);
+    if let Some(slot @ 0) = slots.get_mut((time / SLOT) as usize) {
+        *slot = ((time % SLOT) as u8 + 1) | if pulse.is_weak { WEAK } else { 0 };
     }
 }
 
