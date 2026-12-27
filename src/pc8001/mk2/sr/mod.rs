@@ -12,6 +12,7 @@
 //! - PiO: PiO, April 1985, pp. 36 and 37.
 //! - KK: a comparison of the two SR machines by 懐古庵
 //!   (<http://web.archive.org/web/20040706052010/http://cdlmaster.ld.infoseek.co.jp:80/data88/diffsr.htm>).
+//! - ZK: a USB keyboard adapter on the PORT connector (<https://pasopia700.blogspot.com/2024/07/pc-8801mk2usb.html>).
 //!
 //! The machine starts with the ROM of N80-BASIC and N-BASIC, which starts N80SR-BASIC instead if DIP switch 1 is on
 //! (N80-BASIC 1.2, 0046). Holding SHIFT cancels this switch (7D7F), and holding CTRL inverts switch 2 (4423).
@@ -36,8 +37,9 @@
 //! machine code, which runs from the RAM, takes 47.24 s with the text displayed and 33.95 s without (1-b), as here,
 //! where the exact durations are 47.246 s and 33.953 s. The page divides the time that BASIC gives for many runs, which
 //! lacks fractions of a second. One in N-BASIC, which runs from the ROM, takes 1585 s with the text displayed (1-a),
-//! against 1584 s here. DIP switch 3 adds a WAIT state to each access to 0000-7FFF, for the sake of slow RAM cards
-//! (QR).
+//! against 1584 s here. A logic analyzer shows N80SR-BASIC reading rows 2 and 1 of the keyboard 54.585 µs apart while A
+//! is held (ZK), or 218 clock periods, as here. DIP switch 3 adds a WAIT state to each access to 0000-7FFF, for the
+//! sake of slow RAM cards (QR).
 //!
 //! The CPU and the display take turns to use the graphics RAM (KK, MM p. 233), so the CPU does not stop for it like on
 //! the PC-8001mkII. DIP switch 5 selects the speed of that machine instead (QR), by connecting another source of BUSRQ
@@ -57,10 +59,11 @@
 //! ## Other differences
 //! - The cassette interface only has the rate of 600 baud (see [`crate::pc8001::serial`]).
 //! - There is a single slot.
-//! - The PORT connector takes the place of the general-purpose one, although MM (p. 237) and PiO (p. 36) still list a
-//!   general-purpose interface. It has the columns of the keyboard and the address lines A0 to A3, which select one of
-//!   16 rows, for a joystick that presses keys (leaflet on the same page as QR; I/O, September 1986, pp. 164 and 165)
-//!   or the keyboard of the PC-8801mkII (マイコンBASICマガジン, March 1985, p. 32).
+//! - The PORT connector takes the place of the general-purpose one. It has the columns of the keyboard and the address
+//!   lines A0 to A3, which select one of 16 rows, for a joystick that presses keys (leaflet on the same page as QR;
+//!   I/O, September 1986, pp. 164 and 165) or the keyboard of the PC-8801mkII (マイコンBASICマガジン, March 1985,
+//!   p. 32). It may be the general-purpose interface in the tables of MM (p. 237) and PiO (p. 36), as two owners call
+//!   it a general-purpose input interface (ZK, <http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/073>).
 //!
 //! The following is not emulated:
 //! - The keyboard of the PC-8801mkII on the PORT connector. N80SR-BASIC reads its TAB, HELP and other keys at port 0A
@@ -85,13 +88,14 @@
 //!   PC-8001mkII repeats port 30, and the YM2203 has some of the addresses of port 40.
 //! - Bit 0 of port 31 has no effect in N80SR mode, and the bits of port 71 without a function read as 1.
 //! - The columns of the PORT connector are the same lines as those of the keyboard, so a joystick and keys together can
-//!   make other keys appear as pressed. An adapter that drives these lines directly disables CTRL, SHIFT, GRAPH and カナ
-//!   on the keyboard of the machine (<https://pasopia700.blogspot.com/2024/07/pc-8801mk2usb.html>). They are the keys
-//!   with a diode, which do not pull their column down as far as the others. The adapter could not disable any key if
-//!   the lines were separate.
-//! - A column that is low has no effect on the joystick, as on an adapter with a diode on each column
-//!   (マイコンBASICマガジン, November 1985, p. 35). That of I/O has no diodes, so its contacts can make others appear as
-//!   closed, like the keys of the keyboard.
+//!   make other keys appear as pressed. According to an owner, NEC's User's Guide says that both share an interface
+//!   (<https://pasopia700.blogspot.com/2013/11/80srusb.html>). An adapter that is wired straight to these lines
+//!   disables CTRL, SHIFT, GRAPH and カナ on the keyboard of the machine (ZK), which it could not do if the lines were
+//!   separate. These keys have a diode, so they do not pull their column down as far as the others, and the adapter
+//!   probably drives it high.
+//! - A column that is low has no effect on the joystick, as with the diodes of an adapter for the keyboard connector of
+//!   the PC-8801 series, which has the same lines (マイコンBASICマガジン, November 1985, p. 35). The joystick of I/O
+//!   has no diodes, so its contacts can make others appear as closed, like the keys of the keyboard.
 
 mod alu;
 mod display;
