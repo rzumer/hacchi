@@ -2,7 +2,7 @@
 
 use crate::autosave::Autosave;
 use crate::library::{Item, Library};
-use hacchi::tape::{Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
+use hacchi::tape::{Check, InputCircuit, Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
 
 /// The label of the first tape that is recorded without being in the library.
 const NEW_LABEL: &str = "Tape";
@@ -13,6 +13,10 @@ pub struct Cassette {
     /// The load level, from 1 to [`hacchi::tape::MAX_LOAD_LEVEL`]. [`Self::apply_load_level`] makes a change take
     /// effect.
     pub load_level: u8,
+    /// What the machine receives from the tape at each load level, through the circuit that it has. This is empty once
+    /// something is recorded on the tape.
+    checks: Vec<Check>,
+    circuit: InputCircuit,
     /// The tape in the library, if it is there. A blank one is added once something is recorded on it.
     pub item: Option<Item>,
     /// Whether the tape is protected from writes, so that nothing can be recorded on it.
@@ -25,6 +29,8 @@ impl Default for Cassette {
         Self {
             recorder: Recorder::default(),
             load_level: NORMAL_LOAD_LEVEL,
+            checks: Vec::new(),
+            circuit: InputCircuit::PC8001,
             item: None,
             is_write_protected: false,
             autosave: Autosave::default(),
@@ -33,14 +39,23 @@ impl Default for Cassette {
 }
 
 impl Cassette {
-    /// Puts a tape of the library in the recorder, at its beginning.
-    pub fn insert(&mut self, item: &Item, library: &Library) -> Result<(), String> {
-        let tape = library.read_tape(item, NORMAL_LOAD_LEVEL)?;
+    /// Puts a tape of the library in the recorder, at its beginning. The load level is the one at which a computer with
+    /// the given circuit reads it best, or the closest one to the normal level if there are several.
+    pub fn insert(
+        &mut self,
+        item: &Item,
+        library: &Library,
+        circuit: InputCircuit,
+    ) -> Result<(), String> {
+        let (checks, load_level) = library.check_tape(item, circuit);
         *self = Self {
-            recorder: Recorder::new(tape),
+            recorder: Recorder::new(library.read_tape(item, load_level)?),
+            load_level,
+            checks,
+            circuit,
             item: Some(item.clone()),
             is_write_protected: library.is_write_protected(item),
-            ..Self::default()
+            autosave: Autosave::default(),
         };
         Ok(())
     }
@@ -62,6 +77,22 @@ impl Cassette {
             self.is_write_protected = is_protected;
         }
         Ok(())
+    }
+
+    /// Checks the tape again if the machine has another circuit. The load level stays.
+    pub fn set_circuit(&mut self, library: &Library, circuit: InputCircuit) {
+        if let Some(item) = self.item.as_ref().filter(|_| circuit != self.circuit) {
+            if !self.checks.is_empty() {
+                self.checks = library.check_tape(item, circuit).0;
+            }
+        }
+        self.circuit = circuit;
+    }
+
+    /// Returns what the machine receives from the tape at the current load level, unless something was recorded on it.
+    pub fn check(&self) -> Option<Check> {
+        let check = self.checks.get(usize::from(self.load_level) - 1);
+        check.copied().filter(|_| !self.has_changes())
     }
 
     /// Returns whether the load level can be changed. Only recordings depend on it, until something is recorded over
@@ -89,6 +120,7 @@ impl Cassette {
         if !is_due {
             return Ok(());
         }
+        self.checks.clear();
         let tape = self.recorder.tape();
         let result = match &self.item {
             Some(item) => library.write_tape(item, &tape),
@@ -124,7 +156,7 @@ impl Cassette {
 mod tests {
     use super::*;
     use crate::library::{convert, tests::recording};
-    use hacchi::tape::{InputCircuit, MAX_LOAD_LEVEL};
+    use hacchi::tape::MAX_LOAD_LEVEL;
     use tempfile::{tempdir, TempDir};
 
     fn library(directory: &TempDir) -> Library {
@@ -144,16 +176,19 @@ mod tests {
     fn load_level() {
         let directory = tempdir().unwrap();
         let mut library = library(&directory);
-        let tape = Tape::from_cmt(&[0xD3; 10]).unwrap();
+        let tape = Tape::from_cmt(&[0x5A; 20]).unwrap();
         let mut cassette = Cassette::default();
         assert!(!cassette.is_load_level_adjustable(&library));
-        cassette.insert(&library.add_tape("tape", &tape).unwrap(), &library).unwrap();
+        let circuit = InputCircuit::PC8001;
+        cassette.insert(&library.add_tape("tape", &tape).unwrap(), &library, circuit).unwrap();
+        let check = Some(Check { bytes: 20, errors: 0 });
+        assert_eq!(check, cassette.check());
         assert!(!cassette.is_load_level_adjustable(&library));
 
         let path = directory.path().join("recording.wav");
-        std::fs::write(&path, recording(&tape, 44_100)).unwrap();
-        let item = &library.import(&convert(&path, InputCircuit::PC8001).unwrap()[0]).unwrap();
-        cassette.insert(item, &library).unwrap();
+        std::fs::write(&path, recording(&[&tape])).unwrap();
+        let item = &library.import(&convert(&path, circuit).unwrap()[0]).unwrap();
+        cassette.insert(item, &library, circuit).unwrap();
         assert_eq!("recording", cassette.name());
         assert!(cassette.is_load_level_adjustable(&library));
         let position = u64::from(Tape::RATE);
@@ -168,11 +203,39 @@ mod tests {
         }
 
         assert!(!cassette.is_write_protected && cassette.is_protection_adjustable());
+        // The closest level to the normal one is used if this one is not read as well.
+        let folder = directory.path().join("library/Tapes/recording");
+        std::fs::write(folder.join("7.csw"), Tape::default().to_csw()).unwrap();
+        cassette.insert(item, &library, circuit).unwrap();
+        assert_eq!((6, check), (cassette.load_level, cassette.check()));
+        cassette.load_level = 7;
+        assert_eq!(Some(Check::default()), cassette.check());
+
         record(&mut cassette, &tape);
         assert!(!cassette.is_load_level_adjustable(&library));
+        assert_eq!(None, cassette.check());
         cassette.save_changes(&mut library, true).unwrap();
         assert!(!cassette.is_load_level_adjustable(&library));
         assert!(!library.is_recording(item));
+        assert_eq!(None, cassette.check());
+    }
+
+    /// The tape is checked again if the machine has another circuit. Only that of the PC-8001mkII receives 1200 baud.
+    #[test]
+    fn circuits() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        // A 1 for 100 ticks, then 20 bytes at 1200 baud, which take 44 ticks each.
+        let mut image = b"PC-8801 Tape Image(T88)\0\x03\x01\x08\0\0\0\0\0\x64\0\0\0".to_vec();
+        image.extend(b"\x01\x01\x20\0\x64\0\0\0\x70\x03\0\0\x14\0\xCC\x01");
+        image.extend([0x55; 20]);
+        image.extend([0; 4]);
+        let item = library.add_tape("tape", &Tape::from_t88(&image).unwrap()).unwrap();
+        let mut cassette = Cassette::default();
+        cassette.insert(&item, &library, InputCircuit::PC8001).unwrap();
+        assert_eq!(Some(Check::default()), cassette.check());
+        cassette.set_circuit(&library, InputCircuit::PC8001_MK2);
+        assert_eq!(Some(Check { bytes: 20, errors: 0 }), cassette.check());
     }
 
     /// What is recorded on a tape is saved in the library, to which a blank tape is added.
@@ -200,7 +263,7 @@ mod tests {
         for is_protected in [true, false] {
             cassette.set_write_protected(&library, is_protected).unwrap();
             let item = cassette.item.clone().unwrap();
-            cassette.insert(&item, &library).unwrap();
+            cassette.insert(&item, &library, InputCircuit::PC8001).unwrap();
             assert_eq!(is_protected, cassette.is_write_protected);
         }
         cassette.eject();

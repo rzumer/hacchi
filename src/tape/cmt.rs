@@ -51,7 +51,8 @@ impl Tape {
                 // The blocks of the monitor if they are well formed, and whatever precedes the next program otherwise.
                 let next_program =
                     || rest.windows(PROGRAM_HEADER.len()).position(|bytes| bytes == PROGRAM_HEADER);
-                let length = Self::memory_length(rest).or_else(next_program).unwrap_or(rest.len());
+                let memory = memory_blocks(rest).map(|blocks| blocks.concat().len());
+                let length = memory.or_else(next_program).unwrap_or(rest.len());
                 areas.push(MEMORY_LEADER);
                 areas.push(Area::Data(rest[..length].to_vec()));
                 areas.push(MEMORY_TRAILER);
@@ -64,26 +65,26 @@ impl Tape {
         let is_valid = ticks / u64::from(Self::TICK_RATE) <= Self::MAX_DURATION.into();
         is_valid.then(|| Self::from_areas(&areas))
     }
+}
 
-    /// Returns the length of a file saved by the `W` command of the monitor, if `bytes` begins with one. Such a file is
-    /// made of 3Ah, an address and a checksum, then of blocks made of 3Ah, a length, data and a checksum, up to a
-    /// block without data.
-    fn memory_length(bytes: &[u8]) -> Option<usize> {
-        const BLOCK: u8 = 0x3A;
+/// Returns the blocks of a file saved by the `W` command of the monitor, if `bytes` begins with one. The first block is
+/// made of 3Ah, an address and a checksum. The others are made of 3Ah, a length, data and a checksum, up to one without
+/// data.
+pub(super) fn memory_blocks(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    const MARK: u8 = 0x3A;
 
-        let mut length = 4;
-        if bytes.first() != Some(&BLOCK) {
-            return None;
-        }
-        loop {
-            if *bytes.get(length)? != BLOCK {
-                return None;
-            }
-            let data_length = usize::from(*bytes.get(length + 1)?);
-            length += 3 + data_length;
-            if data_length == 0 {
-                return (length <= bytes.len()).then_some(length);
-            }
+    let (first, mut rest) = bytes.split_at_checked(4).filter(|(first, _)| first[0] == MARK)?;
+    let mut blocks = vec![first];
+    loop {
+        let length = match rest {
+            [MARK, length, ..] => usize::from(*length),
+            _ => return None,
+        };
+        let (block, next) = rest.split_at_checked(3 + length)?;
+        blocks.push(block);
+        rest = next;
+        if length == 0 {
+            return Some(blocks);
         }
     }
 }

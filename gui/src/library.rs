@@ -17,7 +17,9 @@
 use crate::files;
 use crate::roms::{self, checksum, known_dump, Image, Roms};
 use hacchi::disk::{d88, hfe, imd, scp, track_index, Disk};
-use hacchi::tape::{InputCircuit, Tape, MAX_LOAD_LEVEL};
+use hacchi::tape::{
+    channel_count, Check, InputCircuit, Tape, WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL,
+};
 use std::collections::BTreeSet;
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
@@ -254,6 +256,23 @@ impl Library {
         self.write(item, &disk_image(disk.clone()))
     }
 
+    /// Checks what a computer with the given circuit receives from a tape at each load level. Returns this and the best
+    /// level, which is the closest one to the normal level if there are several.
+    pub fn check_tape(&self, item: &Item, circuit: InputCircuit) -> (Vec<Check>, u8) {
+        // The user is told that an image cannot be read once its level is chosen.
+        let check = |level| self.read_tape(item, level).map(|tape| tape.check(circuit));
+        if !self.is_recording(item) {
+            let check = check(NORMAL_LOAD_LEVEL).unwrap_or_default();
+            return (vec![check; usize::from(MAX_LOAD_LEVEL)], NORMAL_LOAD_LEVEL);
+        }
+        let checks = at_levels(|level| check(level).unwrap_or_default());
+        let mut levels: Vec<_> = (1..=MAX_LOAD_LEVEL).collect();
+        levels.sort_by_key(|level| NORMAL_LOAD_LEVEL.abs_diff(*level));
+        let best = Check::best(levels.iter().map(|level| checks[usize::from(*level) - 1]));
+        let level = levels[best.expect("there are several levels")];
+        (checks, level)
+    }
+
     /// Reads a tape, with the signal that a recording gives at the given load level.
     pub fn read_tape(&self, item: &Item, load_level: u8) -> Result<Tape, String> {
         let path = if self.is_recording(item) {
@@ -409,17 +428,20 @@ impl Library {
     }
 
     /// Writes an item in the format for other programs. A tape is read by the given circuit, and a recording at the
-    /// given load level.
+    /// given load level, or at the best one.
     pub fn export(
         &self,
         item: &Item,
         path: &Path,
         circuit: InputCircuit,
-        load_level: u8,
+        load_level: Option<u8>,
     ) -> Result<(), String> {
         let image = match item.kind {
             Kind::Disk => d88::write(&self.read_disk(item)?),
-            Kind::Tape => self.read_tape(item, load_level)?.to_t88(circuit),
+            Kind::Tape => {
+                let level = load_level.unwrap_or_else(|| self.check_tape(item, circuit).1);
+                self.read_tape(item, level)?.to_t88(circuit)
+            }
         };
         files::write(path, &image)
     }
@@ -542,22 +564,56 @@ fn disk_image(mut disk: Disk) -> Vec<u8> {
 }
 
 /// Converts a WAV recording at each load level.
+///
+/// The channels are mixed, unless a single one is better at its best level. This is the case of 3 of 13 stereo
+/// recordings of real tapes, where the other channel is damaged or has another signal.
 fn convert_recording(file: &[u8], circuit: InputCircuit) -> Result<Images, String> {
-    let convert = |level| Tape::from_wav(file, circuit, level).map(|tape| tape.to_csw());
-    // A level takes up to a second for a long recording.
-    let images: Result<Images, _> = std::thread::scope(|scope| {
-        let threads: Vec<_> =
-            (1..=MAX_LOAD_LEVEL).map(|level| scope.spawn(move || convert(level))).collect();
-        threads.into_iter().map(|thread| thread.join().expect("the conversion ends")).collect()
+    let convert = |channel| -> Result<(Check, Images), WavError> {
+        let levels = at_levels(|level| {
+            let tape = Tape::from_wav(file, circuit, level, channel)?;
+            Ok((tape.check(circuit), tape.to_csw()))
+        });
+        let levels = levels.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let (checks, images): (Vec<_>, Vec<_>) = levels.into_iter().unzip();
+        let best = Check::best(checks.iter().copied()).expect("there are several levels");
+        Ok((checks[best], images))
+    };
+    let convert_all = || {
+        let channels = channel_count(file)?;
+        let mut versions = vec![convert(None)?];
+        // Channels with opposite signals cancel each other out.
+        let is_good = |check: Check| check.bytes > 0 && check.errors == 0;
+        if channels > 1 && !is_good(versions[0].0) {
+            for channel in 0..channels {
+                versions.push(convert(Some(channel))?);
+            }
+        }
+        let best = Check::best(versions.iter().map(|(check, _)| *check));
+        Ok(versions.swap_remove(best.expect("there is a version")).1)
+    };
+    convert_all().map_err(|error: WavError| error.to_string())
+}
+
+/// Calls a function for each load level. Half of the levels are handled at the same time, as each one takes up to a
+/// second and 200 MB for a long recording.
+fn at_levels<T: Send>(function: impl Fn(u8) -> T + Sync) -> Vec<T> {
+    let function = &function;
+    let levels: Vec<_> = (1..=MAX_LOAD_LEVEL).collect();
+    let halves = levels.chunks(levels.len().div_ceil(2)).flat_map(|levels| {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> =
+                levels.iter().map(|&level| scope.spawn(move || function(level))).collect();
+            let results = threads.into_iter().map(|thread| thread.join());
+            results.map(|result| result.expect("the function returns")).collect::<Vec<_>>()
+        })
     });
-    images.map_err(|error| error.to_string())
+    halves.collect()
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use hacchi::disk::{Density, Id, Sector, Track};
-    use hacchi::tape::NORMAL_LOAD_LEVEL;
     use tempfile::{tempdir, TempDir};
 
     const CIRCUIT: InputCircuit = InputCircuit::PC8001;
@@ -582,20 +638,32 @@ pub(crate) mod tests {
         convert(path, CIRCUIT)?.iter().map(|conversion| library.import(conversion)).collect()
     }
 
-    /// Returns a recording of the signal of a tape with the given number of samples per second, as a WAV file.
-    pub(crate) fn recording(tape: &Tape, rate: u32) -> Vec<u8> {
-        let mut samples = Vec::<u8>::new();
-        let mut time = 0;
-        for (index, interval) in tape.intervals().iter().enumerate() {
-            time += interval;
-            let count = (time * u64::from(rate)).div_ceil(Tape::RATE.into());
-            samples.resize(count as usize, [0x40, 0xC0][index % 2]);
-        }
-        // One channel of 8 bits without compression.
-        let mut file = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
-        file.extend(rate.to_le_bytes());
-        file.extend(b"\0\0\0\0\x01\0\x08\0data");
-        file.extend((samples.len() as u32).to_le_bytes());
+    /// Returns a WAV file whose channels have the signals of the given tapes.
+    pub(crate) fn recording(tapes: &[&Tape]) -> Vec<u8> {
+        const RATE: u32 = 44_100;
+
+        let channel = |tape: &&Tape| {
+            let mut samples = Vec::<u8>::new();
+            let mut time = 0;
+            for (index, interval) in tape.intervals().iter().enumerate() {
+                time += interval;
+                let count = (time * u64::from(RATE)).div_ceil(Tape::RATE.into());
+                samples.resize(count as usize, [0x40, 0xC0][index % 2]);
+            }
+            samples
+        };
+        let channels: Vec<_> = tapes.iter().map(channel).collect();
+        let length = channels.iter().map(Vec::len).min().unwrap();
+        let samples =
+            (0..length).flat_map(|index| channels.iter().map(move |samples| samples[index]));
+
+        // Samples of 8 bits without compression.
+        let mut file = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0".to_vec();
+        file.extend([channels.len() as u8, 0]);
+        file.extend(RATE.to_le_bytes());
+        file.extend([0, 0, 0, 0, channels.len() as u8, 0, 8, 0]);
+        file.extend(b"data");
+        file.extend(((length * channels.len()) as u32).to_le_bytes());
         file.extend(samples);
         file
     }
@@ -743,7 +811,7 @@ pub(crate) mod tests {
             ("t88", tape.to_t88(CIRCUIT)),
             ("csw", tape.to_csw()),
             ("cmt", b"tape".to_vec()),
-            ("wav", recording(&tape, 44_100)),
+            ("wav", recording(&[&tape])),
         ];
         for (extension, image) in images {
             let expected = Tape::from_file(&image, CIRCUIT).unwrap().to_csw();
@@ -759,10 +827,10 @@ pub(crate) mod tests {
             assert_eq!(Some((items[0].clone(), true)), library.find(conversion));
         }
 
-        let wav = recording(&tape, 44_100);
+        let wav = recording(&[&tape]);
         let [single, item] = ["csw", "wav"].map(|label| item(Kind::Tape, label));
         for level in [1, NORMAL_LOAD_LEVEL, MAX_LOAD_LEVEL] {
-            let expected = Tape::from_wav(&wav, CIRCUIT, level).unwrap().to_csw();
+            let expected = Tape::from_wav(&wav, CIRCUIT, level, None).unwrap().to_csw();
             assert_eq!(expected, library.read_tape(&item, level).unwrap().to_csw());
         }
         let copy = library.duplicate(&item).unwrap();
@@ -775,6 +843,34 @@ pub(crate) mod tests {
         assert!(library.is_recording(&copy));
         library.delete(&copy).unwrap();
         assert_eq!(["cmt", "csw", "t88", "wav"], *library.labels(Kind::Tape));
+    }
+
+    /// The channels of a recording are mixed, unless a single one is better at every load level.
+    #[test]
+    fn channels() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        let tape = Tape::from_cmt(&b"tape".repeat(100)).unwrap();
+        // Noise, which lasts for longer than the tape.
+        let intervals = (0..40_000u64).map(|index| (index * index % 7 + 1) * 500);
+        let noise = Tape::from_intervals(intervals.collect());
+        // The opposite signal, which begins with a high level.
+        let opposite = Tape::from_intervals([&[0], tape.intervals()].concat());
+        for (name, channels, expected) in [
+            ("same", [&tape, &tape], None),
+            ("first", [&tape, &noise], Some(0)),
+            ("second", [&noise, &tape], Some(1)),
+            ("opposite", [&tape, &opposite], Some(0)),
+        ] {
+            let wav = recording(&channels);
+            let path = file(&directory, &format!("{name}.wav"), &wav);
+            let item = &import(&mut library, &path).unwrap()[0];
+            let expected = Tape::from_wav(&wav, CIRCUIT, NORMAL_LOAD_LEVEL, expected).unwrap();
+            let read = library.read_tape(item, NORMAL_LOAD_LEVEL).unwrap();
+            assert_eq!(expected.to_csw(), read.to_csw(), "{name}");
+            let checks = vec![Check { bytes: 400, errors: 0 }; 10];
+            assert_eq!((checks, NORMAL_LOAD_LEVEL), library.check_tape(item, CIRCUIT), "{name}");
+        }
     }
 
     /// Items get a number if their label is taken. They can be renamed, copied, exported and deleted.
@@ -804,13 +900,13 @@ pub(crate) mod tests {
         assert_eq!(disk(0, 1).tracks[0], library.read_disk(&copy).unwrap().tracks[0]);
 
         let path = directory.path().join("exported.d88");
-        library.export(&first, &path, CIRCUIT, NORMAL_LOAD_LEVEL).unwrap();
+        library.export(&first, &path, CIRCUIT, None).unwrap();
         let exported = d88::read(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(disk(0, 3).tracks[0], exported.tracks[0]);
         let tape = Tape::from_cmt(b"tape").unwrap();
         let item = library.add_tape("Tape", &tape).unwrap();
         let path = directory.path().join("exported.t88");
-        library.export(&item, &path, CIRCUIT, NORMAL_LOAD_LEVEL).unwrap();
+        library.export(&item, &path, CIRCUIT, None).unwrap();
         assert_eq!(tape.to_t88(CIRCUIT), std::fs::read(&path).unwrap());
 
         library.delete(&second).unwrap();
@@ -949,7 +1045,7 @@ pub(crate) mod tests {
 
         // The folder of a recording stays if it has another file, but it is no longer a tape.
         let tape = Tape::from_cmt(b"tape").unwrap();
-        let path = file(&directory, "tape.wav", &recording(&tape, 44_100));
+        let path = file(&directory, "tape.wav", &recording(&[&tape]));
         let item = &import(&mut library, &path).unwrap()[0];
         let notes = directory.path().join("library/Tapes/tape/notes.txt");
         std::fs::write(&notes, "").unwrap();
