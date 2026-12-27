@@ -16,7 +16,7 @@
 
 use crate::files;
 use crate::roms::{self, checksum, known_dump, Image, Roms};
-use hacchi::disk::{d88, hfe, imd, scp, track_index, Disk};
+use hacchi::disk::{d88, hfe, imd, scp, track_index, Disk, Id};
 use hacchi::tape::{
     channel_count, Check, InputCircuit, Tape, WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL,
 };
@@ -90,6 +90,34 @@ pub struct Conversion {
     pub images: Images,
     /// Whether a tape is protected from writes. The image of a disk has its own protection.
     is_write_protected: bool,
+    differences: Differences,
+}
+
+/// The sectors of a disk that do not have the same contents as in the file, each with the index of its track.
+type Differences = Vec<(usize, Id)>;
+
+impl Conversion {
+    /// Returns a message for the user on the sectors that do not have the same contents as in the file, if there are
+    /// any. It only counts them if `is_short` is set. The label can have got a number in the library.
+    pub fn warning(&self, label: &str, is_short: bool) -> Option<String> {
+        let tracks: Vec<_> =
+            self.differences.chunk_by(|(track, _), (next, _)| track == next).collect();
+        if tracks.is_empty() {
+            return None;
+        }
+        if is_short {
+            let count = self.differences.len();
+            let text = format!("Sectors of {label} that are not read as in the original image");
+            return Some(format!("{text}: {count}."));
+        }
+        let tracks = tracks.iter().map(|sectors| {
+            let track = sectors[0].0;
+            let numbers: Vec<_> = sectors.iter().map(|(_, id)| id.r.to_string()).collect();
+            format!("track {} side {} ({})", track / 2, track % 2, numbers.join(", "))
+        });
+        let tracks = tracks.collect::<Vec<_>>().join(", ");
+        Some(format!("These sectors of {label} are not read as in the original image: {tracks}."))
+    }
 }
 
 pub struct Library {
@@ -192,7 +220,7 @@ impl Library {
 
     /// Adds a converted disk or tape.
     pub fn import(&mut self, conversion: &Conversion) -> Result<Item, String> {
-        let Conversion { item, images, is_write_protected } = conversion;
+        let Conversion { item, images, is_write_protected, .. } = conversion;
         let item = self.add(item.kind, &item.label, images)?;
         if *is_write_protected {
             self.set_write_protected(&item, true)?;
@@ -516,51 +544,62 @@ pub fn convert(path: &Path, circuit: InputCircuit) -> Result<Vec<Conversion>, St
     let images = files::read(path, |file| match kind {
         Kind::Disk => convert_disks(path, file),
         Kind::Tape if files::has_extension(path, "wav") => {
-            Ok(vec![convert_recording(file, circuit)?])
+            Ok(vec![(convert_recording(file, circuit)?, Vec::new())])
         }
         Kind::Tape => {
             let tape = Tape::from_file(file, circuit).map_err(|error| error.to_string())?;
-            Ok(vec![vec![tape.to_csw()]])
+            Ok(vec![(vec![tape.to_csw()], Vec::new())])
         }
     })?;
     let (name, count) = (file_label(path), images.len());
     let is_write_protected = kind == Kind::Tape && files::is_read_only(path);
-    let conversions = (1..).zip(images).map(|(number, images)| {
+    let conversions = (1..).zip(images).map(|(number, (images, differences))| {
         let label = if count > 1 { disk_label(&name, number) } else { name.clone() };
-        Conversion { item: Item { kind, label }, images, is_write_protected }
+        Conversion { item: Item { kind, label }, images, is_write_protected, differences }
     });
     Ok(conversions.collect())
 }
 
-/// Converts the disks of a file, in the format that its extension gives.
-fn convert_disks(path: &Path, file: &[u8]) -> Result<Vec<Images>, String> {
+/// Converts the disks of a file, in the format that its extension gives. Returns their images, each with the sectors
+/// that are not converted exactly.
+fn convert_disks(path: &Path, file: &[u8]) -> Result<Vec<(Images, Differences)>, String> {
+    // The disks, and the sectors of each track if the format only has these.
     let disks = if files::has_extension(path, "hfe") {
-        vec![hfe::read(file).map_err(|error| error.to_string())?]
+        vec![(hfe::read(file).map_err(|error| error.to_string())?, Vec::new())]
     } else if files::has_extension(path, "imd") {
-        vec![imd::read(file).map_err(|error| error.to_string())?]
+        let read = || Ok((imd::read(file)?, imd::sectors(file)?));
+        vec![read().map_err(|error: imd::Error| error.to_string())?]
     } else if files::has_extension(path, "scp") {
-        vec![scp::read(file).map_err(|error| error.to_string())?]
+        vec![(scp::read(file).map_err(|error| error.to_string())?, Vec::new())]
     } else {
-        let disks = d88::split(file).into_iter().map(d88::read);
-        disks.collect::<Result<_, _>>().map_err(|error| error.to_string())?
+        let disks = d88::split(file).into_iter();
+        let disks = disks.map(|image| Ok((d88::read(image)?, d88::sectors(image)?)));
+        disks.collect::<Result<_, _>>().map_err(|error: d88::Error| error.to_string())?
     };
-    let convert = |mut disk: Disk| {
+    let convert = |(mut disk, mut tracks): (Disk, Vec<_>)| {
         disk.is_write_protected |= files::is_read_only(path);
-        vec![disk_image(disk)]
+        keep_drive_tracks(&mut tracks, disk.is_96_tpi);
+        let image = disk_image(disk);
+        let disk = hfe::read(&image).map_err(|error| error.to_string())?;
+        Ok((vec![image], disk.compare(&tracks)))
     };
-    Ok(disks.into_iter().map(convert).collect())
+    disks.into_iter().map(convert).collect()
 }
 
 /// Returns the image of a disk, with the tracks that the drives find.
 fn disk_image(mut disk: Disk) -> Vec<u8> {
-    // HFE images do not have the number of tracks per inch. The drives only find every second cylinder of a disk with
-    // 96, and an image with more than 44 cylinders is taken for one.
-    if std::mem::take(&mut disk.is_96_tpi) {
-        let mut index = 0..;
-        disk.tracks.retain(|_| index.next().is_some_and(|index| index % 4 < 2));
-    }
-    disk.tracks.truncate(track_index(44, 0));
+    keep_drive_tracks(&mut disk.tracks, std::mem::take(&mut disk.is_96_tpi));
     hfe::write(&disk)
+}
+
+/// Keeps the tracks that the drives find, which only find every second cylinder of a disk with 96 tracks per inch. HFE
+/// images do not have this number, and one with more than 44 cylinders is taken for such a disk.
+fn keep_drive_tracks<T>(tracks: &mut Vec<T>, is_96_tpi: bool) {
+    if is_96_tpi {
+        let mut index = 0..;
+        tracks.retain(|_| index.next().is_some_and(|index| index % 4 < 2));
+    }
+    tracks.truncate(track_index(44, 0));
 }
 
 /// Converts a WAV recording at each load level.
@@ -613,7 +652,7 @@ fn at_levels<T: Send>(function: impl Fn(u8) -> T + Sync) -> Vec<T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use hacchi::disk::{Density, Id, Sector, Track};
+    use hacchi::disk::{Density, Sector, Track};
     use tempfile::{tempdir, TempDir};
 
     const CIRCUIT: InputCircuit = InputCircuit::PC8001;
@@ -773,7 +812,12 @@ pub(crate) mod tests {
         let mut library = library(&directory);
         let conversion = |kind, label: &str, r| {
             let images = vec![disk_image(disk(0, r))];
-            Conversion { item: item(kind, label), images, is_write_protected: false }
+            Conversion {
+                item: item(kind, label),
+                images,
+                is_write_protected: false,
+                differences: Vec::new(),
+            }
         };
         let [new, other, changed] = [1, 2, 3].map(|r| conversion(Kind::Disk, "game", r));
         assert_eq!(None, library.find(&new));
@@ -871,6 +915,37 @@ pub(crate) mod tests {
             let checks = vec![Check { bytes: 400, errors: 0 }; 10];
             assert_eq!((checks, NORMAL_LOAD_LEVEL), library.check_tape(item, CIRCUIT), "{name}");
         }
+    }
+
+    /// The sectors that a converted disk does not have as they are in the image are named.
+    #[test]
+    fn differences() {
+        let directory = tempdir().unwrap();
+        // A D88 image with 5, 8 or 7 sectors of 1024 bytes on tracks 5 and 6. A track has room for 5 of them.
+        let image = |counts: [u8; 2]| {
+            let mut image = d88::write(&Disk::unformatted(80));
+            for (track, count) in (11..).zip(counts) {
+                let offset = image.len() as u32;
+                image[0x20 + track * 4..][..4].copy_from_slice(&offset.to_le_bytes());
+                for r in 1..=count {
+                    image.extend([0, 0, r, 3, count, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+                    image.extend([r; 1024]);
+                }
+            }
+            let size = image.len() as u32;
+            image[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+            image
+        };
+        let warning = |name: &str, counts, is_short| {
+            let conversion = &convert(&file(&directory, name, &image(counts)), CIRCUIT).unwrap()[0];
+            conversion.warning(&conversion.item.label, is_short)
+        };
+        assert_eq!(None, warning("same.d88", [5, 5], false));
+        let expected = "These sectors of other are not read as in the original image: \
+                        track 5 side 1 (6, 7, 8), track 6 side 0 (6, 7).";
+        assert_eq!(Some(expected.into()), warning("other.d88", [8, 7], false));
+        let expected = "Sectors of other that are not read as in the original image: 5.";
+        assert_eq!(Some(expected.into()), warning("other.d88", [8, 7], true));
     }
 
     /// Items get a number if their label is taken. They can be renamed, copied, exported and deleted.

@@ -23,9 +23,9 @@
 //! which FM has half as much data. Disks of double density are at 250 kbit/s in a drive that turns at 300 revolutions
 //! per minute, and at 300 kbit/s in a drive that turns at 360. The track is the same, so both are read, but disks of
 //! high density, at 500 kbit/s, are refused. As in D88 images, positions and gaps are not part of the format, so tracks
-//! are laid out from their sectors (see [`Track::new`]).
+//! are laid out from their sectors (see [`super::Track::new`]).
 
-use super::{track_index, Density, Disk, Id, Sector, Track};
+use super::{track_index, Density, Disk, Id, Sector};
 
 /// The character that ends the header.
 const END_OF_HEADER: u8 = 0x1A;
@@ -90,13 +90,20 @@ impl Reader<'_> {
 
 /// Reads an image.
 pub fn read(image: &[u8]) -> Result<Disk, Error> {
+    let mut disk = Disk::from_sectors(&sectors(image)?);
+    disk.find_track_pitch();
+    Ok(disk)
+}
+
+/// Returns the sectors of each track of an image.
+pub fn sectors(image: &[u8]) -> Result<Vec<Vec<Sector>>, Error> {
     if !image.starts_with(b"IMD ") {
         return Err(Error::Header);
     }
     let header = image.iter().position(|&byte| byte == END_OF_HEADER).ok_or(Error::Header)?;
     let mut reader = Reader { image, position: header + 1 };
 
-    let mut disk = Disk::unformatted(0);
+    let mut tracks = Vec::new();
     while reader.position < image.len() {
         let [mode, cylinder, head, count, size] = reader.bytes(5)?.try_into().expect("5 bytes");
         // With its full analysis, ImageDisk writes a record in mode 0 without sectors for a track on which it finds no
@@ -155,11 +162,10 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
         }
 
         let index = track_index(cylinder, head);
-        if index >= disk.tracks.len() {
-            disk.tracks.resize(index + 1, None);
+        if index >= tracks.len() {
+            tracks.resize(index + 1, Vec::new());
         }
-        disk.tracks[index] = Some(Track::new(density, &sectors));
+        tracks[index] = sectors;
     }
-    disk.find_track_pitch();
-    Ok(disk)
+    Ok(tracks)
 }

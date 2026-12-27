@@ -154,22 +154,24 @@ fn track_sectors(image: &[u8]) -> Result<Vec<Vec<&[u8]>>, Error> {
     offsets.into_iter().map(sectors).collect()
 }
 
+/// Returns the sectors of each track of the first disk of an image, except for those without an ID field.
+pub fn sectors(image: &[u8]) -> Result<Vec<Vec<Sector>>, Error> {
+    let (image, _) = split_first(image)?;
+    let has_id = |sector: &&[u8]| sector[8] != status::NO_ID;
+    let read = |track: Vec<&[u8]>| track.into_iter().filter(has_id).map(read_sector).collect();
+    Ok(track_sectors(image)?.into_iter().map(read).collect())
+}
+
 /// Reads the first disk of an image.
 pub fn read(image: &[u8]) -> Result<Disk, Error> {
-    let (image, _) = split_first(image)?;
-    let tracks = track_sectors(image)?;
+    let tracks = sectors(image)?;
     let disk_type = image[0x1B];
     if !matches!(disk_type, 0x00 | 0x10) {
         return Err(Error::DiskType(disk_type));
     }
-    let mut disk = Disk::unformatted(tracks.len());
+    let mut disk = Disk::from_sectors(&tracks);
     disk.is_96_tpi = disk_type == 0x10;
     disk.is_write_protected = image[0x1A] != 0;
-    for (track, sectors) in disk.tracks.iter_mut().zip(tracks) {
-        let sectors = sectors.into_iter().filter(|sector| sector[8] != status::NO_ID);
-        let sectors: Vec<Sector> = sectors.map(read_sector).collect();
-        *track = sectors.first().map(|first| Track::new(first.density, &sectors));
-    }
     Ok(disk)
 }
 

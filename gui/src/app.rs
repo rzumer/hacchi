@@ -216,8 +216,10 @@ struct Import {
     items: Vec<(Item, Option<Conversion>)>,
     /// The secondary window that the files were given to, if it was not the main one.
     window: Option<SecondaryWindow>,
-    /// What could not be imported, which the user is told once all files are done.
+    /// What the user is told once all files are done: what could not be imported, and what is not exactly as in its
+    /// file.
     errors: Vec<String>,
+    warnings: Vec<String>,
     /// Where the disks are inserted, while the first tape goes in the cassette recorder. If there is none, everything
     /// stays in the library.
     destination: Option<Destination>,
@@ -229,6 +231,14 @@ impl Import {
         self.files.is_empty()
             && self.current.is_none()
             && self.items.iter().any(|(_, conversion)| conversion.is_some())
+    }
+
+    /// Adds a converted disk or tape to the library. Returns its item, if it could be added.
+    fn add(&mut self, conversion: &Conversion, library: &mut Library) -> Option<Item> {
+        let result = library.import(conversion);
+        let item = result.map_err(|error| self.errors.push(error)).ok()?;
+        self.warnings.extend(conversion.warning(&item.label, self.count > 1));
+        Some(item)
     }
 }
 
@@ -478,14 +488,12 @@ impl App {
                 Vec::new()
             });
             for conversion in conversions {
-                if let Some((known, is_same)) = library.find(&conversion) {
-                    import.items.push((known, (!is_same).then_some(conversion)));
-                    continue;
-                }
-                match library.import(&conversion) {
-                    Ok(item) => import.items.push((item, None)),
-                    Err(error) => import.errors.push(error),
-                }
+                let item = if let Some((known, is_same)) = library.find(&conversion) {
+                    Some((known, (!is_same).then_some(conversion)))
+                } else {
+                    import.add(&conversion, library).map(|item| (item, None))
+                };
+                import.items.extend(item);
             }
         }
         if import.current.is_some() || !import.files.is_empty() || import.has_question() {
@@ -497,9 +505,9 @@ impl App {
         }
     }
 
-    /// Inserts what was imported, if it has to be, and tells the user what could not be imported.
+    /// Inserts what was imported, if it has to be, and tells the user what could not be imported, or not exactly.
     fn finish_import(&mut self, import: Import) {
-        self.emulator.errors.extend(import.errors);
+        self.emulator.errors.extend(import.errors.into_iter().chain(import.warnings));
         // Several files can have the same disk.
         let mut items = Vec::new();
         for (item, _) in import.items {
@@ -541,7 +549,8 @@ impl App {
     /// Leaves out what is not imported yet of the current files. The user is still told what could not be.
     fn stop_import(&mut self) {
         if let Some(import) = self.imports.pop_front() {
-            self.run_in(import.window, |app| app.emulator.errors.extend(import.errors));
+            let messages = [import.errors, import.warnings].concat();
+            self.run_in(import.window, |app| app.emulator.errors.extend(messages));
         }
     }
 
@@ -1686,11 +1695,13 @@ impl App {
             return;
         };
         let Some(import) = self.imports.front_mut() else { return };
-        import.items.retain_mut(|(item, conversion)| {
-            let Some(conversion) = conversion.take().filter(|_| is_new) else { return true };
-            let result = self.emulator.library.import(&conversion);
-            result.map(|new| *item = new).map_err(|error| import.errors.push(error)).is_ok()
-        });
+        for (item, conversion) in std::mem::take(&mut import.items) {
+            let item = match conversion.filter(|_| is_new) {
+                Some(conversion) => import.add(&conversion, &mut self.emulator.library),
+                None => Some(item),
+            };
+            import.items.extend(item.map(|item| (item, None)));
+        }
     }
 
     /// Shows the errors in front of the contents of a window, with the choice to discard the changes that are not saved

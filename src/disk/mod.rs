@@ -107,6 +107,27 @@ impl Disk {
         Self { tracks: vec![None; tracks], is_96_tpi: false, is_write_protected: false }
     }
 
+    /// Lays out a disk of 48 tracks per inch from the sectors of each track. One without sectors is unformatted.
+    fn from_sectors(tracks: &[Vec<Sector>]) -> Self {
+        let track =
+            |sectors: &Vec<Sector>| sectors.first().map(|first| Track::new(first.density, sectors));
+        Self { tracks: tracks.iter().map(track).collect(), ..Self::unformatted(0) }
+    }
+
+    /// Compares the disk with the sectors of the image that it was read from. Returns those that a program cannot get
+    /// from it, or gets with other data, with the index of their track. This happens if the sectors of a track
+    /// contradict each other or do not fit on it.
+    pub fn compare(&self, tracks: &[Vec<Sector>]) -> Vec<(usize, Id)> {
+        let mut differences = Vec::new();
+        for (index, sectors) in tracks.iter().enumerate() {
+            let track = self.tracks.get(index).and_then(Option::as_ref);
+            let read = track.map(Track::sectors).unwrap_or_default();
+            let is_lost = |sector: &&Sector| !read.iter().any(|read| read.is_same(sector));
+            differences.extend(sectors.iter().filter(is_lost).map(|sector| (index, sector.id)));
+        }
+        differences
+    }
+
     /// Finds the number of tracks per inch from the tracks, as most formats of images do not give it. Disks with 48
     /// have 40 cylinders, and their images up to 43. If a track beyond cylinder 43 is formatted, a drive with 96 is
     /// taken to have read the disk. It also finds the cylinders of a disk with 48, at every second step.
@@ -142,6 +163,24 @@ pub struct Sector {
     /// size code calls for: a controller reads as many bytes as the size code of its command calls for, whatever comes
     /// next on the track.
     pub data: Option<(Vec<u8>, bool)>,
+}
+
+impl Sector {
+    /// Returns whether a controller reads the sector as it is in an image, whose data can have another length. An image
+    /// does not always have the data of a sector whose ID field has an error, nor the CRC error of one that goes on
+    /// over the next ones.
+    fn is_same(&self, image: &Self) -> bool {
+        let is_same_data = match (&self.data, &image.data) {
+            (Some((bytes, _)), Some((image_bytes, _))) => {
+                bytes.iter().zip(image_bytes).all(|(byte, image_byte)| byte == image_byte)
+                    && self.is_deleted == image.is_deleted
+            }
+            (Some(_), None) => image.has_id_error,
+            (data, _) => data == &image.data,
+        };
+        let fields = |sector: &Self| (sector.id, sector.density, sector.has_id_error);
+        fields(self) == fields(image) && is_same_data
+    }
 }
 
 /// Computes the CRC of the bytes of a field, with its address mark, with the generator polynomial x^16 + x^12 + x^5 + 1
