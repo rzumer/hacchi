@@ -20,8 +20,8 @@ use crate::settings::{self, Settings, SettingsDraft};
 use egui::collapsing_header::CollapsingState;
 use egui::epaint::{ImageDelta, TextureAtlas};
 use egui::{
-    vec2, Color32, ColorImage, Context, Event, Key, Rect, TextureHandle, TextureId, TextureOptions,
-    Ui, Vec2, ViewportCommand, ViewportId,
+    vec2, Color32, ColorImage, Context, Event, Key, Pos2, Rect, TextureHandle, TextureId,
+    TextureOptions, Ui, Vec2, ViewportCommand, ViewportId,
 };
 use egui_wgpu::RenderState;
 use gilrs::Button;
@@ -1375,9 +1375,9 @@ impl App {
         let modified = if cassette.has_changes() { " *" } else { "" };
         let name = egui::RichText::new(format!("{}{modified}", cassette.name())).strong();
         ui.add(egui::Label::new(name).truncate());
-        // The tape only moves while the machine lets the motor run. The N-BASIC of the PC-8001 does so from the start
-        // until its first cassette command ends, and then during each command. The BASICs of the PC-8001mkII leave the
-        // motor off when they start.
+        // The tape is only played or recorded while the machine lets the motor run. The N-BASIC of the PC-8001 does so
+        // from the start until its first cassette command ends, and then during each command. The BASICs of the
+        // PC-8001mkII leave the motor off when they start.
         let machine = self.emulator.machine.as_ref();
         let is_motor_on = machine.is_some_and(|machine| machine.pc8001.is_tape_motor_on());
         let show_motor = |ui: &mut Ui| ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
@@ -1408,23 +1408,38 @@ impl App {
         let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
         let show_counter =
             |ui: &mut Ui| ui.monospace(format!("{} / {}", time(position), time(duration)));
-        let show_buttons = |ui: &mut Ui| {
+        let show_keys = |ui: &mut Ui| {
             let is_protected = emulator.cassette.is_write_protected;
             let recorder = &mut emulator.cassette.recorder;
-            if ui.button("Rewind").clicked() {
-                recorder.rewind();
-            }
-            for (mode, label) in
-                [(Mode::Play, "Play"), (Mode::Record, "Record"), (Mode::Stop, "Stop")]
-            {
-                let button = egui::Button::new(label).selected(recorder.mode() == mode);
-                let is_enabled = mode != Mode::Record || !is_protected;
-                if ui.add_enabled(is_enabled, button).clicked() {
-                    recorder.set_mode(mode);
+            let (mode, is_paused) = (recorder.mode(), recorder.is_paused);
+            // The order is that of the keys of NEC's PC-6081, PC-6082 and PC-DR311. Play is also pressed to record.
+            for (key, name, is_pressed) in [
+                (Some(Mode::Record), "Record", mode == Mode::Record),
+                (Some(Mode::Play), "Play", matches!(mode, Mode::Play | Mode::Record)),
+                (Some(Mode::Rewind), "Rewind", mode == Mode::Rewind),
+                (Some(Mode::FastForward), "Fast-forward", mode == Mode::FastForward),
+                (Some(Mode::Stop), "Stop", mode == Mode::Stop),
+                (None, "Pause", is_paused),
+            ] {
+                // A lever blocks the record key if it finds no tab on the cassette. The other keys can always be
+                // pressed (CCR-81 Owner's Manual, pp. 9 and 10).
+                let is_blocked = key == Some(Mode::Record) && is_protected;
+                let symbol = egui::Atom::paint(vec2(14.0, 10.0), move |ui, args| {
+                    let (center, color) = (args.rect.center(), args.fallback_text_color);
+                    paint_recorder_symbol(ui.painter(), center, color, key);
+                });
+                let button = egui::Button::new(symbol).selected(is_pressed);
+                let button = ui.add_enabled(!is_blocked || is_pressed, button);
+                if button.accessible_name(name).clicked() {
+                    match key {
+                        Some(mode) if !is_pressed => recorder.set_mode(mode),
+                        Some(_) => {}
+                        None => recorder.is_paused = !is_paused,
+                    }
                 }
             }
         };
-        egui::Sides::new().show(ui, show_buttons, show_counter);
+        egui::Sides::new().show(ui, show_keys, show_counter);
 
         let is_adjustable = emulator.cassette.is_load_level_adjustable(&emulator.library);
         let check = emulator.cassette.check();
@@ -2161,6 +2176,39 @@ fn show_drive_lamp(ui: &mut Ui, drive: usize, level: f32) {
     });
 }
 
+/// Draws the symbol of a key of the cassette recorder, which is Pause if it has no mode. The fonts lack these symbols,
+/// or have them in different sizes.
+fn paint_recorder_symbol(painter: &egui::Painter, center: Pos2, color: Color32, key: Option<Mode>) {
+    let triangle = |base: f32, tip: f32| {
+        let points = [vec2(base, -5.0), vec2(tip, 0.0), vec2(base, 5.0)];
+        let points = points.map(|point| center + point).to_vec();
+        painter.add(egui::Shape::convex_polygon(points, color, egui::Stroke::NONE));
+    };
+    let bar = |left: f32, right: f32| {
+        let area = Rect::from_min_max(center + vec2(left, -5.0), center + vec2(right, 5.0));
+        painter.rect_filled(area, 0.0, color);
+    };
+    match key {
+        Some(Mode::Record) => {
+            painter.circle_filled(center, 5.0, color);
+        }
+        Some(Mode::Play) => triangle(-4.0, 5.0),
+        Some(Mode::Rewind) => {
+            triangle(0.0, -7.0);
+            triangle(7.0, 0.0);
+        }
+        Some(Mode::FastForward) => {
+            triangle(-7.0, 0.0);
+            triangle(0.0, 7.0);
+        }
+        Some(Mode::Stop) => bar(-5.0, 5.0),
+        None => {
+            bar(-5.0, -2.0);
+            bar(2.0, 5.0);
+        }
+    }
+}
+
 /// Shows a list to choose a value from, by the name of each one.
 fn show_choice<T: Copy + PartialEq>(
     ui: &mut Ui,
@@ -2227,7 +2275,7 @@ mod tests {
     use crate::keyboard::Position;
     use crate::library::tests::add_tape;
     use crate::roms::tests::{add, image, remove};
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
     use hacchi::pc8001::Mk2SrConfiguration;
     use hacchi::pcg::Voices;
@@ -3183,7 +3231,7 @@ mod tests {
         window.get_by_label("Blank tape");
         click(&mut window, "Record");
         assert_eq!(Mode::Record, window.state().emulator.cassette.recorder.mode());
-        click(&mut window, "Rewind");
+        click(&mut window, "Stop");
         assert_eq!(Mode::Stop, window.state().emulator.cassette.recorder.mode());
 
         click(&mut window, "Keyboard");
@@ -3536,6 +3584,50 @@ mod tests {
         open_files(&mut window, [], None);
         assert_eq!("1", tape_name(&window));
         assert_eq!(6, labels(&window, ItemKind::Tape).len());
+    }
+
+    /// The keys of the cassette recorder stay down until another one is pressed or the tape ends, except for Pause,
+    /// which is independent.
+    #[test]
+    fn recorder_keys() {
+        use hacchi::tape::Tape;
+
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
+        // It has 10 minutes.
+        let tape = Tape::from_intervals(vec![u64::from(Tape::RATE) / 50; 10 * 60 * 50]);
+        let tape = add_tape(&mut window.state_mut().emulator.library, "tape", &tape);
+        window.state_mut().insert_items(vec![(tape, Medium::Tape)]);
+        window.run_steps(5);
+        // Whether each key can be pressed.
+        let enabled = |window: &Harness<App>| {
+            ["Record", "Play", "Rewind", "Fast-forward", "Stop", "Pause"]
+                .map(|name| !window.get_by_label(name).accesskit_node().is_disabled())
+        };
+        assert_eq!([true; 6], enabled(&window));
+
+        let press = |window: &mut Harness<App>, name| {
+            click(window, name);
+            let recorder = &window.state().emulator.cassette.recorder;
+            (recorder.mode(), recorder.is_paused)
+        };
+        assert_eq!((Mode::Stop, true), press(&mut window, "Pause"));
+        assert_eq!((Mode::Record, true), press(&mut window, "Record"));
+        // Play is down along with Record.
+        assert_eq!((Mode::Record, true), press(&mut window, "Play"));
+        assert_eq!((Mode::FastForward, true), press(&mut window, "Fast-forward"));
+        assert_eq!((Mode::FastForward, false), press(&mut window, "Pause"));
+
+        let recorder = &mut window.state_mut().emulator.cassette.recorder;
+        recorder.advance(60 * u64::from(Tape::RATE), false, false);
+        window.run_steps(5);
+        assert_eq!(Mode::Stop, window.state().emulator.cassette.recorder.mode());
+        assert_eq!((Mode::Rewind, false), press(&mut window, "Rewind"));
+        assert_eq!((Mode::Stop, false), press(&mut window, "Stop"));
+
+        // The record key is blocked if the tape has no tab.
+        window.state_mut().emulator.cassette.is_write_protected = true;
+        window.run_steps(5);
+        assert_eq!([false, true, true, true, true, true], enabled(&window));
     }
 
     /// The library window lists the disks or the tapes, where they are inserted, renamed, copied and deleted.
