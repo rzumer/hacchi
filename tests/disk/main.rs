@@ -107,8 +107,8 @@ fn crc_check_value() {
     assert_eq!(0x29B1, crc(*b"123456789"));
 }
 
-/// The 16 sectors of 256 bytes of a track take 5904 bytes with the gaps of the PC-8031-2W. They follow 146 bytes, which
-/// leaves 200 bytes of Gap 4b in a revolution of 6250 bytes.
+/// The 16 sectors of 256 bytes of a track take 5952 bytes. They follow 146 bytes, which leaves 152 bytes of Gap 4b in a
+/// revolution of 6250 bytes.
 #[test]
 fn track_layout() {
     let sectors = sectors(3, 1);
@@ -122,7 +122,7 @@ fn track_layout() {
     assert_eq!(0xFC, bytes[95].value);
     assert_eq!(TrackByte { value: 0xA1, is_mark: true }, bytes[158]);
     assert_eq!(0xFE, bytes[161].value);
-    assert!(bytes[6050..].iter().all(|byte| byte.value == 0x4E));
+    assert!(bytes[6098 - 54..].iter().all(|byte| byte.value == 0x4E));
 }
 
 #[test]
@@ -267,17 +267,16 @@ fn repeated_sectors() {
     assert_eq!(sectors, Track::new(Density::Mfm, &all).sectors());
 }
 
-/// The gap after a sector is the one that NEC gives for its size (1984 Microcomputer Catalog, p. 6-11), and that of the
-/// firmware of the PC-8031-2W after 256 bytes in MFM. The sectors share the room that is left if there is less.
+/// The gap after a sector is that of most recorded disks in MFM, and the one that NEC gives for its size in FM (1984
+/// Microcomputer Catalog, p. 6-11). The sectors share the room that is left if there is less.
 #[test]
 fn sector_gaps() {
     // Without its data and its gap, a sector takes 62 bytes in MFM and 33 in FM. The start of the track and 18 sectors
     // of 256 bytes leave 380 bytes.
     for (density, count, n, distance) in [
-        (Density::Mfm, 16, 1, 62 + 256 + 51),
+        (Density::Mfm, 16, 1, 62 + 256 + 54),
         (Density::Mfm, 18, 1, 62 + 256 + 21),
-        (Density::Mfm, 8, 2, 62 + 512 + 80),
-        (Density::Mfm, 4, 3, 62 + 1024 + 240),
+        (Density::Mfm, 9, 2, 62 + 512 + 84),
         (Density::Mfm, 5, 3, 62 + 1024 + 116),
         (Density::Fm, 16, 0, 33 + 128 + 25),
         (Density::Fm, 8, 1, 33 + 256 + 48),
@@ -400,7 +399,7 @@ fn ambiguous_clock_bits() {
     image[1].id = Id { c: 0, h: 0, r: 0xF5, n: 2 };
     image[1].data = Some((vec![0xE5; 512], false));
     let track = Track::new(Density::Mfm, &image);
-    assert_eq!(vec![(62 + 1024 + 240) * 16], id_distances(&track));
+    assert_eq!(vec![(62 + 1024 + 116) * 16], id_distances(&track));
     assert_eq!(image, track.sectors());
 }
 
@@ -502,7 +501,7 @@ fn data_address_mark_at_end_of_outer_sector() {
     }
 }
 
-/// Returns a track of 16 sectors, 369 bytes apart. From the third one on, there is one with the record number 3 and the
+/// Returns a track of 16 sectors, 372 bytes apart. From the third one on, there is one with the record number 3 and the
 /// given size code for each of the given bytes, which fills its first 256 bytes. The rest of its data lies over the
 /// next sectors.
 fn track_with_repeated_sector(n: u8, fillers: &[u8]) -> Track {
@@ -598,7 +597,7 @@ fn id_field_in_ordinary_data() {
         sectors[sector].data.as_mut().unwrap().0[100..148].copy_from_slice(&field.concat());
         let track = Track::new(Density::Mfm, &sectors);
         assert_eq!(sectors, track.sectors());
-        assert_eq!(vec![369 * 16; 15], id_distances(&track));
+        assert_eq!(vec![372 * 16; 15], id_distances(&track));
     }
 }
 
@@ -1350,8 +1349,8 @@ fn scp_weak_cells() {
     sectors[0].id.n = 3;
     sectors[2].data.as_mut().unwrap().1 = true;
     let track = Track::new(Density::Mfm, &sectors);
-    // A sector takes 369 bytes from its sync bytes, and the first one follows 146 bytes.
-    let data = |sector: usize| (146 + (sector - 1) * 369 + 60) * 16;
+    // A sector takes 372 bytes from its sync bytes, and the first one follows 146 bytes.
+    let data = |sector: usize| (146 + (sector - 1) * 372 + 60) * 16;
     let noise = data(3) + 100 * 16..data(3) + 140 * 16;
     let revolutions = [0, 1, 2].map(|seed: usize| {
         let mut cells = track.cells();
