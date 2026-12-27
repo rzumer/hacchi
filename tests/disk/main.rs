@@ -533,22 +533,6 @@ fn copies_of_repeated_sector() {
         let read = track.sectors();
         assert_eq!(sectors[..3], read[..3]);
         assert_eq!(sectors[end..], read[end..]);
-
-        // Each sector of the track can be written and saved.
-        let records = image.iter().map(|sector| {
-            let Id { c, h, r, n } = sector.id;
-            ([c, h, r, n], 0x00, sector.data.as_ref().unwrap().0.clone())
-        });
-        let image = d88_image(&records.collect::<Vec<_>>());
-        let mut disk = d88::read(&image).unwrap();
-        for id in id_marks(&track) {
-            let mut track = track.clone();
-            write_field(&mut track, id + 32 * 16, 0xFB, &[0xE5; 256]);
-            disk.tracks[0] = Some(track);
-            let saved = d88::read(&d88::update(&image, &disk).unwrap()).unwrap();
-            let [written, saved] = [&disk, &saved].map(|disk| disk.track(0, 0).unwrap().sectors());
-            assert_eq!(written, saved);
-        }
     }
 }
 
@@ -747,6 +731,10 @@ fn d88_sector_headers() {
         image[688 + (16 + 128) + 7] = 0x01;
         image[688 + (16 + 128) + 8] = 0x00;
         assert_eq!(Ok(disk), d88::read(&image));
+        // A sector whose ID field was not found is left out.
+        image[688 + 8] = 0xE0;
+        let sectors = d88::read(&image).unwrap().track(0, 0).unwrap().sectors();
+        assert_eq!([2, 3, 4, 5, 6], *sectors.iter().map(|sector| sector.id.r).collect::<Vec<_>>());
     }
 }
 
@@ -791,101 +779,6 @@ fn d88_files_with_several_disks() {
     assert_eq!(vec![&[0xFF; 20]], d88::split(&[0xFF; 20]));
 }
 
-/// A track that was formatted again is replaced. The name of the disk, the other tracks and a second disk image in the
-/// same file stay as they are.
-#[test]
-fn d88_update() {
-    let mut disk = Disk::unformatted(84);
-    for head in 0..2 {
-        disk.tracks[usize::from(head)] = Some(Track::new(Density::Mfm, &sectors(0, head)));
-    }
-    let mut image = d88::write(&disk);
-    image[..4].copy_from_slice(b"NAME");
-    let track_length = 16 * (16 + 256);
-    let second = 688 + track_length;
-    // A reserved byte in the header of a sector.
-    image[second + 9] = 0x77;
-    let other = d88::write(&Disk::unformatted(84));
-    image.extend(&other);
-    assert_eq!(Ok(image.clone()), d88::update(&image, &disk));
-
-    // The first track loses a sector.
-    disk.tracks[0] = Some(Track::new(Density::Mfm, &sectors(0, 0)[..15]));
-    let updated = d88::update(&image, &disk).unwrap();
-    let second_updated = second - (16 + 256);
-    assert_eq!(b"NAME", &updated[..4]);
-    assert_eq!(&image[second..], &updated[second_updated..]);
-    assert_eq!(disk.tracks, d88::read(&updated).unwrap().tracks[..84]);
-}
-
-/// A write to a sector does not change the other ones in a D88 image, even if they are not on the track of the disk, or
-/// if their headers have something that is not read.
-#[test]
-fn d88_update_sector() {
-    // The first sector has no ID field. The data of sector 17 is shorter than N calls for. The last two do not fit.
-    let mut sectors = vec![([0, 0, 0, 1], 0xE0, vec![0; 256])];
-    sectors.extend((1..=16).map(|r| ([0, 0, r, 1], 0x00, vec![r; 256])));
-    sectors.push(([0, 0, 17, 5], 0xB0, vec![17; 256]));
-    sectors.extend([18, 19].map(|r| ([0, 0, r, 3], 0x00, vec![r; 1024])));
-    let mut image = d88_image(&sectors);
-    let offset = |sector: usize| 688 + sector * (16 + 256);
-    // A status that does not describe the disk, and a reserved byte.
-    image[offset(2) + 8..][..2].copy_from_slice(&[0xC0, 0x77]);
-
-    let mut disk = d88::read(&image).unwrap();
-    assert_eq!(17, disk.track(0, 0).unwrap().sectors().len());
-    assert_eq!(Ok(&image), d88::update(&image, &disk).as_ref());
-
-    // The data field follows the ID field and 22 bytes, and the controller is 3 cells late.
-    let mut expected = image.clone();
-    let track = disk.tracks[0].as_mut().unwrap();
-    let ids = id_marks(track);
-    for sector in [1, 16] {
-        write_field(track, ids[sector - 1] + 32 * 16 + 3, 0xFB, &[0xE5; 256]);
-        expected[offset(sector) + 16..][..256].fill(0xE5);
-    }
-    // The disk can be saved again to the new image.
-    for image in [&image, &expected] {
-        assert_eq!(Ok(&expected), d88::update(image, &disk).as_ref());
-    }
-}
-
-/// A write to a sector also changes the data of the sectors that contain it, where the image keeps the rest of their
-/// records, and the disk is the same when the new image is read.
-#[test]
-fn d88_update_overlapping_sectors() {
-    for shift in 0..16 {
-        let mut disk = Disk::unformatted(84);
-        disk.tracks[0] = Some(overlapping_track(shift));
-        let mut image = d88::write(&disk);
-        // The sizes of sectors 1, 2, 6, 7, 3, 4 and 5. Sector 2 has no CRC error in the image, and a reserved byte.
-        let records = |image: &[u8]| {
-            let mut records = &image[688..];
-            [1024, 1024, 256, 256, 1024, 1024, 1024].map(|size| {
-                let (record, rest) = records.split_at(16 + size);
-                records = rest;
-                record.to_vec()
-            })
-        };
-        image[688 + 16 + 1024 + 8..][..2].copy_from_slice(&[0x00, 0x77]);
-
-        // Sector 7, whose data field the controller writes 22 bytes after its ID field.
-        let mut disk = d88::read(&image).unwrap();
-        let track = disk.tracks[0].as_mut().unwrap();
-        let id = id_marks(track)[3];
-        write_field(track, id + 32 * 16 + 1, 0xFB, &[0xE5; 256]);
-        let updated = d88::update(&image, &disk).unwrap();
-        let read = d88::read(&updated).unwrap();
-        assert_eq!(disk.track(0, 0).unwrap().sectors(), read.track(0, 0).unwrap().sectors());
-        let (old, new) = (records(&image), records(&updated));
-        let are_same = old.iter().zip(&new).map(|(old, new)| old == new).collect::<Vec<_>>();
-        assert_eq!(vec![true, false, false, false, true, true, true], are_same);
-        assert_eq!(old[1][..16], new[1][..16]);
-        assert_eq!([0xE5; 256], new[3][16..]);
-        assert_eq!(Ok(&updated), d88::update(&updated, &disk).as_ref());
-    }
-}
-
 /// Some images have 160 tracks rather than 164, and a header that is 16 bytes shorter.
 #[test]
 fn d88_short_header() {
@@ -898,9 +791,8 @@ fn d88_short_header() {
     short_image[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
     short_image[0x20..0x24].copy_from_slice(&672u32.to_le_bytes());
 
-    let disk = d88::read(&short_image).unwrap();
-    assert_eq!(d88::read(&image).unwrap().tracks[..160], disk.tracks);
-    assert_eq!(Ok(image), d88::update(&short_image, &disk));
+    let tracks = d88::read(&short_image).unwrap().tracks;
+    assert_eq!(d88::read(&image).unwrap().tracks[..160], tracks);
 }
 
 /// D88 images give the type of the disk, whose tracks are 96 per inch for 2DD. A 2D disk can have a few more cylinders
@@ -1435,20 +1327,18 @@ fn hfe_index_hole() {
     }
 }
 
-/// Images at 125 kbit/s have cells of 4 µs, and the changes to a disk are not written to them.
+/// Images at 125 kbit/s have cells of 4 µs.
 #[test]
 fn hfe_single_density() {
     let fm = Track::new(Density::Fm, &fm_sectors(0, 0));
     let bits: Vec<bool> = cells(&fm).chunks(2).map(|cells| cells[1]).collect();
     let mut image = hfe_image(&[[bits.clone(), bits]]);
     image[0x0C] = 125;
-    let disk = hfe::read(&image).unwrap();
-    assert_eq!(vec![Some(fm); 2], disk.tracks);
-    assert_eq!(Err(hfe::Error::Version(1)), hfe::update(&image, &disk));
+    assert_eq!(vec![Some(fm); 2], hfe::read(&image).unwrap().tracks);
 }
 
 /// Images in version 3 have commands between the cells, among them one where the index pulse starts, which can be
-/// anywhere. The changes to a disk are not written to them.
+/// anywhere.
 #[test]
 fn hfe_version_3() {
     let mfm = Track::new(Density::Mfm, &sectors(0, 0));
@@ -1491,7 +1381,6 @@ fn hfe_version_3() {
     (47_997..48_013).for_each(|position| mfm.set_weak(position));
     assert_eq!(Some(&mfm), disk.track(0, 0));
     assert_eq!(fm_sectors(0, 1), disk.track(0, 1).unwrap().sectors());
-    assert_eq!(Err(hfe::Error::Version(3)), hfe::update(&image, &disk));
 }
 
 /// Images that are not HFE, that are in another version of the format, that are cut short, or that are of high density
@@ -1506,7 +1395,7 @@ fn hfe_errors() {
         hfe::read(&image)
     };
     assert_eq!(Err(hfe::Error::Header), hfe::read(b"D88"));
-    assert_eq!(Err(hfe::Error::Version(2)), changed(8, &[1]));
+    assert_eq!(Err(hfe::Error::Version), changed(8, &[1]));
     assert_eq!(Err(hfe::Error::Header), changed(8, &[2]));
     assert_eq!(Err(hfe::Error::BitRate(500)), changed(0x0C, &500u16.to_le_bytes()));
     // The header, the track list or a track ends too early, or a track is after the end.
@@ -1549,7 +1438,7 @@ fn hfe_round_trip() {
     disk.tracks[5] = Some(resized(track, 6229));
     disk.is_write_protected = true;
     let image = hfe::write(&disk);
-    assert_eq!(Some(3), hfe::version(&image));
+    assert_eq!(b"HXCHFEV3", &image[..8]);
     assert_eq!(Ok(&disk), hfe::read(&image).as_ref());
 
     // 40 cylinders at 250 kbit/s, in MFM apart from side 1 of cylinder 0.
@@ -1607,9 +1496,6 @@ fn hfe_weak_cells() {
     let command = sides[0].windows(6).position(|bytes| bytes == [0xF3, 4, 0x0F, 0xF3, 4, 0x04]);
     assert_eq!(Some(3 + 500), command);
     assert_eq!([0xF0; 5], sides[1][3 + 501..][..5]);
-
-    // An image in version 1 cannot have them.
-    assert_eq!(Err(hfe::Error::Version(1)), hfe::update(&hfe_image(&[]), &disk));
 }
 
 /// The tracks keep their lengths in an HFE image, even if they do not have whole bytes, so that a sector can go past
@@ -1637,66 +1523,4 @@ fn hfe_track_lengths() {
     let image = hfe::write(&disk);
     assert_eq!(Ok(&disk), hfe::read(&image).as_ref());
     assert_eq!(image, hfe::write(&hfe::read(&image).unwrap()));
-}
-
-/// The sides of a cylinder have the same length in version 1 of HFE images, so the gap of the shorter one goes on.
-#[test]
-fn hfe_unequal_sides() {
-    let mut disk = Disk::unformatted(80);
-    let tracks = [0, 1].map(|head| Some(Track::new(Density::Mfm, &sectors(0, head))));
-    disk.tracks[0].clone_from(&tracks[0]);
-    disk.tracks[1] = tracks[1].clone().map(|track| resized(track, 6200));
-    let image = hfe::update(&hfe_image(&[]), &disk).unwrap();
-    assert_eq!(tracks, hfe::read(&image).unwrap().tracks[..2]);
-    assert_eq!(Ok(&image), hfe::update(&image, &disk).as_ref());
-}
-
-/// Only the tracks that changed are replaced in an HFE image in version 1. The other fields of its header and the other
-/// tracks stay as they are, including what is not decoded.
-#[test]
-fn hfe_update() {
-    let track = |cylinder, head| Track::new(Density::Mfm, &sectors(cylinder, head));
-    // A cell more than whole bytes, after the first sector, and a cell without a transition in the last gap.
-    let mut shifted = cells(&track(0, 0));
-    shifted.insert(8000, false);
-    shifted.truncate(100_000);
-    shifted[99_000] = false;
-    let sides = |cylinder| [0, 1].map(|head| cells(&track(cylinder, head)));
-    let mut image = hfe_image(&[[shifted, cells(&track(0, 1))], sides(1), sides(2)]);
-    image[0x10] = 0x00;
-    let original = hfe::read(&image).unwrap();
-    assert_eq!(Ok(&image), hfe::update(&image, &original).as_ref());
-
-    // Side 1 of cylinder 0 changes, in place.
-    let mut disk = original.clone();
-    let mut changed = sectors(0, 1);
-    changed[5].data.as_mut().unwrap().0.fill(0xE5);
-    disk.tracks[1] = Some(Track::new(Density::Mfm, &changed));
-    let updated = hfe::update(&image, &disk).unwrap();
-    assert_eq!(Ok(&disk), hfe::read(&updated).as_ref());
-    assert_eq!(image.len(), updated.len());
-    let end = 0x400 + 25000_usize.next_multiple_of(512);
-    assert_eq!(image[..0x400], updated[..0x400]);
-    assert_eq!(image[end..], updated[end..]);
-    // Side 0 has the first half of each block, up to its length.
-    let side_0 = |image: &[u8]| {
-        let blocks = image[0x400..end].chunks(256).step_by(2);
-        blocks.flatten().copied().take(12500).collect::<Vec<_>>()
-    };
-    assert_eq!(side_0(&image), side_0(&updated));
-
-    // A longer track does not fit in the place of the old one, and new cylinders are added.
-    disk.tracks[2] = Some(resized(track(1, 0), 6500));
-    disk.tracks[3] = None;
-    disk.tracks.resize(10, None);
-    disk.tracks[9] = Some(Track::new(Density::Fm, &fm_sectors(4, 1)));
-    let updated = hfe::update(&image, &disk).unwrap();
-    assert_eq!(Ok(&disk), hfe::read(&updated).as_ref());
-    assert_eq!(image[end..], updated[end..image.len()]);
-
-    // What an image with one side has in the place of the other one does not become tracks when that side is added.
-    image[0x0A] = 1;
-    let mut disk = hfe::read(&image).unwrap();
-    disk.tracks[3] = Some(track(1, 1));
-    assert_eq!(Ok(&disk), hfe::read(&hfe::update(&image, &disk).unwrap()).as_ref());
 }

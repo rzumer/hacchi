@@ -26,9 +26,9 @@
 //! them each. HxC's software puts their transitions in the second one too (`bintofm` in `libhxcfe`). Images at 125
 //! kbit/s, which only suit FM, have cells of 4 µs.
 //!
-//! Both sides of a cylinder have the same length. When their tracks do not, the end of the shorter one is repeated in
-//! version 1, as HxC's software does, which breaks a sector that goes past the index hole. In version 3, commands fill
-//! the shorter side instead, and leave out the cells after the end of a track in its last byte.
+//! Both sides of a cylinder have the same length. When their tracks do not, HxC's software repeats the end of the
+//! shorter one in version 1, which breaks a sector that goes past the index hole. In version 3, commands fill the
+//! shorter side instead, and leave out the cells after the end of a track in its last byte.
 //!
 //! Version 3 adds commands between the cells, with the most significant bit first, that mark weak cells and follow the
 //! speed of the disk that was dumped. F2 and F4 are given here as HxC's software and Greaseweazle read them, since the
@@ -43,15 +43,13 @@
 //! | F4           | 8 weak cells                                                                                   |
 //!
 //! Disks are written in version 3, which has weak cells. The specification calls it experimental, but HxC's software,
-//! Greaseweazle and the FlashFloppy firmware of floppy emulators read it. MAME only reads version 1. The changes to a
-//! disk can also be written to an existing image in version 1, but not to one in version 3, since the durations of its
-//! cells are not kept when it is read. Version 2 has other commands, and even HxC's software does not read it.
+//! Greaseweazle and the FlashFloppy firmware of floppy emulators read it. MAME only reads version 1. Version 2 has
+//! other commands, and even HxC's software does not read it.
 //!
 //! A track without an ID field is unformatted.
 
 use super::{mark, Density, Disk, Track, TRACK_CELLS};
 use crate::bytes;
-use std::iter::repeat;
 
 const SIGNATURE: &[u8; 8] = b"HXCPICFE";
 const SIGNATURE_V3: &[u8; 8] = b"HXCHFEV3";
@@ -71,8 +69,8 @@ mod command {
 pub enum Error {
     /// The image does not start with the header of the format.
     Header,
-    /// The image is in a version of the format that is not read, or to which the disk cannot be written.
-    Version(u8),
+    /// The image is in version 2 of the format, which is not read.
+    Version,
     /// The image has a bit rate that the drives do not have, such as that of high density.
     BitRate(usize),
     /// The image ends before the data that its headers announce.
@@ -83,9 +81,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::Header => f.write_str("the file is not an HFE image"),
-            Self::Version(version) => {
-                write!(f, "version {version} of the HFE format is not supported")
-            }
+            Self::Version => f.write_str("version 2 of the HFE format is not supported"),
             Self::BitRate(rate) => {
                 write!(f, "the disk image has an unsupported bit rate ({rate} kbit/s)")
             }
@@ -100,22 +96,14 @@ fn u16_at(data: &[u8], offset: usize) -> Result<usize, Error> {
     bytes::u16_at(data, offset).map(usize::from).ok_or(Error::Truncated)
 }
 
-/// Returns the version of the format that an image is in, or `None` if it does not start with the header of any.
-pub fn version(image: &[u8]) -> Option<u8> {
-    match image.split_first_chunk()? {
-        (SIGNATURE, [0, ..]) => Some(1),
-        (SIGNATURE, [1, ..]) => Some(2),
-        (SIGNATURE_V3, [0, ..]) => Some(3),
-        _ => None,
-    }
-}
-
 /// Reads an image.
 pub fn read(image: &[u8]) -> Result<Disk, Error> {
-    let version = version(image).ok_or(Error::Header)?;
-    if version == 2 {
-        return Err(Error::Version(version));
-    }
+    let has_commands = match image.split_first_chunk() {
+        Some((SIGNATURE, [0, ..])) => false,
+        Some((SIGNATURE, [1, ..])) => return Err(Error::Version),
+        Some((SIGNATURE_V3, [0, ..])) => true,
+        _ => return Err(Error::Header),
+    };
     let header = image.get(..0x1A).ok_or(Error::Truncated)?;
     // Double density is at 250 kbit/s, or 300 kbit/s if the drive turns at 360 revolutions per minute, and single
     // density at half as much.
@@ -130,7 +118,7 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     for (index, track) in disk.tracks.iter_mut().enumerate() {
         let side = read_side(image, track_list + index / 2 * 4, index % 2)?;
         if index % 2 < usize::from(header[0x0A]) {
-            let (mut cells, mut weak_cells) = if version == 3 {
+            let (mut cells, mut weak_cells) = if has_commands {
                 run_commands(&side)
             } else {
                 let cells = side.iter().flat_map(|byte| (0..8).map(move |cell| byte >> cell & 1));
@@ -221,195 +209,80 @@ pub fn write(disk: &Disk) -> Vec<u8> {
     for track in &mut disk.tracks {
         track.take_if(|track| !is_formatted(track));
     }
+    // Hardware floppy emulators can only format the cylinders of the image, so it has at least the 40 of a 2D disk. The
+    // block of the track list has room for 128.
+    let last_track = disk.tracks.iter().rposition(Option::is_some).unwrap_or(0);
+    let cylinders = (last_track / 2 + 1).clamp(40, BLOCK_SIZE / 4) as u8;
+    let code = |track: &Track| if track.density() == Density::Fm { 0x02 } else { 0x00 };
+    let first_track = disk.tracks.iter().skip(2).chain(&disk.tracks).flatten().next();
+    let encoding = first_track.map_or(0x00, code);
+    let write_allowed = if disk.is_write_protected { 0x00 } else { 0xFF };
+
     let mut image = vec![0xFF; 2 * BLOCK_SIZE];
     image[..0x08].copy_from_slice(SIGNATURE_V3);
-    let write_allowed = if disk.is_write_protected { 0x00 } else { 0xFF };
     // The speed of rotation is left out, as in the files of HxC's software, since it depends on the length of each
     // track.
-    image[0x08..0x15].copy_from_slice(&[0, 0, 2, 0, 250, 0, 0, 0, 7, 1, 1, 0, write_allowed]);
-    // Hardware floppy emulators can only format the cylinders of the image, so it has at least the 40 of a 2D disk.
-    replace_tracks(image, &Disk::unformatted(0), &disk, 40).expect("the header is whole")
-}
-
-/// Returns an image in version 1 in which the tracks that changed since the disk was read are replaced. The rest of the
-/// image stays as it is, with its write protection. An image in another version or at 125 kbit/s, or a disk with weak
-/// cells, gives an error.
-pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
-    let version = version(image).ok_or(Error::Header)?;
-    let has_weak_cells = disk.tracks.iter().flatten().any(Track::has_weak_cells);
-    if version != 1 || has_weak_cells || u16_at(image, 0x0C)? < 200 {
-        return Err(Error::Version(version));
-    }
-    replace_tracks(image.to_vec(), &read(image)?, disk, 0)
-}
-
-/// Replaces the tracks of an image that differ from the original ones, and adds cylinders to it if it has fewer than
-/// the disk or than the given number.
-fn replace_tracks(
-    mut image: Vec<u8>,
-    original: &Disk,
-    disk: &Disk,
-    min_cylinders: usize,
-) -> Result<Vec<u8>, Error> {
-    let track_list = u16_at(&image, 0x12)? * BLOCK_SIZE;
-    // The block of the track list has room for 128 cylinders.
-    image.resize(image.len().max(track_list + BLOCK_SIZE), 0xFF);
-    let old_count = usize::from(image[0x09]);
-    let count = disk.tracks.iter().rposition(Option::is_some).map_or(0, |index| index / 2 + 1);
-    let count = count.min(BLOCK_SIZE / 4).max(min_cylinders).max(old_count);
-    image[0x09] = count as u8;
-    // An image with one side may have anything in the place of side 1.
-    let adds_side = image[0x0A] < 2 && disk.tracks.iter().skip(1).step_by(2).any(Option::is_some);
-    if adds_side {
-        image[0x0A] = 2;
-    }
-    let fields = encodings(disk);
-    if fields != encodings(original) {
-        image[0x0B] = fields[0];
-        image[0x16..0x1A].copy_from_slice(&fields[1..]);
-    }
-
-    for cylinder in 0..count {
-        let entry = track_list + cylinder * 4;
-        if cylinder >= old_count {
-            image[entry..entry + 4].fill(0);
-        }
-        let tracks = [0, 1].map(|head| disk.track(cylinder as u8, head));
-        let is_same = [0, 1].map(|head| {
-            tracks[head] == original.track(cylinder as u8, head as u8) && !(head == 1 && adds_side)
-        });
-        if cylinder < old_count && is_same == [true; 2] {
-            continue;
-        }
-        let mut sides = [Vec::new(), Vec::new()];
-        let mut weak_sides = [Vec::new(), Vec::new()];
-        // The number of cells of each side. Without a track, it goes on until the end of the other one.
-        let mut cell_counts = [usize::MAX; 2];
-        for (head, side) in sides.iter_mut().enumerate() {
-            if is_same[head] {
-                *side = read_side(&image, entry, head)?;
-            } else if let Some(track) = tracks[head] {
-                (*side, weak_sides[head], cell_counts[head]) = track_bytes(track);
-            }
-        }
-
-        // A cylinder without tracks has the length of a revolution at 300 revolutions per minute.
-        let mut length = match sides.iter().map(Vec::len).max() {
-            None | Some(0) => TRACK_CELLS / 8,
-            Some(length) => length.min(usize::from(u16::MAX) / 2),
-        };
-        // An unformatted track has regular transitions, as in the files of Greaseweazle, which cannot turn a track
-        // without any into flux.
-        let fill = |side: &mut Vec<u8>, length: usize| {
-            while side.len() < length {
-                side.push(side.len().checked_sub(2).map_or(0x88, |position| side[position]));
-            }
-        };
-        for side in &mut sides {
-            side.truncate(length);
-            fill(side, length);
-        }
-        if version(&image) == Some(3) {
-            sides = add_commands(&sides, &weak_sides, cell_counts);
-            length = sides[0].len().min(usize::from(u16::MAX) / 2);
-        }
-        let blocks = length.div_ceil(BLOCK_SIZE / 2);
-        // The new tracks take the place of the old ones if there is enough room, or go at the end.
-        let mut offset = u16_at(&image, entry)?;
-        if blocks > u16_at(&image, entry + 2)?.div_ceil(BLOCK_SIZE) {
-            offset = image.len().div_ceil(BLOCK_SIZE);
-        }
-        image.resize(image.len().max((offset + blocks) * BLOCK_SIZE), 0x00);
-        for (head, side) in sides.iter_mut().enumerate() {
-            if version(&image) == Some(3) {
-                side.resize(blocks * BLOCK_SIZE / 2, command::NOTHING.reverse_bits());
-            }
-            fill(side, blocks * BLOCK_SIZE / 2);
-            for (block, bytes) in side.chunks(BLOCK_SIZE / 2).enumerate() {
-                let start = (offset + block) * BLOCK_SIZE + head * BLOCK_SIZE / 2;
-                image[start..start + bytes.len()].copy_from_slice(bytes);
-            }
-        }
-        image[entry..entry + 2].copy_from_slice(&(offset as u16).to_le_bytes());
-        image[entry + 2..entry + 4].copy_from_slice(&(length as u16 * 2).to_le_bytes());
-    }
-    Ok(image)
-}
-
-/// Returns the fields of the header that give the encoding of the tracks and of those of cylinder 0.
-fn encodings(disk: &Disk) -> [u8; 5] {
-    let code = |track: &Track| if track.density() == Density::Fm { 0x02 } else { 0x00 };
-    let first = disk.tracks.iter().skip(2).chain(&disk.tracks).flatten().next();
-    let mut fields = [first.map_or(0x00, code), 0xFF, 0xFF, 0xFF, 0xFF];
+    let header = [0, cylinders, 2, encoding, 250, 0, 0, 0, 7, 1, 1, 0, write_allowed];
+    image[0x08..0x15].copy_from_slice(&header);
     for head in 0..2 {
-        if let Some(code) = disk.track(0, head).map(code).filter(|code| *code != fields[0]) {
-            let field = 1 + usize::from(head) * 2;
-            fields[field..field + 2].copy_from_slice(&[0x00, code]);
+        if let Some(code) = disk.track(0, head).map(code).filter(|code| *code != encoding) {
+            let field = 0x16 + usize::from(head) * 2;
+            image[field..field + 2].copy_from_slice(&[0x00, code]);
         }
     }
-    fields
-}
 
-/// Returns the bytes of a side that has the given track, the mask of its weak cells, which is empty if it has none, and
-/// its number of cells.
-fn track_bytes(track: &Track) -> (Vec<u8>, Vec<u8>, usize) {
-    let bytes = |mut cells: Vec<bool>| -> Vec<u8> {
-        // The last byte is filled with the cells of the gap.
-        while !cells.len().is_multiple_of(8) {
-            cells.push(cells[cells.len() - 16]);
+    for cylinder in 0..cylinders {
+        let mut sides = cylinder_bytes([0, 1].map(|head| disk.track(cylinder, head)));
+        let length = sides[0].len().min(usize::from(u16::MAX) / 2);
+        let entry =
+            [image.len() / BLOCK_SIZE, length * 2].map(|field| (field as u16).to_le_bytes());
+        image[BLOCK_SIZE + usize::from(cylinder) * 4..][..4].copy_from_slice(entry.as_flattened());
+        for side in &mut sides {
+            side.resize(length.next_multiple_of(BLOCK_SIZE / 2), command::NOTHING);
         }
-        let cells = cells.as_chunks::<8>().0.iter();
-        cells
-            .map(|cells| (0..8).fold(0, |byte, cell| byte | u8::from(cells[cell]) << cell))
-            .collect()
-    };
-    let weak_cells = track.weak_cells().collect();
-    let weak_cells = if track.has_weak_cells() { bytes(weak_cells) } else { Vec::new() };
-    (bytes(track.cells().collect()), weak_cells, track.length())
+        let [side_0, side_1] = sides.each_ref().map(|side| side.chunks(BLOCK_SIZE / 2));
+        let bytes = side_0.zip(side_1).flat_map(|(side_0, side_1)| [side_0, side_1]).flatten();
+        image.extend(bytes.map(|byte| byte.reverse_bits()));
+    }
+    image
 }
 
-/// Returns the sides of a cylinder in version 3, from those of version 1, the masks of their weak cells, which can be
-/// empty, and their numbers of cells.
-fn add_commands(
-    sides: &[Vec<u8>; 2],
-    weak_sides: &[Vec<u8>; 2],
-    cell_counts: [usize; 2],
-) -> [Vec<u8>; 2] {
+/// Returns the bytes of both sides of a cylinder, which have the same length, with the first cell in the most
+/// significant bit.
+fn cylinder_bytes(tracks: [Option<&Track>; 2]) -> [Vec<u8>; 2] {
+    // The cells of each side, and whether they are weak. An unformatted track is as long as the other one, or as a
+    // revolution at 300 revolutions per minute, and has regular transitions, as in the files of Greaseweazle, which
+    // cannot turn a track without any into flux.
+    let length = tracks.iter().flatten().map(|track| track.length()).max().unwrap_or(TRACK_CELLS);
+    let sides = tracks.map(|track| match track {
+        Some(track) => track.cells().zip(track.weak_cells()).collect(),
+        None => {
+            (0..length.next_multiple_of(8)).map(|cell| (cell % 4 == 3, false)).collect::<Vec<_>>()
+        }
+    });
     // Cells of 2 µs, and the index pulse.
-    let start = [command::CELL_DURATION, 72, command::INDEX];
-    let mut output = [start.to_vec(), start.to_vec()];
-    let bytes = |head: usize| {
-        let weak_cells = weak_sides[head].iter().chain(repeat(&0x00));
-        let bytes = sides[head].iter().zip(weak_cells);
-        bytes.map(|(cells, weak_cells)| (cells.reverse_bits(), weak_cells.reverse_bits()))
-    };
-    for (index, (side_0, side_1)) in bytes(0).zip(bytes(1)).enumerate() {
-        for (head, (cells, weak_cells)) in [side_0, side_1].into_iter().enumerate() {
-            let count = cell_counts[head].saturating_sub(index * 8).min(8);
-            add_cells(&mut output[head], cells, weak_cells, count);
+    let mut output = [const { [command::CELL_DURATION, 72, command::INDEX] }; 2].map(Vec::from);
+    for start in (0..length).step_by(8) {
+        for (side, output) in sides.iter().zip(&mut output) {
+            add_cells(output, &side[start.min(side.len())..(start + 8).min(side.len())]);
         }
         let length = output[0].len().max(output[1].len());
         output.iter_mut().for_each(|side| side.resize(length, command::NOTHING));
     }
-    output.map(|side| side.into_iter().map(u8::reverse_bits).collect())
+    output
 }
 
-/// Adds the first cells of a byte, of which some can be weak, to a side in version 3.
-fn add_cells(side: &mut Vec<u8>, cells: u8, weak_cells: u8, count: usize) {
-    match (count, weak_cells) {
-        (8, 0xFF) => return side.push(command::WEAK),
-        (8, 0x00) if cells < command::NOTHING => return side.push(cells),
-        _ => {}
-    }
-    // Each part of the byte is weak or not. A byte of cells that would be read as a command has two parts.
-    let is_weak = |cell: usize| weak_cells & 0x80 >> cell != 0;
-    let part = |cell: usize| if weak_cells == 0 { cell < 4 } else { is_weak(cell) };
-    let mut start = 0;
-    while start < count {
-        let length = (start..count).take_while(|&cell| part(cell) == part(start)).count();
-        let skipped_cells = 8 - length;
-        let byte = if is_weak(start) { command::WEAK } else { cells << start >> skipped_cells };
-        side.extend([command::SKIP, skipped_cells as u8, byte]);
-        start += length;
+/// Adds up to 8 cells to a side, each of which has a transition or not, and is weak or not.
+fn add_cells(side: &mut Vec<u8>, cells: &[(bool, bool)]) {
+    let byte =
+        |cells: &[(bool, bool)]| cells.iter().fold(0, |byte, cell| byte << 1 | u8::from(cell.0));
+    // The weak cells of a byte are apart from the others, and a byte that would be read as a command has two parts.
+    let is_command = cells.len() == 8 && byte(cells) >= command::NOTHING;
+    let (first, last) = cells.split_at(if is_command { 4 } else { 0 });
+    for part in [first, last].into_iter().flat_map(|cells| cells.chunk_by(|a, b| a.1 == b.1)) {
+        if part.len() < 8 {
+            side.extend([command::SKIP, 8 - part.len() as u8]);
+        }
+        side.push(if part[0].1 { command::WEAK } else { byte(part) });
     }
 }

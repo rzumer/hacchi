@@ -53,7 +53,6 @@
 
 use super::{Density, Disk, Id, Sector, Track};
 use crate::bytes;
-use std::collections::HashSet;
 
 const TRACKS: usize = 164;
 const HEADER_SIZE: usize = 688;
@@ -199,88 +198,17 @@ pub fn write(disk: &Disk) -> Vec<u8> {
     image[0x1A] = if disk.is_write_protected { 0x10 } else { 0x00 };
     image[0x1B] = if disk.is_96_tpi { 0x10 } else { 0x00 };
 
-    let tracks: Vec<_> = disk.tracks.iter().map(|track| track_image(track.as_ref())).collect();
-    append_tracks(&mut image, &tracks);
+    for (index, track) in disk.tracks.iter().enumerate().take(TRACKS) {
+        let sectors = track.as_ref().map(Track::sectors).unwrap_or_default();
+        if !sectors.is_empty() {
+            let offset = image.len() as u32;
+            image[0x20 + index * 4..][..4].copy_from_slice(&offset.to_le_bytes());
+            image.extend(sectors.iter().flat_map(|sector| sector_image(sector, sectors.len())));
+        }
+    }
+    let size = image.len() as u32;
+    image[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
     image
-}
-
-/// Returns a file in which the sectors that were written since the disk was read are replaced. The rest is copied as it
-/// is: the header, with the write protection and the type of the disk, the other sectors, even if they are not on the
-/// tracks of the disk, and any other disk images in the file.
-pub fn update(image: &[u8], disk: &Disk) -> Result<Vec<u8>, Error> {
-    let original = read(image)?;
-    let (image, others) = split_first(image)?;
-    let mut tracks = track_sectors(image)?;
-    tracks.resize(TRACKS, Vec::new());
-    let tracks = tracks.iter().enumerate().map(|(index, sectors)| {
-        let [original, track] = [&original, disk].map(|disk| disk.tracks.get(index)?.as_ref());
-        update_track(sectors, original, track)
-    });
-
-    let mut updated = vec![0; HEADER_SIZE];
-    updated[..0x20].copy_from_slice(&image[..0x20]);
-    append_tracks(&mut updated, &tracks.collect::<Vec<_>>());
-    updated.extend(others);
-    Ok(updated)
-}
-
-/// Returns the records of a track of an image, where those of the sectors that were written since the disk was read are
-/// replaced. A sector that was written can lie in the data of others, whose records then change with it, as a
-/// controller that reads them gets the bytes that were written. If the ID fields are not the same as when the disk was
-/// read, the track was formatted, and all of its records are replaced. They also are if several sectors have the same
-/// ID, as their records can be copies or in another order (see `layout.rs`).
-fn update_track(records: &[&[u8]], original: Option<&Track>, track: Option<&Track>) -> Vec<u8> {
-    if track == original {
-        return records.concat();
-    }
-    let (original, current) = (sectors_with_cells(original), sectors_with_cells(track));
-    let ids = |sectors: &[(Sector, Vec<bool>)]| -> Vec<_> {
-        sectors.iter().map(|(sector, _)| (sector.id, sector.has_id_error)).collect()
-    };
-    let mut unique = HashSet::new();
-    let has_repeated_ids = original.iter().any(|(sector, _)| !unique.insert(sector.id));
-    if has_repeated_ids || ids(&original) != ids(&current) {
-        return track_image(track);
-    }
-    let mut sectors = original.iter().zip(&current).peekable();
-    let records = records.iter().flat_map(|&record| {
-        // The records without an ID field are not on the track, nor those that do not fit.
-        let id = Id { c: record[0], h: record[1], r: record[2], n: record[3] };
-        let sector = if record[8] == status::NO_ID {
-            None
-        } else {
-            sectors.next_if(|((sector, _), _)| sector.id == id)
-        };
-        let Some(((old, old_cells), (new, new_cells))) = sector else { return record.to_vec() };
-        if old_cells != new_cells {
-            return sector_image(new, records.len());
-        }
-        let mut record = record.to_vec();
-        if let (Some((old, _)), Some((new, _))) = (&old.data, &new.data) {
-            let bytes = record[SECTOR_HEADER_SIZE..].iter_mut().zip(old).zip(new);
-            bytes.filter(|((_, old), new)| old != new).for_each(|((byte, _), new)| *byte = *new);
-        }
-        record
-    });
-    records.collect()
-}
-
-/// Returns the sectors of a track, each with the cells from its ID address mark to the next one.
-fn sectors_with_cells(track: Option<&Track>) -> Vec<(Sector, Vec<bool>)> {
-    let Some(track) = track else { return Vec::new() };
-    let (sectors, mut starts): (Vec<_>, Vec<_>) =
-        track.located_sectors().into_iter().map(|(sector, [start, _])| (sector, start)).unzip();
-    if let Some(first) = starts.first() {
-        starts.push(first + track.length());
-    }
-    let cells = |ends: &[usize]| (ends[0]..ends[1]).map(|position| track.cell(position)).collect();
-    sectors.into_iter().zip(starts.windows(2).map(cells)).collect()
-}
-
-/// Returns the sectors of a track as they are in an image, which are empty if it has none.
-fn track_image(track: Option<&Track>) -> Vec<u8> {
-    let sectors = track.map(Track::sectors).unwrap_or_default();
-    sectors.iter().flat_map(|sector| sector_image(sector, sectors.len())).collect()
 }
 
 /// Returns a sector as it is in an image, on a track with the given number of sectors.
@@ -303,17 +231,4 @@ fn sector_image(sector: &Sector, count: usize) -> Vec<u8> {
     image.extend((data.len() as u16).to_le_bytes());
     image.extend(data);
     image
-}
-
-/// Adds tracks after the header of an image, and sets their offsets and the size of the image in it.
-fn append_tracks(image: &mut Vec<u8>, tracks: &[Vec<u8>]) {
-    for (index, track) in tracks.iter().enumerate().take(TRACKS) {
-        if !track.is_empty() {
-            let offset = image.len() as u32;
-            image[0x20 + index * 4..0x24 + index * 4].copy_from_slice(&offset.to_le_bytes());
-            image.extend(track);
-        }
-    }
-    let size = image.len() as u32;
-    image[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
 }
