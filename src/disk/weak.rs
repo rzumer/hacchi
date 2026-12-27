@@ -5,8 +5,10 @@
 //! ones inside, whose bytes are then no longer aligned in the same way. The cells of two revolutions are therefore
 //! compared from one address mark to the next, and lined up again after each difference.
 //!
-//! Only the fields that are read with errors have weak cells here. A field without errors in the revolution that is
-//! kept stays as it is: its differences are taken for wear, which a program would get past by reading it again.
+//! A field without errors in the revolution that is kept has no weak cells here: its differences are taken for wear,
+//! which a program would get past by reading it again. In a gap, only a long run of cells is weak. The disks of two
+//! programs of the PC-8801 have one of 82 to 96 bytes after the first sector of some tracks, which the programs read
+//! several times with Read Track, and expect to change.
 //!
 //! The dumps of 13 disks of the PC-8801 were compared in this way. Those without such protections have no weak cell.
 //! One of the others has about 630 in each protected sector. On four disks, 40 to 48% of these cells have a transition,
@@ -25,6 +27,10 @@ const MAX_SHIFT: usize = 64;
 /// mistaken for one another.
 const MAX_MARK_SHIFT: usize = 160;
 
+/// The smallest number of weak cells in a row in a gap. The revolutions of 53 recordings of disks of the PC-8801 differ
+/// over at most 112 cells where a write started or ended, and over 1312 to 1538 where a disk is protected.
+const MIN_GAP_RUN: usize = 256;
+
 /// Returns whether a weak cell has a transition in the given revolution, from the function that mixes the bits of the
 /// SplitMix64 generator (Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators", 2014, fig. 16).
 pub fn noise(revolution: u64, position: usize) -> bool {
@@ -37,23 +43,10 @@ pub fn noise(revolution: u64, position: usize) -> bool {
 /// Returns whether each cell of a track is weak, which it is where its other revolutions give something else.
 pub fn weak_cells(track: &Cells, others: &[Cells]) -> Vec<bool> {
     let length = track.length();
-    let mut has_error = vec![false; length];
-    let mut fields = fields(track);
-    // A field without errors can be inside one that has some.
-    fields.sort_by_key(|field| !field.has_error);
-    for field in &fields {
-        let cells = field.start..field.start + field.length;
-        cells.for_each(|cell| has_error[cell % length] = field.has_error);
-    }
-    if !has_error.contains(&true) {
-        return has_error;
-    }
-
     // Two revolutions in a row, as the last field can go past the index hole.
-    has_error.extend_from_within(..);
     let cells = |track: &Cells| track.iter().chain(track.iter()).collect::<Vec<_>>();
     let track_cells = cells(track);
-    let mut is_weak = vec![false; 2 * length];
+    let mut differs = vec![false; 2 * length];
     for other in others {
         let other_cells = cells(other);
         let mut marks = common_marks(track, other);
@@ -61,14 +54,32 @@ pub fn weak_cells(track: &Cells, others: &[Cells]) -> Vec<bool> {
         marks.push((first + length, other_first + other.length()));
         for ends in marks.windows(2) {
             let [(start, other_start), (end, other_end)] = [ends[0], ends[1]];
-            if has_error[start..end].contains(&true) {
-                let other_cells = &other_cells[other_start..other_end];
-                compare(&track_cells[start..end], other_cells, &mut is_weak[start..end]);
-            }
+            let other_cells = &other_cells[other_start..other_end];
+            compare(&track_cells[start..end], other_cells, &mut differs[start..end]);
         }
     }
-    let is_weak = |position: usize| is_weak[position] && has_error[position];
-    (0..length).map(|position| is_weak(position) || is_weak(position + length)).collect()
+
+    // Whether the field that a cell is in has errors, or nothing in a gap.
+    let mut has_error = vec![None; length];
+    let mut fields = fields(track);
+    // A field without errors can be inside one that has some.
+    fields.sort_by_key(|field| !field.has_error);
+    for field in &fields {
+        let cells = field.start..field.start + field.length;
+        cells.for_each(|cell| has_error[cell % length] = Some(field.has_error));
+    }
+    let is_weak =
+        |cell: usize| (differs[cell] || differs[cell + length]) && has_error[cell] != Some(false);
+    let mut is_weak: Vec<bool> = (0..length).map(is_weak).collect();
+    let mut start = 0;
+    for run in is_weak.chunk_by_mut(|cell, next| cell == next) {
+        let is_gap = has_error[start..start + run.len()].iter().all(Option::is_none);
+        start += run.len();
+        if is_gap && run.len() < MIN_GAP_RUN {
+            run.fill(false);
+        }
+    }
+    is_weak
 }
 
 /// A field of a track, from its address mark to its CRC.
