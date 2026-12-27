@@ -237,7 +237,7 @@ impl Import {
     fn add(&mut self, conversion: &Conversion, library: &mut Library) -> Option<Item> {
         let result = library.import(conversion);
         let item = result.map_err(|error| self.errors.push(error)).ok()?;
-        self.warnings.extend(conversion.warning(&item.label, self.count > 1));
+        self.warnings.extend(conversion.warnings(&item.label, self.count > 1));
         Some(item)
     }
 }

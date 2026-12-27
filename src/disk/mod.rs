@@ -85,7 +85,8 @@ pub fn track_index(cylinder: u8, head: u8) -> usize {
 pub struct Disk {
     /// The tracks of each side, interleaved, as numbered by [`track_index`]. A missing track is unformatted.
     pub tracks: Vec<Option<Track>>,
-    /// Whether the disk has 96 tracks per inch, as those of 80 cylinders (2DD), rather than 48.
+    /// Whether the tracks are those of a drive with 96 tracks per inch, for disks of 80 cylinders (2DD), rather than
+    /// 48.
     pub is_96_tpi: bool,
     pub is_write_protected: bool,
 }
