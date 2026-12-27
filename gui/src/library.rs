@@ -1,0 +1,772 @@
+//! The library: the folder that holds the disks and the tapes of the user.
+//!
+//! The files of other programs are imported, which only reads them. Disks become HFE images and tapes CSW images, as
+//! these formats hold everything that the machine can read. The label of an item is the name of its file, so the folder
+//! can also be changed outside of the program.
+//!
+//! The signal that the machine gets from a WAV recording depends on the load level. Its tape is a folder with a CSW
+//! image for each level, named after it, until something is recorded over it. The recording goes through the circuit of
+//! the model that is selected when it is imported, and has to be imported again for one with another circuit.
+//!
+//! A tape is protected from writes if its images are read-only, while the image of a disk has its own protection. What
+//! comes from a read-only file is protected until the user removes the protection.
+
+use crate::files;
+use hacchi::disk::{d88, hfe, imd, scp, track_index, Disk};
+use hacchi::tape::{InputCircuit, Tape, MAX_LOAD_LEVEL};
+use std::fs::DirEntry;
+use std::path::{Path, PathBuf};
+
+/// The kinds of items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Disk,
+    Tape,
+}
+
+impl Kind {
+    pub const ALL: [Self; 2] = [Self::Disk, Self::Tape];
+
+    /// Returns the kind of the medium that a file holds, according to its name.
+    pub fn of(path: &Path) -> Option<Self> {
+        let has_extension =
+            |kind: &Self| kind.extensions().iter().any(|other| files::has_extension(path, other));
+        Self::ALL.into_iter().find(has_extension)
+    }
+
+    /// Returns the extensions of the files that can be imported.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Disk => &["d88", "hfe", "imd", "scp"],
+            Self::Tape => &["t88", "csw", "cmt", "wav"],
+        }
+    }
+
+    /// Returns the format in which items are exported, which is also the extension of its files.
+    pub fn export_extension(self) -> &'static str {
+        match self {
+            Self::Disk => "d88",
+            Self::Tape => "t88",
+        }
+    }
+
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Disk => "Disks",
+            Self::Tape => "Tapes",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Disk => "hfe",
+            Self::Tape => "csw",
+        }
+    }
+}
+
+/// A disk or a tape of the library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub kind: Kind,
+    pub label: String,
+}
+
+/// The images of an item: a single one, or those of a recording from load level 1 to [`MAX_LOAD_LEVEL`].
+pub type Images = Vec<Vec<u8>>;
+
+/// What a disk or a tape of a file becomes in the library.
+pub struct Conversion {
+    /// The item, whose label comes from the file.
+    pub item: Item,
+    pub images: Images,
+    /// Whether a tape is protected from writes. The image of a disk has its own protection.
+    is_write_protected: bool,
+}
+
+pub struct Library {
+    folder: PathBuf,
+    /// The labels of the disks and those of the tapes, in alphabetical order, when they were last looked up.
+    labels: [Vec<String>; 2],
+}
+
+impl Library {
+    /// Returns the library in the given folder, which is created once something is added to it.
+    pub fn new(folder: PathBuf) -> Self {
+        let mut library = Self { folder, labels: Default::default() };
+        library.refresh();
+        library
+    }
+
+    /// Looks up the items in the folder.
+    pub fn refresh(&mut self) {
+        for kind in Kind::ALL {
+            let label = |entry: DirEntry| {
+                let path = entry.path();
+                // The host is not asked about each file, except for links.
+                let file_type = entry.file_type().ok()?;
+                let is_file = file_type.is_file() || file_type.is_symlink() && path.is_file();
+                let name = if is_file && files::has_extension(&path, kind.extension()) {
+                    path.file_stem()
+                } else {
+                    let is_recording = !is_file && kind == Kind::Tape;
+                    path.file_name().filter(|_| is_recording && level_path(&path, 1).is_file())
+                };
+                Some(name?.to_str()?.to_string())
+            };
+            let entries = std::fs::read_dir(self.folder.join(kind.folder()));
+            let mut labels: Vec<_> =
+                entries.into_iter().flatten().flatten().filter_map(label).collect();
+            labels.sort_by_cached_key(|label| (label.to_lowercase(), label.clone()));
+            labels.dedup();
+            self.labels[kind as usize] = labels;
+        }
+    }
+
+    pub fn labels(&self, kind: Kind) -> &[String] {
+        &self.labels[kind as usize]
+    }
+
+    /// Returns the location of the image of an item, except for a recording.
+    fn path(&self, item: &Item) -> PathBuf {
+        let folder = self.folder.join(item.kind.folder());
+        folder.join(format!("{}.{}", item.label, item.kind.extension()))
+    }
+
+    /// Returns the folder of a recording.
+    fn recording(&self, label: &str) -> PathBuf {
+        self.folder.join(Kind::Tape.folder()).join(label)
+    }
+
+    /// Returns whether an item is a recording, whose signal depends on the load level.
+    pub fn is_recording(&self, item: &Item) -> bool {
+        item.kind == Kind::Tape
+            && !self.path(item).is_file()
+            && level_path(&self.recording(&item.label), 1).is_file()
+    }
+
+    /// Returns the locations of the images of an item.
+    fn paths(&self, item: &Item) -> Vec<PathBuf> {
+        if self.is_recording(item) {
+            level_paths(&self.recording(&item.label)).collect()
+        } else {
+            vec![self.path(item)]
+        }
+    }
+
+    /// Reads the images of an item.
+    fn images(&self, item: &Item) -> Result<Images, String> {
+        self.paths(item).iter().map(|path| files::read(path, |image| Ok(image.to_vec()))).collect()
+    }
+
+    /// Returns the item that has the given label. Its own label can have other upper and lower case letters, which most
+    /// hosts do not tell apart in the name of a file.
+    pub fn item(&self, kind: Kind, label: &str) -> Option<Item> {
+        let labels = self.labels(kind);
+        let is_similar = |other: &&String| other.to_lowercase() == label.to_lowercase();
+        let found = labels.iter().find(|other| *other == label);
+        let label = found.or_else(|| labels.iter().find(is_similar))?.clone();
+        Some(Item { kind, label })
+    }
+
+    /// Returns the item with the label of a converted one, and whether it has the same images. If the file was imported
+    /// several times, this is the copy that has them.
+    pub fn find(&self, Conversion { item, images, .. }: &Conversion) -> Option<(Item, bool)> {
+        let mut copies =
+            (1..).map_while(|number| self.item(item.kind, &numbered(&item.label, number)));
+        let is_same = |copy: &Item| self.images(copy).is_ok_and(|other| other == *images);
+        let first = self.item(item.kind, &item.label)?;
+        Some(copies.find(is_same).map_or((first, false), |copy| (copy, true)))
+    }
+
+    /// Adds a converted disk or tape.
+    pub fn import(&mut self, conversion: &Conversion) -> Result<Item, String> {
+        let Conversion { item, images, is_write_protected } = conversion;
+        let item = self.add(item.kind, &item.label, images)?;
+        if *is_write_protected {
+            self.set_write_protected(&item, true)?;
+        }
+        Ok(item)
+    }
+
+    /// Adds an item with the given label, which gets a number if there is another one.
+    fn add(&mut self, kind: Kind, name: &str, images: &Images) -> Result<Item, String> {
+        // A file can have been added to the folder since the items were looked up.
+        let is_free = |item: &Item| {
+            self.item(kind, &item.label).is_none()
+                && !self.path(item).exists()
+                && !(kind == Kind::Tape && self.recording(&item.label).exists())
+        };
+        let mut items = (1..).map(|number| Item { kind, label: numbered(name, number) });
+        let item = items.find(is_free).expect("there are enough numbers");
+        if let [image] = &images[..] {
+            self.write(&item, image)?;
+        } else {
+            let folder = self.recording(&item.label);
+            create_folder(&folder)?;
+            let mut levels = level_paths(&folder).zip(images);
+            let result = levels.try_for_each(|(path, image)| files::write(&path, image));
+            if result.is_err() {
+                // The levels that could be written would otherwise look like a recording.
+                let _ = remove_recording(&folder);
+            }
+            result?;
+        }
+        self.refresh();
+        Ok(item)
+    }
+
+    /// Writes the only image of an item.
+    fn write(&self, item: &Item, image: &[u8]) -> Result<(), String> {
+        let path = self.path(item);
+        create_folder(path.parent().expect("items are in a folder"))?;
+        files::write(&path, image)
+    }
+
+    /// Adds a disk, or a tape without a recording at several levels.
+    pub fn add_disk(&mut self, name: &str, disk: &Disk) -> Result<Item, String> {
+        self.add(Kind::Disk, name, &vec![disk_image(disk.clone())])
+    }
+
+    pub fn add_tape(&mut self, name: &str, tape: &Tape) -> Result<Item, String> {
+        self.add(Kind::Tape, name, &vec![tape.to_csw()])
+    }
+
+    /// Reads a disk. It is protected from writes if its image is read-only.
+    pub fn read_disk(&self, item: &Item) -> Result<Disk, String> {
+        let path = self.path(item);
+        let mut disk =
+            files::read(&path, |image| hfe::read(image).map_err(|error| error.to_string()))?;
+        disk.is_write_protected |= files::is_read_only(&path);
+        Ok(disk)
+    }
+
+    pub fn write_disk(&self, item: &Item, disk: &Disk) -> Result<(), String> {
+        self.write(item, &disk_image(disk.clone()))
+    }
+
+    /// Reads a tape, with the signal that a recording gives at the given load level.
+    pub fn read_tape(&self, item: &Item, load_level: u8) -> Result<Tape, String> {
+        let path = if self.is_recording(item) {
+            level_path(&self.recording(&item.label), load_level)
+        } else {
+            self.path(item)
+        };
+        files::read(&path, |image| Tape::from_csw(image).map_err(|error| error.to_string()))
+    }
+
+    /// Writes a tape. It takes the place of a recording, whose other load levels are no longer those of this tape.
+    pub fn write_tape(&self, item: &Item, tape: &Tape) -> Result<(), String> {
+        let is_recording = self.is_recording(item);
+        self.write(item, &tape.to_csw())?;
+        if is_recording {
+            remove_recording(&self.recording(&item.label))?;
+        }
+        Ok(())
+    }
+
+    /// Returns whether a tape is protected from writes.
+    pub fn is_write_protected(&self, tape: &Item) -> bool {
+        files::is_read_only(&self.paths(tape)[0])
+    }
+
+    /// Protects a tape from writes, or removes the protection.
+    pub fn set_write_protected(&self, tape: &Item, is_protected: bool) -> Result<(), String> {
+        self.paths(tape).iter().try_for_each(|path| files::set_read_only(path, is_protected))
+    }
+
+    /// Changes the label of an item, and returns the item with the new one.
+    pub fn rename(&mut self, item: &Item, label: &str) -> Result<Item, String> {
+        /// The characters that Windows does not accept in the name of a file.
+        const RESERVED: &str = "\\/:*?\"<>|";
+        let label = label.trim();
+        if label.is_empty()
+            || label.ends_with('.')
+            || label
+                .contains(|character: char| RESERVED.contains(character) || character.is_control())
+        {
+            let reserved = RESERVED.chars().map(String::from).collect::<Vec<_>>().join(" ");
+            return Err(format!("A name cannot be empty, end in a dot or have one of {reserved}"));
+        }
+        let renamed = Item { kind: item.kind, label: label.into() };
+        self.refresh();
+        // The item itself is found if only upper and lower case letters change.
+        if self.item(item.kind, label).is_some_and(|other| other != *item) {
+            return Err(format!("{label} is already in the library."));
+        }
+        let (from, to) = if self.is_recording(item) {
+            (self.recording(&item.label), self.recording(label))
+        } else {
+            (self.path(item), self.path(&renamed))
+        };
+        std::fs::rename(from, to)
+            .map_err(|error| format!("{} cannot be renamed: {error}.", item.label))?;
+        self.refresh();
+        Ok(renamed)
+    }
+
+    /// Adds a copy of an item.
+    pub fn duplicate(&mut self, item: &Item) -> Result<Item, String> {
+        self.add(item.kind, &item.label, &self.images(item)?)
+    }
+
+    pub fn delete(&mut self, item: &Item) -> Result<(), String> {
+        let result = if self.is_recording(item) {
+            remove_recording(&self.recording(&item.label))
+        } else {
+            let result = std::fs::remove_file(self.path(item));
+            result.map_err(|error| format!("{} cannot be deleted: {error}.", item.label))
+        };
+        self.refresh();
+        result
+    }
+
+    /// Writes an item in the format for other programs. A tape is read by the given circuit, and a recording at the
+    /// given load level.
+    pub fn export(
+        &self,
+        item: &Item,
+        path: &Path,
+        circuit: InputCircuit,
+        load_level: u8,
+    ) -> Result<(), String> {
+        let image = match item.kind {
+            Kind::Disk => d88::write(&self.read_disk(item)?),
+            Kind::Tape => self.read_tape(item, load_level)?.to_t88(circuit),
+        };
+        files::write(path, &image)
+    }
+}
+
+/// Returns the label that a file gives to what it holds. Windows leaves out dots and spaces at the end of a name.
+fn file_label(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().trim_end_matches(['.', ' ']).into()
+}
+
+/// Returns the label of one of the disks of a file or of a saved state.
+pub fn disk_label(name: &str, number: usize) -> String {
+    format!("{name} (disk {number})")
+}
+
+/// Returns a label with a number, which only the copies of an item have.
+fn numbered(label: &str, number: usize) -> String {
+    if number > 1 {
+        format!("{label} ({number})")
+    } else {
+        label.into()
+    }
+}
+
+/// Returns the location of the image of a recording at a load level.
+fn level_path(folder: &Path, load_level: u8) -> PathBuf {
+    folder.join(format!("{load_level}.csw"))
+}
+
+/// Returns the locations of the images of a recording, from load level 1 to [`MAX_LOAD_LEVEL`].
+fn level_paths(folder: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (1..=MAX_LOAD_LEVEL).map(|level| level_path(folder, level))
+}
+
+fn create_folder(folder: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(folder)
+        .map_err(|error| format!("{} cannot be created: {error}.", folder.display()))
+}
+
+/// Removes the images of a recording, and its folder unless the user has put something else in it.
+fn remove_recording(folder: &Path) -> Result<(), String> {
+    for path in level_paths(folder) {
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|error| format!("{} cannot be deleted: {error}.", path.display()))?;
+        }
+    }
+    let _ = std::fs::remove_dir(folder);
+    Ok(())
+}
+
+/// Returns the files in a folder, and in those that it has, that hold disks or tapes, in the order of their names.
+pub fn files_in(folder: &Path) -> Vec<PathBuf> {
+    let mut entries: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().collect();
+    entries.sort_by_cached_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
+    let files = entries.into_iter().flat_map(|entry| {
+        let path = entry.path();
+        // A link to a folder is not followed, as it can lead back to this one.
+        if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+            files_in(&path)
+        } else {
+            Kind::of(&path).map(|_| path).into_iter().collect()
+        }
+    });
+    files.collect()
+}
+
+/// Converts the disks or the tape of a file. A D88 file can hold several disks. The signal of a WAV recording goes
+/// through the given circuit.
+pub fn convert(path: &Path, circuit: InputCircuit) -> Result<Vec<Conversion>, String> {
+    let kind = Kind::of(path).ok_or_else(|| files::unusable(path, "its format is not known"))?;
+    let images = files::read(path, |file| match kind {
+        Kind::Disk => convert_disks(path, file),
+        Kind::Tape if files::has_extension(path, "wav") => {
+            Ok(vec![convert_recording(file, circuit)?])
+        }
+        Kind::Tape => {
+            let tape = Tape::from_file(file, circuit).map_err(|error| error.to_string())?;
+            Ok(vec![vec![tape.to_csw()]])
+        }
+    })?;
+    let (name, count) = (file_label(path), images.len());
+    let is_write_protected = kind == Kind::Tape && files::is_read_only(path);
+    let conversions = (1..).zip(images).map(|(number, images)| {
+        let label = if count > 1 { disk_label(&name, number) } else { name.clone() };
+        Conversion { item: Item { kind, label }, images, is_write_protected }
+    });
+    Ok(conversions.collect())
+}
+
+/// Converts the disks of a file, in the format that its extension gives.
+fn convert_disks(path: &Path, file: &[u8]) -> Result<Vec<Images>, String> {
+    let disks = if files::has_extension(path, "hfe") {
+        vec![hfe::read(file).map_err(|error| error.to_string())?]
+    } else if files::has_extension(path, "imd") {
+        vec![imd::read(file).map_err(|error| error.to_string())?]
+    } else if files::has_extension(path, "scp") {
+        vec![scp::read(file).map_err(|error| error.to_string())?]
+    } else {
+        let disks = d88::split(file).into_iter().map(d88::read);
+        disks.collect::<Result<_, _>>().map_err(|error| error.to_string())?
+    };
+    let convert = |mut disk: Disk| {
+        disk.is_write_protected |= files::is_read_only(path);
+        vec![disk_image(disk)]
+    };
+    Ok(disks.into_iter().map(convert).collect())
+}
+
+/// Returns the image of a disk, with the tracks that the drives find.
+fn disk_image(mut disk: Disk) -> Vec<u8> {
+    // HFE images do not have the number of tracks per inch. The drives only find every second cylinder of a disk with
+    // 96, and an image with more than 44 cylinders is taken for one.
+    if std::mem::take(&mut disk.is_96_tpi) {
+        let mut index = 0..;
+        disk.tracks.retain(|_| index.next().is_some_and(|index| index % 4 < 2));
+    }
+    disk.tracks.truncate(track_index(44, 0));
+    hfe::write(&disk)
+}
+
+/// Converts a WAV recording at each load level.
+fn convert_recording(file: &[u8], circuit: InputCircuit) -> Result<Images, String> {
+    let convert = |level| Tape::from_wav(file, circuit, level).map(|tape| tape.to_csw());
+    // A level takes up to a second for a long recording.
+    let images: Result<Images, _> = std::thread::scope(|scope| {
+        let threads: Vec<_> =
+            (1..=MAX_LOAD_LEVEL).map(|level| scope.spawn(move || convert(level))).collect();
+        threads.into_iter().map(|thread| thread.join().expect("the conversion ends")).collect()
+    });
+    images.map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hacchi::disk::{Density, Id, Sector, Track};
+    use hacchi::tape::NORMAL_LOAD_LEVEL;
+    use tempfile::{tempdir, TempDir};
+
+    const CIRCUIT: InputCircuit = InputCircuit::PC8001;
+
+    fn library(directory: &TempDir) -> Library {
+        Library::new(directory.path().join("library"))
+    }
+
+    fn item(kind: Kind, label: &str) -> Item {
+        Item { kind, label: label.into() }
+    }
+
+    /// Writes a file outside of the library, and returns its location.
+    fn file(directory: &TempDir, name: &str, contents: &[u8]) -> PathBuf {
+        let path = directory.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    /// Imports a file, and returns its items.
+    fn import(library: &mut Library, path: &Path) -> Result<Vec<Item>, String> {
+        convert(path, CIRCUIT)?.iter().map(|conversion| library.import(conversion)).collect()
+    }
+
+    /// Returns a disk that has a sector with the given record number on a track.
+    fn disk(track: usize, r: u8) -> Disk {
+        let sector = Sector {
+            id: Id { c: 0, h: 0, r, n: 1 },
+            density: Density::Mfm,
+            is_deleted: false,
+            has_id_error: false,
+            data: Some((vec![r; 256], false)),
+        };
+        let mut disk = Disk::unformatted(80);
+        disk.tracks[track] = Some(Track::new(Density::Mfm, &[sector]));
+        disk
+    }
+
+    /// Disks are imported from all formats, and keep their protection from writes. The files are left alone.
+    #[test]
+    fn disks() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        let mut expected = disk(3, 1);
+        expected.is_write_protected = true;
+        let images = [("d88.D88", d88::write(&expected)), ("hfe.hfe", hfe::write(&expected))];
+        for (name, image) in images {
+            let path = file(&directory, name, &image);
+            let items = import(&mut library, &path).unwrap();
+            assert_eq!([item(Kind::Disk, &name[..3])], *items);
+            let read = library.read_disk(&items[0]).unwrap();
+            assert!(read.is_write_protected);
+            assert_eq!(expected.tracks, read.tracks[..80]);
+            assert_eq!(image, std::fs::read(&path).unwrap());
+        }
+        // A track of a sector of 256 bytes, all 5A.
+        let image = [&b"IMD 1.20: 01/01/2026 00:00:00\x1A"[..], &[5, 0, 0, 1, 1, 1, 2, 0x5A]];
+        let path = file(&directory, "imd.imd", &image.concat());
+        // The image is not protected, but the file is.
+        files::set_read_only(&path, true).unwrap();
+        let items = import(&mut library, &path).unwrap();
+        let read = library.read_disk(&items[0]).unwrap();
+        assert!(read.is_write_protected);
+        assert_eq!(
+            Some((vec![0x5A; 256], false)),
+            read.tracks[0].as_ref().unwrap().sectors()[0].data
+        );
+        assert_eq!(["d88", "hfe", "imd"], *library.labels(Kind::Disk));
+
+        for name in ["scp.scp", "invalid.d88", "invalid.rom"] {
+            let error = import(&mut library, &file(&directory, name, &[0; 16])).unwrap_err();
+            assert!(error.contains(&format!("{name} cannot be used: ")), "{error}");
+        }
+        assert_eq!(3, library.labels(Kind::Disk).len());
+    }
+
+    /// Each disk of a D88 file is imported.
+    #[test]
+    fn several_disks() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        let images = [1, 2].map(|r| {
+            let mut image = d88::write(&disk(0, r));
+            let size = image.len() as u32;
+            image[0x1C..0x20].copy_from_slice(&size.to_le_bytes());
+            image
+        });
+        let path = file(&directory, "game.d88", &[&images.concat()[..], &[0; 32]].concat());
+        let items = import(&mut library, &path).unwrap();
+        assert_eq!(["game (disk 1)", "game (disk 2)"], *library.labels(Kind::Disk));
+        for (r, item) in (1..).zip(&items) {
+            assert_eq!(disk(0, r).tracks[0], library.read_disk(item).unwrap().tracks[0]);
+        }
+    }
+
+    /// The disks of drives with 96 tracks per inch only keep the cylinders that the drives find.
+    #[test]
+    fn track_pitch() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        let mut expected = disk(5, 1);
+        let mut image = expected.clone();
+        image.tracks = vec![None; 80];
+        image.tracks[9] = expected.tracks[5].clone();
+        image.tracks[6] = disk(6, 2).tracks[6].take();
+        image.is_96_tpi = true;
+        let path = file(&directory, "disk.d88", &d88::write(&image));
+        let items = import(&mut library, &path).unwrap();
+        let read = library.read_disk(&items[0]).unwrap();
+        expected.tracks.truncate(40);
+        assert_eq!(expected.tracks, read.tracks[..40]);
+        assert!(!read.is_96_tpi && read.tracks[40..].iter().all(Option::is_none));
+
+        // A disk with 48 can have tracks that the drives do not reach. It is not taken for one with 96.
+        let mut image = disk(5, 1);
+        image.tracks.resize(89, None);
+        image.tracks.swap(5, 88);
+        let item = library.add_disk("48", &image).unwrap();
+        assert!(!library.read_disk(&item).unwrap().is_96_tpi);
+    }
+
+    /// Labels that only differ in upper and lower case letters are the same one. A disk that is imported again is found
+    /// with its own label, also if it is one of several with this label. It is no longer the same once it is written.
+    #[test]
+    fn known_items() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        let conversion = |kind, label: &str, r| {
+            let images = vec![disk_image(disk(0, r))];
+            Conversion { item: item(kind, label), images, is_write_protected: false }
+        };
+        let [new, other, changed] = [1, 2, 3].map(|r| conversion(Kind::Disk, "game", r));
+        assert_eq!(None, library.find(&new));
+        let first = library.import(&conversion(Kind::Disk, "Game", 1)).unwrap();
+        let second = library.import(&other).unwrap();
+        assert_eq!(["Game", "game (2)"], *library.labels(Kind::Disk));
+        assert_eq!(Some((first.clone(), true)), library.find(&new));
+        assert_eq!(Some((second, true)), library.find(&other));
+        assert_eq!(Some((first.clone(), false)), library.find(&changed));
+        library.write_disk(&first, &disk(0, 3)).unwrap();
+        assert_eq!(Some((first.clone(), false)), library.find(&new));
+        assert_eq!(None, library.find(&conversion(Kind::Tape, "game", 1)));
+
+        // Lower case letters are the same for both of these, but Windows has two files.
+        let greek = library.add_disk("\u{3C9}", &disk(0, 3)).unwrap();
+        std::fs::copy(library.path(&first), directory.path().join("library/Disks/\u{2126}.hfe"))
+            .unwrap();
+        assert!(library
+            .rename(&greek, "\u{2126}")
+            .unwrap_err()
+            .ends_with(" is already in the library."));
+        assert_eq!(Some(greek), library.item(Kind::Disk, "\u{3C9}"));
+        // Windows leaves out the dots and spaces at the end of a name.
+        assert_eq!("take", file_label(Path::new("take. .wav")));
+    }
+
+    /// Tapes are imported from all formats, and are protected from writes if the file is. A recording has a signal for
+    /// each load level until something is recorded over it.
+    #[test]
+    fn tapes() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        let tape = Tape::from_cmt(b"tape").unwrap();
+        let images = [
+            ("t88", tape.to_t88(CIRCUIT)),
+            ("csw", tape.to_csw()),
+            ("cmt", b"tape".to_vec()),
+            ("wav", tape.to_wav(44_100)),
+        ];
+        for (extension, image) in images {
+            let path = file(&directory, &format!("{extension}.{extension}"), &image);
+            files::set_read_only(&path, extension == "csw").unwrap();
+            let items = import(&mut library, &path).unwrap();
+            assert_eq!([item(Kind::Tape, extension)], *items);
+            let read = library.read_tape(&items[0], NORMAL_LOAD_LEVEL).unwrap();
+            assert_eq!(b"tape"[..], read.to_cmt(CIRCUIT));
+            assert_eq!(extension == "wav", library.is_recording(&items[0]));
+            assert_eq!(extension == "csw", library.is_write_protected(&items[0]));
+            let conversion = &convert(&path, CIRCUIT).unwrap()[0];
+            assert_eq!(Some((items[0].clone(), true)), library.find(conversion));
+        }
+
+        let recording = item(Kind::Tape, "wav");
+        let wav = tape.to_wav(44_100);
+        for level in [1, NORMAL_LOAD_LEVEL, MAX_LOAD_LEVEL] {
+            let expected = Tape::from_wav(&wav, CIRCUIT, level).unwrap().to_csw();
+            assert_eq!(expected, library.read_tape(&recording, level).unwrap().to_csw());
+        }
+        let copy = library.duplicate(&recording).unwrap();
+        assert_eq!("wav (2)", copy.label);
+        assert!(library.is_recording(&copy));
+        let other = Tape::from_cmt(b"other").unwrap();
+        assert!(library.write_tape(&item(Kind::Tape, "csw"), &other).is_err());
+        library.write_tape(&recording, &other).unwrap();
+        assert!(!library.is_recording(&recording) && !library.recording("wav").exists());
+        assert_eq!(b"other"[..], library.read_tape(&recording, 1).unwrap().to_cmt(CIRCUIT));
+        assert_eq!(b"tape"[..], library.read_tape(&copy, MAX_LOAD_LEVEL).unwrap().to_cmt(CIRCUIT));
+        library.delete(&copy).unwrap();
+        assert_eq!(["cmt", "csw", "t88", "wav"], *library.labels(Kind::Tape));
+    }
+
+    /// Items get a number if their label is taken. They can be renamed, copied, exported and deleted.
+    #[test]
+    fn items() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        let first = library.add_disk("Disk", &disk(0, 1)).unwrap();
+        let second = library.add_disk("Disk", &disk(0, 2)).unwrap();
+        assert_eq!("Disk (2)", second.label);
+        for label in ["", " ", "..", "a/b", "a\\b", "C:a", "a?", "a\nb"] {
+            let error = library.rename(&first, label).unwrap_err();
+            assert!(error.starts_with("A name cannot"), "{error}");
+        }
+        assert_eq!(
+            Err("Disk (2) is already in the library.".into()),
+            library.rename(&first, "Disk (2)")
+        );
+        let first = library.rename(&first, " disk v1.0 ").unwrap();
+        assert_eq!(item(Kind::Disk, "disk v1.0"), first);
+        let first = library.rename(&first, "Disk v1.0").unwrap();
+        assert_eq!(["Disk (2)", "Disk v1.0"], *library.labels(Kind::Disk));
+
+        let copy = library.duplicate(&first).unwrap();
+        assert_eq!("Disk v1.0 (2)", copy.label);
+        library.write_disk(&first, &disk(0, 3)).unwrap();
+        assert_eq!(disk(0, 1).tracks[0], library.read_disk(&copy).unwrap().tracks[0]);
+
+        let path = directory.path().join("exported.d88");
+        library.export(&first, &path, CIRCUIT, NORMAL_LOAD_LEVEL).unwrap();
+        let exported = d88::read(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk(0, 3).tracks[0], exported.tracks[0]);
+        let tape = library.add_tape("Tape", &Tape::from_cmt(b"tape").unwrap()).unwrap();
+        let path = directory.path().join("exported.t88");
+        library.export(&tape, &path, CIRCUIT, NORMAL_LOAD_LEVEL).unwrap();
+        let exported = Tape::from_file(&std::fs::read(&path).unwrap(), CIRCUIT).unwrap();
+        assert_eq!(b"tape"[..], exported.to_cmt(CIRCUIT));
+
+        library.delete(&second).unwrap();
+        assert!(library.item(Kind::Disk, "Disk (2)").is_none() && library.delete(&second).is_err());
+        assert_eq!(["Disk v1.0", "Disk v1.0 (2)"], *library.labels(Kind::Disk));
+    }
+
+    /// The disks and the tapes in a folder are found in the order of their names, along with those in the folders in
+    /// it.
+    #[test]
+    fn files() {
+        let directory = tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        std::fs::create_dir_all(path("b/c")).unwrap();
+        let names = ["d.d88", "C.WAV", "b/c/b.imd", "b/a.t88", "a.hfe"];
+        for name in names.iter().chain(&["a.txt", "b/b.rom"]) {
+            std::fs::write(path(name), "").unwrap();
+        }
+        let expected = ["a.hfe", "b/a.t88", "b/c/b.imd", "C.WAV", "d.d88"].map(path);
+        assert_eq!(expected, *files_in(directory.path()));
+        assert!(files_in(&path("e")).is_empty());
+    }
+
+    /// The folder can be changed outside of the program. What does not belong there is left out.
+    #[test]
+    fn folder() {
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        assert!(library.labels(Kind::Disk).is_empty() && library.labels(Kind::Tape).is_empty());
+        let disk = library.add_disk("b", &disk(0, 1)).unwrap();
+        let folder = directory.path().join("library/Disks");
+        std::fs::copy(folder.join("b.hfe"), folder.join("A.HFE")).unwrap();
+        std::fs::write(folder.join("c.txt"), "c").unwrap();
+        std::fs::create_dir(folder.join("d")).unwrap();
+        assert_eq!(["b"], *library.labels(Kind::Disk));
+        library.refresh();
+        assert_eq!(["A", "b"], *library.labels(Kind::Disk));
+
+        // A disk whose image is read-only is protected.
+        assert!(!library.read_disk(&disk).unwrap().is_write_protected);
+        let path = folder.join("b.hfe");
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        assert!(library.read_disk(&disk).unwrap().is_write_protected);
+        std::fs::set_permissions(&path, writable).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(library.read_disk(&disk).unwrap_err().contains("b.hfe cannot be used: "));
+
+        // The folder of a recording stays if it has another file, but it is no longer a tape.
+        let tape = Tape::from_cmt(b"tape").unwrap();
+        let path = file(&directory, "tape.wav", &tape.to_wav(44_100));
+        let recording = &import(&mut library, &path).unwrap()[0];
+        let notes = directory.path().join("library/Tapes/tape/notes.txt");
+        std::fs::write(&notes, "").unwrap();
+        library.write_tape(recording, &tape).unwrap();
+        library.refresh();
+        assert_eq!(["tape"], *library.labels(Kind::Tape));
+        library.delete(recording).unwrap();
+        assert!(library.labels(Kind::Tape).is_empty() && notes.exists());
+    }
+}

@@ -82,8 +82,9 @@ pub struct Settings {
     pub ram: Ram,
     /// The unit on the expansion bus of the PC-8001.
     pub expansion: ExpansionChoice,
-    /// The disk in each drive of the disk unit, if it came from an image.
-    pub disks: Vec<Option<SavedDisk>>,
+    /// The label of the disk in each drive of the disk unit, and that of the tape, if they are in the library.
+    pub disks: Vec<Option<String>>,
+    pub tape: Option<String>,
     /// The connection of each serial port, in the order of [`serial::SerialPort::ALL`].
     pub serial_connections: [serial::Settings; 3],
     /// Whether the keyboard of the machine is shown under the picture.
@@ -114,15 +115,6 @@ impl Settings {
     }
 }
 
-/// A disk that was in a drive when the program exited.
-#[derive(Clone, Deserialize, Serialize)]
-pub struct SavedDisk {
-    /// The image that the disk was read from or last saved to.
-    pub path: PathBuf,
-    /// Whether the disk was protected from writes, which the user may have changed since it was read.
-    pub is_write_protected: bool,
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -148,6 +140,7 @@ impl Default for Settings {
             ram: Ram::default(),
             expansion: Default::default(),
             disks: Vec::new(),
+            tape: None,
             serial_connections: Default::default(),
             has_keycaps: false,
             key_bindings: Vec::new(),

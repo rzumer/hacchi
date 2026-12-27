@@ -1,6 +1,6 @@
 # Demos
 
-BASIC programs as tape images and source files. To load one, open the tape image in the cassette recorder, enter `CLOAD"<Program>"`, then press Play.
+BASIC programs as tape images and source files. To load one, drop the tape image on the window, enter `CLOAD"<Program>"`, then press Play in the window of the cassette recorder.
 
 | File | Program | Description |
 |---|---|---|

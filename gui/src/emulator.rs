@@ -8,11 +8,12 @@ use crate::drive_sounds::DriveSounds;
 use crate::expansion::{ExpansionChoice, Mk2Choice};
 use crate::files;
 use crate::keyboard::Position;
+use crate::library::{disk_label, Item, Kind as ItemKind, Library};
 use crate::machine::{Machine, PrinterPort};
 use crate::printer::Sound;
 use crate::roms::{Kind, Roms};
 use crate::serial::{Connection, SerialPort};
-use crate::settings::{Model, Peripherals, SavedDisk, Settings, SettingsDraft};
+use crate::settings::{Model, Peripherals, Settings, SettingsDraft};
 use hacchi::disk_unit::{self, Pc8031, MAX_DRIVES};
 use hacchi::pc8001::{self, Configuration, Mk2SrConfiguration, CHARACTER_ROM_SIZE};
 use hacchi::plotter::Wx4671;
@@ -27,6 +28,9 @@ use std::time::{Duration, Instant};
 pub const STATE_EXTENSION: &str = "state";
 /// The extension of the files that hold a snapshot of the RAM.
 pub const SNAPSHOT_EXTENSION: &str = "n80";
+/// What the user is told about a disk that cannot be inserted yet.
+pub const DISK_UNIT_MISSING: &str =
+    "The disk unit is not connected. Disks are inserted once it is.";
 /// The number of bytes that a link holds for the machine at most. The others wait in its connection, which holds back
 /// the other program once it is full.
 const LINK_QUEUE: usize = 64;
@@ -50,6 +54,7 @@ impl fmt::Display for Medium {
 /// The machine with its ROMs, its peripherals, and how it runs.
 pub struct Emulator {
     roms: Roms,
+    pub library: Library,
     /// The machine, once its ROM images are open.
     pub machine: Option<Machine>,
     /// The model that the user has chosen.
@@ -89,8 +94,9 @@ pub struct Emulator {
     pub is_pcg_switch_on: bool,
     /// The image of the disk in each drive of the disk unit.
     pub disk_images: [disks::Image; MAX_DRIVES],
-    /// The disks that wait for the disk unit since launch, when a ROM image that it needs was not available.
-    waiting_disks: Vec<Option<SavedDisk>>,
+    /// The labels of the disks that wait for the disk unit to be connected, for each of its drives. From the launch
+    /// until then, these are the ones that it had when the program exited.
+    waiting_disks: Vec<Option<String>>,
     /// How much light the lamp of each drive gave during the last frame, from 0 to 1.
     pub lamp_levels: [f32; MAX_DRIVES],
     /// When the disks and the tape were last checked for changes to save.
@@ -104,7 +110,7 @@ pub struct Emulator {
 impl Emulator {
     /// Returns an emulator with the hardware and the ROM images of the given settings. The machine starts once files
     /// are opened, even if there are none.
-    pub fn new(settings: &Settings, audio: Option<Audio>) -> Self {
+    pub fn new(settings: &Settings, library: Library, audio: Option<Audio>) -> Self {
         let (roms, errors) = Roms::restore(&settings.rom_images);
         let pc8001_configuration = Configuration {
             ram: settings.ram,
@@ -113,6 +119,7 @@ impl Emulator {
         };
         let mut emulator = Self {
             roms,
+            library,
             machine: None,
             model: settings.model,
             pc8001mk2: settings.pc8001mk2,
@@ -135,13 +142,16 @@ impl Emulator {
             cassette: Cassette::default(),
             is_pcg_switch_on: settings.is_pcg_switch_on,
             disk_images: Default::default(),
-            waiting_disks: Vec::new(),
+            waiting_disks: settings.disks.clone(),
             lamp_levels: [0.0; MAX_DRIVES],
             last_autosave_check: Instant::now(),
             serial_connections: settings.serial_connections.clone().map(Connection::new),
             errors,
         };
         emulator.prepare_sounds();
+        if let Some(label) = settings.tape.clone() {
+            emulator.insert_tape(&Item { kind: ItemKind::Tape, label });
+        }
         emulator
     }
 
@@ -158,6 +168,8 @@ impl Emulator {
 
     /// Returns the settings to save, where those of the interface have their default values.
     pub fn settings(&mut self) -> Settings {
+        let tape = self.cassette.item.as_ref().filter(|_| self.peripherals.has_cassette);
+        let tape = tape.map(|item| item.label.clone());
         Settings {
             rom_images: self.roms.paths(),
             is_muted: self.is_muted,
@@ -174,6 +186,7 @@ impl Emulator {
             ram: self.pc8001_configuration.ram,
             expansion: self.expansion,
             disks: self.saved_disks(),
+            tape,
             serial_connections: self
                 .serial_connections
                 .each_ref()
@@ -283,22 +296,11 @@ impl Emulator {
     /// Opens files according to their type. The image of a BASIC selects the model that it belongs to. ROM images
     /// start the machine again if its model uses one of them, or if it has not started yet.
     ///
-    /// Tape images go to the cassette recorder, and disk images to the drives of the disk unit, from the first one. A
-    /// state or a snapshot is loaded once the machine has started. Returns whether a tape and a disk were inserted.
-    pub fn open_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> (bool, bool) {
-        let (mut has_tape, mut has_disk) = (false, false);
+    /// A state or a snapshot is loaded once the machine has started.
+    pub fn open_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         let mut is_changed = false;
         let mut state = None;
-        let mut disks = Vec::new();
         for path in paths {
-            if Cassette::is_image(&path) {
-                has_tape |= self.open_tape(&path);
-                continue;
-            }
-            if disks::is_image(&path) {
-                disks.push(path);
-                continue;
-            }
             if files::has_extension(&path, STATE_EXTENSION)
                 || files::has_extension(&path, SNAPSHOT_EXTENSION)
             {
@@ -322,9 +324,6 @@ impl Emulator {
         if is_changed || self.machine.is_none() {
             self.power_on();
         }
-        for (drive, path) in disks.iter().enumerate() {
-            has_disk |= self.open_disk(drive, path);
-        }
         if let Some(state) = state {
             if files::has_extension(&state, SNAPSHOT_EXTENSION) {
                 self.load_snapshot(&state);
@@ -332,12 +331,20 @@ impl Emulator {
                 self.load_state(&state);
             }
         }
-        (has_tape, has_disk)
     }
 
-    /// Puts the tape of an image in the cassette recorder, which is connected if it was not. Returns whether it could.
-    pub fn open_tape(&mut self, path: &Path) -> bool {
-        if let Err(error) = self.cassette.open(path) {
+    /// Returns the circuit through which the machine reads tapes.
+    pub fn input_circuit(&self) -> InputCircuit {
+        if self.model == Model::Pc8001 {
+            InputCircuit::PC8001
+        } else {
+            InputCircuit::PC8001_MK2
+        }
+    }
+
+    /// Puts a tape of the library in the cassette recorder, which is connected if it was not. Returns whether it could.
+    pub fn insert_tape(&mut self, item: &Item) -> bool {
+        if let Err(error) = self.cassette.insert(item, &self.library) {
             self.errors.push(error);
             return false;
         }
@@ -345,9 +352,54 @@ impl Emulator {
         true
     }
 
-    /// Replaces the tape with a blank one.
-    pub fn eject_tape(&mut self) {
-        self.cassette.eject();
+    /// Returns the drive that has a disk of the library, or the cassette recorder if it has the tape.
+    pub fn find_medium(&self, item: &Item) -> Option<Medium> {
+        if self.cassette.item.as_ref() == Some(item) {
+            return Some(Medium::Tape);
+        }
+        let drive = self.disk_images.iter().position(|image| image.item.as_ref() == Some(item));
+        drive.map(Medium::Disk)
+    }
+
+    /// Changes the label of an item, which can be in a drive or in the cassette recorder.
+    pub fn rename_item(&mut self, item: &Item, label: &str) -> Option<Item> {
+        let medium = self.find_medium(item);
+        let result = self.library.rename(item, label);
+        let renamed = result.map_err(|error| self.errors.push(error)).ok()?;
+        match medium {
+            Some(Medium::Tape) => self.cassette.item = Some(renamed.clone()),
+            Some(Medium::Disk(drive)) => self.disk_images[drive].item = Some(renamed.clone()),
+            None if item.kind == ItemKind::Disk => {
+                let labels = self.absent_disks().flatten().filter(|label| **label == item.label);
+                labels.for_each(|label| label.clone_from(&renamed.label));
+            }
+            None => {}
+        }
+        Some(renamed)
+    }
+
+    /// Deletes an item, which is taken out of its drive or of the cassette recorder first.
+    pub fn delete_item(&mut self, item: &Item) {
+        match self.find_medium(item) {
+            Some(Medium::Tape) => self.cassette.eject(),
+            Some(Medium::Disk(drive)) => self.eject_disk(drive),
+            None if item.kind == ItemKind::Disk => self.forget_absent_disk(&item.label),
+            None => {}
+        }
+        self.errors.extend(self.library.delete(item).err());
+    }
+
+    /// Returns the labels of the disks that wait for the disk unit, and of those whose place the disk of a saved state
+    /// has taken until the next launch.
+    fn absent_disks(&mut self) -> impl Iterator<Item = &mut Option<String>> {
+        let last_labels = self.disk_images.iter_mut().map(|image| &mut image.last_label);
+        self.waiting_disks.iter_mut().chain(last_labels)
+    }
+
+    fn forget_absent_disk(&mut self, label: &str) {
+        for absent in self.absent_disks() {
+            absent.take_if(|absent| absent == label);
+        }
     }
 
     /// Returns the disk unit, if one is connected.
@@ -355,45 +407,46 @@ impl Emulator {
         self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit())
     }
 
-    /// Inserts the disk of an image in a drive of the disk unit. Returns whether it could.
-    pub fn open_disk(&mut self, drive: usize, path: &Path) -> bool {
-        if !self.is_image_free(drive, path) {
-            return false;
-        }
+    /// Returns the first drive of the disk unit that has no disk, if any.
+    pub fn empty_drive(&mut self) -> Option<usize> {
+        let unit = self.disk_unit()?;
+        let mut drives = 0..unit.drive_count();
+        drives.find(|index| unit.drive(*index).is_some_and(|drive| drive.disk().is_none()))
+    }
+
+    /// Inserts a disk of the library in a drive of the disk unit. If it is in another drive, it is taken out of there.
+    /// Without a disk unit, it waits for one. Returns whether it could be inserted.
+    pub fn insert_disk(&mut self, drive: usize, item: &Item) -> bool {
+        let last_place = self.find_medium(item);
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
         let Some(unit) = unit else {
-            self.errors.push("A disk can only be inserted once the disk unit is connected.".into());
+            self.forget_absent_disk(&item.label);
+            self.waiting_disks.resize(MAX_DRIVES, None);
+            self.waiting_disks[drive] = Some(item.label.clone());
+            self.errors.push(DISK_UNIT_MISSING.into());
             return false;
         };
         let Some(drive_state) = unit.drive(drive) else {
             self.errors.push(format!("The disk unit has no drive {}.", drive + 1));
             return false;
         };
-        if let Err(error) = self.disk_images[drive].open(path, drive_state) {
-            self.errors.push(files::unusable(path, error));
+        if let Err(error) = self.disk_images[drive].insert(item, &self.library, drive_state) {
+            self.errors.push(error);
             return false;
+        }
+        self.forget_absent_disk(&item.label);
+        if let Some(Medium::Disk(other)) = last_place.filter(|last| *last != Medium::Disk(drive)) {
+            self.eject_disk(other);
         }
         true
     }
 
-    /// Returns whether no other drive than the given one has an image, and tells the user otherwise. Each drive would
-    /// save its own changes over those of the other one.
-    fn is_image_free(&mut self, drive: usize, path: &Path) -> bool {
-        let other = self.disk_images.iter().position(|image| image.is_at(path));
-        let Some(other) = other.filter(|other| *other != drive) else { return true };
-        self.errors.push(format!("{} is in drive {}.", path.display(), other + 1));
-        false
-    }
-
-    /// Saves the disk in a drive of the disk unit as an image.
-    pub fn save_disk(&mut self, drive: usize, path: &Path) {
-        if !self.is_image_free(drive, path) {
-            return;
-        }
+    /// Protects the disk in a drive from writes, or removes the protection.
+    pub fn set_write_protected(&mut self, drive: usize, is_protected: bool) {
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
-        let Some(unit) = unit else { return };
-        let Some(drive_state) = unit.drive(drive) else { return };
-        self.errors.extend(self.disk_images[drive].save(path, drive_state).err());
+        if let Some(drive_state) = unit.and_then(|unit| unit.drive(drive)) {
+            self.disk_images[drive].set_write_protected(drive_state, is_protected);
+        }
     }
 
     /// Ejects the disk in a drive of the disk unit.
@@ -404,55 +457,36 @@ impl Emulator {
         self.disk_images[drive] = Default::default();
     }
 
-    /// Restores the disks that were in the drives of the disk unit when the program exited, except in the drives that
-    /// already have one from the files that were given at launch. A drive stays empty if its image cannot be read
-    /// anymore, and the user is told. If the disk unit is missing along with a ROM image, the disks wait for it.
-    pub fn restore_disks(&mut self, saved: Vec<Option<SavedDisk>>) {
+    /// Inserts the disks that wait for the disk unit if it is connected. A drive stays empty if its disk is no longer
+    /// in the library, and the user is told.
+    fn insert_waiting_disks(&mut self) {
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
-        let Some(unit) = unit else {
-            self.waiting_disks = if self.peripherals.has_disk_unit { saved } else { Vec::new() };
-            return;
-        };
-        for (index, saved) in saved.into_iter().enumerate() {
-            let (Some(saved), Some(drive)) = (saved, unit.drive(index)) else { continue };
-            // An image that was given at launch can be in another drive than before.
-            let is_open = self.disk_images.iter().any(|image| image.is_at(&saved.path));
-            if is_open || drive.disk().is_some() {
-                continue;
-            }
-            match self.disk_images[index].open(&saved.path, drive) {
-                Ok(()) => drive.set_write_protected(saved.is_write_protected),
-                Err(error) => self.errors.push(format!(
-                    "Disk {} could not be loaded from {}: {error}.",
-                    index + 1,
-                    saved.path.display()
-                )),
-            }
+        let Some(unit) = unit else { return };
+        for (index, label) in std::mem::take(&mut self.waiting_disks).into_iter().enumerate() {
+            let (Some(label), Some(drive)) = (label, unit.drive(index)) else { continue };
+            let item = self.library.item(ItemKind::Disk, &label);
+            let item = item.unwrap_or(Item { kind: ItemKind::Disk, label });
+            self.errors.extend(self.disk_images[index].insert(&item, &self.library, drive).err());
         }
     }
 
-    /// Returns the disk in each drive of the disk unit, if it came from an image, to be restored at launch.
-    fn saved_disks(&mut self) -> Vec<Option<SavedDisk>> {
-        let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
-        let Some(unit) = unit else { return self.waiting_disks.clone() };
-        (0..unit.drive_count())
-            .map(|drive| {
-                let path = self.disk_images[drive].path()?.into();
-                let is_write_protected = unit.drive(drive)?.is_write_protected();
-                Some(SavedDisk { path, is_write_protected })
-            })
-            .collect()
+    /// Returns the label of the disk that each drive of the disk unit has at the next launch, if any.
+    fn saved_disks(&mut self) -> Vec<Option<String>> {
+        let Some(drives) = self.disk_unit().map(|unit| unit.drive_count()) else {
+            return self.waiting_disks.clone();
+        };
+        self.disk_images[..drives].iter().map(disks::Image::saved_label).collect()
     }
 
-    /// Saves the changes to the disks and the tape to their images once writing has paused, or at once if `is_urgent`.
+    /// Saves the changes to the disks and the tape in the library once writing has paused, or at once if `is_urgent`.
     /// Nothing else saves them, so this has to be called before any of them is removed.
     pub fn save_changes(&mut self, is_urgent: bool) {
         self.last_autosave_check = Instant::now();
-        self.errors.extend(self.cassette.save_changes(is_urgent).err());
+        self.errors.extend(self.cassette.save_changes(&mut self.library, is_urgent).err());
         if let Some(unit) = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit()) {
             for (index, image) in self.disk_images.iter_mut().enumerate() {
                 let Some(drive) = unit.drive(index) else { break };
-                self.errors.extend(image.save_changes(drive, is_urgent).err());
+                self.errors.extend(image.save_changes(&mut self.library, drive, is_urgent).err());
             }
         }
     }
@@ -492,6 +526,12 @@ impl Emulator {
             self.errors.push("A state can only be loaded once the ROM images are open.".into());
             return;
         };
+        let disks = |machine: &mut Machine| {
+            let mut unit = machine.pc8001.disk_unit();
+            let disk = |drive| unit.as_mut()?.drive(drive)?.disk().cloned();
+            std::array::from_fn::<_, MAX_DRIVES, _>(disk)
+        };
+        let last_disks = disks(machine);
         if let Err(error) = files::read(path, |state| machine.load_state(state)) {
             self.errors.push(error);
             return;
@@ -521,8 +561,23 @@ impl Emulator {
             let rate = &mut peripherals.serial_rates[port.index()];
             *rate = machine.serial_rate(port).unwrap_or(*rate);
         }
-        // The disks of the state come without the names of their images.
-        self.disk_images = Default::default();
+        // The disks of the state that were in the drives before are those of the library. It can have newer versions of
+        // the others, so these are added to it once something is written to them.
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        for (drive, (disk, last_disk)) in disks(machine).iter().zip(&last_disks).enumerate() {
+            let image = &mut self.disk_images[drive];
+            if disk.is_none() {
+                *image = Default::default();
+            } else if disk != last_disk {
+                *image = disks::Image::new(disk_label(&name, drive + 1), image);
+            }
+        }
+        // A state can come from right after a write.
+        if let Some(unit) = machine.pc8001.disk_unit() {
+            for drive in 0..unit.drive_count() {
+                unit.drive(drive).expect("the unit has this drive").clear_modified();
+            }
+        }
         self.waiting_disks.clear();
         // The state has the sample rate of the host that saved it.
         self.set_sample_rate();
@@ -586,8 +641,6 @@ impl Emulator {
     fn connect_peripherals(&mut self) {
         let peripherals = self.peripherals;
         let is_pc8001 = self.model == Model::Pc8001;
-        let circuit = if is_pc8001 { InputCircuit::PC8001 } else { InputCircuit::PC8001_MK2 };
-        self.errors.extend(self.cassette.set_circuit(circuit).err());
         // All expansion units have a port for a disk unit, as do the PC-8001mkII and the PC-8001mkIISR.
         let has_disk_port = !is_pc8001 || self.pc8001_configuration.expansion.is_some();
         let has_disk_unit = peripherals.has_disk_unit && has_disk_port;
@@ -617,8 +670,7 @@ impl Emulator {
             machine.set_serial_rate(port, peripherals.serial_rates[port.index()]);
         }
         self.is_paused = false;
-        let disks = std::mem::take(&mut self.waiting_disks);
-        self.restore_disks(disks);
+        self.insert_waiting_disks();
     }
 
     /// Returns whether a printer is connected to a port.
@@ -804,7 +856,7 @@ mod tests {
     use crate::expansion::{ExpansionUnit, RamCardChoice};
     use crate::machine::PrinterSwitch;
     use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
-    use hacchi::disk::{d88, Density, Disk, Drive, Id, Sector, Track};
+    use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track};
     use hacchi::disk_unit::ROM_SIZE as DISK_UNIT_ROM_SIZE;
     use hacchi::pc8001::{
         Basic, Ieee488Switches, Mk2Card, Mk2Configuration, Mk2SrBasic, PlotterPort, Ram, RamCard,
@@ -813,6 +865,7 @@ mod tests {
     use hacchi::pcg::{Model::Pcg8100, Model::Pcg8200, Voices};
     use hacchi::plotter::Mode;
     use hacchi::printer::Country;
+    use hacchi::tape::{self, Tape};
     use tempfile::{tempdir, TempDir};
 
     /// Writes a file, and returns its location.
@@ -822,9 +875,24 @@ mod tests {
         path
     }
 
+    /// Returns the library in the given directory.
+    fn library(directory: &TempDir) -> Library {
+        Library::new(directory.path().join("library"))
+    }
+
+    /// Adds a blank disk to the library of an emulator.
+    fn blank_disk(emulator: &mut Emulator, name: &str) -> Item {
+        emulator.library.add_disk(name, &Disk::unformatted(80)).unwrap()
+    }
+
+    /// Returns the labels of the disks in the first two drives.
+    fn disk_labels(emulator: &Emulator) -> [Option<&str>; 2] {
+        [0, 1].map(|drive| Some(emulator.disk_images[drive].item.as_ref()?.label.as_str()))
+    }
+
     /// Returns an emulator whose machine has blank ROMs, which are written in the given directory.
     fn emulator(directory: &TempDir) -> Emulator {
-        let mut emulator = Emulator::new(&Settings::default(), None);
+        let mut emulator = Emulator::new(&Settings::default(), library(directory), None);
         assert!(emulator.machine.is_none());
         emulator.open_files([
             file(directory, "n-basic.rom", &[0; N_BASIC_SIZE]),
@@ -834,15 +902,20 @@ mod tests {
         emulator
     }
 
-    /// Returns an emulator that also has a PC-8033 and a disk unit.
-    fn emulator_with_disk_unit(directory: &TempDir) -> Emulator {
+    /// Connects a PC-8033 and a disk unit.
+    fn connect_disk_unit(emulator: &mut Emulator, directory: &TempDir) {
         let firmware = file(directory, "disk-unit.rom", &[0; DISK_UNIT_ROM_SIZE]);
-        let mut emulator = emulator(directory);
         let mut draft = emulator.settings_draft();
         draft.rom_paths[Kind::DiskUnit as usize] = firmware.display().to_string();
         draft.expansion.unit = ExpansionUnit::Pc8033;
         draft.peripherals.has_disk_unit = true;
         assert!(emulator.apply_settings(&draft));
+    }
+
+    /// Returns an emulator that also has a disk unit.
+    fn emulator_with_disk_unit(directory: &TempDir) -> Emulator {
+        let mut emulator = emulator(directory);
+        connect_disk_unit(&mut emulator, directory);
         emulator
     }
 
@@ -880,18 +953,17 @@ mod tests {
     fn errors() {
         let directory = tempdir().unwrap();
         let mut emulator = self::emulator(&directory);
-        let disk = d88::write(&Disk::unformatted(84));
-        let disks = ["1.d88", "2.d88", "3.d88"].map(|name| file(&directory, name, &disk));
-        assert_eq!((false, false), emulator.open_files([disks[0].clone()]));
-        let expected = "A disk can only be inserted once the disk unit is connected.";
+        let disk = blank_disk(&mut emulator, "disk");
+        assert!(!emulator.insert_disk(0, &disk));
+        let expected = DISK_UNIT_MISSING;
         assert_eq!([expected], *emulator.errors);
 
         let mut emulator = emulator_with_disk_unit(&directory);
-        assert_eq!((false, true), emulator.open_files(disks));
+        assert!(!emulator.insert_disk(2, &disk));
         assert_eq!(["The disk unit has no drive 3."], *emulator.errors);
 
         emulator.errors.clear();
-        let files = ["tape.wav", "program.rom", "first.d88", "second.d88"];
+        let files = ["program.rom", "machine.state"];
         emulator.open_files(files.map(|name| file(&directory, name, b"RIFF")));
         assert_eq!(files.len(), emulator.errors.len());
         for (name, error) in files.iter().zip(&emulator.errors) {
@@ -934,7 +1006,7 @@ mod tests {
         emulator.is_pcg_switch_on = true;
 
         let settings = emulator.settings();
-        let mut other = Emulator::new(&settings, None);
+        let mut other = Emulator::new(&settings, library(&directory), None);
         other.open_files([]);
         assert!(other.machine.is_some() && other.errors.is_empty());
         assert_eq!(draft, other.settings_draft());
@@ -971,7 +1043,7 @@ mod tests {
         draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud9600;
         assert!(emulator.apply_settings(&draft));
         let settings = emulator.settings();
-        let mut other = Emulator::new(&settings, None);
+        let mut other = Emulator::new(&settings, library(&directory), None);
         other.open_files([]);
         assert!(other.errors.is_empty());
         assert_eq!(draft, other.settings_draft());
@@ -1026,7 +1098,7 @@ mod tests {
         assert!(emulator.apply_settings(&draft));
         assert_eq!(2, emulator.disk_unit().unwrap().drive_count());
 
-        let mut other = Emulator::new(&emulator.settings(), None);
+        let mut other = Emulator::new(&emulator.settings(), library(&directory), None);
         other.open_files([]);
         assert_eq!(draft, other.settings_draft());
         let machine = other.machine.as_mut().unwrap();
@@ -1086,8 +1158,9 @@ mod tests {
         // The ROM enables interrupts in mode 2, like N-BASIC once it has started: IM 2; EI; JR $
         let mut rom = [0; N_BASIC_SIZE];
         rom[..5].copy_from_slice(&[0xED, 0x5E, 0xFB, 0x18, 0xFE]);
-        let disk = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
-        emulator.open_files([file(&directory, "program.rom", &rom), disk]);
+        emulator.open_files([file(&directory, "program.rom", &rom)]);
+        let disk = blank_disk(&mut emulator, "system");
+        assert!(emulator.insert_disk(0, &disk));
         let mut draft = emulator.settings_draft();
         draft.peripherals.has_printer = true;
         assert!(emulator.apply_settings(&draft));
@@ -1303,8 +1376,8 @@ mod tests {
     fn disk_unit() {
         let directory = tempdir().unwrap();
         let mut emulator = emulator_with_disk_unit(&directory);
-        let disk = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
-        assert_eq!((false, true), emulator.open_files([disk]));
+        let disk = blank_disk(&mut emulator, "system");
+        assert!(emulator.insert_disk(0, &disk));
         emulator.power_on();
         assert!(drive(&mut emulator, 0).disk().is_some());
 
@@ -1334,8 +1407,9 @@ mod tests {
         // The program turns on the motor of the cassette recorder: LD A, 8; OUT (0x30), A; HALT
         let mut rom = [0; N_BASIC_SIZE];
         rom[..5].copy_from_slice(&[0x3E, 0x08, 0xD3, 0x30, 0x76]);
-        let disk = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
-        emulator.open_files([file(&directory, "program.rom", &rom), disk]);
+        emulator.open_files([file(&directory, "program.rom", &rom)]);
+        let disk = blank_disk(&mut emulator, "system");
+        assert!(emulator.insert_disk(0, &disk));
         let is_motor_on =
             |emulator: &Emulator| emulator.machine.as_ref().unwrap().pc8001.is_tape_motor_on();
         emulator.is_turbo = true;
@@ -1353,45 +1427,12 @@ mod tests {
         assert_eq!(4, emulator.disk_unit().unwrap().drive_count());
         assert!(drive(&mut emulator, 0).disk().is_some());
 
-        let other = file(&directory, "other.d88", &d88::write(&Disk::unformatted(84)));
-        assert!(emulator.open_disk(3, &other));
+        let other = blank_disk(&mut emulator, "other");
+        assert!(emulator.insert_disk(3, &other));
         draft.peripherals.has_disk_unit_expansion = false;
         assert!(emulator.apply_settings(&draft));
         assert!(drive(&mut emulator, 0).disk().is_some());
-        assert!(emulator.open_disk(1, &other));
-    }
-
-    /// A recording goes through the input circuit of the machine. It is read again when the user chooses another model,
-    /// unless something was recorded over it.
-    #[test]
-    fn cassette_input() {
-        use hacchi::tape::{Mode, Tape, NORMAL_LOAD_LEVEL};
-
-        let directory = tempdir().unwrap();
-        let mut emulator = emulator(&directory);
-        let recording = Tape::from_cmt(&[0x3A]).unwrap().to_wav(44_100);
-        let path = file(&directory, "tape.wav", &recording);
-        let read = |circuit| Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL).unwrap();
-
-        emulator.open_tape(&path);
-        assert_eq!(read(InputCircuit::PC8001), emulator.cassette.recorder.tape());
-        emulator.model = Model::Pc8001Mk2;
-        emulator.power_on();
-        assert_eq!(read(InputCircuit::PC8001_MK2), emulator.cassette.recorder.tape());
-        // The PC-8001mkIISR has the same circuit.
-        emulator.eject_tape();
-        emulator.model = Model::Pc8001Mk2Sr;
-        emulator.power_on();
-        emulator.open_tape(&path);
-        assert_eq!(read(InputCircuit::PC8001_MK2), emulator.cassette.recorder.tape());
-
-        let recorder = &mut emulator.cassette.recorder;
-        recorder.set_mode(Mode::Record);
-        recorder.advance(1000, true, false);
-        let tape = recorder.tape();
-        emulator.model = Model::Pc8001;
-        emulator.power_on();
-        assert_eq!(tape, emulator.cassette.recorder.tape());
+        assert!(emulator.insert_disk(1, &other));
     }
 
     /// The tape moves along with the machine while the recorder is connected, and stays where it is otherwise.
@@ -1402,9 +1443,11 @@ mod tests {
         // The program turns on the motor of the recorder: LD A, 8; OUT (0x30), A; HALT
         let mut rom = [0; N_BASIC_SIZE];
         rom[..5].copy_from_slice(&[0x3E, 0x08, 0xD3, 0x30, 0x76]);
-        let tape = file(&directory, "tape.cmt", &[0x3A]);
-        emulator.open_files([file(&directory, "program.rom", &rom), tape]);
-        emulator.cassette.recorder.set_mode(hacchi::tape::Mode::Play);
+        emulator.open_files([file(&directory, "program.rom", &rom)]);
+        let tape = Tape::from_cmt(&[0x3A]).unwrap();
+        let tape = emulator.library.add_tape("tape", &tape).unwrap();
+        assert!(emulator.insert_tape(&tape));
+        emulator.cassette.recorder.set_mode(tape::Mode::Play);
         emulator.is_turbo = true;
         while emulator.cassette.recorder.position() == 0 {
             emulator.run(&[]);
@@ -1418,127 +1461,126 @@ mod tests {
         }
     }
 
-    /// The disks in the drives are restored at launch, with their protection from writes, unless their images
-    /// are gone.
+    /// The disks and the tape are back in their places at the next launch, unless they are no longer in the library,
+    /// which the user is told.
     #[test]
-    fn saved_disks() {
+    fn saved_media() {
         let directory = tempdir().unwrap();
-        let path = file(&directory, "system.d88", &d88::write(&Disk::unformatted(84)));
         let mut emulator = emulator_with_disk_unit(&directory);
-        emulator.open_disk(1, &path);
-        drive(&mut emulator, 1).set_write_protected(true);
-        let saved = emulator.saved_disks();
-        assert!(saved[0].is_none());
-        let disk = saved[1].as_ref().unwrap();
-        assert_eq!((path.as_path(), true), (disk.path.as_path(), disk.is_write_protected));
-
-        let mut emulator = emulator_with_disk_unit(&directory);
-        emulator.restore_disks(saved);
-        assert!(emulator.errors.is_empty());
-        assert_eq!(Some(path.as_path()), emulator.disk_images[1].path());
-        assert!(drive(&mut emulator, 1).is_write_protected());
-
-        // An image that is gone leaves its drive empty.
-        let saved = emulator.saved_disks();
-        std::fs::remove_file(&path).unwrap();
-        let mut emulator = emulator_with_disk_unit(&directory);
-        emulator.restore_disks(saved);
-        assert!(emulator.errors[0].starts_with("Disk 2 could not be loaded from "));
-        assert_eq!(None, emulator.disk_images[1].path());
-        assert!(drive(&mut emulator, 1).disk().is_none());
-    }
-
-    /// An image is only in one drive, even if it has several paths, and the disk of another drive is not saved over it.
-    #[test]
-    fn shared_images() {
-        let directory = tempdir().unwrap();
-        let image = d88::write(&Disk::unformatted(84));
-        let first = file(&directory, "first.d88", &image);
-        let second = file(&directory, "second.d88", &d88::write(&Disk::unformatted(70)));
-        std::fs::create_dir(directory.path().join("folder")).unwrap();
-        let mut paths = vec![first.clone(), directory.path().join("folder/../first.d88")];
-        #[cfg(windows)]
-        paths.push(directory.path().join("FIRST.D88"));
-        #[cfg(unix)]
-        {
-            paths.push(directory.path().join("link.d88"));
-            std::os::unix::fs::symlink(&first, &paths[2]).unwrap();
-        }
-
-        let mut emulator = emulator_with_disk_unit(&directory);
-        assert!(emulator.open_disk(0, &first));
-        let is_refused = |emulator: &mut Emulator| {
-            emulator.errors.pop().is_some_and(|error| error.ends_with("is in drive 1."))
-        };
-        for path in &paths {
-            assert!(!emulator.open_disk(1, path) && is_refused(&mut emulator));
-            let saved = SavedDisk { path: path.clone(), is_write_protected: false };
-            emulator.restore_disks(vec![None, Some(saved)]);
-            assert!(drive(&mut emulator, 1).disk().is_none());
-        }
-        assert!(emulator.open_disk(1, &second));
-        for path in &paths {
-            emulator.save_disk(1, path);
-            assert!(is_refused(&mut emulator));
-        }
-        assert_eq!(Some(second.as_path()), emulator.disk_images[1].path());
-        assert_eq!(image, std::fs::read(&first).unwrap());
-        // A disk can still be saved to its own image, and read from it again.
-        emulator.save_disk(0, &first);
-        assert!(emulator.open_disk(0, &paths[1]) && emulator.errors.is_empty());
-    }
-
-    /// The files that are given at launch replace the saved ones, and the saved disks go to the drives that remain.
-    #[test]
-    fn given_files() {
-        let directory = tempdir().unwrap();
-        let disk = d88::write(&Disk::unformatted(84));
-        let [first, second, given] =
-            ["first.d88", "second.d88", "given.d88"].map(|name| file(&directory, name, &disk));
-        let mut emulator = emulator_with_disk_unit(&directory);
-        emulator.open_disk(0, &first);
-        emulator.open_disk(1, &second);
-        let state = directory.path().join("machine.state");
-        std::fs::write(&state, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
-        let mut launch = |given: &Path| {
-            let settings = emulator.settings();
-            let mut emulator = Emulator::new(&settings, None);
-            emulator.open_files([given.into()]);
-            emulator.restore_disks(settings.disks);
+        let disk = blank_disk(&mut emulator, "system");
+        emulator.insert_disk(1, &disk);
+        let tape = emulator.library.add_tape("tape", &Tape::default()).unwrap();
+        emulator.insert_tape(&tape);
+        let settings = emulator.settings();
+        let restore = || {
+            let mut emulator = Emulator::new(&settings, library(&directory), None);
+            emulator.open_files([]);
             emulator
         };
-        let paths = |emulator: &Emulator| {
-            [0, 1].map(|drive| emulator.disk_images[drive].path().map(Path::to_path_buf))
-        };
-
-        let emulator = launch(&given);
-        assert_eq!([Some(given), Some(second.clone())], paths(&emulator));
+        let mut emulator = restore();
         assert!(emulator.errors.is_empty());
+        assert_eq!([None, Some("system")], disk_labels(&emulator));
+        assert_eq!(Some(tape.clone()), emulator.cassette.item);
+        // A recorder that is not connected does not come back with its tape.
+        emulator.peripherals.has_cassette = false;
+        assert_eq!(None, emulator.settings().tape);
 
-        // A disk is in one drive at a time.
-        let mut emulator = launch(&second);
-        assert_eq!([Some(second.clone()), None], paths(&emulator));
-        assert!(drive(&mut emulator, 1).disk().is_none());
+        emulator.library.delete(&disk).unwrap();
+        emulator.library.delete(&tape).unwrap();
+        let mut emulator = restore();
+        for (error, name) in emulator.errors.iter().zip(["tape.csw", "system.hfe"]) {
+            assert!(error.contains(&format!("{name} cannot be used: ")), "{error}");
+        }
+        assert_eq!([None, None], disk_labels(&emulator));
+        assert!(drive(&mut emulator, 1).disk().is_none() && emulator.cassette.item.is_none());
+    }
 
-        // The disk that was in the drive is restored if the given one cannot be used.
-        let emulator = launch(&file(&directory, "invalid.d88", &[]));
-        assert_eq!([Some(first.clone()), Some(second.clone())], paths(&emulator));
-        assert!(emulator.errors[0].contains("invalid.d88 cannot be used: "));
+    /// Disks wait for the disk unit in their drives until it is connected, unless they are deleted.
+    #[test]
+    fn disks_without_unit() {
+        let directory = tempdir().unwrap();
+        let mut emulator = self::emulator(&directory);
+        let [first, second] = ["a", "b"].map(|label| blank_disk(&mut emulator, label));
+        for (drive, disk) in [(0, &first), (1, &second), (2, &first)] {
+            assert!(!emulator.insert_disk(drive, disk));
+            assert_eq!(Some(DISK_UNIT_MISSING.to_string()), emulator.errors.pop());
+        }
+        let labels = [None, Some("b"), Some("a"), None].map(|label| label.map(String::from));
+        assert_eq!(labels, *emulator.settings().disks);
+        emulator.rename_item(&second, "c").unwrap();
+        emulator.delete_item(&first);
+        let settings = emulator.settings();
+        connect_disk_unit(&mut emulator, &directory);
+        assert_eq!([None, Some("c")], disk_labels(&emulator));
+        assert_eq!(settings.disks[..2], emulator.settings().disks);
+        assert!(emulator.errors.is_empty());
+    }
 
-        // A state comes with its own disks.
-        let mut emulator = launch(&state);
-        assert_eq!([None, None], paths(&emulator));
+    /// A disk is only in one drive, and keeps its place when its label changes.
+    #[test]
+    fn moved_disk() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        let disk = blank_disk(&mut emulator, "system");
+        for (index, labels) in [[Some("system"), None], [None, Some("system")]].iter().enumerate() {
+            assert!(emulator.insert_disk(index, &disk));
+            assert_eq!(*labels, disk_labels(&emulator));
+            assert!(drive(&mut emulator, 1 - index).disk().is_none());
+        }
+        let renamed = emulator.rename_item(&disk, "other").unwrap();
+        assert_eq!([None, Some("other")], disk_labels(&emulator));
+        assert_eq!(Some(Medium::Disk(1)), emulator.find_medium(&renamed));
+        assert_eq!(None, emulator.find_medium(&disk));
+        // A disk that cannot be read stays out, and does not take the place of another one.
+        assert!(!emulator.insert_disk(1, &disk));
+        assert_eq!([None, Some("other")], disk_labels(&emulator));
+    }
+
+    /// The disks of a state are those of the library if nothing was written to them since. The others do not take the
+    /// place of those of the library, and are added to it once something is written to them.
+    #[test]
+    fn disks_of_state() {
+        let directory = tempdir().unwrap();
+        let mut emulator = emulator_with_disk_unit(&directory);
+        let disk = blank_disk(&mut emulator, "system");
+        emulator.insert_disk(0, &disk);
+        let state = emulator.machine.as_mut().unwrap().pc8001.save_state();
+        let state = file(&directory, "machine.state", &state);
+        let settings = emulator.settings();
+
+        let mut emulator = Emulator::new(&settings, library(&directory), None);
+        emulator.open_files([state.clone()]);
+        assert!(emulator.errors.is_empty());
+        assert_eq!([Some("system"), None], disk_labels(&emulator));
+        write(&mut emulator, &track(0x5A));
+        // What was written before a state was saved is not written to its disk again.
+        let modified = emulator.machine.as_mut().unwrap().pc8001.save_state();
+        let modified = file(&directory, "modified.state", &modified);
+        emulator.save_changes(true);
+        emulator.open_files([state.clone(), modified]);
+        emulator.save_changes(true);
+        assert_eq!(["system"], *emulator.library.labels(ItemKind::Disk));
+        emulator.open_files([state]);
+        assert_eq!([None, None], disk_labels(&emulator));
         assert!(drive(&mut emulator, 0).disk().is_some());
-        assert!(emulator.errors.is_empty());
+        emulator.set_write_protected(0, true);
+        emulator.set_write_protected(0, false);
+        emulator.save_changes(true);
+        assert_eq!(["system"], *emulator.library.labels(ItemKind::Disk));
+        // Until then, the next launch has the disk of the library, unless this one goes elsewhere.
+        assert_eq!(settings.disks, emulator.settings().disks);
+        let disk = emulator.rename_item(&disk, "renamed").unwrap();
+        assert_eq!(Some("renamed".to_string()), emulator.settings().disks[0]);
+        assert!(emulator.insert_disk(1, &disk));
+        assert_eq!([None, Some("renamed".to_string())], *emulator.settings().disks);
 
-        let program = file(&directory, "other.rom", &[1; N_BASIC_SIZE]);
-        let emulator = launch(&program);
-        assert_eq!(Some(program.as_path()), emulator.roms.path(Kind::NBasic));
-        assert_eq!([Some(first.clone()), Some(second.clone())], paths(&emulator));
-
-        let emulator = launch(&file(&directory, "tape.cmt", &[0x3A]));
-        assert_eq!("tape.cmt", emulator.cassette.name());
-        assert_eq!([Some(first), Some(second)], paths(&emulator));
+        write(&mut emulator, &track(0xA5));
+        emulator.save_changes(true);
+        assert_eq!([Some("machine (disk 1)"), Some("renamed")], disk_labels(&emulator));
+        assert_eq!(["machine (disk 1)", "renamed"], *emulator.library.labels(ItemKind::Disk));
+        assert_eq!(Some("machine (disk 1)".to_string()), emulator.settings().disks[0]);
+        let first_track = emulator.library.read_disk(&disk).unwrap().tracks[0].take();
+        assert_eq!(Some((vec![0x5A; 256], false)), first_track.unwrap().sectors()[0].data);
     }
 
     /// The ROM images that are not available at launch stay in the settings, as do the disks if this includes the ROM
@@ -1548,104 +1590,85 @@ mod tests {
     fn unavailable_images() {
         let directory = tempdir().unwrap();
         let mut emulator = emulator_with_disk_unit(&directory);
-        let disk = file(&directory, "disk.d88", &d88::write(&Disk::unformatted(84)));
-        emulator.open_disk(1, &disk);
+        let disk = blank_disk(&mut emulator, "disk");
+        emulator.insert_disk(1, &disk);
         let mut settings = emulator.settings();
         settings.rom_images.insert(Kind::KanjiRom, directory.path().join("kanji.rom"));
 
         let disconnected = directory.path().with_extension("disconnected");
         std::fs::rename(directory.path(), &disconnected).unwrap();
-        let mut emulator = Emulator::new(&settings, None);
+        let mut emulator = Emulator::new(&settings, library(&directory), None);
         emulator.open_files([]);
-        emulator.restore_disks(settings.disks);
         assert!(emulator.machine.is_none());
         assert_eq!(4, emulator.errors.len());
         let draft = emulator.settings_draft();
         assert!(!emulator.apply_settings(&draft));
         let saved = emulator.settings();
         assert_eq!(settings.rom_images, saved.rom_images);
-        assert_eq!(Some(&disk), saved.disks[1].as_ref().map(|disk| &disk.path));
+        assert_eq!(settings.disks, saved.disks);
 
         std::fs::rename(&disconnected, directory.path()).unwrap();
         emulator.errors.clear();
         assert!(emulator.apply_settings(&draft) && emulator.errors.is_empty());
         assert!(emulator.machine.is_some());
-        assert_eq!(Some(disk.as_path()), emulator.disk_images[1].path());
-        assert!(drive(&mut emulator, 1).disk().is_some());
+        assert_eq!([None, Some("disk")], disk_labels(&emulator));
         assert_eq!(settings.rom_images, emulator.settings().rom_images);
     }
 
-    /// Changes made to a disk are saved to its image, unless it cannot be written.
+    /// Changes to a disk are saved in the library, as is its protection from writes.
     #[test]
     fn saved_changes() {
-        let mut disk = Disk::unformatted(84);
-        disk.tracks[0] = Some(track(0x5A));
         let directory = tempdir().unwrap();
-        let path = file(&directory, "system.d88", &d88::write(&disk));
-
         let mut emulator = emulator_with_disk_unit(&directory);
-        emulator.open_disk(0, &path);
-        assert_eq!(Some(track(0x5A)), drive(&mut emulator, 0).disk().unwrap().tracks[0]);
-
+        let disk = blank_disk(&mut emulator, "system");
+        emulator.insert_disk(0, &disk);
+        let saved_track =
+            |emulator: &Emulator| emulator.library.read_disk(&disk).unwrap().tracks[0].clone();
         write(&mut emulator, &track(0xA5));
-        assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
-        assert!(drive(&mut emulator, 0).is_modified());
+        assert_eq!(None, saved_track(&emulator));
         assert_eq!([Medium::Disk(0)], *emulator.unsaved_media());
         emulator.save_changes(true);
         assert!(emulator.unsaved_media().is_empty());
+        assert_eq!(Some(track(0xA5)), saved_track(&emulator));
+
+        for is_protected in [true, false] {
+            emulator.set_write_protected(0, is_protected);
+            emulator.save_changes(true);
+            assert_eq!(is_protected, emulator.library.read_disk(&disk).unwrap().is_write_protected);
+        }
         emulator.eject_disk(0);
         assert!(drive(&mut emulator, 0).disk().is_none());
 
-        emulator.open_disk(0, &path);
-        assert!(emulator.errors.is_empty());
-        // A disk is in one drive at a time.
-        emulator.open_disk(1, &path);
-        assert!(emulator.errors.pop().unwrap().ends_with("is in drive 1."));
-        let sectors = drive(&mut emulator, 0).disk().unwrap().tracks[0].as_ref().unwrap().sectors();
-        assert_eq!(Some((vec![0xA5; 256], false)), sectors[0].data);
-        assert!(!drive(&mut emulator, 0).is_modified());
-        assert!(!drive(&mut emulator, 0).is_write_protected());
-
         // The machine is removed along with one of its ROM images. The drives are empty when it comes back.
+        emulator.insert_disk(0, &disk);
         let draft = emulator.settings_draft();
         let mut without_program = draft.clone();
         without_program.rom_paths[Kind::NBasic as usize].clear();
         assert!(emulator.apply_settings(&without_program));
         assert!(emulator.machine.is_none());
         assert!(emulator.apply_settings(&draft));
-        emulator.open_disk(1, &path);
+        assert_eq!([None, None], disk_labels(&emulator));
         assert!(emulator.errors.is_empty());
-
-        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&path, permissions.clone()).unwrap();
-        emulator.open_disk(1, &path);
-        assert!(drive(&mut emulator, 1).is_write_protected());
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(&path, permissions).unwrap();
     }
 
     /// Changes are saved without waiting while the machine is paused, and the user is told once if they cannot be.
     #[test]
     fn paused_changes() {
         let directory = tempdir().unwrap();
-        let mut disk = Disk::unformatted(84);
-        disk.tracks[0] = Some(track(0x5A));
-        let path = file(&directory, "disk.d88", &d88::write(&disk));
         let mut emulator = emulator_with_disk_unit(&directory);
-        emulator.open_disk(0, &path);
+        let disk = blank_disk(&mut emulator, "disk");
+        emulator.insert_disk(0, &disk);
         emulator.is_paused = true;
         write(&mut emulator, &track(0xA5));
         // The first check finds the changes, and the second one that there are no others.
         for _ in 0..2 {
             emulator.autosave();
         }
-        disk.tracks[0] = Some(track(0xA5));
-        assert_eq!(d88::write(&disk), std::fs::read(&path).unwrap());
+        assert_eq!(Some(track(0xA5)), emulator.library.read_disk(&disk).unwrap().tracks[0]);
         assert!(emulator.errors.is_empty());
 
         // A file cannot take the place of a directory.
+        let path = directory.path().join("library/Disks/disk.hfe");
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         write(&mut emulator, &track(0x3C));
