@@ -846,7 +846,8 @@ fn d88_track_pitch() {
     }
 }
 
-/// Images in the other formats are of a disk of 96 tracks per inch if they have a track that no drive of 48 reaches.
+/// Images in the other formats are of a drive with 96 tracks per inch if they have a track that no drive with 48
+/// reaches.
 #[test]
 fn track_pitch() {
     let track = Track::new(Density::Mfm, &sectors(0, 0));
@@ -1498,6 +1499,7 @@ fn scp_round_trip() {
     assert_eq!(sum.to_le_bytes(), image[12..16]);
 
     disk.is_write_protected = true;
+    disk.is_96_tpi = true;
     assert_eq!(Ok(&disk), scp::read(&scp::write(&disk)).as_ref());
 
     // Tracks that are not formatted keep their pulses too, if they have any.

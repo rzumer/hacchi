@@ -10,8 +10,8 @@
 //! | 05     | 1       | The number of revolutions of each track                                                  |
 //! | 06     | 1       | The first track, numbered as by [`track_index`](super::track_index)                      |
 //! | 07     | 1       | The last track                                                                           |
-//! | 08     | 1       | Flags, of which bit 0 is set if the revolutions start at the index pulse, and bit 3 if   |
-//! |        |         | the times are not exactly those of the disk                                              |
+//! | 08     | 1       | Flags, of which bit 0 is set if the revolutions start at the index pulse, bit 1 for a    |
+//! |        |         | drive with 96 tracks per inch, and bit 3 if the times are not exactly those of the disk  |
 //! | 0B     | 1       | The unit of the intervals, which is 25 ns multiplied by one more than this               |
 //! | 0C     | 4       | The sum of the bytes from the list of tracks on                                          |
 //! | 10     | 4 × 168 | The offset of each track, or 0 if it is not in the image                                 |
@@ -44,7 +44,9 @@
 //! which of its cells are weak (see `weak.rs`). A track on which no ID field can be read is unformatted.
 //!
 //! The revolutions are taken to start at the index hole. If bit 0 of the byte at 08 is clear, they can start anywhere
-//! on the track. The sectors are then the same, but the index hole is not in its place.
+//! on the track. The sectors are then the same, but the index hole is not in its place. Bit 1 is about the drive that
+//! read the disk, and is also set for disks with 48 tracks per inch. The track pitch is therefore found from the
+//! tracks, except in the images of hacchi.
 
 use super::cells::Cells;
 use super::track::{CELL, REVOLUTION};
@@ -71,6 +73,8 @@ const FM_LIMITS: [u32; 2] = [65, 80];
 /// The flags in the header: the revolutions start at the index pulse, and the image is not an exact recording, and does
 /// not come from a SuperCard Pro.
 const FLAGS: u8 = 1 << 0 | 1 << 3 | 1 << 7;
+/// The flag of a disk with 96 tracks per inch.
+const FLAG_96_TPI: u8 = 1 << 1;
 
 /// How much of the distance between a transition and the center of its cell the phase-locked loop adds to its phase and
 /// to its period. The dumps of 23 disks of the PC-8801 give the same sectors with a phase gain of 0.25 to 0.5 and a
@@ -146,7 +150,11 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
     if !is_blank && disk.tracks.iter().all(Option::is_none) {
         return Err(Error::NoSectors);
     }
-    disk.find_track_pitch();
+    if chunk.is_some() {
+        disk.is_96_tpi = header[8] & FLAG_96_TPI != 0;
+    } else {
+        disk.find_track_pitch();
+    }
     Ok(disk)
 }
 
@@ -384,8 +392,9 @@ pub fn write(disk: &Disk) -> Vec<u8> {
     // The disk that is read has at least the 40 cylinders of a 2D disk.
     let last = tracks.last().map_or(0, |(index, _)| *index).max(79);
 
+    let flags = if disk.is_96_tpi { FLAGS | FLAG_96_TPI } else { FLAGS };
     let mut image =
-        [&b"SCP"[..], &[VERSION, DISK_TYPE, revolutions, 0, last as u8, FLAGS]].concat();
+        [&b"SCP"[..], &[VERSION, DISK_TYPE, revolutions, 0, last as u8, flags]].concat();
     image.resize(EXTENSION, 0);
     let size = chunk.len() as u32 * 4;
     image.extend([&b"EXTS"[..], &(size + 8).to_le_bytes(), CHUNK, &size.to_le_bytes()].concat());
