@@ -40,9 +40,10 @@ pub fn weak_cells(track: &Cells, others: &[Cells]) -> Vec<bool> {
     let mut has_error = vec![false; length];
     let mut fields = fields(track);
     // A field without errors can be inside one that has some.
-    fields.sort_by_key(|(_, _, has_error)| !has_error);
-    for &(position, field_length, is_wrong) in &fields {
-        (position..position + field_length).for_each(|cell| has_error[cell % length] = is_wrong);
+    fields.sort_by_key(|field| !field.has_error);
+    for field in &fields {
+        let cells = field.start..field.start + field.length;
+        cells.for_each(|cell| has_error[cell % length] = field.has_error);
     }
     if !has_error.contains(&true) {
         return has_error;
@@ -70,15 +71,29 @@ pub fn weak_cells(track: &Cells, others: &[Cells]) -> Vec<bool> {
     (0..length).map(|position| is_weak(position) || is_weak(position + length)).collect()
 }
 
-/// Returns the position of each field of a track, its number of cells, and whether it is read with errors.
-pub fn fields(track: &Cells) -> Vec<(usize, usize, bool)> {
+/// A field of a track, from its address mark to its CRC.
+pub struct Field {
+    /// The position of its first cell, and its number of cells.
+    pub start: usize,
+    pub length: usize,
+    pub density: Density,
+    /// Whether it is read with errors.
+    pub has_error: bool,
+}
+
+/// Returns the fields of a track.
+pub fn fields(track: &Cells) -> Vec<Field> {
     let mut fields = Vec::new();
     for (sector, [id_position, position]) in track.sectors() {
-        let mark_length = if sector.density == Density::Mfm { 4 } else { 1 };
-        let cells = |length: usize| (mark_length + length + 2) * sector.density.byte_cells();
-        fields.push((id_position, cells(4), sector.has_id_error));
+        let density = sector.density;
+        let mark_length = if density == Density::Mfm { 4 } else { 1 };
+        let mut add = |start, length: usize, has_error| {
+            let length = (mark_length + length + 2) * density.byte_cells();
+            fields.push(Field { start, length, density, has_error });
+        };
+        add(id_position, 4, sector.has_id_error);
         if let Some((data, has_error)) = sector.data {
-            fields.push((position, cells(data.len()), has_error));
+            add(position, data.len(), has_error);
         }
     }
     fields
