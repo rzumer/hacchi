@@ -47,8 +47,8 @@
 //! on the track. The sectors are then the same, but the index hole is not in its place.
 
 use super::cells::Cells;
-use super::track::REVOLUTION;
-use super::{weak, Disk, Pulse, Track, TRACK_CELLS};
+use super::track::{CELL, REVOLUTION};
+use super::{weak, Density, Disk, Pulse, Track, TRACK_CELLS};
 use crate::bytes;
 
 /// The number of tracks that an image can have.
@@ -61,6 +61,12 @@ const CHUNK: &[u8] = b"HACC";
 const VERSION: u8 = 0x25;
 /// The type of a disk of 5¼ inch at double density, of an unlisted manufacturer.
 const DISK_TYPE: u8 = 0x80;
+
+/// How much earlier and later than after a whole number of cells a transition can come after the last one, in units of
+/// 25 ns. This is what the data separator of a disk unit accepts with its usual value, wherever the periods of its
+/// clock begin.
+const MFM_LIMITS: [u32; 2] = [35, 40];
+const FM_LIMITS: [u32; 2] = [65, 80];
 
 /// The flags in the header: the revolutions start at the index pulse, and the image is not an exact recording, and does
 /// not come from a SuperCard Pro.
@@ -212,12 +218,60 @@ fn read_track(mut revolutions: Vec<Revolution>) -> Option<Track> {
     if counts[best] == (0, 0) {
         return None;
     }
-    let (cells, times) = decoded.swap_remove(best);
+    let (cells, mut times) = decoded.swap_remove(best);
     let others: Vec<_> = decoded.into_iter().map(|(cells, _)| cells).collect();
     let weak_cells = weak::weak_cells(&cells, &others);
+    even_out(&cells, &mut times);
     let pulses = cells.iter().zip(weak_cells).zip(times);
     let pulses = pulses.filter(|((has_transition, is_weak), _)| *has_transition || *is_weak);
     Some(Track::from_pulses(pulses.map(|((_, is_weak), time)| Pulse { time, is_weak })))
+}
+
+/// Evens out the times of the transitions of each field without errors that the data separator of a disk unit does not
+/// read with its usual value, as one of them comes too early or too late after the last one.
+///
+/// Transitions that are close to each other move apart (peak shift), by an amount that depends on the disk and on the
+/// drive that reads it, for which NEC asks for a compensation with this separator (Application Note 8, 1979, p. 22). Of
+/// 79472 sectors on recorded disks of the PC-8801, 146 were not read with the usual value, most of them on one side of
+/// one disk, and 56 with none of the firmware. The transitions of all other fields keep their times, on which copy
+/// protections depend. So do those of a field whose CRC is wrong on purpose, which can then be misread.
+fn even_out(cells: &Cells, times: &mut [u32]) {
+    // The transitions of two turns, as a field can go past the index hole.
+    let transitions = || (0..).zip(cells.iter()).filter(|cell| cell.1).map(|cell| cell.0);
+    let turn = |start: usize, time: u32| {
+        let times = &*times;
+        transitions().map(move |cell| (start + cell, time + times[cell]))
+    };
+    let transitions: Vec<(usize, u32)> = turn(0, 0).chain(turn(times.len(), REVOLUTION)).collect();
+    for field in weak::fields(cells) {
+        // The field begins after some bytes of zeros.
+        let start = if field.start < 64 { field.start + times.len() } else { field.start } - 64;
+        let [first, end] = [start, start + 64 + field.length]
+            .map(|position| transitions.partition_point(|(cell, _)| *cell < position));
+        let [max_early, max_late] =
+            if field.density == Density::Mfm { MFM_LIMITS } else { FM_LIMITS };
+        let is_uneven = |pair: &[(usize, u32)]| {
+            let interval = pair[1].1 - pair[0].1;
+            let expected = (pair[1].0 - pair[0].0) as u32 * CELL;
+            interval + max_early < expected || interval > expected + max_late
+        };
+        if field.has_error || !transitions[first..end].windows(2).any(is_uneven) {
+            continue;
+        }
+        for index in first..end {
+            // The place that the transitions around this one give on average.
+            let others =
+                &transitions[index.saturating_sub(16)..(index + 17).min(transitions.len())];
+            let count = others.len() as f64;
+            let cell = others.iter().map(|(cell, _)| cell).sum::<usize>() as f64 / count;
+            let time = others.iter().map(|(_, time)| f64::from(*time)).sum::<f64>() / count;
+            let [first, last] = [others[0], others[others.len() - 1]];
+            let period = f64::from(last.1 - first.1) / (last.0 - first.0).max(1) as f64;
+            let position = transitions[index].0;
+            let time = time + (position as f64 - cell) * period;
+            times[position % times.len()] = time.round() as u32 % REVOLUTION;
+        }
+    }
 }
 
 /// Decodes consecutive revolutions, and returns the cells of the track that each of them gives, with the time of each
@@ -366,4 +420,45 @@ pub fn write(disk: &Disk) -> Vec<u8> {
     let checksum = image[0x10..].iter().fold(0u32, |sum, byte| sum.wrapping_add((*byte).into()));
     image[0x0C..0x10].copy_from_slice(&checksum.to_le_bytes());
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk_unit::Separator;
+
+    /// The limits are those of the data separator with its usual value: every interval within them is read right,
+    /// wherever its clock begins, and one beyond them is not.
+    #[test]
+    fn limits() {
+        /// The time of half a clock period of the disk controller, in units of 25 ns.
+        const HALF_PERIOD: u32 = 5;
+
+        for (density, cell, [max_early, max_late]) in
+            [(Density::Mfm, CELL, MFM_LIMITS), (Density::Fm, 2 * CELL, FM_LIMITS)]
+        {
+            let is_read = |interval: u32| {
+                (0..4 * HALF_PERIOD).all(|start| {
+                    let mut separator = Separator::default();
+                    separator.set_window(8);
+                    let pulses = [start, start + interval].map(|time| time / HALF_PERIOD);
+                    let halves = (0..pulses[1] + 32).map(|half| pulses.contains(&half));
+                    let halves: Vec<bool> = halves.collect();
+                    let cells = halves.as_chunks().0.iter();
+                    let cells = cells.filter_map(|halves| separator.follow(density, *halves));
+                    let cells: Vec<bool> = cells.collect();
+                    let first = cells.iter().position(|has_pulse| *has_pulse).unwrap();
+                    cells[first + 1..].iter().position(|has_pulse| *has_pulse) == Some(1)
+                })
+            };
+            for (interval, expected) in [
+                (2 * cell - max_early - 1, false),
+                (2 * cell - max_early, true),
+                (2 * cell + max_late, true),
+                (2 * cell + max_late + 1, false),
+            ] {
+                assert_eq!(expected, is_read(interval), "{density:?} {interval}");
+            }
+        }
+    }
 }

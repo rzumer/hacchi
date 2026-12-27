@@ -1208,6 +1208,57 @@ fn scp_tracks() {
     }
 }
 
+/// Where the data separator of a disk unit would not read the pulses of a field without errors, they are evened out.
+/// Those of the other fields keep their times. A field can go past the index hole.
+#[test]
+fn scp_uneven_pulses() {
+    let mut sectors = sectors(0, 0);
+    sectors[2].data.as_mut().unwrap().1 = true;
+    let track = Track::new(Density::Mfm, &sectors);
+    let ids = id_marks(&track);
+    // The data field of a sector, from the bytes A1 to the CRC.
+    let field = |sector: usize| ids[sector] + 44 * 16..ids[sector] + 306 * 16;
+    // Pairs of pulses in the second and in the third sector are too far apart, by 1.05 µs. Those in the fifth one come
+    // early and late in turn, by 0.375 µs, which the data separator reads.
+    let uneven = Track::from_pulses((0..).zip(track.pulses()).map(|(index, pulse): (u32, _)| {
+        let is_in = |sector: usize| field(sector).contains(&(pulse.time as usize / 80));
+        let time = match index % 8 {
+            0 if is_in(1) || is_in(2) => pulse.time - 20,
+            1 if is_in(1) || is_in(2) => pulse.time + 22,
+            _ if is_in(4) => pulse.time + index % 2 * 30 - 15,
+            _ => pulse.time,
+        };
+        Pulse { time, ..pulse }
+    }));
+    assert_ne!(sectors[1], uneven.sectors()[1]);
+    assert_eq!(sectors[4], uneven.sectors()[4]);
+
+    for index_hole in [0, 800, 3000] {
+        // The index hole is at the start of the track, or in the second or the fifth sector.
+        let turned = |track: &Track| {
+            let time = |time: u32| (time + REVOLUTION - index_hole * 16 * 80) % REVOLUTION;
+            let mut pulses: Vec<_> =
+                track.pulses().map(|pulse| Pulse { time: time(pulse.time), ..pulse }).collect();
+            pulses.sort_by_key(|pulse| pulse.time);
+            Track::from_pulses(pulses)
+        };
+        let [track, uneven] = [&track, &uneven].map(turned);
+        let disk = scp::read(&scp_image(&[flux(&[&uneven; 3], 1.0, [0; 2])])).unwrap();
+        let read = disk.track(0, 0).unwrap();
+        assert_eq!(track.pulses().count(), read.pulses().count());
+        for ((pulse, uneven), read) in track.pulses().zip(uneven.pulses()).zip(read.pulses()) {
+            let cell = (pulse.time / 80 + index_hole * 16) as usize % 100_000;
+            if field(1).contains(&cell) {
+                assert!(read.time.abs_diff(pulse.time) <= 4);
+            } else {
+                assert!(read == uneven || field(1).start - 64 <= cell && cell < field(1).start);
+            }
+        }
+        let find = |r: u8| read.sectors().into_iter().find(|sector| sector.id.r == r).unwrap();
+        assert_eq!([&sectors[1], &sectors[4]], [&find(2), &find(5)]);
+    }
+}
+
 /// The intervals can have a larger unit than the durations of the revolutions, such as 50 ns. A track can also end
 /// without transitions, which only its duration shows.
 #[test]
