@@ -215,7 +215,7 @@ impl Track {
     }
 
     /// Returns whether the track has weak cells.
-    pub fn has_weak_cells(&self) -> bool {
+    fn has_weak_cells(&self) -> bool {
         !self.weak_cells.is_empty()
     }
 
