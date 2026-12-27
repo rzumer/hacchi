@@ -1,14 +1,14 @@
 //! Cassette tapes, and a recorder that plays and records them for the cassette interface of a computer such as the NEC
 //! PC-8001.
 //!
-//! A [`Tape`] holds the signal of a cassette. It can be read from and written to four kinds of files:
+//! A [`Tape`] holds the signal of a cassette. It can be read from four kinds of files, and written to two of them:
 //! - T88 images describe a tape as a sequence of data, of tones and of silence, with the time that each one takes.
 //!   See [`Tape::from_t88`] and [`Tape::to_t88`].
-//! - CMT images only hold the bytes of a tape. Reading one means putting the tones back where N-BASIC records them,
-//!   and writing one leaves them out. See [`Tape::from_cmt`] and [`Tape::to_cmt`].
+//! - CMT images only hold the bytes of a tape. The tones are put back where N-BASIC records them. See
+//!   [`Tape::from_cmt`].
 //! - CSW images hold the time between the edges of the signal, in samples. See [`Tape::from_csw`] and [`Tape::to_csw`].
-//! - WAV files are audio recordings of a tape. Reading and writing one goes through the circuits that connect the
-//!   PC-8001 or the PC-8001mkII to a cassette recorder. See [`Tape::from_wav`] and [`Tape::to_wav`].
+//! - WAV files are audio recordings of a tape, whose signal goes through the circuit that connects the PC-8001 or the
+//!   PC-8001mkII to a cassette recorder. See [`Tape::from_wav`].
 //!
 //! [`Tape::from_file`] tells them apart by their contents.
 
@@ -571,9 +571,18 @@ impl Recorder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use test_case::test_case;
+
+    /// Returns the bytes of a tape that a computer with the given circuit receives.
+    pub(crate) fn bytes(tape: &Tape, circuit: InputCircuit) -> Vec<u8> {
+        let data = tape.areas(circuit).into_iter().filter_map(|area| match area {
+            Area::Data(bytes) | Area::FastData(bytes) => Some(bytes),
+            _ => None,
+        });
+        data.flatten().collect()
+    }
 
     pub(super) fn areas() -> Vec<Area> {
         vec![
@@ -645,13 +654,13 @@ mod tests {
             let other = byte.wrapping_mul(29);
             [vec![byte, other], vec![other, byte, !byte]]
         });
-        for bytes in long.into_iter().chain(short) {
+        for data in long.into_iter().chain(short) {
             let areas = [
                 Area::Space(400),
                 Area::Mark(100),
-                Area::FastData(bytes.clone()),
+                Area::FastData(data.clone()),
                 Area::Mark(100),
-                Area::Data(bytes.clone()),
+                Area::Data(data.clone()),
                 Area::Mark(100),
             ];
             let tape = Tape::from_areas(&areas);
@@ -660,7 +669,7 @@ mod tests {
                 &areas,
                 &Tape::from_t88(&tape.to_t88(circuit)).unwrap().areas(circuit),
             );
-            assert_eq!(bytes.repeat(2), tape.to_cmt(circuit));
+            assert_eq!(data.repeat(2), bytes(&tape, circuit));
         }
     }
 
@@ -696,7 +705,7 @@ mod tests {
             index += 1;
         }
         assert_eq!(tape.duration(), recording.duration());
-        assert_eq!(b"\x05\x4A\x51", &recording.to_cmt(circuit)[..]);
+        assert_eq!(b"\x05\x4A\x51"[..], bytes(&recording, circuit));
     }
 
     /// A long interval is received as a 0, which can be that of a start bit. The silence before the byte is kept.
@@ -726,7 +735,7 @@ mod tests {
                 pair.fill(3 * Tape::TICK / 2);
             }
         }
-        assert_eq!(tape.to_cmt(InputCircuit::PC8001), recording.to_cmt(InputCircuit::PC8001));
+        assert_eq!(bytes(&tape, InputCircuit::PC8001), bytes(&recording, InputCircuit::PC8001));
 
         // The last change before a start bit can also be lost, along with the one that follows it. This makes a single
         // interval out of three.
@@ -740,7 +749,7 @@ mod tests {
             index += 1;
         }
         assert!(recording.intervals.len() < tape.intervals.len());
-        assert_eq!(tape.to_cmt(InputCircuit::PC8001), recording.to_cmt(InputCircuit::PC8001));
+        assert_eq!(bytes(&tape, InputCircuit::PC8001), bytes(&recording, InputCircuit::PC8001));
     }
 
     /// The format of a file is found from its header. One that begins like that of another format is not taken for
@@ -755,7 +764,7 @@ mod tests {
             read(&tape.to_t88(InputCircuit::PC8001)).unwrap()
         );
         assert_eq!(Ok(tape.clone()), read(&tape.to_csw()));
-        let recording = tape.to_wav(44_100);
+        let recording = wav::tests::recording(&tape, 44_100);
         for circuit in [InputCircuit::PC8001, InputCircuit::PC8001_MK2] {
             assert_eq!(
                 Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL).unwrap(),
