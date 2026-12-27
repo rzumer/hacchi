@@ -1,6 +1,11 @@
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # Another program can cut hacchi off from the screen reader on Linux. AccessKit, through which egui uses zbus, does
+    # not support the fixed version yet (https://github.com/AccessKit/accesskit/issues/881).
+    "RUSTSEC-2026-0724",
+]
 
 [licenses]
 version = 2
