@@ -666,6 +666,11 @@ impl Upd765a {
                 if command.is_write() {
                     let bytes = self.data_field_outputs(execution);
                     execution.stage = Stage::Writing { bytes, done: 0 };
+                    // The microprogram starts to write 9 instructions after the end of a byte in MFM, and 11 in FM
+                    // (microcode). The next bytes are taken to count from there: on recorded disks of the PC-8801, the
+                    // data fields that were written after the format begin 9.6 cells late on average.
+                    let instructions = if execution.density == Density::Mfm { 9 } else { 11 };
+                    execution.cell = execution.density.byte_cells() - instructions;
                     return;
                 }
                 if command.is_scan() {

@@ -880,14 +880,14 @@ fn read_times() {
 }
 
 /// A write asks for each byte 4 instructions of the microprogram after the beginning of the one two places before it,
-/// or 7 for the first of each further 128 bytes (microcode).
+/// or 7 for the first of each further 128 bytes. A data field begins 9 cells later than after a format (microcode).
 #[test]
 fn write_times() {
     let mut system = System::new();
     system.ready();
-    let assert_request = |system: &mut System, byte: usize, instructions| {
+    let assert_request = |system: &mut System, byte: usize, cells| {
         system.run_until(1.0, |system| system.fdc.status() & (RQM | EXM) == RQM | EXM);
-        let position = (byte - 2) * 16 + instructions;
+        let position = (byte - 2) * 16 + cells;
         assert_eq!(Some(position), system.drives.0[0].position(0));
         system.fdc.write_data(0);
         system.tick();
@@ -895,7 +895,7 @@ fn write_times() {
     // The data of the first sector follows 206 bytes, and its ID 162 bytes.
     system.command(&[0x45, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
     for index in 0..256 {
-        assert_request(&mut system, 206 + index, if index == 128 { 7 } else { 4 });
+        assert_request(&mut system, 206 + index, 9 + if index == 128 { 7 } else { 4 });
     }
     system.result();
     system.command(&[0x4D, 0x00, 1, 1, 0x33, 0xE5]);
@@ -1653,7 +1653,7 @@ fn alignment() {
     cells.splice(third..third, [true, false, false]);
     // The data field of the third sector goes from its sync bytes to its CRC. Zeros replace the gap that follows it.
     let field = third + 44 * 16 + 3..third + 318 * 16 + 3;
-    cells[field.end..field.end + 32].copy_from_slice(&[true, false].repeat(16));
+    cells[field.end..field.end + 48].copy_from_slice(&[true, false].repeat(24));
     let first = Track::from_cells(&cells).sectors().remove(0);
     disk.tracks[0] = Some(Track::from_cells(&cells));
     system.drives.0[0].insert(disk);
@@ -1663,8 +1663,8 @@ fn alignment() {
     assert_eq!(first.data.unwrap().0, system.read_execution(None));
     assert_eq!(vec![0x40, 0x20, 0x20, 0, 0, 1, 3], system.result());
 
-    // A write to the third sector leaves the others as they are. It ends with a byte 4E after the data field (NEC,
-    // Application Note 8, fig. 8).
+    // A write to the third sector leaves the others as they are. Its data field begins 9 cells later than the one that
+    // was there (microcode), and a byte 4E follows it (NEC, Application Note 8, fig. 8).
     let bytes: Vec<u8> = (0..=255).rev().collect();
     system.command(&[0x45, 0x00, 0, 0, 3, 1, 16, 0x20, 0xFF]);
     system.write_execution(&bytes, true);
@@ -1672,6 +1672,7 @@ fn alignment() {
     sectors[2].data = Some((bytes, false));
     assert_eq!(sectors[1..], system.drives.0[0].track(0).unwrap().sectors()[1..]);
     let track = system.drives.0[0].track(0).unwrap();
+    let field = field.start + 9..field.end + 9;
     assert_eq!(TrackByte { value: 0x4E, is_mark: false }, track.read(Density::Mfm, field.end));
     let written: Vec<bool> = track.cells().collect();
     assert_eq!(cells[..field.start], written[..field.start]);
