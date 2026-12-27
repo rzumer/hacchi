@@ -111,9 +111,7 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
 /// Returns the track from the revolution with the most sectors without errors, then with the most ID fields without
 /// errors, or nothing if there are none.
 fn read_track(revolutions: &[&[[u8; 2]]]) -> Option<Track> {
-    let next = revolutions.iter().cycle().skip(1);
-    let decoded = revolutions.iter().zip(next).map(|(flux, next)| decode(flux, next));
-    let mut tracks: Vec<Track> = decoded.flatten().collect();
+    let mut tracks = decode(revolutions);
     let counts = |track: &Track| {
         let mut sectors = track.sectors();
         sectors.retain(|sector| !sector.has_id_error);
@@ -131,49 +129,58 @@ fn read_track(revolutions: &[&[[u8; 2]]]) -> Option<Track> {
     Some(track)
 }
 
-/// Decodes the intervals of a revolution, which is followed by another one. Returns `None` if it has no address mark.
-fn decode(revolution: &[[u8; 2]], next: &[[u8; 2]]) -> Option<Track> {
+/// Decodes the intervals of consecutive revolutions, and returns the track that each of them gives.
+///
+/// The index pulse comes a few cells earlier or later in each revolution, so the cells between two pulses are not a
+/// whole number of turns. The ends of a track are therefore joined at an address mark that two revolutions have in
+/// common. Every byte then follows the last one as on the disk, also in the protected sectors that go on past the index
+/// hole and over the first sectors of the track.
+fn decode(revolutions: &[&[[u8; 2]]]) -> Vec<Track> {
     let duration = |&interval: &[u8; 2]| match u16::from_be_bytes(interval) {
         0 => 65536.0,
         interval => f64::from(interval),
     };
-    let revolution_duration: f64 = revolution.iter().map(duration).sum();
-    let nominal_period = revolution_duration / TRACK_CELLS as f64;
+    let total_duration: f64 = revolutions.iter().copied().flatten().map(duration).sum();
+    let nominal_period = total_duration / (revolutions.len() * TRACK_CELLS) as f64;
     let min_period = nominal_period * (1.0 - PERIOD_RANGE);
     let max_period = nominal_period * (1.0 + PERIOD_RANGE);
 
     let mut cells = Vec::new();
-    // The number of cells of the first revolution.
-    let mut length = 0;
+    // The position of the index hole at the start of each revolution and at the end of the last one.
+    let mut index_holes = vec![0];
     let (mut time, mut center, mut period) = (0.0, 0.0, nominal_period);
-    for interval in revolution.iter().chain(next) {
-        time += duration(interval);
-        if time > 2.0 * revolution_duration {
-            break;
+    for revolution in revolutions {
+        for interval in *revolution {
+            time += duration(interval);
+            if *interval == [0, 0] {
+                continue;
+            }
+            let count = ((time - center) / period).round().max(1.0);
+            cells.resize(cells.len() + count as usize, false);
+            *cells.last_mut().unwrap() = true;
+            center += count * period;
+            let error = time - center;
+            center += error * PHASE_GAIN;
+            period = (period + error * PERIOD_GAIN).clamp(min_period, max_period);
         }
-        if *interval == [0, 0] {
-            continue;
-        }
-        let count = ((time - center) / period).round().max(1.0);
-        cells.resize(cells.len() + count as usize, false);
-        *cells.last_mut().unwrap() = true;
-        center += count * period;
-        let error = time - center;
-        center += error * PHASE_GAIN;
-        period = (period + error * PERIOD_GAIN).clamp(min_period, max_period);
-        if time <= revolution_duration {
-            length = cells.len();
-        }
+        index_holes.push(cells.len());
     }
 
-    // The duration of a revolution varies by a few cells, so that its last cell does not always precede its first one.
-    // The cells up to the first address mark are taken from the next revolution, since a sector can go past the index
-    // hole.
-    let track = Track::from_cells(&cells);
-    let density = track.density();
-    let (first_mark, ..) = track.address_marks().find(|mark| mark.1 == density)?;
-    cells.resize(length + first_mark, false);
-    cells.copy_within(length.., 0);
-    cells.truncate(length);
-    Some(Track::from_cells(&cells))
+    let mut tracks: Vec<Track> =
+        index_holes.windows(2).map(|ends| Track::from_cells(&cells[ends[0]..ends[1]])).collect();
+    let marks: Vec<_> =
+        tracks.windows(2).map(|pair| weak::common_marks(&pair[0], &pair[1])).collect();
+    let Some(last) = marks.len().checked_sub(1) else { return tracks };
+    for (index, track) in tracks.iter_mut().enumerate() {
+        // Joined at their first mark, two revolutions give the cells of the first one, except for those before the
+        // mark. The last revolution is the second one of its pair, and is joined at their last mark instead.
+        let pair = index.min(last);
+        let mark = if index == pair { marks[pair].first() } else { marks[pair].last() };
+        if let Some(&(mark, next_mark)) = mark {
+            let (start, hole) = (index_holes[pair], index_holes[pair + 1]);
+            let cells = [&cells[hole..hole + next_mark], &cells[start + mark..hole]].concat();
+            *track = Track::from_cells(&cells);
+        }
+    }
+    tracks
 }
