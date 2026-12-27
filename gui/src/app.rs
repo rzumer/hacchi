@@ -33,7 +33,7 @@ use hacchi::pc8001::{
     PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
-use hacchi::tape::{Mode, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL};
+use hacchi::tape::{Check, Mode, MAX_LOAD_LEVEL};
 use rfd::AsyncFileDialog;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1420,20 +1420,31 @@ impl App {
         egui::Sides::new().show(ui, show_buttons, show_counter);
 
         let is_adjustable = emulator.cassette.is_load_level_adjustable(&emulator.library);
-        ui.add_enabled_ui(is_adjustable, |ui| {
-            ui.horizontal(|ui| {
-                let label = ui.label("Load level");
-                let level = &mut emulator.cassette.load_level;
-                let slider = egui::Slider::new(level, 1..=MAX_LOAD_LEVEL).show_value(false);
-                let slider = ui.add(slider).labelled_by(label.id);
-                ui.monospace(level.to_string());
-                // A long recording takes a while to read, so this waits until the slider is released.
-                if slider.drag_stopped() || slider.changed() && !slider.dragged() {
-                    let result = emulator.cassette.apply_load_level(&emulator.library);
-                    emulator.errors.extend(result.err());
-                }
-            });
-        });
+        let check = emulator.cassette.check();
+        let show_level = |ui: &mut Ui| {
+            let label = ui.label("Load level");
+            let level = &mut emulator.cassette.load_level;
+            let slider = egui::Slider::new(level, 1..=MAX_LOAD_LEVEL).show_value(false);
+            let slider = ui.add(slider).labelled_by(label.id);
+            ui.monospace(level.to_string());
+            // A long recording takes a while to read, so this waits until the slider is released.
+            if slider.drag_stopped() || slider.changed() && !slider.dragged() {
+                let result = emulator.cassette.apply_load_level(&emulator.library);
+                emulator.errors.extend(result.err());
+            }
+        };
+        let show_level = |ui: &mut Ui| ui.add_enabled_ui(is_adjustable, show_level);
+        let show_check = |ui: &mut Ui| {
+            check.map(|check| {
+                ui.weak(match check {
+                    Check { bytes: 0, .. } => "No data found".to_string(),
+                    Check { errors: 0, .. } => "No errors found".to_string(),
+                    Check { errors: 1, .. } => "1 error found".to_string(),
+                    Check { errors, .. } => format!("{errors} errors found"),
+                })
+            })
+        };
+        egui::Sides::new().show(ui, show_level, show_check);
     }
 
     /// Shows the serial ports of the machine, each with its connection to another program and the buttons to make it
@@ -1600,8 +1611,7 @@ impl App {
             let emulator = &mut app.emulator;
             emulator.save_changes(true);
             let is_inserted = emulator.cassette.item.as_ref() == Some(&item);
-            let load_level =
-                if is_inserted { emulator.cassette.load_level } else { NORMAL_LOAD_LEVEL };
+            let load_level = is_inserted.then_some(emulator.cassette.load_level);
             let circuit = emulator.input_circuit();
             let result = emulator.library.export(&item, &path, circuit, load_level);
             emulator.errors.extend(result.err());

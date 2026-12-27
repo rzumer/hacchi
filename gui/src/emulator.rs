@@ -290,7 +290,8 @@ impl Emulator {
 
     /// Puts a tape of the library in the cassette recorder, which is connected if it was not. Returns whether it could.
     pub fn insert_tape(&mut self, item: &Item) -> bool {
-        if let Err(error) = self.cassette.insert(item, &self.library) {
+        let circuit = self.input_circuit();
+        if let Err(error) = self.cassette.insert(item, &self.library, circuit) {
             self.errors.push(error);
             return false;
         }
@@ -575,6 +576,7 @@ impl Emulator {
 
     /// Starts the machine from its initial state.
     fn power_on(&mut self) {
+        self.cassette.set_circuit(&self.library, self.input_circuit());
         self.replace_machine(self.new_machine());
     }
 

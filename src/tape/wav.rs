@@ -234,24 +234,43 @@ fn chunks(file: &[u8]) -> Result<Vec<Chunk<'_>>, WavError> {
     Ok(chunks)
 }
 
+/// Returns the samples of a file, and how they are encoded.
+fn samples(file: &[u8]) -> Result<(Encoding, &[u8]), WavError> {
+    let chunks = chunks(file)?;
+    let find = |id: &[u8]| chunks.iter().find(|(other, _)| *other == id).map(|(_, data)| *data);
+    let encoding = Encoding::new(find(b"fmt ").ok_or(WavError::Format)?)?;
+    Ok((encoding, find(b"data").ok_or(WavError::Format)?))
+}
+
+/// Returns the number of channels of a file.
+pub fn channel_count(file: &[u8]) -> Result<usize, WavError> {
+    samples(file).map(|(encoding, _)| encoding.channels)
+}
+
 impl Tape {
     /// Reads a tape from a recording, the way a computer gets its signal from a cassette recorder through the given
-    /// circuit and with the given load level, up to [`MAX_LOAD_LEVEL`].
+    /// circuit and with the given load level, up to [`MAX_LOAD_LEVEL`]. The recording has the given channel, or all of
+    /// them, which are then mixed.
     ///
-    /// The channels of the recording are mixed. The signal of the tape is the output of the comparator, which is high
-    /// while the recording is low.
-    pub fn from_wav(file: &[u8], circuit: InputCircuit, load_level: u8) -> Result<Self, WavError> {
-        let chunks = chunks(file)?;
-        let find = |id: &[u8]| chunks.iter().find(|(other, _)| *other == id).map(|(_, data)| *data);
-        let encoding = Encoding::new(find(b"fmt ").ok_or(WavError::Format)?)?;
-        let data = find(b"data").ok_or(WavError::Format)?;
+    /// The signal of the tape is the output of the comparator, which is high while the recording is low.
+    pub fn from_wav(
+        file: &[u8],
+        circuit: InputCircuit,
+        load_level: u8,
+        channel: Option<usize>,
+    ) -> Result<Self, WavError> {
+        let (encoding, data) = samples(file)?;
         let frame_length = encoding.bytes * encoding.channels;
         if data.len() / frame_length / encoding.rate as usize > Self::MAX_DURATION as usize {
             return Err(WavError::TooLong);
         }
         let mix = |frame: &[u8]| {
-            let samples = frame.chunks_exact(encoding.bytes).map(|bytes| encoding.sample(bytes));
-            samples.sum::<f64>() / encoding.channels as f64
+            let mut samples =
+                frame.chunks_exact(encoding.bytes).map(|bytes| encoding.sample(bytes));
+            match channel {
+                Some(channel) => samples.nth(channel).expect("the recording has the channel"),
+                None => samples.sum::<f64>() / encoding.channels as f64,
+            }
         };
 
         // The level of the recording is the 99th percentile of its peaks over 10 ms. The highest peaks are not those of
@@ -389,7 +408,7 @@ pub(super) mod tests {
         });
         let mut recording = file(3, 1, 32, &samples.collect::<Vec<u8>>());
         recording[24..28].copy_from_slice(&RATE.to_le_bytes());
-        let tape = Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL).unwrap();
+        let tape = Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL, None).unwrap();
         let edges = tape.intervals().len();
         assert_eq!(is_received, edges > 2 * 1200 + 50, "{edges}");
     }
@@ -401,7 +420,8 @@ pub(super) mod tests {
     fn sample_rates(circuit: InputCircuit) {
         let tape = tape();
         for rate in [48000, 44100, 22050, 11025] {
-            let read = Tape::from_wav(&recording(&tape, rate), circuit, NORMAL_LOAD_LEVEL).unwrap();
+            let read =
+                Tape::from_wav(&recording(&tape, rate), circuit, NORMAL_LOAD_LEVEL, None).unwrap();
             assert_eq!(bytes(&tape, circuit), bytes(&read, circuit), "{rate} Hz");
             // The comparator inverts the signal, so the tape that is read begins with what was the first high level.
             let expected = &tape.intervals()[1..];
@@ -424,8 +444,9 @@ pub(super) mod tests {
             (0..800).map(|index| if index / 4 % 2 == 0 { 0.5 } else { -0.5 }).collect();
         let floats: Vec<u8> =
             wave.iter().flat_map(|sample| (*sample as f32).to_le_bytes()).collect();
-        let read =
-            |file: &[u8]| Tape::from_wav(file, InputCircuit::PC8001, NORMAL_LOAD_LEVEL).unwrap();
+        let read = |file: &[u8]| {
+            Tape::from_wav(file, InputCircuit::PC8001, NORMAL_LOAD_LEVEL, None).unwrap()
+        };
         let expected = read(&file(3, 1, 32, &floats));
         assert_eq!(200, expected.intervals().len());
 
@@ -457,7 +478,8 @@ pub(super) mod tests {
         };
         let read = |wave: Vec<f32>, load_level| {
             let samples: Vec<u8> = wave.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-            Tape::from_wav(&file(3, 1, 32, &samples), InputCircuit::PC8001, load_level).unwrap()
+            Tape::from_wav(&file(3, 1, 32, &samples), InputCircuit::PC8001, load_level, None)
+                .unwrap()
         };
         // The amplitudes are powers of 2, so that dividing them by the level gives exactly the same voltages.
         let expected = read(wave(1.0), NORMAL_LOAD_LEVEL);
@@ -497,7 +519,7 @@ pub(super) mod tests {
             *sample = (128.0 + voltage + hum).round() as u8;
         }
         let read = |load_level| {
-            let tape = Tape::from_wav(&recording, InputCircuit::PC8001, load_level).unwrap();
+            let tape = Tape::from_wav(&recording, InputCircuit::PC8001, load_level, None).unwrap();
             bytes(&tape, InputCircuit::PC8001)
         };
         let expected = bytes(&tape, InputCircuit::PC8001);
@@ -514,7 +536,8 @@ pub(super) mod tests {
         let length = (RATE * SECONDS) as usize;
         let mut recording = file(1, 1, 8, &[vec![0x80; length], vec![0x00; length]].concat());
         recording[24..28].copy_from_slice(&RATE.to_le_bytes());
-        let tape = Tape::from_wav(&recording, InputCircuit::PC8001, NORMAL_LOAD_LEVEL).unwrap();
+        let tape =
+            Tape::from_wav(&recording, InputCircuit::PC8001, NORMAL_LOAD_LEVEL, None).unwrap();
         let duration = u64::from(SECONDS) * u64::from(Tape::RATE);
         assert_eq!(2 * duration, tape.duration());
         assert_eq!(2, tape.intervals().len());
@@ -524,7 +547,8 @@ pub(super) mod tests {
 
     #[test]
     fn errors() {
-        let read = |file: &[u8]| Tape::from_wav(file, InputCircuit::PC8001, NORMAL_LOAD_LEVEL);
+        let read =
+            |file: &[u8]| Tape::from_wav(file, InputCircuit::PC8001, NORMAL_LOAD_LEVEL, None);
         assert_eq!(Err(WavError::Format), read(b"RIFF"));
         assert_eq!(Err(WavError::Format), read(b"RIFF\0\0\0\0AVI fmt "));
         assert_eq!(Err(WavError::Format), read(b"RIFF\0\0\0\0WAVEdata\0\0\0\0"));

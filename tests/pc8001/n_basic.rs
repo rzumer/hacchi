@@ -534,7 +534,8 @@ fn n_basic_tape_recording() {
 
     for sample_rate in [44100, 11025] {
         let recording = recording(&recorder.tape(), sample_rate);
-        let tape = Tape::from_wav(&recording, InputCircuit::PC8001, NORMAL_LOAD_LEVEL).unwrap();
+        let tape =
+            Tape::from_wav(&recording, InputCircuit::PC8001, NORMAL_LOAD_LEVEL, None).unwrap();
         let mut recorder = Recorder::new(tape);
         recorder.set_mode(Mode::Play);
         let mut machine = boot();

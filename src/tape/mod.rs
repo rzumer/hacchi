@@ -12,17 +12,21 @@
 //!
 //! [`Tape::from_file`] tells them apart by their contents.
 
+mod check;
 mod cmt;
 mod csw;
 mod t88;
 mod wav;
 
 use crate::pc8001::RESET_DURATION;
+pub use check::Check;
 pub use csw::CswError;
 use std::fmt;
 use std::ops::Range;
 pub use t88::T88Error;
-pub use wav::{InputCircuit, WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT};
+pub use wav::{
+    channel_count, InputCircuit, WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL, OUTPUT_TIME_CONSTANT,
+};
 
 /// An error in a file whose format was found from its contents.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,7 +105,7 @@ impl Tape {
         } else if csw::is_csw(file) {
             Self::from_csw(file).map_err(FileError::Csw)
         } else if wav::is_wav(file) {
-            Self::from_wav(file, circuit, NORMAL_LOAD_LEVEL).map_err(FileError::Wav)
+            Self::from_wav(file, circuit, NORMAL_LOAD_LEVEL, None).map_err(FileError::Wav)
         } else {
             Self::from_cmt(file).ok_or(FileError::Cmt)
         }
@@ -767,7 +771,7 @@ pub(crate) mod tests {
         let recording = wav::tests::recording(&tape, 44_100);
         for circuit in [InputCircuit::PC8001, InputCircuit::PC8001_MK2] {
             assert_eq!(
-                Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL).unwrap(),
+                Tape::from_wav(&recording, circuit, NORMAL_LOAD_LEVEL, None).unwrap(),
                 Tape::from_file(&recording, circuit).unwrap()
             );
         }
