@@ -738,6 +738,48 @@ fn d88_sector_headers() {
     }
 }
 
+/// The sectors of an image that a program cannot get from its disk, or gets with other data, are found by comparing
+/// them.
+#[test]
+fn different_sectors() {
+    let sectors = numbered_sectors(Density::Mfm, 4, 1);
+    let mut disk = Disk::unformatted(4);
+    disk.tracks[3] = Some(Track::new(Density::Mfm, &sectors));
+    let compare = |sectors: &[Sector]| {
+        let differences = disk.compare(&[vec![], vec![], vec![], sectors.to_vec()]);
+        differences.iter().map(|(track, id)| (*track, id.r)).collect::<Vec<_>>()
+    };
+    assert!(compare(&sectors).is_empty());
+
+    let changes: [fn(&mut Sector); 6] = [
+        |sector| sector.data.as_mut().unwrap().0[255] ^= 1,
+        |sector| sector.data = None,
+        |sector| sector.is_deleted = true,
+        |sector| sector.has_id_error = true,
+        |sector| sector.density = Density::Fm,
+        |sector| sector.id.c = 9,
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let mut image = sectors.clone();
+        change(&mut image[2]);
+        assert_eq!([(3, 3)], *compare(&image), "{index}");
+    }
+
+    // An image can have a sector twice, or without its CRC error. Its data can be shorter or longer, and missing after
+    // an ID field with an error.
+    let mut image = [&sectors[..], &sectors[1..2]].concat();
+    image[0].data.as_mut().unwrap().0.truncate(128);
+    image[1].data.as_mut().unwrap().0.push(0);
+    image[2].data.as_mut().unwrap().1 = true;
+    assert!(compare(&image).is_empty());
+    let mut image = sectors.clone();
+    image[3].has_id_error = true;
+    disk.tracks[3] = Some(Track::new(Density::Mfm, &image));
+    image[3].data = None;
+    assert!(disk.compare(&[vec![], vec![], vec![], image]).is_empty());
+    assert_eq!(1, Disk::unformatted(0).compare(&[sectors[..1].to_vec()]).len());
+}
+
 /// An image can have data after a sector whose size is 0. It is not taken for a header, even if it has the number of
 /// sectors or a valid status where a header has them.
 #[test]
