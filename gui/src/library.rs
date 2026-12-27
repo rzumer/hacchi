@@ -16,12 +16,16 @@
 
 use crate::files;
 use crate::roms::{self, checksum, known_dump, Image, Roms};
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use hacchi::disk::{d88, hfe, imd, scp, Disk, Id, Track};
 use hacchi::tape::{
     channel_count, Check, InputCircuit, Tape, WavError, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL,
 };
 use std::collections::BTreeSet;
 use std::fs::DirEntry;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The kinds of items.
@@ -45,7 +49,7 @@ impl Kind {
     /// Returns the extensions of the files that can be imported.
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Disk => &["d88", "hfe", "imd", "scp"],
+            Self::Disk => &["d88", "hfe", "imd", "scp", "scp.gz"],
             Self::Tape => &["t88", "csw", "cmt", "wav"],
         }
     }
@@ -67,7 +71,7 @@ impl Kind {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Disk => "scp",
+            Self::Disk => "scp.gz",
             Self::Tape => "csw",
         }
     }
@@ -156,13 +160,11 @@ impl Library {
                 // The host is not asked about each file, except for links.
                 let file_type = entry.file_type().ok()?;
                 let is_file = file_type.is_file() || file_type.is_symlink() && path.is_file();
-                let name = if is_file && files::has_extension(&path, kind.extension()) {
-                    path.file_stem()
-                } else {
-                    let is_recording = !is_file && kind == Kind::Tape;
-                    path.file_name().filter(|_| is_recording && level_path(&path, 1).is_file())
-                };
-                Some(name?.to_str()?.to_string())
+                if is_file {
+                    return files::strip_extension(&path, kind.extension());
+                }
+                let is_recording = kind == Kind::Tape && level_path(&path, 1).is_file();
+                Some(path.file_name().filter(|_| is_recording)?.to_str()?.to_string())
             };
             let entries = std::fs::read_dir(self.folder.join(kind.folder()));
             let mut labels: Vec<_> =
@@ -275,7 +277,7 @@ impl Library {
 
     /// Adds a disk, or a tape without a recording at several levels.
     pub fn add_disk(&mut self, name: &str, disk: &Disk) -> Result<Item, String> {
-        self.add(Kind::Disk, name, &vec![scp::write(disk)])
+        self.add(Kind::Disk, name, &vec![disk_image(disk)])
     }
 
     pub fn add_tape(&mut self, name: &str, tape: &Tape) -> Result<Item, String> {
@@ -285,14 +287,13 @@ impl Library {
     /// Reads a disk. It is protected from writes if its image is read-only.
     pub fn read_disk(&self, item: &Item) -> Result<Disk, String> {
         let path = self.path(item);
-        let mut disk =
-            files::read(&path, |image| scp::read(image).map_err(|error| error.to_string()))?;
+        let mut disk = files::read(&path, read_image)?;
         disk.is_write_protected |= files::is_read_only(&path);
         Ok(disk)
     }
 
     pub fn write_disk(&self, item: &Item, disk: &Disk) -> Result<(), String> {
-        self.write(item, &scp::write(disk))
+        self.write(item, &disk_image(disk))
     }
 
     /// Checks what a computer with the given circuit receives from a tape at each load level. Returns this and the best
@@ -486,9 +487,12 @@ impl Library {
     }
 }
 
-/// Returns the label that a file gives to what it holds. Windows leaves out dots and spaces at the end of a name.
+/// Returns the label that a file of a known kind gives to what it holds. Windows leaves out dots and spaces at the end
+/// of a name.
 fn file_label(path: &Path) -> String {
-    path.file_stem().unwrap_or_default().to_string_lossy().trim_end_matches(['.', ' ']).into()
+    let extensions = Kind::ALL.into_iter().flat_map(Kind::extensions);
+    let mut labels = extensions.filter_map(|extension| files::strip_extension(path, extension));
+    labels.next().unwrap_or_default().trim_end_matches(['.', ' ']).into()
 }
 
 /// Returns the label of one of the disks of a file or of a saved state.
@@ -582,6 +586,8 @@ fn convert_disks(path: &Path, file: &[u8]) -> Result<Vec<(Images, Differences)>,
         vec![read().map_err(|error: imd::Error| error.to_string())?]
     } else if files::has_extension(path, "scp") {
         vec![(scp::read(file).map_err(|error| error.to_string())?, Vec::new())]
+    } else if files::has_extension(path, "scp.gz") {
+        vec![(read_image(file)?, Vec::new())]
     } else {
         let disks = d88::split(file).into_iter();
         let disks = disks.map(|image| Ok((d88::read(image)?, d88::sectors(image)?)));
@@ -596,7 +602,7 @@ fn convert_disks(path: &Path, file: &[u8]) -> Result<Vec<(Images, Differences)>,
             disk.tracks.retain(|_| index.next().is_some_and(|index| index % 4 < 2));
             disk.is_96_tpi = false;
         }
-        (vec![scp::write(&disk)], Differences { sectors, is_2dd })
+        (vec![disk_image(&disk)], Differences { sectors, is_2dd })
     };
     Ok(disks.into_iter().map(convert).collect())
 }
@@ -616,6 +622,21 @@ fn is_2dd(disk: &Disk) -> bool {
             && !has_number(index - 2, cylinder)
             && !has_number(index + 2, cylinder)
     })
+}
+
+/// Returns the image of a disk. It is compressed, which makes that of a recorded disk 2.5 times smaller, and that of a
+/// disk that was laid out from its sectors about 10 times.
+fn disk_image(disk: &Disk) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    let result = encoder.write_all(&scp::write(disk)).and_then(|()| encoder.finish());
+    result.expect("a vector can always be written")
+}
+
+/// Reads a disk from its image in the library.
+fn read_image(image: &[u8]) -> Result<Disk, String> {
+    let mut file = Vec::new();
+    GzDecoder::new(image).read_to_end(&mut file).map_err(|error| error.to_string())?;
+    scp::read(&file).map_err(|error| error.to_string())
 }
 
 /// Converts a WAV recording at each load level.
@@ -791,16 +812,21 @@ pub(crate) mod tests {
             Some((vec![0x5A; 256], false)),
             read.tracks[0].as_ref().unwrap().sectors()[0].data
         );
+        // The compressed images of the library can be imported as well.
         let path = file(&directory, "scp.scp", &scp::write(&expected));
         let items = import(&mut library, &path).unwrap();
-        assert_eq!(Ok(expected), library.read_disk(&items[0]));
-        assert_eq!(["d88", "hfe", "imd", "scp"], *library.labels(Kind::Disk));
+        let path =
+            file(&directory, "other.SCP.gz", &std::fs::read(library.path(&items[0])).unwrap());
+        for item in [&items[0], &import(&mut library, &path).unwrap()[0]] {
+            assert_eq!(Ok(&expected), library.read_disk(item).as_ref());
+        }
+        assert_eq!(["d88", "hfe", "imd", "other", "scp"], *library.labels(Kind::Disk));
 
-        for name in ["invalid.scp", "invalid.d88", "invalid.rom"] {
+        for name in ["invalid.scp", "invalid.scp.gz", "invalid.d88", "invalid.rom"] {
             let error = import(&mut library, &file(&directory, name, &[0; 16])).unwrap_err();
             assert!(error.contains(&format!("{name} cannot be used: ")), "{error}");
         }
-        assert_eq!(4, library.labels(Kind::Disk).len());
+        assert_eq!(5, library.labels(Kind::Disk).len());
     }
 
     /// Each disk of a D88 file is imported.
@@ -858,7 +884,7 @@ pub(crate) mod tests {
         let directory = tempdir().unwrap();
         let mut library = library(&directory);
         let conversion = |kind, label: &str, r| {
-            let images = vec![scp::write(&disk(0, r))];
+            let images = vec![disk_image(&disk(0, r))];
             Conversion {
                 item: item(kind, label),
                 images,
@@ -880,7 +906,7 @@ pub(crate) mod tests {
 
         // Lower case letters are the same for both of these, but Windows has two files.
         let greek = library.add_disk("\u{3C9}", &disk(0, 3)).unwrap();
-        std::fs::copy(library.path(&first), directory.path().join("library/Disks/\u{2126}.scp"))
+        std::fs::copy(library.path(&first), directory.path().join("library/Disks/\u{2126}.scp.gz"))
             .unwrap();
         assert!(library
             .rename(&greek, "\u{2126}")
@@ -1146,7 +1172,7 @@ pub(crate) mod tests {
         assert!(library.labels(Kind::Disk).is_empty() && library.labels(Kind::Tape).is_empty());
         let disk = library.add_disk("b", &disk(0, 1)).unwrap();
         let folder = directory.path().join("library/Disks");
-        std::fs::copy(folder.join("b.scp"), folder.join("A.SCP")).unwrap();
+        std::fs::copy(folder.join("b.scp.gz"), folder.join("A.SCP.GZ")).unwrap();
         std::fs::write(folder.join("c.txt"), "c").unwrap();
         std::fs::create_dir(folder.join("d")).unwrap();
         assert_eq!(["b"], *library.labels(Kind::Disk));
@@ -1155,7 +1181,7 @@ pub(crate) mod tests {
 
         // A disk whose image is read-only is protected.
         assert!(!library.read_disk(&disk).unwrap().is_write_protected);
-        let path = folder.join("b.scp");
+        let path = folder.join("b.scp.gz");
         let writable = std::fs::metadata(&path).unwrap().permissions();
         let mut read_only = writable.clone();
         read_only.set_readonly(true);
@@ -1163,7 +1189,7 @@ pub(crate) mod tests {
         assert!(library.read_disk(&disk).unwrap().is_write_protected);
         std::fs::set_permissions(&path, writable).unwrap();
         std::fs::remove_file(path).unwrap();
-        assert!(library.read_disk(&disk).unwrap_err().contains("b.scp cannot be used: "));
+        assert!(library.read_disk(&disk).unwrap_err().contains("b.scp.gz cannot be used: "));
 
         // The folder of a recording stays if it has another file, but it is no longer a tape.
         let tape = Tape::from_cmt(b"tape").unwrap();

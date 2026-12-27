@@ -1436,7 +1436,7 @@ mod tests {
         emulator.library.delete(&disk).unwrap();
         emulator.library.delete(&tape).unwrap();
         let mut emulator = restore();
-        for (error, name) in emulator.errors.iter().zip(["tape.csw", "system.scp"]) {
+        for (error, name) in emulator.errors.iter().zip(["tape.csw", "system.scp.gz"]) {
             assert!(error.contains(&format!("{name} cannot be used: ")), "{error}");
         }
         assert_eq!([None, None], disk_labels(&emulator));
@@ -1725,7 +1725,7 @@ mod tests {
         assert!(emulator.errors.is_empty());
 
         // A file cannot take the place of a directory.
-        let path = directory.path().join("library/Disks/disk.scp");
+        let path = directory.path().join("library/Disks/disk.scp.gz");
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         write(&mut emulator, &track(0x3C));

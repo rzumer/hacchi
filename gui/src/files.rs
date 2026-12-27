@@ -6,9 +6,18 @@ use std::fs::{Metadata, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+/// Returns the name of a file without the given extension if it has it, in lower or upper case. The extension can have
+/// several parts, such as `scp.gz`.
+pub fn strip_extension(path: &Path, extension: &str) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let (name, end) = name.split_at_checked(name.len().checked_sub(extension.len())?)?;
+    let name = name.strip_suffix('.').filter(|name| !name.is_empty())?;
+    end.eq_ignore_ascii_case(extension).then(|| name.to_string())
+}
+
 /// Returns whether the name of a file has the given extension, in lower or upper case.
 pub fn has_extension(path: &Path, extension: &str) -> bool {
-    path.extension().is_some_and(|other| other.eq_ignore_ascii_case(extension))
+    strip_extension(path, extension).is_some()
 }
 
 /// Returns a message for the user that tells why a file cannot be used.
@@ -87,6 +96,10 @@ mod tests {
         assert!(has_extension(Path::new("tape.t88.CMT"), "cmt"));
         assert!(!has_extension(Path::new("tape.t88.CMT"), "t88"));
         assert!(!has_extension(Path::new("t88"), "t88"));
+        assert!(!has_extension(Path::new(".t88"), "t88"));
+        let name = strip_extension(Path::new("folder/disk.d88.SCP.gz"), "scp.gz");
+        assert_eq!(Some("disk.d88".to_string()), name);
+        assert_eq!(None, strip_extension(Path::new("日本"), "scp.gz"));
     }
 
     /// Errors name the file, whether they come from the host or from the contents.
