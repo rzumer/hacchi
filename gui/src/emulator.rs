@@ -310,6 +310,8 @@ impl Emulator {
 
     /// Changes the label of an item, which can be in a drive or in the cassette recorder.
     pub fn rename_item(&mut self, item: &Item, label: &str) -> Option<Item> {
+        // A thread can be writing its image.
+        self.save_changes(true);
         let medium = self.find_medium(item);
         let result = self.library.rename(item, label);
         let renamed = result.map_err(|error| self.errors.push(error)).ok()?;
@@ -325,8 +327,17 @@ impl Emulator {
         Some(renamed)
     }
 
+    /// Looks up the items of the library in its folder again, as the user can have changed it. A new item is not there
+    /// until its image is saved.
+    pub fn refresh_library(&mut self) {
+        self.save_changes(true);
+        self.library.refresh();
+    }
+
     /// Deletes an item, which is taken out of its drive or of the cassette recorder first.
     pub fn delete_item(&mut self, item: &Item) {
+        // The items are looked up again, as in `refresh_library`.
+        self.save_changes(true);
         match self.find_medium(item) {
             Some(Medium::Tape) => self.cassette.eject(),
             Some(Medium::Disk(drive)) => self.eject_disk(drive),
@@ -425,8 +436,8 @@ impl Emulator {
         self.disk_images[..drives].iter().map(disks::Image::saved_label).collect()
     }
 
-    /// Saves the changes to the disks and the tape in the library once writing has paused, or at once if `is_urgent`.
-    /// Nothing else saves them, so this has to be called before any of them is removed.
+    /// Saves the changes to the disks and the tape in the library in a thread once writing has paused, or at once if
+    /// `is_urgent`. Nothing else saves them, so this has to be called before any of them is removed.
     pub fn save_changes(&mut self, is_urgent: bool) {
         self.last_autosave_check = Instant::now();
         self.errors.extend(self.cassette.save_changes(&mut self.library, is_urgent).err());
@@ -436,6 +447,13 @@ impl Emulator {
                 self.errors.extend(image.save_changes(&mut self.library, drive, is_urgent).err());
             }
         }
+    }
+
+    /// Saves the changes at once, before the image of an item is used. Returns whether the image has all of them. The
+    /// user is told otherwise.
+    pub fn save_item(&mut self, item: &Item) -> bool {
+        self.save_changes(true);
+        self.find_medium(item).is_none_or(|medium| !self.unsaved_media().contains(&medium))
     }
 
     /// Returns the tape and the disks that have changes that are not saved.
@@ -819,6 +837,7 @@ impl Emulator {
 mod tests {
     use super::*;
     use crate::expansion::{ExpansionUnit, RamCardChoice};
+    use crate::library::tests::add_tape;
     use crate::machine::PrinterSwitch;
     use crate::roms::tests::{image, remove};
     use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track, TrackByte};
@@ -1397,7 +1416,7 @@ mod tests {
         // The program turns on the motor of the recorder: LD A, 8; OUT (0x30), A; HALT
         import_program(&mut emulator, &[0x3E, 0x08, 0xD3, 0x30, 0x76]);
         let tape = Tape::from_cmt(&[0x3A]).unwrap();
-        let tape = emulator.library.add_tape("tape", &tape).unwrap();
+        let tape = add_tape(&mut emulator.library, "tape", &tape);
         assert!(emulator.insert_tape(&tape));
         emulator.cassette.recorder.set_mode(tape::Mode::Play);
         emulator.is_turbo = true;
@@ -1421,7 +1440,7 @@ mod tests {
         let mut emulator = emulator_with_disk_unit(&directory);
         let disk = blank_disk(&mut emulator, "system");
         emulator.insert_disk(1, &disk);
-        let tape = emulator.library.add_tape("tape", &Tape::default()).unwrap();
+        let tape = add_tape(&mut emulator.library, "tape", &Tape::default());
         emulator.insert_tape(&tape);
         let settings = emulator.settings();
         let restore = || relaunch(&settings, &directory);
@@ -1708,6 +1727,27 @@ mod tests {
         assert!(start > 0 && cycles(&emulator) == start);
     }
 
+    /// A new tape stays in the list of the library if the items are looked up while a thread saves its image.
+    #[test]
+    fn new_tape() {
+        let directory = tempdir().unwrap();
+        let mut emulator = self::emulator(&directory);
+        let disk = blank_disk(&mut emulator, "disk");
+        for count in [1, 2] {
+            emulator.cassette.eject();
+            emulator.cassette.recorder.set_mode(tape::Mode::Record);
+            emulator.cassette.recorder.advance(100, true, true);
+            emulator.save_changes(false);
+            emulator.save_changes(false);
+            if count == 1 {
+                emulator.refresh_library();
+            } else {
+                emulator.delete_item(&disk);
+            }
+            assert_eq!(count, emulator.library.labels(ItemKind::Tape).len());
+        }
+    }
+
     /// Changes are saved without waiting while the machine is paused, and the user is told once if they cannot be.
     #[test]
     fn paused_changes() {
@@ -1717,8 +1757,7 @@ mod tests {
         emulator.insert_disk(0, &disk);
         emulator.is_paused = true;
         write(&mut emulator, &track(0xA5));
-        // The first check finds the changes, and the second one that there are no others.
-        for _ in 0..2 {
+        while !emulator.unsaved_media().is_empty() {
             emulator.autosave();
         }
         assert_eq!(Some(track(0xA5)), emulator.library.read_disk(&disk).unwrap().tracks[0]);
@@ -1729,9 +1768,12 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         write(&mut emulator, &track(0x3C));
+        while emulator.errors.is_empty() {
+            emulator.autosave();
+        }
         for _ in 0..5 {
             emulator.autosave();
         }
-        assert_eq!(1, emulator.errors.len());
+        assert_eq!((1, 1), (emulator.errors.len(), emulator.unsaved_media().len()));
     }
 }

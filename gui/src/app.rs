@@ -449,8 +449,7 @@ impl App {
             app.update_keycaps();
         });
         if !media.is_empty() {
-            // The user can have changed the folder of the library.
-            self.emulator.library.refresh();
+            self.emulator.refresh_library();
             let destination = match window {
                 Some(SecondaryWindow::Library) => {
                     self.library_window.first_drive().map(Destination::Drive)
@@ -614,8 +613,7 @@ impl App {
             }
         }
         if window == SecondaryWindow::Library {
-            // The user can have changed the folder.
-            self.emulator.library.refresh();
+            self.emulator.refresh_library();
         }
     }
 
@@ -1591,11 +1589,11 @@ impl App {
                     self.library_window.select(&item);
                 }
             }
-            Action::Duplicate(item) => {
-                self.emulator.save_changes(true);
+            Action::Duplicate(item) if self.emulator.save_item(&item) => {
                 let result = self.emulator.library.duplicate(&item);
                 self.select_item(result);
             }
+            Action::Duplicate(_) => {}
             Action::Export(item) => self.export_item(item),
             Action::Delete(item) => self.emulator.delete_item(&item),
         }
@@ -1618,7 +1616,9 @@ impl App {
             FileRequest::Save(dialog.set_file_name(format!("{}.{extension}", item.label)));
         self.file_dialog = Some(FileDialog::new(request, move |app, path| {
             let emulator = &mut app.emulator;
-            emulator.save_changes(true);
+            if !emulator.save_item(&item) {
+                return;
+            }
             let is_inserted = emulator.cassette.item.as_ref() == Some(&item);
             let load_level = is_inserted.then_some(emulator.cassette.load_level);
             let circuit = emulator.input_circuit();
@@ -2212,6 +2212,7 @@ mod tests {
     use super::*;
     use crate::expansion::Pc8011Choice;
     use crate::keyboard::Position;
+    use crate::library::tests::add_tape;
     use crate::roms::tests::{add, image, remove};
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
@@ -3534,7 +3535,7 @@ mod tests {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
         for name in ["other", "tape", "third tape"] {
             let tape = Tape::from_cmt(name.as_bytes()).unwrap();
-            window.state_mut().emulator.library.add_tape(name, &tape).unwrap();
+            add_tape(&mut window.state_mut().emulator.library, name, &tape);
         }
         let labels = |window: &Harness<App>, kind| -> Vec<String> {
             window.state().emulator.library.labels(kind).to_vec()
@@ -3741,6 +3742,9 @@ mod tests {
         window.state_mut().emulator.library = Library::new(directory.path().into());
         let drive = window.state_mut().emulator.disk_unit().unwrap().drive(0).unwrap();
         drive.write(0, Density::Mfm, TrackByte::default());
+        while window.state().emulator.errors.is_empty() {
+            window.run_steps(1);
+        }
         window.run_steps(5);
         window.get_by_label_contains("cannot be created");
         click(&mut window, "Close");
