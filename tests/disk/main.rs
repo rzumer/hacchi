@@ -463,6 +463,33 @@ fn place_of_unread_sector() {
     assert_eq!(expected, id_distances(&Track::new(Density::Mfm, &image)));
 }
 
+/// Two sectors an odd number of cells apart can both have zeros in their data before the address marks of a third one,
+/// although one of them should have ones there. The marks still follow a byte of zeros.
+#[test]
+fn zeros_before_address_marks() {
+    let mut disk = Track::new(Density::Mfm, &numbered_sectors(Density::Mfm, 1, 3));
+    let first = id_marks(&disk)[0];
+    for (r, n, position) in [(2, 2, 300 * 16 + 1), (3, 1, 600 * 16)] {
+        write_field(&mut disk, first + position, 0xFE, &[0, 0, r, n]);
+        write_field(&mut disk, first + position + 44 * 16, 0xFB, &vec![r; 128 << n]);
+    }
+    let mut image = disk.sectors();
+    // The data of the second sector starts 60 bytes after its first sync byte, and the ID field and the data field of
+    // the third one, 300 and 344 bytes after it.
+    for start in [240, 284] {
+        let zeros = &mut image[1].data.as_mut().unwrap().0[start..start + 12];
+        assert_eq!([0xFF; 10], zeros[1..11]);
+        zeros.fill(0x00);
+    }
+    let track = Track::new(Density::Mfm, &image);
+    assert_eq!(id_distances(&disk), id_distances(&track));
+    let cells: Vec<_> = track.cells().collect();
+    let third = id_marks(&track)[2];
+    for mark in [third, third + 44 * 16] {
+        assert_eq!([true, false].repeat(8), cells[mark - 16..mark]);
+    }
+}
+
 /// The data of an outer sector can end in the data address mark of the inner one, which is a few cells after its usual
 /// place here.
 #[test]

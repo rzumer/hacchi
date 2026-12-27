@@ -12,10 +12,10 @@
 //! ones.
 //!
 //! An image gives the data bits of the sectors, which are half of their cells in MFM, and their address marks. The
-//! clock bits, the CRCs and the gaps are made here. Where sectors overlap, a cell that one of them gives is never
-//! replaced by one that is made here. If the sectors are an odd number of cells apart, each gives the clock bits of the
-//! other, and both read as in the image. The clock bits of two ID fields can be the same, so those of their CRCs are
-//! compared too.
+//! clock bits, the CRCs and the gaps are made here. Where sectors overlap, a cell that one of them gives is only
+//! replaced by one that is made here in the byte of zeros before an address mark (see [`Layout::record`]). If the
+//! sectors are an odd number of cells apart, each gives the clock bits of the other, and both read as in the image. The
+//! clock bits of two ID fields can be the same, so those of their CRCs are compared too.
 //!
 //! What the data of an outer sector shows is on the disk, while the record of an inner one in the image is only what a
 //! program got when it looked for this ID, and some images were changed later. If the two differ, the first of these
@@ -228,10 +228,10 @@ impl<'a> Layout<'a> {
                 self.cells.len()
             }
         };
-        self.record(id, &field);
-        self.mark_end = id + format.address_mark(mark::ID).len() * byte_cells;
         self.gap = format.data[usize::from(sector.id.n.min(4))];
         self.format = format;
+        self.record(id, &field);
+        self.mark_end = id + format.address_mark(mark::ID).len() * byte_cells;
 
         let id_end = id + field.len();
         let gap = format.encode(field.last(), &format.gap(format.id));
@@ -285,11 +285,19 @@ impl<'a> Layout<'a> {
         None
     }
 
-    /// Records a field. The known cells of an earlier sector are kept if they agree with those of the field. They are
-    /// its clock bits as the disk has them, or what the disk has after its data, which is not always its CRC.
+    /// Records a field after a byte of zeros. The known cells of an earlier sector are kept if they agree with those of
+    /// the field. They are its clock bits as the disk has them, or what the disk has after its data, which is not
+    /// always its CRC.
+    ///
+    /// The µPD765A only finds an address mark after zeros, so the disk has them. The data of earlier sectors can
+    /// contradict this if it goes over the same place twice, as that of a sector longer than the track does.
     fn record(&mut self, start: usize, field: &[Cell]) {
         let agrees = self.agrees(start, field);
-        let cells = &mut self.cells[start..];
+        let (earlier, cells) = self.cells.split_at_mut(start);
+        let zeros = self.format.encode(None, &[TrackByte::data(0x00)]);
+        for (cell, zero) in earlier.iter_mut().rev().zip(zeros.iter().rev()) {
+            cell.has_transition = zero.has_transition;
+        }
         for (cell, other) in cells.iter_mut().zip(field) {
             if !(agrees && cell.is_known) {
                 *cell = *other;
@@ -325,7 +333,12 @@ impl<'a> Layout<'a> {
         let gap = format.gap(format.id).len() * byte_cells;
         let usual = id_end + gap;
         let mark = &field[..field.len().min(4 * byte_cells)];
-        self.find(id_end..usual + gap, mark, &[])
+        // The zeros before the mark exclude data that only looks like it. In FM, 4 bytes are the most that `find`
+        // takes.
+        let zeros = format.encode(None, &[TrackByte::data(0x00)]);
+        let sync: Vec<_> = zeros.iter().chain(mark).copied().take(128).collect();
+        self.find(id_end..usual + gap, &sync, &[])
+            .map(|start| start + byte_cells)
             .or_else(|| (usual..usual + 2 * byte_cells).find(|&start| self.agrees(start, mark)))
             .unwrap_or(usual)
     }
