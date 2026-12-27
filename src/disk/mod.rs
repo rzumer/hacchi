@@ -296,9 +296,9 @@ impl Track {
     }
 
     /// Returns the sectors that a controller can find on the track, in their order from the index. The data field of
-    /// a sector is the one that follows its ID field before the next ID field, even if it comes too late for the
-    /// µPD765A (see `fdc/execution.rs`). It is read with the size that the ID field gives, from the track as it turns.
-    /// Weak cells have no transition.
+    /// a sector is the one that follows its ID field before the next ID field, even if the µPD765A does not find it
+    /// (see `fdc/execution.rs`). It is read with the size that the ID field gives, from the track as it turns. Weak
+    /// cells have no transition.
     pub fn sectors(&self) -> Vec<Sector> {
         self.located_sectors().into_iter().map(|(sector, _)| sector).collect()
     }

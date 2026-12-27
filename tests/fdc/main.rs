@@ -111,8 +111,14 @@ impl System {
 
     /// Returns a controller whose drive is ready, with the given sectors on the first track of its disk.
     fn with_track(sectors: &[Sector]) -> Self {
+        let track = Track::new(sectors[0].density, sectors);
+        Self::with_cells(&track.cells().collect::<Vec<_>>())
+    }
+
+    /// Returns the same with the given cells on the track.
+    fn with_cells(cells: &[bool]) -> Self {
         let mut disk = Disk::unformatted(84);
-        disk.tracks[0] = Some(Track::new(sectors[0].density, sectors));
+        disk.tracks[0] = Some(Track::from_cells(cells));
         let mut system = Self::new();
         system.drives.0[0].insert(disk);
         system.ready();
@@ -1050,15 +1056,17 @@ fn skipped_sector() {
     assert_eq!([4; 256], system.read_execution(None)[..256]);
 }
 
-/// A CRC error in the ID field of a sector sets DE (1984 catalog, p. 6-9), and a missing data field MA and MD (1982
-/// catalog, p. 476).
+/// A CRC error in the ID field of a sector sets DE (1984 catalog, p. 6-9). A missing data field sets MA and MD (1982
+/// catalog, p. 476) if another ID field follows. If the index hole comes first, the controller looks for the sector
+/// again, and ends with ND (microcode).
 #[test]
 fn damaged_sectors() {
     let mut system = System::with_track(&[
-        Sector { has_id_error: true, ..sector(1, 1) },
-        Sector { data: None, ..sector(2, 1) },
+        Sector { data: None, ..sector(1, 1) },
+        Sector { has_id_error: true, ..sector(2, 1) },
+        Sector { data: None, ..sector(3, 1) },
     ]);
-    for (r, st1, st2) in [(1, 0x20, 0x00), (2, 0x01, 0x01)] {
+    for (r, st1, st2) in [(1, 0x01, 0x01), (2, 0x20, 0x00), (3, 0x04, 0x00)] {
         system.command(&[0x46, 0x00, 0, 0, r, 1, r, 0x20, 0xFF]);
         assert_eq!(vec![0x40, st1, st2, 0, 0, r, 1], system.result());
     }
@@ -1081,32 +1089,141 @@ fn id_fields_not_found() {
     assert_eq!(vec![0x44, 0x04, 0x00, 0, 1, 1, 1], system.result());
 }
 
-/// The controller finds a data address mark up to 1 ms after the ID field at a clock of 8 MHz (PC-9800シリーズ
-/// テクニカルデータブック BIOS編, 1992, p. 232). This is 62 bytes in MFM and 31 in FM, where the standard format has 38
-/// and 18.
+/// A data address mark has to come at least 29 bytes after the ID field in MFM, and 15 in FM. There is no other limit
+/// to the gap, but the mark has to come within a cycle of the timer after the first zeros (microcode), 1 ms at a clock
+/// of 8 MHz (PC-9800シリーズ テクニカルデータブック BIOS編, 1992, p. 232). This is 64 bytes in MFM and 32 in FM.
 #[test]
 fn data_mark_window() {
-    // The first ID field ends after 168 bytes in MFM and 86 in FM.
-    for (density, command, id_end, extra) in
-        [(Density::Mfm, 0x46, 168, 62 - 38), (Density::Fm, 0x06, 86, 31 - 18)]
-    {
-        for (extra, st1, st2) in [(extra, 0x80, 0x00), (extra + 1, 0x01, 0x01)] {
-            // Gap 2 is longer.
-            let sector = Sector { density, ..sector(1, 1) };
-            let mut cells: Vec<bool> = Track::new(density, &[sector]).cells().collect();
-            let gap = (id_end + 1) * density.byte_cells();
-            let byte = cells[gap..gap + density.byte_cells()].repeat(extra);
-            cells.splice(gap..gap, byte);
-            let mut disk = Disk::unformatted(84);
-            disk.tracks[0] = Some(Track::from_cells(&cells));
-            let mut system = System::new();
-            system.drives.0[0].insert(disk);
-            system.ready();
-            system.command(&[command, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
-            assert_eq!(st1 == 0x80, system.read_execution(None) == [1; 256]);
-            assert_eq!(vec![0x40, st1, st2, 0, 0, 1, 1], system.result());
+    // The standard gap has 22 bytes and 12 zeros in MFM, and 11 bytes and 6 zeros in FM. The first ID field ends after
+    // 168 and 86 bytes.
+    for (density, gap, zeros, st1, st2) in [
+        (Density::Mfm, 22, 12, 0x80, 0x00),
+        (Density::Mfm, 17, 12, 0x80, 0x00),
+        (Density::Mfm, 16, 12, 0x04, 0x00),
+        (Density::Mfm, 300, 63, 0x80, 0x00),
+        (Density::Mfm, 300, 65, 0x01, 0x01),
+        (Density::Fm, 11, 6, 0x80, 0x00),
+        (Density::Fm, 9, 6, 0x80, 0x00),
+        (Density::Fm, 8, 6, 0x04, 0x00),
+        (Density::Fm, 300, 31, 0x80, 0x00),
+        (Density::Fm, 300, 33, 0x01, 0x01),
+    ] {
+        let sector = Sector { density, data: Some((vec![0x5A; 256], false)), ..sector(1, 1) };
+        let mut cells: Vec<bool> = Track::new(density, &[sector]).cells().collect();
+        let (start, zeros_start, end, command) = match density {
+            Density::Mfm => (168, 168 + 22, 168 + 34, 0x46),
+            Density::Fm => (86, 86 + 11, 86 + 17, 0x06),
+        };
+        let size = density.byte_cells();
+        // The second byte of each part, since the clock bits of the first one depend on the byte before it.
+        let byte = |index: usize| &cells[index * size..(index + 1) * size];
+        let field_gap = [byte(start + 1).repeat(gap - 1), byte(zeros_start + 1).repeat(zeros)];
+        let length = cells.len();
+        cells.splice((start + 1) * size..end * size, field_gap.concat());
+        cells.truncate(length);
+        let mut system = System::with_cells(&cells);
+        system.command(&[command, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+        assert_eq!(st1 == 0x80, system.read_execution(None) == [0x5A; 256]);
+        let start = system.clocks;
+        let result = system.result();
+        assert_eq!(vec![0x40, st1, st2, 0, 0, 1, 1], result, "{density:?} {gap} {zeros}");
+        if st2 == 0x01 {
+            // The cycle in which the mark did not come is not one of the 160 of the head unload time.
+            system.run_until(1.0, |system| !system.fdc.head_load());
+            assert!((159 * 8192..160 * 8192).contains(&(system.clocks - start)));
         }
     }
+}
+
+/// The controller does not find an address mark in the first 35 bytes or so after the index hole in MFM, or 20 in FM,
+/// nor one without zeros before it (microcode).
+#[test]
+fn address_mark_search() {
+    // The first address mark comes after 158 bytes in MFM and 79 in FM.
+    for (density, command, mark, start, is_found) in [
+        (Density::Mfm, 0x42, 158, 37, true),
+        (Density::Mfm, 0x42, 158, 34, false),
+        (Density::Fm, 0x02, 79, 21, true),
+        (Density::Fm, 0x02, 79, 18, false),
+    ] {
+        let mut cells: Vec<bool> =
+            Track::new(density, &[Sector { density, ..sector(1, 1) }]).cells().collect();
+        cells.rotate_left((mark - start) * density.byte_cells());
+        let mut system = System::with_cells(&cells);
+        system.command(&[command, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+        assert_eq!(is_found, system.read_execution(None) == [1; 256]);
+        let st1 = if is_found { 0x80 } else { 0x01 };
+        assert_eq!(vec![0x40, st1, 0x00, 0, 0, 1, 1], system.result());
+    }
+
+    let mut cells: Vec<bool> = disk().track(0, 0).unwrap().cells().collect();
+    // The zeros of the second ID field follow 146 bytes, the first sector and a gap of 51 bytes.
+    let zeros = (146 + 318 + 51) * 16;
+    cells.copy_within(zeros - 13 * 16..zeros - 16, zeros);
+    let mut system = System::with_cells(&cells);
+    for (r, st1) in [(1, 0x80), (2, 0x04)] {
+        system.command(&[0x46, 0x00, 0, 0, r, 1, r, 0x20, 0xFF]);
+        system.read_execution(None);
+        assert_eq!(vec![0x40, st1, 0x00, 0, 0, r, 1], system.result());
+    }
+}
+
+/// An ID address mark can begin up to 16 cells after the zeros in MFM, and 4 in FM (microcode).
+#[test]
+fn id_mark_after_zeros() {
+    // The first address mark comes after 158 bytes in MFM and 79 in FM.
+    for (density, command, mark, count, st1) in [
+        (Density::Mfm, 0x46, 158 * 16, 16, 0x80),
+        (Density::Mfm, 0x46, 158 * 16, 20, 0x01),
+        (Density::Fm, 0x06, 79 * 32, 4, 0x80),
+        (Density::Fm, 0x06, 79 * 32, 8, 0x01),
+    ] {
+        let track = Track::new(density, &[Sector { density, ..sector(1, 1) }]);
+        let mut cells: Vec<bool> = track.cells().collect();
+        // Bits 1 and 0 in turn in MFM, and bits 1 in FM.
+        let bits = [false, true, false, density == Density::Fm].into_iter().cycle();
+        cells.splice(mark..mark, bits.take(count));
+        let mut system = System::with_cells(&cells);
+        system.command(&[command, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+        system.read_execution(None);
+        let result = system.result();
+        assert_eq!(vec![0x40, st1, 0x00, 0, 0, 1, 1], result, "{density:?} {count}");
+    }
+}
+
+/// An address mark needs a whole byte of zeros before it (microcode). On a recorded disk of the PC-8801, the data
+/// fields of some sectors in FM follow bytes 01.
+#[test]
+fn sync_bytes() {
+    let track = Track::new(Density::Fm, &[Sector { density: Density::Fm, ..sector(1, 1) }]);
+    // The zeros of the data field follow 97 bytes. The first cell of a data bit is that of its clock bit.
+    let zeros = 97 * 32;
+    for (ones, st1) in [(&[][..], 0x80), (&[5], 0x80), (&[0, 1, 2, 3, 4, 5], 0x04)] {
+        let mut cells: Vec<bool> = track.cells().collect();
+        for byte in ones {
+            cells[zeros + byte * 32 + 31] = true;
+        }
+        let mut system = System::with_cells(&cells);
+        system.command(&[0x06, 0x00, 0, 0, 1, 1, 1, 0x20, 0xFF]);
+        system.read_execution(None);
+        assert_eq!(vec![0x40, st1, 0x00, 0, 0, 1, 1], system.result());
+    }
+}
+
+/// The timer restarts at the data field of a sector that is read (microcode), so that the head unloads at the same
+/// place of the track each time.
+#[test]
+fn timer_restart() {
+    let mut system = System::new();
+    system.ready();
+    let positions = [(); 3].map(|()| {
+        system.command(&[0x46, 0x00, 0, 0, 2, 1, 2, 0x20, 0xFF]);
+        system.read_execution(None);
+        system.result();
+        system.run_until(1.0, |system| !system.fdc.head_load());
+        system.drives.0[0].position(0)
+    });
+    assert_eq!([positions[0]; 3], positions);
 }
 
 #[test]
