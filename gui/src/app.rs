@@ -1281,7 +1281,7 @@ impl App {
         let is_interface_active = !self.emulator.errors.is_empty()
             || ui.ctx().any_popup_open()
             || !ui.input(|input| input.focused);
-        self.keyboard.set_connected(self.emulator.machine.is_some() && !is_interface_active);
+        self.keyboard.is_connected = self.emulator.machine.is_some() && !is_interface_active;
     }
 
     /// Returns the settings to be saved, except those of the main window.
@@ -1676,6 +1676,7 @@ mod tests {
     use hacchi::pcg::Voices;
     use std::io::{Seek, Write};
     use tempfile::NamedTempFile;
+    use winit::keyboard::KeyCode;
 
     /// Returns a temporary ROM image of the given size, whose contents are blank.
     fn rom_image(size: usize) -> NamedTempFile {
@@ -2396,6 +2397,30 @@ mod tests {
             file
         });
         harness(roms.iter().map(|rom| rom.path().into()).collect())
+    }
+
+    /// A key that is held while the menu opens stays pressed during a reset. BASIC reads SHIFT and CTRL then, to choose
+    /// its version.
+    #[test]
+    fn held_key_during_reset() {
+        let mut window = mk2sr_window(&[
+            0xDB, 0x08, 0x32, 0x00, 0xC0, // IN A, (8); LD (0xC000), A
+            0x76, // HALT
+        ]);
+        window.state_mut().emulator.is_turbo = true;
+        let row = |window: &Harness<App>| {
+            window.state().emulator.machine.as_ref().unwrap().pc8001.peek(0xC000)
+        };
+        window.run_steps(5);
+        assert_eq!(0xFF, row(&window));
+        for (is_pressed, expected) in [(true, 0xBF), (false, 0xFF)] {
+            window.state_mut().keyboard.set_key(KeyCode::ShiftLeft, is_pressed);
+            click(&mut window, "Machine");
+            assert!(!window.state().keyboard.is_connected);
+            click(&mut window, "Reset");
+            window.run_steps(5);
+            assert_eq!(expected, row(&window));
+        }
     }
 
     /// The buttons of the controllers press keys while the machine has the keyboard.
