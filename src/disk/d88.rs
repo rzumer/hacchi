@@ -41,7 +41,8 @@
 //! sectors, which is the same in all headers of a track, and by its status, which always ends in 0.
 //!
 //! Positions and gaps are not part of the format, so tracks are laid out from their sectors (see [`Track::new`]).
-//! Files that hold several disks one after the other are read up to the first one.
+//! Files that hold several disks one after the other are read up to the first one, unless they are split (see
+//! [`split`]).
 //!
 //! 2DD disks have 96 tracks per inch, of which the drives only find every second cylinder (see [`Disk::is_96_tpi`]).
 //! The ten images of this type for the PC-8801 that were compared hold 2D disks, which were read in a drive for 2DD
@@ -56,6 +57,8 @@ use std::collections::HashSet;
 
 const TRACKS: usize = 164;
 const HEADER_SIZE: usize = 688;
+/// The size of the header of images with 160 tracks.
+const MIN_HEADER_SIZE: usize = 672;
 const SECTOR_HEADER_SIZE: usize = 16;
 
 mod status {
@@ -96,6 +99,22 @@ fn u32_at(data: &[u8], offset: usize) -> Result<usize, Error> {
     bytes::u32_at(data, offset).map(|number| number as usize).ok_or(Error::Truncated)
 }
 
+/// Returns the disk images of a file, which can hold several one after the other. What follows them is left out if it
+/// does not begin with the header of another one, with one of the types of disks that MAME knows.
+pub fn split(file: &[u8]) -> Vec<&[u8]> {
+    let (first, mut rest) = split_first(file).unwrap_or((file, &[]));
+    let mut images = vec![first];
+    while let Ok((image, others)) = split_first(rest) {
+        let is_image = image.len() >= MIN_HEADER_SIZE;
+        if !is_image || !matches!(image[0x1B], 0x00 | 0x10 | 0x20 | 0x30 | 0x40) {
+            break;
+        }
+        images.push(image);
+        rest = others;
+    }
+    images
+}
+
 /// Splits a file after its first disk image.
 fn split_first(image: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok(image.split_at(u32_at(image, 0x1C)?.min(image.len())))
@@ -107,7 +126,7 @@ fn track_sectors(image: &[u8]) -> Result<Vec<Vec<&[u8]>>, Error> {
         (0..TRACKS).map(|track| u32_at(image, 0x20 + track * 4)).collect::<Result<Vec<_>, _>>()?;
     // Some images have 160 tracks, and a header of 672 bytes. As in Greaseweazle, they are recognized from the offset
     // of their first track, which begins where the other entries would be.
-    if offsets[..160].iter().filter(|offset| **offset != 0).min() == Some(&672) {
+    if offsets[..160].iter().filter(|offset| **offset != 0).min() == Some(&MIN_HEADER_SIZE) {
         offsets.truncate(160);
     }
     let sectors = |offset: usize| {

@@ -778,6 +778,19 @@ fn d88_unread_sectors() {
     assert_eq!(20, d88::read(&image).unwrap().track(0, 0).unwrap().sectors().len());
 }
 
+/// A file can hold several disks. Bytes after the last one that do not begin with the header of another are left out.
+#[test]
+fn d88_files_with_several_disks() {
+    let images = [1, 2, 3].map(|r| d88_image(&[([0, 0, r, 1], 0x00, vec![r; 256])]));
+    for rest in [&[0; 1024][..], &[0xE5; 1024], &images[0][..100]] {
+        let file = [&images.concat()[..], rest].concat();
+        assert_eq!(images.to_vec(), d88::split(&file));
+    }
+    assert_eq!(vec![&images[0]], d88::split(&images[0]));
+    // A file that is no image is left whole, so that it is refused when it is read.
+    assert_eq!(vec![&[0xFF; 20]], d88::split(&[0xFF; 20]));
+}
+
 /// A track that was formatted again is replaced. The name of the disk, the other tracks and a second disk image in the
 /// same file stay as they are.
 #[test]
