@@ -1152,14 +1152,16 @@ fn imd_errors() {
 }
 
 /// Returns the intervals of a revolution of a track in an SCP image, with cells of the given duration. Transitions are
-/// late and early in turn, by a fifth of a cell. The first interval begins before the index hole.
+/// late and early in turn, by a fifth of a cell. The last one is always late, so that different revolutions can follow
+/// one another. The first interval begins before the index hole.
 fn intervals(track: &Track, cell: f64) -> Vec<u8> {
     let cells: Vec<bool> = track.cells().collect();
     let mut transitions = Vec::new();
-    for index in (0..cells.len()).filter(|&index| cells[index]) {
+    for index in (0..cells.len()).rev().filter(|&index| cells[index]) {
         let shift = if transitions.len() % 2 == 0 { 0.2 } else { -0.2 };
         transitions.push(f64::round(((index + 1) as f64 + shift) * cell));
     }
+    transitions.reverse();
     let last = transitions.last().unwrap() - (cells.len() as f64 * cell).round();
     let previous = std::iter::once(last).chain(transitions.iter().copied());
     let intervals = transitions.iter().zip(previous).map(|(time, previous)| time - previous);
@@ -1286,6 +1288,45 @@ fn scp_index_hole() {
     let revolutions = index_holes.windows(2).map(|ends| flux[ends[0]..ends[1]].to_vec());
     let disk = scp::read(&scp_image(&[revolutions.collect()])).unwrap();
     assert_eq!(track.sectors(), disk.track(0, 0).unwrap().sectors());
+}
+
+/// A protected sector of 1024 bytes can go on past the index hole and over the first sector. Its bytes are read as on
+/// the disk, whichever revolution is kept and however the index pulses come.
+#[test]
+fn scp_protected_sector() {
+    let mut sectors = sectors(0, 0);
+    sectors[15].id.n = 3;
+    let track = Track::new(Density::Mfm, &sectors);
+    let expected = track.sectors();
+    assert_eq!(1024, expected[15].data.as_ref().unwrap().0.len());
+    sectors[7].data.as_mut().unwrap().1 = true;
+    let worn_track = Track::new(Density::Mfm, &sectors);
+    for best in 0..3 {
+        let flux = [0, 1, 2]
+            .map(|index| intervals(if index == best { &track } else { &worn_track }, 80.0));
+        let ends = [flux[0].len(), flux[0].len() + flux[1].len()];
+        let flux = flux.concat();
+        let index_holes = [0, ends[0] + 6, ends[1] - 4, flux.len()];
+        let revolutions = index_holes.windows(2).map(|ends| flux[ends[0]..ends[1]].to_vec());
+        let disk = scp::read(&scp_image(&[revolutions.collect()])).unwrap();
+        assert_eq!(expected, disk.track(0, 0).unwrap().sectors());
+    }
+}
+
+/// The zeros before the first address mark are whole even if the mark comes some cells earlier in the next revolution,
+/// here 7, after which the cells of A1 begin in the same way.
+#[test]
+fn scp_first_mark() {
+    let cells = cells(&Track::new(Density::Mfm, &sectors(0, 0)));
+    let next = [&cells[..40], &cells[47..]].concat();
+    let revolutions =
+        [&cells, &next, &cells].map(|cells| intervals(&Track::from_cells(cells), 80.0));
+    let disk = scp::read(&scp_image(&[revolutions.to_vec()])).unwrap();
+    let track = disk.track(0, 0).unwrap();
+    let mark = id_marks(track)[0];
+    let zeros: Vec<u8> =
+        (1..=12).map(|byte| track.read(Density::Mfm, mark - byte * 16).value).collect();
+    assert_eq!([0; 12], *zeros);
 }
 
 /// A track that is longer than at 300 revolutions per minute keeps its length.

@@ -87,7 +87,7 @@ fn fields(track: &Track) -> Vec<(usize, usize, bool)> {
 }
 
 /// Returns the positions of the address marks that two revolutions have in common.
-fn common_marks(track: &Track, other: &Track) -> Vec<(usize, usize)> {
+pub fn common_marks(track: &Track, other: &Track) -> Vec<(usize, usize)> {
     let other_marks: Vec<_> = other.address_marks().collect();
     let mut marks: Vec<(usize, usize)> = Vec::new();
     for (position, density, mark) in track.address_marks() {
