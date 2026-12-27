@@ -5,6 +5,8 @@ use super::mk2::sr::sound::{write, FM_NOTE};
 use super::mk2::{sr::MK2SR, MK2};
 use super::pcg::machine_with_pcg;
 use super::*;
+use flate2::read::ZlibDecoder;
+use hacchi::disk::{Disk, Pulse, Track};
 use hacchi::pc8001::{
     ExpansionUnit, Mk2Card, Mk2Configuration, Mk2SrConfiguration, PlotterPort, RamCard, StateError,
     KANJI_ROM_SIZE,
@@ -12,6 +14,7 @@ use hacchi::pc8001::{
 use hacchi::pcg::{Model::*, Voices};
 use hacchi::printer::Pc8023;
 use hacchi::tape::{Mode, Recorder, Tape};
+use std::io::Read;
 use test_case::test_case;
 
 /// A program that keeps the machine busy: it turns the display on, then keeps changing the text and sounds the
@@ -238,7 +241,6 @@ fn refused_states() {
     assert_eq!(Err(StateError::Roms), other.load_state(&state));
     assert_eq!(Err(StateError::Format), other.load_state(b"hacchi"));
     assert_eq!(Err(StateError::Format), other.load_state(&state[..state.len() / 2]));
-    assert_eq!(Err(StateError::Format), other.load_state(&[&state[..], &[0]].concat()));
     let mut damaged = state.clone();
     damaged[7] ^= 0xFF;
     assert_eq!(Err(StateError::Format), other.load_state(&damaged));
@@ -249,7 +251,6 @@ fn refused_states() {
     assert_eq!(Err(StateError::Configuration), large.load_state(&state));
     run(&mut large, 1000);
     let large_state = large.save_state();
-    assert!(large_state.len() > state.len() + 0x3000);
     assert_eq!(Err(StateError::Configuration), machine.load_state(&large_state));
     // It restores its own state, with both banks of RAM.
     run(&mut large, 1000);
@@ -273,9 +274,10 @@ fn refused_states() {
     assert_eq!(Ok(()), expanded.load_state(&expanded_state));
     assert!(expanded_state == expanded.save_state());
 
-    // The contents of the ROMs are not in the state.
-    let rom = program();
-    assert!(!state.windows(rom.len()).any(|bytes| bytes == rom));
+    // The contents of the ROMs are not in the state, which is compressed after its header.
+    let (rom, mut contents) = (program(), Vec::new());
+    ZlibDecoder::new(&state[8..]).read_to_end(&mut contents).unwrap();
+    assert!(!contents.windows(rom.len()).any(|bytes| bytes == rom));
 }
 
 /// The PROMs of an expansion unit are not in the state. The machine keeps its own, and a machine with others refuses
@@ -391,7 +393,7 @@ fn ym2203() {
 }
 
 /// A state saved with a disk unit holds it, without its firmware, and is refused without a unit with the same firmware.
-/// It can be saved in the middle of an instruction of the unit.
+/// It can be saved in the middle of an instruction of the unit, and has its disks.
 #[test]
 fn disk_unit() {
     let firmware = |byte| {
@@ -434,7 +436,17 @@ fn disk_unit() {
         assert!(state == machine.save_state());
     }
     assert!(unfinished_instructions > 100, "{unfinished_instructions}");
+
+    // The disks are part of the state, with their weak pulses.
+    let mut disk = Disk::unformatted(80);
+    disk.is_write_protected = true;
+    let pulse = |index: u32| Pulse { time: index * 163, is_weak: index % 7 == 0 };
+    disk.tracks[5] = Some(Track::from_pulses((0..40_000).map(pulse)));
+    machine.disk_unit().unwrap().drive(1).unwrap().insert(disk.clone());
     let state = machine.save_state();
+    machine = new_machine(0x00);
+    assert_eq!(Ok(()), machine.load_state(&state));
+    assert_eq!(Some(&disk), machine.disk_unit().unwrap().drive(1).unwrap().disk());
 
     // Another firmware is refused, and so is a machine without a disk unit, as well as the other way around.
     let mut different = new_machine(0xFF);

@@ -3,7 +3,9 @@
 use super::board::Board;
 use super::{Model, Pc8001};
 use crate::cpu::Z80;
+use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use std::fmt;
+use std::io::{Read, Write};
 
 /// What saved states begin with: a name, and a number that changes with their format.
 const STATE_HEADER: [u8; 8] = *b"hacchi\0\x01";
@@ -38,8 +40,12 @@ impl Pc8001 {
     pub fn save_state(&mut self) -> Vec<u8> {
         // The disk unit could not catch up once it is restored, as it does not have its firmware yet.
         self.board.disk_unit();
-        let state = (STATE_HEADER, self.board.rom_checksum(), self.model, &self.cpu, &self.board);
-        postcard::to_stdvec(&state).expect("the state of the machine can always be written")
+        let state = (self.board.rom_checksum(), self.model, &self.cpu, &self.board);
+        let state = postcard::to_stdvec(&state).expect("the state of the machine can be written");
+        // This makes a disk in a drive 2.5 to 40 times smaller.
+        let mut encoder = ZlibEncoder::new(STATE_HEADER.to_vec(), Compression::fast());
+        let result = encoder.write_all(&state).and_then(|()| encoder.finish());
+        result.expect("memory can be written to")
     }
 
     /// Restores a state that was saved by a machine with the same ROMs and the same configuration, which then goes on
@@ -51,9 +57,11 @@ impl Pc8001 {
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
         type State = (u64, Model, Z80, Board);
 
-        let contents = state.strip_prefix(&STATE_HEADER).ok_or(StateError::Format)?;
+        let compressed = state.strip_prefix(&STATE_HEADER).ok_or(StateError::Format)?;
+        let mut contents = Vec::new();
+        ZlibDecoder::new(compressed).read_to_end(&mut contents).map_err(|_| StateError::Format)?;
         let ((rom_checksum, model, cpu, mut board), rest): (State, &[u8]) =
-            postcard::take_from_bytes(contents).map_err(|_| StateError::Format)?;
+            postcard::take_from_bytes(&contents).map_err(|_| StateError::Format)?;
         if !rest.is_empty() {
             return Err(StateError::Format);
         }
