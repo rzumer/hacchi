@@ -166,8 +166,8 @@ fn default_position(key: KeyCode) -> Option<(Position, bool)> {
 /// The state of the keyboard of the host.
 #[derive(Default)]
 pub struct HostKeyboard {
-    /// Whether the keyboard is connected to the machine, as opposed to the interface. [`Self::set_connected`] changes
-    /// it.
+    /// Whether the machine gets the keys that are pressed, as opposed to the interface. A key that it already has stays
+    /// pressed until it is released.
     pub is_connected: bool,
     /// Whether the machine has a TAB key, as the PC-8001mkII and the PC-8001mkIISR do.
     pub has_tab: bool,
@@ -186,14 +186,6 @@ pub struct HostKeyboard {
 }
 
 impl HostKeyboard {
-    /// Connects or disconnects the keyboard of the machine. All keys are released in the latter case.
-    pub fn set_connected(&mut self, is_connected: bool) {
-        self.is_connected = is_connected;
-        if !is_connected {
-            self.pressed.clear();
-        }
-    }
-
     /// Returns the key of the PC-8001 that a key of the host stands for, and whether it has to be combined with SHIFT.
     pub fn position(&self, key: KeyCode) -> Option<Binding> {
         let binding = match self.bindings.get(&key) {
@@ -258,15 +250,21 @@ impl HostKeyboard {
                 let is_pressed = event.state == ElementState::Pressed && !event.repeat;
                 self.capture(Input::Key(key), is_pressed)
             }
-            WindowEvent::KeyboardInput { event, .. } if self.is_connected => {
+            WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(key) = event.physical_key else { return false };
+                let is_pressed = event.state == ElementState::Pressed;
+                if is_pressed && !self.is_connected {
+                    return false;
+                }
                 // The machine is responsible for repeating keys.
-                event.repeat && self.position(key).is_some()
-                    || self.set_key(key, event.state == ElementState::Pressed)
+                let is_mapped =
+                    event.repeat && self.position(key).is_some() || self.set_key(key, is_pressed);
+                is_mapped && self.is_connected
             }
             // The release of keys is not notified without the focus.
             WindowEvent::Focused(false) => {
-                self.set_connected(false);
+                self.is_connected = false;
+                self.pressed.clear();
                 false
             }
             _ => false,
@@ -288,7 +286,7 @@ impl HostKeyboard {
     }
 
     /// Presses or releases a key, and returns whether the machine has a corresponding one.
-    fn set_key(&mut self, key: KeyCode, is_pressed: bool) -> bool {
+    pub fn set_key(&mut self, key: KeyCode, is_pressed: bool) -> bool {
         if self.position(key).is_some_and(|(position, _)| position == Keyboard::KANA) {
             self.is_kana_locked ^= is_pressed;
             return true;
@@ -376,7 +374,7 @@ mod tests {
             assert_eq!(expected, host.positions(), "{key:?}, {is_pressed}");
         }
 
-        host.set_connected(false);
+        host.process_event(&WindowEvent::Focused(false));
         assert!(host.positions().is_empty());
     }
 
