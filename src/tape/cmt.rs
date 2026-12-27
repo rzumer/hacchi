@@ -1,6 +1,6 @@
 //! CMT images, which only hold the bytes of the files of a tape, one after the other.
 
-use super::{Area, InputCircuit, Tape};
+use super::{Area, Tape};
 
 impl Tape {
     /// Reads a CMT image, which is the sequence of the bytes of the files of a tape, and rebuilds the tape around them.
@@ -65,18 +65,6 @@ impl Tape {
         is_valid.then(|| Self::from_areas(&areas))
     }
 
-    /// Writes the tape as a CMT image, which is made of the bytes that a computer with the given circuit receives,
-    /// without the tones and silences in between. Their rate is lost, as those of a CMT image are read at 600 baud.
-    /// Single bytes at 1200 baud are not recognized, and data at 300 baud, which the PC-8001 can also record, gives
-    /// wrong bytes.
-    pub fn to_cmt(&self, circuit: InputCircuit) -> Vec<u8> {
-        let data = self.areas(circuit).into_iter().filter_map(|area| match area {
-            Area::Data(bytes) | Area::FastData(bytes) => Some(bytes),
-            _ => None,
-        });
-        data.flatten().collect()
-    }
-
     /// Returns the length of a file saved by the `W` command of the monitor, if `bytes` begins with one. Such a file is
     /// made of 3Ah, an address and a checksum, then of blocks made of 3Ah, a length, data and a checksum, up to a
     /// block without data.
@@ -103,9 +91,9 @@ impl Tape {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tape::InputCircuit;
 
-    /// The files of a CMT image are recorded with the tones that N-BASIC puts around them, and the tape gives the same
-    /// image back.
+    /// The files of a CMT image are recorded with the tones that N-BASIC puts around them.
     #[test]
     fn cmt() {
         let program =
@@ -116,23 +104,14 @@ mod tests {
         let other = b"other bytes";
         let image = [&program[..], &memory, other, &program].concat();
 
-        let tape = Tape::from_cmt(&image).unwrap();
-        assert_eq!(image, tape.to_cmt(InputCircuit::PC8001));
-        let data: Vec<_> = tape
-            .areas(InputCircuit::PC8001)
-            .into_iter()
-            .filter(|area| matches!(area, Area::Data(_)))
-            .collect();
+        let areas = Tape::from_cmt(&image).unwrap().areas(InputCircuit::PC8001);
+        let data: Vec<_> =
+            areas.iter().filter(|area| matches!(area, Area::Data(_))).cloned().collect();
         let expected =
             [&program[..16], &program[16..], &memory, other, &program[..16], &program[16..]];
         assert_eq!(expected.map(|bytes| Area::Data(bytes.to_vec())).to_vec(), data);
 
         // Only a program begins with the lower tone.
-        let spaces = tape
-            .areas(InputCircuit::PC8001)
-            .into_iter()
-            .filter(|area| matches!(area, Area::Space(_)))
-            .count();
-        assert_eq!(2, spaces);
+        assert_eq!(2, areas.iter().filter(|area| matches!(area, Area::Space(_))).count());
     }
 }

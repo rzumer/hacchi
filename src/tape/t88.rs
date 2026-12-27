@@ -166,7 +166,7 @@ fn take_tag<'a>(rest: &mut &'a [u8]) -> Result<(u16, &'a [u8]), T88Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{areas, assert_same_areas};
+    use super::super::tests::{areas, assert_same_areas, bytes};
     use super::*;
 
     /// A tape that is written to a T88 image and read back has the same areas.
@@ -190,7 +190,7 @@ mod tests {
         let tape = Tape::from_areas(&expected);
         assert_eq!(Ok(&tape), Tape::from_t88(&example).as_ref());
         assert_eq!(Ok(&tape), Tape::from_t88(&tape.to_t88(InputCircuit::PC8001)).as_ref());
-        assert_eq!(b"ABCDEF", &tape.to_cmt(InputCircuit::PC8001)[..]);
+        assert_eq!(b"ABCDEF"[..], bytes(&tape, InputCircuit::PC8001));
     }
 
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes.

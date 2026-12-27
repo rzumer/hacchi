@@ -408,7 +408,7 @@ mod tests {
     use super::super::Configuration;
     use super::*;
     use crate::pc8001::clock::Divider;
-    use crate::tape::{InputCircuit, Tape};
+    use crate::tape::{tests::bytes, InputCircuit, Tape};
     use std::collections::BTreeSet;
     use test_case::test_case;
 
@@ -501,7 +501,7 @@ mod tests {
 
             let circuit = if is_mk2 { InputCircuit::PC8001_MK2 } else { InputCircuit::PC8001 };
             let intervals = edges.windows(2).map(|pair| pair[1] - pair[0]).collect();
-            let converted = Tape::from_intervals(intervals).to_cmt(circuit);
+            let converted = bytes(&Tape::from_intervals(intervals), circuit);
             // The numbers of converted bytes that can match those received so far. After an error, a byte can begin in
             // the middle of the missing stop bit, and is then left out as well.
             let mut counts = BTreeSet::from([0]);

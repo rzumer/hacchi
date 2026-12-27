@@ -554,7 +554,7 @@ fn convert_recording(file: &[u8], circuit: InputCircuit) -> Result<Images, Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hacchi::disk::{Density, Id, Sector, Track};
     use hacchi::tape::NORMAL_LOAD_LEVEL;
@@ -580,6 +580,24 @@ mod tests {
     /// Imports a file, and returns its items.
     fn import(library: &mut Library, path: &Path) -> Result<Vec<Item>, String> {
         convert(path, CIRCUIT)?.iter().map(|conversion| library.import(conversion)).collect()
+    }
+
+    /// Returns a recording of the signal of a tape with the given number of samples per second, as a WAV file.
+    pub(crate) fn recording(tape: &Tape, rate: u32) -> Vec<u8> {
+        let mut samples = Vec::<u8>::new();
+        let mut time = 0;
+        for (index, interval) in tape.intervals().iter().enumerate() {
+            time += interval;
+            let count = (time * u64::from(rate)).div_ceil(Tape::RATE.into());
+            samples.resize(count as usize, [0x40, 0xC0][index % 2]);
+        }
+        // One channel of 8 bits without compression.
+        let mut file = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        file.extend(rate.to_le_bytes());
+        file.extend(b"\0\0\0\0\x01\0\x08\0data");
+        file.extend((samples.len() as u32).to_le_bytes());
+        file.extend(samples);
+        file
     }
 
     /// Returns a disk that has a sector with the given record number on a track.
@@ -725,36 +743,36 @@ mod tests {
             ("t88", tape.to_t88(CIRCUIT)),
             ("csw", tape.to_csw()),
             ("cmt", b"tape".to_vec()),
-            ("wav", tape.to_wav(44_100)),
+            ("wav", recording(&tape, 44_100)),
         ];
         for (extension, image) in images {
+            let expected = Tape::from_file(&image, CIRCUIT).unwrap().to_csw();
             let path = file(&directory, &format!("{extension}.{extension}"), &image);
             files::set_read_only(&path, extension == "csw").unwrap();
             let items = import(&mut library, &path).unwrap();
             assert_eq!([item(Kind::Tape, extension)], *items);
             let read = library.read_tape(&items[0], NORMAL_LOAD_LEVEL).unwrap();
-            assert_eq!(b"tape"[..], read.to_cmt(CIRCUIT));
+            assert_eq!(expected, read.to_csw());
             assert_eq!(extension == "wav", library.is_recording(&items[0]));
             assert_eq!(extension == "csw", library.is_write_protected(&items[0]));
             let conversion = &convert(&path, CIRCUIT).unwrap()[0];
             assert_eq!(Some((items[0].clone(), true)), library.find(conversion));
         }
 
-        let recording = item(Kind::Tape, "wav");
-        let wav = tape.to_wav(44_100);
+        let wav = recording(&tape, 44_100);
+        let [single, item] = ["csw", "wav"].map(|label| item(Kind::Tape, label));
         for level in [1, NORMAL_LOAD_LEVEL, MAX_LOAD_LEVEL] {
             let expected = Tape::from_wav(&wav, CIRCUIT, level).unwrap().to_csw();
-            assert_eq!(expected, library.read_tape(&recording, level).unwrap().to_csw());
+            assert_eq!(expected, library.read_tape(&item, level).unwrap().to_csw());
         }
-        let copy = library.duplicate(&recording).unwrap();
+        let copy = library.duplicate(&item).unwrap();
         assert_eq!("wav (2)", copy.label);
         assert!(library.is_recording(&copy));
-        let other = Tape::from_cmt(b"other").unwrap();
-        assert!(library.write_tape(&item(Kind::Tape, "csw"), &other).is_err());
-        library.write_tape(&recording, &other).unwrap();
-        assert!(!library.is_recording(&recording) && !library.recording("wav").exists());
-        assert_eq!(b"other"[..], library.read_tape(&recording, 1).unwrap().to_cmt(CIRCUIT));
-        assert_eq!(b"tape"[..], library.read_tape(&copy, MAX_LOAD_LEVEL).unwrap().to_cmt(CIRCUIT));
+        assert!(library.write_tape(&single, &tape).is_err());
+        library.write_tape(&item, &tape).unwrap();
+        assert!(!library.is_recording(&item) && !library.recording("wav").exists());
+        assert_eq!(Ok(tape), library.read_tape(&item, 1));
+        assert!(library.is_recording(&copy));
         library.delete(&copy).unwrap();
         assert_eq!(["cmt", "csw", "t88", "wav"], *library.labels(Kind::Tape));
     }
@@ -789,11 +807,11 @@ mod tests {
         library.export(&first, &path, CIRCUIT, NORMAL_LOAD_LEVEL).unwrap();
         let exported = d88::read(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(disk(0, 3).tracks[0], exported.tracks[0]);
-        let tape = library.add_tape("Tape", &Tape::from_cmt(b"tape").unwrap()).unwrap();
+        let tape = Tape::from_cmt(b"tape").unwrap();
+        let item = library.add_tape("Tape", &tape).unwrap();
         let path = directory.path().join("exported.t88");
-        library.export(&tape, &path, CIRCUIT, NORMAL_LOAD_LEVEL).unwrap();
-        let exported = Tape::from_file(&std::fs::read(&path).unwrap(), CIRCUIT).unwrap();
-        assert_eq!(b"tape"[..], exported.to_cmt(CIRCUIT));
+        library.export(&item, &path, CIRCUIT, NORMAL_LOAD_LEVEL).unwrap();
+        assert_eq!(tape.to_t88(CIRCUIT), std::fs::read(&path).unwrap());
 
         library.delete(&second).unwrap();
         assert!(library.item(Kind::Disk, "Disk (2)").is_none() && library.delete(&second).is_err());
@@ -931,14 +949,14 @@ mod tests {
 
         // The folder of a recording stays if it has another file, but it is no longer a tape.
         let tape = Tape::from_cmt(b"tape").unwrap();
-        let path = file(&directory, "tape.wav", &tape.to_wav(44_100));
-        let recording = &import(&mut library, &path).unwrap()[0];
+        let path = file(&directory, "tape.wav", &recording(&tape, 44_100));
+        let item = &import(&mut library, &path).unwrap()[0];
         let notes = directory.path().join("library/Tapes/tape/notes.txt");
         std::fs::write(&notes, "").unwrap();
-        library.write_tape(recording, &tape).unwrap();
+        library.write_tape(item, &tape).unwrap();
         library.refresh();
         assert_eq!(["tape"], *library.labels(Kind::Tape));
-        library.delete(recording).unwrap();
+        library.delete(item).unwrap();
         assert!(library.labels(Kind::Tape).is_empty() && notes.exists());
     }
 }

@@ -453,6 +453,20 @@ fn n_basic_terminal() {
     assert_eq!(b"guest\r"[..], machine.serial_link().unwrap().take_received());
 }
 
+/// Returns the bytes in the data tags of a T88 image, which begin with a header of 12 bytes.
+fn t88_data(image: &[u8]) -> Vec<u8> {
+    let mut rest = &image[24..];
+    let mut data = vec![];
+    while let Some((&[id, id_high, length, length_high], tag)) = rest.split_first_chunk() {
+        let (tag, next) = tag.split_at(usize::from(u16::from_le_bytes([length, length_high])));
+        if [id, id_high] == [0x01, 0x01] {
+            data.extend(&tag[12..]);
+        }
+        rest = next;
+    }
+    data
+}
+
 /// A cassette recorder records what `CSAVE` sends. The tape holds the bytes that Enri describes for a program: its
 /// name after ten D3h, then its lines, which end with zeros. It can be written to a T88 image, and `CLOAD` reads the
 /// tape that the image describes.
@@ -466,11 +480,11 @@ fn n_basic_tape_image() {
     recorder.set_mode(Mode::Record);
     run_tape(&mut machine, &mut recorder);
 
-    let bytes = recorder.tape().to_cmt(InputCircuit::PC8001);
+    let image = recorder.tape().to_t88(InputCircuit::PC8001);
+    let bytes = t88_data(&image);
     assert_eq!([&[0xD3; 10][..], b"abc\0\0\0"].concat(), bytes[..16]);
     assert_eq!([0; 12], bytes[bytes.len() - 12..]);
 
-    let image = recorder.tape().to_t88(InputCircuit::PC8001);
     let mut recorder = Recorder::new(Tape::from_t88(&image).unwrap());
     recorder.set_mode(Mode::Play);
     let mut machine = boot();
@@ -483,8 +497,31 @@ fn n_basic_tape_image() {
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
 }
 
-/// What `CSAVE` records can be written as an audio recording, and `CLOAD` reads the tape that such a recording gives,
-/// through the input circuit of the cassette interface. A recording at a low sample rate is enough.
+/// Returns a recording of the signal of a tape with the given number of samples per second, as a WAV file. Each sample
+/// is the average of the signal over its duration, so that a low rate still tells where the edges are.
+fn recording(tape: &Tape, rate: u32) -> Vec<u8> {
+    const PARTS: usize = 16;
+
+    let mut parts = Vec::<u32>::new();
+    let mut time = 0;
+    for (index, interval) in tape.intervals().iter().enumerate() {
+        time += interval;
+        let count = (time * u64::from(rate) * PARTS as u64).div_ceil(Tape::RATE.into());
+        parts.resize(count as usize, [0x40, 0xC0][index % 2]);
+    }
+    let average = |parts: &[u32]| (parts.iter().sum::<u32>() / parts.len() as u32) as u8;
+    let samples: Vec<u8> = parts.chunks(PARTS).map(average).collect();
+    // One channel of 8 bits without compression.
+    let mut file = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    file.extend(rate.to_le_bytes());
+    file.extend(b"\0\0\0\0\x01\0\x08\0data");
+    file.extend((samples.len() as u32).to_le_bytes());
+    file.extend(samples);
+    file
+}
+
+/// `CLOAD` reads an audio recording of what `CSAVE` records, through the input circuit of the cassette interface. A
+/// recording at a low sample rate is enough.
 #[ignore]
 #[test]
 fn n_basic_tape_recording() {
@@ -496,7 +533,7 @@ fn n_basic_tape_recording() {
     run_tape(&mut machine, &mut recorder);
 
     for sample_rate in [44100, 11025] {
-        let recording = recorder.tape().to_wav(sample_rate);
+        let recording = recording(&recorder.tape(), sample_rate);
         let tape = Tape::from_wav(&recording, InputCircuit::PC8001, NORMAL_LOAD_LEVEL).unwrap();
         let mut recorder = Recorder::new(tape);
         recorder.set_mode(Mode::Play);
@@ -530,7 +567,7 @@ fn n_basic_cmt_image() {
     }
     type_text(&mut machine, "mon\nwd100,d102");
     run_tape(&mut machine, &mut recorder);
-    let image = recorder.tape().to_cmt(InputCircuit::PC8001);
+    let image = t88_data(&recorder.tape().to_t88(InputCircuit::PC8001));
 
     let mut recorder = Recorder::new(Tape::from_cmt(&image).unwrap());
     recorder.set_mode(Mode::Play);

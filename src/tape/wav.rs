@@ -1,9 +1,9 @@
 //! Audio recordings of tapes, as WAV files.
 //!
-//! A recording holds the analog signal of a tape, which the cassette interface of the PC-8001 converts to and from
-//! the digital signal of the machine (schematic, p. 7, see [`crate::pc8001`], with the values of the parts list in
-//! PC-8001活用研究, p. 340). Reading and writing recordings go through its input and output circuits. The PC-8001mkII has
-//! another input circuit, see [`InputCircuit`], but nearly the same output circuit.
+//! A recording holds the analog signal of a tape, which the cassette interface of the PC-8001 converts to the digital
+//! signal of the machine (schematic, p. 7, see [`crate::pc8001`], with the values of the parts list in
+//! PC-8001活用研究, p. 340). The PC-8001mkII has another input circuit, see [`InputCircuit`], but nearly the same output
+//! circuit.
 //!
 //! A WAV file does not tell the voltage of its samples, and recordings of tapes have very different levels. They are
 //! all brought to the same level, which is set by the load level, as on a data recorder. The diodes of the input (D4
@@ -36,14 +36,11 @@ const DIODE_VOLTAGE: f64 = 0.6;
 /// The time constant of the capacitor that rounds the signal sent to the recorder, in seconds: C97 (0.1 µF) with
 /// R48 (550 Ω) and the output of IC82 on one side, and R46 and R47 (5.1 kΩ and 33 Ω) on the other. This is a low-pass
 /// filter with a cutoff frequency of 2 kHz. The two resistors then divide the signal down to the level of a
-/// microphone, which a file does not keep.
+/// microphone.
 ///
 /// IC82 is a CMOS flip-flop supplied with 5 V (µPD4013C). Its output resistance is taken to be 400 Ω, as that of Texas
 /// Instruments typically gives or takes 1 mA for a drop of 0.4 V (CD4013B data sheet, SCHS023E, p. 6).
 pub const OUTPUT_TIME_CONSTANT: f64 = 0.1e-6 * (950.0 * 5133.0 / (950.0 + 5133.0));
-
-/// The share of the range of a file that a recording takes up when it is written.
-const AMPLITUDE: f64 = 0.5;
 
 /// The circuit that turns the signal of a cassette recorder into that of a [`Tape`], and the latter into the data and
 /// the receive clock of the 8251.
@@ -314,59 +311,12 @@ impl Tape {
 
         Ok(Self { intervals })
     }
-
-    /// Writes the tape as a recording with the given number of samples per second, the way the PC-8001 sends its
-    /// signal to a cassette recorder: its edges are rounded by a capacitor. The recording has one channel of 16 bits.
-    pub fn to_wav(&self, sample_rate: u32) -> Vec<u8> {
-        let duration = self.duration() as f64 / f64::from(Self::RATE);
-        let length = (duration * f64::from(sample_rate)).ceil() as usize;
-        let mut samples = Vec::with_capacity(2 * length);
-
-        // The times at which the signal changes, in seconds, from the first rising edge on.
-        let mut edges = self.intervals.iter().scan(0u64, |time, interval| {
-            *time += interval;
-            Some(*time as f64 / f64::from(Self::RATE))
-        });
-        let mut next_edge = edges.next();
-        let (mut level, mut voltage, mut time) = (0.0, 0.0, 0.0);
-        let settle = |voltage: &mut f64, level: f64, duration: f64| {
-            *voltage = level + (*voltage - level) * (-duration / OUTPUT_TIME_CONSTANT).exp();
-        };
-        for index in 0..length {
-            let sample_time = index as f64 / f64::from(sample_rate);
-            while let Some(edge) = next_edge.filter(|edge| *edge <= sample_time) {
-                settle(&mut voltage, level, edge - time);
-                (level, time) = (1.0 - level, edge);
-                next_edge = edges.next();
-            }
-            settle(&mut voltage, level, sample_time - time);
-            time = sample_time;
-            let sample = (2.0 * voltage - 1.0) * AMPLITUDE * f64::from(i16::MAX);
-            samples.extend((sample.round() as i16).to_le_bytes());
-        }
-
-        let mut file = b"RIFF".to_vec();
-        file.extend((36 + samples.len() as u32).to_le_bytes());
-        file.extend(b"WAVEfmt ");
-        // The format: 16 bytes, without compression, one channel, the rates in samples and in bytes, then the size of
-        // a sample in bytes and in bits.
-        file.extend(16u32.to_le_bytes());
-        file.extend(1u16.to_le_bytes());
-        file.extend(1u16.to_le_bytes());
-        file.extend(sample_rate.to_le_bytes());
-        file.extend((2 * sample_rate).to_le_bytes());
-        file.extend(2u16.to_le_bytes());
-        file.extend(16u16.to_le_bytes());
-        file.extend(b"data");
-        file.extend((samples.len() as u32).to_le_bytes());
-        file.extend(samples);
-        file
-    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::tape::tests::bytes;
     use std::f32::consts::TAU;
     use test_case::test_case;
 
@@ -375,6 +325,25 @@ mod tests {
         let program =
             [&[0xD3; 10][..], b"name\0\0", &[0x2B, 0xC0, 0x0A, 0x00, 0x91, 0x00], &[0; 11]];
         Tape::from_cmt(&program.concat()).unwrap()
+    }
+
+    /// Returns a recording of the signal of a tape with the given number of samples per second, at half the range. Each
+    /// sample is the average of the signal over its duration, so the edges are found to within a fraction of a sample.
+    pub fn recording(tape: &Tape, rate: u32) -> Vec<u8> {
+        const PARTS: u64 = 16;
+
+        let mut parts = Vec::<u32>::new();
+        let mut time = 0;
+        for (index, interval) in tape.intervals().iter().enumerate() {
+            time += interval;
+            let count = (time * u64::from(rate) * PARTS).div_ceil(Tape::RATE.into());
+            parts.resize(count as usize, [0x40, 0xC0][index % 2]);
+        }
+        let samples = parts.chunks(PARTS as usize);
+        let samples = samples.map(|parts| (parts.iter().sum::<u32>() / parts.len() as u32) as u8);
+        let mut recording = file(1, 1, 8, &samples.collect::<Vec<_>>());
+        recording[24..28].copy_from_slice(&rate.to_le_bytes());
+        recording
     }
 
     /// Returns a file with the given format and samples.
@@ -425,15 +394,15 @@ mod tests {
         assert_eq!(is_received, edges > 2 * 1200 + 50, "{edges}");
     }
 
-    /// A tape that is written as a recording and read back has the same bytes, at several sample rates, and about the
-    /// same intervals between its edges.
+    /// A recording of a tape has the same bytes, at several sample rates, and about the same intervals between its
+    /// edges.
     #[test_case(InputCircuit::PC8001)]
     #[test_case(InputCircuit::PC8001_MK2)]
-    fn round_trip(circuit: InputCircuit) {
+    fn sample_rates(circuit: InputCircuit) {
         let tape = tape();
         for rate in [48000, 44100, 22050, 11025] {
-            let read = Tape::from_wav(&tape.to_wav(rate), circuit, NORMAL_LOAD_LEVEL).unwrap();
-            assert_eq!(tape.to_cmt(circuit), read.to_cmt(circuit), "{rate} Hz");
+            let read = Tape::from_wav(&recording(&tape, rate), circuit, NORMAL_LOAD_LEVEL).unwrap();
+            assert_eq!(bytes(&tape, circuit), bytes(&read, circuit), "{rate} Hz");
             // The comparator inverts the signal, so the tape that is read begins with what was the first high level.
             let expected = &tape.intervals()[1..];
             assert_eq!(expected.len(), read.intervals().len(), "{rate} Hz");
@@ -517,18 +486,21 @@ mod tests {
         const RATE: u32 = 44_100;
 
         let tape = tape();
-        let mut recording = tape.to_wav(RATE);
-        // 50 Hz, at 0.4 times the amplitude of the signal. The samples follow a header of 44 bytes.
-        let (samples, _) = recording[44..].as_chunks_mut();
-        for (index, sample) in samples.iter_mut().enumerate() {
-            let hum = 0.4 * AMPLITUDE as f32 * (TAU * 50.0 * index as f32 / RATE as f32).sin();
-            *sample = (i16::from_le_bytes(*sample) + (hum * 32_767.0) as i16).to_le_bytes();
+        let mut recording = recording(&tape, RATE);
+        // The output circuit rounds the signal. The hum has 50 Hz, and 0.4 times the amplitude of the signal.
+        let share = 1.0 - (-1.0 / (f64::from(RATE) * OUTPUT_TIME_CONSTANT)).exp() as f32;
+        let mut voltage = 0.0;
+        let header_length = file(1, 1, 8, &[]).len();
+        for (index, sample) in recording[header_length..].iter_mut().enumerate() {
+            voltage += share * (f32::from(*sample) - 128.0 - voltage);
+            let hum = 0.4 * 64.0 * (TAU * 50.0 * index as f32 / RATE as f32).sin();
+            *sample = (128.0 + voltage + hum).round() as u8;
         }
         let read = |load_level| {
             let tape = Tape::from_wav(&recording, InputCircuit::PC8001, load_level).unwrap();
-            tape.to_cmt(InputCircuit::PC8001)
+            bytes(&tape, InputCircuit::PC8001)
         };
-        let expected = tape.to_cmt(InputCircuit::PC8001);
+        let expected = bytes(&tape, InputCircuit::PC8001);
         assert_eq!(expected, read(4));
         assert_ne!(expected, read(MAX_LOAD_LEVEL));
     }
