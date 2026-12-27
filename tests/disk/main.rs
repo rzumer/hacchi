@@ -1341,7 +1341,8 @@ fn scp_revolutions() {
     assert_eq!(sectors(0, 0), disk.track(2, 0).unwrap().sectors());
 }
 
-/// The cells that change from one revolution to the next are weak, in the fields that are read with errors.
+/// The cells that change from one revolution to the next are weak in the fields that are read with errors, and in a
+/// long run in a gap.
 #[test]
 fn scp_weak_cells() {
     let mut sectors = sectors(0, 0);
@@ -1352,10 +1353,15 @@ fn scp_weak_cells() {
     // A sector takes 372 bytes from its sync bytes, and the first one follows 146 bytes.
     let data = |sector: usize| (146 + (sector - 1) * 372 + 60) * 16;
     let noise = data(3) + 100 * 16..data(3) + 140 * 16;
+    // The gap after the last sector is the longest one. A run of 128 cells there is not weak.
+    let gap = data(16) + 300 * 16;
+    let (long_run, short_run) = (gap..gap + 80 * 16, gap + 100 * 16..gap + 108 * 16);
     let revolutions = [0, 1, 2].map(|seed: usize| {
         let mut cells = track.cells();
         let is_transition = |cell: usize| cell % 2 == 1 && (cell * cell * (seed + 3) / 7) % 5 < 3;
-        noise.clone().for_each(|position| cells[position] = is_transition(position - noise.start));
+        for run in [&noise, &long_run, &short_run] {
+            run.clone().for_each(|position| cells[position] = is_transition(position - run.start));
+        }
         // Two revolutions have a wrong bit in the fourth sector, and another one in a gap.
         if seed > 0 {
             for position in [data(4) + 50 * 16, data(4) + 280 * 16] {
@@ -1371,10 +1377,14 @@ fn scp_weak_cells() {
     });
     let disk = scp::read(&scp_image(&[flux(&revolutions.each_ref(), 1.0, [0; 2])])).unwrap();
     let read = disk.track(0, 0).unwrap();
-    let weak: Vec<_> = read.pulses().filter(|pulse| pulse.is_weak).collect();
-    let cells = noise.start as u32..noise.end as u32 + 4;
-    assert!(weak.iter().all(|pulse| cells.contains(&(pulse.time / 80))));
-    assert!((noise.len() - 32..noise.len() + 8).contains(&weak.len()));
+    let is_in_gap = |pulse: &Pulse| pulse.time / 80 > gap as u32 - 1000;
+    let weak = read.pulses().filter(|pulse| pulse.is_weak);
+    let (weak_gap, weak): (Vec<_>, Vec<_>) = weak.partition(is_in_gap);
+    for (weak, run) in [(weak, noise), (weak_gap, long_run)] {
+        let cells = run.start as u32..run.end as u32 + 4;
+        assert!(weak.iter().all(|pulse| cells.contains(&(pulse.time / 80))));
+        assert!((run.len() - 32..run.len() + 8).contains(&weak.len()));
+    }
     assert_eq!(sectors[3..], read.sectors()[3..]);
 }
 
