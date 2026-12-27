@@ -2,7 +2,7 @@
 //!
 //! D88 and IMD images give the sectors of a track in their order, but not their places. They follow each other here in
 //! the formats of IBM's System 34 in MFM and System 3740 in FM, which NEC's µPD765A writes (1984 Microcomputer Catalog,
-//! p. 6-10 and 6-13), with the gaps that NEC and the firmware of the PC-8031-2W use on disks of 5¼ inch.
+//! p. 6-10 and 6-13), with the gaps of most recorded disks of 5¼ inch.
 //!
 //! On copy-protected disks, a sector can also start in the data of an earlier one, and the last sectors often go on
 //! over the index hole into the first ones. A controller that reads the outer sector does not align itself with the
@@ -63,15 +63,22 @@ struct Format {
 }
 
 impl Format {
-    /// Returns the format of the µPD765A (1984 Microcomputer Catalog, p. 6-13). Gap 3 is the one that NEC gives for
-    /// disks of 5¼ inch (p. 6-11), except for sectors of 256 bytes in MFM, between which the firmware of the PC-8031-2W
-    /// writes 51 bytes (its Format routine at 01E7). NEC gives none for sectors of 128 bytes in MFM, for which this one
-    /// is assumed too.
+    /// Returns the format of the µPD765A (1984 Microcomputer Catalog, p. 6-13).
+    ///
+    /// In MFM, Gap 3 is the one of most recorded disks of the PC-8801: 274 of 369 have 54 bytes between 16 sectors of
+    /// 256, 17 of 19 have 84 between 9 of 512, and 127 of 169 have 116 between 5 of 1024. These are the values that NEC
+    /// gives for disks of 8 and 3½ inches (p. 6-11), and the standard for disks of 5¼ inch gives the first one
+    /// (ECMA-70, 2nd edition, 1986, p. 21). The program of one disk needs at least 52 bytes after the first sector. The
+    /// firmware of the PC-8031-2W writes 51 (its Format routine at 01E7), which 64 of these disks have too, but an
+    /// image does not show it. The two disks whose tracks have room for it have 84 after 2048 bytes. NEC does not allow
+    /// sectors of 128 bytes, for which 54 is assumed.
+    ///
+    /// In FM, Gap 3 is the one that NEC gives for disks of 5¼ inch.
     fn new(density: Density) -> Self {
         let filler = TrackByte::data(if density == Density::Mfm { 0x4E } else { 0xFF });
         match density {
             Density::Mfm => {
-                let data = [51, 51, 80, 240, 255];
+                let data = [54, 54, 84, 116, 84];
                 Self { density, index: 80, first: 50, id: 22, data, sync: 12, filler }
             }
             Density::Fm => {
@@ -387,12 +394,7 @@ pub(super) fn cells(density: Density, sectors: &[Sector]) -> Vec<bool> {
 /// Lays out a track. If `is_strict` is set, rule 3 above applies, unless the sectors do not fit on a track of the usual
 /// length then.
 fn track_cells(density: Density, sectors: &[Sector], is_strict: bool) -> Vec<Cell> {
-    let [fm, mut mfm] = [Density::Fm, Density::Mfm].map(Format::new);
-    // NEC only gives a gap for 5 sectors of 1024 bytes on disks of 3½ inch (p. 6-11). Of 13 recorded disks for the
-    // PC-8801 with this format, 10 have the same one.
-    if sectors.len() == 5 && sectors.iter().all(|sector| sector.id.n == 3) {
-        mfm.data[3] = 116;
-    }
+    let [fm, mfm] = [Density::Fm, Density::Mfm].map(Format::new);
     let format_of = |density| if density == Density::Fm { &fm } else { &mfm };
     // Some disks have longer tracks, which hold more sectors. The firmware of the PC-8031-2W reads a byte in 115 clock
     // periods (from 02FE to 0316), and a byte of an MFM track of the usual length passes in 128, so it can read tracks

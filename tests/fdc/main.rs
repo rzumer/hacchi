@@ -1167,8 +1167,8 @@ fn address_mark_search() {
     }
 
     let mut cells: Vec<bool> = disk().track(0, 0).unwrap().cells();
-    // The zeros of the second ID field follow 146 bytes, the first sector and a gap of 51 bytes.
-    let zeros = (146 + 318 + 51) * 16;
+    // The zeros of the second ID field follow 146 bytes, the first sector and a gap of 54 bytes.
+    let zeros = (146 + 318 + 54) * 16;
     cells.copy_within(zeros - 13 * 16..zeros - 16, zeros);
     let mut system = System::with_cells(&cells);
     for (r, st1) in [(1, 0x80), (2, 0x04)] {
@@ -1657,11 +1657,11 @@ fn alignment() {
     let mut disk = disk();
     // The first sector has 1024 bytes, up to the fourth one, and the third sector starts 3 cells late. The first one
     // follows 146 bytes. A sector takes 318 bytes from its sync bytes to its CRC, and the gaps after the first two have
-    // 63 and 51 bytes.
+    // 63 and 54 bytes.
     let mut sectors = disk.track(0, 0).unwrap().sectors();
     sectors[0].id.n = 3;
     let mut cells: Vec<bool> = Track::new(Density::Mfm, &sectors).cells();
-    let third = (146 + 318 + 63 + 318 + 51) * 16;
+    let third = (146 + 318 + 63 + 318 + 54) * 16;
     cells.splice(third..third, [true, false, false]);
     // The data field of the third sector goes from its sync bytes to its CRC. Zeros replace the gap that follows it.
     let field = third + 44 * 16 + 3..third + 318 * 16 + 3;
