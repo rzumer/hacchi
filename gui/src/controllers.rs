@@ -17,8 +17,16 @@ use winit::event_loop::EventLoopProxy;
 ///
 /// The keys are those of a home-made joystick for the PC-8001mkIISR (I/O, September 1986, p. 165): 2, 4, 6 and 8 of the
 /// numeric keypad for the directions, X or SPACE for one button, and Z or RETURN for the other, chosen with switches.
-/// Here, each of these four keys has a button. The JOY-88SR, which was sold for this machine, has the same ones
-/// (テクノポリス, May 1985, p. 93). It can also press 1, 3, 7 and 9 for the diagonals, which press two keys here.
+/// The JOY-88SR, which was sold for this machine, has the same ones (テクノポリス, May 1985, p. 93). Here, X, SPACE, Z
+/// and RETURN have a button each, as on the エキサイター88 for the PC-8801mkII and mkIISR (advertisement of ツクモ,
+/// マイコンBASICマガジン, May 1985, <https://archive.org/details/basic-1985-05/page/n30>).
+///
+/// A diagonal presses two keys, as with the four contacts of the home-made joystick. Most games of the PC-8001 and
+/// PC-8801 series expect this, according to an owner of the β-88, an adapter for joysticks
+/// (<http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/073>). An adapter for PlayStation 4 controllers
+/// also has four directions on the left stick, and eight on the right one
+/// (<https://pasopia700.blogspot.com/2024/07/88mk280sr.html>). The JOY-88SR and the β-88 have a switch for eight
+/// directions, with which a diagonal only presses 1, 3, 7 or 9. [`Controllers::is_eight_way`] is this switch.
 #[rustfmt::skip]
 pub const BUTTONS: [(Button, &str, Option<Position>); 18] = [
     (Button::DPadUp, "Joystick up", Some((1, 0))), // 8
@@ -48,6 +56,9 @@ pub struct Controllers {
     pub pressed: HashSet<Button>,
     /// The buttons that the user has bound to another key of the machine than the default one, or to none.
     pub bindings: HashMap<Button, Option<Position>>,
+    /// Whether two neighboring directions press the key of the numeric keypad between them, which is 1, 3, 7 or 9,
+    /// instead of those that they are bound to.
+    pub is_eight_way: bool,
 }
 
 impl Controllers {
@@ -59,7 +70,24 @@ impl Controllers {
 
     /// Returns the positions of the keys that the controllers press.
     pub fn positions(&self) -> Vec<Position> {
-        self.pressed.iter().filter_map(|button| self.position(*button)).collect()
+        use Button::{DPadDown, DPadLeft, DPadRight, DPadUp};
+
+        let diagonals = [
+            ([DPadUp, DPadLeft], (0, 7)),    // 7
+            ([DPadUp, DPadRight], (1, 1)),   // 9
+            ([DPadDown, DPadLeft], (0, 1)),  // 1
+            ([DPadDown, DPadRight], (0, 3)), // 3
+        ];
+        let mut pressed = self.pressed.clone();
+        let mut positions = Vec::new();
+        for (directions, position) in diagonals {
+            if self.is_eight_way && directions.iter().all(|button| self.pressed.contains(button)) {
+                pressed.retain(|button| !directions.contains(button));
+                positions.push(position);
+            }
+        }
+        positions.extend(pressed.iter().filter_map(|button| self.position(*button)));
+        positions
     }
 
     /// Returns the buttons that are bound to the key at the given position.
@@ -149,11 +177,12 @@ fn presses(controller: &Gamepad, button: Button, was_pressed: bool) -> bool {
 mod tests {
     use super::*;
 
+    const SPACE: Position = (9, 6);
+    const UP: Position = (8, 1);
+
     /// Buttons press the key that they are bound to, if any. The default bindings are not saved.
     #[test]
     fn bindings() {
-        const SPACE: Position = (9, 6);
-        const UP: Position = (8, 1);
         let mut controllers = Controllers::default();
         controllers.pressed.extend([Button::South, Button::Start]);
         assert_eq!(vec![SPACE], controllers.positions());
@@ -169,5 +198,36 @@ mod tests {
         assert!(controllers.buttons(SPACE).is_empty());
         let expected = vec![(Button::South, None), (Button::Start, Some(UP))];
         assert_eq!(expected, controllers.changed_bindings());
+    }
+
+    /// A diagonal presses the keys of two directions. With eight directions, it presses the key between them on the
+    /// numeric keypad instead, whatever they are bound to, while a direction alone keeps its binding.
+    #[test]
+    fn diagonals() {
+        use Button::{DPadDown, DPadLeft, DPadRight, DPadUp, South};
+        let press = |controllers: &mut Controllers, buttons: &[Button]| {
+            controllers.pressed = buttons.iter().copied().collect();
+            let mut positions = controllers.positions();
+            positions.sort();
+            positions
+        };
+        let mut four_way = Controllers::default();
+        let mut eight_way = Controllers { is_eight_way: true, ..Default::default() };
+        // The digits of the numeric keypad are the first keys of the matrix.
+        let digit = |digit: usize| (digit / 8, digit % 8);
+        for (directions, keys, key) in [
+            ([DPadDown, DPadLeft], [2, 4], 1),
+            ([DPadDown, DPadRight], [2, 6], 3),
+            ([DPadUp, DPadLeft], [4, 8], 7),
+            ([DPadUp, DPadRight], [6, 8], 9),
+        ] {
+            assert_eq!(keys.map(digit).to_vec(), press(&mut four_way, &directions));
+            assert_eq!(vec![digit(key)], press(&mut eight_way, &directions));
+        }
+
+        eight_way.bindings.extend([(DPadUp, Some(UP)), (DPadLeft, None)]);
+        assert_eq!(vec![digit(7), SPACE], press(&mut eight_way, &[DPadUp, DPadLeft, South]));
+        assert_eq!(vec![UP], press(&mut eight_way, &[DPadUp]));
+        assert!(press(&mut eight_way, &[DPadLeft]).is_empty());
     }
 }

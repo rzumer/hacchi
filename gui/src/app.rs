@@ -245,6 +245,7 @@ impl App {
         };
         app.keyboard.set_bindings(settings.key_bindings);
         app.controllers.bindings = settings.button_bindings.into_iter().collect();
+        app.controllers.is_eight_way = settings.is_eight_way;
         app.open_files(files);
         app.emulator.restore_disks(settings.disks);
         app
@@ -356,7 +357,7 @@ impl App {
     pub fn window_size(&mut self, window: SecondaryWindow) -> (Vec2, Vec2) {
         let (size, min_size) = match window {
             SecondaryWindow::Settings => (vec2(560.0, 560.0), vec2(400.0, 160.0)),
-            SecondaryWindow::KeyboardLayout => (vec2(900.0, 420.0), vec2(600.0, 300.0)),
+            SecondaryWindow::KeyboardLayout => (vec2(900.0, 420.0), vec2(600.0, 320.0)),
             // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
             SecondaryWindow::Printer(_) => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
             // The window has about the proportions of a sheet of A3 under the buttons.
@@ -894,17 +895,24 @@ impl App {
         ctx.send_viewport_cmd_to(window.id(), ViewportCommand::MinInnerSize(min_size));
     }
 
-    /// Shows a keyboard to choose a key from, the keys of the host that stand for it, and a button to undo all changes.
+    /// Shows a keyboard to choose a key from, the keys of the host that stand for it, the option for the diagonals of a
+    /// joystick, and a button to undo all changes.
     fn show_layout(&mut self, ui: &mut Ui) {
-        egui::Panel::bottom("bindings").exact_size(96.0).show(ui, |ui| {
+        egui::Panel::bottom("bindings").exact_size(116.0).show(ui, |ui| {
             ui.add_space(8.0);
             self.layout_keycaps.show_bindings(ui, &mut self.keyboard, &mut self.controllers);
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
                 ui.add_space(8.0);
-                if ui.button("Reset to defaults").clicked() {
-                    self.keyboard.set_bindings([]);
-                    self.controllers.bindings.clear();
-                }
+                // The row starts from the right.
+                ui.horizontal(|ui| {
+                    if ui.button("Reset to defaults").clicked() {
+                        self.keyboard.set_bindings([]);
+                        self.controllers = Controllers::default();
+                    }
+                    if self.emulator.model == settings::Model::Pc8001Mk2Sr {
+                        ui.checkbox(&mut self.controllers.is_eight_way, "8-way joystick");
+                    }
+                });
             });
         });
         self.layout_keycaps.show(ui, &mut self.keyboard, true);
@@ -1286,6 +1294,7 @@ impl App {
             has_keycaps: self.layout.has_keycaps,
             key_bindings: self.keyboard.bindings(),
             button_bindings: self.controllers.changed_bindings(),
+            is_eight_way: self.controllers.is_eight_way,
             ..self.emulator.settings()
         }
     }
@@ -2604,6 +2613,27 @@ mod tests {
         assert_eq!(expected.to_vec(), window.state_mut().settings().button_bindings);
         click(&mut window, "Reset to defaults");
         assert!(window.state_mut().settings().button_bindings.is_empty());
+    }
+
+    /// Only the PC-8001mkIISR has the option for eight directions. It is saved, and reset along with the bindings.
+    #[test]
+    fn eight_way_joystick() {
+        let mut window = mk2sr_window(&[0x76]); // HALT
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
+        window.run_steps(5);
+        click(&mut window, "8-way joystick");
+        let settings = window.state_mut().settings();
+        assert!(settings.is_eight_way);
+        let mut app = App::new(&Context::default(), None, settings, None, Vec::new());
+        assert!(app.settings().is_eight_way);
+        click(&mut window, "Reset to defaults");
+        assert!(!window.state_mut().settings().is_eight_way);
+
+        for model in [settings::Model::Pc8001, settings::Model::Pc8001Mk2] {
+            window.state_mut().emulator.model = model;
+            window.run_steps(1);
+            assert!(window.query_by_label("8-way joystick").is_none());
+        }
     }
 
     /// The expansion unit is chosen in the settings, along with what it contains.
