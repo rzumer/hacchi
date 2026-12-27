@@ -35,8 +35,8 @@ impl Keyboard {
     /// since it reads a row until it gets the same value twice (N-BASIC 1089). BASIC reads the row of CTRL first, so it
     /// would see I without CTRL if the key was pressed between both reads and there was no flip-flop.
     ///
-    /// No source shows what drives the line that enables the clock of the flip-flop. It is assumed to be the read signal
-    /// of the keyboard, since any access to an address that ends in 3 could set the flip-flop otherwise.
+    /// No source shows what drives the line that enables the clock of the flip-flop. It is assumed to be the read
+    /// signal of the keyboard, since any access to an address that ends in 3 could set the flip-flop otherwise.
     ///
     /// The two machines have the same keyboard: photographs of its board show the same number, TC-824 M-694715, and the
     /// three chips of this circuit at the same places (<https://electrelic.com/electrelic/node/201> and
