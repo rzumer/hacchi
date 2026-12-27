@@ -1,15 +1,15 @@
 //! The contents of the windows: the picture of the machine under a menu, the settings, and the peripherals.
 
 use crate::audio::Audio;
-use crate::cassette::{self, Cassette};
 use crate::controllers::Controllers;
-use crate::disks;
-use crate::emulator::{Emulator, Medium, SNAPSHOT_EXTENSION, STATE_EXTENSION};
+use crate::emulator::{Emulator, Medium, DISK_UNIT_MISSING, SNAPSHOT_EXTENSION, STATE_EXTENSION};
 use crate::expansion::{ExpansionUnit, RamCardChoice};
 use crate::files;
 use crate::graphics;
 use crate::keyboard::{HostKeyboard, Input};
 use crate::keycaps::Keycaps;
+use crate::library::{self, Conversion, Item, Kind as ItemKind, Library};
+use crate::library_window::{self, Action, LibraryWindow};
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
 use crate::pcg;
 use crate::plotter::{self, PlotterWindow};
@@ -25,21 +25,23 @@ use egui::{
 };
 use egui_wgpu::RenderState;
 use gilrs::Button;
-use hacchi::disk_unit::Model;
+use hacchi::disk::Disk;
+use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
     Basic, Mk2SrBasic, Pc8011ResetMode, Ram, RamCard, RamCardJumpers, SerialRate, MK2_SLOTS,
     PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
-use hacchi::tape::{Mode, MAX_LOAD_LEVEL};
-use rfd::{AsyncFileDialog, FileHandle};
+use hacchi::tape::{Mode, MAX_LOAD_LEVEL, NORMAL_LOAD_LEVEL};
+use rfd::AsyncFileDialog;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use winit::window::Window;
 
@@ -66,6 +68,10 @@ const STRETCH: f32 = (PICTURE_SIZE.x / Monitor::WIDTH as f32)
     / PIXEL_ASPECT_RATIO;
 
 const FULL_SCREEN_KEY: Key = Key::F11;
+/// The number of tracks of a blank disk, which is that of 40 cylinders.
+const DISK_TRACKS: usize = 80;
+/// The time between the checks of whether a file is converted.
+const IMPORT_CHECK_INTERVAL: Duration = Duration::from_millis(5);
 /// How long the printer has to stop printing for what it prints next to open its window again.
 const PRINT_PAUSE: Duration = Duration::from_secs(1);
 
@@ -73,6 +79,7 @@ const PRINT_PAUSE: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum SecondaryWindow {
     Settings,
+    Library,
     KeyboardLayout,
     Printer(PrinterPort),
     Plotter,
@@ -85,6 +92,7 @@ impl SecondaryWindow {
     pub fn title(self) -> &'static str {
         match self {
             Self::Settings => "Settings",
+            Self::Library => "Library",
             Self::KeyboardLayout => "Keyboard layout",
             Self::Printer(PrinterPort::Machine) => "Printer",
             Self::Printer(PrinterPort::DiskUnit) => "Disk unit printer",
@@ -103,7 +111,7 @@ impl SecondaryWindow {
     /// Returns whether what the window shows is connected.
     fn is_available(self, emulator: &mut Emulator) -> bool {
         match self {
-            Self::Settings | Self::KeyboardLayout => true,
+            Self::Settings | Self::Library | Self::KeyboardLayout => true,
             Self::Printer(port) => emulator.has_printer(port),
             Self::Plotter => emulator.plotter().is_some(),
             Self::CassetteRecorder => emulator.peripherals.has_cassette,
@@ -122,8 +130,8 @@ pub struct Layout {
     pub has_keycaps: bool,
 }
 
-/// What to do with the file that the user chooses in a dialog.
-type FileAction = Box<dyn FnOnce(&mut App, PathBuf)>;
+/// What to do with the files that the user chooses in a dialog.
+type FileAction = Box<dyn FnOnce(&mut App, Vec<PathBuf>)>;
 
 /// What to do once the user accepts that changes are discarded.
 type PendingAction = Box<dyn FnOnce(&mut App)>;
@@ -132,17 +140,32 @@ type PendingAction = Box<dyn FnOnce(&mut App)>;
 pub enum FileRequest {
     /// For the user to choose a file to open.
     Open(AsyncFileDialog),
+    /// For the user to choose files to import into the library.
+    Import(AsyncFileDialog),
     /// For the user to choose where to save a file.
     Save(AsyncFileDialog),
 }
 
 impl FileRequest {
-    /// Opens the dialog in front of a window. Returns the file once the dialog is closed, or `None` if the user has
+    /// Opens the dialog in front of a window. Returns the files once the dialog is closed, or none if the user has
     /// cancelled.
-    pub fn open(self, parent: &Window) -> Pin<Box<dyn Future<Output = Option<FileHandle>> + Send>> {
+    pub fn open(self, parent: &Window) -> Pin<Box<dyn Future<Output = Vec<PathBuf>> + Send>> {
+        fn paths(files: impl IntoIterator<Item = rfd::FileHandle>) -> Vec<PathBuf> {
+            files.into_iter().map(PathBuf::from).collect()
+        }
         match self {
-            Self::Open(dialog) => Box::pin(dialog.set_parent(parent).pick_file()),
-            Self::Save(dialog) => Box::pin(dialog.set_parent(parent).save_file()),
+            Self::Open(dialog) => {
+                let file = dialog.set_parent(parent).pick_file();
+                Box::pin(async { paths(file.await) })
+            }
+            Self::Import(dialog) => {
+                let files = dialog.set_parent(parent).pick_files();
+                Box::pin(async { paths(files.await.into_iter().flatten()) })
+            }
+            Self::Save(dialog) => {
+                let file = dialog.set_parent(parent).save_file();
+                Box::pin(async { paths(file.await) })
+            }
         }
     }
 }
@@ -155,8 +178,53 @@ struct FileDialog {
 }
 
 impl FileDialog {
+    /// Returns a dialog for a single file.
     fn new(request: FileRequest, action: impl FnOnce(&mut App, PathBuf) + 'static) -> Self {
+        let action = move |app: &mut App, files: Vec<PathBuf>| {
+            if let Some(file) = files.into_iter().next() {
+                action(app, file);
+            }
+        };
         Self { request: Some(request), action: Box::new(action) }
+    }
+}
+
+/// Where an import inserts the disks once all files are done.
+#[derive(Clone, Copy)]
+enum Destination {
+    /// The drives from the first one on. A disk that is in one of them stays there.
+    Drives,
+    /// The same from the first empty drive on, if there is one.
+    EmptyDrives,
+    /// The drives from the given one on, for which the library was opened.
+    Drive(usize),
+}
+
+/// Files that are being imported into the library. A thread converts one after the other, so that the windows can be
+/// used in the meantime.
+#[derive(Default)]
+struct Import {
+    /// The files that are left after the current one, and the number of all files.
+    files: VecDeque<PathBuf>,
+    count: usize,
+    /// The conversion of the current file.
+    current: Option<JoinHandle<Result<Vec<Conversion>, String>>>,
+    /// The disks and the tapes of the files so far. If the library has another item with the same label, this is the
+    /// one of the library, along with that of the file, until the user has chosen which one to use.
+    items: Vec<(Item, Option<Conversion>)>,
+    /// What could not be imported, which the user is told once all files are done.
+    errors: Vec<String>,
+    /// Where the disks are inserted, while the first tape goes in the cassette recorder. If there is none, everything
+    /// stays in the library.
+    destination: Option<Destination>,
+}
+
+impl Import {
+    /// Returns whether all files are converted, but the user has yet to choose which items to use.
+    fn has_question(&self) -> bool {
+        self.files.is_empty()
+            && self.current.is_none()
+            && self.items.iter().any(|(_, conversion)| conversion.is_some())
     }
 }
 
@@ -177,6 +245,8 @@ pub struct App {
     printouts: [Printout; 2],
     plotter_window: PlotterWindow,
     pub open_windows: BTreeSet<SecondaryWindow>,
+    /// The window that the user has opened last. It takes the keyboard, unlike those that open by themselves.
+    pub requested_window: Option<SecondaryWindow>,
     /// The size that each secondary window had when it was last open, which it opens with again.
     pub window_sizes: BTreeMap<SecondaryWindow, Vec2>,
 
@@ -189,6 +259,9 @@ pub struct App {
     settings_draft: Option<SettingsDraft>,
     /// The file dialog that is open, if any. The windows cannot be used until it is closed.
     file_dialog: Option<FileDialog>,
+    library_window: LibraryWindow,
+    /// The files that are being imported, followed by those that were given in the meantime.
+    imports: VecDeque<Import>,
     /// What to do if the user accepts to discard the changes that the errors name, if anything. The windows cannot be
     /// used until the user has answered.
     pending_action: Option<PendingAction>,
@@ -211,18 +284,20 @@ impl App {
         ctx: &Context,
         state: Option<&RenderState>,
         settings: Settings,
+        library: Library,
         audio: Option<Audio>,
         files: Vec<PathBuf>,
     ) -> Self {
         let black = ColorImage::filled([Monitor::WIDTH, Monitor::HEIGHT], Color32::BLACK);
         crate::keycaps::load_badge_fonts(ctx);
         let mut app = Self {
-            emulator: Emulator::new(&settings, audio),
+            emulator: Emulator::new(&settings, library, audio),
             keyboard: HostKeyboard::default(),
             controllers: Controllers::default(),
             printouts: Default::default(),
             plotter_window: Default::default(),
             open_windows: BTreeSet::new(),
+            requested_window: None,
             window_sizes: settings.window_sizes,
             texture: ctx.load_texture("picture", black, TextureOptions::NEAREST),
             layout: Layout {
@@ -236,6 +311,8 @@ impl App {
             picture_scale: 1.0,
             settings_draft: None,
             file_dialog: None,
+            library_window: Default::default(),
+            imports: VecDeque::new(),
             pending_action: None,
             has_quit: false,
             keycaps: Keycaps::new(),
@@ -246,8 +323,7 @@ impl App {
         app.keyboard.set_bindings(settings.key_bindings);
         app.controllers.bindings = settings.button_bindings.into_iter().collect();
         app.controllers.is_eight_way = settings.is_eight_way;
-        app.open_files(files);
-        app.emulator.restore_disks(settings.disks);
+        app.open_files(files, None);
         app
     }
 
@@ -294,28 +370,173 @@ impl App {
         self.has_quit
     }
 
-    /// Opens files, and shows the windows of the cassette recorder and of the disk unit if they take any of them.
-    fn open_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
-        let paths: Vec<_> = paths.into_iter().collect();
-        let has_tape = paths.iter().any(|path| Cassette::is_image(path));
-        let disks = paths.iter().filter(|path| disks::is_image(path)).count();
+    /// Opens files that were dropped on the given window, or on the main one if it is `None`. Disks and tapes,
+    /// including those in folders, are imported into the library. They are then inserted, but from the window of the
+    /// library only if it was opened for this. The first disk goes in drive 1, or in the first empty drive from the
+    /// window of the disk unit.
+    fn open_files(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        window: Option<SecondaryWindow>,
+    ) {
+        let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_dir());
+        let (mut media, others): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|path| ItemKind::of(path).is_some());
+        for folder in folders {
+            let files = library::files_in(&folder);
+            if files.is_empty() {
+                let error = files::unusable(&folder, "it has no images of disks or tapes");
+                self.emulator.errors.push(error);
+            }
+            media.extend(files);
+        }
         // A state comes with its own disks.
-        let has_state = paths.iter().any(|path| files::has_extension(path, STATE_EXTENSION));
-        let is_removed = |medium| match medium {
-            Medium::Tape => has_tape,
-            Medium::Disk(drive) => has_state || drive < disks,
-        };
+        let has_state = others.iter().any(|path| files::has_extension(path, STATE_EXTENSION));
+        let is_removed = |medium| matches!(medium, Medium::Disk(_) if has_state);
         self.remove_media(is_removed, |app| {
             let settings = app.emulator.settings_draft();
-            let (has_tape, has_disk) = app.emulator.open_files(paths);
+            app.emulator.open_files(others);
             // The Settings window would otherwise undo what the files have changed.
             if app.settings_draft.is_some() && app.emulator.settings_draft() != settings {
                 app.settings_draft = Some(app.emulator.settings_draft());
             }
-            app.open_windows.extend(has_tape.then_some(SecondaryWindow::CassetteRecorder));
-            app.open_windows.extend(has_disk.then_some(SecondaryWindow::DiskUnit));
             app.update_keycaps();
         });
+        if !media.is_empty() {
+            // The user can have changed the folder of the library.
+            self.emulator.library.refresh();
+            let destination = match window {
+                Some(SecondaryWindow::Library) => {
+                    self.library_window.first_drive().map(Destination::Drive)
+                }
+                Some(SecondaryWindow::DiskUnit) => Some(Destination::EmptyDrives),
+                _ => Some(Destination::Drives),
+            };
+            let (count, files) = (media.len(), media.into());
+            let import = Import { files, count, destination, ..Import::default() };
+            // The machine waits for what is inserted, so this comes before what only goes in the library.
+            let is_next = |other: &Import| destination.is_some() && other.destination.is_none();
+            let index = self.imports.iter().position(is_next).unwrap_or(self.imports.len());
+            self.imports.insert(index, import);
+        }
+    }
+
+    /// Goes on with the import of files. The items that they give are inserted after the last one, if they have to be.
+    /// This waits while the user is asked about unsaved changes, as it could remove the same disks or tape.
+    fn import_next(&mut self) {
+        if self.pending_action.is_some() {
+            return;
+        }
+        let circuit = self.emulator.input_circuit();
+        let Some(import) = self.imports.front_mut() else { return };
+        if import.current.is_none() {
+            if let Some(path) = import.files.pop_front() {
+                import.current = Some(thread::spawn(move || library::convert(&path, circuit)));
+            }
+        }
+        if let Some(current) = import.current.take_if(|current| current.is_finished()) {
+            let library = &mut self.emulator.library;
+            let result = current.join().expect("files can be converted without a panic");
+            let conversions = result.unwrap_or_else(|error| {
+                import.errors.push(error);
+                Vec::new()
+            });
+            for conversion in conversions {
+                if let Some((known, is_same)) = library.find(&conversion) {
+                    import.items.push((known, (!is_same).then_some(conversion)));
+                    continue;
+                }
+                match library.import(&conversion) {
+                    Ok(item) => import.items.push((item, None)),
+                    Err(error) => import.errors.push(error),
+                }
+            }
+        }
+        if import.current.is_some() || !import.files.is_empty() || import.has_question() {
+            return;
+        }
+
+        let Some(import) = self.imports.pop_front() else { return };
+        self.emulator.errors.extend(import.errors);
+        // Several files can have the same disk.
+        let mut items = Vec::new();
+        for (item, _) in import.items {
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
+        let Some(destination) = import.destination else {
+            // The user can have opened the library for a drive or for the recorder in the meantime.
+            let window = &mut self.library_window;
+            if window.target.is_none() && !window.is_editing() {
+                if let Some(item) = items.last() {
+                    window.select(item);
+                }
+            }
+            return;
+        };
+        let (first_drive, can_stay) = match destination {
+            Destination::Drives => (0, true),
+            Destination::EmptyDrives => (self.emulator.empty_drive().unwrap_or(0), true),
+            Destination::Drive(drive) => (drive, false),
+        };
+        let place = |item| self.emulator.find_medium(item).filter(|_| can_stay);
+        let places: Vec<_> = items.iter().map(place).collect();
+        let drives = self.emulator.disk_unit().map_or(MAX_DRIVES, |unit| unit.drive_count());
+        let drives = (first_drive..drives).map(Medium::Disk);
+        let mut free_drives = drives.filter(|drive| !places.contains(&Some(*drive)));
+        let mut recorder = Some(Medium::Tape);
+        let items = items.into_iter().zip(&places).filter_map(|(item, place)| {
+            let medium = match item.kind {
+                ItemKind::Disk => place.or_else(|| free_drives.next()),
+                ItemKind::Tape => recorder.take(),
+            };
+            Some((item, medium?))
+        });
+        self.insert_items(items.collect());
+    }
+
+    /// Leaves out what is not imported yet of the current files. The user is still told what could not be.
+    fn stop_import(&mut self) {
+        let import = self.imports.pop_front();
+        self.emulator.errors.extend(import.into_iter().flat_map(|import| import.errors));
+    }
+
+    /// Inserts items in drives or in the cassette recorder. This removes what was there, and takes the items out of the
+    /// drives that they were in. The library closes if it was opened for one of these places.
+    fn insert_items(&mut self, items: Vec<(Item, Medium)>) {
+        let last_places = items.iter().filter_map(|(item, _)| self.emulator.find_medium(item));
+        let media: Vec<_> = items.iter().map(|(_, medium)| *medium).chain(last_places).collect();
+        self.remove_media(
+            |medium| media.contains(&medium),
+            |app| {
+                let is_target =
+                    |(_, medium): &(Item, Medium)| app.library_window.target == Some(*medium);
+                let is_library_done = items.iter().any(is_target);
+                for (item, medium) in items {
+                    // The list of the library shows where its disks are, while a tape needs the buttons of the
+                    // recorder.
+                    let window = match medium {
+                        Medium::Tape if app.emulator.insert_tape(&item) => {
+                            // The Settings window would otherwise disconnect the recorder again.
+                            if let Some(draft) = &mut app.settings_draft {
+                                draft.peripherals.has_cassette = true;
+                            }
+                            Some(SecondaryWindow::CassetteRecorder)
+                        }
+                        Medium::Disk(drive) if app.emulator.insert_disk(drive, &item) => {
+                            let has_list = app.open_windows.contains(&SecondaryWindow::Library);
+                            (!has_list).then_some(SecondaryWindow::DiskUnit)
+                        }
+                        _ => None,
+                    };
+                    app.open_windows.extend(window);
+                }
+                if is_library_done {
+                    app.close_window(SecondaryWindow::Library);
+                }
+            },
+        );
     }
 
     /// Gives the model of the machine and its characters to the pictures of its keyboard.
@@ -334,8 +555,15 @@ impl App {
     fn open_window(&mut self, ctx: &Context, window: SecondaryWindow) {
         if !self.open_windows.insert(window) {
             ctx.send_viewport_cmd_to(window.id(), ViewportCommand::Focus);
-        } else if window == SecondaryWindow::Settings {
-            self.settings_draft = Some(self.emulator.settings_draft());
+        } else {
+            self.requested_window = Some(window);
+            if window == SecondaryWindow::Settings {
+                self.settings_draft = Some(self.emulator.settings_draft());
+            }
+        }
+        if window == SecondaryWindow::Library {
+            // The user can have changed the folder.
+            self.emulator.library.refresh();
         }
     }
 
@@ -348,6 +576,7 @@ impl App {
                 self.keyboard.set_capturing(false);
                 self.layout_keycaps.deselect();
             }
+            SecondaryWindow::Library => self.library_window = Default::default(),
             _ => {}
         }
     }
@@ -369,6 +598,7 @@ impl App {
                 (size, size)
             }
             SecondaryWindow::SerialPorts => (vec2(760.0, 130.0), vec2(600.0, 100.0)),
+            SecondaryWindow::Library => (library_window::SIZE, library_window::MIN_SIZE),
         };
         (self.window_sizes.get(&window).copied().unwrap_or(size).max(min_size), min_size)
     }
@@ -376,10 +606,21 @@ impl App {
     /// Runs the machine until the present. Returns when to call this again, or `None` if the machine does not run.
     pub fn update(&mut self) -> Option<Instant> {
         self.emulator.autosave();
+        self.import_next();
         self.run_machine();
         // The window of what is not connected anymore closes.
         self.open_windows.retain(|window| window.is_available(&mut self.emulator));
-        self.emulator.next_run().filter(|_| self.pending_action.is_none())
+        let next_run = self.emulator.next_run().filter(|_| !self.is_machine_waiting());
+        let next_import = self.is_importing().then(|| Instant::now() + IMPORT_CHECK_INTERVAL);
+        next_run.into_iter().chain(next_import).min()
+    }
+
+    /// Returns whether the machine waits. This is while the user is asked about unsaved changes, as it could make
+    /// others in the meantime, and until the files that were opened are inserted, as it only looks for a disk when it
+    /// starts.
+    fn is_machine_waiting(&self) -> bool {
+        self.pending_action.is_some()
+            || self.imports.iter().any(|import| import.destination.is_some())
     }
 
     /// Presses or releases a button of the controllers. The interface keeps the next one that is pressed while the user
@@ -394,10 +635,9 @@ impl App {
         }
     }
 
-    /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter. It
-    /// is paused while the user is asked about unsaved changes, as it could make others in the meantime.
+    /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter.
     fn run_machine(&mut self) {
-        if self.pending_action.is_some() {
+        if self.is_machine_waiting() {
             self.emulator.machine.iter_mut().for_each(Machine::pause);
             return;
         }
@@ -488,6 +728,10 @@ impl App {
                 if ui.button("Settings…").clicked() {
                     self.open_window(ui.ctx(), SecondaryWindow::Settings);
                 }
+                if ui.button("Library…").clicked() {
+                    self.library_window.target = None;
+                    self.open_window(ui.ctx(), SecondaryWindow::Library);
+                }
                 ui.separator();
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
                     ui.checkbox(&mut self.emulator.is_paused, "Pause");
@@ -523,7 +767,7 @@ impl App {
                         let extensions = [STATE_EXTENSION, SNAPSHOT_EXTENSION];
                         let request = FileRequest::Open(dialog.add_filter("State", &extensions));
                         self.file_dialog = Some(FileDialog::new(request, |app, path| {
-                            app.open_files([path]);
+                            app.open_files([path], None);
                         }));
                     }
                 });
@@ -713,18 +957,38 @@ impl App {
         });
     }
 
+    /// Returns whether files are being imported.
+    pub fn is_importing(&self) -> bool {
+        self.imports.front().is_some_and(|import| !import.has_question())
+    }
+
     /// Returns whether a dialog has to be closed before the windows can be used.
     fn has_dialog(&self) -> bool {
-        self.file_dialog.is_some() || self.pending_action.is_some()
+        self.file_dialog.is_some()
+            || self.pending_action.is_some()
+            || self.imports.front().is_some_and(Import::has_question)
+    }
+
+    /// Opens the files that were dropped on a window, unless a dialog has to be closed first. They are opened in the
+    /// order of their names, as the host begins with the one that the user has dragged.
+    fn open_dropped_files(&mut self, ui: &Ui, window: Option<SecondaryWindow>) {
+        let mut files: Vec<PathBuf> = ui
+            .input(|input| input.raw.dropped_files.iter().map(|file| file.path().into()).collect());
+        if !files.is_empty() && !self.has_dialog() {
+            files.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
+            self.open_files(files, window);
+        }
     }
 
     /// Shows the contents of a secondary window.
     pub fn show_window(&mut self, ui: &mut Ui, window: SecondaryWindow) {
+        self.open_dropped_files(ui, Some(window));
         if self.has_dialog() {
             ui.disable();
         }
         match window {
             SecondaryWindow::Settings => self.show_settings(ui),
+            SecondaryWindow::Library => self.show_library(ui),
             SecondaryWindow::KeyboardLayout => self.show_layout(ui),
             SecondaryWindow::Printer(port) => self.show_printer(ui, port),
             SecondaryWindow::Plotter => self.show_plotter(ui),
@@ -975,39 +1239,45 @@ impl App {
 
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_recorder(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let cassette = &self.emulator.cassette;
-            let modified = if cassette.has_changes() { " *" } else { "" };
-            ui.strong(format!("{}{modified}", cassette.name()));
-            if ui.button("Open…").clicked() {
-                let dialog = AsyncFileDialog::new().set_title("Open a tape");
-                let dialog = dialog.add_filter("Tape images and recordings", &cassette::EXTENSIONS);
-                self.file_dialog = Some(FileDialog::new(FileRequest::Open(dialog), |app, path| {
-                    let open = move |app: &mut Self| {
-                        app.emulator.open_tape(&path);
-                    };
-                    app.remove_media(|medium| medium == Medium::Tape, open);
-                }));
-            }
-            if ui.button("Save as…").clicked() {
-                let dialog = AsyncFileDialog::new().set_title("Save the tape");
-                let dialog =
-                    dialog.add_filter("T88 image", &["t88"]).add_filter("CSW image", &["csw"]);
-                let dialog =
-                    dialog.add_filter("CMT image", &["cmt"]).add_filter("WAV recording", &["wav"]);
-                let request = FileRequest::Save(dialog.set_file_name("tape.t88"));
-                self.file_dialog = Some(FileDialog::new(request, |app, path| {
-                    app.emulator.errors.extend(app.emulator.cassette.save(&path).err());
-                }));
+        let cassette = &self.emulator.cassette;
+        let modified = if cassette.has_changes() { " *" } else { "" };
+        let name = egui::RichText::new(format!("{}{modified}", cassette.name())).strong();
+        ui.add(egui::Label::new(name).truncate());
+        // The tape only moves while the machine lets the motor run. The N-BASIC of the PC-8001 does so from the start
+        // until its first cassette command ends, and then during each command. The BASICs of the PC-8001mkII leave the
+        // motor off when they start.
+        let machine = self.emulator.machine.as_ref();
+        let is_motor_on = machine.is_some_and(|machine| machine.pc8001.is_tape_motor_on());
+        let show_motor = |ui: &mut Ui| ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+        let show_tape = |ui: &mut Ui| {
+            if ui.button("Insert…").clicked() {
+                self.open_library(ui.ctx(), Medium::Tape);
             }
             if ui.button("New tape").clicked() {
-                self.remove_media(|medium| medium == Medium::Tape, |app| app.emulator.eject_tape());
+                self.remove_media(
+                    |medium| medium == Medium::Tape,
+                    |app| app.emulator.cassette.eject(),
+                );
             }
-        });
+            let cassette = &mut self.emulator.cassette;
+            ui.add_enabled_ui(cassette.is_protection_adjustable(), |ui| {
+                let mut is_protected = cassette.is_write_protected;
+                if ui.checkbox(&mut is_protected, "Write-protected").changed() {
+                    let result = cassette.set_write_protected(&self.emulator.library, is_protected);
+                    self.emulator.errors.extend(result.err());
+                }
+            });
+        };
+        egui::Sides::new().show(ui, show_tape, show_motor);
         ui.separator();
 
         let emulator = &mut self.emulator;
-        ui.horizontal(|ui| {
+        let (position, duration) = emulator.cassette.times();
+        let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
+        let show_counter =
+            |ui: &mut Ui| ui.monospace(format!("{} / {}", time(position), time(duration)));
+        let show_buttons = |ui: &mut Ui| {
+            let is_protected = emulator.cassette.is_write_protected;
             let recorder = &mut emulator.cassette.recorder;
             if ui.button("Rewind").clicked() {
                 recorder.rewind();
@@ -1015,29 +1285,29 @@ impl App {
             for (mode, label) in
                 [(Mode::Play, "Play"), (Mode::Record, "Record"), (Mode::Stop, "Stop")]
             {
-                if ui.selectable_label(recorder.mode() == mode, label).clicked() {
+                let button = egui::Button::new(label).selected(recorder.mode() == mode);
+                let is_enabled = mode != Mode::Record || !is_protected;
+                if ui.add_enabled(is_enabled, button).clicked() {
                     recorder.set_mode(mode);
                 }
             }
-        });
-        let is_adjustable = emulator.cassette.is_load_level_adjustable();
-        let level = &mut emulator.cassette.load_level;
-        let slider = egui::Slider::new(level, 0..=MAX_LOAD_LEVEL).text("Load level");
-        let slider = ui.add_enabled(is_adjustable, slider);
-        // A long recording takes about a second to read again, so this waits until the slider is released.
-        if slider.drag_stopped() || slider.changed() && !slider.dragged() {
-            emulator.errors.extend(emulator.cassette.apply_load_level().err());
-        }
-        let (position, duration) = emulator.cassette.times();
-        let time = |seconds: f64| format!("{}:{:02}", seconds as u64 / 60, seconds as u64 % 60);
-        // The tape only moves while the machine lets the motor run. The N-BASIC of the PC-8001 does so from the start
-        // until its first cassette command ends, and then during each command. The BASICs of the PC-8001mkII leave the
-        // motor off when they start.
-        let is_motor_on =
-            emulator.machine.as_ref().is_some_and(|machine| machine.pc8001.is_tape_motor_on());
-        ui.horizontal(|ui| {
-            ui.monospace(format!("{} / {}", time(position), time(duration)));
-            ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+        };
+        egui::Sides::new().show(ui, show_buttons, show_counter);
+
+        let is_adjustable = emulator.cassette.is_load_level_adjustable(&emulator.library);
+        ui.add_enabled_ui(is_adjustable, |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label("Load level");
+                let level = &mut emulator.cassette.load_level;
+                let slider = egui::Slider::new(level, 1..=MAX_LOAD_LEVEL).show_value(false);
+                let slider = ui.add(slider).labelled_by(label.id);
+                ui.monospace(level.to_string());
+                // A long recording takes a while to read, so this waits until the slider is released.
+                if slider.drag_stopped() || slider.changed() && !slider.dragged() {
+                    let result = emulator.cassette.apply_load_level(&emulator.library);
+                    emulator.errors.extend(result.err());
+                }
+            });
         });
     }
 
@@ -1082,7 +1352,7 @@ impl App {
         });
     }
 
-    /// Shows the drives of the disk unit: the disk in each one, with the buttons to open, save and eject it.
+    /// Shows the drives of the disk unit: the disk in each one, with the buttons to insert and eject it.
     fn show_disk_unit(&mut self, ui: &mut Ui) {
         let drives = self.emulator.disk_unit().map_or(0, |unit| unit.drive_count());
         for drive in 0..drives {
@@ -1093,67 +1363,122 @@ impl App {
             let unit = emulator.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
             let Some(drive_state) = unit.and_then(|unit| unit.drive(drive)) else { return };
             let image = &emulator.disk_images[drive];
-            let name = image.name(drive_state);
             let modified = if image.has_changes(drive_state) { " *" } else { "" };
+            let name = format!("{}{modified}", image.name(drive_state));
             let has_disk = drive_state.disk().is_some();
             let mut is_protected = drive_state.is_write_protected();
             let is_motor_on = drive_state.is_motor_on();
 
-            ui.horizontal(|ui| {
+            let show_disk = |ui: &mut Ui| {
                 show_drive_lamp(ui, drive, self.emulator.lamp_levels[drive]);
                 ui.label(format!("Drive {}", drive + 1));
-                ui.strong(format!("{name}{modified}"));
-                ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
-            });
+                ui.strong(name);
+            };
+            let show_motor =
+                |ui: &mut Ui| ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
+            egui::Sides::new().shrink_left().truncate().show(ui, show_disk, show_motor);
             ui.horizontal(|ui| {
-                if ui.button("Open…").clicked() {
-                    self.open_disk(drive);
+                if ui.button("Insert…").clicked() {
+                    self.open_library(ui.ctx(), Medium::Disk(drive));
                 }
                 ui.add_enabled_ui(has_disk, |ui| {
-                    if ui.button("Save as…").clicked() {
-                        self.save_disk(drive);
-                    }
                     if ui.button("Eject").clicked() {
                         let eject = move |app: &mut Self| app.emulator.eject_disk(drive);
                         self.remove_media(|medium| medium == Medium::Disk(drive), eject);
                     }
                     if ui.checkbox(&mut is_protected, "Write-protected").changed() {
-                        let unit = self.emulator.disk_unit();
-                        if let Some(drive) = unit.and_then(|unit| unit.drive(drive)) {
-                            drive.set_write_protected(is_protected);
-                        }
+                        self.emulator.set_write_protected(drive, is_protected);
                     }
                 });
             });
         }
     }
 
-    /// Opens a disk image that the user selects in a drive.
-    fn open_disk(&mut self, drive: usize) {
-        let dialog = AsyncFileDialog::new().set_title("Open a disk image");
-        let dialog = dialog.add_filter("Disk images", &disks::EXTENSIONS);
-        self.file_dialog = Some(FileDialog::new(FileRequest::Open(dialog), move |app, path| {
-            let open = move |app: &mut Self| {
-                app.emulator.open_disk(drive, &path);
-            };
-            app.remove_media(|medium| medium == Medium::Disk(drive), open);
-        }));
+    /// Opens the library for the user to choose what to insert in a drive or in the cassette recorder.
+    fn open_library(&mut self, ctx: &Context, target: Medium) {
+        let inserted = match target {
+            Medium::Disk(drive) => self.emulator.disk_images[drive].item.as_ref(),
+            Medium::Tape => self.emulator.cassette.item.as_ref(),
+        };
+        self.library_window = LibraryWindow::for_medium(target, inserted);
+        self.open_window(ctx, SecondaryWindow::Library);
     }
 
-    /// Saves the disk of a drive as an image that the user selects.
-    fn save_disk(&mut self, drive: usize) {
-        let name = self.emulator.disk_images[drive].saved_name();
-        let mut dialog = AsyncFileDialog::new().set_title("Save the disk as an image");
-        // The first filter gives the default format.
-        let mut extensions = disks::SAVED_EXTENSIONS;
-        extensions.sort_by_key(|extension| !files::has_extension(&name, extension));
-        for extension in extensions {
-            let format = format!("{} image", extension.to_uppercase());
-            dialog = dialog.add_filter(format, &[extension]);
+    /// Shows the library, and does what the user asks for in its window.
+    fn show_library(&mut self, ui: &mut Ui) {
+        let drives = self.emulator.disk_unit().map_or(0, |unit| unit.drive_count());
+        let import = self.imports.front().filter(|import| !import.has_question());
+        let progress = import.map(|import| (import.count - import.files.len(), import.count));
+        let (window, emulator) = (&mut self.library_window, &self.emulator);
+        let kind = window.kind;
+        let place = |label: &str| emulator.find_medium(&Item { kind, label: label.into() });
+        let labels = emulator.library.labels(kind);
+        let Some(action) = window.show(ui, labels, place, drives, progress) else { return };
+        match action {
+            Action::Import => {
+                let dialog = AsyncFileDialog::new().set_title("Import files into the library");
+                let extensions = ItemKind::ALL.map(ItemKind::extensions).concat();
+                let dialog = dialog.add_filter("Disk and tape images", &extensions);
+                self.file_dialog = Some(FileDialog {
+                    request: Some(FileRequest::Import(dialog)),
+                    action: Box::new(|app, paths| {
+                        app.open_files(paths, Some(SecondaryWindow::Library));
+                    }),
+                });
+            }
+            Action::StopImport => self.stop_import(),
+            Action::NewDisk => {
+                let disk = Disk::unformatted(DISK_TRACKS);
+                let result = self.emulator.library.add_disk("Disk", &disk);
+                if self.select_item(result) {
+                    self.library_window.edit_label();
+                }
+            }
+            Action::Insert(item, medium) => {
+                self.insert_items(vec![(item, medium)]);
+                if medium == Medium::Tape {
+                    self.open_window(ui.ctx(), SecondaryWindow::CassetteRecorder);
+                }
+            }
+            Action::Rename(item, label) => {
+                if let Some(item) = self.emulator.rename_item(&item, &label) {
+                    self.library_window.select(&item);
+                }
+            }
+            Action::Duplicate(item) => {
+                self.emulator.save_changes(true);
+                let result = self.emulator.library.duplicate(&item);
+                self.select_item(result);
+            }
+            Action::Export(item) => self.export_item(item),
+            Action::Delete(item) => self.emulator.delete_item(&item),
         }
-        let request = FileRequest::Save(dialog.set_file_name(name.to_string_lossy()));
+    }
+
+    /// Selects an item in the library if it could be added, and tells the user otherwise. Returns whether it could.
+    fn select_item(&mut self, result: Result<Item, String>) -> bool {
+        result
+            .map(|item| self.library_window.select(&item))
+            .map_err(|error| self.emulator.errors.push(error))
+            .is_ok()
+    }
+
+    /// Exports an item of the library to a file that the user chooses.
+    fn export_item(&mut self, item: Item) {
+        let extension = item.kind.export_extension();
+        let dialog = AsyncFileDialog::new().set_title("Export for other programs");
+        let dialog = dialog.add_filter(format!("{} image", extension.to_uppercase()), &[extension]);
+        let request =
+            FileRequest::Save(dialog.set_file_name(format!("{}.{extension}", item.label)));
         self.file_dialog = Some(FileDialog::new(request, move |app, path| {
-            app.emulator.save_disk(drive, &path);
+            let emulator = &mut app.emulator;
+            emulator.save_changes(true);
+            let is_inserted = emulator.cassette.item.as_ref() == Some(&item);
+            let load_level =
+                if is_inserted { emulator.cassette.load_level } else { NORMAL_LOAD_LEVEL };
+            let circuit = emulator.input_circuit();
+            let result = emulator.library.export(&item, &path, circuit, load_level);
+            emulator.errors.extend(result.err());
         }));
     }
 
@@ -1174,21 +1499,61 @@ impl App {
     }
 
     /// Carries out the action of the file dialog, which the user has closed, unless no file was chosen.
-    pub fn close_file_dialog(&mut self, ctx: &Context, file: Option<PathBuf>) {
-        if let (Some(dialog), Some(file)) = (self.file_dialog.take(), file) {
-            (dialog.action)(self, file);
+    pub fn close_file_dialog(&mut self, ctx: &Context, files: Vec<PathBuf>) {
+        if let Some(dialog) = self.file_dialog.take().filter(|_| !files.is_empty()) {
+            (dialog.action)(self, files);
         }
         // The windows can be used again.
         ctx.request_repaint();
     }
 
-    /// Shows the errors in front of the contents of a window, with the choice to discard the changes that are not saved
-    /// if something waits for it. All windows show them, since any of them can be hidden behind another one. If the
-    /// window is too small for all of the errors, they scroll above the buttons.
-    pub fn show_errors(&mut self, ctx: &Context) {
-        /// The space around the text for the margins and the buttons.
-        const MARGINS: Vec2 = vec2(20.0, 50.0);
+    /// Shows the errors and the questions in front of the contents of a window.
+    pub fn show_dialogs(&mut self, ctx: &Context) {
+        self.show_import_question(ctx);
+        self.show_errors(ctx);
+    }
 
+    /// Asks the user which items to use if the library has other ones with the labels of those that were imported.
+    fn show_import_question(&mut self, ctx: &Context) {
+        let Some(import) = self.imports.front().filter(|import| import.has_question()) else {
+            return;
+        };
+        self.keyboard.set_capturing(false);
+        let known = import.items.iter().filter(|(_, conversion)| conversion.is_some());
+        let labels: Vec<_> = known.map(|(item, _)| item.label.as_str()).collect();
+        let text = format!("The library has other items with these names:\n{}", labels.join("\n"));
+        let is_inserting = import.destination.is_some();
+        let buttons = |ui: &mut Ui| {
+            if is_inserting && ui.button("Cancel").clicked() {
+                ui.close();
+            }
+            let is_new = ui.button("Import as new").clicked().then_some(true);
+            let label = if is_inserting { "Use from library" } else { "Skip" };
+            let known = ui.button(label);
+            // The machine runs on if nothing is inserted, and the user can be typing then.
+            if is_inserting && ui.memory(|memory| memory.focused().is_none()) {
+                known.request_focus();
+            }
+            is_new.or(known.clicked().then_some(false))
+        };
+        let (answer, is_closed) = show_dialog(ctx, "import", &text, buttons);
+        let Some(is_new) = answer else {
+            if is_closed {
+                self.stop_import();
+            }
+            return;
+        };
+        let Some(import) = self.imports.front_mut() else { return };
+        import.items.retain_mut(|(item, conversion)| {
+            let Some(conversion) = conversion.take().filter(|_| is_new) else { return true };
+            let result = self.emulator.library.import(&conversion);
+            result.map(|new| *item = new).map_err(|error| import.errors.push(error)).is_ok()
+        });
+    }
+
+    /// Shows the errors in front of the contents of a window, with the choice to discard the changes that are not saved
+    /// if something waits for it. All windows show them, since any of them can be hidden behind another one.
+    fn show_errors(&mut self, ctx: &Context) {
         let errors = &mut self.emulator.errors;
         if errors.is_empty() {
             return;
@@ -1199,29 +1564,17 @@ impl App {
         let mut seen = BTreeSet::new();
         errors.retain(|error| seen.insert(error.clone()));
         let can_discard = self.pending_action.is_some();
-        let text_size = ctx.content_rect().size() - MARGINS;
-        // Each window has its own clock, which starts when it is opened. If the dialog had the same ID in all of them,
-        // egui would compare these times to animate its scroll bars, which would then appear without need, over the
-        // last line of the text.
-        let id = egui::Id::unique(("errors", ctx.viewport_id()));
-        let response = egui::Modal::new(id).show(ctx, |ui| {
-            // The dialog would otherwise keep the width that it had in a larger window.
-            ui.set_max_width(text_size.x.min(ui.spacing().default_area_size.x));
-            let area = egui::ScrollArea::vertical().max_height(text_size.y);
-            let area = area.min_scrolled_height(0.0);
-            area.show(ui, |ui| ui.label(errors.join("\n")));
-            ui.add_space(8.0);
-            let buttons = |ui: &mut Ui| {
-                if ui.button(if can_discard { "Cancel" } else { "Close" }).clicked() {
-                    ui.close();
-                }
-                can_discard && ui.button("Discard").clicked()
-            };
-            let (_, is_discarded) = egui::Sides::new().show(ui, |_| (), buttons);
-            is_discarded
-        });
-        let is_discarded = response.inner;
-        if !is_discarded && !response.should_close() {
+        let needs_disk_unit = errors.iter().any(|error| error == DISK_UNIT_MISSING);
+        let buttons = |ui: &mut Ui| {
+            if ui.button(if can_discard { "Cancel" } else { "Close" }).clicked() {
+                ui.close();
+            }
+            let has_settings = needs_disk_unit && ui.button("Settings…").clicked();
+            (can_discard && ui.button("Discard").clicked(), has_settings)
+        };
+        let ((is_discarded, has_settings), is_closed) =
+            show_dialog(ctx, "errors", &errors.join("\n"), buttons);
+        if !(is_discarded || has_settings || is_closed) {
             return;
         }
         let action = self.pending_action.take().filter(|_| is_discarded);
@@ -1229,14 +1582,14 @@ impl App {
         if let Some(action) = action {
             action(self);
         }
+        if has_settings {
+            self.open_window(ctx, SecondaryWindow::Settings);
+        }
     }
 
     /// Shows the contents of the main window.
     pub fn show(&mut self, ui: &mut Ui) {
-        let dropped_files = ui.input(|input| input.raw.dropped_files.clone());
-        if !dropped_files.is_empty() {
-            self.open_files(dropped_files.into_iter().map(|file| file.path().into()));
-        }
+        self.open_dropped_files(ui, None);
         let is_full_screen_key = |event: &Event| {
             matches!(event, Event::Key { key: FULL_SCREEN_KEY, pressed: true, repeat: false, .. })
         };
@@ -1277,8 +1630,9 @@ impl App {
             },
         );
 
-        // The machine has the keyboard while this window has the focus, unless a menu or an error is open.
-        let is_interface_active = !self.emulator.errors.is_empty()
+        // The machine has the keyboard while this window has the focus, unless a menu, a dialog or an error is open.
+        let is_interface_active = self.has_dialog()
+            || !self.emulator.errors.is_empty()
             || ui.ctx().any_popup_open()
             || !ui.input(|input| input.focused);
         self.keyboard.is_connected = self.emulator.machine.is_some() && !is_interface_active;
@@ -1298,6 +1652,35 @@ impl App {
             ..self.emulator.settings()
         }
     }
+}
+
+/// Shows a text in front of the contents of a window, with buttons under it that are given from right to left. If the
+/// window is too small for the text, it scrolls above them. Returns the result of the buttons, and whether the user has
+/// closed the dialog.
+fn show_dialog<T>(
+    ctx: &Context,
+    name: &str,
+    text: &str,
+    buttons: impl FnOnce(&mut Ui) -> T,
+) -> (T, bool) {
+    /// The space around the text for the margins and the buttons.
+    const MARGINS: Vec2 = vec2(20.0, 50.0);
+
+    let text_size = ctx.content_rect().size() - MARGINS;
+    // Each window has its own clock, which starts when it is opened. If the dialog had the same ID in all of them, egui
+    // would compare these times to animate its scroll bars, which would then appear without need, over the last line of
+    // the text.
+    let id = egui::Id::unique((name, ctx.viewport_id()));
+    let response = egui::Modal::new(id).show(ctx, |ui| {
+        // The dialog would otherwise keep the width that it had in a larger window.
+        ui.set_max_width(text_size.x.min(ui.spacing().default_area_size.x));
+        let area = egui::ScrollArea::vertical().max_height(text_size.y).min_scrolled_height(0.0);
+        area.show(ui, |ui| ui.label(text));
+        ui.add_space(8.0);
+        egui::Sides::new().show(ui, |_| (), buttons).1
+    });
+    let is_closed = response.should_close();
+    (response.inner, is_closed)
 }
 
 /// Shows the choice of the machine, with what can be chosen of its board.
@@ -1688,7 +2071,11 @@ mod tests {
     /// Returns a test harness that runs the application with the given files open. It only has one window, so the
     /// secondary windows are shown inside the main one.
     fn harness(files: Vec<PathBuf>) -> Harness<'static, App> {
-        let show = |ui: &mut Ui, app: &mut App| {
+        // The folder of the library is there for as long as the harness.
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().to_path_buf();
+        let show = move |ui: &mut Ui, app: &mut App| {
+            assert!(directory.path().exists());
             app.update();
             app.show(ui);
             for window in app.open_windows.clone() {
@@ -1700,9 +2087,10 @@ mod tests {
                     .min_size(min_size)
                     .show(ui.ctx(), |ui| app.show_window(ui, window));
             }
-            app.show_errors(ui.ctx());
+            app.show_dialogs(ui.ctx());
         };
-        let app = App::new(&Context::default(), None, Settings::default(), None, files);
+        let library = Library::new(folder);
+        let app = App::new(&Context::default(), None, Settings::default(), library, None, files);
         // The harness has a context of its own, which needs the same fonts, and adds a margin of 8 points.
         let builder = Harness::builder().with_context_setup(crate::keycaps::load_badge_fonts);
         let size = main_window_size(2.0, app.layout, MENU_HEIGHT);
@@ -1717,13 +2105,38 @@ mod tests {
 
     /// Opens a ROM image of the given size in an existing window.
     fn open_rom(window: &mut Harness<App>, size: usize) {
-        window.state_mut().open_files([rom_image(size).path().into()]);
+        window.state_mut().open_files([rom_image(size).path().into()], None);
         window.run_steps(5);
     }
 
     /// Clicks on a widget, then waits for the window to change.
     fn click(window: &mut Harness<App>, label: &str) {
         window.get_by_label(label).click();
+        window.run_steps(5);
+    }
+
+    /// Opens files that were dropped on a window, and waits until all are imported, or until the user has to choose
+    /// which items to use.
+    fn open_files(
+        window: &mut Harness<App>,
+        files: impl IntoIterator<Item = PathBuf>,
+        target: Option<SecondaryWindow>,
+    ) {
+        window.state_mut().open_files(files, target);
+        while window.state().is_importing() {
+            window.run_steps(1);
+        }
+        window.run_steps(5);
+    }
+
+    /// Connects a disk unit to a PC-8001.
+    fn connect_disk_unit(window: &mut Harness<App>) {
+        let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
+        let mut draft = window.state().emulator.settings_draft();
+        draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
+        draft.expansion.unit = ExpansionUnit::Pc8033;
+        draft.peripherals.has_disk_unit = true;
+        assert!(window.state_mut().emulator.apply_settings(&draft));
         window.run_steps(5);
     }
 
@@ -1767,7 +2180,7 @@ mod tests {
         let roms = [rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE)];
         let files = roms.iter().map(|rom| rom.path().into()).collect();
         let settings = Settings { is_aspect_corrected: false, ..Settings::default() };
-        let mut app = App::new(&context, None, settings, None, files);
+        let mut app = App::new(&context, None, settings, Library::new("".into()), None, files);
         app.emulator.is_paused = true;
         for (scale, filter) in [(2.0, TextureOptions::NEAREST), (1.5, TextureOptions::LINEAR)] {
             let show = |app: &mut App| {
@@ -1816,13 +2229,20 @@ mod tests {
     #[test]
     fn errors() {
         for kind in [SecondaryWindow::CassetteRecorder, SecondaryWindow::DiskUnit] {
-            let mut app = App::new(&Context::default(), None, Settings::default(), None, vec![]);
+            let mut app = App::new(
+                &Context::default(),
+                None,
+                Settings::default(),
+                Library::new("".into()),
+                None,
+                vec![],
+            );
             let errors: Vec<_> = (1..=10).map(|disk| format!("Disk {disk} is missing.")).collect();
             app.emulator.errors = [errors.clone(), errors].concat();
             let (_, size) = app.window_size(kind);
             let show = move |ui: &mut Ui, app: &mut App| {
                 app.show_window(ui, kind);
-                app.show_errors(ui.ctx());
+                app.show_dialogs(ui.ctx());
             };
             let mut window = Harness::builder().with_size(2.0 * size).build_ui_state(show, app);
             window.run_steps(5);
@@ -1845,7 +2265,8 @@ mod tests {
         let context = Context::default();
         context.set_embed_viewports(false);
         crate::keycaps::load_badge_fonts(&context);
-        let mut app = App::new(&context, None, Settings::default(), None, vec![]);
+        let mut app =
+            App::new(&context, None, Settings::default(), Library::new("".into()), None, vec![]);
         let layout = SecondaryWindow::KeyboardLayout;
         let (size, _) = app.window_size(layout);
         let mut time = 0.0;
@@ -1861,7 +2282,7 @@ mod tests {
                 };
                 let mut main = context.run_ui(input.clone(), |ui| {
                     ui.ctx().show_viewport_deferred(layout.id(), Default::default(), |_, _| ());
-                    app.show_errors(ui.ctx());
+                    app.show_dialogs(ui.ctx());
                 });
                 input.viewport_id = layout.id();
                 input.viewports = [(layout.id(), Default::default())].into_iter().collect();
@@ -1869,7 +2290,7 @@ mod tests {
                 input.events.push(event.clone());
                 output = context.run_ui(input, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| app.show_window(ui, layout));
-                    app.show_errors(ui.ctx());
+                    app.show_dialogs(ui.ctx());
                 });
                 // egui expects the changes to the textures to be used.
                 main.textures_delta.clear();
@@ -2182,17 +2603,20 @@ mod tests {
         use hacchi::tape::Tape;
 
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        window.state_mut().emulator.peripherals.has_cassette = true;
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.state_mut().settings_draft.as_mut().unwrap().ram = Ram::Kb32;
         let directory = tempfile::tempdir().unwrap();
         let tape = directory.path().join("tape.csw");
         std::fs::write(&tape, Tape::from_intervals(vec![1000; 8]).to_csw()).unwrap();
-        window.state_mut().open_files([tape]);
-        assert_eq!(Ram::Kb32, window.state().settings_draft.as_ref().unwrap().ram);
+        window.state_mut().open_files([tape], None);
+        while window.state().is_importing() {
+            window.run_steps(1);
+        }
+        let draft = window.state().settings_draft.as_ref().unwrap();
+        assert_eq!((Ram::Kb32, true), (draft.ram, draft.peripherals.has_cassette));
 
         let rom = rom_image(N_BASIC_SIZE);
-        window.state_mut().open_files([rom.path().into()]);
+        window.state_mut().open_files([rom.path().into()], None);
         let draft = window.state().settings_draft.as_ref().unwrap();
         assert_eq!(rom.path().display().to_string(), draft.rom_paths[Kind::NBasic as usize]);
     }
@@ -2285,7 +2709,7 @@ mod tests {
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_some());
 
-        window.state_mut().close_file_dialog(&Context::default(), Some("chosen.rom".into()));
+        window.state_mut().close_file_dialog(&Context::default(), vec!["chosen.rom".into()]);
         window.run_steps(5);
         let draft = window.state().settings_draft.as_ref().unwrap();
         assert_eq!("chosen.rom", draft.rom_paths[0]);
@@ -2306,7 +2730,8 @@ mod tests {
         let files = roms.iter().map(|rom| rom.path().into()).collect();
         let settings = Settings { has_keycaps: true, ..Settings::default() };
         let state = create_state();
-        let mut app = App::new(&context, Some(&state), settings, None, files);
+        let mut app =
+            App::new(&context, Some(&state), settings, Library::new("".into()), None, files);
         let strike = hacchi::printer::Strike { x: 0, y: 0, pins: 0xFF };
         let output = hacchi::printer::Output { strikes: vec![(0, strike)], ..Default::default() };
         app.printouts[0].paper.extend(output);
@@ -2649,7 +3074,14 @@ mod tests {
         click(&mut window, "8-way joystick");
         let settings = window.state_mut().settings();
         assert!(settings.is_eight_way);
-        let mut app = App::new(&Context::default(), None, settings, None, Vec::new());
+        let mut app = App::new(
+            &Context::default(),
+            None,
+            settings,
+            Library::new("".into()),
+            None,
+            Vec::new(),
+        );
         assert!(app.settings().is_eight_way);
         click(&mut window, "Reset to defaults");
         assert!(!window.state_mut().settings().is_eight_way);
@@ -2731,17 +3163,16 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("system.d88");
         std::fs::write(&path, d88::write(&Disk::unformatted(84))).unwrap();
-        window.state_mut().open_files([path]);
-        window.run_steps(5);
+        open_files(&mut window, [path], None);
         assert!(window.state().open_windows.contains(&SecondaryWindow::DiskUnit));
-        window.get_by_label("system.d88");
+        window.get_by_label("system");
         window.get_by_label("No disk");
 
         // Its name tells whether it has changes that are not saved.
         let drive = window.state_mut().emulator.disk_unit().unwrap().drive(0).unwrap();
         drive.write(0, Density::Mfm, TrackByte::default());
         window.run_steps(1);
-        window.get_by_label("system.d88 *");
+        window.get_by_label("system *");
 
         // Each drive has its buttons.
         window.query_all_by_label("Eject").next().unwrap().click();
@@ -2764,45 +3195,319 @@ mod tests {
         assert!(window.state_mut().emulator.has_printer(PrinterPort::DiskUnit));
     }
 
+    /// Files are imported into the library, and inserted if they are dropped on the main window. If the library has
+    /// other items with their names, the user chooses which ones to use.
+    #[test]
+    fn imports() {
+        use hacchi::disk::{d88, Disk};
+        use hacchi::tape::Tape;
+
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name: &str, contents: &[u8]| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, contents).unwrap();
+            path
+        };
+        let tape = file("tape.csw", &Tape::from_cmt(b"tape").unwrap().to_csw());
+        let other_tape = file("tape.cmt", b"other");
+        let disk = file("system.d88", &d88::write(&Disk::unformatted(80)));
+        let invalid = file("invalid.d88", b"");
+        let labels = |window: &Harness<App>, kind| -> Vec<String> {
+            window.state().emulator.library.labels(kind).to_vec()
+        };
+        let tape_name = |window: &Harness<App>| window.state().emulator.cassette.name().to_string();
+
+        // An invalid file does not keep the others from the library.
+        let files = [invalid.clone(), disk, tape.clone()];
+        open_files(&mut window, files, Some(SecondaryWindow::Library));
+        window.get_by_label_contains("invalid.d88 cannot be used: ");
+        click(&mut window, "Close");
+        assert_eq!(["system"], *labels(&window, ItemKind::Disk));
+        assert_eq!("Blank tape", tape_name(&window));
+        // The same file does not give another tape.
+        open_files(&mut window, [tape.clone()], None);
+        assert_eq!("tape", tape_name(&window));
+        assert!(window.state().open_windows.contains(&SecondaryWindow::CassetteRecorder));
+
+        window.state_mut().emulator.cassette.eject();
+        window.state_mut().emulator.is_turbo = true;
+        for (answer, name) in
+            [("Cancel", "Blank tape"), ("Use from library", "tape"), ("Import as new", "tape (2)")]
+        {
+            open_files(&mut window, [invalid.clone(), other_tape.clone()], None);
+            window.get_by_label("The library has other items with these names:\ntape");
+            // The machine waits for the answer, and the interface has the keyboard.
+            let cycles = |window: &Harness<App>| {
+                window.state().emulator.machine.as_ref().unwrap().pc8001.elapsed_cycles()
+            };
+            let start = cycles(&window);
+            window.run_steps(5);
+            assert!(start == cycles(&window) && !window.state().keyboard.is_connected);
+            click(&mut window, answer);
+            window.get_by_label_contains("invalid.d88 cannot be used: ");
+            click(&mut window, "Close");
+            assert!(start < cycles(&window) && window.state().keyboard.is_connected);
+            assert_eq!(name, tape_name(&window));
+        }
+        assert_eq!(["tape", "tape (2)"], *labels(&window, ItemKind::Tape));
+        // Both are found from then on.
+        open_files(&mut window, [tape, other_tape], None);
+        assert_eq!("tape", tape_name(&window));
+        assert_eq!(["tape", "tape (2)"], *labels(&window, ItemKind::Tape));
+
+        // The disks and the tapes of a folder are imported too.
+        std::fs::create_dir(directory.path().join("folder")).unwrap();
+        let folder = [directory.path().join("folder")];
+        open_files(&mut window, folder.clone(), Some(SecondaryWindow::Library));
+        window.get_by_label_contains("folder cannot be used: it has no images of disks or tapes.");
+        click(&mut window, "Close");
+        file("folder/b.cmt", b"b");
+        open_files(&mut window, folder.clone(), Some(SecondaryWindow::Library));
+        assert_eq!(["b", "tape", "tape (2)"], *labels(&window, ItemKind::Tape));
+
+        // Files that are given while others are imported follow them, unless the user stops the import.
+        let files = ["1.cmt", "2.cmt", "3.cmt"].map(|name| file(name, name.as_bytes()));
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Library);
+        window.run_steps(5);
+        window.state_mut().open_files(files[..2].to_vec(), Some(SecondaryWindow::Library));
+        window.state_mut().open_files(files[2..].to_vec(), Some(SecondaryWindow::Library));
+        window.run_steps(1);
+        window.get_by_label("Importing 1 of 2…");
+        window.state_mut().imports[0].files.clear();
+        open_files(&mut window, [], Some(SecondaryWindow::Library));
+        assert_eq!(["1", "3", "b", "tape", "tape (2)"], *labels(&window, ItemKind::Tape));
+
+        // What is inserted comes first, as the machine waits for it.
+        window.state_mut().open_files(files.clone(), Some(SecondaryWindow::Library));
+        window.state_mut().open_files([files[0].clone()], None);
+        assert!(window.state().imports[0].destination.is_some());
+        open_files(&mut window, [], None);
+        assert_eq!("1", tape_name(&window));
+        assert_eq!(6, labels(&window, ItemKind::Tape).len());
+    }
+
+    /// The library window lists the disks or the tapes, where they are inserted, renamed, copied and deleted.
+    #[test]
+    fn library() {
+        use hacchi::tape::Tape;
+
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        for name in ["other", "tape", "third tape"] {
+            let tape = Tape::from_cmt(name.as_bytes()).unwrap();
+            window.state_mut().emulator.library.add_tape(name, &tape).unwrap();
+        }
+        let labels = |window: &Harness<App>, kind| -> Vec<String> {
+            window.state().emulator.library.labels(kind).to_vec()
+        };
+        let tape_name = |window: &Harness<App>| window.state().emulator.cassette.name().to_string();
+        let type_text = |window: &mut Harness<App>, text: &str| {
+            window.event(Event::Text(text.into()));
+            window.run_steps(2);
+        };
+        click(&mut window, "Machine");
+        click(&mut window, "Library…");
+        click(&mut window, "Tapes");
+        click(&mut window, "tape");
+        click(&mut window, "Insert");
+        assert_eq!("tape", tape_name(&window));
+        assert!(window.state().open_windows.contains(&SecondaryWindow::CassetteRecorder));
+        window.state_mut().close_window(SecondaryWindow::CassetteRecorder);
+        window.run_steps(5);
+        window.get_by_label("In the recorder");
+        assert!(window.query_by_label("Insert").is_none());
+        // The keys select another item and insert it.
+        window.key_press(Key::ArrowDown);
+        window.run_steps(5);
+        window.key_press(Key::Enter);
+        window.run_steps(5);
+        assert_eq!("third tape", tape_name(&window));
+        window.state_mut().close_window(SecondaryWindow::CassetteRecorder);
+
+        // A name that is refused stays in the field until the user corrects it or leaves it.
+        click(&mut window, "tape");
+        for (text, key) in [("other", Key::Enter), ("tape 1", Key::Enter), ("2", Key::Escape)] {
+            if text != "tape 1" {
+                click(&mut window, "Rename");
+            }
+            type_text(&mut window, text);
+            window.key_press(key);
+            window.run_steps(5);
+            if text == "other" {
+                window.get_by_label("other is already in the library.");
+                click(&mut window, "Close");
+            }
+        }
+        assert_eq!(["other", "tape 1", "third tape"], *labels(&window, ItemKind::Tape));
+        // A message does not confirm a name that is being typed.
+        click(&mut window, "Rename");
+        type_text(&mut window, "tap");
+        window.state_mut().emulator.errors.push("message".into());
+        window.run_steps(5);
+        click(&mut window, "Close");
+        assert_eq!(["other", "tape 1", "third tape"], *labels(&window, ItemKind::Tape));
+        window.key_press(Key::Escape);
+        window.run_steps(5);
+        click(&mut window, "Duplicate");
+        assert_eq!(4, labels(&window, ItemKind::Tape).len());
+        for answer in ["Cancel", "Delete"] {
+            click(&mut window, "Delete…");
+            window.get_by_label("Delete tape 1 (2)?");
+            click(&mut window, answer);
+            assert_eq!(answer == "Cancel", labels(&window, ItemKind::Tape).len() == 4);
+        }
+        // An item is taken out of the recorder before it is deleted.
+        click(&mut window, "third tape");
+        click(&mut window, "Delete…");
+        click(&mut window, "Delete");
+        assert_eq!("Blank tape", tape_name(&window));
+        assert_eq!(["other", "tape 1"], *labels(&window, ItemKind::Tape));
+
+        // Only the items that have all words of the search can be used.
+        click(&mut window, "tape 1");
+        window.get_by_role(egui::accesskit::Role::TextInput).focus();
+        window.run_steps(2);
+        type_text(&mut window, "1 TAPE");
+        assert!(window.query_by_label("other").is_none());
+        window.get_by_label("Insert");
+        type_text(&mut window, "s");
+        assert!(window.query_by_label("tape 1").is_none());
+        assert!(
+            window.query_by_label("Insert").is_none() && window.state().emulator.errors.is_empty()
+        );
+
+        // A new disk is given a name. Without a disk unit, there is no drive for it, and it waits for one.
+        click(&mut window, "Disks");
+        click(&mut window, "New disk");
+        type_text(&mut window, "data");
+        window.key_press(Key::Enter);
+        window.run_steps(5);
+        assert_eq!(["data"], *labels(&window, ItemKind::Disk));
+        window.get_by_label("No disk unit");
+        window.key_press(Key::Enter);
+        window.run_steps(5);
+        window.get_by_label(DISK_UNIT_MISSING);
+        click(&mut window, "Settings…");
+        assert!(window.state().settings_draft.is_some());
+        window.state_mut().close_window(SecondaryWindow::Settings);
+        connect_disk_unit(&mut window);
+        window.get_by_label("In drive 1");
+        assert!(window.state().emulator.errors.is_empty());
+    }
+
+    /// "Insert…" opens the library for its drive or for the recorder, where an item is inserted from there or from a
+    /// file. The library then closes.
+    #[test]
+    fn insertions() {
+        use hacchi::disk::{d88, Disk};
+
+        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        connect_disk_unit(&mut window);
+        let library = &mut window.state_mut().emulator.library;
+        for name in ["a", "b"] {
+            library.add_disk(name, &Disk::unformatted(80)).unwrap();
+        }
+        let names = |window: &Harness<App>| {
+            let images = &window.state().emulator.disk_images[..2];
+            [0, 1].map(|drive| images[drive].item.as_ref().map(|item| item.label.clone()))
+        };
+        let insert = |window: &mut Harness<App>, drive: usize| {
+            window.query_all_by_label("Insert…").nth(drive).unwrap().click();
+            window.run_steps(5);
+        };
+        let has_library =
+            |window: &Harness<App>| window.state().open_windows.contains(&SecondaryWindow::Library);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::DiskUnit);
+        window.run_steps(5);
+        insert(&mut window, 1);
+        click(&mut window, "b");
+        // Only this drive has a button. The lamps have the numbers as well.
+        let button = egui::accesskit::Role::Button;
+        assert!(window.query_by_role_and_label(button, "1").is_none());
+        window.get_by_role_and_label(button, "2").click();
+        window.run_steps(5);
+        assert_eq!([None, Some("b".to_string())], names(&window));
+        assert!(!has_library(&window));
+
+        // The disk of the drive is selected. Another file goes in its place.
+        insert(&mut window, 1);
+        window.get_by_label("In drive 2");
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, d88::write(&Disk::unformatted(80))).unwrap();
+            path
+        };
+        open_files(&mut window, [file("c.d88")], Some(SecondaryWindow::Library));
+        assert_eq!([None, Some("c".to_string())], names(&window));
+        assert!(!has_library(&window));
+
+        // The window of the disk unit fills the first empty drive.
+        let both = |names: [&str; 2]| names.map(|name| Some(name.to_string()));
+        open_files(&mut window, [file("f.d88")], Some(SecondaryWindow::DiskUnit));
+        assert_eq!(both(["f", "c"]), names(&window));
+        // A disk that is in a drive already stays there. The others go in the other drives.
+        open_files(&mut window, [file("c.d88"), file("d.d88"), file("e.d88")], None);
+        assert_eq!(both(["d", "c"]), names(&window));
+        // It only leaves its drive if the library was opened for another one.
+        insert(&mut window, 0);
+        open_files(&mut window, [file("c.d88")], None);
+        assert!(has_library(&window));
+        assert_eq!(both(["d", "c"]), names(&window));
+        open_files(&mut window, [file("c.d88")], Some(SecondaryWindow::Library));
+        assert_eq!([Some("c".to_string()), None], names(&window));
+
+        // What is only imported is not selected in a library that was opened for a drive in the meantime.
+        window.state_mut().open_files([file("i.d88")], Some(SecondaryWindow::Library));
+        window.state_mut().open_library(&Context::default(), Medium::Disk(0));
+        open_files(&mut window, [], Some(SecondaryWindow::Library));
+        window.key_press(Key::Enter);
+        window.run_steps(5);
+        assert_eq!([Some("c".to_string()), None], names(&window));
+
+        // Several files can have the same disk, and others can follow before it is inserted.
+        window.state_mut().emulator.eject_disk(0);
+        std::fs::create_dir(directory.path().join("copy")).unwrap();
+        let files = [file("g.d88"), file("copy/g.d88")];
+        window.state_mut().open_files(files, Some(SecondaryWindow::DiskUnit));
+        open_files(&mut window, [file("h.d88")], Some(SecondaryWindow::DiskUnit));
+        assert_eq!(both(["g", "h"]), names(&window));
+    }
+
     /// A disk or a tape whose changes cannot be saved stays until the user accepts to discard them. The program does
     /// not end before either.
     #[test]
     fn unsaved_changes() {
-        use hacchi::disk::{d88, Density, Disk, TrackByte};
+        use hacchi::disk::{Density, Disk, TrackByte};
         use hacchi::tape::Tape;
 
         let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
-        let emulator = &mut window.state_mut().emulator;
-        let mut draft = emulator.settings_draft();
-        draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
-        draft.expansion.unit = ExpansionUnit::Pc8033;
-        draft.peripherals.has_disk_unit = true;
-        assert!(emulator.apply_settings(&draft));
-        emulator.is_paused = true;
+        connect_disk_unit(&mut window);
+        window.state_mut().emulator.is_paused = true;
 
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("system.d88");
-        std::fs::write(&path, d88::write(&Disk::unformatted(84))).unwrap();
-        window.state_mut().open_files([path.clone()]);
+        let library = &mut window.state_mut().emulator.library;
+        let disk = library.add_disk("system", &Disk::unformatted(80)).unwrap();
+        window.state_mut().insert_items(vec![(disk.clone(), Medium::Disk(0))]);
         let has_disk = |window: &mut Harness<App>| {
             let unit = window.state_mut().emulator.disk_unit();
             unit.is_some_and(|unit| unit.drive(0).unwrap().disk().is_some())
         };
         assert!(has_disk(&mut window));
 
-        // A file cannot take the place of a directory.
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir(&path).unwrap();
+        // The disk cannot be written, as its library is gone, and a file has taken its place.
+        let file = NamedTempFile::new().unwrap();
+        window.state_mut().emulator.library = Library::new(file.path().into());
+        let path = file.path().join("n80-basic.rom");
         let drive = window.state_mut().emulator.disk_unit().unwrap().drive(0).unwrap();
         drive.write(0, Density::Mfm, TrackByte::default());
         window.run_steps(5);
-        window.get_by_label_contains("cannot be written");
+        window.get_by_label_contains("cannot be created");
         click(&mut window, "Close");
         window.query_all_by_label("Eject").next().unwrap().click();
         window.run_steps(5);
         window.get_by_label_contains("Disk 1 has unsaved changes.");
-        // The machine waits for the answer.
+        // The machine waits for the answer, as do files that would be inserted.
+        window.state_mut().open_files(["missing.d88".into()], None);
         let cycles = |window: &mut Harness<App>| {
             window.state().emulator.machine.as_ref().unwrap().pc8001.elapsed_cycles()
         };
@@ -2811,8 +3516,16 @@ mod tests {
         window.run_steps(5);
         assert_eq!(start, cycles(&mut window));
         window.state_mut().emulator.is_paused = true;
+        assert!(window.state_mut().imports.pop_front().is_some());
         click(&mut window, "Cancel");
         assert!(window.query_by_label_contains("unsaved").is_none() && has_disk(&mut window));
+
+        // The disk leaves its drive if it is inserted in another one.
+        window.state_mut().insert_items(vec![(disk, Medium::Disk(1))]);
+        window.run_steps(5);
+        window.get_by_label_contains("Disk 1 has unsaved changes.");
+        click(&mut window, "Cancel");
+        assert!(has_disk(&mut window));
 
         // The settings can remove the disk unit, and even the machine if one of its ROM images is missing.
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
@@ -2841,14 +3554,14 @@ mod tests {
             window.state().settings_draft.is_none() && window.state().emulator.errors.is_empty()
         );
 
-        // A blank tape has no image that a recording could be saved to.
+        // What is recorded on a tape cannot be saved either.
         let recorder = &mut window.state_mut().emulator.cassette.recorder;
         recorder.set_mode(Mode::Record);
         recorder.advance(u64::from(Tape::RATE), true, true);
         for answer in ["Cancel", "Discard"] {
             assert!(!window.state_mut().quit());
             window.run_steps(5);
-            window.get_by_label("The tape has unsaved changes.");
+            window.get_by_label_contains("The tape has unsaved changes.");
             click(&mut window, answer);
         }
         assert!(window.state().has_quit);

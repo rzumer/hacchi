@@ -6,6 +6,7 @@ use crate::audio::Audio;
 use crate::controllers;
 use crate::graphics;
 use crate::hdr::{display, HdrSurface};
+use crate::library::Library;
 use crate::settings::Settings;
 use crate::NAME;
 use egui::epaint::textures::TexturesDelta;
@@ -191,6 +192,7 @@ impl WindowManager {
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<Event>,
         settings: Settings,
+        library: Library,
         files: Vec<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
         let context = Context::default();
@@ -244,7 +246,7 @@ impl WindowManager {
         let state = graphics.painter.render_state();
         let app = AppThread::new({
             let context = graphics.context.clone();
-            move || App::new(&context, state.as_ref(), settings, Audio::new(), files)
+            move || App::new(&context, state.as_ref(), settings, library, Audio::new(), files)
         });
         controllers::start(proxy.clone());
         let mut manager = Self {
@@ -532,10 +534,11 @@ impl WindowManager {
                             }
                             app.show(ui);
                         }
-                        app.show_errors(ui.ctx());
+                        app.show_dialogs(ui.ctx());
                         // The contents change with each frame of the machine, and the phosphors of the monitor fade in
-                        // between. Every window asks for its next frame, as the main one is not always drawn.
-                        if app.emulator.next_run().is_some() {
+                        // between. Every window asks for its next frame, as the main one is not always drawn. The
+                        // machine can be paused during an import.
+                        if app.emulator.next_run().is_some() || app.is_importing() {
                             ui.ctx().request_repaint();
                         }
                     });
@@ -557,8 +560,8 @@ impl WindowManager {
                 let choice = request.open(&window.window);
                 let (app, context) = (self.app.clone(), context.clone());
                 std::thread::spawn(move || {
-                    let file = pollster::block_on(choice).map(PathBuf::from);
-                    app.call(move |app| app.close_file_dialog(&context, file));
+                    let files = pollster::block_on(choice);
+                    app.call(move |app| app.close_file_dialog(&context, files));
                 });
             }
             for (id, commands) in window.draw(event_loop, &mut self.graphics, output) {
@@ -579,7 +582,8 @@ impl WindowManager {
         open_windows
     }
 
-    /// Opens a secondary window in the middle of the main one, which it stays above on Windows.
+    /// Opens a secondary window in the middle of the main one, which it stays above on Windows. It is a bit further
+    /// down for each one that is open, so that it does not hide them.
     fn open_window(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -587,8 +591,14 @@ impl WindowManager {
     ) -> Result<(), Box<dyn Error>> {
         let context = &self.graphics.context;
         let main = &self.windows[0].window;
-        let (size, min_size) = self.app.call(move |app| app.window_size(kind));
+        let ((size, min_size), is_requested) = self.app.call(move |app| {
+            (
+                app.window_size(kind),
+                app.requested_window.take_if(|window| *window == kind).is_some(),
+            )
+        });
         let builder = ViewportBuilder::default().with_title(kind.title()).with_visible(false);
+        let builder = builder.with_active(is_requested);
         let builder = builder.with_inner_size(size).with_min_inner_size(min_size);
         let attributes = egui_winit::create_winit_window_attributes(context, builder.clone());
         #[cfg(windows)]
@@ -607,10 +617,13 @@ impl WindowManager {
             let (outer, inner) = (main.outer_size(), window.outer_size());
             let corner = main.current_monitor().map(|monitor| monitor.position());
             let corner = corner.unwrap_or(PhysicalPosition::new(i32::MIN, i32::MIN));
+            let title = window.outer_size().height - window.inner_size().height;
+            let offset = title as i32 * (self.windows.len() as i32 - 1);
             // The title has to stay on the monitor.
             window.set_outer_position(PhysicalPosition::new(
-                (position.x + (outer.width as i32 - inner.width as i32) / 2).max(corner.x),
-                (position.y + (outer.height as i32 - inner.height as i32) / 2).max(corner.y),
+                (position.x + (outer.width as i32 - inner.width as i32) / 2).max(corner.x) + offset,
+                (position.y + (outer.height as i32 - inner.height as i32) / 2).max(corner.y)
+                    + offset,
             ));
         }
         let window =

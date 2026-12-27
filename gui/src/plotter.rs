@@ -194,6 +194,7 @@ impl PlotterWindow {
 mod tests {
     use super::*;
     use crate::emulator::Emulator;
+    use crate::library::Library;
     use crate::settings::Settings;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
@@ -214,7 +215,8 @@ mod tests {
     /// stays in the settings but is not connected while the PC-8001mkII is selected.
     #[test]
     fn setting() {
-        let mut draft = Emulator::new(&Settings::default(), None).settings_draft();
+        let mut draft =
+            Emulator::new(&Settings::default(), Library::new("".into()), None).settings_draft();
         draft.peripherals.has_printer = true;
         let mut window = Harness::new_ui_state(show_setting, draft);
         let mut choose = |unit, label: &str| {

@@ -67,6 +67,8 @@ cargo run --release -p hacchi-gui
 
 It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character generator (2 KB), which can be dropped on the window or chosen in the settings. The PC-8001mkII needs its own ROM (32 KB) instead of N-BASIC, which holds both N80-BASIC and N-BASIC. The PC-8001mkIISR needs its own version of this ROM, the ROM of N80SR-BASIC (40 KB), and its character generator (4 KB). Disks also need the firmware of the disk unit (2 KB), which is chosen in the settings.
 
+Disks and tapes are kept in a library, as HFE and CSW images in the `Disks` and `Tapes` folders next to the settings (`%APPDATA%\Hacchi` on Windows). Files that are dropped on the window are imported and inserted, and the Library window of the Machine menu manages them. The original files are never changed.
+
 Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the machine under the picture, and its keys can be clicked. The layout window of this menu shows which of your keys stand for those of the machine, such as STOP, and can change them.
 
 The `demos` directory has [programs](demos/README.md) that demonstrate some of its features.

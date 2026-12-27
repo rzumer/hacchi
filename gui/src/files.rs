@@ -1,7 +1,9 @@
 //! Functions that read and write files, with error messages for the user.
 
 use std::fmt::Display;
-use std::fs::Permissions;
+use std::fs::{Metadata, Permissions};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// Returns whether the name of a file has the given extension, in lower or upper case.
@@ -51,6 +53,30 @@ pub fn write(path: &Path, contents: &[u8]) -> Result<(), String> {
         })
 }
 
+/// Returns whether a file is read-only.
+pub fn is_read_only(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
+}
+
+/// Makes a file read-only, or lets its owner write it again. Returns a message for the user if it fails.
+pub fn set_read_only(path: &Path, is_read_only: bool) -> Result<(), String> {
+    let set = |metadata: Metadata| {
+        let mut permissions = metadata.permissions();
+        #[cfg(unix)]
+        let mode = permissions.mode() | 0o200;
+        permissions.set_readonly(is_read_only);
+        // This has let all users write the file.
+        #[cfg(unix)]
+        if !is_read_only {
+            permissions.set_mode(mode);
+        }
+        std::fs::set_permissions(path, permissions)
+    };
+    std::fs::metadata(path)
+        .and_then(set)
+        .map_err(|error| format!("{} cannot be changed: {error}.", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,19 +117,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("file");
         std::fs::write(&path, [1]).unwrap();
-        let writable = std::fs::metadata(&path).unwrap().permissions();
-        let mut read_only = writable.clone();
-        read_only.set_readonly(true);
-        std::fs::set_permissions(&path, read_only).unwrap();
+        set_read_only(&path, true).unwrap();
         let error = format!("{} cannot be written: it is read-only.", path.display());
         assert_eq!(Err(error), write(&path, &[2]));
         assert_eq!([1], *std::fs::read(&path).unwrap());
 
-        std::fs::set_permissions(&path, writable).unwrap();
+        set_read_only(&path, false).unwrap();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+            for is_read_only in [true, false] {
+                set_read_only(&path, is_read_only).unwrap();
+            }
             assert_eq!(Ok(()), write(&path, &[2]));
             assert_eq!(0o600, std::fs::metadata(&path).unwrap().permissions().mode() & 0o777);
         }

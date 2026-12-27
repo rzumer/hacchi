@@ -92,9 +92,11 @@ impl AppThread {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::Library;
     use crate::roms::N_BASIC_SIZE;
     use crate::settings::Settings;
     use hacchi::pc8001::CHARACTER_ROM_SIZE;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     /// The machine runs between the calls, unless it is paused.
@@ -108,7 +110,8 @@ mod tests {
             path
         });
         let app = AppThread::new(move || {
-            App::new(&Default::default(), None, Settings::default(), None, files.into())
+            let library = Library::new(PathBuf::new());
+            App::new(&Default::default(), None, Settings::default(), library, None, files.into())
         });
         let cycles =
             || app.call(|app| app.emulator.machine.as_ref().unwrap().pc8001.elapsed_cycles());

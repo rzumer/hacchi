@@ -20,6 +20,8 @@ mod graphics;
 mod hdr;
 mod keyboard;
 mod keycaps;
+mod library;
+mod library_window;
 mod machine;
 mod pcg;
 mod plotter;
@@ -29,10 +31,11 @@ mod serial;
 mod settings;
 mod window_manager;
 
+use library::Library;
 use settings::Settings;
 use std::env;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use window_manager::WindowManager;
 use winit::application::ApplicationHandler;
@@ -41,7 +44,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
-/// The name of the program, which is also the title of its main window and the name of its settings folder.
+/// The name of the program, which is also the title of its main window and the name of the folder for its settings and
+/// its library.
 const NAME: &str = "Hacchi";
 
 /// The program, which opens its main window once the event loop starts.
@@ -108,7 +112,10 @@ impl ApplicationHandler<window_manager::Event> for Program {
         }
         let settings = self.settings_path.as_deref().map(Settings::load).unwrap_or_default();
         let files = std::mem::take(&mut self.files);
-        match WindowManager::new(event_loop, self.proxy.clone(), settings, files) {
+        // Without a directory for the settings, the library is in the current one.
+        let folder = self.settings_path.as_deref().and_then(Path::parent).unwrap_or(Path::new(""));
+        let library = Library::new(folder.into());
+        match WindowManager::new(event_loop, self.proxy.clone(), settings, library, files) {
             Ok(manager) => self.window_manager = Some(manager),
             Err(error) => {
                 // Without this, a renderer that does not work could never be changed.
