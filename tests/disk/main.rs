@@ -1598,6 +1598,15 @@ fn hfe_tracks() {
     disk.tracks[1] = None;
     assert_eq!(Ok(&disk), hfe::read(&protected).as_ref());
 
+    // A track cannot have twice as many cells, or half as many, so its cells last as long as those of the others.
+    let cells = [&disk.tracks[0].as_ref().unwrap().cells()[..], &[false; 100_000]].concat();
+    for length in [200_000, 88_000] {
+        let read =
+            hfe::read(&hfe_image(&[[cells[..length].to_vec(), vec![false; length]]])).unwrap();
+        let sectors = read.track(0, 0).unwrap().sectors();
+        assert_eq!(disk.tracks[0].as_ref().unwrap().sectors()[..7], sectors[..7]);
+    }
+
     // The tracks do not have any cells.
     assert_eq!(Ok(Disk::unformatted(2)), hfe::read(&hfe_image(&[[vec![], vec![]]])));
 }

@@ -49,12 +49,16 @@
 //! A track without an ID field is unformatted.
 
 use super::cells::Cells;
-use super::{Disk, Track};
+use super::{Disk, Track, TRACK_CELLS};
 use crate::bytes;
+use std::ops::RangeInclusive;
 
 const SIGNATURE: &[u8; 8] = b"HXCPICFE";
 const SIGNATURE_V3: &[u8; 8] = b"HXCHFEV3";
 const BLOCK_SIZE: usize = 512;
+
+/// The numbers of cells in a revolution that the data separator of a disk unit can read.
+const CELL_COUNTS: RangeInclusive<usize> = 90_000..=112_000;
 
 /// The commands of version 3.
 mod command {
@@ -129,6 +133,11 @@ pub fn read(image: &[u8]) -> Result<Disk, Error> {
             if bit_rate < 200 {
                 cells = cells.iter().flat_map(|cell| [false, *cell]).collect();
                 weak_cells = weak_cells.iter().flat_map(|is_weak| [*is_weak; 2]).collect();
+            }
+            // The cells are spread over a revolution. HxC's software gives some protected tracks a number of them that
+            // the data separator cannot read. They are taken to last 2 µs instead.
+            if !cells.is_empty() && !CELL_COUNTS.contains(&cells.len()) {
+                cells.resize(TRACK_CELLS, false);
             }
             weak_cells.resize(cells.len(), false);
             // A track without an ID field is unformatted.
