@@ -29,7 +29,8 @@
 
 use super::interrupts::InterruptController;
 use super::ram_card::{RamCard, RamCards};
-use super::{BusInputs, BusOutputs, Device, DiskPort};
+use super::{Device, DiskPort};
+use crate::board::{BusInputs, BusOutputs};
 use crate::pc8001::ROM_SOCKETS;
 
 /// The port that enables the PROM.

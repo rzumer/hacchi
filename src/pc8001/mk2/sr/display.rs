@@ -50,9 +50,9 @@
 //!   second half. This one repeats the first, as the documentation of the j80 emulator says (release 6b4).
 //! - A reset does not change port 53 nor the palette, which BASIC sets as it starts.
 
-use super::super::super::video::{double_bits, spread_bits};
 use super::super::graphics::PLANE_SIZE;
 use super::{mode, PLANES};
+use crate::board::{double_bits, spread_bits};
 
 /// The ports of the circuits.
 mod port {

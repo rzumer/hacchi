@@ -63,8 +63,8 @@
 //! - A new value of port 31 takes effect from the current dot. On the first PC-8801, the bit that displays the graphics
 //!   goes through a flip-flop with one clock per character (K88 p. 254).
 
-use super::super::video::{spread_bits, Mixer, Text};
 use super::sr::{Display, PLANES};
+use crate::board::{spread_bits, Mixer, Text};
 use crate::crtc;
 use std::ops::Range;
 

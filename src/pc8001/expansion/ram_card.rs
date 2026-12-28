@@ -37,7 +37,7 @@
 //! - A reset leaves it in the state of a PC-8012-02 in bank 0, which its first bank can be used like (TK2 p. 29). The
 //!   74LS175 has a clear input, and the card has a 74LS74 like the PC-8012-02.
 
-use super::BusOutputs;
+use crate::board::BusOutputs;
 
 /// The size of a bank.
 const BANK_SIZE: usize = 0x8000;

@@ -18,7 +18,7 @@ mod csw;
 mod t88;
 mod wav;
 
-use crate::pc8001::RESET_DURATION;
+use crate::board::RESET_DURATION;
 pub use check::Check;
 pub use csw::CswError;
 use std::f64::consts::PI;

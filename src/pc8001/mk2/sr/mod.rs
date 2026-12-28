@@ -57,7 +57,7 @@
 //! <https://posfie.com/@mucom88/p/eSimK9I?page=9>).
 //!
 //! ## Other differences
-//! - The cassette interface only has the rate of 600 baud (see [`crate::pc8001::serial`]).
+//! - The cassette interface only has the rate of 600 baud (see [`crate::board::SerialInterface`]).
 //! - There is a single slot.
 //! - The PORT connector takes the place of the general-purpose one. It has the columns of the keyboard and the address
 //!   lines A0 to A3, which select one of 16 rows, for a joystick that presses keys (leaflet on the same page as QR;
@@ -101,9 +101,9 @@ mod alu;
 mod display;
 mod sound;
 
-use super::super::board::FLOATING_BUS;
 use super::super::ROM_SIZE;
 use super::Card;
+use crate::board::FLOATING_BUS;
 use crate::cpu::io::Outputs;
 use alu::Alu;
 pub use display::Display;

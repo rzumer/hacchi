@@ -6,8 +6,8 @@
 //! except in the list below.
 //!
 //! The PC-8001mkII has the same interface, with the differences below. They come from its schematic (PS, see
-//! [`super::mk2`]), which lacks most resistors. The photographs that come with it show resistors of the same values as
-//! on the PC-8801mkII, whose schematic tells what they are connected to (TK2, pp. 312, 314 and 315).
+//! [`crate::pc8001::mk2`]), which lacks most resistors. The photographs that come with it show resistors of the same
+//! values as on the PC-8801mkII, whose schematic tells what they are connected to (TK2, pp. 312, 314 and 315).
 //! - The divider has one more output, and the jumper of the connector selects any of them (IC48).
 //! - Setting both bits of port 30 selects the connector as well (IC49 and IC50).
 //! - The clock of the receiver for the cassette interface comes from an output of the counter that is half as fast, and
@@ -43,7 +43,7 @@ mod divider {
 /// The number of clock cycles for which an edge of the cassette signal holds the counter of the demodulator in reset.
 /// A delay of 11 kΩ and 220 pF makes this pulse (IC76, R59 and C108; R47 and C79 on the PC-8001mkII), which lasts for
 /// 1.7 µs if the gate switches at half the supply voltage.
-pub(crate) const RESET_DURATION: u64 = 7;
+pub const RESET_DURATION: u64 = 7;
 
 /// A rate of the cassette interface.
 #[derive(Clone, Copy, PartialEq)]
@@ -125,7 +125,7 @@ impl SerialRate {
 /// inverters. On the PC-8001, these are logic chips (IC53, IC58 and IC62), so the connector does not have the levels of
 /// RS-232C.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) struct SerialInterface {
+pub struct SerialInterface {
     pub usart: I8251,
     /// Whether the interface has the circuits of the PC-8001mkII.
     is_mk2: bool,
@@ -402,7 +402,7 @@ impl SerialInterface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pc8001::clock::Divider;
+    use crate::board::Divider;
     use crate::tape::{tests::bytes, InputCircuit, Tape};
     use std::collections::BTreeSet;
     use test_case::test_case;

@@ -1,9 +1,8 @@
 //! The connection of a plotter to the machine, which takes the printer port or the parallel port of a PC-8011.
 
 use super::{ExpansionUnit, Pc8001};
-use crate::clock::Duration;
+use crate::board::PrinterPortDevice;
 use crate::plotter::Wx4671;
-use crate::printer::Pc8023;
 
 /// The ports that a plotter can be connected to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,37 +17,6 @@ pub enum PlotterPort {
     /// 119-123). The other inputs are assumed to read high, as without a cable. The program supports it, since it waits
     /// for one of DI0 to DI7 to be high before it ends the strobe, which is when this plotter activates BUSY.
     Pc8011,
-}
-
-/// A device on the printer port.
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) enum PrinterPortDevice {
-    Printer(Box<Pc8023>),
-    Plotter(Wx4671),
-}
-
-impl PrinterPortDevice {
-    /// Lets time pass, then samples the data lines and the strobe line.
-    pub fn advance(&mut self, duration: Duration, data: u8, is_strobe_active: bool) {
-        match self {
-            Self::Printer(printer) => printer.advance(duration, data, is_strobe_active),
-            Self::Plotter(plotter) => plotter.advance(duration, data, is_strobe_active),
-        }
-    }
-
-    pub fn is_busy(&self) -> bool {
-        match self {
-            Self::Printer(printer) => printer.is_busy(),
-            Self::Plotter(plotter) => plotter.is_busy(),
-        }
-    }
-
-    pub fn is_acknowledging(&self) -> bool {
-        match self {
-            Self::Printer(printer) => printer.is_acknowledging(),
-            Self::Plotter(plotter) => plotter.is_acknowledging(),
-        }
-    }
 }
 
 impl Pc8001 {

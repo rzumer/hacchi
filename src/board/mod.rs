@@ -2,15 +2,17 @@
 //!
 //! Those that are not the same on every model implement [`Circuits`]. The board is compiled for each of them.
 //!
-//! The sources on the PC-8001mkII are abbreviated as in [`super::mk2`].
+//! The numbers of parts and pages are those of the schematic of the PC-8001 (see [`crate::pc8001`]). The sources on the
+//! PC-8001mkII are abbreviated as in [`crate::pc8001::mk2`].
 
-use super::clock::{Divider, VideoClock, CPU_EDGE};
-use super::expansion::{BusInputs, BusOutputs};
-use super::keyboard::Keyboard;
-use super::plotter::PrinterPortDevice;
-use super::reset::ResetCircuit;
-use super::serial::SerialInterface;
-use super::video::{Mixer, Settings, Video, CHARACTER_ROM_SIZE};
+mod bus;
+mod clock;
+mod keyboard;
+mod printer_port;
+mod reset;
+mod serial;
+mod video;
+
 use crate::calendar;
 use crate::clock::Domain;
 use crate::cpu::io::{Outputs, PinSet};
@@ -20,22 +22,34 @@ use crate::monitor::Monitor;
 use crate::pcg::{self, Pcg8100};
 use crate::speaker::Speaker;
 use crate::tape::{Mode, Recorder};
+pub use bus::{BusInputs, BusOutputs};
+use clock::VideoClock;
+pub use clock::{Divider, CPU_EDGE, CPU_FREQUENCY};
+pub use keyboard::Keyboard;
+pub use printer_port::PrinterPortDevice;
+use reset::ResetCircuit;
+pub use serial::{CassetteRate, SerialInterface, SerialRate, RESET_DURATION};
+use video::Settings;
+pub use video::{double_bits, spread_bits, Mixer, Text, Video, CHARACTER_ROM_SIZE};
+
+/// The rate of the audio samples in Hz, until [`Speaker::set_sample_rate`] changes it.
+pub const SAMPLE_RATE: u64 = 48_000;
 
 /// The value read when nothing drives the data bus.
 ///
 /// The CPU reads the bus through a buffer (IC21), whose inputs are joined by those of the output latches (IC14, IC15,
 /// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply
 /// current themselves, and are only low when something draws it. The PC-8001mkII has such inputs on the data bus of its
-/// CPU as well (PS, see [`super::mk2`], IC28 and IC31). No measurement on either machine was found to confirm it, but
-/// unused ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>). This machine may have
-/// pull-up resistors on this bus though, like the PC-8801mkII (TK2 p. 306, MR13) and the PC-8001mkIISR (TM, see
-/// [`super::mk2::sr`], MR24).
+/// CPU as well (PS, see [`crate::pc8001::mk2`], IC28 and IC31). No measurement on either machine was found to confirm
+/// it, but unused ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>). This machine
+/// may have pull-up resistors on this bus though, like the PC-8801mkII (TK2 p. 306, MR13) and the PC-8001mkIISR (TM,
+/// see [`crate::pc8001::mk2::sr`], MR24).
 ///
 /// When a device on the expansion bus drives the data bus at the same time as the board, which working hardware never
 /// does, the result is taken to be the AND of both. A low output wins, as LS-TTL outputs sink more current at a low
 /// level than they source at a high one: 24 mA against 2.6 mA for the 74LS367 that buffers the status of port 40
 /// (IC25), and against 15 mA for a 74LS245 (Texas Instruments, SN74LS367A and SN74LS245 data sheets).
-pub(super) const FLOATING_BUS: u8 = 0xFF;
+pub const FLOATING_BUS: u8 = 0xFF;
 
 /// The peripheral selected by an I/O address. The addresses given here are those of the PC-8001.
 #[derive(Clone, Copy, PartialEq)]
@@ -155,7 +169,7 @@ pub struct Variant {
 
 /// The board of a machine, excluding the CPU.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) struct Board<C> {
+pub struct Board<C> {
     pub circuits: C,
     dmac: dma::I8257,
     crtc: crtc::Upd3301,
@@ -231,8 +245,8 @@ impl<C: Circuits> Board<C> {
             reset: ResetCircuit::default(),
             video_clock: VideoClock::default(),
             divider: variant.divider,
-            speaker: Speaker::new(super::SAMPLE_RATE, variant.speaker_channels),
-            recorder_speaker: Speaker::new(super::SAMPLE_RATE, 1),
+            speaker: Speaker::new(SAMPLE_RATE, variant.speaker_channels),
+            recorder_speaker: Speaker::new(SAMPLE_RATE, 1),
             elapsed_edges: 0,
             is_speaker_on: false,
             is_recorder_speaker_on: false,

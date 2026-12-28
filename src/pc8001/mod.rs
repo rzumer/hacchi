@@ -17,22 +17,18 @@
 //! The delays of the chips and the timing of dynamic memory are not emulated: signals change on the edges of the CPU
 //! clock.
 
-mod board;
 mod circuits;
-mod clock;
 mod expansion;
-mod keyboard;
 mod memory;
-mod mk2;
+pub(crate) mod mk2;
 mod pcg;
 mod plotter;
-mod reset;
-mod serial;
 mod snapshot;
 #[cfg(feature = "state")]
 mod state;
-mod video;
 
+use crate::board::{Board, PrinterPortDevice};
+pub use crate::board::{Keyboard, SerialRate, CHARACTER_ROM_SIZE, CPU_FREQUENCY, SAMPLE_RATE};
 use crate::calendar::Upd1990;
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
@@ -43,37 +39,26 @@ use crate::serial::{Link, SerialInputs, SerialOutputs};
 use crate::sound_board::SoundBoard;
 use crate::speaker::Speaker;
 use crate::tape::Recorder;
-use board::Board;
 use circuits::Pc8001Circuits;
-pub(crate) use clock::CPU_EDGE;
-pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
 pub use expansion::{
     Expansion, Ieee488Switches, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, Pc8012,
     Pc8033, RamCard, RamCardJumpers, Unit as ExpansionUnit, PC8011_MAX_MEMORY_PACKS,
     PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
 };
-pub use keyboard::Keyboard;
 pub use mk2::sr::{Basic as Mk2SrBasic, Configuration as Mk2SrConfiguration, N80SR_ROM_SIZE};
 pub use mk2::{
     Basic, Card as Mk2Card, Configuration as Mk2Configuration, KANJI_ROM_SIZE, SLOTS as MK2_SLOTS,
 };
 pub use plotter::PlotterPort;
-use plotter::PrinterPortDevice;
-pub use serial::SerialRate;
-pub(crate) use serial::RESET_DURATION;
 pub use snapshot::SnapshotError;
 #[cfg(feature = "state")]
 pub use state::StateError;
-pub use video::CHARACTER_ROM_SIZE;
 
 /// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.
 pub const ROM_SOCKETS: usize = 4;
 /// The size of the ROM that a socket holds.
 pub const ROM_SIZE: usize = 0x2000;
-
-/// The rate of the audio samples in Hz, until [`Speaker::set_sample_rate`] changes it.
-pub const SAMPLE_RATE: u64 = 48_000;
 
 /// The amount of RAM of a PC-8001.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -235,7 +220,7 @@ impl Pc8001 {
     /// Returns the level of the monochrome video output for a color of the picture, from 0 for black to 1 for white.
     pub fn monochrome_level(&self, color: u8) -> f32 {
         let voltage = match self.model {
-            Model::Pc8001(_) => video::monochrome_voltage,
+            Model::Pc8001(_) => circuits::monochrome_voltage,
             Model::Pc8001Mk2(_) | Model::Pc8001Mk2Sr(_) => mk2::monochrome_voltage,
         };
         (voltage(color) - voltage(0)) / (voltage(0b111) - voltage(0))

@@ -45,7 +45,7 @@
 //! on level 0 (p. 124). CN3 and CN5 are set that way on the board of a PC-8012A
 //! (<https://forum.vcfed.org/index.php?threads/searching-for-nec-pc-8001a-software-hardware.36037/>, post 16).
 
-use super::BusOutputs;
+use crate::board::BusOutputs;
 use crate::pic::{Inputs, I8214};
 
 /// The port of the current status of the first chip, and the port that enables the real-time interrupt.

@@ -3,14 +3,14 @@
 //! The numbers of parts and pages are those of the schematic of the PC-8001 (see [`super`]). The sources on the
 //! PC-8001mkII are abbreviated as in [`super::mk2`].
 
-use super::board::{self, Circuits, Port, FLOATING_BUS};
-use super::clock::Divider;
-use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
+use super::expansion::{Device, DiskPort, Unit};
 use super::memory::Memory;
 use super::mk2::Mk2;
-use super::serial::{CassetteRate, SerialInterface};
-use super::video::{Mixer, Text, Video};
 use super::{Model, Ram, ROM_SIZE, ROM_SOCKETS};
+use crate::board::{
+    self, BusInputs, BusOutputs, CassetteRate, Circuits, Divider, Mixer, Port, SerialInterface,
+    Text, Video, FLOATING_BUS,
+};
 use crate::calendar::Upd1990;
 use crate::cpu::io::Outputs;
 use crate::crtc;
@@ -26,6 +26,34 @@ pub struct Pc8001Circuits {
     pub memory: Memory,
     pub expansion: Option<Unit>,
     pub mk2: Option<Box<Mk2>>,
+}
+
+/// Returns the voltage that the monochrome video output follows for a color of the picture, through a transistor (TR2,
+/// p. 6).
+///
+/// It is that of a divider: R38 (240 Ω) to 5 V and R37 (430 Ω) to ground, according to the parts list. Open-collector
+/// buffers lower it through one more resistor to ground for each color that is off (IC50): R40 (160 Ω) for green, R42
+/// (390 Ω) for red and R41 (820 Ω) for blue. Another one does so through R39 (200 Ω) when all three are off (IC41),
+/// which sets black apart from blue. The synchronization signals pull the divider to ground, below black. An exclusive
+/// OR combines them (IC34), so HSYNC is inverted during VSYNC.
+///
+/// This gives 3.21 V for white and 0.97 V for black. The buffers are taken to reach ground, whereas real ones stay a
+/// few tenths of a volt above it. This raises the voltage of black, by 0.14 V if they stay 0.2 V above ground, but it
+/// leaves the levels as they are, since every one of them moves in proportion between black and white. The current that
+/// the transistor draws is neglected.
+pub fn monochrome_voltage(color: u8) -> f32 {
+    const SUPPLY: f32 = 5.0;
+    const PULL_UP: f32 = 240.0;
+    const PULL_DOWN: f32 = 430.0;
+    const BLACK: f32 = 200.0;
+    // The resistors of blue, red and green, in the order of the bits of a color.
+    const COLORS: [f32; 3] = [820.0, 390.0, 160.0];
+
+    let is_black = color & 0b111 == 0;
+    let resistors = COLORS.iter().enumerate().filter(|(bit, _)| color >> bit & 1 == 0);
+    let conductance = resistors.map(|(_, resistor)| 1.0 / resistor).sum::<f32>()
+        + if is_black { 1.0 / BLACK } else { 0.0 };
+    SUPPLY / PULL_UP / (1.0 / PULL_UP + 1.0 / PULL_DOWN + conductance)
 }
 
 impl Model {
@@ -243,11 +271,9 @@ impl Circuits for Pc8001Circuits {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::{Board, CHARACTER_ROM_SIZE, CPU_FREQUENCY};
     use crate::cpu::io::PinSet;
-    use crate::pc8001::board::Board;
-    use crate::pc8001::clock::CPU_FREQUENCY;
     use crate::pc8001::expansion::tests::Driver;
-    use crate::pc8001::video::CHARACTER_ROM_SIZE;
     use crate::pc8001::Configuration;
 
     /// The bit of port 40 that EXTON clears.

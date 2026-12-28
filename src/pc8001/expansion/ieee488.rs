@@ -41,7 +41,7 @@
 //! - Bits 6 and 7 of port DA are general-purpose switches (木下; 月刊マイコン, p. 127). They are taken to read high, as
 //!   on the unit of 石井 et al. (p. 97).
 
-use super::BusOutputs;
+use crate::board::BusOutputs;
 use crate::ieee488::Lines;
 use crate::ppi::{Port, I8255};
 

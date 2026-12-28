@@ -27,9 +27,9 @@
 //! - The CTS and DSR inputs of the USART. The first one must be active for it to send, and the second one is taken to
 //!   be inactive.
 
+use crate::board::CPU_EDGE;
 use crate::clock::{period, Clock, Duration};
 use crate::cpu::io::Outputs;
-use crate::pc8001::CPU_EDGE;
 use crate::pit::I8253;
 use crate::serial::{Connector, SerialInputs, SerialOutputs};
 use crate::usart::{CharacterFormat, Variant, I8251};

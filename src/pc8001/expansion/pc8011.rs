@@ -47,9 +47,8 @@
 
 use super::ieee488::{Ieee488, Ieee488Switches};
 use super::interrupts::InterruptController;
-use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
-use crate::pc8001::clock::CPU_EDGE;
-use crate::pc8001::serial::SerialRate;
+use super::{Device, DiskPort, PROM_SIZE};
+use crate::board::{BusInputs, BusOutputs, SerialRate, CPU_EDGE};
 use crate::pc8001::ROM_SOCKETS;
 use crate::plotter::Wx4671;
 use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};

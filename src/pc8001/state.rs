@@ -1,8 +1,8 @@
 //! Saved states of the whole machine.
 
-use super::board::Board;
 use super::circuits::Pc8001Circuits;
 use super::{Model, Pc8001};
+use crate::board::Board;
 use crate::cpu::Z80;
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use std::fmt;

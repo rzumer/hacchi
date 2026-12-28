@@ -55,7 +55,7 @@ impl Keyboard {
     /// one has a diode on I rather than on カナ (<https://github.com/gorry/P8MK2KB>), but comes with a warning that it
     /// was not verified in detail. The PC-8801mkII also has them on these four keys, as they are meant to be held with
     /// others (PC-Techknow 8801mkII, 1985, pp. 67 and 316). An adapter on the PORT connector of the PC-8001mkIISR,
-    /// which has the same keyboard, disables the same four keys (see [`super::mk2::sr`]).
+    /// which has the same keyboard, disables the same four keys (see [`crate::pc8001::mk2::sr`]).
     const DIODES: (usize, u8) = (8, 0b1111_0000);
 
     /// Presses the keys at the given positions, and releases all others.
@@ -90,7 +90,7 @@ impl Keyboard {
     }
 
     /// Reads a row, as selected by address lines A0-A3 through a BCD decoder (IC69), given the columns that a joystick
-    /// on the PORT connector of a PC-8001mkIISR pulls down in this row (see [`super::mk2::sr`]).
+    /// on the PORT connector of a PC-8001mkIISR pulls down in this row (see [`crate::pc8001::mk2::sr`]).
     /// The columns are pulled up, so they are high for addresses that do not select any row.
     ///
     /// The decoder pulls the selected row down, and leaves the other ones floating. A key connects its row to its

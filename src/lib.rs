@@ -3,6 +3,7 @@
 //! [`pc8001::Pc8001`] is the whole machine. Its main chips and its peripherals each have a module, and only interact
 //! through signals, as on the real machine.
 
+mod board;
 mod bytes;
 pub mod calendar;
 pub mod clock;
