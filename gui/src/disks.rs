@@ -1,26 +1,25 @@
 //! The disks in the drives of the disk unit, whose changes are saved in the library.
 
 use crate::autosave::Autosave;
-use crate::library::{Item, Kind, Library};
-use hacchi::disk::Drive;
+use crate::library::{Item, Library};
+use hacchi::disk::{Disk, Drive};
 
 /// Where the disk in a drive is saved.
 #[derive(Default)]
 pub struct Image {
     /// The disk in the library, if it is there.
     pub item: Option<Item>,
-    /// The label that a disk from a saved state gets once something is written to it, which adds it to the library, and
-    /// that of the disk whose place it has taken.
-    new_label: String,
+    /// The name of a disk from a saved state, which is only added to the library if the user asks for it, and the label
+    /// of the disk whose place it has taken.
+    state_name: String,
     pub last_label: Option<String>,
     autosave: Autosave,
 }
 
 impl Image {
-    /// Returns where the disk of a saved state is saved once something is written to it. It takes the place of the disk
-    /// that was in the drive before.
-    pub fn new(new_label: String, last: &Self) -> Self {
-        Self { new_label, last_label: last.saved_label(), ..Self::default() }
+    /// Returns the disk of a saved state, which takes the place of the one that was in the drive before.
+    pub fn from_state(state_name: String, last: &Self) -> Self {
+        Self { state_name, last_label: last.saved_label(), ..Self::default() }
     }
 
     /// Returns the label of the disk to insert at the next launch, which is the last one in the library.
@@ -49,21 +48,41 @@ impl Image {
         }
     }
 
-    /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`.
+    /// Saves the changes to the disk in the drive once writing has paused, or at once if `is_urgent`. Those to a disk
+    /// from a saved state are kept in the drive.
     pub fn save_changes(
         &mut self,
-        library: &mut Library,
+        library: &Library,
         drive: &mut Drive,
         is_urgent: bool,
     ) -> Result<(), String> {
-        let is_modified = drive.is_modified();
+        let (Some(item), Some(disk)) = (&self.item, drive.disk()) else { return Ok(()) };
+        let writer = || library.disk_writer(item, disk);
+        let result = self.autosave.update(drive.is_modified(), is_urgent, writer);
         drive.clear_modified();
+        result
+    }
+
+    /// Saves a disk from a saved state as an item of the library.
+    pub fn save_as(
+        &mut self,
+        item: Item,
+        library: &Library,
+        drive: &mut Drive,
+    ) -> Result<(), String> {
         let Some(disk) = drive.disk() else { return Ok(()) };
-        self.autosave.update(is_modified, is_urgent, || {
-            let item = || library.new_item(Kind::Disk, &self.new_label);
-            let item = self.item.get_or_insert_with(item);
-            library.disk_writer(item, disk)
-        })
+        library.disk_writer(&item, disk)()?;
+        drive.clear_modified();
+        self.item = Some(item);
+        Ok(())
+    }
+
+    /// Takes note that the user has saved a state with the given disk, which has the changes to one that is not in the
+    /// library.
+    pub fn set_saved_in_state(&self, drive: &mut Drive, disk: Option<&Disk>) {
+        if self.item.is_none() && drive.disk() == disk {
+            drive.clear_modified();
+        }
     }
 
     /// Returns whether the disk in the drive has changes that are not saved.
@@ -76,7 +95,7 @@ impl Image {
         match &self.item {
             _ if drive.disk().is_none() => "No disk",
             Some(item) => &item.label,
-            None => &self.new_label,
+            None => &self.state_name,
         }
     }
 }
