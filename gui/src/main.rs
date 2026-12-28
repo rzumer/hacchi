@@ -47,7 +47,7 @@ use winit::window::WindowId;
 
 /// The name of the program, which is also the title of its main window and the name of the folder for its settings and
 /// its library.
-const NAME: &str = "Hacchi";
+const NAME: &str = env!("PROGRAM_NAME");
 
 /// The program, which opens its main window once the event loop starts.
 struct Program {
