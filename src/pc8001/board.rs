@@ -9,7 +9,7 @@ use super::memory::Memory;
 use super::mk2::Mk2;
 use super::plotter::PrinterPortDevice;
 use super::reset::ResetCircuit;
-use super::serial::SerialInterface;
+use super::serial::{self, SerialInterface};
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{Configuration, Model, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
@@ -206,6 +206,11 @@ impl Board {
             ),
         };
         let is_sr = matches!(model, Model::Pc8001Mk2Sr(_));
+        let serial_circuit = match model {
+            Model::Pc8001(_) => serial::Circuit::PC8001,
+            Model::Pc8001Mk2(_) => serial::Circuit::PC8001_MK2,
+            Model::Pc8001Mk2Sr(_) => serial::Circuit::PC8001_MK2_SR,
+        };
         let mut board = Self {
             memory: Memory::new(roms, pc8001.ram),
             dmac: dma::I8257::default(),
@@ -213,7 +218,7 @@ impl Board {
             video: Video::new(characters),
             pcg: model.pcg().map(|model| Box::new(Pcg8100::new(model))),
             monitor: Monitor::default(),
-            serial: SerialInterface::new(model),
+            serial: SerialInterface::new(serial_circuit),
             calendar: Domain::new(calendar),
             keyboard: Keyboard::default(),
             reset: ResetCircuit::default(),

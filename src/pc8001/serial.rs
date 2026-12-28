@@ -3,32 +3,9 @@
 //! A µPD8251C sends and receives the data (IC70). Bits 4 and 5 of port 30 select what it is connected to, and where its
 //! clocks come from (IC85 and IC86). PC-8001マシン語活用ハンドブック (p. 187) and PC-Techknow 8000 (p. 236) agree with the
 //! schematic, and call the setting that connects nothing prohibited. The numbers of the parts are those of the PC-8001,
-//! except in the list below.
-//!
-//! The PC-8001mkII has the same interface, with the differences below. They come from its schematic (PS, see
-//! [`super::mk2`]), which lacks most resistors. The photographs that come with it show resistors of the same values as
-//! on the PC-8801mkII, whose schematic tells what they are connected to (TK2, pp. 312, 314 and 315).
-//! - The divider has one more output, and the jumper of the connector selects any of them (IC48).
-//! - Setting both bits of port 30 selects the connector as well (IC49 and IC50).
-//! - The clock of the receiver for the cassette interface comes from an output of the counter that is half as fast, and
-//!   a gate makes a pulse of each of its edges (IC68 and IC69). At 600 baud, a bit then has 16 pulses whenever its tone
-//!   is recognized, so this allows for larger errors in the speed of the tape.
-//! - The data sent through the cassette interface does not appear on the connector (IC45).
-//! - The relay of the motor has a second contact, which connects the signal of the recorder only while the motor runs
-//!   (RL1, whose pin 15 leads to the cassette connector on the photographs that come with PS). The rest of the time,
-//!   the machine is taken to receive the signal that it sends, as the PC-8801mkII does (TK2, p. 315).
-//! - The connector has the levels of RS-232C (IC53 and IC61), and the CD line is inverted as well. While nothing is
-//!   connected, resistors to -12 V and +12 V make the receivers take RxD as low, and CTS, DSR and CD as high.
-//!   Accordingly, TK2 connects CD to the ground to keep it active (p. 257).
-//!
-//! The PC-8001mkIISR only reads tapes at 600 baud, the rate that its three versions of BASIC use (PiO, April 1985,
-//! p. 36; 月刊マイコン, March 1985, p. 237; I/O, October 1985, p. 245). No source tells what bit 4 of port 30 does there,
-//! so it is taken to have no effect. The rest of the interface is taken to work like that of the PC-8001mkII, but its
-//! cassette circuit has other parts. A photograph of the board shows a module next to the relay instead of the chips
-//! (IC89, <https://posfie.com/@mucom88/p/eSimK9I?page=9>). No schematic of it was found, and マイコンBASICマガジン suspects
-//! a difference, because some tapes for the PC-8001mkII with a loader of their own do not load (March 1985, p. 33).
+//! except in [`Circuit`], which describes what differs on other machines. The sources on the PC-8001mkII are
+//! abbreviated as in [`super::mk2`].
 
-use super::Model;
 use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};
 use crate::usart::{Variant, I8251};
 
@@ -61,29 +38,101 @@ impl CassetteRate {
         self as u32 + 3
     }
 
-    /// Returns the output of the counter that makes the clock of the receiver on the PC-8001, which counts at 76.8 kHz.
-    /// The PC-8001mkII uses the next one. See [`SerialInterface::set_interval`].
+    /// Returns the output of the counter that clocks the receiver, which counts at 76.8 kHz. If this clock is made of
+    /// pulses, they come from the next output. See [`SerialInterface::set_interval`].
     fn receiver_clock(self) -> u32 {
         self as u32 + 1
     }
 }
 
-/// What the USART is connected to, as selected by bits 5 and 4 of port 30 (BS2 and BS1).
-#[derive(Clone, Copy, PartialEq)]
+/// What the USART is connected to.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, PartialEq)]
 enum Channel {
-    /// 00: the cassette interface at 600 baud, the only rate that BASIC uses. 01: the same at 300 baud on the PC-8001,
-    /// at 1200 baud on the PC-8001mkII (PC-8001mkII 解析マニュアル II, pp. 170 and 178), and still at 600 baud on the
-    /// PC-8001mkIISR.
     Cassette(CassetteRate),
-    /// 10: the serial connector, at the rate set by a jumper (CN8). On the PC-8001mkII, 11 has the same effect.
-    /// 解析マニュアル II describes it as synchronous transmission (p. 178). On the PC-8801, it lets the USART use a clock
-    /// from the connector (PC-8801 N88-BASIC 解析マニュアル, p. 248), but the connector of the PC-8001mkII has no pin for
-    /// one (User's Manual, p. 13-7).
+    /// The serial connector, at the rate set by a jumper (CN8).
     Connector,
-    /// 11 on the PC-8001: nothing. The schematic does not draw these inputs of the selectors (pins 3 and 13 of IC85 and
-    /// IC86). They are taken to be open, which 74LS chips read as high, so the data and the clocks are high.
+    /// Nothing. The schematic does not draw these inputs of the selectors (pins 3 and 13 of IC85 and IC86). They are
+    /// taken to be open, which 74LS chips read as high, so the data and the clocks are high.
     Unused,
+}
+
+/// The parts of the interface that depend on the machine.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy)]
+pub(super) struct Circuit {
+    /// What each value of bits 5 and 4 of port 30 (BS2 and BS1) connects the USART to.
+    channels: [Channel; 4],
+    /// Whether the clock of the receiver for the cassette interface is a pulse on each edge of an output of the
+    /// counter, instead of an output that is twice as fast.
+    has_clock_pulses: bool,
+    /// Whether the machine receives the signal that it sends to the recorder while the motor is off.
+    has_loopback: bool,
+    /// Whether the data sent through the cassette interface also appears on the connector.
+    is_tape_data_on_connector: bool,
+    /// Whether the connector has the levels of RS-232C. The circuits that receive them also invert the CD line.
+    has_rs232c_levels: bool,
+}
+
+impl Circuit {
+    /// The circuit of the PC-8001. BASIC only uses the cassette interface at 600 baud.
+    pub const PC8001: Self = Self {
+        channels: [
+            Channel::Cassette(CassetteRate::Baud600),
+            Channel::Cassette(CassetteRate::Baud300),
+            Channel::Connector,
+            Channel::Unused,
+        ],
+        has_clock_pulses: false,
+        has_loopback: false,
+        is_tape_data_on_connector: true,
+        has_rs232c_levels: false,
+    };
+    /// The circuit of the PC-8001mkII, which comes from its schematic (PS). This one lacks most resistors. The
+    /// photographs that come with it show resistors of the same values as on the PC-8801mkII, whose schematic tells
+    /// what they are connected to (TK2, pp. 312, 314 and 315).
+    /// - Bit 4 of port 30 selects 1200 baud (PC-8001mkII 解析マニュアル II, pp. 170 and 178). Setting bit 5 as well
+    ///   selects the connector (IC49 and IC50), which 解析マニュアル II describes as synchronous transmission (p. 178). On
+    ///   the PC-8801, it lets the USART use a clock from the connector (PC-8801 N88-BASIC 解析マニュアル, p. 248), but the
+    ///   connector of the PC-8001mkII has no pin for one (User's Manual, p. 13-7).
+    /// - A gate makes a pulse of each edge of the output of the counter (IC68 and IC69). At 600 baud, a bit then has
+    ///   16 pulses whenever its tone is recognized, so this allows for larger errors in the speed of the tape.
+    /// - The relay of the motor has a second contact, which connects the signal of the recorder only while the motor
+    ///   runs (RL1, whose pin 15 leads to the cassette connector on the photographs that come with PS). The rest of the
+    ///   time, the machine is taken to receive the signal that it sends, as the PC-8801mkII does (TK2, p. 315).
+    /// - A gate keeps the data of the cassette interface from the connector (IC45).
+    /// - The connector has the levels of RS-232C (IC53 and IC61). While nothing is connected, resistors to -12 V and
+    ///   +12 V make the receivers take RxD as low, and CTS, DSR and CD as high. Accordingly, TK2 connects CD to the
+    ///   ground to keep it active (p. 257).
+    pub const PC8001_MK2: Self = Self {
+        channels: [
+            Channel::Cassette(CassetteRate::Baud600),
+            Channel::Cassette(CassetteRate::Baud1200),
+            Channel::Connector,
+            Channel::Connector,
+        ],
+        has_clock_pulses: true,
+        has_loopback: true,
+        is_tape_data_on_connector: false,
+        has_rs232c_levels: true,
+    };
+    /// The circuit of the PC-8001mkIISR, which only reads tapes at 600 baud, the rate that its three versions of BASIC
+    /// use (PiO, April 1985, p. 36; 月刊マイコン, March 1985, p. 237; I/O, October 1985, p. 245). No source tells what bit 4
+    /// of port 30 does there, so it is taken to have no effect.
+    ///
+    /// The rest of the interface is taken to work like that of the PC-8001mkII, but its cassette circuit has other
+    /// parts. A photograph of the board shows a module next to the relay instead of the chips (IC89,
+    /// <https://posfie.com/@mucom88/p/eSimK9I?page=9>). No schematic of it was found, and マイコンBASICマガジン suspects
+    /// a difference, because some tapes for the PC-8001mkII with a loader of their own do not load (March 1985, p. 33).
+    pub const PC8001_MK2_SR: Self = Self {
+        channels: [
+            Channel::Cassette(CassetteRate::Baud600),
+            Channel::Cassette(CassetteRate::Baud600),
+            Channel::Connector,
+            Channel::Connector,
+        ],
+        ..Self::PC8001_MK2
+    };
 }
 
 /// The rate of the serial connector, which a jumper selects among the outputs of the divider (CN8), from the first one
@@ -107,7 +156,8 @@ impl SerialRate {
     /// The rates of the PC-8001 (schematic, p. 7, CN8) and of the PC-8011 (its manual, p. 3-5).
     pub const PC8001: &[Self] =
         &[Self::Baud300, Self::Baud600, Self::Baud1200, Self::Baud2400, Self::Baud4800];
-    /// The rates of the PC-8001mkII (PC-8001mkII User's Manual, p. 9-4).
+    /// The rates of the PC-8001mkII (PC-8001mkII User's Manual, p. 9-4), whose jumper selects any output of the divider
+    /// (PS, IC48).
     pub const PC8001_MK2: &[Self] = &[
         Self::Baud75,
         Self::Baud150,
@@ -128,10 +178,7 @@ impl SerialRate {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct SerialInterface {
     pub usart: I8251,
-    /// Whether the interface has the circuits of the PC-8001mkII.
-    is_mk2: bool,
-    /// The rate of the cassette interface while bit 4 of port 30 is set.
-    second_rate: CassetteRate,
+    circuit: Circuit,
     channel: Channel,
     /// CINH, bit 2 of port 30, which holds the tone at 1200 Hz regardless of the data.
     is_carrier_inhibited: bool,
@@ -170,19 +217,13 @@ impl SerialInterface {
     /// it lasts until the cassette recorder sends a signal, or the PC-8001mkII itself. Here, it starts as if a tone of
     /// 2400 Hz had been received. This is a 1, which is the level of a serial line at rest, so the USART does not see
     /// the beginning of a byte before a tape is played.
-    pub fn new(model: Model) -> Self {
-        let (is_mk2, second_rate) = match model {
-            Model::Pc8001(_) => (false, CassetteRate::Baud300),
-            Model::Pc8001Mk2(_) => (true, CassetteRate::Baud1200),
-            Model::Pc8001Mk2Sr(_) => (true, CassetteRate::Baud600),
-        };
-        let lines = SerialInputs { rxd: !is_mk2, ..SerialInputs::default() };
+    pub fn new(circuit: Circuit) -> Self {
+        let lines = SerialInputs { rxd: !circuit.has_rs232c_levels, ..SerialInputs::default() };
         let mut interface = Self {
             // The parts list calls for a µPD8251C, which precedes the µPD8251AC.
             usart: I8251::new(Variant::I8251),
-            is_mk2,
-            second_rate,
-            channel: Channel::Cassette(CassetteRate::Baud600),
+            circuit,
+            channel: circuit.channels[0],
             is_carrier_inhibited: false,
             is_motor_on: false,
             divider: 0,
@@ -229,8 +270,8 @@ impl SerialInterface {
     /// Returns the lines of the serial connector that the machine drives.
     pub fn connector_outputs(&self) -> SerialOutputs {
         let mut outputs = SerialOutputs::from(&self.usart);
-        if self.is_mk2 && matches!(self.channel, Channel::Cassette(_)) {
-            outputs.txd = false;
+        if matches!(self.channel, Channel::Cassette(_)) {
+            outputs.txd &= self.circuit.is_tape_data_on_connector;
         }
         outputs
     }
@@ -241,12 +282,7 @@ impl SerialInterface {
         self.is_motor_on = settings & 1 << 3 != 0;
 
         let clocks = self.clocks();
-        self.channel = match settings >> 4 & 0b11 {
-            0b00 => Channel::Cassette(CassetteRate::Baud600),
-            0b01 => Channel::Cassette(self.second_rate),
-            0b11 if !self.is_mk2 => Channel::Unused,
-            _ => Channel::Connector,
-        };
+        self.channel = self.circuit.channels[usize::from(settings >> 4 & 0b11)];
         self.update_clocks(clocks);
         self.update_modem_inputs();
         self.update_comparator(time);
@@ -300,20 +336,20 @@ impl SerialInterface {
     }
 
     /// Updates the output of the comparator, which receives the signal of the recorder, or that of the machine itself
-    /// on a PC-8001mkII while the motor is off. The latter comes without the delay of the input circuit, which does not
-    /// change the data that is received.
+    /// if it is looped back. The latter comes without the delay of the input circuit, which does not change the data
+    /// that is received.
     ///
     /// Each of its edges restarts the counter that measures the time until the next one, and records whether this one
     /// came before the counter reached 24 (IC76, IC77, IC83 and IC84).
     fn update_comparator(&mut self, time: u64) {
-        let is_looped_back = self.is_mk2 && !self.is_motor_on;
+        let is_looped_back = self.circuit.has_loopback && !self.is_motor_on;
         let level = if is_looped_back { self.tape_output } else { self.tape_input };
         if level == self.comparator_output {
             return;
         }
         self.comparator_output = level;
 
-        // On the PC-8001mkII, this edge can also give a pulse of the clock of the USART, which is taken to sample the
+        // This edge can also give a pulse of the clock of the USART (see [`Circuit`]), which is taken to sample the
         // new data. Both signals go through as many gates, and the USART samples about 3 periods of CLK after the edge
         // of its clock (NEC 1979, p. 335, see [`crate::usart`]).
         self.is_mark = !self.is_interval_long;
@@ -332,7 +368,7 @@ impl SerialInterface {
         let changes = self.interval ^ interval;
         self.interval = interval;
         match self.channel {
-            Channel::Cassette(rate) if self.is_mk2 => {
+            Channel::Cassette(rate) if self.circuit.has_clock_pulses => {
                 if changes & 1 << (rate.receiver_clock() + 1) != 0 {
                     self.usart.rxc_rising_edge(self.received_data());
                     self.usart.rxc_falling_edge(false);
@@ -342,14 +378,14 @@ impl SerialInterface {
         }
     }
 
-    /// Returns the levels of the clocks of the transmitter and of the receiver. For the cassette interface of the
-    /// PC-8001mkII, the latter is low between its pulses.
+    /// Returns the levels of the clocks of the transmitter and of the receiver. If the latter is made of pulses, it is
+    /// low between them.
     fn clocks(&self) -> [bool; 2] {
         let output = |bit: u32| self.divider >> bit & 1 != 0;
         match self.channel {
             Channel::Cassette(rate) => [
                 output(rate.transmitter_clock()),
-                !self.is_mk2 && self.interval >> rate.receiver_clock() & 1 != 0,
+                !self.circuit.has_clock_pulses && self.interval >> rate.receiver_clock() & 1 != 0,
             ],
             // The rates are in the order of the outputs of the divider.
             Channel::Connector => [output(self.connector_rate as u32); 2],
@@ -385,11 +421,11 @@ impl SerialInterface {
     /// Returns the carrier detection signal, which is bit 2 of port 40.
     ///
     /// With the cassette interface, this is the data itself, which is high while a tone of 2400 Hz is received. With
-    /// the serial connector, it is the CD line, which the PC-8001mkII inverts.
+    /// the serial connector, it is the CD line, which is inverted if it has the levels of RS-232C.
     pub fn carrier(&self) -> bool {
         match self.channel {
             Channel::Cassette(_) => self.is_mark,
-            Channel::Connector => self.connector.inputs().cd != self.is_mk2,
+            Channel::Connector => self.connector.inputs().cd != self.circuit.has_rs232c_levels,
             Channel::Unused => true,
         }
     }
@@ -405,7 +441,6 @@ impl SerialInterface {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Configuration;
     use super::*;
     use crate::pc8001::clock::Divider;
     use crate::tape::{tests::bytes, InputCircuit, Tape};
@@ -416,7 +451,7 @@ mod tests {
     /// this edge if the clock goes from high to low.
     #[test]
     fn clock_of_selected_channel() {
-        let mut interface = SerialInterface::new(Model::Pc8001(Configuration::default()));
+        let mut interface = SerialInterface::new(Circuit::PC8001);
         // The transmitter is enabled, with 8 bits without parity and a 0 to send.
         for (address, data) in [(0x21, 0x4E), (0x21, 0x01), (0x20, 0x00)] {
             interface.usart.write(address, data);
@@ -469,11 +504,8 @@ mod tests {
                 }
             }
 
-            let mut interface = SerialInterface::new(if is_mk2 {
-                Model::Pc8001Mk2(Default::default())
-            } else {
-                Model::Pc8001(Default::default())
-            });
+            let circuit = if is_mk2 { Circuit::PC8001_MK2 } else { Circuit::PC8001 };
+            let mut interface = SerialInterface::new(circuit);
             interface.usart.write(USART_CONTROL, 0xCE);
             interface.usart.write(USART_CONTROL, 0x14);
             interface.set_settings(settings, 0);
