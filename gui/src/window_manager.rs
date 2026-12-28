@@ -1,6 +1,6 @@
 //! The windows of the program, which winit opens and egui draws through wgpu, and their events.
 
-use crate::app::{main_window_size, App, Layout, SecondaryWindow, MENU_HEIGHT};
+use crate::app::{main_window_size, App, Layout, SecondaryWindow};
 use crate::app_thread::AppThread;
 use crate::audio::Audio;
 use crate::controllers;
@@ -223,8 +223,8 @@ impl WindowManager {
         let mut placement = settings.placement;
         let Settings { is_aspect_corrected, has_keycaps, .. } = settings;
         let layout = Layout { is_aspect_corrected, has_keycaps };
-        let default_size = main_window_size(2.0, layout, MENU_HEIGHT);
-        let min_size = main_window_size(1.0, layout, MENU_HEIGHT);
+        let default_size = main_window_size(2.0, layout);
+        let min_size = main_window_size(1.0, layout);
         let mut builder = ViewportBuilder::default().with_title(NAME).with_inner_size(default_size);
         if let Some(placement) = &mut placement {
             placement.clamp_size_to_sane_values(max_size);

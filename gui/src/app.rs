@@ -47,8 +47,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use winit::window::Window;
 
-/// The height that the main window leaves for the menu when it opens. The menu only has a height once it is drawn.
-pub const MENU_HEIGHT: f32 = 32.0;
+/// The height of the menu in points, which is the one that its contents need.
+const MENU_HEIGHT: f32 = 25.0;
 
 /// The size of the picture when each dot is made of 1x2 pixels.
 const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as f32);
@@ -294,8 +294,6 @@ pub struct App {
     /// A layout that waits for the window to take its new size, so that the picture does not move in between. It comes
     /// with the size of the window when it was asked for, and the number of frames since.
     pending_layout: Option<(Layout, Option<Vec2>, u8)>,
-    /// The height of the menu during the last update.
-    menu_height: f32,
 }
 
 impl App {
@@ -340,7 +338,6 @@ impl App {
             keycaps: Keycaps::new(),
             layout_keycaps: Keycaps::new(),
             pending_layout: None,
-            menu_height: 0.0,
         };
         app.keyboard.set_bindings(settings.key_bindings);
         app.controllers.bindings = settings.button_bindings.into_iter().collect();
@@ -968,7 +965,7 @@ impl App {
     /// Resizes the window to fit the picture, whose size is multiplied by the given factor.
     fn resize_window(&self, ctx: &Context, scale: f32) {
         let scale = scale / ctx.pixels_per_point();
-        let size = main_window_size(scale, self.next_layout(), self.menu_height);
+        let size = main_window_size(scale, self.next_layout());
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
     }
 
@@ -1834,8 +1831,7 @@ impl App {
 
         self.update_layout(ui.ctx());
         if !is_full_screen(ui.ctx()) {
-            let menu = egui::Panel::top("menu").show(ui, |ui| self.show_menu(ui));
-            self.menu_height = menu.response.rect.height();
+            egui::Panel::top("menu").exact_size(MENU_HEIGHT).show(ui, |ui| self.show_menu(ui));
         }
         if self.layout.has_keycaps && self.emulator.machine.is_some() && !is_full_screen(ui.ctx()) {
             // The keyboard is as wide as the picture, and both are as large as the window lets them be.
@@ -2351,9 +2347,9 @@ fn window_size(ctx: &Context) -> Option<Vec2> {
 
 /// Returns the size that the main window needs to show the picture at the given scale, below the menu and above the
 /// keyboard if it is shown. It is in points, which are pixels unless the screen of the host is scaled.
-pub fn main_window_size(scale: f32, layout: Layout, menu_height: f32) -> Vec2 {
+pub fn main_window_size(scale: f32, layout: Layout) -> Vec2 {
     let width = PICTURE_SIZE.x * scale;
-    vec2(width, width * content_proportions(layout) + menu_height)
+    vec2(width, width * content_proportions(layout) + MENU_HEIGHT)
 }
 
 /// Returns the height of the picture, and of the keyboard if it is shown, for a width of 1.
@@ -2383,6 +2379,9 @@ mod tests {
     use std::io::Write;
     use tempfile::NamedTempFile;
     use winit::keyboard::KeyCode;
+
+    /// The margin that the test harness adds around the window, in points.
+    const WINDOW_MARGIN: f32 = 8.0;
 
     /// Returns a temporary file with a ROM image that begins with the given bytes, and is blank after them.
     fn rom_image(kind: Kind, start: &[u8]) -> NamedTempFile {
@@ -2418,10 +2417,10 @@ mod tests {
         };
         let library = Library::new(folder);
         let app = App::new(&Context::default(), None, Settings::default(), library, None, files);
-        // The harness has a context of its own, which needs the same fonts, and adds a margin of 8 points.
+        // The harness has a context of its own, which needs the same fonts, and adds a margin.
         let builder = Harness::builder().with_context_setup(crate::keycaps::load_badge_fonts);
-        let size = main_window_size(2.0, app.layout, MENU_HEIGHT);
-        builder.with_size(size + Vec2::splat(16.0)).build_ui_state(show, app)
+        let size = main_window_size(2.0, app.layout);
+        builder.with_size(size + Vec2::splat(2.0 * WINDOW_MARGIN)).build_ui_state(show, app)
     }
 
     /// Returns a window that opens ROM images of the given kinds.
@@ -2485,13 +2484,22 @@ mod tests {
         assert_eq!(app.settings().window_sizes, app.window_sizes);
     }
 
-    /// The picture is displayed at twice its size unless the menu is too high.
+    /// The window opens with the size that the menu gives it for a picture at twice its size.
     #[test]
     fn default_size() {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.run_steps(5);
-        assert!(window.state().menu_height <= MENU_HEIGHT);
         assert_eq!(2.0, window.state().picture_scale);
+        // The menu is as high as its entries, with their margins and the line below them.
+        let entry = window.get_by_label("View").rect();
+        let top = entry.top() - WINDOW_MARGIN;
+        assert_eq!(MENU_HEIGHT, entry.height() + 2.0 * top + 1.0);
+        click(&mut window, "View");
+        window.get_by_label("Size 2×").click();
+        window.step();
+        let size = main_window_size(2.0, window.state().layout);
+        let commands = &window.output().viewport_output[&ViewportId::ROOT].commands;
+        assert!(commands.contains(&ViewportCommand::InnerSize(size)), "{commands:?}");
     }
 
     /// Dots are blended at a fractional scale, even if the window takes its size while the machine is paused.
@@ -2507,14 +2515,12 @@ mod tests {
         app.emulator.is_paused = true;
         for (scale, filter) in [(2.0, TextureOptions::NEAREST), (1.5, TextureOptions::LINEAR)] {
             let show = |app: &mut App| {
-                let size = main_window_size(scale, app.layout, app.menu_height);
+                let size = main_window_size(scale, app.layout);
                 let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, size));
                 let input = egui::RawInput { screen_rect, ..Default::default() };
                 context.run_ui(input, |ui| app.show(ui)).textures_delta
             };
-            // The height of the menu is only known from the second time on.
             let mut textures = show(&mut app);
-            textures.append(show(&mut app));
             assert_eq!(scale, app.picture_scale);
             let picture = textures.set[&app.texture.id()].last().unwrap();
             assert_eq!(filter, picture.options);
