@@ -34,7 +34,7 @@ pub enum CswError {
     Unsupported,
     /// The pulses cannot be decompressed, or the last one is incomplete.
     Damaged,
-    /// The tape lasts for more than 90 minutes.
+    /// The tape is longer than a side of a C-120 cassette.
     TooLong,
 }
 
@@ -44,7 +44,7 @@ impl fmt::Display for CswError {
             CswError::Header => "it is not a CSW image",
             CswError::Unsupported => "its version or its compression is not supported",
             CswError::Damaged => "it is damaged",
-            CswError::TooLong => "it lasts for more than 90 minutes",
+            CswError::TooLong => "it is longer than a side of a C-120 cassette",
         })
     }
 }
@@ -216,7 +216,7 @@ mod tests {
     /// Silence can last for longer than 2^32 units of [`Tape::RATE`], which is 18 minutes.
     #[test]
     fn long_silence() {
-        let length = 90 * 60 * u64::from(Tape::RATE);
+        let length = 60 * 60 * u64::from(Tape::RATE);
         for intervals in [vec![length, 832, 832], vec![0, length, 832], vec![832, length]] {
             let tape = Tape::from_intervals(intervals);
             assert_eq!(Ok(&tape), Tape::from_csw(&tape.to_csw()).as_ref());

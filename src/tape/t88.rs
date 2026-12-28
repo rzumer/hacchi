@@ -16,7 +16,7 @@ pub enum T88Error {
     Truncated,
     /// The data does not have 8 bits without parity, which is how BASIC records it.
     Unsupported,
-    /// The tape lasts for more than 90 minutes.
+    /// The tape is longer than a side of a C-120 cassette.
     TooLong,
 }
 
@@ -26,7 +26,7 @@ impl fmt::Display for T88Error {
             T88Error::Header => "it is not a T88 image",
             T88Error::Truncated => "it is incomplete",
             T88Error::Unsupported => "its data is not recorded with 8 bits and no parity",
-            T88Error::TooLong => "it lasts for more than 90 minutes",
+            T88Error::TooLong => "it is longer than a side of a C-120 cassette",
         })
     }
 }
@@ -119,7 +119,10 @@ impl Tape {
         tag(VERSION, &0x0100u16.to_le_bytes());
 
         let mut time = 0u32;
-        for area in self.areas(circuit) {
+        let mut areas = self.areas(circuit);
+        // The silence at the end only comes from the length of the cassette.
+        areas.pop_if(|area| matches!(area, Area::Blank(_)));
+        for area in areas {
             let ticks = area.ticks() as u32;
             let times = [time.to_le_bytes(), ticks.to_le_bytes()].concat();
             match area {
@@ -172,8 +175,11 @@ mod tests {
     /// A tape that is written to a T88 image and read back has the same areas.
     #[test]
     fn t88() {
-        let image = Tape::from_areas(&areas()).to_t88(InputCircuit::PC8001);
-        assert_same_areas(&areas(), &Tape::from_t88(&image).unwrap().areas(InputCircuit::PC8001));
+        // The silence at the end is left out.
+        let areas = areas();
+        let image = Tape::from_areas(&areas).to_t88(InputCircuit::PC8001);
+        let read = Tape::from_t88(&image).unwrap().areas(InputCircuit::PC8001);
+        assert_same_areas(&areas[..areas.len() - 1], &read);
 
         // The example of the specification: "ABCDEF" after 5 s, at 1200 baud.
         let example = [

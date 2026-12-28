@@ -311,7 +311,7 @@ impl Library {
     /// level, which is the closest one to the normal level if there are several.
     pub fn check_tape(&self, item: &Item, circuit: InputCircuit) -> (Vec<Check>, u8) {
         // The user is told that an image cannot be read once its level is chosen.
-        let check = |level| self.read_tape(item, level).map(|tape| tape.check(circuit));
+        let check = |level| self.read_tape_image(item, level).map(|tape| tape.check(circuit));
         if !self.is_recording(item) {
             let check = check(NORMAL_LOAD_LEVEL).unwrap_or_default();
             return (vec![check; usize::from(MAX_LOAD_LEVEL)], NORMAL_LOAD_LEVEL);
@@ -324,8 +324,12 @@ impl Library {
         (checks, level)
     }
 
-    /// Reads a tape, with the signal that a recording gives at the given load level.
+    /// Reads a tape, with the signal that a recording gives at the given load level. It has the length of a cassette.
     pub fn read_tape(&self, item: &Item, load_level: u8) -> Result<Tape, String> {
+        self.read_tape_image(item, load_level).map(Tape::fit_cassette)
+    }
+
+    fn read_tape_image(&self, item: &Item, load_level: u8) -> Result<Tape, String> {
         let path = if self.is_recording(item) {
             level_path(&self.recording(&item.label), load_level)
         } else {
@@ -957,7 +961,7 @@ pub(crate) mod tests {
             ("wav", recording(&[&tape])),
         ];
         for (extension, image) in images {
-            let expected = Tape::from_file(&image, CIRCUIT).unwrap().to_csw();
+            let expected = Tape::from_file(&image, CIRCUIT).unwrap().fit_cassette().to_csw();
             let path = file(&directory, &format!("{extension}.{extension}"), &image);
             files::set_read_only(&path, extension == "csw").unwrap();
             let items = import(&mut library, &path).unwrap();
@@ -973,8 +977,8 @@ pub(crate) mod tests {
         let wav = recording(&[&tape]);
         let [single, item] = ["csw", "wav"].map(|label| item(Kind::Tape, label));
         for level in [1, NORMAL_LOAD_LEVEL, MAX_LOAD_LEVEL] {
-            let expected = Tape::from_wav(&wav, CIRCUIT, level, None).unwrap().to_csw();
-            assert_eq!(expected, library.read_tape(&item, level).unwrap().to_csw());
+            let expected = Tape::from_wav(&wav, CIRCUIT, level, None).unwrap().fit_cassette();
+            assert_eq!(expected.to_csw(), library.read_tape(&item, level).unwrap().to_csw());
         }
         let copy = library.duplicate(&item).unwrap();
         assert_eq!("wav (2)", copy.label);
@@ -982,7 +986,7 @@ pub(crate) mod tests {
         assert!(library.tape_writer(&single, tape.clone())().is_err());
         library.tape_writer(&item, tape.clone())().unwrap();
         assert!(!library.is_recording(&item) && !library.recording("wav").exists());
-        assert_eq!(Ok(tape), library.read_tape(&item, 1));
+        assert_eq!(Ok(tape.fit_cassette()), library.read_tape(&item, 1));
         assert!(library.is_recording(&copy));
         library.delete(&copy).unwrap();
         assert_eq!(["cmt", "csw", "t88", "wav"], *library.labels(Kind::Tape));
@@ -1010,7 +1014,7 @@ pub(crate) mod tests {
             let item = &import(&mut library, &path).unwrap()[0];
             let expected = Tape::from_wav(&wav, CIRCUIT, NORMAL_LOAD_LEVEL, expected).unwrap();
             let read = library.read_tape(item, NORMAL_LOAD_LEVEL).unwrap();
-            assert_eq!(expected.to_csw(), read.to_csw(), "{name}");
+            assert_eq!(expected.fit_cassette().to_csw(), read.to_csw(), "{name}");
             let checks = vec![Check { bytes: 400, errors: 0 }; 10];
             assert_eq!((checks, NORMAL_LOAD_LEVEL), library.check_tape(item, CIRCUIT), "{name}");
         }
@@ -1081,7 +1085,7 @@ pub(crate) mod tests {
         let item = library.add_tape("Tape", &tape).unwrap();
         let path = directory.path().join("exported.t88");
         library.export(&item, &path, CIRCUIT, None).unwrap();
-        assert_eq!(tape.to_t88(CIRCUIT), std::fs::read(&path).unwrap());
+        assert_eq!(tape.fit_cassette().to_t88(CIRCUIT), std::fs::read(&path).unwrap());
 
         library.delete(&second).unwrap();
         assert!(library.item(Kind::Disk, "Disk (2)").is_none() && library.delete(&second).is_err());

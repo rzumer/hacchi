@@ -124,7 +124,7 @@ pub enum WavError {
     /// The samples are encoded in a way that is not supported: only integers of 8 to 32 bits and floating-point
     /// numbers of 32 bits are, without compression.
     Unsupported,
-    /// The recording lasts for more than 90 minutes.
+    /// The recording is longer than a side of a C-120 cassette.
     TooLong,
 }
 
@@ -133,7 +133,7 @@ impl fmt::Display for WavError {
         f.write_str(match self {
             WavError::Format => "it is not a WAV file",
             WavError::Unsupported => "its samples are compressed or of an unusual size",
-            WavError::TooLong => "it lasts for more than 90 minutes",
+            WavError::TooLong => "it is longer than a side of a C-120 cassette",
         })
     }
 }

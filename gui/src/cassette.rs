@@ -10,8 +10,8 @@ pub struct Cassette {
     /// The load level, from 1 to [`hacchi::tape::MAX_LOAD_LEVEL`]. [`Self::apply_load_level`] makes a change take
     /// effect.
     pub load_level: u8,
-    /// What the machine receives from the tape at each load level, through the circuit that it has. This is empty once
-    /// something is recorded on the tape.
+    /// What the machine receives from the tape at each load level, through the circuit that it has. This is empty if
+    /// the tape is blank, and once something is recorded on it.
     checks: Vec<Check>,
     circuit: InputCircuit,
     /// The tape in the library, unless the recorder is empty.
@@ -44,9 +44,13 @@ impl Cassette {
         library: &Library,
         circuit: InputCircuit,
     ) -> Result<(), String> {
-        let (checks, load_level) = library.check_tape(item, circuit);
+        let (mut checks, load_level) = library.check_tape(item, circuit);
+        let tape = library.read_tape(item, load_level)?;
+        if tape.intervals().len() == 1 {
+            checks.clear();
+        }
         *self = Self {
-            recorder: Recorder::new(library.read_tape(item, load_level)?),
+            recorder: Recorder::new(tape),
             load_level,
             checks,
             circuit,
@@ -90,7 +94,7 @@ impl Cassette {
     /// was recorded on it.
     pub fn check(&self) -> Option<Check> {
         let check = self.checks.get(usize::from(self.load_level) - 1);
-        check.copied().filter(|_| self.recorder.duration() > 0 && !self.has_changes())
+        check.copied().filter(|_| !self.has_changes())
     }
 
     /// Returns whether the load level can be changed. Only recordings depend on it, until something is recorded over
@@ -247,7 +251,11 @@ mod tests {
             cassette.save_changes(&library, true).unwrap();
             // The protection cannot be changed while the machine records.
             assert!(!cassette.has_changes() && !cassette.is_protection_adjustable());
-            assert_eq!(Ok(tape), library.read_tape(&item, 1));
+            // The rest of the tape is silent.
+            let saved = library.read_tape(&item, 1).unwrap();
+            let count = tape.intervals().len() - 1;
+            assert_eq!(tape.intervals()[..count], saved.intervals()[..count]);
+            assert_eq!(Tape::blank(10).duration(), saved.duration());
             cassette.recorder.set_mode(Mode::Rewind);
             cassette.recorder.advance(u64::from(Tape::RATE), true, false);
             assert_eq!(0, cassette.recorder.position());
