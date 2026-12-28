@@ -152,6 +152,9 @@ impl Audio {
     /// from one end to the other into a sample of 5.3, but the loudest chord of BASIC only reaches 2.4.
     pub const MK2SR_LEVEL: f32 = 1.0 / (3.7 * Self::VOLUME);
 
+    /// The delay of the sound in seconds, apart from that of the host.
+    pub const DELAY: f64 = Queue::RESERVE;
+
     /// Opens the default output device, if there is one that can be used.
     pub fn new() -> Option<Self> {
         let device = cpal::default_host().default_output_device()?;

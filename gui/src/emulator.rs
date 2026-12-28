@@ -10,6 +10,7 @@ use crate::files;
 use crate::keyboard::Position;
 use crate::library::{disk_label, Item, Kind as ItemKind, Library};
 use crate::machine::{Machine, PrinterPort};
+use crate::midi::Midi;
 use crate::printer::Sound;
 use crate::roms::{checksum, Image, Kind, Owner, Roms};
 use crate::serial::{Connection, SerialPort};
@@ -115,6 +116,7 @@ pub struct Emulator {
     last_autosave_check: Instant,
     /// The connection of each serial port to another program, in the order of [`SerialPort::ALL`].
     pub serial_connections: [Connection; 3],
+    pub midi: Midi,
     /// The errors that the interface shows until the user closes them.
     pub errors: Vec<String>,
 }
@@ -160,6 +162,7 @@ impl Emulator {
             lamp_levels: [0.0; MAX_DRIVES],
             last_autosave_check: Instant::now(),
             serial_connections: settings.serial_connections.clone().map(Connection::new),
+            midi: Midi::new(settings.midi.clone()),
             errors,
         };
         emulator.prepare_sounds();
@@ -191,6 +194,7 @@ impl Emulator {
             pcg_volume: self.pcg_volume,
             sound_board_volume: self.sound_board_volume,
             peripherals: self.peripherals,
+            midi: self.midi.settings().clone(),
             pcg: self.pc8001_configuration.pcg,
             is_pcg_switch_on: self.is_pcg_switch_on,
             model: self.model,
@@ -220,6 +224,7 @@ impl Emulator {
             expansion: self.expansion,
             pcg: self.pc8001_configuration.pcg,
             peripherals: self.peripherals,
+            midi: self.midi.settings().clone(),
         }
     }
 
@@ -268,6 +273,7 @@ impl Emulator {
                 && (new.disk_unit_model != old.disk_unit_model
                     || new.has_disk_unit_expansion != old.has_disk_unit_expansion);
         self.peripherals = new;
+        self.midi.set_settings(draft.midi.clone());
         if is_changed {
             self.power_on();
         } else {
@@ -560,6 +566,7 @@ impl Emulator {
             self.errors.push(error);
             return;
         }
+        self.midi.reset();
 
         let peripherals = &mut self.peripherals;
         let configuration = machine.printer_configuration(PrinterPort::Machine);
@@ -664,6 +671,7 @@ impl Emulator {
     /// turned on, with their disks and their paper. The disk unit is lost if a ROM or the port for it is missing.
     fn replace_machine(&mut self, machine: Option<Machine>) {
         let old = std::mem::replace(&mut self.machine, machine);
+        self.midi.reset();
         if let (Some(machine), Some(old)) = (&mut self.machine, old) {
             machine.take_peripherals(old);
         }
@@ -695,6 +703,7 @@ impl Emulator {
             self.disk_images = Default::default();
             return;
         };
+        self.errors.extend(self.midi.connect(machine.midi()));
         // The plotter changes ports first, as the printer would take its place on the printer port.
         machine.set_plotter(peripherals.plotter, peripherals.plotter_mode);
         machine.set_printer(peripherals.has_printer.then_some(peripherals.printer));
@@ -768,7 +777,7 @@ impl Emulator {
             let now = Instant::now();
             if now < time {
                 // Time goes by without the machine while it is off.
-                self.machine.iter_mut().for_each(Machine::pause);
+                self.pause();
                 return Some(false);
             }
             self.power_on_time = None;
@@ -785,8 +794,12 @@ impl Emulator {
             pcg.set_switch(self.is_pcg_switch_on);
         }
         if self.is_paused {
-            machine.pause();
+            self.pause();
             return None;
+        }
+        let timeline = machine.timeline();
+        if let Some(midi) = machine.midi() {
+            self.errors.extend(self.midi.receive(midi, timeline));
         }
         let is_turbo = self.is_turbo;
         let is_updated = self.run_with_recorder(|machine| {
@@ -801,7 +814,18 @@ impl Emulator {
         }
         self.play_sound();
         self.update_serial_ports();
+        let machine = self.machine.as_mut()?;
+        let timeline = machine.timeline();
+        if let Some(midi) = machine.midi() {
+            self.midi.send(midi, timeline);
+        }
         Some(is_updated)
+    }
+
+    /// Stops the machine until the next call of [`Self::run`].
+    pub fn pause(&mut self) {
+        self.machine.iter_mut().for_each(Machine::pause);
+        self.midi.stop();
     }
 
     /// Plays the sound that the machine and its peripherals have made since the last call. The speed of the machine

@@ -13,6 +13,7 @@ use hacchi::pc8001::{
 use hacchi::plotter::{Mode, Wx4671};
 use hacchi::printer::{self, Output, Pc8023};
 use hacchi::serial::Link;
+use hacchi::sound_board::{Midi, SoundBoard};
 use jiff::civil::DateTime;
 use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,29 @@ pub struct Machine {
     pub speed: f64,
     /// Whether each printer is another one than when its output was last taken, in the order of [`PrinterPort::ALL`].
     are_printers_new: [bool; 2],
+}
+
+/// The relation between the time of the host and the clock cycles of the machine.
+#[derive(Clone, Copy)]
+pub struct Timeline {
+    /// When the machine reaches the last clock cycle that it has run, and the number of this cycle.
+    time: Instant,
+    cycles: u64,
+    /// The number of clock cycles in a second of the host.
+    frequency: f64,
+}
+
+impl Timeline {
+    /// Returns the time of a clock cycle that the machine has already run.
+    pub fn time_of(self, cycles: u64) -> Instant {
+        self.time - Duration::from_secs_f64((self.cycles - cycles) as f64 / self.frequency)
+    }
+
+    /// Returns the clock cycle of the given time, or the last one that the machine has run if it comes later.
+    pub fn cycles_at(self, time: Instant) -> u64 {
+        let duration = time.saturating_duration_since(self.time);
+        self.cycles + (duration.as_secs_f64() * self.frequency) as u64
+    }
 }
 
 impl Machine {
@@ -145,6 +169,15 @@ impl Machine {
     pub fn next_frame(&self) -> Instant {
         let last_update = self.last_update.unwrap_or_else(Instant::now);
         last_update + Duration::from_secs_f64((-self.delay).max(0.0) / self.speed)
+    }
+
+    /// Returns the times of the clock cycles of the machine, at its current speed.
+    pub fn timeline(&self) -> Timeline {
+        Timeline {
+            time: self.next_frame(),
+            cycles: self.pc8001.elapsed_cycles(),
+            frequency: CPU_FREQUENCY as f64 * self.speed,
+        }
     }
 
     /// Runs the machine without limiting its speed, until [`Self::TURBO_SLICE`] has passed on the host. It runs for at
@@ -391,6 +424,11 @@ impl Machine {
         }
     }
 
+    /// Returns the MIDI interface of the PC-8801-10, if there is one.
+    pub fn midi(&mut self) -> Option<&mut Midi> {
+        self.pc8001.sound_boards().iter_mut().find_map(SoundBoard::midi)
+    }
+
     /// Returns the link on a serial port, if one is connected.
     pub fn serial_link(&mut self, port: SerialPort) -> Option<&mut Link> {
         match port {
@@ -440,6 +478,26 @@ mod tests {
         let mut pc8001 = Pc8001::new([None; ROM_SOCKETS], &[0; hacchi::pc8001::CHARACTER_ROM_SIZE]);
         pc8001.run_frame();
         Machine::from_pc8001(pc8001, now)
+    }
+
+    /// The time of a clock cycle follows the speed of the machine. What comes after the last one is late by as much.
+    #[test]
+    fn timeline() {
+        let start = Instant::now();
+        let mut machine = machine(start);
+        for speed in [1.0, 2.0] {
+            machine.speed = speed;
+            let timeline = machine.timeline();
+            let cycles = machine.pc8001.elapsed_cycles();
+            let time = timeline.time_of(cycles);
+            assert_eq!(machine.next_frame(), time);
+            let duration = Duration::from_millis(100);
+            let past = timeline.time_of(cycles - CPU_FREQUENCY / 100);
+            assert!((time - past).abs_diff(duration.div_f64(10.0 * speed)).as_micros() < 2);
+            assert_eq!(cycles, timeline.cycles_at(past));
+            let elapsed = timeline.cycles_at(time + duration) - cycles;
+            assert!(elapsed.abs_diff((CPU_FREQUENCY as f64 * speed / 10.0) as u64) < 10);
+        }
     }
 
     /// Returns the duration that the machine has gone through since it was returned by `machine`, in seconds.

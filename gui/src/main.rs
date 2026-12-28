@@ -23,6 +23,7 @@ mod keycaps;
 mod library;
 mod library_window;
 mod machine;
+mod midi;
 mod pcg;
 mod plotter;
 mod printer;
@@ -152,6 +153,8 @@ impl ApplicationHandler<window_manager::Event> for Program {
                 // The machine must not write to its disks anymore once they are saved.
                 app.emulator.is_paused = true;
                 app.emulator.save_changes(true);
+                // The notes of the MIDI devices would last after the end of the program.
+                app.emulator.midi = Default::default();
             });
         }
     }

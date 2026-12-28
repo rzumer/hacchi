@@ -23,6 +23,7 @@ gilrs = { version = "0.11.2", features = ["serde-serialize"] }
 hacchi = { path = "..", features = ["state"] }
 hound = "3.5"
 jiff = "1.1"
+midir = "0.11.2"
 pollster = "1.0"
 rfd = "0.18"
 ron = "0.12"
