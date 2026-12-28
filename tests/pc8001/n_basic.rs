@@ -333,7 +333,7 @@ fn n_basic_sway() {
 /// Presses RETURN to start a cassette command, then runs the machine with a recorder until it switches the motor off,
 /// which is how the command ends. The motor is already on before the first command, as N-BASIC turns it on when it
 /// starts.
-fn run_tape(machine: &mut Pc8001, recorder: &mut Recorder) {
+pub fn run_tape(machine: &mut Pc8001, recorder: &mut Recorder) {
     machine.connect_recorder(std::mem::take(recorder));
     let start = machine.elapsed_cycles();
     let mut was_motor_on = false;
