@@ -180,6 +180,9 @@ impl Machine {
         if let Some(pcg) = self.pc8001.pcg() {
             pcg.speaker().set_sample_rate(sample_rate.into());
         }
+        for board in self.pc8001.sound_boards() {
+            board.speaker().set_sample_rate(sample_rate.into());
+        }
         self.pc8001.recorder_speaker().set_sample_rate(sample_rate.into());
     }
 

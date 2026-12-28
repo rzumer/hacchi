@@ -15,12 +15,13 @@ NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with suppor
 | Printers | PC-8023 and PC-8023A-C, connected to the computer or to the disk unit |
 | Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |
 | Character generator | HAL Laboratory PCG-8100, with 1 or 3 voices, and PCG-8200 |
+| Sound boards | HAL Laboratory GSX-8800, and PC-8801-10 without its MIDI interface |
 | Joystick | Digital joystick for the PORT connector of the PC-8001mkIISR, controlled with a game controller |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
 Disks are read from D88, HFE, IMD and SCP (flux) images, and tapes from T88, CSW and CMT images and WAV recordings. They are saved as SCP and CSW images, and can be exported as D88 and T88 images.
 
-The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards and the PCG-8200 for now, and that of the PC-8001mkIISR only RAM cards. The general-purpose connector of the PC-8001mkII is not yet supported, nor is the keyboard of the PC-8801mkII on the PORT connector of the PC-8001mkIISR.
+The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards, sound boards and the PCG-8200 for now, and that of the PC-8001mkIISR only RAM cards and sound boards. The general-purpose connector of the PC-8001mkII is not yet supported, nor is the keyboard of the PC-8801mkII on the PORT connector of the PC-8001mkIISR.
 
 ## Design
 
@@ -54,6 +55,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `printer` | PC-8023 and PC-8023A-C printers |
 | `psg` | AY-3-8910 sound generator |
 | `serial` | Link that connects a serial port to the host |
+| `sound_board` | GSX-8800 and PC-8801-10 sound boards |
 | `speaker` | Speaker |
 | `tape` | Cassette recorder, and tapes in the T88, CSW, CMT and WAV formats |
 | `usart` | 8251 serial interface |

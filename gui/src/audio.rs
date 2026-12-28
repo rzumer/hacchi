@@ -200,7 +200,7 @@ impl Audio {
 
     /// Plays samples of the speaker of the machine, which tell how much of the time its input was on, from 0 to 1.
     /// Those of a PC-8001mkIISR must be multiplied by [`Self::MK2SR_LEVEL`]. The sounds of a PCG-8100 or a PCG-8200, of
-    /// the printers, of the disk drives and of the tape may be added to them.
+    /// the sound boards, of the printers, of the disk drives and of the tape may be added to them.
     ///
     /// In turbo mode, the sound is shortened to keep up with the machine, without changing its pitch. Otherwise, the
     /// machine has to run at the speed that this returns until the next call, as a factor of its original speed.

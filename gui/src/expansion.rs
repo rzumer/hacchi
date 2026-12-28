@@ -6,6 +6,7 @@ use hacchi::pc8001::{
     Basic, Expansion, Mk2Card, Mk2Configuration, Pc8011ResetMode, RamCard, RamCardJumpers,
     MK2_SLOTS, RAM_CARD_BANKS,
 };
+use hacchi::sound_board::{Model as SoundBoard, Ports};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -96,6 +97,8 @@ pub enum Mk2Slot {
     Pc8012_02,
     Pc8801_02,
     Pcg8200,
+    Gsx8800,
+    Pc8801_10,
 }
 
 /// What can be chosen of a PC-8001mkII.
@@ -112,12 +115,19 @@ impl Mk2Choice {
     /// Returns the configuration of the machine. It has bank 0 of a PC-8012-02 itself, so the cards have the next ones.
     pub fn configuration(self) -> Mk2Configuration {
         let (mut banks, mut numbers) = (1.., 0..);
+        // A GSX-8800 leaves the first ports to another sound board.
+        let has_pc8801_10 = self.slots.contains(&Mk2Slot::Pc8801_10);
+        let mut ports = [Ports::A0, Ports::A4].into_iter().skip(has_pc8801_10.into());
         let cards = self.slots.map(|slot| {
             let card = match slot {
                 Mk2Slot::Empty => return None,
                 Mk2Slot::Pc8012_02 => RamCard::Pc8012_02(RamCardJumpers::bank(banks.next()?)),
                 Mk2Slot::Pc8801_02 => RamCard::Pc8801_02 { number: numbers.next()? },
                 Mk2Slot::Pcg8200 => return Some(Mk2Card::Pcg8200),
+                Mk2Slot::Gsx8800 => {
+                    return Some(Mk2Card::SoundBoard(SoundBoard::Gsx8800(ports.next()?)))
+                }
+                Mk2Slot::Pc8801_10 => return Some(Mk2Card::SoundBoard(SoundBoard::Pc8801_10)),
             };
             Some(Mk2Card::Ram(card))
         });
@@ -205,17 +215,22 @@ mod tests {
         assert_eq!((Some(expected), 3), (expansion(choice), choice.max_pc8012_02()));
     }
 
-    /// A PC-8001mkII has bank 0 itself. Each card has another bank or number than the other.
+    /// A PC-8001mkII has bank 0 itself. Each card has another bank, another number or other ports than the other.
     #[test]
     fn mk2_slots() {
         use Mk2Slot::*;
         let small_card = |bank| Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(bank))));
         let large_card = |number| Some(Mk2Card::Ram(RamCard::Pc8801_02 { number }));
+        let gsx8800 = |ports| Some(Mk2Card::SoundBoard(SoundBoard::Gsx8800(ports)));
+        let pc8801_10 = Some(Mk2Card::SoundBoard(SoundBoard::Pc8801_10));
         for (slots, expected) in [
             ([Pc8012_02, Pc8012_02], [small_card(1), small_card(2)]),
             ([Pc8801_02, Pc8801_02], [large_card(0), large_card(1)]),
             ([Pcg8200, Pc8012_02], [Some(Mk2Card::Pcg8200), small_card(1)]),
             ([Empty, Pc8801_02], [None, large_card(0)]),
+            ([Empty, Gsx8800], [None, gsx8800(Ports::A0)]),
+            ([Gsx8800, Gsx8800], [gsx8800(Ports::A0), gsx8800(Ports::A4)]),
+            ([Gsx8800, Pc8801_10], [gsx8800(Ports::A4), pc8801_10]),
         ] {
             let choice = Mk2Choice { slots, ..Mk2Choice::default() };
             assert_eq!(expected, choice.configuration().cards);
