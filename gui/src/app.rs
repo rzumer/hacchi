@@ -11,6 +11,7 @@ use crate::keycaps::Keycaps;
 use crate::library::{self, Conversion, Item, Kind as ItemKind, Library};
 use crate::library_window::{self, Action, LibraryWindow};
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
+use crate::midi;
 use crate::pcg;
 use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
@@ -285,6 +286,8 @@ pub struct App {
     pending_action: Option<PendingAction>,
     /// Whether the program has to end.
     pub has_quit: bool,
+    /// The MIDI devices of the host, as of when the Settings window was opened.
+    midi_devices: midi::Devices,
     keycaps: Keycaps,
     /// The keyboard of [`SecondaryWindow::KeyboardLayout`].
     layout_keycaps: Keycaps,
@@ -333,6 +336,7 @@ impl App {
             imports: VecDeque::new(),
             pending_action: None,
             has_quit: false,
+            midi_devices: Default::default(),
             keycaps: Keycaps::new(),
             layout_keycaps: Keycaps::new(),
             pending_layout: None,
@@ -619,6 +623,7 @@ impl App {
             self.requested_window = Some(window);
             if window == SecondaryWindow::Settings {
                 self.settings_draft = Some(self.emulator.settings_draft());
+                self.midi_devices = midi::Devices::list();
             }
         }
         if window == SecondaryWindow::Library {
@@ -698,7 +703,7 @@ impl App {
     /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter.
     fn run_machine(&mut self) {
         if self.is_machine_waiting() {
-            self.emulator.machine.iter_mut().for_each(Machine::pause);
+            self.emulator.pause();
             return;
         }
         let mut keys = self.keyboard.next_positions();
@@ -1124,7 +1129,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.heading("Machine");
             ui.add_space(8.0);
-            configure_machine(ui, &mut draft);
+            configure_machine(ui, &mut draft, &self.midi_devices);
             let is_pc8001 = draft.model == settings::Model::Pc8001;
 
             ui.add_space(24.0);
@@ -1916,7 +1921,7 @@ fn show_dialog<T>(
 }
 
 /// Shows the choice of the machine, with what can be chosen of its board.
-fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
+fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft, midi_devices: &midi::Devices) {
     egui::Grid::new("machine").num_columns(2).show(ui, |ui| {
         ui.label("Model");
         ui.horizontal(|ui| {
@@ -1996,6 +2001,18 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
             }
         }
         ui.end_row();
+
+        if draft.has_midi() {
+            let devices = [
+                ("MIDI output", &mut draft.midi.output, &midi_devices.outputs),
+                ("MIDI input", &mut draft.midi.input, &midi_devices.inputs),
+            ];
+            for (name, device, devices) in devices {
+                let label = ui.label(name);
+                show_midi_choice(ui, name, device, devices).labelled_by(label.id);
+                ui.end_row();
+            }
+        }
 
         let is_mk2 = draft.model != settings::Model::Pc8001;
         let rates = &mut draft.peripherals.serial_rates;
@@ -2289,6 +2306,27 @@ fn show_choice<T: Copy + PartialEq>(
     list.response
 }
 
+/// Shows a list to choose a MIDI device from. The chosen one is there even if it is not connected.
+fn show_midi_choice(
+    ui: &mut Ui,
+    id: &str,
+    device: &mut Option<String>,
+    devices: &[String],
+) -> egui::Response {
+    let selected = match device {
+        None => "None".into(),
+        Some(name) if devices.contains(name) => name.clone(),
+        Some(name) => format!("{name} (not connected)"),
+    };
+    let list = egui::ComboBox::from_id_salt(id).selected_text(selected).show_ui(ui, |ui| {
+        ui.selectable_value(device, None, "None");
+        for name in devices {
+            ui.selectable_value(device, Some(name.clone()), name);
+        }
+    });
+    list.response
+}
+
 /// Returns the drives of a model of disk unit (see [`Model`]).
 fn disk_unit_drives(model: Model) -> &'static str {
     match model {
@@ -2337,6 +2375,7 @@ mod tests {
     use crate::expansion::Pc8011Choice;
     use crate::keyboard::Position;
     use crate::roms::tests::{add, image, remove};
+    use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
     use hacchi::pc8001::Mk2SrConfiguration;
@@ -2652,6 +2691,13 @@ mod tests {
         click(window, to);
     }
 
+    /// Chooses a value in the list with the given label.
+    fn choose_in(window: &mut Harness<App>, label: &str, value: &str) {
+        window.get_by_role_and_label(Role::ComboBox, label).click();
+        window.run_steps(5);
+        click(window, value);
+    }
+
     /// The model and the country of the printer are chosen in the settings, and a printer of another configuration
     /// takes the place of the one that was connected.
     #[test]
@@ -2947,12 +2993,11 @@ mod tests {
         let draft = |window: &Harness<App>| window.state().settings_draft.clone().unwrap();
         // Only one of the two slots can have a PCG-8200, or a PC-8801-10.
         for card in ["PC-8801-10 (sound)", "PCG-8200"] {
-            for (slot, is_offered) in [("Slot 1", true), ("Slot 2", false)] {
-                window.get_by_role_and_label(egui::accesskit::Role::ComboBox, slot).click();
-                window.run_steps(5);
-                assert_eq!(is_offered, window.query_by_label(card).is_some());
-                click(&mut window, if is_offered { card } else { "PC-8801-02 (128 KB)" });
-            }
+            choose_in(&mut window, "Slot 1", card);
+            window.get_by_role_and_label(Role::ComboBox, "Slot 2").click();
+            window.run_steps(5);
+            assert!(window.query_by_label(card).is_none());
+            click(&mut window, "PC-8801-02 (128 KB)");
         }
         assert_eq!([Mk2Slot::Pcg8200, Mk2Slot::Pc8801_02], draft(&window).pc8001mk2.slots);
         click(&mut window, "N-BASIC");
@@ -2994,6 +3039,35 @@ mod tests {
         click(&mut window, "OK");
         assert!(window.state().keyboard.has_tab);
         window.get_by_label("Missing ROM images");
+    }
+
+    /// The MIDI devices can only be chosen for a PC-8801-10. The one that was chosen stays if it is not connected.
+    #[test]
+    fn midi_devices() {
+        let mut window = window(&[Kind::N80Basic, Kind::Characters]);
+        let settings = midi::Settings { output: None, input: Some("Keyboard".into()) };
+        window.state_mut().emulator.midi.set_settings(settings);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        let outputs = ["Synthesizer", "Tone generator"].map(String::from).to_vec();
+        window.state_mut().midi_devices = midi::Devices { outputs, inputs: Vec::new() };
+        window.run_steps(5);
+        assert!(window.query_by_label("MIDI output").is_none());
+        choose_in(&mut window, "Slot 2", "PC-8801-10 (sound)");
+        choose_in(&mut window, "MIDI output", "Tone generator");
+        window.get_by_value("Keyboard (not connected)");
+        let draft = window.state().settings_draft.as_ref().unwrap();
+        let expected = midi::Settings {
+            output: Some("Tone generator".into()),
+            input: Some("Keyboard".into()),
+        };
+        assert_eq!(expected, draft.midi);
+        window.get_by_role_and_label(Role::ComboBox, "MIDI input").click();
+        window.run_steps(5);
+        window.get_by_role_and_label(Role::Button, "None").click();
+        window.run_steps(5);
+        assert_eq!(None, window.state().settings_draft.as_ref().unwrap().midi.input);
+        choose_in(&mut window, "Slot 2", "GSX-8800 (sound)");
+        assert!(window.query_by_label("MIDI output").is_none());
     }
 
     /// The machine keeps running while a file dialog is open, but the windows cannot be used. The file is then given to
@@ -3786,7 +3860,7 @@ mod tests {
 
         // Only the items that have all words of the search can be used.
         click(&mut window, "tape 1");
-        window.get_by_role(egui::accesskit::Role::TextInput).focus();
+        window.get_by_role(Role::TextInput).focus();
         window.run_steps(2);
         type_text(&mut window, "1 TAPE");
         assert!(window.query_by_label("other").is_none());
@@ -3843,7 +3917,7 @@ mod tests {
         insert(&mut window, 1);
         click(&mut window, "b");
         // Only this drive has a button. The lamps have the numbers as well.
-        let button = egui::accesskit::Role::Button;
+        let button = Role::Button;
         assert!(window.query_by_role_and_label(button, "1").is_none());
         window.get_by_role_and_label(button, "2").click();
         window.run_steps(5);
@@ -4100,11 +4174,11 @@ mod tests {
         // The field of the address is wide enough for one, and can be typed in.
         window.state_mut().emulator.serial_connections[0].settings.mode = serial::Mode::Listen;
         window.run_steps(2);
-        let address = window.get_by_role(egui::accesskit::Role::TextInput);
+        let address = window.get_by_role(Role::TextInput);
         assert!(address.rect().width() >= 200.0);
         address.click();
         window.run_steps(2);
-        window.get_by_role(egui::accesskit::Role::TextInput).type_text("0");
+        window.get_by_role(Role::TextInput).type_text("0");
         window.run_steps(2);
         assert_eq!("0", window.state().emulator.serial_connections[0].settings.address);
         click(&mut window, "Listen");

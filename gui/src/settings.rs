@@ -1,14 +1,15 @@
 //! The settings, which are saved in a file, and those that the user changes in the Settings window.
 
 use crate::app::SecondaryWindow;
-use crate::expansion::{ExpansionChoice, ExpansionUnit, Mk2Choice};
+use crate::expansion::{ExpansionChoice, ExpansionUnit, Mk2Choice, Mk2Slot};
 use crate::roms::{self, Image, Kind, Owner, Roms};
-use crate::{crt, files, keyboard, serial};
+use crate::{crt, files, keyboard, midi, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
 use gilrs::Button;
-use hacchi::pc8001::{Ieee488Switches, Mk2SrConfiguration, PlotterPort, Ram, SerialRate};
+use hacchi::pc8001::{Ieee488Switches, Mk2Card, Mk2SrConfiguration, PlotterPort, Ram, SerialRate};
 use hacchi::pcg::Voices;
+use hacchi::sound_board::Model as SoundBoard;
 use hacchi::{disk_unit, pc8001, plotter, printer};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -82,6 +83,8 @@ pub struct Settings {
     /// is about as loud as the speaker of a PC-8001mkII at 100%.
     pub sound_board_volume: u8,
     pub peripherals: Peripherals,
+    /// The MIDI devices that a PC-8801-10 is connected to.
+    pub midi: midi::Settings,
     /// The number of voices of the PCG-8100, if one is connected, and whether the switch on its front is on.
     pub pcg: Option<Voices>,
     pub is_pcg_switch_on: bool,
@@ -146,6 +149,7 @@ impl Default for Settings {
             pcg_volume: 50,
             sound_board_volume: 50,
             peripherals: Peripherals::default(),
+            midi: Default::default(),
             pcg: None,
             is_pcg_switch_on: false,
             model: Model::default(),
@@ -217,12 +221,24 @@ pub struct SettingsDraft {
     pub expansion: ExpansionChoice,
     pub pcg: Option<Voices>,
     pub peripherals: Peripherals,
+    pub midi: midi::Settings,
 }
 
 impl SettingsDraft {
     /// Returns the disk unit, if it is connected.
     pub fn disk_unit(&self) -> Option<disk_unit::Model> {
         self.peripherals.disk_unit(self.model, self.expansion.unit)
+    }
+
+    /// Returns whether a slot has a PC-8801-10, whose MIDI interface can be connected to devices.
+    pub fn has_midi(&self) -> bool {
+        match self.model {
+            Model::Pc8001 => false,
+            Model::Pc8001Mk2 => self.pc8001mk2.slots.contains(&Mk2Slot::Pc8801_10),
+            Model::Pc8001Mk2Sr => {
+                self.pc8001mk2sr.card == Some(Mk2Card::SoundBoard(SoundBoard::Pc8801_10))
+            }
+        }
     }
 
     /// Returns the ROMs that the machine can have, along with those of its expansion unit and of its disk unit.
