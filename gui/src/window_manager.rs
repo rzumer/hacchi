@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wgpu::Backend;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::PhysicalPosition;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
@@ -82,6 +82,7 @@ impl AppWindow {
         let id = kind.map_or(ViewportId::ROOT, SecondaryWindow::id);
         #[cfg(windows)]
         {
+            use winit::dpi::PhysicalSize;
             use winit::platform::windows::{IconExtWindows, WindowExtWindows};
             use winit::window::Icon;
             let icon = |size| Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok();
@@ -334,16 +335,11 @@ impl WindowManager {
                         Some(surface) => surface.resize(width, height),
                         None => painter.on_window_resized(window.id, width, height),
                     }
-                    match window.kind {
-                        Some(kind) => {
-                            let scale = egui_winit::pixels_per_point(
-                                &self.graphics.context,
-                                &window.window,
-                            );
-                            let size = Vec2::new(size.width as f32, size.height as f32) / scale;
-                            self.app.call(move |app| app.window_sizes.insert(kind, size));
-                        }
-                        None => extend_full_screen(&window.window, size),
+                    if let Some(kind) = window.kind {
+                        let scale =
+                            egui_winit::pixels_per_point(&self.graphics.context, &window.window);
+                        let size = Vec2::new(size.width as f32, size.height as f32) / scale;
+                        self.app.call(move |app| app.window_sizes.insert(kind, size));
                     }
                     // Windows flickers if it has to stretch the previous frame to the new size.
                     is_urgent = cfg!(windows);
@@ -664,17 +660,6 @@ fn create_painter(
         ..Default::default()
     };
     pollster::block_on(Painter::new(context.clone(), configuration, false, Default::default()))
-}
-
-/// Makes the main window a pixel taller than the monitor when it becomes as large as it in full screen.
-///
-/// Windows displays a window that covers a monitor exactly without composing it with the rest of the desktop, and some
-/// monitors go black for about a second when this begins.
-fn extend_full_screen(window: &Window, size: PhysicalSize<u32>) {
-    let monitor = window.fullscreen().and_then(|_| window.current_monitor());
-    if cfg!(windows) && monitor.is_some_and(|monitor| monitor.size() == size) {
-        let _ = window.request_inner_size(PhysicalSize::new(size.width, size.height + 1));
-    }
 }
 
 /// Runs the timers that are due. Windows only does so once no window has to be drawn, which never happens while the
