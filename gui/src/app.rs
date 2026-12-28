@@ -3,7 +3,7 @@
 use crate::audio::Audio;
 use crate::controllers::Controllers;
 use crate::emulator::{Emulator, Medium, DISK_UNIT_MISSING, SNAPSHOT_EXTENSION, STATE_EXTENSION};
-use crate::expansion::{ExpansionUnit, RamCardChoice};
+use crate::expansion::{ExpansionUnit, Mk2Slot, RamCardChoice};
 use crate::files;
 use crate::graphics;
 use crate::keyboard::{HostKeyboard, Input};
@@ -29,8 +29,8 @@ use hacchi::disk::Disk;
 use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    Basic, Mk2SrBasic, Pc8011ResetMode, Ram, RamCard, RamCardJumpers, SerialRate, MK2_SLOTS,
-    PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
+    Basic, Mk2SrBasic, Pc8011ResetMode, Ram, RamCard, RamCardJumpers, SerialRate, PC8012_SLOTS,
+    PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::{Check, Mode, MAX_LOAD_LEVEL};
@@ -1868,6 +1868,23 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
                     ui.radio_value(basic, Basic::N80, "N80-BASIC");
                     ui.radio_value(basic, Basic::N, "N-BASIC");
                 });
+                let slots = &mut draft.pc8001mk2.slots;
+                for index in [0, 1] {
+                    ui.end_row();
+                    let name = format!("Slot {}", index + 1);
+                    let label = ui.label(&name);
+                    let mut cards = vec![
+                        (Mk2Slot::Empty, "None"),
+                        (Mk2Slot::Pc8012_02, "PC-8012-02 (32 KB)"),
+                        (Mk2Slot::Pc8801_02, "PC-8801-02 (128 KB)"),
+                        (Mk2Slot::Pcg8200, "PCG-8200"),
+                    ];
+                    // Two of them would have the same ports.
+                    if slots[1 - index] == Mk2Slot::Pcg8200 {
+                        cards.pop();
+                    }
+                    show_choice(ui, &name, &mut slots[index], &cards).labelled_by(label.id);
+                }
             }
             settings::Model::Pc8001Mk2Sr => {
                 ui.label("Starts with");
@@ -1909,11 +1926,7 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
     match draft.model {
         settings::Model::Pc8001 => {}
         settings::Model::Pc8001Mk2 => {
-            let mk2 = &mut draft.pc8001mk2;
-            ui.checkbox(&mut mk2.has_memory_wait, "Memory wait");
-            configure_ram_cards(ui, &mut mk2.ram_cards, 0, MK2_SLOTS - usize::from(mk2.has_pcg));
-            let has_free_slot = mk2.ram_cards.pc8012_02 + mk2.ram_cards.pc8801_02 < MK2_SLOTS;
-            ui.add_enabled(has_free_slot, egui::Checkbox::new(&mut mk2.has_pcg, "PCG-8200"));
+            ui.checkbox(&mut draft.pc8001mk2.has_memory_wait, "Memory wait");
         }
         settings::Model::Pc8001Mk2Sr => {
             ui.checkbox(&mut draft.pc8001mk2sr.has_memory_wait, "Memory wait");
@@ -2821,16 +2834,14 @@ mod tests {
         assert!(labels.iter().all(|label| window.query_by_label(label).is_none()));
         window.get_by_label("N80-BASIC ROM");
         window.get_by_label("Memory wait");
-        window.get_by_label("PC-8801-02 RAM cards");
-        // A PCG-8200 needs one of the two slots, which RAM cards can both take.
         let draft = |window: &Harness<App>| window.state().settings_draft.clone().unwrap();
-        for (ram_cards, has_pcg) in [(2, false), (1, true)] {
-            let mk2 = &mut window.state_mut().settings_draft.as_mut().unwrap().pc8001mk2;
-            mk2.ram_cards.pc8801_02 = ram_cards;
-            window.run_steps(5);
-            click(&mut window, "PCG-8200");
-            assert_eq!(has_pcg, draft(&window).pc8001mk2.has_pcg);
-        }
+        // Only one of the two slots can have a PCG-8200.
+        choose(&mut window, "None", "PCG-8200");
+        window.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Slot 2").click();
+        window.run_steps(5);
+        assert!(window.query_by_label("PCG-8200").is_none());
+        click(&mut window, "PC-8801-02 (128 KB)");
+        assert_eq!([Mk2Slot::Pcg8200, Mk2Slot::Pc8801_02], draft(&window).pc8001mk2.slots);
         click(&mut window, "N-BASIC");
         window.get_by_value("300 baud").click();
         window.run_steps(5);
@@ -2851,7 +2862,7 @@ mod tests {
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
         click(&mut window, "PC-8001mkIISR");
-        let absent = [&labels[..], &["PC-8801-02 RAM cards", "PCG-8200"]].concat();
+        let absent = [&labels[..], &["PC-8801-02 RAM cards", "Slot 1"]].concat();
         assert!(absent.iter().all(|label| window.query_by_label(label).is_none()));
         for label in ["N80SR-BASIC ROM", "N80-BASIC ROM", "Character generator ROM", "Kanji ROM"] {
             window.get_by_label(label);

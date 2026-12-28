@@ -836,7 +836,7 @@ impl Emulator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expansion::{ExpansionUnit, RamCardChoice};
+    use crate::expansion::{ExpansionUnit, Mk2Slot, RamCardChoice};
     use crate::library::tests::add_tape;
     use crate::machine::PrinterSwitch;
     use crate::roms::tests::{image, remove};
@@ -1032,9 +1032,11 @@ mod tests {
         assert!(emulator.disk_unit().is_some() && emulator.configuration().pcg().is_none());
 
         let mut draft = emulator.settings_draft();
-        let ram_cards = RamCardChoice { pc8012_02: 0, pc8801_02: 1 };
-        draft.pc8001mk2 =
-            Mk2Choice { basic: Basic::N, has_memory_wait: true, ram_cards, has_pcg: true };
+        draft.pc8001mk2 = Mk2Choice {
+            basic: Basic::N,
+            has_memory_wait: true,
+            slots: [Mk2Slot::Pcg8200, Mk2Slot::Pc8801_02],
+        };
         draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud9600;
         emulator.apply_settings(&draft);
         let settings = emulator.settings();

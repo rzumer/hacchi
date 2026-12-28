@@ -56,7 +56,7 @@ pub struct Pc8011Choice {
     pub reset_mode: Pc8011ResetMode,
 }
 
-/// The numbers of RAM cards in the slots of an expansion unit or of a PC-8001mkII.
+/// The numbers of RAM cards in the slots of an expansion unit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RamCardChoice {
@@ -88,6 +88,16 @@ impl RamCardChoice {
     }
 }
 
+/// What a slot of a PC-8001mkII can have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Mk2Slot {
+    #[default]
+    Empty,
+    Pc8012_02,
+    Pc8801_02,
+    Pcg8200,
+}
+
 /// What can be chosen of a PC-8001mkII.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
@@ -95,22 +105,24 @@ pub struct Mk2Choice {
     /// The BASIC that the machine starts with.
     pub basic: Basic,
     pub has_memory_wait: bool,
-    /// The cards in the slots.
-    pub ram_cards: RamCardChoice,
-    pub has_pcg: bool,
+    pub slots: [Mk2Slot; MK2_SLOTS],
 }
 
 impl Mk2Choice {
-    /// Returns the configuration of the machine, which has bank 0 of a PC-8012-02 itself.
+    /// Returns the configuration of the machine. It has bank 0 of a PC-8012-02 itself, so the cards have the next ones.
     pub fn configuration(self) -> Mk2Configuration {
-        let ram_cards: [_; MK2_SLOTS] = self.ram_cards.cards(1, 0);
-        let ram_cards = ram_cards.into_iter().flatten().map(Mk2Card::Ram);
-        let mut cards = self.has_pcg.then_some(Mk2Card::Pcg8200).into_iter().chain(ram_cards);
-        Mk2Configuration {
-            basic: self.basic,
-            has_memory_wait: self.has_memory_wait,
-            cards: std::array::from_fn(|_| cards.next()),
-        }
+        let (mut banks, mut numbers) = (1.., 0..);
+        let cards = self.slots.map(|slot| {
+            let card = match slot {
+                Mk2Slot::Empty => return None,
+                Mk2Slot::Pc8012_02 => RamCard::Pc8012_02(RamCardJumpers::bank(banks.next()?)),
+                Mk2Slot::Pc8801_02 => RamCard::Pc8801_02 { number: numbers.next()? },
+                Mk2Slot::Pcg8200 => return Some(Mk2Card::Pcg8200),
+            };
+            Some(Mk2Card::Ram(card))
+        });
+        let (basic, has_memory_wait) = (self.basic, self.has_memory_wait);
+        Mk2Configuration { basic, has_memory_wait, cards }
     }
 }
 
@@ -193,16 +205,21 @@ mod tests {
         assert_eq!((Some(expected), 3), (expansion(choice), choice.max_pc8012_02()));
     }
 
-    /// A PC-8001mkII has bank 0 itself. A PCG-8200 takes one of its slots.
+    /// A PC-8001mkII has bank 0 itself. Each card has another bank or number than the other.
     #[test]
-    fn mk2_cards() {
+    fn mk2_slots() {
+        use Mk2Slot::*;
         let small_card = |bank| Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(bank))));
-        let cards = |pc8012_02, has_pcg| {
-            let ram_cards = RamCardChoice { pc8012_02, pc8801_02: 0 };
-            Mk2Choice { ram_cards, has_pcg, ..Mk2Choice::default() }.configuration().cards
-        };
-        assert_eq!([small_card(1), small_card(2)], cards(2, false));
-        assert_eq!([Some(Mk2Card::Pcg8200), small_card(1)], cards(1, true));
+        let large_card = |number| Some(Mk2Card::Ram(RamCard::Pc8801_02 { number }));
+        for (slots, expected) in [
+            ([Pc8012_02, Pc8012_02], [small_card(1), small_card(2)]),
+            ([Pc8801_02, Pc8801_02], [large_card(0), large_card(1)]),
+            ([Pcg8200, Pc8012_02], [Some(Mk2Card::Pcg8200), small_card(1)]),
+            ([Empty, Pc8801_02], [None, large_card(0)]),
+        ] {
+            let choice = Mk2Choice { slots, ..Mk2Choice::default() };
+            assert_eq!(expected, choice.configuration().cards);
+        }
     }
 
     /// A PC-8011 has up to two PC-8006, and only starts with its PROMs if they have an image.
