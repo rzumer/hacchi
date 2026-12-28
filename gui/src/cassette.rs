@@ -14,8 +14,12 @@ pub struct Cassette {
     /// the tape is blank, and once something is recorded on it.
     checks: Vec<Check>,
     circuit: InputCircuit,
-    /// The tape in the library, unless the recorder is empty.
+    /// The tape in the library, if it is there.
     pub item: Option<Item>,
+    /// The name of a tape from a saved state, which is only added to the library if the user asks for it, and the label
+    /// of the tape whose place it has taken.
+    state_name: Option<String>,
+    pub last_label: Option<String>,
     /// Whether the tape is protected from writes, so that nothing can be recorded on it.
     pub is_write_protected: bool,
     autosave: Autosave,
@@ -29,6 +33,8 @@ impl Default for Cassette {
             checks: Vec::new(),
             circuit: InputCircuit::PC8001,
             item: None,
+            state_name: None,
+            last_label: None,
             is_write_protected: false,
             autosave: Autosave::default(),
         }
@@ -56,15 +62,70 @@ impl Cassette {
             circuit,
             item: Some(item.clone()),
             is_write_protected: library.is_write_protected(item),
-            autosave: Autosave::default(),
+            ..Self::default()
         };
         Ok(())
     }
 
-    /// Returns whether the protection of the tape from writes can be changed, which is the case once what was recorded
-    /// is saved.
+    /// Takes the recorder of a saved state, if it had a tape. If this is the one that is already here, only its
+    /// position changes. The library can have a newer version of any other tape, which therefore only changes here
+    /// until the user saves it.
+    pub fn restore(&mut self, recorder: Option<Recorder>, state_name: String) {
+        let Some(mut recorder) = recorder else { return self.eject() };
+        recorder.clear_modified();
+        if !self.has_tape() || recorder.tape() != self.recorder.tape() {
+            *self = Self {
+                circuit: self.circuit,
+                state_name: Some(state_name),
+                last_label: self.saved_label(),
+                ..Self::default()
+            };
+        }
+        self.recorder = recorder;
+    }
+
+    /// Returns whether there is a tape in the recorder.
+    pub fn has_tape(&self) -> bool {
+        self.item.is_some() || self.is_from_state()
+    }
+
+    /// Returns whether the tape comes from a saved state, and is not in the library.
+    pub fn is_from_state(&self) -> bool {
+        self.state_name.is_some()
+    }
+
+    /// Returns the label of the tape to insert at the next launch, which is the last one in the library.
+    pub fn saved_label(&self) -> Option<String> {
+        self.item.as_ref().map(|item| item.label.clone()).or(self.last_label.clone())
+    }
+
+    /// Saves a tape from a saved state as an item of the library.
+    pub fn save_as(&mut self, item: Item, library: &Library) -> Result<(), String> {
+        if library.is_write_protected(&item) {
+            return Err(format!("{} is protected from writes.", item.label));
+        }
+        library.tape_writer(&item, self.recorder.tape())()?;
+        if self.is_write_protected {
+            library.set_write_protected(&item, true)?;
+        }
+        self.recorder.clear_modified();
+        (self.item, self.state_name) = (Some(item), None);
+        Ok(())
+    }
+
+    /// Takes note that the user has saved a state with the given tape, which has the changes to one that is not in the
+    /// library.
+    pub fn set_saved_in_state(&mut self, tape: Option<&Tape>) {
+        if self.is_from_state() && Some(&self.recorder.tape()) == tape {
+            self.recorder.clear_modified();
+        }
+    }
+
+    /// Returns whether the protection of the tape from writes can be changed. For a tape of the library, this is the
+    /// case once what was recorded is saved.
     pub fn is_protection_adjustable(&self) -> bool {
-        self.item.is_some() && !self.has_changes() && self.recorder.mode() != Mode::Record
+        let is_saved = self.item.is_some() && !self.has_changes();
+        (is_saved || self.is_from_state()) && self.recorder.mode() != Mode::Record
     }
 
     /// Protects the tape from writes, or removes the protection.
@@ -75,8 +136,8 @@ impl Cassette {
     ) -> Result<(), String> {
         if let Some(item) = &self.item {
             library.set_write_protected(item, is_protected)?;
-            self.is_write_protected = is_protected;
         }
+        self.is_write_protected = is_protected;
         Ok(())
     }
 
@@ -115,7 +176,8 @@ impl Cassette {
         Ok(())
     }
 
-    /// Saves what was recorded on the tape once recording has paused, or at once if `is_urgent`.
+    /// Saves what was recorded on the tape once recording has paused, or at once if `is_urgent`. Changes to a tape from
+    /// a saved state are kept in the recorder.
     pub fn save_changes(&mut self, library: &Library, is_urgent: bool) -> Result<(), String> {
         let Some(item) = &self.item else { return Ok(()) };
         let is_modified = self.recorder.is_modified();
@@ -138,7 +200,8 @@ impl Cassette {
 
     /// Returns the name of the tape.
     pub fn name(&self) -> &str {
-        self.item.as_ref().map_or("No tape", |item| &item.label)
+        let label = self.item.as_ref().map(|item| &item.label);
+        label.or(self.state_name.as_ref()).map_or("No tape", String::as_str)
     }
 
     /// Returns the position of the tape and its duration, in seconds.

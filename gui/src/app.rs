@@ -432,24 +432,32 @@ impl App {
         }
         // A state comes with its own disks, and another model can be without the disk unit.
         let has_state = states.iter().any(|path| files::has_extension(path, STATE_EXTENSION));
-        let has_other_disks = has_state || !images.is_empty();
-        let is_removed = |medium| matches!(medium, Medium::Disk(_) if has_other_disks);
-        self.remove_media(is_removed, move |app| {
-            if !images.is_empty() || app.emulator.machine.is_none() {
-                app.emulator.import_roms(&images);
-            }
-            if let Some(state) = states.last() {
-                let settings = app.emulator.settings_draft();
-                app.emulator.load(state);
-                // The Settings window would otherwise undo what the state has changed.
-                if app.settings_draft.is_some() && app.emulator.settings_draft() != settings {
-                    app.settings_draft = Some(app.emulator.settings_draft());
+        let mut removed: Vec<_> = has_state.then_some(Medium::Tape).into_iter().collect();
+        if has_state || !images.is_empty() {
+            removed.extend((0..MAX_DRIVES).map(Medium::Disk));
+        }
+        // The user is not asked about those of the last state, which go away along with the rest of it.
+        removed.retain(|medium| !images.is_empty() || !self.emulator.is_from_state(*medium));
+        self.remove_media(
+            |medium| removed.contains(&medium),
+            move |app| {
+                if !images.is_empty() || app.emulator.machine.is_none() {
+                    app.emulator.import_roms(&images);
                 }
-            }
-            app.update_keycaps();
-        });
+                if let Some(state) = states.last() {
+                    let settings = app.emulator.settings_draft();
+                    app.emulator.load(state);
+                    // The Settings window would otherwise undo what the state has changed.
+                    if app.settings_draft.is_some() && app.emulator.settings_draft() != settings {
+                        app.settings_draft = Some(app.emulator.settings_draft());
+                    }
+                }
+                app.update_keycaps();
+            },
+        );
         if !media.is_empty() {
-            self.emulator.refresh_library();
+            // The user can have changed the folder of the library.
+            self.emulator.library.refresh();
             let destination = match window {
                 Some(SecondaryWindow::Library) => {
                     self.library_window.first_drive().map(Destination::Drive)
@@ -613,7 +621,8 @@ impl App {
             }
         }
         if window == SecondaryWindow::Library {
-            self.emulator.refresh_library();
+            // The user can have changed the folder of the library.
+            self.emulator.library.refresh();
         }
     }
 
@@ -641,7 +650,7 @@ impl App {
             SecondaryWindow::Printer(_) => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
             // The window has about the proportions of a sheet of A3 under the buttons.
             SecondaryWindow::Plotter => (vec2(660.0, 510.0), vec2(300.0, 250.0)),
-            SecondaryWindow::CassetteRecorder => (vec2(360.0, 135.0), vec2(360.0, 135.0)),
+            SecondaryWindow::CassetteRecorder => (vec2(420.0, 135.0), vec2(420.0, 135.0)),
             SecondaryWindow::DiskUnit => {
                 let drives = self.emulator.disk_unit().map_or(1, |unit| unit.drive_count());
                 let size = vec2(420.0, 75.0 * drives as f32);
@@ -804,11 +813,15 @@ impl App {
                         let dialog = dialog.add_filter("State", &[STATE_EXTENSION]);
                         let request = FileRequest::Save(dialog.set_file_name("machine.state"));
                         // The machine keeps running while the user chooses the file, so its state is taken now.
-                        if let Some(machine) = &mut self.emulator.machine {
-                            let state = machine.pc8001.save_state();
-                            self.file_dialog = Some(FileDialog::new(request, move |app, path| {
-                                app.emulator.errors.extend(files::write(&path, &state).err());
-                            }));
+                        if let Some((state, media)) = self.emulator.save_state() {
+                            self.file_dialog =
+                                Some(FileDialog::new(
+                                    request,
+                                    move |app, path| match files::write(&path, &state) {
+                                        Ok(()) => app.emulator.set_saved_in_state(&media),
+                                        Err(error) => app.emulator.errors.push(error),
+                                    },
+                                ));
                         }
                     }
                     if ui.button("Load state…").clicked() {
@@ -1372,9 +1385,11 @@ impl App {
     /// Shows the cassette recorder: its tape, its buttons and its counter.
     fn show_cassette_recorder(&mut self, ui: &mut Ui) {
         let cassette = &self.emulator.cassette;
+        let label = cassette.name().to_string();
         let modified = if cassette.has_changes() { " *" } else { "" };
-        let name = egui::RichText::new(format!("{}{modified}", cassette.name())).strong();
-        let has_tape = cassette.item.is_some();
+        let name = egui::RichText::new(format!("{label}{modified}")).strong();
+        let is_from_state = cassette.is_from_state();
+        let has_tape = cassette.has_tape();
         // The tape is only played or recorded while the machine lets the motor run. The N-BASIC of the PC-8001 does so
         // from the start until its first cassette command ends, and then during each command. The BASICs of the
         // PC-8001mkII leave the motor off when they start.
@@ -1383,7 +1398,7 @@ impl App {
         let show_motor = |ui: &mut Ui| ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
         let sides = egui::Sides::new().shrink_left().truncate();
         sides.show(ui, |ui| ui.label(name), show_motor);
-        ui.horizontal(|ui| {
+        let show_buttons = |ui: &mut Ui| {
             if ui.button("Insert…").clicked() {
                 self.open_library(ui.ctx(), Medium::Tape);
             }
@@ -1401,7 +1416,11 @@ impl App {
                     self.emulator.errors.extend(result.err());
                 }
             });
-        });
+        };
+        let show_saving = |ui: &mut Ui| is_from_state && ui.button("Save to library…").clicked();
+        if egui::Sides::new().show(ui, show_buttons, show_saving).1 {
+            self.open_library_for_saving(ui.ctx(), Medium::Tape, label);
+        }
         ui.separator();
 
         let emulator = &mut self.emulator;
@@ -1524,7 +1543,8 @@ impl App {
             let Some(drive_state) = unit.and_then(|unit| unit.drive(drive)) else { return };
             let image = &emulator.disk_images[drive];
             let modified = if image.has_changes(drive_state) { " *" } else { "" };
-            let name = format!("{}{modified}", image.name(drive_state));
+            let label = image.name(drive_state).to_string();
+            let name = format!("{label}{modified}");
             let has_disk = drive_state.disk().is_some();
             let mut is_protected = drive_state.is_write_protected();
             let is_motor_on = drive_state.is_motor_on();
@@ -1537,7 +1557,10 @@ impl App {
             let show_motor =
                 |ui: &mut Ui| ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
             egui::Sides::new().shrink_left().truncate().show(ui, show_disk, show_motor);
-            ui.horizontal(|ui| {
+            let is_from_state = self.emulator.is_from_state(Medium::Disk(drive));
+            let show_saving =
+                |ui: &mut Ui| is_from_state && ui.button("Save to library…").clicked();
+            let show_buttons = |ui: &mut Ui| {
                 if ui.button("Insert…").clicked() {
                     self.open_library(ui.ctx(), Medium::Disk(drive));
                 }
@@ -1550,7 +1573,10 @@ impl App {
                         self.emulator.set_write_protected(drive, is_protected);
                     }
                 });
-            });
+            };
+            if egui::Sides::new().show(ui, show_buttons, show_saving).1 {
+                self.open_library_for_saving(ui.ctx(), Medium::Disk(drive), label);
+            }
         }
     }
 
@@ -1564,11 +1590,22 @@ impl App {
         self.open_window(ctx, SecondaryWindow::Library);
     }
 
+    /// Opens the library for the user to choose the label with which the tape or a disk is saved.
+    fn open_library_for_saving(&mut self, ctx: &Context, medium: Medium, label: String) {
+        self.library_window = LibraryWindow::for_saving(medium, label);
+        self.open_window(ctx, SecondaryWindow::Library);
+    }
+
     /// Shows the library, and does what the user asks for in its window.
     fn show_library(&mut self, ui: &mut Ui) {
         let drives = self.emulator.disk_unit().map_or(0, |unit| unit.drive_count());
         let import = self.imports.front().filter(|import| !import.has_question());
         let progress = import.map(|import| (import.count - import.files.len(), import.count));
+        // What is saved can have been taken out in the meantime.
+        let saved_medium = self.library_window.saved_medium();
+        if saved_medium.is_some_and(|medium| !self.emulator.is_from_state(medium)) {
+            self.library_window = LibraryWindow::default();
+        }
         let (window, emulator) = (&mut self.library_window, &self.emulator);
         let kind = window.kind;
         let place = |label: &str| emulator.find_medium(&Item { kind, label: label.into() });
@@ -1617,6 +1654,15 @@ impl App {
             Action::Duplicate(_) => {}
             Action::Export(item) => self.export_item(item),
             Action::Delete(item) => self.emulator.delete_item(&item),
+            Action::Save(medium, label, can_replace) => {
+                let library = &self.emulator.library;
+                let known = library.item(medium.kind(), label.trim()).filter(|_| !can_replace);
+                if let Some(item) = known {
+                    self.library_window.confirm_replacement(&item);
+                } else if self.emulator.save_to_library(medium, &label) {
+                    self.close_window(SecondaryWindow::Library);
+                }
+            }
         }
     }
 
@@ -3833,6 +3879,80 @@ mod tests {
         window.state_mut().open_files(files, Some(SecondaryWindow::DiskUnit));
         open_files(&mut window, [file("h.d88")], Some(SecondaryWindow::DiskUnit));
         assert_eq!(both(["g", "h"]), names(&window));
+    }
+
+    /// A disk or a tape from a state is saved in the library with a label that the user chooses. It only takes the
+    /// place of another one once the user confirms this.
+    #[test]
+    fn state_disks() {
+        use hacchi::disk::Disk;
+
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
+        connect_disk_unit(&mut window);
+        let emulator = &mut window.state_mut().emulator;
+        let disk = emulator.library.add_disk("game", &Disk::unformatted(80)).unwrap();
+        emulator.insert_disk(0, &disk);
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("monday.state");
+        std::fs::write(&state, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
+        emulator.eject_disk(0);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::DiskUnit);
+        window.run_steps(5);
+        assert!(window.query_by_label("Save to library…").is_none());
+
+        for (label, item) in [("game", "game"), ("copy", "copy")] {
+            open_files(&mut window, [state.clone()], None);
+            window.get_by_label("monday (disk 1)");
+            click(&mut window, "Save to library…");
+            // The list gives the labels of the other disks, and the field has the keyboard.
+            assert!(window.query_by_label("Import…").is_none());
+            click(&mut window, "game");
+            assert!(window.query_by_label_contains("Insert in drive").is_none());
+            window.event(Event::Text(label.into()));
+            window.run_steps(5);
+            click(&mut window, "Save");
+            if label == "game" {
+                window.get_by_label("Replace game?");
+                click(&mut window, "Cancel");
+                window.key_press(Key::Enter);
+                window.run_steps(5);
+                click(&mut window, "Replace");
+            }
+            assert!(!window.state().open_windows.contains(&SecondaryWindow::Library));
+            assert!(window.query_by_label("Save to library…").is_none());
+            let image = &window.state().emulator.disk_images[0];
+            assert_eq!(item, image.item.as_ref().unwrap().label);
+            window.state_mut().emulator.eject_disk(0);
+        }
+        let library = &window.state().emulator.library;
+        assert_eq!(["copy", "game"], *library.labels(ItemKind::Disk));
+
+        // The recorder has the same button for a tape.
+        let emulator = &mut window.state_mut().emulator;
+        let tape = Tape::from_intervals(vec![1000; 100]);
+        let tape = emulator.library.add_tape("tape", &tape).unwrap();
+        emulator.insert_tape(&tape);
+        let tape_state = directory.path().join("tape.state");
+        std::fs::write(&tape_state, emulator.save_state().unwrap().0).unwrap();
+        emulator.cassette.eject();
+        window.state_mut().close_window(SecondaryWindow::DiskUnit);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::CassetteRecorder);
+        open_files(&mut window, [tape_state], None);
+        click(&mut window, "Save to library…");
+        window.get_by_label("Save the tape as");
+        window.key_press(Key::Enter);
+        window.run_steps(5);
+        let library = &window.state().emulator.library;
+        assert_eq!(["tape", "tape (tape)"], *library.labels(ItemKind::Tape));
+        assert!(window.query_by_label("Save to library…").is_none());
+
+        // The library does not wait for a disk that is no longer there.
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::DiskUnit);
+        open_files(&mut window, [state], None);
+        click(&mut window, "Save to library…");
+        window.state_mut().emulator.eject_disk(0);
+        window.run_steps(5);
+        window.get_by_label("Import…");
     }
 
     /// A disk or a tape whose changes cannot be saved stays until the user accepts to discard them. The program does

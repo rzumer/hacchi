@@ -4,6 +4,7 @@ use crate::emulator::Medium;
 use crate::library::{Item, Kind};
 use egui::accesskit::Role;
 use egui::text::CCursorRange;
+use egui::text_edit::TextEditOutput;
 use egui::{
     pos2, vec2, Button, Frame, Key, Panel, Rect, Response, ScrollArea, Sense, Sides, StrokeKind,
     TextEdit, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo,
@@ -30,6 +31,9 @@ pub enum Action {
     Duplicate(Item),
     Export(Item),
     Delete(Item),
+    /// To save the tape in the recorder or the disk in a drive with a label, and whether it can replace the item that
+    /// has this label.
+    Save(Medium, String, bool),
 }
 
 /// What the user is doing with the selected item.
@@ -38,6 +42,8 @@ enum Edit {
     Label(String, bool),
     /// Deciding whether to delete it.
     Deletion,
+    /// Deciding whether what is saved replaces it.
+    Replacement,
 }
 
 /// The state of the window.
@@ -47,6 +53,8 @@ pub struct LibraryWindow {
     pub kind: Kind,
     /// The drive or the recorder that the window was opened for, if any. Items are only inserted there.
     pub target: Option<Medium>,
+    /// The tape or the disk that is saved, if the window was opened for this, and the label that it gets.
+    saved: Option<(Medium, String)>,
     /// The words that the labels of the listed items have.
     filter: String,
     /// The label of the selected item, and whether the list has yet to scroll to it.
@@ -60,12 +68,29 @@ impl LibraryWindow {
     /// selected.
     pub fn for_medium(target: Medium, inserted: Option<&Item>) -> Self {
         Self {
-            kind: if target == Medium::Tape { Kind::Tape } else { Kind::Disk },
+            kind: target.kind(),
             target: Some(target),
             selected: inserted.map(|item| item.label.clone()),
             is_scrolling: true,
             ..Self::default()
         }
+    }
+
+    /// Returns the window in which the user chooses the label with which the tape or a disk is saved. This can be that
+    /// of an item that it replaces.
+    pub fn for_saving(medium: Medium, label: String) -> Self {
+        Self { kind: medium.kind(), saved: Some((medium, label)), ..Self::default() }
+    }
+
+    /// Returns what is saved, if the window was opened for this.
+    pub fn saved_medium(&self) -> Option<Medium> {
+        self.saved.as_ref().map(|(medium, _)| *medium)
+    }
+
+    /// Asks the user whether what is saved replaces an item.
+    pub fn confirm_replacement(&mut self, item: &Item) {
+        self.select(item);
+        self.edit = Some(Edit::Replacement);
     }
 
     /// Returns the drive from which on imported disks are inserted, if the window was opened to insert something.
@@ -99,9 +124,10 @@ impl LibraryWindow {
         self.edit = self.selected.clone().map(|label| Edit::Label(label, false));
     }
 
-    /// Returns whether the user is changing the label of the selected item, or deciding whether to delete it.
+    /// Returns whether the user is changing the label of the selected item, deciding whether to delete it, or saving
+    /// something.
     pub fn is_editing(&self) -> bool {
-        self.edit.is_some()
+        self.edit.is_some() || self.saved.is_some()
     }
 
     /// Returns whether a label has all words of the search.
@@ -127,25 +153,27 @@ impl LibraryWindow {
         let has_keys = !has_dialog && ui.memory(|memory| memory.focused().is_none());
         let mut action = None;
         ui.horizontal(|ui| {
-            for (kind, name) in [(Kind::Disk, "Disks"), (Kind::Tape, "Tapes")] {
-                if ui.selectable_label(self.kind == kind, name).clicked() {
-                    self.list(kind);
-                }
-            }
-            ui.separator();
-            if ui.button("Import…").clicked() {
-                action = Some(Action::Import);
-            }
-            if self.kind == Kind::Tape {
-                ui.menu_button("New tape", |ui| {
-                    for minutes in Tape::CASSETTES {
-                        if ui.button(format!("C-{minutes}")).clicked() {
-                            action = Some(Action::NewTape(minutes));
-                        }
+            if self.saved.is_none() {
+                for (kind, name) in [(Kind::Disk, "Disks"), (Kind::Tape, "Tapes")] {
+                    if ui.selectable_label(self.kind == kind, name).clicked() {
+                        self.list(kind);
                     }
-                });
-            } else if ui.button("New disk").clicked() {
-                action = Some(Action::NewDisk);
+                }
+                ui.separator();
+                if ui.button("Import…").clicked() {
+                    action = Some(Action::Import);
+                }
+                if self.kind == Kind::Tape {
+                    ui.menu_button("New tape", |ui| {
+                        for minutes in Tape::CASSETTES {
+                            if ui.button(format!("C-{minutes}")).clicked() {
+                                action = Some(Action::NewTape(minutes));
+                            }
+                        }
+                    });
+                } else if ui.button("New disk").clicked() {
+                    action = Some(Action::NewDisk);
+                }
             }
             let search = TextEdit::singleline(&mut self.filter).hint_text("Search");
             ui.add_sized(ui.available_size(), search);
@@ -161,7 +189,7 @@ impl LibraryWindow {
         }
         Panel::bottom("item").frame(Frame::NONE).show_separator_line(false).show(ui, |ui| {
             ui.separator();
-            action = self.show_actions(ui, progress).or(action.take());
+            action = self.show_actions(ui, progress, has_dialog).or(action.take());
         });
 
         let drives = match self.target {
@@ -172,7 +200,7 @@ impl LibraryWindow {
             Kind::Disk => Medium::Disk(drives.start),
             Kind::Tape => Medium::Tape,
         };
-        if has_keys && self.edit.is_none() {
+        if has_keys && !self.is_editing() {
             let is_pressed = |key| ui.input(|input| input.key_pressed(key));
             let next = if is_pressed(Key::ArrowDown) {
                 Some(index.map_or(0, |index| index + 1))
@@ -208,8 +236,17 @@ impl LibraryWindow {
                         action = label.map(|label| Action::Rename(item, label)).or(action.take());
                         continue;
                     }
-                    let (row, medium) =
-                        show_row(ui, &item, is_selected, place(label), drives.clone(), height);
+                    let place = place(label);
+                    if let Some((_, saved_label)) = &mut self.saved {
+                        let (row, _) = show_row(ui, &item, is_selected, place, None, height);
+                        if row.clicked() {
+                            saved_label.clone_from(label);
+                            (self.selected, self.edit) = (Some(label.to_string()), None);
+                        }
+                        continue;
+                    }
+                    let drives = Some(drives.clone());
+                    let (row, medium) = show_row(ui, &item, is_selected, place, drives, height);
                     if row.clicked() {
                         (self.selected, self.edit) = (Some(label.to_string()), None);
                     }
@@ -238,9 +275,7 @@ impl LibraryWindow {
             // The field takes the keyboard again once the dialog is closed.
             *has_keyboard = false;
         } else if !*has_keyboard {
-            response.request_focus();
-            field.state.cursor.set_char_range(Some(CCursorRange::select_all_str(text)));
-            field.state.store(ui.ctx(), response.id);
+            select_all(ui, &mut field, text);
             *has_keyboard = true;
         } else if response.lost_focus() {
             if *text == label || ui.input(|input| input.key_pressed(Key::Escape)) {
@@ -254,9 +289,14 @@ impl LibraryWindow {
         None
     }
 
-    /// Shows the progress of an import, the question whether to delete the selected item, or the buttons for what else
-    /// can be done with it.
-    fn show_actions(&mut self, ui: &mut Ui, progress: Option<(usize, usize)>) -> Option<Action> {
+    /// Shows the progress of an import, a question about the selected item, the field for the label of what is saved,
+    /// or the buttons for what else can be done with the selected item.
+    fn show_actions(
+        &mut self,
+        ui: &mut Ui,
+        progress: Option<(usize, usize)>,
+        has_dialog: bool,
+    ) -> Option<Action> {
         if let Some((number, count)) = progress {
             let show_text = |ui: &mut Ui| ui.label(format!("Importing {number} of {count}…"));
             let show_button = |ui: &mut Ui| ui.button("Cancel").clicked();
@@ -264,17 +304,44 @@ impl LibraryWindow {
             return is_stopped.then_some(Action::StopImport);
         }
         let item = Item { kind: self.kind, label: self.selected.clone().unwrap_or_default() };
-        if let Some(Edit::Deletion) = self.edit {
-            let show_question = |ui: &mut Ui| ui.label(format!("Delete {}?", item.label));
-            // "Cancel" takes the place of "Delete…", where a double click ends.
+        let is_replaced = matches!(self.edit, Some(Edit::Replacement));
+        if is_replaced || matches!(self.edit, Some(Edit::Deletion)) {
+            let verb = if is_replaced { "Replace" } else { "Delete" };
+            let show_question = |ui: &mut Ui| ui.label(format!("{verb} {}?", item.label));
+            // "Cancel" takes the place of the button that asks this, where a double click ends.
             let show_buttons =
-                |ui: &mut Ui| (ui.button("Cancel").clicked(), ui.button("Delete").clicked());
+                |ui: &mut Ui| (ui.button("Cancel").clicked(), ui.button(verb).clicked());
             let sides = Sides::new().shrink_left().truncate();
-            let (_, (is_cancelled, is_deleted)) = sides.show(ui, show_question, show_buttons);
-            if is_cancelled || is_deleted || ui.input(|input| input.key_pressed(Key::Escape)) {
+            let (_, (is_cancelled, is_confirmed)) = sides.show(ui, show_question, show_buttons);
+            if is_cancelled || is_confirmed || ui.input(|input| input.key_pressed(Key::Escape)) {
                 self.edit = None;
             }
-            return is_deleted.then_some(Action::Delete(item));
+            let medium = self.saved_medium().filter(|_| is_replaced);
+            let action = medium.map_or(Action::Delete(item.clone()), |medium| {
+                Action::Save(medium, item.label, true)
+            });
+            return is_confirmed.then_some(action);
+        }
+        if let Some((medium, label)) = &mut self.saved {
+            let show_field = |ui: &mut Ui| {
+                ui.label(match medium {
+                    Medium::Tape => "Save the tape as".to_string(),
+                    Medium::Disk(drive) => format!("Save disk {} as", *drive + 1),
+                });
+                let mut field =
+                    TextEdit::singleline(label).desired_width(ui.available_width()).show(ui);
+                let is_confirmed = field.response.response.lost_focus()
+                    && ui.input(|input| input.key_pressed(Key::Enter));
+                if !has_dialog && ui.memory(|memory| memory.focused().is_none()) {
+                    select_all(ui, &mut field, label);
+                }
+                is_confirmed
+            };
+            let show_button = |ui: &mut Ui| ui.button("Save").clicked();
+            let (is_confirmed, is_clicked) =
+                Sides::new().shrink_left().show(ui, show_field, show_button);
+            return (is_confirmed || is_clicked)
+                .then(|| Action::Save(*medium, label.clone(), false));
         }
 
         // The buttons keep their places while nothing is selected.
@@ -305,14 +372,23 @@ impl LibraryWindow {
     }
 }
 
+/// Gives the keyboard to a field, and selects its text.
+fn select_all(ui: &Ui, field: &mut TextEditOutput, text: &str) {
+    let response = &field.response.response;
+    response.request_focus();
+    field.state.cursor.set_char_range(Some(CCursorRange::select_all_str(text)));
+    field.state.clone().store(ui.ctx(), response.id);
+}
+
 /// Shows the row of an item, with its place, and with the buttons that insert it if it is selected. Disks can go in the
-/// given drives. Returns the response of the row, and where the user wants to insert the item.
+/// given drives, and nothing can be inserted without them. Returns the response of the row, and where the user wants to
+/// insert the item.
 fn show_row(
     ui: &mut Ui,
     item: &Item,
     is_selected: bool,
     place: Option<Medium>,
-    drives: Range<usize>,
+    drives: Option<Range<usize>>,
     height: f32,
 ) -> (Response, Option<Medium>) {
     let size = vec2(ui.available_width(), height);
@@ -330,21 +406,28 @@ fn show_row(
     // These are shown from right to left.
     let show_place = |ui: &mut Ui| {
         let mut target = None;
-        if is_selected && item.kind == Kind::Tape && place.is_none() {
-            target = ui.small_button("Insert").clicked().then_some(Medium::Tape);
-        } else if is_selected && item.kind == Kind::Disk && drives.is_empty() {
-            ui.label("No disk unit");
-        } else if is_selected && item.kind == Kind::Disk {
-            for drive in drives.rev() {
-                let button = Button::new((drive + 1).to_string()).small();
-                let button = button.min_size(vec2(height, 0.0));
-                let is_other = place != Some(Medium::Disk(drive));
-                if ui.add_enabled(is_other, button).clicked() {
-                    target = Some(Medium::Disk(drive));
+        match drives.filter(|_| is_selected) {
+            Some(_) if item.kind == Kind::Tape => {
+                if place.is_none() && ui.small_button("Insert").clicked() {
+                    target = Some(Medium::Tape);
                 }
             }
-            ui.label("Insert in drive");
-            ui.add_space(ui.spacing().item_spacing.x);
+            Some(drives) if drives.is_empty() => {
+                ui.label("No disk unit");
+            }
+            Some(drives) => {
+                for drive in drives.rev() {
+                    let button = Button::new((drive + 1).to_string()).small();
+                    let button = button.min_size(vec2(height, 0.0));
+                    let is_other = place != Some(Medium::Disk(drive));
+                    if ui.add_enabled(is_other, button).clicked() {
+                        target = Some(Medium::Disk(drive));
+                    }
+                }
+                ui.label("Insert in drive");
+                ui.add_space(ui.spacing().item_spacing.x);
+            }
+            None => {}
         }
         let place = place.map(|place| match place {
             Medium::Disk(drive) => format!("In drive {}", drive + 1),

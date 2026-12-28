@@ -241,9 +241,8 @@ impl Library {
         Ok(item)
     }
 
-    /// Returns an item that the library did not have, with the given label or with a number after it. It is listed from
-    /// now on, although its image has yet to be written.
-    pub fn new_item(&mut self, kind: Kind, label: &str) -> Item {
+    /// Adds an item with the given label, which gets a number if there is another one.
+    fn add(&mut self, kind: Kind, label: &str, images: &Images) -> Result<Item, String> {
         // A file can have been added to the folder since the items were looked up.
         let is_free = |item: &Item| {
             self.item(kind, &item.label).is_none()
@@ -252,17 +251,8 @@ impl Library {
         };
         let mut items = (1..).map(|number| Item { kind, label: numbered(label, number) });
         let item = items.find(is_free).expect("there are enough numbers");
-        let labels = &mut self.labels[kind as usize];
-        let index = labels.partition_point(|label| sort_key(label) < sort_key(&item.label));
-        labels.insert(index, item.label.clone());
-        item
-    }
-
-    /// Adds an item with the given label, which gets a number if there is another one.
-    fn add(&mut self, kind: Kind, label: &str, images: &Images) -> Result<Item, String> {
-        let item = self.new_item(kind, label);
-        let result = if let [image] = &images[..] {
-            write(&self.path(&item), image)
+        if let [image] = &images[..] {
+            write(&self.path(&item), image)?;
         } else {
             let folder = self.recording(&item.label);
             let mut levels = level_paths(&folder).zip(images);
@@ -271,12 +261,10 @@ impl Library {
                 // The levels that could be written would otherwise look like a recording.
                 let _ = remove_recording(&folder);
             }
-            result
-        };
-        if result.is_err() {
-            self.refresh();
+            result?;
         }
-        result.map(|()| item)
+        self.refresh();
+        Ok(item)
     }
 
     /// Adds a disk with the given label, which gets a number if there is another one.
@@ -287,6 +275,12 @@ impl Library {
     /// Adds a tape that is not a recording with the given label, which gets a number if there is another one.
     pub fn add_tape(&mut self, label: &str, tape: &Tape) -> Result<Item, String> {
         self.add(Kind::Tape, label, &vec![tape.to_csw()])
+    }
+
+    /// Returns the item with a label that the user has given, or a new one that has yet to be written if there is none.
+    pub fn named_item(&self, kind: Kind, label: &str) -> Result<Item, String> {
+        let label = valid_label(label)?;
+        Ok(self.item(kind, label).unwrap_or_else(|| Item { kind, label: label.into() }))
     }
 
     /// Reads a disk. It is protected from writes if its image is read-only.
@@ -364,25 +358,14 @@ impl Library {
 
     /// Changes the label of an item, and returns the item with the new one.
     pub fn rename(&mut self, item: &Item, label: &str) -> Result<Item, String> {
-        /// The characters that Windows does not accept in the name of a file.
-        const RESERVED: &str = "\\/:*?\"<>|";
-        let label = label.trim();
-        if label.is_empty()
-            || label.ends_with('.')
-            || label
-                .contains(|character: char| RESERVED.contains(character) || character.is_control())
-        {
-            let reserved = RESERVED.chars().map(String::from).collect::<Vec<_>>().join(" ");
-            return Err(format!("A name cannot be empty, end in a dot or have one of {reserved}"));
-        }
-        let renamed = Item { kind: item.kind, label: label.into() };
+        let renamed = Item { kind: item.kind, label: valid_label(label)?.into() };
         self.refresh();
         // The item itself is found if only upper and lower case letters change.
-        if self.item(item.kind, label).is_some_and(|other| other != *item) {
-            return Err(format!("{label} is already in the library."));
+        if self.item(item.kind, &renamed.label).is_some_and(|other| other != *item) {
+            return Err(format!("{} is already in the library.", renamed.label));
         }
         let (from, to) = if self.is_recording(item) {
-            (self.recording(&item.label), self.recording(label))
+            (self.recording(&item.label), self.recording(&renamed.label))
         } else {
             (self.path(item), self.path(&renamed))
         };
@@ -517,6 +500,20 @@ fn file_label(path: &Path) -> String {
     let extensions = Kind::ALL.into_iter().flat_map(Kind::extensions);
     let mut labels = extensions.filter_map(|extension| files::strip_extension(path, extension));
     labels.next().unwrap_or_default().trim_end_matches(['.', ' ']).into()
+}
+
+/// Returns a label that the user has given without the spaces around it, or a message if it cannot be the name of a
+/// file.
+fn valid_label(label: &str) -> Result<&str, String> {
+    /// The characters that Windows does not accept in the name of a file.
+    const RESERVED: &str = "\\/:*?\"<>|";
+    let is_reserved = |character: char| RESERVED.contains(character) || character.is_control();
+    let label = label.trim();
+    if label.is_empty() || label.ends_with('.') || label.contains(is_reserved) {
+        let reserved = RESERVED.chars().map(String::from).collect::<Vec<_>>().join(" ");
+        return Err(format!("A name cannot be empty, end in a dot or have one of {reserved}"));
+    }
+    Ok(label)
 }
 
 /// Returns the label of one of the disks of a file or of a saved state.

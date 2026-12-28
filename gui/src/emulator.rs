@@ -14,12 +14,13 @@ use crate::printer::Sound;
 use crate::roms::{checksum, Image, Kind, Owner, Roms};
 use crate::serial::{Connection, SerialPort};
 use crate::settings::{Model, Peripherals, Settings, SettingsDraft};
+use hacchi::disk::Disk;
 use hacchi::disk_unit::{self, Pc8031, MAX_DRIVES};
 use hacchi::pc8001::{self, Configuration, Mk2SrConfiguration, CHARACTER_ROM_SIZE};
 use hacchi::plotter::Wx4671;
 use hacchi::printer;
 use hacchi::serial::Link;
-use hacchi::tape::{InputCircuit, OUTPUT_TIME_CONSTANT};
+use hacchi::tape::{InputCircuit, Tape, OUTPUT_TIME_CONSTANT};
 use std::fmt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -40,6 +41,15 @@ const LINK_QUEUE: usize = 64;
 pub enum Medium {
     Tape,
     Disk(usize),
+}
+
+impl Medium {
+    pub fn kind(self) -> ItemKind {
+        match self {
+            Self::Tape => ItemKind::Tape,
+            Self::Disk(_) => ItemKind::Disk,
+        }
+    }
 }
 
 impl fmt::Display for Medium {
@@ -169,8 +179,7 @@ impl Emulator {
 
     /// Returns the settings to save, where those of the interface have their default values.
     pub fn settings(&mut self) -> Settings {
-        let tape = self.cassette.item.as_ref().filter(|_| self.peripherals.has_cassette);
-        let tape = tape.map(|item| item.label.clone());
+        let tape = self.cassette.saved_label().filter(|_| self.peripherals.has_cassette);
         Settings {
             is_muted: self.is_muted,
             printer_volume: self.printer_volume,
@@ -318,45 +327,38 @@ impl Emulator {
         match medium {
             Some(Medium::Tape) => self.cassette.item = Some(renamed.clone()),
             Some(Medium::Disk(drive)) => self.disk_images[drive].item = Some(renamed.clone()),
-            None if item.kind == ItemKind::Disk => {
-                let labels = self.absent_disks().flatten().filter(|label| **label == item.label);
+            None => {
+                let labels = self.absent_labels(item.kind).into_iter().flatten();
+                let labels = labels.filter(|label| **label == item.label);
                 labels.for_each(|label| label.clone_from(&renamed.label));
             }
-            None => {}
         }
         Some(renamed)
     }
 
-    /// Looks up the items of the library in its folder again, as the user can have changed it. A new item is not there
-    /// until its image is saved.
-    pub fn refresh_library(&mut self) {
-        self.save_changes(true);
-        self.library.refresh();
-    }
-
     /// Deletes an item, which is taken out of its drive or of the cassette recorder first.
     pub fn delete_item(&mut self, item: &Item) {
-        // The items are looked up again, as in `refresh_library`.
-        self.save_changes(true);
         match self.find_medium(item) {
             Some(Medium::Tape) => self.cassette.eject(),
             Some(Medium::Disk(drive)) => self.eject_disk(drive),
-            None if item.kind == ItemKind::Disk => self.forget_absent_disk(&item.label),
-            None => {}
+            None => self.forget_absent_item(item),
         }
         self.errors.extend(self.library.delete(item).err());
     }
 
-    /// Returns the labels of the disks that wait for the disk unit, and of those whose place the disk of a saved state
-    /// has taken until the next launch.
-    fn absent_disks(&mut self) -> impl Iterator<Item = &mut Option<String>> {
+    /// Returns the labels of the disks that wait for the disk unit, or those of the disks or of the tape whose place a
+    /// saved state has taken until the next launch.
+    fn absent_labels(&mut self, kind: ItemKind) -> Vec<&mut Option<String>> {
+        if kind == ItemKind::Tape {
+            return vec![&mut self.cassette.last_label];
+        }
         let last_labels = self.disk_images.iter_mut().map(|image| &mut image.last_label);
-        self.waiting_disks.iter_mut().chain(last_labels)
+        self.waiting_disks.iter_mut().chain(last_labels).collect()
     }
 
-    fn forget_absent_disk(&mut self, label: &str) {
-        for absent in self.absent_disks() {
-            absent.take_if(|absent| absent == label);
+    fn forget_absent_item(&mut self, item: &Item) {
+        for absent in self.absent_labels(item.kind) {
+            absent.take_if(|absent| *absent == item.label);
         }
     }
 
@@ -378,7 +380,7 @@ impl Emulator {
         let last_place = self.find_medium(item);
         let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
         let Some(unit) = unit else {
-            self.forget_absent_disk(&item.label);
+            self.forget_absent_item(item);
             self.waiting_disks.resize(MAX_DRIVES, None);
             self.waiting_disks[drive] = Some(item.label.clone());
             self.errors.push(DISK_UNIT_MISSING.into());
@@ -392,11 +394,48 @@ impl Emulator {
             self.errors.push(error);
             return false;
         }
-        self.forget_absent_disk(&item.label);
+        self.forget_absent_item(item);
         if let Some(Medium::Disk(other)) = last_place.filter(|last| *last != Medium::Disk(drive)) {
             self.eject_disk(other);
         }
         true
+    }
+
+    /// Returns whether the tape or a disk comes from a saved state, and is not in the library.
+    pub fn is_from_state(&mut self, medium: Medium) -> bool {
+        let Medium::Disk(drive) = medium else { return self.cassette.is_from_state() };
+        let drive_state = self.disk_unit().and_then(|unit| unit.drive(drive));
+        let has_disk = drive_state.is_some_and(|drive| drive.disk().is_some());
+        has_disk && self.disk_images[drive].item.is_none()
+    }
+
+    /// Saves the tape or a disk from a saved state in the library, in place of the item that has the given label, if
+    /// any. Returns whether it could be saved.
+    pub fn save_to_library(&mut self, medium: Medium, label: &str) -> bool {
+        // A thread can be saving the item that is replaced.
+        self.save_changes(true);
+        self.library.refresh();
+        let result = self.library.named_item(medium.kind(), label).and_then(|item| {
+            let last_place = self.find_medium(&item);
+            match medium {
+                Medium::Tape => self.cassette.save_as(item.clone(), &self.library)?,
+                Medium::Disk(drive) => {
+                    let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
+                    let Some(drive_state) = unit.and_then(|unit| unit.drive(drive)) else {
+                        return Ok(());
+                    };
+                    let image = &mut self.disk_images[drive];
+                    image.save_as(item.clone(), &self.library, drive_state)?;
+                }
+            }
+            if let Some(Medium::Disk(other)) = last_place {
+                self.eject_disk(other);
+            }
+            self.forget_absent_item(&item);
+            self.library.refresh();
+            Ok(())
+        });
+        result.map_err(|error| self.errors.push(error)).is_ok()
     }
 
     /// Protects the disk in a drive from writes, or removes the protection.
@@ -444,7 +483,7 @@ impl Emulator {
         if let Some(unit) = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit()) {
             for (index, image) in self.disk_images.iter_mut().enumerate() {
                 let Some(drive) = unit.drive(index) else { break };
-                self.errors.extend(image.save_changes(&mut self.library, drive, is_urgent).err());
+                self.errors.extend(image.save_changes(&self.library, drive, is_urgent).err());
             }
         }
     }
@@ -483,18 +522,34 @@ impl Emulator {
         }
     }
 
-    /// Restores the state of the machine from a file. The printers and the plotter that the state has are connected,
-    /// and the serial ports have its rates. A disk unit must be connected already if the state has one, as its firmware
-    /// is not in the state.
+    /// Returns the state of the machine, along with the tape and the disks that it has.
+    pub fn save_state(&mut self) -> Option<(Vec<u8>, Media)> {
+        let state = self.run_with_recorder(|machine| machine.pc8001.save_state())?;
+        let tape = self.peripherals.has_cassette.then(|| self.cassette.recorder.tape());
+        let media = Media { tape, disks: disks(self.machine.as_mut()?) };
+        Some((state, media))
+    }
+
+    /// Takes note that the user has saved a state. It has the changes to the tape and the disks that are not in the
+    /// library.
+    pub fn set_saved_in_state(&mut self, media: &Media) {
+        self.cassette.set_saved_in_state(media.tape.as_ref());
+        let unit = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit());
+        let Some(unit) = unit else { return };
+        for (index, (image, disk)) in self.disk_images.iter().zip(&media.disks).enumerate() {
+            if let Some(drive) = unit.drive(index) {
+                image.set_saved_in_state(drive, disk.as_ref());
+            }
+        }
+    }
+
+    /// Restores the state of the machine from a file. The printers and the plotter that the state has are connected, as
+    /// is the cassette recorder if the state has a tape, and the serial ports have its rates. A disk unit must be
+    /// connected already if the state has one, as its firmware is not in the state.
     fn load_state(&mut self, path: &Path) {
         let Some(machine) = &mut self.machine else {
             self.errors.push("A state can only be loaded once the ROM images are imported.".into());
             return;
-        };
-        let disks = |machine: &mut Machine| {
-            let mut unit = machine.pc8001.disk_unit();
-            let disk = |drive| unit.as_mut()?.drive(drive)?.disk().cloned();
-            std::array::from_fn::<_, MAX_DRIVES, _>(disk)
         };
         let last_disks = disks(machine);
         if let Err(error) = files::read(path, |state| machine.load_state(state)) {
@@ -529,15 +584,18 @@ impl Emulator {
             let rate = &mut peripherals.serial_rates[port.index()];
             *rate = machine.serial_rate(port).unwrap_or(*rate);
         }
-        // The disks of the state that were in the drives before are those of the library. It can have newer versions of
-        // the others, so these are added to it once something is written to them.
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let recorder = machine.pc8001.disconnect_recorder();
+        peripherals.has_cassette |= recorder.is_some();
+        self.cassette.restore(recorder, format!("{name} (tape)"));
+        // The disks of the state that were in the drives before are those of the library. It can have newer versions of
+        // the others, so these only change in the drives until the user saves them to it.
         for (drive, (disk, last_disk)) in disks(machine).iter().zip(&last_disks).enumerate() {
             let image = &mut self.disk_images[drive];
             if disk.is_none() {
                 *image = Default::default();
             } else if disk != last_disk {
-                *image = disks::Image::new(disk_label(&name, drive + 1), image);
+                *image = disks::Image::from_state(disk_label(&name, drive + 1), image);
             }
         }
         // A state can come from right after a write.
@@ -684,6 +742,20 @@ impl Emulator {
         self.roms.characters(self.model)
     }
 
+    /// Calls a function with the machine, if any. Its cassette recorder is only connected in the meantime, so that the
+    /// user can reach it otherwise. An empty one makes no difference to the machine.
+    fn run_with_recorder<T>(&mut self, run: impl FnOnce(&mut Machine) -> T) -> Option<T> {
+        let machine = self.machine.as_mut()?;
+        if self.peripherals.has_cassette && self.cassette.has_tape() {
+            machine.pc8001.connect_recorder(std::mem::take(&mut self.cassette.recorder));
+        }
+        let result = run(machine);
+        if let Some(recorder) = machine.pc8001.disconnect_recorder() {
+            self.cassette.recorder = recorder;
+        }
+        Some(result)
+    }
+
     /// Runs the machine and its peripherals up to the present, with the given keys pressed. Returns whether it has
     /// displayed a new frame, or `None` if there is no machine or if it is paused. What the printers have made has to
     /// be taken before the next call, as its sound would be played again.
@@ -712,22 +784,16 @@ impl Emulator {
             machine.pause();
             return None;
         }
-        // The recorder is only connected while the machine runs, so that the user can reach it otherwise.
-        if self.peripherals.has_cassette {
-            machine.pc8001.connect_recorder(std::mem::take(&mut self.cassette.recorder));
-        }
-        let is_updated = if self.is_turbo {
-            machine.run_turbo();
-            true
-        } else {
+        let is_turbo = self.is_turbo;
+        let is_updated = self.run_with_recorder(|machine| {
+            if is_turbo {
+                machine.run_turbo();
+                return true;
+            }
             machine.run_until(Instant::now())
-        };
-        if let Some(recorder) = machine.pc8001.disconnect_recorder() {
-            self.cassette.recorder = recorder;
-        }
+        })?;
         if is_updated {
-            self.lamp_levels =
-                machine.pc8001.disk_unit().map(Pc8031::take_lamp_levels).unwrap_or_default();
+            self.lamp_levels = self.disk_unit().map(Pc8031::take_lamp_levels).unwrap_or_default();
         }
         self.play_sound();
         self.update_serial_ports();
@@ -831,6 +897,18 @@ impl Emulator {
             }
         }
     }
+}
+
+/// The tape in the cassette recorder, if one is connected, and the disk in each drive, if any.
+pub struct Media {
+    tape: Option<Tape>,
+    disks: [Option<Disk>; MAX_DRIVES],
+}
+
+/// Returns the disk in each drive of a machine, if any.
+fn disks(machine: &mut Machine) -> [Option<Disk>; MAX_DRIVES] {
+    let mut unit = machine.pc8001.disk_unit();
+    std::array::from_fn(|drive| unit.as_mut()?.drive(drive)?.disk().cloned())
 }
 
 #[cfg(test)]
@@ -1505,7 +1583,7 @@ mod tests {
     }
 
     /// The disks of a state are those of the library if nothing was written to them since. The others do not take the
-    /// place of those of the library, and are added to it once something is written to them.
+    /// place of those of the library until the user saves them to it.
     #[test]
     fn disks_of_state() {
         let directory = tempdir().unwrap();
@@ -1545,11 +1623,99 @@ mod tests {
 
         write(&mut emulator, &track(0xA5));
         emulator.save_changes(true);
-        assert_eq!([Some("machine (disk 1)"), Some("renamed")], disk_labels(&emulator));
-        assert_eq!(["machine (disk 1)", "renamed"], *emulator.library.labels(ItemKind::Disk));
-        assert_eq!(Some("machine (disk 1)".to_string()), emulator.settings().disks[0]);
-        let first_track = emulator.library.read_disk(&disk).unwrap().tracks[0].take();
-        assert_eq!(Some((vec![0x5A; 256], false)), first_track.unwrap().sectors()[0].data);
+        assert_eq!([Medium::Disk(0)], *emulator.unsaved_media());
+        assert_eq!(["renamed"], *emulator.library.labels(ItemKind::Disk));
+        // Another state has the changes that came before it.
+        let (_, media) = emulator.save_state().unwrap();
+        emulator.set_saved_in_state(&media);
+        assert!(emulator.unsaved_media().is_empty());
+        write(&mut emulator, &track(0x3C));
+        emulator.set_saved_in_state(&media);
+        assert_eq!([Medium::Disk(0)], *emulator.unsaved_media());
+
+        let are_from_state = [0, 1].map(|drive| emulator.is_from_state(Medium::Disk(drive)));
+        assert_eq!([true, false], are_from_state);
+        let medium = Medium::Disk(0);
+        assert!(!emulator.save_to_library(medium, "a/b") && emulator.errors.pop().is_some());
+        assert!(emulator.save_to_library(medium, " new "));
+        assert!(!emulator.is_from_state(medium) && emulator.unsaved_media().is_empty());
+        assert_eq!([Some("new"), Some("renamed")], disk_labels(&emulator));
+        assert_eq!(["new", "renamed"], *emulator.library.labels(ItemKind::Disk));
+        let first_track = |emulator: &Emulator, disk| {
+            let track = emulator.library.read_disk(disk).unwrap().tracks[0].take();
+            track.map(|track| track.sectors()[0].data.clone().unwrap().0[0])
+        };
+        let new = emulator.disk_images[0].item.clone().unwrap();
+        assert_eq!(
+            [Some(0x3C), Some(0x5A)],
+            [&new, &disk].map(|disk| first_track(&emulator, disk))
+        );
+
+        // It can take the place of another disk, which leaves its drive.
+        emulator.load(&state);
+        assert!(emulator.insert_disk(1, &disk) && emulator.save_to_library(medium, "RENAMED"));
+        assert_eq!([Some("renamed"), None], disk_labels(&emulator));
+        assert_eq!([Some(0x3C), None], [&new, &disk].map(|disk| first_track(&emulator, disk)));
+    }
+
+    /// The tape of a state is that of the library if it is the one in the recorder, at the position that it had.
+    /// Another one does not take the place of that of the library until the user saves it.
+    #[test]
+    fn tape_of_state() {
+        let directory = tempdir().unwrap();
+        let mut emulator = self::emulator(&directory);
+        let save_state = |emulator: &mut Emulator, name: &str| {
+            let state = emulator.save_state().unwrap().0;
+            file(&directory, name, &state)
+        };
+        let empty = save_state(&mut emulator, "empty.state");
+        let tape = Tape::from_intervals(vec![1000; 100]);
+        let [first, second] =
+            ["first", "second"].map(|label| emulator.library.add_tape(label, &tape).unwrap());
+        assert!(emulator.insert_tape(&first));
+        emulator.cassette.recorder.set_mode(tape::Mode::Play);
+        emulator.cassette.recorder.advance(1500, true, false);
+        let state = save_state(&mut emulator, "machine.state");
+        emulator.cassette.recorder.advance(1500, true, false);
+        emulator.load(&state);
+        let recorder = &emulator.cassette.recorder;
+        assert_eq!((tape::Mode::Play, 1500), (recorder.mode(), recorder.position()));
+        assert_eq!(Some(&first), emulator.cassette.item.as_ref());
+
+        let record = |emulator: &mut Emulator| {
+            emulator.cassette.recorder.set_mode(tape::Mode::Record);
+            emulator.cassette.recorder.advance(2000, true, true);
+            emulator.save_changes(true);
+        };
+        record(&mut emulator);
+        emulator.load(&state);
+        assert_eq!("machine (tape)", emulator.cassette.name());
+        assert!(emulator.is_from_state(Medium::Tape) && emulator.peripherals.has_cassette);
+        // Until it is saved, the next launch has the tape of the library.
+        emulator.rename_item(&first, "renamed").unwrap();
+        assert_eq!(Some("renamed".to_string()), emulator.settings().tape);
+        record(&mut emulator);
+        assert_eq!([Medium::Tape], *emulator.unsaved_media());
+        assert_eq!(["renamed", "second"], *emulator.library.labels(ItemKind::Tape));
+        let (_, media) = emulator.save_state().unwrap();
+        emulator.set_saved_in_state(&media);
+        assert!(emulator.unsaved_media().is_empty());
+
+        let recorded = emulator.cassette.recorder.tape();
+        emulator.library.set_write_protected(&second, true).unwrap();
+        assert!(
+            !emulator.save_to_library(Medium::Tape, "second") && emulator.errors.pop().is_some()
+        );
+        emulator.library.set_write_protected(&second, false).unwrap();
+        assert!(emulator.save_to_library(Medium::Tape, "second"));
+        assert!(!emulator.is_from_state(Medium::Tape));
+        assert_eq!(Some(&second), emulator.cassette.item.as_ref());
+        assert_eq!(Ok(recorded), emulator.library.read_tape(&second, 1));
+
+        // A state without a tape empties the recorder.
+        emulator.load(&empty);
+        assert!(!emulator.cassette.has_tape());
+        assert_eq!(None, emulator.settings().tape);
     }
 
     /// The disks stay in the settings while a ROM image is missing that the machine or the disk unit needs. They are
