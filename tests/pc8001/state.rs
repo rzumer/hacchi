@@ -13,7 +13,7 @@ use hacchi::pc8001::{
 };
 use hacchi::pcg::{Model::*, Voices};
 use hacchi::printer::Pc8023;
-use hacchi::sound_board::{Model as SoundBoard, Ports};
+use hacchi::sound_board::{Model as SoundBoardModel, Ports, SoundBoard};
 use hacchi::tape::{Mode, Recorder, Tape};
 use std::io::Read;
 use test_case::test_case;
@@ -85,7 +85,8 @@ fn restored_machine() {
     cards: [Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 1 })), Some(Mk2Card::Pcg8200)], ..MK2
 }; "PC-8001mkII")]
 #[test_case(Mk2Configuration {
-    cards: [Ports::A0, Ports::A4].map(|ports| Some(Mk2Card::SoundBoard(SoundBoard::Gsx8800(ports)))),
+    cards: [SoundBoardModel::Gsx8800(Ports::A4), SoundBoardModel::Pc8801_10]
+        .map(|model| Some(Mk2Card::SoundBoard(model))),
     ..MK2
 }; "PC-8001mkII with sound boards")]
 #[test_case(Mk2SrConfiguration {
@@ -133,6 +134,10 @@ fn random_ports(configuration: impl Into<Model>) {
         machine.connect_printer(Pc8023::new(Default::default()));
         machine.connect_serial_link();
         machine.serial_link().unwrap().send(&[0x5A; 100]);
+        if let Some(midi) = machine.sound_boards().iter_mut().find_map(SoundBoard::midi) {
+            midi.set_connected(true);
+            midi.send(50_000, &[0x5A; 100]);
+        }
         if let Some(ExpansionUnit::Pc8011(unit)) = machine.expansion() {
             unit.connect_serial_link(0);
             machine.connect_plotter(PlotterPort::Pc8011, Default::default());

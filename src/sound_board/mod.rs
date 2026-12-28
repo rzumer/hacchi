@@ -27,13 +27,17 @@
 //!
 //! N80SR-BASIC writes to ports A0 to A3 for the PC-8801-10 (ROM 63A4; Reference Manual, 1985, p. 2-195), which has the
 //! same chips (<http://vuj.sakura.ne.jp/pc88/88_10.html>). The rest is taken to work like the GSX-8800.
-//! It also has a stereo output and a MIDI interface, which are not emulated.
+//! It also has a MIDI interface (see [`Midi`]), and a stereo output with each chip on its own side
+//! (<http://mydocuments.g2.xrea.com/html/p8/soundinfo.html>), which is not emulated.
+
+mod midi;
 
 use crate::clock::{Clocked, Domain, Duration};
 use crate::cpu::io::Outputs;
 use crate::pc8001::{CPU_EDGE, SAMPLE_RATE};
 use crate::psg::{Ay38910, Function};
 use crate::speaker::Speaker;
+pub use midi::{Midi, TimedByte};
 
 /// The number of edges of the CPU clock in a period of the clock of the chips.
 const EDGES: u64 = 4;
@@ -96,6 +100,8 @@ pub struct SoundBoard {
     /// The function that each chip has, and whether the board is reset.
     functions: [Function; 2],
     is_reset: bool,
+    /// The MIDI interface, which only a PC-8801-10 has.
+    midi: Option<Midi>,
 }
 
 impl SoundBoard {
@@ -109,13 +115,26 @@ impl SoundBoard {
         // The clock of the chips rises on every second rising edge of that of the CPU, whose first edge is rising.
         // Which ones these are is a matter of chance on a real board.
         let sound = Domain::new(SoundGenerator { chips: Default::default(), phase: 1, speaker });
-        Self { port: ports as u8, sound, functions: Default::default(), is_reset: false }
+        Self {
+            port: ports as u8,
+            sound,
+            functions: Default::default(),
+            is_reset: false,
+            midi: (model == Model::Pc8801_10).then(Midi::new),
+        }
     }
 
-    /// Follows the CPU after an edge of its clock, given its outputs and whether the machine resets it. Returns the
-    /// byte that the board drives on the data bus, if any.
-    pub(crate) fn clock_edge(&mut self, cpu: &Outputs, is_reset: bool) -> Option<u8> {
+    /// Follows the CPU after an edge of its clock, given its outputs, those after the previous edge, and whether the
+    /// machine resets the board. Returns the byte that the board drives on the data bus, if any.
+    pub(crate) fn clock_edge(
+        &mut self,
+        cpu: &Outputs,
+        previous: &Outputs,
+        is_reset: bool,
+    ) -> Option<u8> {
         self.sound.elapse(CPU_EDGE);
+        let midi_data =
+            self.midi.as_mut().and_then(|midi| midi.clock_edge(cpu, previous, is_reset));
         if is_reset != self.is_reset {
             self.is_reset = is_reset;
             self.sound.sync().chips.iter_mut().for_each(|chip| chip.set_reset(is_reset));
@@ -145,10 +164,20 @@ impl SoundBoard {
             }
         }
         if !functions.contains(&Function::Read) {
-            return None;
+            return midi_data;
         }
         // Nothing is connected to the I/O ports of the chips.
         self.sound.sync().chips.iter().find_map(|chip| chip.read([0xFF; 2]))
+    }
+
+    /// Returns the output of the timer of a PC-8801-10, which requests an interrupt when it rises.
+    pub(crate) fn timer_output(&self) -> bool {
+        self.midi.as_ref().is_some_and(Midi::timer_output)
+    }
+
+    /// Returns the MIDI interface, which only a PC-8801-10 has.
+    pub fn midi(&mut self) -> Option<&mut Midi> {
+        self.midi.as_mut()
     }
 
     /// Returns the speaker, whose audio samples have the same times as those of the speaker of the machine. They are
