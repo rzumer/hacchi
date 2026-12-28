@@ -12,7 +12,6 @@
 //! The monochrome video output carries the same picture as the color outputs, with a shade of gray for each color:
 //! see [`monochrome_voltage`].
 
-use super::mk2::{sr::Display, Graphics};
 use crate::crtc;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
@@ -71,6 +70,32 @@ pub fn double_bits(bits: u8) -> u16 {
     let bits = (bits | bits << 2) & 0x3333;
     let bits = (bits | bits << 1) & 0x5555;
     bits * 3
+}
+
+/// The next dots of the text, with a byte for each one from the lowest.
+pub struct Text {
+    /// The dots, which are 1 if they belong to the text once its attributes are applied.
+    pub dots: u64,
+    pub color: u8,
+    /// The reverse attribute.
+    pub is_reversed: bool,
+}
+
+impl Text {
+    /// Returns the colors of the dots on a black background.
+    pub fn colors(&self) -> u64 {
+        self.dots * u64::from(self.color)
+    }
+}
+
+/// The circuits that mix the text with graphics.
+pub trait Mixer {
+    /// Loads the graphics of the next 8 dots, on an edge of the character clock of the CRT controller.
+    fn load(&mut self, crtc: &crtc::Outputs);
+
+    /// Returns the colors of the next dots, with a byte for each one from the lowest, given how many of the 8 dots of
+    /// the graphics were already displayed.
+    fn mix(&self, text: &Text, displayed_dots: u8) -> u64;
 }
 
 /// The state of the output ports that control the circuits.
@@ -173,7 +198,7 @@ impl Video {
     pub fn set_settings(
         &mut self,
         settings: Settings,
-        graphics: Option<&Graphics>,
+        graphics: Option<&impl Mixer>,
         monitor: &mut Monitor,
     ) {
         self.display_elapsed_dots(graphics, monitor);
@@ -182,7 +207,7 @@ impl Video {
     }
 
     /// Displays the dots that have elapsed, which must be done before their colors change.
-    pub fn display_elapsed_dots(&mut self, graphics: Option<&Graphics>, monitor: &mut Monitor) {
+    pub fn display_elapsed_dots(&mut self, graphics: Option<&impl Mixer>, monitor: &mut Monitor) {
         self.display_dots(self.elapsed_dots, graphics, monitor);
     }
 
@@ -190,13 +215,12 @@ impl Video {
     ///
     /// The oscillator is the dot clock of the mode with 80 columns. Dots last twice as long with 40 columns, but always
     /// count as narrow ones here. A PCG-8100 or PCG-8200, if there is one, takes the place of the character generator.
-    /// The graphics are those of a PC-8001mkII or a PC-8001mkIISR.
     pub fn advance(
         &mut self,
         dots: u8,
         crtc: &mut crtc::Upd3301,
         pcg: Option<&Pcg8100>,
-        graphics: Option<&mut Graphics>,
+        graphics: Option<&mut impl Mixer>,
         monitor: &mut Monitor,
     ) {
         // The monitor still receives the dots that the counter misses, which are part of the horizontal retrace.
@@ -227,41 +251,23 @@ impl Video {
 
     /// Displays dots from the shift register up to the given position from the last edge of the character clock, in
     /// front of the graphics.
-    fn display_dots(&mut self, end: u8, graphics: Option<&Graphics>, monitor: &mut Monitor) {
+    fn display_dots(&mut self, end: u8, graphics: Option<&impl Mixer>, monitor: &mut Monitor) {
         let (dots, shifts) = self.next_dots(end);
         self.shifter <<= shifts;
 
-        // Every dot is a byte, which is 1 here if it belongs to the text. The graphics fill the others.
         let (off, on) = (u64::from(self.is_text(false)), u64::from(self.is_text(true)));
-        let text = (off * FIRST_BITS) ^ (dots * (off ^ on));
-        let mut colors = text * u64::from(self.text_color());
-        if let Some(graphics) = graphics {
-            if let Some(display) = graphics.sr.as_ref().filter(|display| display.is_n80sr_mode()) {
-                colors = self.mix_layers(text, graphics.mode, display);
-            } else if let Some(behind) = graphics.colors() {
-                let shift = 8 * self.displayed_dots;
-                // The graphics in the color of the text are combined with it before the reverse attribute.
-                let lit = spread_bits(graphics.text_dots()) >> shift;
-                let text = if self.latches.rvv { text & !lit } else { text | lit };
-                colors = text * u64::from(self.text_color());
-                colors |= u64::from_le_bytes(behind) >> shift & !(text * 0xFF);
-            }
-        }
+        let text = Text {
+            dots: (off * FIRST_BITS) ^ (dots * (off ^ on)),
+            color: self.text_color(),
+            is_reversed: self.latches.rvv,
+        };
+        let colors = match graphics {
+            Some(graphics) => graphics.mix(&text, self.displayed_dots),
+            None => text.colors(),
+        };
         let count = usize::from(end - self.displayed_dots);
         monitor.display(&colors.to_le_bytes()[..count], self.hsync, self.vsync());
         self.displayed_dots = end;
-    }
-
-    /// Returns the colors of the next dots in N80SR mode, given a byte for each one, which is 1 if it belongs to the
-    /// text, and the value of port 31.
-    fn mix_layers(&self, text: u64, graphics_mode: u8, display: &Display) -> u64 {
-        let (text_color, is_reversed) = (self.text_color(), self.latches.rvv);
-        let mut colors = text.to_le_bytes();
-        for (position, color) in (usize::from(self.displayed_dots)..8).zip(&mut colors) {
-            let is_text = *color != 0;
-            *color = display.color(graphics_mode, position, is_text, text_color, is_reversed);
-        }
-        u64::from_le_bytes(colors)
     }
 
     /// Returns the dots that the shift register outputs up to the given position, with one in each byte from the
