@@ -93,24 +93,23 @@ impl AppThread {
 mod tests {
     use super::*;
     use crate::library::Library;
-    use crate::roms::N_BASIC_SIZE;
+    use crate::roms::{tests::image, Kind};
     use crate::settings::Settings;
-    use hacchi::pc8001::CHARACTER_ROM_SIZE;
-    use std::path::PathBuf;
     use std::time::Duration;
 
     /// The machine runs between the calls, unless it is paused.
     #[test]
     fn run() {
         let directory = tempfile::tempdir().unwrap();
-        let files = [("n-basic.rom", N_BASIC_SIZE), ("font.rom", CHARACTER_ROM_SIZE)];
-        let files = files.map(|(name, size)| {
-            let path = directory.path().join(name);
-            std::fs::write(&path, vec![0; size]).unwrap();
+        let files = [Kind::NBasic, Kind::Characters].map(|kind| {
+            let image = image(kind, &[]);
+            let path = directory.path().join(image.label);
+            std::fs::write(&path, image.contents).unwrap();
             path
         });
+        let folder = directory.path().join("library");
         let app = AppThread::new(move || {
-            let library = Library::new(PathBuf::new());
+            let library = Library::new(folder);
             App::new(&Default::default(), None, Settings::default(), library, None, files.into())
         });
         let cycles =

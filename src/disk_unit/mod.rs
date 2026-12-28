@@ -155,7 +155,7 @@ const MAX_STEP_PULSES: usize = 1024;
 /// Each can take more drives from another unit or from a drive that is fitted inside it, which the firmware selects
 /// after its own (PC-8001mkII User's Manual, table 8.2, p. 8-5).
 #[allow(non_camel_case_types, reason = "these are NEC's part numbers")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Model {
     /// Two drives of 35 tracks on one side. The PC-8032 adds two more.
