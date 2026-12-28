@@ -138,6 +138,8 @@ mod interrupt_mask {
 mod level {
     pub const SERIAL: u8 = 0;
     pub const VERTICAL_RETRACE: u8 = 1;
+    /// That of the timer of a PC-8801-10.
+    pub const TIMER: u8 = 3;
     /// That of the YM2203 of a PC-8001mkIISR.
     pub const SOUND: u8 = 4;
 }
@@ -226,10 +228,13 @@ pub(super) struct Mk2 {
     can_stop_cpu: bool,
     interrupts: InterruptController,
     was_vertical_retrace: bool,
-    /// The flip-flops that hold the interrupts of the vertical retrace and of the YM2203 of a PC-8001mkIISR until they
-    /// are acknowledged.
+    /// The flip-flops that hold the interrupts of the vertical retrace, of the YM2203 of a PC-8001mkIISR and of the
+    /// timer of a PC-8801-10 until they are acknowledged.
     is_retrace_requesting: bool,
     is_sound_requesting: bool,
+    is_timer_requesting: bool,
+    /// The output of this timer after the previous edge.
+    last_timer_output: bool,
     pub disk_port: DiskPort,
     ram_cards: RamCards,
     pub sound_boards: Vec<SoundBoard>,
@@ -265,6 +270,8 @@ impl Mk2 {
             was_vertical_retrace: false,
             is_retrace_requesting: false,
             is_sound_requesting: false,
+            is_timer_requesting: false,
+            last_timer_output: false,
             disk_port: DiskPort::default(),
             ram_cards: RamCards::new(ram_cards),
             sound_boards,
@@ -411,14 +418,21 @@ impl Mk2 {
         }
     }
 
-    /// Updates the sound boards after an edge of the CPU clock, given the state of the bus after it. Returns the byte
-    /// that they drive on the data bus, if any.
+    /// Updates the sound boards after an edge of the CPU clock, given the state of the bus after it and after the
+    /// previous one. Returns the byte that they drive on the data bus, if any.
     ///
     /// It is not inlined, as inlining it slows down the machines without a board by 4 to 5%.
     #[inline(never)]
-    fn update_sound_boards(&mut self, bus: &BusOutputs) -> Option<u8> {
-        let boards = self.sound_boards.iter_mut();
-        boards.fold(None, |data, board| data.or(board.clock_edge(&bus.cpu, bus.reset)))
+    fn update_sound_boards(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
+        let mut data = None;
+        for board in &mut self.sound_boards {
+            data = data.or(board.clock_edge(&bus.cpu, &previous.cpu, bus.reset));
+        }
+        // The interrupts of the board must be disconnected on a PC-8001mkIISR (see [`crate::sound_board::Midi`]).
+        let output = self.sr.is_none() && self.sound_boards.iter().any(SoundBoard::timer_output);
+        self.is_timer_requesting |= output && !self.last_timer_output;
+        self.last_timer_output = output;
+        data
     }
 
     /// Updates the other circuits after an edge of the CPU clock, given the state of the bus after it and after the
@@ -438,6 +452,7 @@ impl Mk2 {
             self.plane = None;
             self.can_stop_cpu = false;
             self.is_sound_requesting = false;
+            self.is_timer_requesting = false;
             if let Some(sr) = &mut self.sr {
                 sr.reset();
             }
@@ -463,7 +478,7 @@ impl Mk2 {
         let data = data.map(|data| data & card_data.unwrap_or(FLOATING_BUS)).or(card_data);
         let mut data = data.or(self.disk_port.clock_edge(bus, previous));
         if !self.sound_boards.is_empty() {
-            data = data.or(self.update_sound_boards(bus));
+            data = data.or(self.update_sound_boards(bus, previous));
         }
 
         let is_serial_enabled = self.interrupt_mask & interrupt_mask::SERIAL != 0;
@@ -473,10 +488,14 @@ impl Mk2 {
         self.was_vertical_retrace = is_vertical_retrace;
         let levels = u8::from(is_serial_enabled && rxrdy) << level::SERIAL
             | u8::from(self.is_retrace_requesting) << level::VERTICAL_RETRACE
+            | u8::from(self.is_timer_requesting) << level::TIMER
             | u8::from(self.is_sound_requesting) << level::SOUND;
         let (vector, int) = self.interrupts.clock_edge(bus, previous, levels);
         if vector == Some(level::VERTICAL_RETRACE << 1) {
             self.is_retrace_requesting = false;
+        }
+        if vector == Some(level::TIMER << 1) {
+            self.is_timer_requesting = false;
         }
         if vector == Some(level::SOUND << 1) {
             self.is_sound_requesting = false;

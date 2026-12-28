@@ -181,3 +181,29 @@ fn sound_board(statements: &str, expected: f64) {
     let frequency = frequency(&samples);
     assert!((frequency / expected - 1.0).abs() < 0.003, "{frequency} Hz");
 }
+
+/// `OUTM` sends bytes through the MIDI output of a PC-8801-10 (p. 2-136). `PLAY #1` plays a note by sending 90, its
+/// number and its volume, and ends it with a volume of 0. The numbers are 60 for the C of octave 4 and one more for
+/// each semitone, and the volumes are 8 times the value of `V` (p. 2-136). Channel 1 of `PLAY` has the first MIDI
+/// channel, and its command `Z` sends a byte (p. 2-144).
+#[test_case("outm &h90,60,64", &[0x90, 60, 64])]
+#[test_case(r#"play #1,"v15l8ce""#, &[0x90, 60, 120, 0x90, 60, 0, 0x90, 64, 120, 0x90, 64, 0])]
+#[test_case(r#"play #1,"","z147l8o5a""#, &[147, 0x90, 81, 64, 0x90, 81, 0])]
+#[ignore]
+fn midi_output(statement: &str, expected: &[u8]) {
+    let card = Some(Mk2Card::SoundBoard(Pc8801_10));
+    let mut machine =
+        boot_with_configuration(&[0; CHARACTER_ROM_SIZE], Mk2SrConfiguration { card, ..MK2SR });
+    machine.sound_boards()[0].midi().unwrap().set_connected(true);
+    type_text(&mut machine, &format!("{statement}\n"));
+    run_frames(&mut machine, 40);
+    let bytes = machine.sound_boards()[0].midi().unwrap().take_sent();
+    assert_eq!(expected, bytes.iter().map(|byte| byte.data).collect::<Vec<_>>());
+
+    // The end of an eighth note comes a quarter of a second after its beginning, give or take an overflow of timer B.
+    let notes: Vec<_> = bytes.iter().filter(|byte| byte.data == 0x90).collect();
+    if let [start, end, ..] = notes[..] {
+        let duration = (end.time - start.time) as f64 / CPU_FREQUENCY as f64;
+        assert!((duration - 0.25).abs() < 0.015, "{duration} s");
+    }
+}

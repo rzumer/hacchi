@@ -2,12 +2,20 @@
 
 use super::sr::sound::frequency;
 use super::*;
-use hacchi::sound_board::{Model, Ports};
+use crate::expansion::program_with_handler;
+use hacchi::pc8001::Mk2SrConfiguration;
+use hacchi::sound_board::{Model as SoundBoard, Ports};
 use test_case::test_case;
+
+const PC8801_10: Mk2Card = Mk2Card::SoundBoard(SoundBoard::Pc8801_10);
+
+/// The number of clock cycles that a byte takes on a MIDI cable: 10 bits at 31,250 baud, rounded down.
+const MIDI_BYTE: u64 = 10 * CPU_FREQUENCY / 31_250;
 
 /// Returns a machine whose slots have a sound board at each of the given ports.
 fn machine_with_boards(program: &[u8], ports: [Option<Ports>; MK2_SLOTS]) -> Pc8001 {
-    let cards = ports.map(|ports| ports.map(|ports| Mk2Card::SoundBoard(Model::Gsx8800(ports))));
+    let cards =
+        ports.map(|ports| ports.map(|ports| Mk2Card::SoundBoard(SoundBoard::Gsx8800(ports))));
     let configuration = Mk2Configuration { cards, ..MK2 };
     machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], configuration)
 }
@@ -106,4 +114,117 @@ fn tone(port: u8, expected_board: usize) {
     let frequency = frequency(&samples[expected_board]) * SAMPLE_RATE as f64 / 48_000.0;
     let expected = 1_996_800.0 / 16.0 / f64::from(PERIOD);
     assert!((frequency / expected - 1.0).abs() < 0.001, "{frequency} Hz");
+}
+
+/// The initialization of the USART of a PC-8801-10 by N80SR-BASIC (ROM 63D8): 8 data bits, no parity and 1 stop bit,
+/// with a clock factor of 16.
+const MIDI_SETUP: [u8; 6] = [0x00, 0x00, 0x00, 0x40, 0x6E, 0x15];
+
+/// Returns a machine that runs a program after this initialization, with a PC-8801-10 that has MIDI cables.
+fn machine_with_midi(program: &[u8]) -> Pc8001 {
+    let mut program = [MIDI_SETUP.map(|data| out(0xC3, data)).concat(), program.to_vec()].concat();
+    program.push(HALT);
+    let cards = [None, Some(PC8801_10)];
+    let configuration = Mk2Configuration { cards, ..MK2 };
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    machine.sound_boards()[0].midi().unwrap().set_connected(true);
+    machine
+}
+
+/// Bytes follow each other at the rate of MIDI. Those that are sent without a cable are lost.
+#[test]
+fn midi_output() {
+    #[rustfmt::skip]
+    let program = [
+        0x21, 0x40, 0x00,       // LD HL, 0x40
+        0x06, 0x10,             // LD B, 16
+        0xDB, 0xC3,             // IN A, (0xC3)
+        0xE6, 0x01,             // AND 1
+        0x28, 0xFA,             // JR Z, -6
+        0x0E, 0xC2,             // LD C, 0xC2
+        0xED, 0xA3,             // OUTI
+        0x20, 0xF4,             // JR NZ, -12
+    ];
+    let mut machine = machine_with_midi(&program);
+    run_until_halt(&mut machine);
+    run_frames(&mut machine, 1);
+    let bytes = machine.sound_boards()[0].midi().unwrap().take_sent();
+    let expected: Vec<_> = (0x40..0x50).map(|address| machine.peek(address)).collect();
+    assert_eq!(expected, bytes.iter().map(|byte| byte.data).collect::<Vec<_>>());
+    let duration = bytes[15].time - bytes[0].time;
+    assert!(duration.abs_diff(15 * 10 * CPU_FREQUENCY / 31_250) <= 1, "{duration}");
+    assert!(bytes.iter().all(|byte| byte.time < machine.elapsed_cycles()));
+
+    let mut machine = machine_with_midi(&program);
+    machine.sound_boards()[0].midi().unwrap().set_connected(false);
+    run_until_halt(&mut machine);
+    run_frames(&mut machine, 1);
+    machine.sound_boards()[0].midi().unwrap().set_connected(true);
+    run_frames(&mut machine, 1);
+    assert!(machine.sound_boards()[0].midi().unwrap().take_sent().is_empty());
+}
+
+/// Software receives bytes through port C2 once RxRDY, bit 1 of port C3, is active. They come at the time that they were
+/// sent for, or at once if it has passed. A byte lasts for 10 bits.
+#[test]
+fn midi_input() {
+    #[rustfmt::skip]
+    let program = [
+        0x21, 0x00, 0xC1,       // LD HL, 0xC100
+        0x06, 0x03,             // LD B, 3
+        0xDB, 0xC3,             // IN A, (0xC3)
+        0xE6, 0x02,             // AND 2
+        0x28, 0xFA,             // JR Z, -6
+        0x0E, 0xC2,             // LD C, 0xC2
+        0xED, 0xA2,             // INI
+        0x20, 0xF4,             // JR NZ, -12
+    ];
+    const TIME: u64 = 500_000;
+    let mut machine = machine_with_midi(&program);
+    let midi = machine.sound_boards()[0].midi().unwrap();
+    midi.send(0, &[0x90]);
+    midi.send(TIME, &[0x3C, 0x7F]);
+    let mut times = Vec::new();
+    for address in 0xC100..0xC103 {
+        while machine.peek(address) == 0 {
+            machine.step();
+        }
+        times.push(machine.elapsed_cycles());
+    }
+    assert_eq!([0x90, 0x3C, 0x7F], [0xC100, 0xC101, 0xC102].map(|address| machine.peek(address)));
+    // The program waits for the first byte from the end of the power-on reset, and needs a few instructions to take it.
+    let is_after = |time: u64, start: u64| (0..200).contains(&(time as i64 - start as i64));
+    assert!(times[0] < TIME && is_after(times[1], TIME + MIDI_BYTE * 19 / 20), "{times:?}");
+    assert!(is_after(times[2], TIME + MIDI_BYTE * 39 / 20), "{times:?}");
+}
+
+/// The timer of a PC-8801-10 interrupts a PC-8001mkII at level 3 when counter 0 ends in mode 0. It counts half of the
+/// CPU clock, and starts again when the handler writes a new count. The interrupt is not connected on a PC-8001mkIISR.
+#[test_case(Mk2Configuration { cards: [Some(PC8801_10), None], ..MK2 }, 100; "PC-8001mkII")]
+#[test_case(Mk2SrConfiguration { card: Some(PC8801_10), ..MK2SR }, 0; "PC-8001mkIISR")]
+fn timer_interrupts(configuration: impl Into<Model>, expected: u8) {
+    /// The count, and the number of clock cycles that it lasts.
+    const COUNT: [u8; 2] = 1000u16.to_le_bytes();
+    const DURATION: u64 = 2 * 1000;
+    let start_timer = [out(0xC7, 0x30), out(0xC4, COUNT[0]), out(0xC4, COUNT[1])].concat();
+    let mut instructions = [out(0xE4, 0xFF).to_vec(), start_timer.clone()].concat();
+    instructions.extend([0x21, 0x00, 0xC1, 0xFB, 0x18, 0xFE]); // LD HL, 0xC100; EI; JR -2
+    let mut handler = [0x34].to_vec(); // INC (HL)
+    handler.extend([start_timer, out(0xE4, 0xFF).to_vec()].concat());
+    handler.extend([0xFB, 0xED, 0x4D]); // EI; RETI
+    let program = program_with_handler(&instructions, 3 << 1, &handler);
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    let mut interrupts = Vec::new();
+    while machine.elapsed_cycles() < 1_000_000 && machine.peek(0xC100) < 100 {
+        let count = machine.peek(0xC100);
+        machine.step();
+        if machine.peek(0xC100) != count {
+            interrupts.push(machine.elapsed_cycles());
+        }
+    }
+    assert_eq!(expected, machine.peek(0xC100));
+    // The handler starts the timer again after a delay that is always the same.
+    let durations: Vec<_> = interrupts.windows(2).map(|times| times[1] - times[0]).collect();
+    assert!(durations.iter().all(|&duration| duration == durations[0]), "{durations:?}");
+    assert!(durations.iter().all(|duration| (DURATION..DURATION + 150).contains(duration)));
 }
