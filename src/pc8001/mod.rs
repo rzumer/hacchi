@@ -39,6 +39,7 @@ use crate::monitor::Monitor;
 use crate::pcg::Voices;
 use crate::printer::Pc8023;
 use crate::serial::{Link, SerialInputs, SerialOutputs};
+use crate::sound_board::SoundBoard;
 use crate::speaker::Speaker;
 use crate::tape::Recorder;
 use board::Board;
@@ -106,6 +107,17 @@ pub enum Model {
     Pc8001Mk2(Mk2Configuration),
     /// A PC-8001mkIISR, whose ROM of N80-BASIC and N-BASIC fills all sockets. [`Pc8001::set_n80sr_rom`] adds the other.
     Pc8001Mk2Sr(Mk2SrConfiguration),
+}
+
+impl Model {
+    /// Returns the cards in the slots of a PC-8001mkII or of a PC-8001mkIISR. The PC-8001 has none.
+    pub fn cards(self) -> [Option<Mk2Card>; MK2_SLOTS] {
+        match self {
+            Self::Pc8001(_) => [None; MK2_SLOTS],
+            Self::Pc8001Mk2(configuration) => configuration.cards,
+            Self::Pc8001Mk2Sr(configuration) => [configuration.card, None],
+        }
+    }
 }
 
 impl From<Configuration> for Model {
@@ -233,6 +245,11 @@ impl Pc8001 {
     /// can go from -1.6 to 2.7.
     pub fn speaker(&mut self) -> &mut Speaker {
         self.board.speaker()
+    }
+
+    /// Returns the sound boards in the slots, for example to take their sound.
+    pub fn sound_boards(&mut self) -> &mut [SoundBoard] {
+        self.board.mk2.as_mut().map_or(&mut [], |mk2| &mut mk2.sound_boards)
     }
 
     /// Returns the unit on the expansion bus, if any, for example to reach the serial and parallel ports of a PC-8011.

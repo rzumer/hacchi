@@ -24,6 +24,7 @@ pub mod ppi;
 pub mod printer;
 pub mod psg;
 pub mod serial;
+pub mod sound_board;
 pub mod speaker;
 #[cfg(feature = "state")]
 mod state;

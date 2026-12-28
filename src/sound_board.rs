@@ -1,0 +1,159 @@
+//! An emulator of the sound boards for the slots of the PC-8001mkII and of the PC-8001mkIISR: the GSX-8800 of HAL研究所
+//! (HAL Laboratory), released in 1983, and NEC's PC-8801-10 of 1984. Both also work in the PC-8801.
+//!
+//! Each board has two AY-3-8910 (see [`crate::psg`]) and an amplifier for its own speaker. Ports A0 and A1 select
+//! a register of the first one and access it, and ports A2 and A3 do the same for the second one.
+//!
+//! No manual or schematic of the boards was found. The circuit of the GSX-8800 comes from these sources:
+//! - HAL's catalogue, which has a block diagram of the board, its ports and its registers
+//!   (<https://www.dtmstation.com/archives/51664335.html>).
+//! - Photographs of both sides of a board, on which most of the circuit was traced
+//!   (<https://jp.mercari.com/item/m88817755073>).
+//! - A photograph of the board of its designer, 藤本健, which shows the values of the resistors
+//!   (<https://weekly.ascii.jp/elem/000/002/635/2635125/>).
+//!
+//! It works as follows:
+//! - A flip-flop halves the clock of the CPU for the chips. The tables of notes of programs agree with this frequency,
+//!   1.9968 MHz.
+//! - Jumpers move the ports to A4 to A7, so that a machine can have two boards.
+//! - The board has no contact for the WAIT signal or for interrupts.
+//! - Port A of the first chip goes to a connector, for which no device is known. The other ports of the chips are open.
+//! - The board is reset along with the machine. The trace was only seen up to the first chip.
+//! - BC1 of a chip is active during reads, and BDIR during writes. BC2 has its own line, which is taken to be A0, as
+//!   nothing else could distinguish data from the number of a register. A read of port A0 or A2 then has the chip latch
+//!   an address. Nothing drives the bus meanwhile, so it is taken to be FF, which selects no register.
+//! - The six voices are equally loud. Each output has its own resistor of 1 kΩ to ground, then one of 100 kΩ before the
+//!   amplifier, whose filter and volume are not known.
+//!
+//! N80SR-BASIC writes to ports A0 to A3 for the PC-8801-10 (ROM 63A4; Reference Manual, 1985, p. 2-195), which has the
+//! same chips (<http://vuj.sakura.ne.jp/pc88/88_10.html>). The rest is taken to work like the GSX-8800.
+//! It also has a stereo output and a MIDI interface, which are not emulated.
+
+use crate::clock::{Clocked, Domain, Duration};
+use crate::cpu::io::Outputs;
+use crate::pc8001::{CPU_EDGE, SAMPLE_RATE};
+use crate::psg::{Ay38910, Function};
+use crate::speaker::Speaker;
+
+/// The number of edges of the CPU clock in a period of the clock of the chips.
+const EDGES: u64 = 4;
+
+/// The models of the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Model {
+    Gsx8800(Ports),
+    Pc8801_10,
+}
+
+/// The ports of a GSX-8800, which a jumper selects so that a machine can have two of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub enum Ports {
+    /// A0 to A3, like those of the PC-8801-10.
+    A0 = 0xA0,
+    /// A4 to A7.
+    A4 = 0xA4,
+}
+
+/// The chips, and the speaker that their sound goes to, which has a channel for each chip.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+struct SoundGenerator {
+    chips: [Ay38910; 2],
+    /// The number of edges of the CPU clock since the last rising edge of that of the chips.
+    phase: u64,
+    speaker: Speaker,
+}
+
+impl Clocked for SoundGenerator {
+    /// The time between two edges of the CPU clock, so that the speaker is never behind that of the machine.
+    const PERIOD: Duration = CPU_EDGE;
+
+    fn run(&mut self, edges: u64) {
+        let end = self.phase + edges;
+        for (channel, chip) in self.chips.iter_mut().enumerate() {
+            let mut time = self.phase;
+            while time < end {
+                let voltage: f32 = chip.analog_outputs().iter().sum();
+                // The output can only change on a rising edge.
+                let period = time / EDGES;
+                let periods = end / EDGES - period;
+                let next = if periods > 0 { (period + chip.run(periods)) * EDGES } else { end };
+                self.speaker.drive(channel, voltage, (next - time) * CPU_EDGE);
+                time = next;
+            }
+        }
+        self.phase = end % EDGES;
+    }
+}
+
+/// A sound board.
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct SoundBoard {
+    /// The first port.
+    port: u8,
+    sound: Domain<SoundGenerator>,
+    /// The function that each chip has, and whether the board is reset.
+    functions: [Function; 2],
+    is_reset: bool,
+}
+
+impl SoundBoard {
+    /// Returns a board that was just powered on.
+    pub(crate) fn new(model: Model) -> Self {
+        let ports = match model {
+            Model::Gsx8800(ports) => ports,
+            Model::Pc8801_10 => Ports::A0,
+        };
+        let speaker = Speaker::new(SAMPLE_RATE, 2);
+        // The clock of the chips rises on every second rising edge of that of the CPU, whose first edge is rising.
+        // Which ones these are is a matter of chance on a real board.
+        let sound = Domain::new(SoundGenerator { chips: Default::default(), phase: 1, speaker });
+        Self { port: ports as u8, sound, functions: Default::default(), is_reset: false }
+    }
+
+    /// Follows the CPU after an edge of its clock, given its outputs and whether the machine resets it. Returns the
+    /// byte that the board drives on the data bus, if any.
+    pub(crate) fn clock_edge(&mut self, cpu: &Outputs, is_reset: bool) -> Option<u8> {
+        self.sound.elapse(CPU_EDGE);
+        if is_reset != self.is_reset {
+            self.is_reset = is_reset;
+            self.sound.sync().chips.iter_mut().for_each(|chip| chip.set_reset(is_reset));
+        }
+
+        let offset = cpu.port().wrapping_sub(self.port);
+        let is_data = offset % 2 != 0;
+        let function = match (cpu.is_io_write(), cpu.is_io_read()) {
+            (false, false) => Function::Inactive,
+            _ if !is_data => Function::LatchAddress,
+            (true, _) => Function::Write,
+            (false, _) => Function::Read,
+        };
+        // Nothing drives the bus while a chip latches an address during a read.
+        let data = if cpu.is_io_write() { cpu.data } else { 0xFF };
+        let functions = std::array::from_fn(|chip| {
+            if usize::from(offset / 2) == chip {
+                function
+            } else {
+                Function::Inactive
+            }
+        });
+        if functions != self.functions {
+            self.functions = functions;
+            for (chip, function) in self.sound.sync().chips.iter_mut().zip(functions) {
+                chip.set_bus(function, data);
+            }
+        }
+        if !functions.contains(&Function::Read) {
+            return None;
+        }
+        // Nothing is connected to the I/O ports of the chips.
+        self.sound.sync().chips.iter().find_map(|chip| chip.read([0xFF; 2]))
+    }
+
+    /// Returns the speaker, whose audio samples have the same times as those of the speaker of the machine. They are
+    /// the sum of the voltages of the six voices, which go from 0 to 0.925.
+    pub fn speaker(&mut self) -> &mut Speaker {
+        &mut self.sound.sync().speaker
+    }
+}

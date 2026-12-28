@@ -102,8 +102,8 @@ mod display;
 mod sound;
 
 use super::super::board::FLOATING_BUS;
-use super::super::expansion::RamCard;
 use super::super::ROM_SIZE;
+use super::Card;
 use crate::cpu::io::Outputs;
 use alu::Alu;
 pub use display::Display;
@@ -172,8 +172,8 @@ pub struct Configuration {
     /// Whether the graphics slow down the CPU as on the PC-8001mkII, except in N80SR mode and while the ALU is on. This
     /// is the standard mode of DIP switch 5 (QR).
     pub has_standard_speed: bool,
-    /// The RAM card in the slot, if any. A PC-8012-02 must not be in bank 0, which the machine has.
-    pub ram_card: Option<RamCard>,
+    /// The card in the slot, if any. A PCG-8200 has no effect, as no source connects one to this machine.
+    pub card: Option<Card>,
 }
 
 /// The circuits that only the PC-8001mkIISR has.

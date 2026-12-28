@@ -8,7 +8,8 @@ use crate::n_basic::{boot_with_configuration, disk_unit, power_on, run_frames, t
 use crate::*;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::SAMPLE_RATE;
+use hacchi::pc8001::{Mk2Card, Mk2SrConfiguration, SAMPLE_RATE};
+use hacchi::sound_board::Model::Pc8801_10;
 use test_case::test_case;
 
 /// Clears the screen and runs statements, which are in graphics mode 0 unless they select another one.
@@ -160,4 +161,23 @@ fn play(channels: &str, expected_frequency: f64) {
     // The tone can begin or end with a silent half of its period.
     let overflows = (end - start) as f64 / SAMPLE_RATE as f64 / TIMER_PERIOD;
     assert_eq!((0.5 / TIMER_PERIOD).floor(), overflows.ceil(), "{overflows} overflows");
+}
+
+/// `SOUND` writes registers 0 to 15 to the first chip of a sound board, and 16 to 31 to the second one (p. 2-195).
+/// `PLAY #0` plays channels 1 to 3 with the first one, and 4 to 6 with the second one (p. 2-143).
+#[test_case("sound 0,71:sound 7,62:sound 8,15", 1_996_800.0 / 16.0 / 71.0; "SOUND with the first chip")]
+#[test_case("sound 16,71:sound 23,62:sound 24,15", 1_996_800.0 / 16.0 / 71.0; "SOUND with the second chip")]
+#[test_case(r#"play #0,"v15l2a""#, 440.0; "PLAY with the first chip")]
+#[test_case(r#"play #0,"","","","v15l2o5c""#, 523.25; "PLAY with the second chip")]
+#[ignore]
+fn sound_board(statements: &str, expected: f64) {
+    let card = Some(Mk2Card::SoundBoard(Pc8801_10));
+    let mut machine =
+        boot_with_configuration(&[0; CHARACTER_ROM_SIZE], Mk2SrConfiguration { card, ..MK2SR });
+    type_text(&mut machine, &format!("{statements}\n"));
+    machine.sound_boards()[0].speaker().take_samples();
+    run_frames(&mut machine, 30);
+    let samples = machine.sound_boards()[0].speaker().take_samples();
+    let frequency = frequency(&samples);
+    assert!((frequency / expected - 1.0).abs() < 0.003, "{frequency} Hz");
 }
