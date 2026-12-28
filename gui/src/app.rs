@@ -33,6 +33,7 @@ use hacchi::pc8001::{
     PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
+use hacchi::sound_board::{Model as SoundBoard, Ports};
 use hacchi::tape::{Check, Mode, Tape, MAX_LOAD_LEVEL};
 use rfd::AsyncFileDialog;
 use serde::{Deserialize, Serialize};
@@ -848,12 +849,17 @@ impl App {
                 let has_drive_sound =
                     has_sound && has_drives && self.emulator.drive_sounds.is_some();
                 let has_tape_sound = has_sound && self.emulator.peripherals.has_cassette;
-                let has_pcg_sound = has_sound && self.emulator.configuration().pcg().is_some();
+                let configuration = self.emulator.configuration();
+                let has_pcg_sound = has_sound && configuration.pcg().is_some();
+                let is_sound_board = |card: &Mk2Card| matches!(card, Mk2Card::SoundBoard(_));
+                let has_board_sound =
+                    has_sound && configuration.cards().iter().flatten().any(is_sound_board);
                 let sounds = [
                     ("Printer sound", has_printer_sound, &mut self.emulator.printer_volume),
                     ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
                     ("Tape sound", has_tape_sound, &mut self.emulator.tape_volume),
                     ("PCG sound", has_pcg_sound, &mut self.emulator.pcg_volume),
+                    ("Sound board", has_board_sound, &mut self.emulator.sound_board_volume),
                 ];
                 for (name, is_enabled, volume) in sounds {
                     ui.add_enabled_ui(is_enabled, |ui| {
@@ -1945,10 +1951,13 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
                         (Mk2Slot::Pc8012_02, "PC-8012-02 (32 KB)"),
                         (Mk2Slot::Pc8801_02, "PC-8801-02 (128 KB)"),
                         (Mk2Slot::Pcg8200, "PCG-8200"),
+                        (Mk2Slot::Gsx8800, "GSX-8800 (sound)"),
+                        (Mk2Slot::Pc8801_10, "PC-8801-10 (sound)"),
                     ];
-                    // Two of them would have the same ports.
-                    if slots[1 - index] == Mk2Slot::Pcg8200 {
-                        cards.pop();
+                    // Two cards of these models would have the same ports.
+                    let other = slots[1 - index];
+                    if [Mk2Slot::Pcg8200, Mk2Slot::Pc8801_10].contains(&other) {
+                        cards.retain(|(card, _)| *card != other);
                     }
                     show_choice(ui, &name, &mut slots[index], &cards).labelled_by(label.id);
                 }
@@ -1971,7 +1980,7 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
                     ui.radio_value(has_standard_speed, true, "Standard");
                 });
                 ui.end_row();
-                let label = ui.label("RAM card");
+                let label = ui.label("Slot");
                 // The machine has bank 0 of a PC-8012-02 itself.
                 let small_card = RamCard::Pc8012_02(RamCardJumpers::bank(1));
                 let large_card = RamCard::Pc8801_02 { number: 0 };
@@ -1979,9 +1988,11 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
                     (None, "None"),
                     (Some(Mk2Card::Ram(small_card)), "PC-8012-02 (32 KB)"),
                     (Some(Mk2Card::Ram(large_card)), "PC-8801-02 (128 KB)"),
+                    (Some(Mk2Card::SoundBoard(SoundBoard::Gsx8800(Ports::A0))), "GSX-8800 (sound)"),
+                    (Some(Mk2Card::SoundBoard(SoundBoard::Pc8801_10)), "PC-8801-10 (sound)"),
                 ];
                 let card = &mut draft.pc8001mk2sr.card;
-                show_choice(ui, "RAM card", card, &cards).labelled_by(label.id);
+                show_choice(ui, "Slot", card, &cards).labelled_by(label.id);
             }
         }
         ui.end_row();
@@ -2934,12 +2945,15 @@ mod tests {
         window.get_by_label("N80-BASIC ROM");
         window.get_by_label("Memory wait");
         let draft = |window: &Harness<App>| window.state().settings_draft.clone().unwrap();
-        // Only one of the two slots can have a PCG-8200.
-        choose(&mut window, "None", "PCG-8200");
-        window.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Slot 2").click();
-        window.run_steps(5);
-        assert!(window.query_by_label("PCG-8200").is_none());
-        click(&mut window, "PC-8801-02 (128 KB)");
+        // Only one of the two slots can have a PCG-8200, or a PC-8801-10.
+        for card in ["PC-8801-10 (sound)", "PCG-8200"] {
+            for (slot, is_offered) in [("Slot 1", true), ("Slot 2", false)] {
+                window.get_by_role_and_label(egui::accesskit::Role::ComboBox, slot).click();
+                window.run_steps(5);
+                assert_eq!(is_offered, window.query_by_label(card).is_some());
+                click(&mut window, if is_offered { card } else { "PC-8801-02 (128 KB)" });
+            }
+        }
         assert_eq!([Mk2Slot::Pcg8200, Mk2Slot::Pc8801_02], draft(&window).pc8001mk2.slots);
         click(&mut window, "N-BASIC");
         window.get_by_value("300 baud").click();

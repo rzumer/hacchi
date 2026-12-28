@@ -78,6 +78,9 @@ pub struct Settings {
     /// The volume of the PCG-8100 or of the PCG-8200 in percent, which have their own amplifier and volume control.
     /// A voice is as loud as the speaker of the machine at 100%.
     pub pcg_volume: u8,
+    /// The volume of the sound boards in percent, which have their own amplifier and volume control. The loudest voice
+    /// is about as loud as the speaker of a PC-8001mkII at 100%.
+    pub sound_board_volume: u8,
     pub peripherals: Peripherals,
     /// The number of voices of the PCG-8100, if one is connected, and whether the switch on its front is on.
     pub pcg: Option<Voices>,
@@ -141,6 +144,7 @@ impl Default for Settings {
             tape_volume: 0,
             // The three voices together do not reach the highest level of the output device at this volume.
             pcg_volume: 50,
+            sound_board_volume: 50,
             peripherals: Peripherals::default(),
             pcg: None,
             is_pcg_switch_on: false,

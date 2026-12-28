@@ -99,6 +99,8 @@ pub struct Emulator {
     last_tape_sample: f32,
     /// The volume of the PCG-8100 or of the PCG-8200 in percent.
     pub pcg_volume: u8,
+    /// The volume of the sound boards in percent.
+    pub sound_board_volume: u8,
     pub cassette: Cassette,
     /// Whether the switch on the front of the PCG-8100 is on. It keeps its position while the unit is not connected.
     pub is_pcg_switch_on: bool,
@@ -150,6 +152,7 @@ impl Emulator {
             tape_volume: settings.tape_volume,
             last_tape_sample: 0.0,
             pcg_volume: settings.pcg_volume,
+            sound_board_volume: settings.sound_board_volume,
             cassette: Cassette::default(),
             is_pcg_switch_on: settings.is_pcg_switch_on,
             disk_images: Default::default(),
@@ -186,6 +189,7 @@ impl Emulator {
             drive_volume: self.drive_volume,
             tape_volume: self.tape_volume,
             pcg_volume: self.pcg_volume,
+            sound_board_volume: self.sound_board_volume,
             peripherals: self.peripherals,
             pcg: self.pc8001_configuration.pcg,
             is_pcg_switch_on: self.is_pcg_switch_on,
@@ -810,8 +814,13 @@ impl Emulator {
         if self.model == Model::Pc8001Mk2Sr {
             samples.iter_mut().for_each(|sample| *sample *= Audio::MK2SR_LEVEL);
         }
-        let pcg_samples =
-            machine.pc8001.pcg().map(|pcg| pcg.speaker().take_samples()).unwrap_or_default();
+        let mut unit_samples = Vec::new();
+        if let Some(pcg) = machine.pc8001.pcg() {
+            unit_samples.push((self.pcg_volume, pcg.speaker().take_samples()));
+        }
+        for board in machine.pc8001.sound_boards() {
+            unit_samples.push((self.sound_board_volume, board.speaker().take_samples()));
+        }
         let tape_samples = machine.pc8001.recorder_speaker().take_samples();
         let pulses = machine.pc8001.disk_unit().map(Pc8031::take_step_pulses).unwrap_or_default();
 
@@ -825,8 +834,10 @@ impl Emulator {
         }
         machine.speed = 1.0;
         let Some(audio) = self.audio.as_mut().filter(|_| !self.is_muted) else { return };
-        for (sample, pcg_sample) in samples.iter_mut().zip(pcg_samples) {
-            *sample += level(self.pcg_volume) * pcg_sample;
+        for (volume, unit_samples) in unit_samples {
+            for (sample, unit_sample) in samples.iter_mut().zip(unit_samples) {
+                *sample += level(volume) * unit_sample;
+            }
         }
         if self.printer_volume > 0 {
             for (port, sound) in
@@ -1078,6 +1089,7 @@ mod tests {
         emulator.drive_volume = 50;
         emulator.tape_volume = 25;
         emulator.pcg_volume = 100;
+        emulator.sound_board_volume = 25;
         emulator.is_pcg_switch_on = true;
 
         let settings = emulator.settings();
@@ -1085,6 +1097,7 @@ mod tests {
         assert!(other.machine.is_some() && other.errors.is_empty());
         assert_eq!(draft, other.settings_draft());
         assert_eq!((50, 25, 100), (other.drive_volume, other.tape_volume, other.pcg_volume));
+        assert_eq!(25, other.sound_board_volume);
         assert!(other.is_pcg_switch_on);
     }
 
