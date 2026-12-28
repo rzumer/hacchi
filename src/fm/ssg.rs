@@ -1,39 +1,7 @@
 //! The SSG (software-controlled sound generator) of a YM2203, which has three tone generators, a noise generator and an
 //! envelope generator. It is compatible with a YM2149 (manual, p. 1), but its clock comes from the prescaler.
 
-/// The numbers of the registers (manual, table 2-2, p. 14).
-mod register {
-    pub const NOISE_PERIOD: usize = 0x6;
-    pub const MIXER: usize = 0x7;
-    pub const VOLUMES: usize = 0x8;
-    pub const ENVELOPE_PERIOD: usize = 0xB;
-    pub const ENVELOPE_SHAPE: usize = 0xD;
-    pub const PORTS: usize = 0xE;
-}
-
-/// The bits that each register has.
-const IMPLEMENTED_BITS: [u8; 16] = [
-    0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0xFF, 0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF,
-];
-
-/// The bits of the mixer that turn the first port into an output, and the tone and the noise of the first channel off.
-/// Those of the next ports and channels follow.
-mod mixer {
-    pub const TONE_OFF: u8 = 1 << 0;
-    pub const NOISE_OFF: u8 = 1 << 3;
-    pub const OUTPUT: u8 = 1 << 6;
-}
-
-/// The bit of a volume that selects the level of the envelope rather than that of the other four bits.
-const ENVELOPE_VOLUME: u8 = 1 << 4;
-
-/// The bits of the shape of the envelope (manual, p. 43).
-mod shape {
-    pub const HOLD: u8 = 1 << 0;
-    pub const ALTERNATE: u8 = 1 << 1;
-    pub const ATTACK: u8 = 1 << 2;
-    pub const CONTINUE: u8 = 1 << 3;
-}
+use crate::psg::common::{NoiseRegister, Ramp, Registers, Volume};
 
 /// The voltages of the 32 levels, relative to a silent output. The 16 volumes are the odd levels (manual, figure 3-6,
 /// p. 47). jotego measured them in steps of 5 mV (first sheet), so the lowest ones are only approximate. His
@@ -61,42 +29,7 @@ struct Noise {
     count: u8,
     /// Whether the count reached the end of the period while the clock was low.
     is_period_over: bool,
-    /// A shift register of 17 bits, whose last bit is the inverse of the output.
-    register: u32,
-}
-
-/// The position of the envelope in its shape, which is made of ramps of 32 steps.
-#[derive(Clone, Copy, Debug, Default)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-struct Ramp {
-    step: u8,
-    /// Whether the first ramp is over.
-    is_repeated: bool,
-    /// Whether the ramp goes the other way from the first one.
-    is_reversed: bool,
-}
-
-impl Ramp {
-    fn next(self, shape: u8) -> Self {
-        if self.step < 31 {
-            return Self { step: self.step + 1, ..self };
-        }
-        Self {
-            step: if shape & shape::HOLD != 0 { 31 } else { 0 },
-            is_repeated: true,
-            is_reversed: self.is_reversed != (shape & shape::ALTERNATE != 0),
-        }
-    }
-
-    fn level(self, shape: u8) -> u8 {
-        if self.is_repeated && shape & shape::CONTINUE == 0 {
-            0
-        } else if self.is_reversed == (shape & shape::ATTACK != 0) {
-            31 - self.step
-        } else {
-            self.step
-        }
-    }
+    register: NoiseRegister,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,9 +38,10 @@ struct Envelope {
     count: u16,
     /// Whether the count reached the end of the period, so that the next step is due when the counter runs again.
     is_step_due: bool,
-    ramp: Ramp,
+    /// The position in the shape (manual, p. 43), whose ramps have 32 steps.
+    ramp: Ramp<31>,
     /// The position before the step that the last rising edge of the clock made, for as long as the clock is high.
-    previous_ramp: Option<Ramp>,
+    previous_ramp: Option<Ramp<31>>,
     /// Whether a write of the shape is to restart the envelope.
     is_restart_requested: bool,
     /// Whether the last rising edge of the clock took this request. Until the next one, a write cannot make another.
@@ -117,9 +51,7 @@ struct Envelope {
 impl Envelope {
     /// Steps and counts, once every 4 clock cycles.
     fn count(&mut self, period: u16, shape: u8) {
-        if std::mem::take(&mut self.is_step_due)
-            && !(self.ramp.is_repeated && shape & shape::HOLD != 0)
-        {
+        if std::mem::take(&mut self.is_step_due) && !self.ramp.is_held(shape) {
             self.previous_ramp = Some(self.ramp);
             self.ramp = self.ramp.next(shape);
         }
@@ -139,9 +71,7 @@ impl Envelope {
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ssg {
-    registers: [u8; 16],
-    /// The register that the last address selected, unless it belongs to the FM part.
-    selected: Option<usize>,
+    registers: Registers,
     clock: bool,
     /// The position in a sequence of 8 clock cycles, over which the generators take turns.
     turn: u8,
@@ -155,19 +85,18 @@ pub struct Ssg {
 impl Ssg {
     /// Resets the registers. This lasts for as long as IC is low, during which the clock is held low as well.
     pub fn reset(&mut self) {
-        self.registers = [0; 16];
-        self.selected = None;
+        self.registers = Registers::default();
         self.envelope.is_restart_requested = true;
         self.envelope.is_restarting = false;
         // The noise restarts from this value, unless it was about to take its turn.
         if self.turn != 6 {
-            self.noise.register = 0;
+            self.noise.register = NoiseRegister::default();
         }
         self.update_levels();
     }
 
     pub fn select(&mut self, address: u8) {
-        self.selected = Some(address.into()).filter(|&register| register < self.registers.len());
+        self.registers.select(address);
     }
 
     /// Runs half a period of φM, given the level of the clock and the data on the bus during a write. The registers
@@ -181,9 +110,9 @@ impl Ssg {
         }
         self.clock = clock;
 
-        if let (Some(data), Some(register)) = (data, self.selected) {
-            self.registers[register] = data & IMPLEMENTED_BITS[register];
-            if register == register::ENVELOPE_SHAPE {
+        if let Some(data) = data {
+            self.registers.write(data);
+            if self.registers.is_shape_selected() {
                 self.envelope.is_restart_requested |= !self.envelope.is_restarting;
                 // A step that is in progress ends according to the new shape.
                 if let Some(ramp) = self.envelope.previous_ramp {
@@ -193,7 +122,7 @@ impl Ssg {
         }
 
         self.noise.is_period_over |=
-            !clock && self.noise.count + 1 >= self.registers[register::NOISE_PERIOD];
+            !clock && self.noise.count + 1 >= self.registers.noise_period();
         if is_rising_edge || data.is_some() {
             self.update_levels();
         }
@@ -217,12 +146,12 @@ impl Ssg {
                         tone.is_high = !tone.is_high;
                     }
                 }
-                let period = self.period(register::ENVELOPE_PERIOD);
-                self.envelope.count(period, self.registers[register::ENVELOPE_SHAPE]);
+                let registers = &self.registers;
+                self.envelope.count(registers.envelope_period(), registers.envelope_shape());
             }
             turn => {
                 let channel = usize::from(3 - turn % 4);
-                let period = self.period(2 * channel);
+                let period = self.registers.tone_period(channel);
                 let tone = &mut self.tones[channel];
                 tone.is_counting = tone.count + 1 < period;
             }
@@ -230,33 +159,21 @@ impl Ssg {
         if self.turn == 6 {
             let Noise { count, register, .. } = &mut self.noise;
             if is_noise_due {
-                let feedback = (*register >> 16 ^ *register >> 13) & 1 != 0 || *register == 0;
-                *register = (*register << 1 | u32::from(feedback)) & 0x1_FFFF;
+                register.shift();
             }
-            let is_over = *count + 1 >= self.registers[register::NOISE_PERIOD];
+            let is_over = *count + 1 >= self.registers.noise_period();
             *count = if is_over { 0 } else { *count + 1 };
         }
         self.turn = (self.turn + 1) % 8;
     }
 
-    /// Returns a period of 16 bits.
-    fn period(&self, register: usize) -> u16 {
-        u16::from_le_bytes([self.registers[register], self.registers[register + 1]])
-    }
-
     fn update_levels(&mut self) {
-        let mixer = self.registers[register::MIXER];
-        let is_noise_high = self.noise.register >> 16 == 0;
+        let is_noise_high = self.noise.register.is_high();
         self.levels = std::array::from_fn(|channel| {
-            let is_tone_on = self.tones[channel].is_high || mixer & mixer::TONE_OFF << channel != 0;
-            let is_noise_on = is_noise_high || mixer & mixer::NOISE_OFF << channel != 0;
-            let volume = self.registers[register::VOLUMES + channel];
-            if !(is_tone_on && is_noise_on) {
-                0
-            } else if volume & ENVELOPE_VOLUME != 0 {
-                self.envelope.ramp.level(self.registers[register::ENVELOPE_SHAPE])
-            } else {
-                2 * volume + 1
+            match self.registers.volume(channel, self.tones[channel].is_high, is_noise_high) {
+                Volume::Silent => 0,
+                Volume::Fixed(volume) => 2 * volume + 1,
+                Volume::Envelope => self.envelope.ramp.level(self.registers.envelope_shape()),
             }
         });
     }
@@ -267,18 +184,13 @@ impl Ssg {
 
     /// Returns the value of a port, if it is an output.
     pub fn output(&self, port: usize) -> Option<u8> {
-        let is_output = self.registers[register::MIXER] & mixer::OUTPUT << port != 0;
-        is_output.then(|| self.registers[register::PORTS + port])
+        self.registers.output(port)
     }
 
     /// Returns what software reads from the selected register, given the levels that the circuit around the chip drives
     /// on the pins of the ports, and the last byte on the bus, which remains in the bits that no register drives.
     pub fn read(&self, inputs: [u8; 2], remnant: u8) -> u8 {
-        let Some(register) = self.selected else { return remnant };
-        match register.checked_sub(register::PORTS) {
-            Some(port) => inputs[port] & self.output(port).unwrap_or(0xFF),
-            None => self.registers[register] | remnant & !IMPLEMENTED_BITS[register],
-        }
+        self.registers.read(inputs, remnant).unwrap_or(remnant)
     }
 
     pub fn voltages(&self) -> [f32; 3] {

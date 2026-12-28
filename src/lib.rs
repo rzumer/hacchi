@@ -22,6 +22,7 @@ pub mod pit;
 pub mod plotter;
 pub mod ppi;
 pub mod printer;
+mod psg;
 pub mod serial;
 pub mod speaker;
 #[cfg(feature = "state")]
