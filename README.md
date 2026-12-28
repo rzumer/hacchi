@@ -52,6 +52,7 @@ Every chip is emulated separately in a module of its own. They only interact thr
 | `plotter` | WX4671 pen plotter |
 | `ppi` | 8255 parallel interface |
 | `printer` | PC-8023 and PC-8023A-C printers |
+| `psg` | AY-3-8910 sound generator |
 | `serial` | Link that connects a serial port to the host |
 | `speaker` | Speaker |
 | `tape` | Cassette recorder, and tapes in the T88, CSW, CMT and WAV formats |
