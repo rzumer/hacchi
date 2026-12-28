@@ -63,6 +63,7 @@
 //! - A new value of port 31 takes effect from the current dot. On the first PC-8801, the bit that displays the graphics
 //!   goes through a flip-flop with one clock per character (K88 p. 254).
 
+use super::super::video::{spread_bits, Text};
 use super::sr::{Display, PLANES};
 use crate::crtc;
 use std::ops::Range;
@@ -155,16 +156,36 @@ impl Graphics {
         }
     }
 
+    /// Returns the colors of the next dots of the text and of the graphics, given how many of the current 8 dots of the
+    /// graphics were already displayed.
+    pub fn mix(&self, text: &Text, displayed_dots: u8) -> u64 {
+        if let Some(display) = self.sr.as_ref().filter(|display| display.is_n80sr_mode()) {
+            let mut colors = text.dots.to_le_bytes();
+            for (position, color) in (usize::from(displayed_dots)..8).zip(&mut colors) {
+                let is_text = *color != 0;
+                *color = display.color(self.mode, position, is_text, text.color, text.is_reversed);
+            }
+            return u64::from_le_bytes(colors);
+        }
+        let Some(behind) = self.colors() else { return text.colors() };
+        let shift = 8 * displayed_dots;
+        // The graphics in the color of the text are combined with it before the reverse attribute.
+        let lit = spread_bits(self.text_dots()) >> shift;
+        let dots = if text.is_reversed { text.dots & !lit } else { text.dots | lit };
+        let behind = u64::from_le_bytes(behind) >> shift;
+        (dots * u64::from(text.color)) | (behind & !(dots * 0xFF))
+    }
+
     /// Returns which of the current 8 dots have the color of the text, and are combined with it. The first dot from the
     /// left is the upper bit.
-    pub fn text_dots(&self) -> u8 {
+    fn text_dots(&self) -> u8 {
         let has_text_color = self.mode & (mode::FOUR_COLORS | mode::COLOR_SET) == 0;
         self.byte.filter(|_| self.is_on() && has_text_color).unwrap_or(0)
     }
 
     /// Returns the colors of the current 8 dots from the left where there is no text, or `None` if no graphics are
     /// displayed. Those of N80SR mode come from [`Display::color`] instead.
-    pub fn colors(&self) -> Option<[u8; 8]> {
+    fn colors(&self) -> Option<[u8; 8]> {
         let byte = self.byte.filter(|_| self.is_on())?;
         let selected = self.mode >> mode::COLOR_SHIFT;
         let has_color_set = self.mode & mode::COLOR_SET != 0;
