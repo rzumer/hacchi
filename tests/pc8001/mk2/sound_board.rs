@@ -3,8 +3,11 @@
 use super::sr::sound::frequency;
 use super::*;
 use crate::expansion::program_with_handler;
+use crate::n_basic::{boot_with_configuration, run_tape, type_text};
 use hacchi::pc8001::Mk2SrConfiguration;
 use hacchi::sound_board::{Model as SoundBoard, Ports};
+use hacchi::tape::{Mode, Recorder, Tape};
+use std::fs;
 use test_case::test_case;
 
 const PC8801_10: Mk2Card = Mk2Card::SoundBoard(SoundBoard::Pc8801_10);
@@ -227,4 +230,57 @@ fn timer_interrupts(configuration: impl Into<Model>, expected: u8) {
     let durations: Vec<_> = interrupts.windows(2).map(|times| times[1] - times[0]).collect();
     assert!(durations.iter().all(|&duration| duration == durations[0]), "{durations:?}");
     assert!(durations.iter().all(|duration| (DURATION..DURATION + 150).contains(duration)));
+}
+
+/// The MIDI recorder of the demos, which `CLOAD` reads from its tape, plays its tune until the space bar is pressed. It
+/// then records notes without the timing messages of a keyboard, and plays them with the same rhythm. It always ends with
+/// the message "All Notes Off" (7B) on each channel.
+#[test_case(Mk2Configuration { cards: [Some(PC8801_10), None], ..MK2 }; "PC-8001mkII")]
+#[test_case(Mk2SrConfiguration { card: Some(PC8801_10), ..MK2SR }; "PC-8001mkIISR")]
+#[ignore]
+fn midi_recorder(configuration: impl Into<Model>) {
+    /// The times of messages in ms, and the messages.
+    const NOTES: [(u64, [u8; 3]); 4] =
+        [(0, [0x90, 60, 100]), (160, [0x90, 60, 0]), (400, [0x91, 64, 100]), (1500, [0x91, 64, 0])];
+    const MILLISECOND: u64 = CPU_FREQUENCY / 1000;
+
+    let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], configuration);
+    type_text(&mut machine, "cload \"MIDI\"");
+    let tape = fs::read("demos/midi.t88").unwrap();
+    let mut recorder = Recorder::new(Tape::from_t88(&tape).unwrap());
+    recorder.set_mode(Mode::Play);
+    run_tape(&mut machine, &mut recorder);
+    machine.sound_boards()[0].midi().unwrap().set_connected(true);
+    type_text(&mut machine, "run\n");
+    run_frames(&mut machine, 900);
+
+    // Selects an entry of the menu, stops after the given number of frames, and returns what was sent.
+    let mut run = |entry: &str, messages: &[(u64, [u8; 3])], frames| {
+        type_text(&mut machine, entry);
+        let start = machine.elapsed_cycles();
+        let midi = machine.sound_boards()[0].midi().unwrap();
+        for (time, message) in messages {
+            midi.send(start + time * MILLISECOND, &[&[0xF8, 0xFE], &message[..]].concat());
+        }
+        run_frames(&mut machine, frames);
+        type_text(&mut machine, " ");
+        let mut sent = machine.sound_boards()[0].midi().unwrap().take_sent();
+        let end = sent.split_off(sent.len() - 3 * 16);
+        let expected: Vec<_> = (0xB0..=0xBF).flat_map(|status| [status, 0x7B, 0]).collect();
+        assert_eq!(expected, end.iter().map(|byte| byte.data).collect::<Vec<_>>());
+        sent
+    };
+    let tune = run("1", &[], 60);
+    let tune: Vec<_> = tune.iter().map(|byte| byte.data).collect();
+    let expected = [0xC0, 0, 0xC1, 48, 0x90, 64, 100, 0x91, 55, 60, 0x91, 36, 60, 0x90, 64, 0];
+    assert_eq!(expected, tune[..expected.len()]);
+
+    assert!(run("2", &NOTES, 120).is_empty());
+    let notes = run("1", &[], 120);
+    let expected: Vec<_> = NOTES.iter().flat_map(|note| note.1).collect();
+    assert_eq!(expected, notes.iter().map(|byte| byte.data).collect::<Vec<_>>());
+    for (note, bytes) in NOTES.iter().zip(notes.chunks(3)) {
+        let time = (bytes[0].time - notes[0].time) / MILLISECOND;
+        assert!(time.abs_diff(note.0) <= 10, "{time} ms instead of {}", note.0);
+    }
 }
