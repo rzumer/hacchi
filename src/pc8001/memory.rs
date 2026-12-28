@@ -15,6 +15,11 @@ pub struct Memory {
 
 impl Memory {
     /// Returns a memory with the given contents in its ROM sockets, and with RAM that is filled with zeros.
+    ///
+    /// On a real machine, RAM holds a pattern of 00 and FF at power-on, which some programs saved on tape still have in
+    /// the parts that they do not use. Both values alternate there by byte or in blocks of 64 bytes, but not in the
+    /// same way on every tape. The main RAM of a PC-8801FH repeats 00 00 FF FF FF FF 00 00
+    /// (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/128>). No dump of a machine of the PC-8001 series was found.
     pub fn new(roms: [Option<&[u8; ROM_SIZE]>; ROM_SOCKETS], ram: Ram) -> Self {
         let size = match ram {
             Ram::Kb16 => 0x4000,

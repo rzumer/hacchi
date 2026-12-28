@@ -63,7 +63,7 @@
 //! - A new value of port 31 takes effect from the current dot. On the first PC-8801, the bit that displays the graphics
 //!   goes through a flip-flop with one clock per character (K88 p. 254).
 
-use super::super::video::{spread_bits, Text};
+use super::super::video::{spread_bits, Mixer, Text};
 use super::sr::{Display, PLANES};
 use crate::crtc;
 use std::ops::Range;
@@ -133,49 +133,6 @@ impl Graphics {
         self.is_on() && self.is_reserved
     }
 
-    /// Proceeds to the next 8 dots, on an edge of the character clock of the CRT controller.
-    pub fn load(&mut self, crtc: &crtc::Outputs) {
-        let mut address = None;
-        if crtc.vrtc {
-            self.address = 0;
-        } else if !crtc.hrtc {
-            address = Some(usize::from(self.address) % PLANE_SIZE);
-            self.address = self.address.wrapping_add(1);
-        }
-        self.byte = address.map(|address| self.planes[0][address]);
-        if let Some(sr) = &mut self.sr {
-            sr.load(self.mode, &self.planes, address);
-        }
-
-        self.retrace_characters =
-            if crtc.hrtc { self.retrace_characters.saturating_add(1) } else { 0 };
-        if self.retrace_characters == CPU_CHARACTERS.start {
-            self.is_reserved = false;
-        } else if self.retrace_characters == CPU_CHARACTERS.end && !crtc.vrtc {
-            self.is_reserved = true;
-        }
-    }
-
-    /// Returns the colors of the next dots of the text and of the graphics, given how many of the current 8 dots of the
-    /// graphics were already displayed.
-    pub fn mix(&self, text: &Text, displayed_dots: u8) -> u64 {
-        if let Some(display) = self.sr.as_ref().filter(|display| display.is_n80sr_mode()) {
-            let mut colors = text.dots.to_le_bytes();
-            for (position, color) in (usize::from(displayed_dots)..8).zip(&mut colors) {
-                let is_text = *color != 0;
-                *color = display.color(self.mode, position, is_text, text.color, text.is_reversed);
-            }
-            return u64::from_le_bytes(colors);
-        }
-        let Some(behind) = self.colors() else { return text.colors() };
-        let shift = 8 * displayed_dots;
-        // The graphics in the color of the text are combined with it before the reverse attribute.
-        let lit = spread_bits(self.text_dots()) >> shift;
-        let dots = if text.is_reversed { text.dots & !lit } else { text.dots | lit };
-        let behind = u64::from_le_bytes(behind) >> shift;
-        (dots * u64::from(text.color)) | (behind & !(dots * 0xFF))
-    }
-
     /// Returns which of the current 8 dots have the color of the text, and are combined with it. The first dot from the
     /// left is the upper bit.
     fn text_dots(&self) -> u8 {
@@ -201,6 +158,48 @@ impl Graphics {
             let colors = if has_color_set { [0, selected] } else { [selected; 2] };
             std::array::from_fn(|dot| colors[usize::from(byte >> (7 - dot) & 1)])
         })
+    }
+}
+
+impl Mixer for Graphics {
+    fn load(&mut self, crtc: &crtc::Outputs) {
+        let mut address = None;
+        if crtc.vrtc {
+            self.address = 0;
+        } else if !crtc.hrtc {
+            address = Some(usize::from(self.address) % PLANE_SIZE);
+            self.address = self.address.wrapping_add(1);
+        }
+        self.byte = address.map(|address| self.planes[0][address]);
+        if let Some(sr) = &mut self.sr {
+            sr.load(self.mode, &self.planes, address);
+        }
+
+        self.retrace_characters =
+            if crtc.hrtc { self.retrace_characters.saturating_add(1) } else { 0 };
+        if self.retrace_characters == CPU_CHARACTERS.start {
+            self.is_reserved = false;
+        } else if self.retrace_characters == CPU_CHARACTERS.end && !crtc.vrtc {
+            self.is_reserved = true;
+        }
+    }
+
+    fn mix(&self, text: &Text, displayed_dots: u8) -> u64 {
+        if let Some(display) = self.sr.as_ref().filter(|display| display.is_n80sr_mode()) {
+            let mut colors = text.dots.to_le_bytes();
+            for (position, color) in (usize::from(displayed_dots)..8).zip(&mut colors) {
+                let is_text = *color != 0;
+                *color = display.color(self.mode, position, is_text, text.color, text.is_reversed);
+            }
+            return u64::from_le_bytes(colors);
+        }
+        let Some(behind) = self.colors() else { return text.colors() };
+        let shift = 8 * displayed_dots;
+        // The graphics in the color of the text are combined with it before the reverse attribute.
+        let lit = spread_bits(self.text_dots()) >> shift;
+        let dots = if text.is_reversed { text.dots & !lit } else { text.dots | lit };
+        let behind = u64::from_le_bytes(behind) >> shift;
+        (dots * u64::from(text.color)) | (behind & !(dots * 0xFF))
     }
 }
 

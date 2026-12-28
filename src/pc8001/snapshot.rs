@@ -94,14 +94,17 @@ impl Pc8001 {
             // N-BASIC is about to set up the display according to its work area.
             if self.cpu.registers[RegisterPairType::PC] == 0x0930 {
                 for address in DISPLAY {
-                    self.board.memory.write(address, snapshot[usize::from(address - START)]);
+                    self.board
+                        .circuits
+                        .memory
+                        .write(address, snapshot[usize::from(address - START)]);
                 }
             }
             self.step();
         }
 
         for (address, byte) in (START..=u16::MAX).zip(snapshot) {
-            self.board.memory.write(address, *byte);
+            self.board.circuits.memory.write(address, *byte);
         }
         let word = |address: u16| {
             u16::from_le_bytes([address, address.wrapping_add(1)].map(|a| self.peek(a)))

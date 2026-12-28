@@ -12,7 +12,6 @@
 //! The monochrome video output carries the same picture as the color outputs, with a shade of gray for each color:
 //! see [`monochrome_voltage`].
 
-use super::mk2::Graphics;
 use crate::crtc;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
@@ -87,6 +86,16 @@ impl Text {
     pub fn colors(&self) -> u64 {
         self.dots * u64::from(self.color)
     }
+}
+
+/// The circuits that mix the text with graphics, if the machine has any.
+pub trait Mixer {
+    /// Loads the graphics of the next 8 dots, on an edge of the character clock of the CRT controller.
+    fn load(&mut self, crtc: &crtc::Outputs);
+
+    /// Returns the colors of the next dots, with a byte for each one from the lowest, given how many of the 8 dots of
+    /// the graphics were already displayed.
+    fn mix(&self, text: &Text, displayed_dots: u8) -> u64;
 }
 
 /// The state of the output ports that control the circuits.
@@ -186,33 +195,27 @@ impl Video {
     }
 
     /// Changes the settings, which takes effect from the current dot.
-    pub fn set_settings(
-        &mut self,
-        settings: Settings,
-        graphics: Option<&Graphics>,
-        monitor: &mut Monitor,
-    ) {
-        self.display_elapsed_dots(graphics, monitor);
+    pub fn set_settings(&mut self, settings: Settings, mixer: &impl Mixer, monitor: &mut Monitor) {
+        self.display_elapsed_dots(mixer, monitor);
         self.settings = settings;
         self.is_synchronized &= settings.is_synchronizing;
     }
 
     /// Displays the dots that have elapsed, which must be done before their colors change.
-    pub fn display_elapsed_dots(&mut self, graphics: Option<&Graphics>, monitor: &mut Monitor) {
-        self.display_dots(self.elapsed_dots, graphics, monitor);
+    pub fn display_elapsed_dots(&mut self, mixer: &impl Mixer, monitor: &mut Monitor) {
+        self.display_dots(self.elapsed_dots, mixer, monitor);
     }
 
     /// Advances by a number of dots, along with the CRT controller at the end of each character.
     ///
     /// The oscillator is the dot clock of the mode with 80 columns. Dots last twice as long with 40 columns, but always
     /// count as narrow ones here. A PCG-8100 or PCG-8200, if there is one, takes the place of the character generator.
-    /// The graphics are those of a PC-8001mkII or a PC-8001mkIISR.
     pub fn advance(
         &mut self,
         dots: u8,
         crtc: &mut crtc::Upd3301,
         pcg: Option<&Pcg8100>,
-        graphics: Option<&mut Graphics>,
+        mixer: &mut impl Mixer,
         monitor: &mut Monitor,
     ) {
         // The monitor still receives the dots that the counter misses, which are part of the horizontal retrace.
@@ -228,22 +231,20 @@ impl Video {
             // Narrow characters are loaded on the edge of the character clock itself, but wide ones are loaded one dot
             // early.
             if !self.settings.has_80_columns && self.is_second_half {
-                self.display_dots(7, graphics.as_deref(), monitor);
+                self.display_dots(7, mixer, monitor);
                 self.load(crtc.outputs(), pcg);
             }
-            self.display_dots(8, graphics.as_deref(), monitor);
+            self.display_dots(8, mixer, monitor);
             self.elapsed_dots -= 8;
             self.displayed_dots = 0;
-            if let Some(graphics) = graphics {
-                graphics.load(crtc.outputs());
-            }
+            mixer.load(crtc.outputs());
             self.end_character(crtc, pcg);
         }
     }
 
-    /// Displays dots from the shift register up to the given position from the last edge of the character clock, in
-    /// front of the graphics.
-    fn display_dots(&mut self, end: u8, graphics: Option<&Graphics>, monitor: &mut Monitor) {
+    /// Displays dots from the shift register up to the given position from the last edge of the character clock, along
+    /// with the graphics.
+    fn display_dots(&mut self, end: u8, mixer: &impl Mixer, monitor: &mut Monitor) {
         let (dots, shifts) = self.next_dots(end);
         self.shifter <<= shifts;
 
@@ -253,10 +254,7 @@ impl Video {
             color: self.text_color(),
             is_reversed: self.latches.rvv,
         };
-        let colors = match graphics {
-            Some(graphics) => graphics.mix(&text, self.displayed_dots),
-            None => text.colors(),
-        };
+        let colors = mixer.mix(&text, self.displayed_dots);
         let count = usize::from(end - self.displayed_dots);
         monitor.display(&colors.to_le_bytes()[..count], self.hsync, self.vsync());
         self.displayed_dots = end;

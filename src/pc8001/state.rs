@@ -1,6 +1,7 @@
 //! Saved states of the whole machine.
 
 use super::board::Board;
+use super::circuits::Pc8001Circuits;
 use super::{Model, Pc8001};
 use crate::cpu::Z80;
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
@@ -38,8 +39,8 @@ impl Pc8001 {
     /// the components keep track of, along with the disks and the tape, but not the contents of the ROMs.
     pub fn save_state(&mut self) -> Vec<u8> {
         // The disk unit could not catch up once it is restored, as it does not have its firmware yet.
-        self.board.disk_unit();
-        let state = (self.board.rom_checksum(), self.model, &self.cpu, &self.board);
+        self.board.circuits.disk_unit();
+        let state = (self.board.circuits.rom_checksum(), self.model, &self.cpu, &self.board);
         let state = postcard::to_stdvec(&state).expect("the state of the machine can be written");
         // This makes a disk in a drive 2.5 to 40 times smaller.
         let mut encoder = ZlibEncoder::new(STATE_HEADER.to_vec(), Compression::fast());
@@ -54,7 +55,7 @@ impl Pc8001 {
     /// The format of states follows the inner workings of the emulator, so one that was saved by another version of
     /// it may be refused.
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), StateError> {
-        type State = (u64, Model, Z80, Board);
+        type State = (u64, Model, Z80, Board<Pc8001Circuits>);
 
         let compressed = state.strip_prefix(&STATE_HEADER).ok_or(StateError::Format)?;
         let mut contents = Vec::new();
@@ -65,20 +66,24 @@ impl Pc8001 {
             return Err(StateError::Format);
         }
         // Machines with other hardware also have other ROMs, which would be a misleading reason.
-        if model != self.model || board.disk_unit().is_some() != self.board.disk_unit().is_some() {
+        let own = &mut self.board.circuits;
+        if model != self.model || board.circuits.disk_unit().is_some() != own.disk_unit().is_some()
+        {
             return Err(StateError::Configuration);
         }
-        if rom_checksum != self.board.rom_checksum() {
+        if rom_checksum != own.rom_checksum() {
             return Err(StateError::Roms);
         }
 
+        board.circuits.take_roms(own);
+        board.video.characters = self.board.video.characters;
         self.cpu = cpu;
-        self.board.restore(board);
+        self.board = board;
         Ok(())
     }
 }
 
-impl Board {
+impl Pc8001Circuits {
     /// Returns a number that identifies the contents of the ROM sockets, so that a saved state is only restored with
     /// the ROMs that it was made with. It is an FNV-1a hash of the contents of each socket in turn. The character
     /// generator is left out, since only the picture depends on it.
@@ -106,23 +111,21 @@ impl Board {
         checksum
     }
 
-    /// Takes the state of another board, and keeps its own ROMs.
-    fn restore(&mut self, mut state: Self) {
-        std::mem::swap(&mut state.memory.roms, &mut self.memory.roms);
-        state.video.characters = self.video.characters;
-        if let (Some(expansion), Some(own)) = (&mut state.expansion, &self.expansion) {
-            expansion.set_proms(own.proms());
+    /// Takes the ROMs of the same circuits in another state.
+    fn take_roms(&mut self, other: &mut Self) {
+        self.memory.roms = std::mem::take(&mut other.memory.roms);
+        if let (Some(expansion), Some(other)) = (&mut self.expansion, &other.expansion) {
+            expansion.set_proms(other.proms());
         }
-        if let (Some(mk2), Some(own)) = (&mut state.mk2, &mut self.mk2) {
-            std::mem::swap(&mut mk2.expansion_rom, &mut own.expansion_rom);
-            std::mem::swap(&mut mk2.kanji_rom.contents, &mut own.kanji_rom.contents);
-            if let (Some(sr), Some(own)) = (&mut mk2.sr, &mut own.sr) {
-                std::mem::swap(&mut sr.rom, &mut own.rom);
+        if let (Some(mk2), Some(other)) = (&mut self.mk2, &mut other.mk2) {
+            mk2.expansion_rom = std::mem::take(&mut other.expansion_rom);
+            mk2.kanji_rom.contents = std::mem::take(&mut other.kanji_rom.contents);
+            if let (Some(sr), Some(other)) = (&mut mk2.sr, &mut other.sr) {
+                sr.rom = std::mem::take(&mut other.rom);
             }
         }
-        if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
-            unit.set_rom(own.rom());
+        if let (Some(unit), Some(other)) = (self.disk_unit(), other.disk_unit()) {
+            unit.set_rom(other.rom());
         }
-        *self = state;
     }
 }

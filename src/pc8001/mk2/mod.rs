@@ -3,7 +3,7 @@
 //! a connector for a kanji ROM (see [`kanji_rom`]).
 //!
 //! The rest of the board works mostly like that of the PC-8001. Its differences, such as the WAIT states and the serial
-//! interface, are described where they are emulated (see [`super::board`] and [`super::serial`]). A photograph of a
+//! interface, are described where they are emulated (see [`super::circuits`] and [`super::serial`]). A photograph of a
 //! real one (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals, 15.9744 MHz
 //! for the CPU and 14.31818 MHz for the display, and the same chips: a µPD780C-1, a µPD8257C-5, a µPD8251C,
 //! a µPD1990AC and a µPD3301AC-2, which is a later version of the CRT controller. Four gate arrays take the place of

@@ -56,7 +56,7 @@ impl Pc8001 {
     /// this port, both are dropped, along with what they have yet to draw.
     pub fn connect_plotter(&mut self, port: PlotterPort, plotter: Wx4671) {
         self.disconnect_plotter();
-        match (port, &mut self.board.expansion) {
+        match (port, &mut self.board.circuits.expansion) {
             (PlotterPort::Printer, _) => {
                 self.board.printer_port = Some(PrinterPortDevice::Plotter(plotter));
             }
@@ -72,7 +72,7 @@ impl Pc8001 {
     pub fn disconnect_plotter(&mut self) -> Option<Wx4671> {
         let port = self.plotter_port()?;
         let plotter = std::mem::take(self.plotter()?);
-        match (port, &mut self.board.expansion) {
+        match (port, &mut self.board.circuits.expansion) {
             (PlotterPort::Pc8011, Some(ExpansionUnit::Pc8011(unit))) => unit.plotter = None,
             _ => self.board.printer_port = None,
         }
@@ -81,7 +81,7 @@ impl Pc8001 {
 
     /// Returns the port that the plotter is connected to, if any.
     pub fn plotter_port(&self) -> Option<PlotterPort> {
-        match (&self.board.printer_port, &self.board.expansion) {
+        match (&self.board.printer_port, &self.board.circuits.expansion) {
             (Some(PrinterPortDevice::Plotter(_)), _) => Some(PlotterPort::Printer),
             (_, Some(ExpansionUnit::Pc8011(unit))) if unit.plotter.is_some() => {
                 Some(PlotterPort::Pc8011)
@@ -92,7 +92,7 @@ impl Pc8001 {
 
     /// Returns the plotter, if one is connected, in order to take what it has drawn.
     pub fn plotter(&mut self) -> Option<&mut Wx4671> {
-        match (&mut self.board.printer_port, &mut self.board.expansion) {
+        match (&mut self.board.printer_port, &mut self.board.circuits.expansion) {
             (Some(PrinterPortDevice::Plotter(plotter)), _) => Some(plotter),
             (_, Some(ExpansionUnit::Pc8011(unit))) => unit.plotter.as_deref_mut(),
             _ => None,

@@ -18,6 +18,7 @@
 //! clock.
 
 mod board;
+mod circuits;
 mod clock;
 mod expansion;
 mod keyboard;
@@ -43,6 +44,7 @@ use crate::sound_board::SoundBoard;
 use crate::speaker::Speaker;
 use crate::tape::Recorder;
 use board::Board;
+use circuits::Pc8001Circuits;
 pub(crate) use clock::CPU_EDGE;
 pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
@@ -141,7 +143,7 @@ impl From<Mk2SrConfiguration> for Model {
 /// A NEC PC-8001, PC-8001mkII or PC-8001mkIISR.
 pub struct Pc8001 {
     cpu: Z80,
-    board: Board,
+    board: Board<Pc8001Circuits>,
     model: Model,
 }
 
@@ -172,7 +174,8 @@ impl Pc8001 {
         cpu.variant = Z80Variant::NEC;
         cpu.power_on();
 
-        Self { cpu, board: Board::new(roms, characters, model), model }
+        let circuits = Pc8001Circuits::new(roms, model);
+        Self { cpu, board: Board::new(circuits, characters, model.variant()), model }
     }
 
     pub fn model(&self) -> Model {
@@ -249,12 +252,12 @@ impl Pc8001 {
 
     /// Returns the sound boards in the slots, for example to take their sound.
     pub fn sound_boards(&mut self) -> &mut [SoundBoard] {
-        self.board.mk2.as_mut().map_or(&mut [], |mk2| &mut mk2.sound_boards)
+        self.board.circuits.mk2.as_mut().map_or(&mut [], |mk2| &mut mk2.sound_boards)
     }
 
     /// Returns the unit on the expansion bus, if any, for example to reach the serial and parallel ports of a PC-8011.
     pub fn expansion(&mut self) -> Option<&mut ExpansionUnit> {
-        self.board.expansion.as_mut()
+        self.board.circuits.expansion.as_mut()
     }
 
     /// Puts PROMs in the sockets of the expansion unit, with the given contents from the first socket. The sockets that
@@ -268,9 +271,9 @@ impl Pc8001 {
     ///
     /// Panics if the contents are larger than the sockets.
     pub fn set_expansion_proms(&mut self, contents: &[u8]) {
-        if let Some(expansion) = &mut self.board.expansion {
+        if let Some(expansion) = &mut self.board.circuits.expansion {
             expansion.set_proms(contents);
-        } else if let Some(mk2) = &mut self.board.mk2 {
+        } else if let Some(mk2) = &mut self.board.circuits.mk2 {
             assert!(contents.len() <= ROM_SIZE, "the contents of the ROM are too large");
             mk2.expansion_rom = contents.to_vec();
         }
@@ -279,7 +282,7 @@ impl Pc8001 {
     /// Connects a kanji ROM board to a PC-8001mkII or a PC-8001mkIISR, with the upper byte of each word first in the
     /// contents of the ROM. Nothing changes on a PC-8001, which has no connector for it.
     pub fn connect_kanji_rom(&mut self, contents: &[u8; KANJI_ROM_SIZE]) {
-        if let Some(mk2) = &mut self.board.mk2 {
+        if let Some(mk2) = &mut self.board.circuits.mk2 {
             mk2.kanji_rom.contents = contents.to_vec();
         }
     }
@@ -287,7 +290,7 @@ impl Pc8001 {
     /// Gives a PC-8001mkIISR the ROM of N80SR-BASIC: the 32 KB at 0000-7FFF, then the 8 KB of the graphics routines.
     /// Without it, these addresses read as FF while software selects this ROM. Nothing changes on another machine.
     pub fn set_n80sr_rom(&mut self, contents: &[u8; N80SR_ROM_SIZE]) {
-        if let Some(sr) = self.board.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
+        if let Some(sr) = self.board.circuits.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
             sr.rom = contents.to_vec();
         }
     }
@@ -302,7 +305,7 @@ impl Pc8001 {
     /// Connects a disk unit to the port of a PC-8001mkII or a PC-8001mkIISR, or to that of an expansion unit such as
     /// a PC-8033. The disk unit is given back if there is no port for it.
     pub fn connect_disk_unit(&mut self, unit: Pc8031) -> Result<(), Box<Pc8031>> {
-        match self.board.disk_port() {
+        match self.board.circuits.disk_port() {
             Some(port) => {
                 port.connect(unit);
                 Ok(())
@@ -313,12 +316,12 @@ impl Pc8001 {
 
     /// Disconnects the disk unit, if any, and returns it with the disks in its drives.
     pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {
-        self.board.disk_port().and_then(DiskPort::disconnect)
+        self.board.circuits.disk_port().and_then(DiskPort::disconnect)
     }
 
     /// Returns the disk unit, if one is connected, for example to insert disks in its drives.
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
-        self.board.disk_unit()
+        self.board.circuits.disk_unit()
     }
 
     /// Connects a printer to the printer port, in place of the printer or the plotter that is connected to it, if any.
@@ -384,7 +387,7 @@ impl Pc8001 {
     ///
     /// Panics if the machine does not have this rate. See [`SerialRate::PC8001`] and [`SerialRate::PC8001_MK2`].
     pub fn set_serial_rate(&mut self, rate: SerialRate) {
-        let is_mk2 = self.board.mk2.is_some();
+        let is_mk2 = self.board.circuits.mk2.is_some();
         let rates = if is_mk2 { SerialRate::PC8001_MK2 } else { SerialRate::PC8001 };
         assert!(rates.contains(&rate), "the machine does not have this rate");
         self.board.serial.connector_rate = rate;
@@ -422,7 +425,7 @@ impl Pc8001 {
     /// 安立雅子, PC-8001mkIISRプログラミング入門, ナツメ社, 1985, frame 55 of
     /// <https://dl.ndl.go.jp/pid/12631347>).
     pub fn is_n80sr_lamp_lit(&self) -> bool {
-        let display = self.board.mk2.as_ref().and_then(|mk2| mk2.graphics.sr.as_ref());
+        let display = self.board.circuits.mk2.as_ref().and_then(|mk2| mk2.graphics.sr.as_ref());
         display.is_some_and(|display| display.is_n80sr_mode())
     }
 
@@ -445,7 +448,7 @@ impl Pc8001 {
     ///
     /// Panics if a position is outside of the 16 rows and the 8 columns of the connector.
     pub fn set_joystick(&mut self, contacts: &[(usize, usize)]) {
-        if let Some(sr) = self.board.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
+        if let Some(sr) = self.board.circuits.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
             sr.joystick = [0; 16];
             for &(row, column) in contacts {
                 assert!(row < 16 && column < 8, "invalid keyboard position ({row}, {column})");
