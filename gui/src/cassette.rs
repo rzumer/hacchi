@@ -1,11 +1,8 @@
 //! The cassette recorder, whose tape is saved in the library.
 
 use crate::autosave::Autosave;
-use crate::library::{Item, Kind, Library};
+use crate::library::{Item, Library};
 use hacchi::tape::{Check, InputCircuit, Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
-
-/// The label of the first tape that is recorded without being in the library.
-const NEW_LABEL: &str = "Tape";
 
 /// A cassette recorder, how it reads recordings, and where its tape is saved.
 pub struct Cassette {
@@ -17,7 +14,7 @@ pub struct Cassette {
     /// something is recorded on the tape.
     checks: Vec<Check>,
     circuit: InputCircuit,
-    /// The tape in the library, if it is there. A blank one is added once something is recorded on it.
+    /// The tape in the library, unless the recorder is empty.
     pub item: Option<Item>,
     /// Whether the tape is protected from writes, so that nothing can be recorded on it.
     pub is_write_protected: bool,
@@ -89,10 +86,11 @@ impl Cassette {
         self.circuit = circuit;
     }
 
-    /// Returns what the machine receives from the tape at the current load level, unless something was recorded on it.
+    /// Returns what the machine receives from the tape at the current load level, unless the tape is blank or something
+    /// was recorded on it.
     pub fn check(&self) -> Option<Check> {
         let check = self.checks.get(usize::from(self.load_level) - 1);
-        check.copied().filter(|_| !self.has_changes())
+        check.copied().filter(|_| self.recorder.duration() > 0 && !self.has_changes())
     }
 
     /// Returns whether the load level can be changed. Only recordings depend on it, until something is recorded over
@@ -114,12 +112,12 @@ impl Cassette {
     }
 
     /// Saves what was recorded on the tape once recording has paused, or at once if `is_urgent`.
-    pub fn save_changes(&mut self, library: &mut Library, is_urgent: bool) -> Result<(), String> {
+    pub fn save_changes(&mut self, library: &Library, is_urgent: bool) -> Result<(), String> {
+        let Some(item) = &self.item else { return Ok(()) };
         let is_modified = self.recorder.is_modified();
         self.recorder.clear_modified();
         self.autosave.update(is_modified, is_urgent, || {
             self.checks.clear();
-            let item = self.item.get_or_insert_with(|| library.new_item(Kind::Tape, NEW_LABEL));
             library.tape_writer(item, self.recorder.tape())
         })
     }
@@ -129,14 +127,14 @@ impl Cassette {
         self.recorder.is_modified() || self.autosave.has_changes()
     }
 
-    /// Replaces the tape with a blank one, which has no length until something is recorded on it.
+    /// Takes the tape out.
     pub fn eject(&mut self) {
         *self = Self::default();
     }
 
     /// Returns the name of the tape.
     pub fn name(&self) -> &str {
-        self.item.as_ref().map_or("Blank tape", |item| &item.label)
+        self.item.as_ref().map_or("No tape", |item| &item.label)
     }
 
     /// Returns the position of the tape and its duration, in seconds.
@@ -149,7 +147,7 @@ impl Cassette {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::{convert, tests::add_tape, tests::recording};
+    use crate::library::{convert, tests::recording};
     use hacchi::tape::MAX_LOAD_LEVEL;
     use tempfile::{tempdir, TempDir};
 
@@ -174,7 +172,7 @@ mod tests {
         let mut cassette = Cassette::default();
         assert!(!cassette.is_load_level_adjustable(&library));
         let circuit = InputCircuit::PC8001;
-        cassette.insert(&add_tape(&mut library, "tape", &tape), &library, circuit).unwrap();
+        cassette.insert(&library.add_tape("tape", &tape).unwrap(), &library, circuit).unwrap();
         let check = Some(Check { bytes: 20, errors: 0 });
         assert_eq!(check, cassette.check());
         assert!(!cassette.is_load_level_adjustable(&library));
@@ -208,7 +206,7 @@ mod tests {
         record(&mut cassette, &tape);
         assert!(!cassette.is_load_level_adjustable(&library));
         assert_eq!(None, cassette.check());
-        cassette.save_changes(&mut library, true).unwrap();
+        cassette.save_changes(&library, true).unwrap();
         assert!(!cassette.is_load_level_adjustable(&library));
         assert!(!library.is_recording(item));
         assert_eq!(None, cassette.check());
@@ -224,7 +222,7 @@ mod tests {
         image.extend(b"\x01\x01\x20\0\x64\0\0\0\x70\x03\0\0\x14\0\xCC\x01");
         image.extend([0x55; 20]);
         image.extend([0; 4]);
-        let item = add_tape(&mut library, "tape", &Tape::from_t88(&image).unwrap());
+        let item = library.add_tape("tape", &Tape::from_t88(&image).unwrap()).unwrap();
         let mut cassette = Cassette::default();
         cassette.insert(&item, &library, InputCircuit::PC8001).unwrap();
         assert_eq!(Some(Check::default()), cassette.check());
@@ -232,24 +230,24 @@ mod tests {
         assert_eq!(Some(Check { bytes: 20, errors: 0 }), cassette.check());
     }
 
-    /// What is recorded on a tape is saved in the library, to which a blank tape is added.
+    /// What is recorded on a tape is saved in the library.
     #[test]
     fn changes() {
         let directory = tempdir().unwrap();
         let mut library = library(&directory);
         let mut cassette = Cassette::default();
-        assert_eq!("Blank tape", cassette.name());
-        cassette.save_changes(&mut library, true).unwrap();
+        assert_eq!("No tape", cassette.name());
+        let item = library.add_tape("tape", &Tape::default()).unwrap();
+        cassette.insert(&item, &library, InputCircuit::PC8001).unwrap();
+        assert_eq!(None, cassette.check());
         for bytes in [[0x5A; 20], [0xA5; 20]] {
             let tape = Tape::from_cmt(&bytes).unwrap();
             record(&mut cassette, &tape);
             assert!(cassette.has_changes());
-            cassette.save_changes(&mut library, true).unwrap();
+            cassette.save_changes(&library, true).unwrap();
             // The protection cannot be changed while the machine records.
             assert!(!cassette.has_changes() && !cassette.is_protection_adjustable());
-            assert_eq!("Tape", cassette.name());
-            assert_eq!(["Tape"], *library.labels(crate::library::Kind::Tape));
-            assert_eq!(Ok(tape), library.read_tape(cassette.item.as_ref().unwrap(), 1));
+            assert_eq!(Ok(tape), library.read_tape(&item, 1));
             cassette.recorder.set_mode(Mode::Rewind);
             cassette.recorder.advance(u64::from(Tape::RATE), true, false);
             assert_eq!(0, cassette.recorder.position());
@@ -258,7 +256,6 @@ mod tests {
         assert!(cassette.is_protection_adjustable());
         for is_protected in [true, false] {
             cassette.set_write_protected(&library, is_protected).unwrap();
-            let item = cassette.item.clone().unwrap();
             cassette.insert(&item, &library, InputCircuit::PC8001).unwrap();
             assert_eq!(is_protected, cassette.is_write_protected);
         }

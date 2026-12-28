@@ -440,7 +440,7 @@ impl Emulator {
     /// `is_urgent`. Nothing else saves them, so this has to be called before any of them is removed.
     pub fn save_changes(&mut self, is_urgent: bool) {
         self.last_autosave_check = Instant::now();
-        self.errors.extend(self.cassette.save_changes(&mut self.library, is_urgent).err());
+        self.errors.extend(self.cassette.save_changes(&self.library, is_urgent).err());
         if let Some(unit) = self.machine.as_mut().and_then(|machine| machine.pc8001.disk_unit()) {
             for (index, image) in self.disk_images.iter_mut().enumerate() {
                 let Some(drive) = unit.drive(index) else { break };
@@ -837,7 +837,6 @@ impl Emulator {
 mod tests {
     use super::*;
     use crate::expansion::{ExpansionUnit, Mk2Slot, RamCardChoice};
-    use crate::library::tests::add_tape;
     use crate::machine::PrinterSwitch;
     use crate::roms::tests::{image, remove};
     use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track, TrackByte};
@@ -1418,7 +1417,7 @@ mod tests {
         // The program turns on the motor of the recorder: LD A, 8; OUT (0x30), A; HALT
         import_program(&mut emulator, &[0x3E, 0x08, 0xD3, 0x30, 0x76]);
         let tape = Tape::from_cmt(&[0x3A]).unwrap();
-        let tape = add_tape(&mut emulator.library, "tape", &tape);
+        let tape = emulator.library.add_tape("tape", &tape).unwrap();
         assert!(emulator.insert_tape(&tape));
         emulator.cassette.recorder.set_mode(tape::Mode::Play);
         emulator.is_turbo = true;
@@ -1442,7 +1441,7 @@ mod tests {
         let mut emulator = emulator_with_disk_unit(&directory);
         let disk = blank_disk(&mut emulator, "system");
         emulator.insert_disk(1, &disk);
-        let tape = add_tape(&mut emulator.library, "tape", &Tape::default());
+        let tape = emulator.library.add_tape("tape", &Tape::default()).unwrap();
         emulator.insert_tape(&tape);
         let settings = emulator.settings();
         let restore = || relaunch(&settings, &directory);
@@ -1727,27 +1726,6 @@ mod tests {
         let start = cycles(&emulator);
         import_roms(&mut emulator, &[Kind::Pc8031, Kind::Pc8011Proms, Kind::Pc8012Prom]);
         assert!(start > 0 && cycles(&emulator) == start);
-    }
-
-    /// A new tape stays in the list of the library if the items are looked up while a thread saves its image.
-    #[test]
-    fn new_tape() {
-        let directory = tempdir().unwrap();
-        let mut emulator = self::emulator(&directory);
-        let disk = blank_disk(&mut emulator, "disk");
-        for count in [1, 2] {
-            emulator.cassette.eject();
-            emulator.cassette.recorder.set_mode(tape::Mode::Record);
-            emulator.cassette.recorder.advance(100, true, true);
-            emulator.save_changes(false);
-            emulator.save_changes(false);
-            if count == 1 {
-                emulator.refresh_library();
-            } else {
-                emulator.delete_item(&disk);
-            }
-            assert_eq!(count, emulator.library.labels(ItemKind::Tape).len());
-        }
     }
 
     /// Changes are saved without waiting while the machine is paused, and the user is told once if they cannot be.
