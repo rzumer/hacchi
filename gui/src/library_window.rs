@@ -20,8 +20,8 @@ pub enum Action {
     Import,
     /// To leave out the files that are not imported yet.
     StopImport,
-    /// To add a blank disk.
-    NewDisk,
+    /// To add a blank disk or tape.
+    New(Kind),
     /// To insert an item in a drive or in the cassette recorder.
     Insert(Item, Medium),
     Rename(Item, String),
@@ -134,8 +134,9 @@ impl LibraryWindow {
             if ui.button("Import…").clicked() {
                 action = Some(Action::Import);
             }
-            if self.kind == Kind::Disk && ui.button("New disk").clicked() {
-                action = Some(Action::NewDisk);
+            let label = if self.kind == Kind::Disk { "New disk" } else { "New tape" };
+            if ui.button(label).clicked() {
+                action = Some(Action::New(self.kind));
             }
             let search = TextEdit::singleline(&mut self.filter).hint_text("Search");
             ui.add_sized(ui.available_size(), search);

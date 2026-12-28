@@ -33,7 +33,7 @@ use hacchi::pc8001::{
     PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
-use hacchi::tape::{Check, Mode, MAX_LOAD_LEVEL};
+use hacchi::tape::{Check, Mode, Tape, MAX_LOAD_LEVEL};
 use rfd::AsyncFileDialog;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1374,18 +1374,20 @@ impl App {
         let cassette = &self.emulator.cassette;
         let modified = if cassette.has_changes() { " *" } else { "" };
         let name = egui::RichText::new(format!("{}{modified}", cassette.name())).strong();
-        ui.add(egui::Label::new(name).truncate());
+        let has_tape = cassette.item.is_some();
         // The tape is only played or recorded while the machine lets the motor run. The N-BASIC of the PC-8001 does so
         // from the start until its first cassette command ends, and then during each command. The BASICs of the
         // PC-8001mkII leave the motor off when they start.
         let machine = self.emulator.machine.as_ref();
         let is_motor_on = machine.is_some_and(|machine| machine.pc8001.is_tape_motor_on());
         let show_motor = |ui: &mut Ui| ui.weak(if is_motor_on { "Motor on" } else { "Motor off" });
-        let show_tape = |ui: &mut Ui| {
+        let sides = egui::Sides::new().shrink_left().truncate();
+        sides.show(ui, |ui| ui.label(name), show_motor);
+        ui.horizontal(|ui| {
             if ui.button("Insert…").clicked() {
                 self.open_library(ui.ctx(), Medium::Tape);
             }
-            if ui.button("New tape").clicked() {
+            if ui.add_enabled(has_tape, egui::Button::new("Eject")).clicked() {
                 self.remove_media(
                     |medium| medium == Medium::Tape,
                     |app| app.emulator.cassette.eject(),
@@ -1399,8 +1401,7 @@ impl App {
                     self.emulator.errors.extend(result.err());
                 }
             });
-        };
-        egui::Sides::new().show(ui, show_tape, show_motor);
+        });
         ui.separator();
 
         let emulator = &mut self.emulator;
@@ -1421,9 +1422,10 @@ impl App {
                 (Some(Mode::Stop), "Stop", mode == Mode::Stop),
                 (None, "Pause", is_paused),
             ] {
-                // A lever blocks the record key if it finds no tab on the cassette. The other keys can always be
-                // pressed (CCR-81 Owner's Manual, pp. 9 and 10).
-                let is_blocked = key == Some(Mode::Record) && is_protected;
+                // A lever blocks the record key if it finds no tab of a cassette (CCR-81 Owner's Manual, p. 9). The
+                // other keys can be pressed even without a cassette, as in a video of a PC-6081
+                // (<https://www.youtube.com/watch?v=URpPRwqOGps>).
+                let is_blocked = key == Some(Mode::Record) && (is_protected || !has_tape);
                 let symbol = egui::Atom::paint(vec2(14.0, 10.0), move |ui, args| {
                     let (center, color) = (args.rect.center(), args.fallback_text_color);
                     paint_recorder_symbol(ui.painter(), center, color, key);
@@ -1586,9 +1588,12 @@ impl App {
                 });
             }
             Action::StopImport => self.stop_import(),
-            Action::NewDisk => {
-                let disk = Disk::unformatted(DISK_TRACKS);
-                let result = self.emulator.library.add_disk("Disk", &disk);
+            Action::New(kind) => {
+                let library = &mut self.emulator.library;
+                let result = match kind {
+                    ItemKind::Disk => library.add_disk("Disk", &Disk::unformatted(DISK_TRACKS)),
+                    ItemKind::Tape => library.add_tape("Tape", &Tape::default()),
+                };
                 if self.select_item(result) {
                     self.library_window.edit_label();
                 }
@@ -2273,7 +2278,6 @@ mod tests {
     use super::*;
     use crate::expansion::Pc8011Choice;
     use crate::keyboard::Position;
-    use crate::library::tests::add_tape;
     use crate::roms::tests::{add, image, remove};
     use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
@@ -3223,16 +3227,28 @@ mod tests {
         window.state_mut().close_window(SecondaryWindow::Printer(PrinterPort::Machine));
         window.run_steps(5);
 
-        // The cassette recorder has its buttons.
+        // The cassette recorder has its buttons. New tapes are made in the library.
         if window.query_by_label("Show the cassette recorder…").is_none() {
             click(&mut window, "Peripherals");
         }
         click(&mut window, "Show the cassette recorder…");
-        window.get_by_label("Blank tape");
+        window.get_by_label("No tape");
+        click(&mut window, "Record");
+        assert_eq!(Mode::Stop, window.state().emulator.cassette.recorder.mode());
+        click(&mut window, "Insert…");
+        click(&mut window, "New tape");
+        // The first one keeps the label, and the second one inserts the tape.
+        for _ in 0..2 {
+            window.key_press(Key::Enter);
+            window.run_steps(5);
+        }
+        window.get_by_label("Tape");
         click(&mut window, "Record");
         assert_eq!(Mode::Record, window.state().emulator.cassette.recorder.mode());
         click(&mut window, "Stop");
         assert_eq!(Mode::Stop, window.state().emulator.cassette.recorder.mode());
+        click(&mut window, "Eject");
+        window.get_by_label("No tape");
 
         click(&mut window, "Keyboard");
         click(&mut window, "KANA");
@@ -3523,7 +3539,7 @@ mod tests {
         window.get_by_label_contains("invalid.d88 cannot be used: ");
         click(&mut window, "Close");
         assert_eq!(["system"], *labels(&window, ItemKind::Disk));
-        assert_eq!("Blank tape", tape_name(&window));
+        assert_eq!("No tape", tape_name(&window));
         // The same file does not give another tape.
         open_files(&mut window, [tape.clone()], None);
         assert_eq!("tape", tape_name(&window));
@@ -3532,7 +3548,7 @@ mod tests {
         window.state_mut().emulator.cassette.eject();
         window.state_mut().emulator.is_turbo = true;
         for (answer, name) in
-            [("Cancel", "Blank tape"), ("Use from library", "tape"), ("Import as new", "tape (2)")]
+            [("Cancel", "No tape"), ("Use from library", "tape"), ("Import as new", "tape (2)")]
         {
             open_files(&mut window, [invalid.clone(), other_tape.clone()], None);
             window.get_by_label("The library has other items with these names:\ntape");
@@ -3595,7 +3611,7 @@ mod tests {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
         // It has 10 minutes.
         let tape = Tape::from_intervals(vec![u64::from(Tape::RATE) / 50; 10 * 60 * 50]);
-        let tape = add_tape(&mut window.state_mut().emulator.library, "tape", &tape);
+        let tape = window.state_mut().emulator.library.add_tape("tape", &tape).unwrap();
         window.state_mut().insert_items(vec![(tape, Medium::Tape)]);
         window.run_steps(5);
         // Whether each key can be pressed.
@@ -3638,7 +3654,7 @@ mod tests {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
         for name in ["other", "tape", "third tape"] {
             let tape = Tape::from_cmt(name.as_bytes()).unwrap();
-            add_tape(&mut window.state_mut().emulator.library, name, &tape);
+            window.state_mut().emulator.library.add_tape(name, &tape).unwrap();
         }
         let labels = |window: &Harness<App>, kind| -> Vec<String> {
             window.state().emulator.library.labels(kind).to_vec()
@@ -3703,7 +3719,7 @@ mod tests {
         click(&mut window, "third tape");
         click(&mut window, "Delete…");
         click(&mut window, "Delete");
-        assert_eq!("Blank tape", tape_name(&window));
+        assert_eq!("No tape", tape_name(&window));
         assert_eq!(["other", "tape 1"], *labels(&window, ItemKind::Tape));
 
         // Only the items that have all words of the search can be used.

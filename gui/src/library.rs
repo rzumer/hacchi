@@ -284,6 +284,11 @@ impl Library {
         self.add(Kind::Disk, label, &vec![disk_image(disk)])
     }
 
+    /// Adds a tape that is not a recording with the given label, which gets a number if there is another one.
+    pub fn add_tape(&mut self, label: &str, tape: &Tape) -> Result<Item, String> {
+        self.add(Kind::Tape, label, &vec![tape.to_csw()])
+    }
+
     /// Reads a disk. It is protected from writes if its image is read-only.
     pub fn read_disk(&self, item: &Item) -> Result<Disk, String> {
         let path = self.path(item);
@@ -735,11 +740,6 @@ pub(crate) mod tests {
         convert(path, CIRCUIT)?.iter().map(|conversion| library.import(conversion)).collect()
     }
 
-    /// Adds a tape that is not a recording to a library.
-    pub(crate) fn add_tape(library: &mut Library, label: &str, tape: &Tape) -> Item {
-        library.add(Kind::Tape, label, &vec![tape.to_csw()]).unwrap()
-    }
-
     /// Returns a WAV file whose channels have the signals of the given tapes.
     pub(crate) fn recording(tapes: &[&Tape]) -> Vec<u8> {
         const RATE: u32 = 44_100;
@@ -1078,7 +1078,7 @@ pub(crate) mod tests {
         let exported = d88::read(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(disk(0, 3).tracks[0], exported.tracks[0]);
         let tape = Tape::from_cmt(b"tape").unwrap();
-        let item = add_tape(&mut library, "Tape", &tape);
+        let item = library.add_tape("Tape", &tape).unwrap();
         let path = directory.path().join("exported.t88");
         library.export(&item, &path, CIRCUIT, None).unwrap();
         assert_eq!(tape.to_t88(CIRCUIT), std::fs::read(&path).unwrap());
