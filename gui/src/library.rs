@@ -1,4 +1,4 @@
-//! The library: the folder that holds the disks and the tapes of the user.
+//! The library: the folder that holds the disks, the tapes and the ROM images of the user.
 //!
 //! The files of other programs are imported, which only reads them. Disks become HFE images and tapes CSW images, as
 //! these formats hold everything that the machine can read. The label of an item is the name of its file, so the folder
@@ -10,10 +10,15 @@
 //!
 //! A tape is protected from writes if its images are read-only, while the image of a disk has its own protection. What
 //! comes from a read-only file is protected until the user removes the protection.
+//!
+//! ROM images are copied as they are. Each kind of image has a folder, which holds all versions. The settings tell
+//! which one each machine and each disk unit has.
 
 use crate::files;
+use crate::roms::{self, checksum, known_dump, Image, Roms};
 use hacchi::disk::{d88, hfe, imd, scp, track_index, Disk};
 use hacchi::tape::{InputCircuit, Tape, MAX_LOAD_LEVEL};
+use std::collections::BTreeSet;
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 
@@ -89,12 +94,15 @@ pub struct Library {
     folder: PathBuf,
     /// The labels of the disks and those of the tapes, in alphabetical order, when they were last looked up.
     labels: [Vec<String>; 2],
+    /// The kinds and the checksums of the ROM images that could not be written.
+    unsaved_roms: BTreeSet<(roms::Kind, u32)>,
 }
 
 impl Library {
     /// Returns the library in the given folder, which is created once something is added to it.
     pub fn new(folder: PathBuf) -> Self {
-        let mut library = Self { folder, labels: Default::default() };
+        let mut library =
+            Self { folder, labels: Default::default(), unsaved_roms: BTreeSet::new() };
         library.refresh();
         library
     }
@@ -322,6 +330,84 @@ impl Library {
         result
     }
 
+    /// Returns the folder that holds the ROM images of a kind.
+    fn rom_folder(&self, kind: roms::Kind) -> PathBuf {
+        self.folder.join("ROMs").join(kind.folder())
+    }
+
+    /// Reads the files in the folder of a kind of ROM image. Those that cannot be read give an error.
+    fn rom_files(
+        &self,
+        kind: roms::Kind,
+    ) -> impl Iterator<Item = (PathBuf, Result<Image, String>)> {
+        let files = std::fs::read_dir(self.rom_folder(kind)).into_iter().flatten().flatten();
+        let paths: BTreeSet<_> = files.map(|file| file.path()).collect();
+        paths.into_iter().map(|path| {
+            let image = Image::read(&path);
+            (path, image)
+        })
+    }
+
+    /// Reads the ROM images. Returns a message for the user for each file that cannot be used, if there is no other one
+    /// of the same kind.
+    pub fn read_roms(&self) -> (Roms, Vec<String>) {
+        let (mut roms, mut errors) = (Roms::default(), Vec::new());
+        for kind in roms::Kind::ALL {
+            // The user, or the host, can have put other files there.
+            let mut unusable = Vec::new();
+            for (path, image) in self.rom_files(kind) {
+                let result = image.and_then(|image| {
+                    let result = roms.insert(kind, image);
+                    result.map_err(|error| files::unusable(&path, error))
+                });
+                unusable.extend(result.err());
+            }
+            if roms.images(kind).is_empty() {
+                errors.append(&mut unusable);
+            }
+        }
+        (roms, errors)
+    }
+
+    /// Writes the ROM images that are not among the previous ones, and deletes the previous ones that are gone. Returns
+    /// the errors.
+    pub fn write_roms(&mut self, roms: &Roms, previous: &Roms) -> Vec<String> {
+        let mut errors = Vec::new();
+        let keys = |roms: &Roms| roms.images.keys().copied().collect::<BTreeSet<_>>();
+        let (keys, previous) = (keys(roms), keys(previous));
+        // An image that could not be written is tried again.
+        self.unsaved_roms.extend(&keys - &previous);
+        self.unsaved_roms.retain(|key| keys.contains(key));
+        for kind in roms::Kind::ALL {
+            // The user can have given other names to the files, so their contents tell which images they are.
+            for (path, image) in self.rom_files(kind) {
+                let Ok(image) = image else { continue };
+                let key = (kind, checksum(&image.contents));
+                self.unsaved_roms.remove(&key);
+                if previous.contains(&key) && !keys.contains(&key) {
+                    let result = std::fs::remove_file(&path);
+                    let result = result
+                        .map_err(|error| format!("{} cannot be deleted: {error}.", path.display()));
+                    errors.extend(result.err());
+                }
+            }
+        }
+        for key in self.unsaved_roms.clone() {
+            let (image, folder) = (&roms.images[&key], self.rom_folder(key.0));
+            // The name of a known dump has no extension.
+            let extension = if known_dump(&image.contents).is_some() { ".rom" } else { "" };
+            let names = (1..).map(|number| numbered(&image.label, number) + extension);
+            let mut paths = names.map(|name| folder.join(name));
+            let path = paths.find(|path| !path.exists()).expect("there are enough numbers");
+            let result = create_folder(&folder);
+            match result.and_then(|()| files::write(&path, &image.contents)) {
+                Ok(()) => _ = self.unsaved_roms.remove(&key),
+                Err(error) => errors.push(error),
+            }
+        }
+        errors
+    }
+
     /// Writes an item in the format for other programs. A tape is read by the given circuit, and a recording at the
     /// given load level.
     pub fn export(
@@ -350,7 +436,7 @@ pub fn disk_label(name: &str, number: usize) -> String {
 }
 
 /// Returns a label with a number, which only the copies of an item have.
-fn numbered(label: &str, number: usize) -> String {
+pub fn numbered(label: &str, number: usize) -> String {
     if number > 1 {
         format!("{label} ({number})")
     } else {
@@ -728,6 +814,92 @@ mod tests {
         let expected = ["a.hfe", "b/a.t88", "b/c/b.imd", "C.WAV", "d.d88"].map(path);
         assert_eq!(expected, *files_in(directory.path()));
         assert!(files_in(&path("e")).is_empty());
+    }
+
+    /// Each ROM image is in the folder of its kind, under its label. Files that are not valid are left out, with an
+    /// error.
+    #[test]
+    fn roms() {
+        use crate::roms::tests::{image, remove};
+        use crate::roms::Kind::*;
+
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        assert_eq!((Roms::default(), vec![]), library.read_roms());
+        let mut roms = Roms::default();
+        for kind in [NBasic, Pc8012Prom, Characters, Pc80S31] {
+            roms.insert(kind, image(kind, &[])).unwrap();
+        }
+        assert!(library.write_roms(&roms, &Roms::default()).is_empty());
+        assert_eq!((roms.clone(), vec![]), library.read_roms());
+        let path = |name: &str| directory.path().join("library/ROMs").join(name);
+        assert!(path("PC-8012 and PC-8013 PROM/Pc8012Prom.rom").exists());
+        assert!(path("PC-80S31 ROM/Pc80S31.rom").exists());
+
+        // A file is deleted along with its image, even if the user has given it another name. Others are added.
+        let previous = roms.clone();
+        let folder = path("N-BASIC ROM");
+        std::fs::rename(folder.join("NBasic.rom"), folder.join("renamed.rom")).unwrap();
+        remove(&mut roms, NBasic);
+        remove(&mut roms, Characters);
+        for kind in [NBasic, Pc8012Prom] {
+            roms.insert(kind, Image { label: "other.rom".into(), ..image(kind, &[1]) }).unwrap();
+        }
+        assert!(library.write_roms(&roms, &previous).is_empty());
+        assert_eq!((roms.clone(), vec![]), library.read_roms());
+        assert_eq!(4, roms.images.len());
+
+        // Other files only matter if there is no valid one.
+        std::fs::write(folder.join("a.rom"), [0; 3]).unwrap();
+        assert_eq!((roms.clone(), vec![]), library.read_roms());
+        std::fs::remove_file(folder.join("other.rom")).unwrap();
+        let (read, errors) = library.read_roms();
+        assert!(read.images(NBasic).is_empty() && read.images.len() == 3);
+        let error = "a.rom cannot be used: it has 3 bytes, expected 24 KB.";
+        assert!(errors.len() == 1 && errors[0].ends_with(error), "{errors:?}");
+        // A file that the user has deleted does not come back.
+        assert!(library.write_roms(&roms, &roms).is_empty());
+        assert!(!folder.join("other.rom").exists());
+
+        // An image that cannot be written does not keep the others from it, and is tried again the next time.
+        std::fs::remove_dir_all(path("")).unwrap();
+        std::fs::create_dir(path("")).unwrap();
+        std::fs::write(&folder, []).unwrap();
+        assert_eq!(1, library.write_roms(&roms, &Roms::default()).len());
+        assert!(path("PC-80S31 ROM/Pc80S31.rom").exists());
+        std::fs::remove_file(&folder).unwrap();
+        assert!(library.write_roms(&roms, &roms).is_empty());
+        assert_eq!((roms, vec![]), library.read_roms());
+    }
+
+    /// An image never takes the place of another file, even if this one has the name of a known dump.
+    #[test]
+    fn rom_names() {
+        use crate::roms::tests::{forge, image};
+        use crate::roms::Kind::NBasic;
+
+        let directory = tempdir().unwrap();
+        let mut library = library(&directory);
+        let mut roms = Roms::default();
+        let mut import = |name: &str, contents: Vec<u8>| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, contents).unwrap();
+            let previous = roms.clone();
+            roms.insert(NBasic, Image::read(&path).unwrap()).unwrap();
+            assert!(library.write_roms(&roms, &previous).is_empty());
+        };
+        let known = |checksum| forge(image(NBasic, &[]).contents, checksum);
+        import("n80v102.rom", known(0xED01_CA3F));
+        import("N-BASIC 1.02.rom", image(NBasic, &[1]).contents);
+        // The user can put files there as well, while the program runs.
+        let folder = directory.path().join("library/ROMs/N-BASIC ROM");
+        std::fs::write(folder.join("N-BASIC 1.10.rom"), image(NBasic, &[2]).contents).unwrap();
+        import("n80v110.rom", known(0x1E02_D93F));
+
+        let (roms, errors) = library.read_roms();
+        let labels = roms.images(NBasic).into_iter().map(|(_, image)| image.label.clone());
+        let expected = ["N-BASIC 1.02", "N-BASIC 1.02.rom (2)", "N-BASIC 1.10", "N-BASIC 1.10.rom"];
+        assert_eq!((expected.map(String::from).to_vec(), vec![]), (labels.collect(), errors));
     }
 
     /// The folder can be changed outside of the program. What does not belong there is left out.

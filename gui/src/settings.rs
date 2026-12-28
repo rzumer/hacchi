@@ -2,23 +2,24 @@
 
 use crate::app::SecondaryWindow;
 use crate::expansion::{ExpansionChoice, ExpansionUnit, Mk2Choice};
-use crate::roms::Kind;
+use crate::roms::{self, Image, Kind, Owner, Roms};
 use crate::{crt, files, keyboard, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
 use gilrs::Button;
 use hacchi::pc8001::{Ieee488Switches, Mk2SrConfiguration, PlotterPort, Ram, SerialRate};
 use hacchi::pcg::Voices;
-use hacchi::{disk_unit, plotter, printer};
+use hacchi::{disk_unit, pc8001, plotter, printer};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use wgpu::Backend;
 use winit::keyboard::KeyCode;
 
 /// The models of the machine.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum Model {
     #[default]
     Pc8001,
@@ -28,6 +29,16 @@ pub enum Model {
 
 impl Model {
     pub const ALL: [Self; 3] = [Self::Pc8001, Self::Pc8001Mk2, Self::Pc8001Mk2Sr];
+}
+
+impl From<pc8001::Model> for Model {
+    fn from(configuration: pc8001::Model) -> Self {
+        match configuration {
+            pc8001::Model::Pc8001(_) => Self::Pc8001,
+            pc8001::Model::Pc8001Mk2(_) => Self::Pc8001Mk2,
+            pc8001::Model::Pc8001Mk2Sr(_) => Self::Pc8001Mk2Sr,
+        }
+    }
 }
 
 impl fmt::Display for Model {
@@ -52,8 +63,6 @@ pub struct Settings {
     pub zoom: f32,
     /// The graphics API that draws the windows, or none if the program chooses it.
     pub renderer: Option<Backend>,
-    /// The location of the ROM images.
-    pub rom_images: BTreeMap<Kind, PathBuf>,
     /// Whether the pixel aspect ratio of the picture is corrected to that of a monitor, rather than 1:2.
     pub is_aspect_corrected: bool,
     /// The monitor that is emulated, if any, rather than the output of the machine displayed as it is.
@@ -75,6 +84,8 @@ pub struct Settings {
     pub is_pcg_switch_on: bool,
     /// The model of the machine. The other ones keep their options until they are chosen again.
     pub model: Model,
+    /// The ROM image that each model and each disk unit has.
+    pub roms: roms::Choices,
     /// The options of the PC-8001mkII and those of the PC-8001mkIISR.
     pub pc8001mk2: Mk2Choice,
     pub pc8001mk2sr: Mk2SrConfiguration,
@@ -122,7 +133,6 @@ impl Default for Settings {
             window_sizes: BTreeMap::new(),
             zoom: 1.0,
             renderer: None,
-            rom_images: BTreeMap::new(),
             is_aspect_corrected: true,
             monitor: None,
             is_muted: false,
@@ -135,6 +145,7 @@ impl Default for Settings {
             pcg: None,
             is_pcg_switch_on: false,
             model: Model::default(),
+            roms: Default::default(),
             pc8001mk2: Mk2Choice::default(),
             pc8001mk2sr: Mk2SrConfiguration::default(),
             ram: Ram::default(),
@@ -177,11 +188,23 @@ pub struct Peripherals {
     pub serial_rates: [SerialRate; 3],
 }
 
+/// Returns whether a model has a port for a disk unit, which each expansion unit of the PC-8001 has.
+pub fn has_disk_port(model: Model, expansion: ExpansionUnit) -> bool {
+    model != Model::Pc8001 || expansion != ExpansionUnit::None
+}
+
+impl Peripherals {
+    /// Returns the disk unit, if it is connected to the given model with the given expansion unit.
+    pub fn disk_unit(&self, model: Model, expansion: ExpansionUnit) -> Option<disk_unit::Model> {
+        let is_connected = self.has_disk_unit && has_disk_port(model, expansion);
+        is_connected.then_some(self.disk_unit_model)
+    }
+}
+
 /// The settings that the user is changing in the Settings window, which only apply once they are accepted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDraft {
-    /// The location of each ROM image, in the order of [`Kind::ALL`].
-    pub rom_paths: [String; Kind::ALL.len()],
+    pub roms: Roms,
     /// The model of the machine. The RAM, the expansion unit and the PCG-8100 are those of the PC-8001.
     pub model: Model,
     pub pc8001mk2: Mk2Choice,
@@ -193,16 +216,77 @@ pub struct SettingsDraft {
 }
 
 impl SettingsDraft {
-    /// Returns why a disk unit cannot be connected, if it cannot. It needs its firmware, and the PC-8001 also needs an
-    /// expansion unit.
-    pub fn missing_for_disk_unit(&self) -> Option<&'static str> {
-        if self.model == Model::Pc8001 && self.expansion.unit == ExpansionUnit::None {
-            Some("Needs an expansion unit")
-        } else if self.rom_paths[Kind::DiskUnit as usize].trim().is_empty() {
-            Some("Needs the disk unit ROM")
-        } else {
-            None
+    /// Returns the disk unit, if it is connected.
+    pub fn disk_unit(&self) -> Option<disk_unit::Model> {
+        self.peripherals.disk_unit(self.model, self.expansion.unit)
+    }
+
+    /// Returns the ROMs that the machine can have, along with those of its expansion unit and of its disk unit.
+    pub fn rom_sockets(&self) -> Vec<(Owner, Kind)> {
+        let unit = self.expansion.unit;
+        let owners = [Some(self.model.into()), self.disk_unit().map(Owner::from)];
+        let owners = owners.into_iter().flatten();
+        let mut sockets: Vec<_> =
+            owners.flat_map(|owner: Owner| Kind::ALL.map(|kind| (owner, kind))).collect();
+        sockets.retain(|(owner, kind)| {
+            let is_connected = match kind {
+                Kind::Pc8011Proms => unit == ExpansionUnit::Pc8011,
+                Kind::Pc8012Prom => matches!(unit, ExpansionUnit::Pc8012 | ExpansionUnit::Pc8013),
+                _ => true,
+            };
+            is_connected && kind.is_for(*owner)
+        });
+        sockets
+    }
+
+    /// Adds ROM images whose contents have told their kinds. Each is chosen for the models whose BASICs are among them,
+    /// or for the chosen model if there are none, and for all others that have no such image yet. The firmware of a
+    /// disk unit is chosen for the chosen unit, if it is made for it, and for those that have none.
+    ///
+    /// The last BASIC whose model then has all the images that it needs selects this model. If there is none, the
+    /// chosen model stays if it is complete, and the user is told what the other one needs. The firmware of a disk unit
+    /// selects a unit that it is made for if the chosen one has none and is not connected.
+    pub fn import_roms(&mut self, images: &[(Kind, Image)]) -> Option<String> {
+        let basics: Vec<_> = images.iter().filter_map(|(kind, _)| kind.basic_model()).collect();
+        let targets = if basics.is_empty() { vec![self.model] } else { basics.clone() };
+        let mut images = images.to_vec();
+        // N-BASIC comes after the characters, which can change along with it.
+        images.sort_by_key(|(kind, _)| Reverse(*kind));
+        for (kind, image) in &images {
+            let is_user = |owner: &Owner| match owner {
+                Owner::Machine(model) => {
+                    targets.contains(model)
+                        || kind.is_optional() && self.roms.image(*model, *kind).is_none()
+                }
+                Owner::DiskUnit(unit) => {
+                    *unit == self.peripherals.disk_unit_model && owner.suits(&image.contents)
+                }
+            };
+            let owners = Owner::all().filter(|owner| kind.is_for(*owner) && is_user(owner));
+            let owners: Vec<_> = owners.collect();
+            self.roms.import(*kind, image.clone(), &owners).expect("it is of this kind");
         }
+        let unit = self.peripherals.disk_unit_model;
+        if self.disk_unit().is_none() && self.roms.image(unit, Kind::firmware(unit)).is_none() {
+            let is_suitable = |unit: &disk_unit::Model| {
+                images.iter().any(|(kind, image)| {
+                    *kind == Kind::firmware(*unit) && Owner::from(*unit).suits(&image.contents)
+                })
+            };
+            let suitable = disk_unit::Model::ALL.into_iter().find(is_suitable);
+            self.peripherals.disk_unit_model = suitable.unwrap_or(unit);
+        }
+
+        let last = *basics.last()?;
+        let is_complete = |model: &Model| self.roms.missing(*model, None).is_empty();
+        if let Some(model) = basics.into_iter().rev().find(is_complete) {
+            self.model = model;
+        } else if !is_complete(&self.model) {
+            self.model = last;
+        }
+        let missing = self.roms.missing(last, None).into_iter();
+        let missing: Vec<_> = missing.map(|(_, kind)| format!("the {kind}")).collect();
+        (last != self.model).then(|| format!("The {last} also needs {}.", missing.join(" and ")))
     }
 }
 
@@ -227,8 +311,13 @@ mod tests {
             .into(),
             zoom: 1.25,
             renderer: Some(Backend::Dx12),
-            rom_images: [(Kind::KanjiRom, "C:\\ROM\\漢字.rom".into())].into(),
+            disks: vec![None, Some("漢字 \"1\"".into())],
             model: Model::Pc8001Mk2Sr,
+            roms: [
+                ((Model::Pc8001.into(), Kind::NBasic), 0xED01_CA3F),
+                ((disk_unit::Model::Pc8031_1W.into(), Kind::Pc8031), 0x203F_D0C8),
+            ]
+            .into(),
             pc8001mk2sr: Mk2SrConfiguration {
                 basic: Mk2SrBasic::N,
                 ram_card: Some(RamCard::Pc8012_02(RamCardJumpers::bank(1))),
@@ -243,9 +332,10 @@ mod tests {
         let loaded = Settings::load(&path);
         assert_eq!(settings.window_sizes, loaded.window_sizes);
         assert_eq!((1.25, Some(Backend::Dx12)), (loaded.zoom, loaded.renderer));
-        assert_eq!(settings.rom_images, loaded.rom_images);
+        assert_eq!(settings.disks, loaded.disks);
         assert_eq!((settings.model, settings.pc8001mk2sr), (loaded.model, loaded.pc8001mk2sr));
         assert_eq!(settings.key_bindings, loaded.key_bindings);
+        assert_eq!(settings.roms, loaded.roms);
         assert_eq!(settings.button_bindings, loaded.button_bindings);
         assert!(loaded.is_eight_way);
 

@@ -3,6 +3,7 @@
 
 use crate::roms::{Kind, Roms};
 use crate::serial::SerialPort;
+use crate::settings;
 use hacchi::calendar::Time;
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE as DISK_UNIT_ROM_SIZE};
 use hacchi::pc8001::{
@@ -76,32 +77,40 @@ impl Machine {
     /// The clocks of the PC-8001mkII and of the PC-8001mkIISR have a battery, so they show the time of the host.
     /// N80SR-BASIC would not start with a clock that was never set, since it reads it again until the month is not 0,
     /// or until the STOP key is pressed (ROM 1385).
-    pub fn new(roms: &Roms, model: pc8001::Model, now: Instant) -> Option<Self> {
-        let (basic, characters) = roms.contents(model)?;
+    pub fn new(roms: &Roms, configuration: pc8001::Model, now: Instant) -> Option<Self> {
+        let model = settings::Model::from(configuration);
+        if !roms.missing(model, None).is_empty() {
+            return None;
+        }
+        let rom = |kind| roms.contents(model, kind);
+        let basic = rom(match model {
+            settings::Model::Pc8001 => Kind::NBasic,
+            settings::Model::Pc8001Mk2 => Kind::N80Basic,
+            settings::Model::Pc8001Mk2Sr => Kind::Mk2SrN80Basic,
+        });
         let mut sockets = [None; ROM_SOCKETS];
         for (socket, rom) in sockets.iter_mut().zip(basic.as_chunks().0) {
             *socket = Some(rom);
         }
         // N-BASIC leaves the last socket of the PC-8001 free. On the other machines, the expansion ROM has its own.
-        let proms = match model {
-            pc8001::Model::Pc8001(configuration) => {
-                sockets[ROM_SOCKETS - 1] = roms.image(Kind::ExpansionRom).try_into().ok();
-                roms.expansion_proms(configuration.expansion)
-            }
-            pc8001::Model::Pc8001Mk2(_) | pc8001::Model::Pc8001Mk2Sr(_) => {
-                roms.image(Kind::ExpansionRom)
-            }
+        let expansion_rom = rom(Kind::ExpansionRom);
+        let proms = if let pc8001::Model::Pc8001(configuration) = configuration {
+            sockets[ROM_SOCKETS - 1] = expansion_rom.try_into().ok();
+            roms.expansion_proms(configuration.expansion)
+        } else {
+            expansion_rom
         };
 
-        let mut pc8001 = Pc8001::with_configuration(sockets, characters, model);
+        let characters = roms.characters(model)?;
+        let mut pc8001 = Pc8001::with_configuration(sockets, characters, configuration);
         pc8001.set_expansion_proms(proms);
-        if let pc8001::Model::Pc8001Mk2Sr(_) = model {
-            pc8001.set_n80sr_rom(roms.image(Kind::N80SrBasic).try_into().ok()?);
-            pc8001.set_hiragana(roms.image(Kind::Mk2SrCharacters).last_chunk()?);
+        if model == settings::Model::Pc8001Mk2Sr {
+            pc8001.set_n80sr_rom(rom(Kind::N80SrBasic).try_into().ok()?);
+            pc8001.set_hiragana(rom(Kind::Mk2SrCharacters).last_chunk()?);
         }
-        if !matches!(model, pc8001::Model::Pc8001(_)) {
+        if model != settings::Model::Pc8001 {
             pc8001.calendar().set_time(calendar_time(ZonedDateTime::now().datetime()));
-            if let Ok(kanji_rom) = roms.image(Kind::KanjiRom).try_into() {
+            if let Ok(kanji_rom) = rom(Kind::KanjiRom).try_into() {
                 pc8001.connect_kanji_rom(kanji_rom);
             }
         }
@@ -421,6 +430,7 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::roms::tests::{add, image, remove};
 
     /// Returns a machine that has gone through its power-on reset, and that is at the beginning of a frame.
     fn machine(now: Instant) -> Machine {
@@ -439,29 +449,27 @@ mod tests {
     /// addresses with N80-BASIC, which bit 0 of port 31 selects. The CPU reads the kanji ROM through ports.
     #[test]
     fn optional_roms() {
-        use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
-        use hacchi::pc8001::{
-            Configuration, Mk2Configuration, CHARACTER_ROM_SIZE, KANJI_ROM_SIZE, ROM_SIZE,
-        };
+        use hacchi::pc8001::{Configuration, Mk2Configuration};
+        use settings::Model::{Pc8001, Pc8001Mk2};
 
-        let directory = tempfile::tempdir().unwrap();
-        let mut roms = Roms::default();
-        let mut open = |name: &str, contents: Vec<u8>, kind| {
-            let path = directory.path().join(name);
-            std::fs::write(&path, contents).unwrap();
-            roms.open(&path, Some(kind)).unwrap();
-        };
-        open("n-basic", vec![1; N_BASIC_SIZE], Kind::NBasic);
         // LD A, 1; OUT (0x31), A; OUT (0xEA), A; IN A, (0xE8); LD (0xC000), A; HALT
-        let mut n80_basic = vec![3; N80_BASIC_SIZE];
-        n80_basic[..12].copy_from_slice(&[
-            0x3E, 0x01, 0xD3, 0x31, 0xD3, 0xEA, 0xDB, 0xE8, 0x32, 0x00, 0xC0, 0x76,
-        ]);
-        n80_basic[0x184E..0x1851].copy_from_slice(b"1.3");
-        open("n80-basic", n80_basic, Kind::N80Basic);
-        open("font", vec![0; CHARACTER_ROM_SIZE], Kind::Characters);
-        open("expansion", vec![2; ROM_SIZE], Kind::ExpansionRom);
-        open("kanji", vec![4; KANJI_ROM_SIZE], Kind::KanjiRom);
+        let program = [0x3E, 0x01, 0xD3, 0x31, 0xD3, 0xEA, 0xDB, 0xE8, 0x32, 0x00, 0xC0, 0x76];
+        let mut roms = Roms::default();
+        for (model, kind, byte) in [
+            (Pc8001, Kind::NBasic, 1),
+            (Pc8001, Kind::Characters, 0),
+            (Pc8001, Kind::ExpansionRom, 2),
+            (Pc8001Mk2, Kind::N80Basic, 3),
+            (Pc8001Mk2, Kind::Characters, 0),
+            (Pc8001Mk2, Kind::ExpansionRom, 2),
+            (Pc8001Mk2, Kind::KanjiRom, 4),
+        ] {
+            let program = if kind == Kind::N80Basic { &program[..] } else { &[] };
+            let mut image = image(kind, program);
+            let blank = image.contents[program.len()..].iter_mut().filter(|other| **other == 0);
+            blank.for_each(|other| *other = byte);
+            add(&mut roms, model, kind, image);
+        }
 
         let new = |roms: &Roms, model| Machine::new(roms, model, Instant::now()).unwrap();
         let bytes = |machine: &Machine| {
@@ -477,7 +485,7 @@ mod tests {
         assert_eq!([3, 3, 3], bytes(&machine));
         assert_eq!(4, machine.pc8001.peek(0xC000));
 
-        roms.close(Kind::ExpansionRom);
+        remove(&mut roms, Kind::ExpansionRom);
         assert_eq!([1, 0xFF, 0xFF], bytes(&new(&roms, pc8001)));
         assert_eq!([3, 0xFF, 0xFF], bytes(&new(&roms, mk2)));
     }
@@ -486,7 +494,6 @@ mod tests {
     /// hiragana. The clock shows the time of the host.
     #[test]
     fn mk2sr() {
-        use crate::roms::N80_BASIC_SIZE;
         use hacchi::pc8001::{Mk2SrConfiguration, CHARACTER_ROM_SIZE, N80SR_ROM_SIZE};
 
         // The program displays the text at F300 in the format of N-BASIC, then selects both.
@@ -498,24 +505,20 @@ mod tests {
         ];
         // LD A, value; OUT (port), A
         let instructions = ports.into_iter().flat_map(|(port, value)| [0x3E, value, 0xD3, port]);
-        let mut n80_basic: Vec<_> = instructions.collect();
-        n80_basic.resize(N80_BASIC_SIZE, 0);
-        n80_basic[0x184E..0x1851].copy_from_slice(b"1.6");
-        let characters = [[0; CHARACTER_ROM_SIZE], [0xFF; CHARACTER_ROM_SIZE]].concat();
+        let program: Vec<_> = instructions.collect();
+        let mut characters = image(Kind::Mk2SrCharacters, &[]);
+        characters.contents[CHARACTER_ROM_SIZE..].fill(0xFF);
 
-        let directory = tempfile::tempdir().unwrap();
         let mut roms = Roms::default();
         let new =
             |roms: &Roms| Machine::new(roms, Mk2SrConfiguration::default().into(), Instant::now());
-        for (kind, contents) in [
-            (Kind::Mk2SrN80Basic, n80_basic),
-            (Kind::N80SrBasic, vec![0x76; N80SR_ROM_SIZE]), // HALT
+        for (kind, image) in [
+            (Kind::Mk2SrN80Basic, image(Kind::Mk2SrN80Basic, &program)),
+            (Kind::N80SrBasic, image(Kind::N80SrBasic, &[0x76; N80SR_ROM_SIZE])), // HALT
             (Kind::Mk2SrCharacters, characters),
         ] {
             assert!(new(&roms).is_none());
-            let path = directory.path().join(kind.label());
-            std::fs::write(&path, contents).unwrap();
-            roms.open(&path, Some(kind)).unwrap();
+            add(&mut roms, settings::Model::Pc8001Mk2Sr, kind, image);
         }
         let mut machine = new(&roms).unwrap();
         assert_ne!(0, machine.pc8001.calendar().time().month);

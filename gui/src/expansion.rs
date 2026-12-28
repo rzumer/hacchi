@@ -1,6 +1,7 @@
 //! The choice of the unit on the expansion bus and of what each unit contains, and the options of the PC-8001mkII.
 
 use crate::roms::{Kind, Roms};
+use crate::settings::Model;
 use hacchi::pc8001::{
     Basic, Expansion, Mk2Card, Mk2Configuration, Pc8011ResetMode, RamCard, RamCardJumpers,
     MK2_SLOTS, RAM_CARD_BANKS,
@@ -136,14 +137,14 @@ impl Default for ExpansionChoice {
 }
 
 impl ExpansionChoice {
-    /// Returns the expansion of the machine. A reset only enables the PROMs of a unit if they are among the images that
-    /// are open, as nothing would answer in their place otherwise.
+    /// Returns the expansion of the machine. A reset only enables the PROMs of a unit if they have an image, as
+    /// nothing would answer in their place otherwise.
     pub fn expansion(self, roms: &Roms) -> Option<Expansion> {
         match self.unit {
             ExpansionUnit::None => None,
             ExpansionUnit::Pc8033 => Some(Expansion::Pc8033),
             ExpansionUnit::Pc8011 => Some(Expansion::Pc8011 {
-                reset_mode: if roms.image(Kind::Pc8011Proms).is_empty() {
+                reset_mode: if roms.image(Model::Pc8001, Kind::Pc8011Proms).is_none() {
                     Pc8011ResetMode::Mode0
                 } else {
                     self.pc8011.reset_mode
@@ -164,7 +165,8 @@ impl ExpansionChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hacchi::pc8001::{PC8013_SLOTS, PROM_SIZE};
+    use crate::roms::tests::{add, image};
+    use hacchi::pc8001::PC8013_SLOTS;
 
     /// A PC-8013 has the card that comes with it in bank 0, and the others in the next banks. All of them are in the
     /// next bank with a PC-8801-02.
@@ -213,9 +215,8 @@ mod tests {
         let mut roms = Roms::default();
         assert_eq!(expected(Pc8011ResetMode::Mode0), choice.expansion(&roms));
 
-        let mut proms = tempfile::NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut proms, &[0; PROM_SIZE]).unwrap();
-        roms.open(proms.path(), Some(Kind::Pc8011Proms)).unwrap();
+        let proms = image(Kind::Pc8011Proms, &[]);
+        add(&mut roms, Model::Pc8001, Kind::Pc8011Proms, proms);
         assert_eq!(expected(Pc8011ResetMode::Mode1), choice.expansion(&roms));
     }
 }

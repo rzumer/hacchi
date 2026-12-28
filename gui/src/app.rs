@@ -14,7 +14,7 @@ use crate::machine::{Machine, PrinterPort, PrinterSwitch};
 use crate::pcg;
 use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
-use crate::roms::Kind;
+use crate::roms::{self, Kind, Owner};
 use crate::serial::{self, SerialPort};
 use crate::settings::{self, Settings, SettingsDraft};
 use egui::collapsing_header::CollapsingState;
@@ -278,8 +278,7 @@ pub struct App {
 }
 
 impl App {
-    /// Restores the previous state, and starts the machine if its ROM images are available.
-    /// The files that are given replace the ones that were last open.
+    /// Restores the previous state, starts the machine if its ROM images are available, and opens the given files.
     pub fn new(
         ctx: &Context,
         state: Option<&RenderState>,
@@ -390,15 +389,44 @@ impl App {
             }
             media.extend(files);
         }
-        // A state comes with its own disks.
-        let has_state = others.iter().any(|path| files::has_extension(path, STATE_EXTENSION));
-        let is_removed = |medium| matches!(medium, Medium::Disk(_) if has_state);
-        self.remove_media(is_removed, |app| {
-            let settings = app.emulator.settings_draft();
-            app.emulator.open_files(others);
-            // The Settings window would otherwise undo what the files have changed.
-            if app.settings_draft.is_some() && app.emulator.settings_draft() != settings {
-                app.settings_draft = Some(app.emulator.settings_draft());
+        let (states, others): (Vec<_>, Vec<_>) = others.into_iter().partition(|path| {
+            [STATE_EXTENSION, SNAPSHOT_EXTENSION]
+                .iter()
+                .any(|other| files::has_extension(path, other))
+        });
+        let (files, errors) = roms::open(others);
+        self.emulator.errors.extend(errors);
+        let mut images = Vec::new();
+        for (path, image) in files {
+            match image.kind() {
+                Ok(kind) => images.push((kind, image)),
+                Err(error) => self.emulator.errors.push(files::unusable(&path, error)),
+            }
+        }
+        // The Settings window keeps the other changes of the user. The ROM images that are dropped on it are only
+        // applied with them.
+        if let Some(draft) = &mut self.settings_draft {
+            let message = draft.import_roms(&images);
+            if window == Some(SecondaryWindow::Settings) {
+                self.emulator.errors.extend(message);
+                images.clear();
+            }
+        }
+        // A state comes with its own disks, and another model can be without the disk unit.
+        let has_state = states.iter().any(|path| files::has_extension(path, STATE_EXTENSION));
+        let has_other_disks = has_state || !images.is_empty();
+        let is_removed = |medium| matches!(medium, Medium::Disk(_) if has_other_disks);
+        self.remove_media(is_removed, move |app| {
+            if !images.is_empty() || app.emulator.machine.is_none() {
+                app.emulator.import_roms(&images);
+            }
+            if let Some(state) = states.last() {
+                let settings = app.emulator.settings_draft();
+                app.emulator.load(state);
+                // The Settings window would otherwise undo what the state has changed.
+                if app.settings_draft.is_some() && app.emulator.settings_draft() != settings {
+                    app.settings_draft = Some(app.emulator.settings_draft());
+                }
             }
             app.update_keycaps();
         });
@@ -945,12 +973,23 @@ impl App {
         }
     }
 
-    /// Asks for the ROM images that are missing.
+    /// Asks for the ROM images that are missing, without which the machine does not start.
     fn show_missing_roms(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() / 3.0);
-            ui.heading(format!("The ROM images of the {} are missing", self.emulator.model));
+            ui.heading("Missing ROM images");
             ui.add_space(12.0);
+            for (owner, kind) in self.emulator.missing_roms() {
+                ui.label(format!("{} ({})", kind.label_for(owner), kind.sizes()));
+            }
+            ui.add_space(12.0);
+            if ui.button("Import…").clicked() {
+                let dialog = AsyncFileDialog::new().set_title("Import ROM images");
+                self.file_dialog = Some(FileDialog {
+                    request: Some(FileRequest::Import(dialog)),
+                    action: Box::new(|app, paths| app.open_files(paths, None)),
+                });
+            }
             if ui.button("Settings…").clicked() {
                 self.open_window(ui.ctx(), SecondaryWindow::Settings);
             }
@@ -1022,33 +1061,8 @@ impl App {
 
             ui.add_space(24.0);
             ui.heading("ROM images");
-            for (kind, path) in Kind::ALL.into_iter().zip(&mut draft.rom_paths) {
-                if !kind.is_for(draft.model) {
-                    continue;
-                }
-                ui.add_space(12.0);
-                ui.label(kind.label());
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let width = ui.available_width() - 90.0;
-                    ui.add(egui::TextEdit::singleline(path).desired_width(width));
-                    if ui.button("Browse…").clicked() {
-                        let title = format!("Choose the {kind}");
-                        let mut dialog = AsyncFileDialog::new().set_title(title);
-                        // The dialog starts where the current image is.
-                        let directory = std::path::Path::new(path.trim()).parent();
-                        if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
-                            dialog = dialog.set_directory(directory);
-                        }
-                        let request = FileRequest::Open(dialog);
-                        self.file_dialog = Some(FileDialog::new(request, move |app, path| {
-                            if let Some(draft) = &mut app.settings_draft {
-                                draft.rom_paths[kind as usize] = path.display().to_string();
-                            }
-                        }));
-                    }
-                });
-            }
+            ui.add_space(8.0);
+            self.configure_roms(ui, &mut draft);
 
             if is_pc8001 {
                 ui.add_space(24.0);
@@ -1060,7 +1074,7 @@ impl App {
             ui.add_space(24.0);
             ui.heading("Peripherals");
             ui.add_space(8.0);
-            let missing = draft.missing_for_disk_unit();
+            let has_disk_port = settings::has_disk_port(draft.model, draft.expansion.unit);
             let peripherals = &mut draft.peripherals;
             ui.horizontal(|ui| {
                 ui.checkbox(&mut peripherals.has_printer, "Printer");
@@ -1076,62 +1090,62 @@ impl App {
             }
             let peripherals = &mut draft.peripherals;
             ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
-            ui.horizontal(|ui| match missing {
-                None => {
+            ui.horizontal(|ui| {
+                if has_disk_port {
                     ui.checkbox(&mut peripherals.has_disk_unit, "Disk unit");
-                }
-                // The disk unit is shown unchecked, but keeps its setting for when it can be connected.
-                Some(reason) => {
+                } else {
+                    // The disk unit is shown unchecked, but keeps its setting for when it can be connected.
                     ui.add_enabled(false, egui::Checkbox::new(&mut false, "Disk unit"));
-                    ui.weak(reason);
+                    ui.weak("Needs an expansion unit");
                 }
             });
-            ui.add_enabled_ui(missing.is_none() && peripherals.has_disk_unit, |ui| {
-                ui.indent("disk unit", |ui| {
-                    let model = peripherals.disk_unit_model;
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("disk unit model")
-                            .selected_text(model.to_string())
-                            .show_ui(ui, |ui| {
-                                for model in Model::ALL {
-                                    ui.selectable_value(
-                                        &mut peripherals.disk_unit_model,
-                                        model,
-                                        model.to_string(),
-                                    );
-                                }
-                            });
-                        ui.weak(disk_unit_drives(model));
-                    });
-                    ui.horizontal(|ui| {
-                        let expansion = model.expansion_name();
-                        ui.checkbox(&mut peripherals.has_disk_unit_expansion, expansion);
-                        let added = model.drives(true) - model.drives(false);
-                        ui.weak(if added == 1 {
-                            "Adds a drive".into()
-                        } else {
-                            format!("Adds {added} drives")
+            ui.indent("disk unit", |ui| {
+                if !has_disk_port || !peripherals.has_disk_unit {
+                    ui.disable();
+                }
+                let model = peripherals.disk_unit_model;
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("disk unit model")
+                        .selected_text(model.to_string())
+                        .show_ui(ui, |ui| {
+                            for model in Model::ALL {
+                                ui.selectable_value(
+                                    &mut peripherals.disk_unit_model,
+                                    model,
+                                    model.to_string(),
+                                );
+                            }
                         });
-                    });
-                    // The PC-80S31 has no printer port.
-                    if model == Model::Pc80S31 {
-                        return;
-                    }
-                    let printer = &mut peripherals.disk_unit_printer;
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut peripherals.has_disk_unit_printer, "Printer");
-                        ui.add_enabled_ui(peripherals.has_disk_unit_printer, |ui| {
-                            configure_printer(ui, "disk unit printer", printer);
-                        });
-                        ui.weak("On the disk unit's port");
-                    });
-                    let is_connected = peripherals.has_disk_unit_printer;
-                    configure_printer_options(ui, "disk unit printer", is_connected, printer);
+                    ui.weak(disk_unit_drives(model));
                 });
+                ui.horizontal(|ui| {
+                    let expansion = model.expansion_name();
+                    ui.checkbox(&mut peripherals.has_disk_unit_expansion, expansion);
+                    let added = model.drives(true) - model.drives(false);
+                    ui.weak(if added == 1 {
+                        "Adds a drive".into()
+                    } else {
+                        format!("Adds {added} drives")
+                    });
+                });
+                // The PC-80S31 has no printer port.
+                if model == Model::Pc80S31 {
+                    return;
+                }
+                let printer = &mut peripherals.disk_unit_printer;
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut peripherals.has_disk_unit_printer, "Printer");
+                    ui.add_enabled_ui(peripherals.has_disk_unit_printer, |ui| {
+                        configure_printer(ui, "disk unit printer", printer);
+                    });
+                    ui.weak("On the disk unit's port");
+                });
+                let is_connected = peripherals.has_disk_unit_printer;
+                configure_printer_options(ui, "disk unit printer", is_connected, printer);
             });
         });
 
-        let drives = is_accepted.then(|| self.emulator.drive_count(&draft));
+        let drives = is_accepted.then(|| Emulator::drive_count(&draft));
         self.settings_draft = Some(draft);
         if let Some(drives) = drives {
             let ctx = ui.ctx().clone();
@@ -1145,13 +1159,81 @@ impl App {
         }
     }
 
-    /// Applies the settings that the user has accepted. Their window stays open if a ROM image cannot be used, so that
-    /// the user can correct it.
+    /// Shows the ROM images of the machine and of its units, which can be chosen among those of the library, with the
+    /// buttons to import others and to delete them.
+    fn configure_roms(&mut self, ui: &mut Ui, draft: &mut SettingsDraft) {
+        // The lists leave room for the names and for the buttons in a narrow window.
+        let width = (ui.available_width() - 305.0).clamp(60.0, 210.0);
+        let grid = egui::Grid::new("ROM images").num_columns(3).show(ui, |ui| {
+            for (owner, kind) in draft.rom_sockets() {
+                let name = ui.label(match kind {
+                    // Both units have the same one.
+                    Kind::Pc8012Prom => format!("{} PROM", draft.expansion.unit),
+                    _ => kind.label_for(owner),
+                });
+                let previous = draft.roms.image(owner, kind);
+                let none = if kind.is_optional() { "None" } else { "Missing" };
+                let label = previous.map_or(none, |(_, image)| &image.label).to_string();
+                let previous = previous.map(|(checksum, _)| checksum);
+                let mut choice = previous;
+                let images = draft.roms.choices_for(owner, kind);
+                ui.add_enabled_ui(!images.is_empty(), |ui| {
+                    ui.set_max_width(width);
+                    let list = egui::ComboBox::from_id_salt(kind.label()).width(width).truncate();
+                    let list = list.selected_text(label).show_ui(ui, |ui| {
+                        if kind.is_optional() {
+                            ui.selectable_value(&mut choice, None, none);
+                        }
+                        for (checksum, image) in images {
+                            ui.selectable_value(&mut choice, Some(checksum), &image.label);
+                        }
+                    });
+                    list.response.labelled_by(name.id);
+                });
+                if choice != previous {
+                    draft.roms.choose(owner, kind, choice);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Import…").clicked() {
+                        let dialog = AsyncFileDialog::new().set_title(format!("Import the {kind}"));
+                        self.file_dialog = Some(FileDialog {
+                            request: Some(FileRequest::Import(dialog)),
+                            action: Box::new(move |app, paths| app.import_rom(owner, kind, paths)),
+                        });
+                    }
+                    let button = ui.add_enabled(choice.is_some(), egui::Button::new("Delete"));
+                    if let Some(checksum) = choice.filter(|_| button.clicked()) {
+                        draft.roms.images.remove(&(kind, checksum));
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        // The rows depend on the units that are connected.
+        ui.ctx().allow_widget_id_changes_in(grid.response.rect);
+    }
+
+    /// Adds images of the given kind to those of the Settings window, and chooses the last one.
+    fn import_rom(&mut self, owner: Owner, kind: Kind, paths: Vec<PathBuf>) {
+        let Some(draft) = &mut self.settings_draft else { return };
+        let (images, errors) = roms::open(paths);
+        self.emulator.errors.extend(errors);
+        for (path, image) in &images {
+            let result = draft.roms.import(kind, image.clone(), &[owner]);
+            // The first half of the characters of the PC-8001mkIISR comes with the whole ROM, as it is also that of the
+            // PC-8001.
+            let is_part = images.iter().any(|(_, other)| image.is_part_of(other));
+            if let Some(error) = result.err().filter(|_| !is_part) {
+                self.emulator.errors.push(files::unusable(path, error));
+            }
+        }
+    }
+
+    /// Applies the settings that the user has accepted.
     fn apply_settings(&mut self, ctx: &Context) {
         let Some(draft) = &self.settings_draft else { return };
-        if self.emulator.apply_settings(draft) {
-            self.close_window(SecondaryWindow::Settings);
-        }
+        self.emulator.apply_settings(draft);
+        self.close_window(SecondaryWindow::Settings);
         self.update_keycaps();
         // The disk unit may have more drives than before.
         let window = SecondaryWindow::DiskUnit;
@@ -1765,23 +1847,26 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
 /// Shows the choice of the expansion unit, with what can be chosen of it below.
 fn configure_expansion(ui: &mut Ui, draft: &mut SettingsDraft) {
     for unit in ExpansionUnit::ALL {
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut draft.expansion.unit, unit, unit.to_string());
-            ui.weak(unit.description());
-        });
-        let has_settings = !matches!(unit, ExpansionUnit::None | ExpansionUnit::Pc8033);
-        if draft.expansion.unit == unit && has_settings {
-            ui.indent("expansion unit", |ui| match unit {
-                ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
-                ExpansionUnit::Pc8011 => configure_pc8011(ui, draft),
-                ExpansionUnit::Pc8012 => {
-                    configure_ram_cards(ui, &mut draft.expansion.pc8012, 0, PC8012_SLOTS);
-                }
-                ExpansionUnit::Pc8013 => {
-                    configure_ram_cards(ui, &mut draft.expansion.pc8013, 1, 1 + PC8013_SLOTS);
-                }
+        // Its button stays the same one, with the focus, when the contents of another unit disappear.
+        ui.push_id(unit.to_string(), |ui| {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut draft.expansion.unit, unit, unit.to_string());
+                ui.weak(unit.description());
             });
-        }
+            let has_settings = !matches!(unit, ExpansionUnit::None | ExpansionUnit::Pc8033);
+            if draft.expansion.unit == unit && has_settings {
+                ui.indent("expansion unit", |ui| match unit {
+                    ExpansionUnit::None | ExpansionUnit::Pc8033 => {}
+                    ExpansionUnit::Pc8011 => configure_pc8011(ui, draft),
+                    ExpansionUnit::Pc8012 => {
+                        configure_ram_cards(ui, &mut draft.expansion.pc8012, 0, PC8012_SLOTS);
+                    }
+                    ExpansionUnit::Pc8013 => {
+                        configure_ram_cards(ui, &mut draft.expansion.pc8013, 1, 1 + PC8013_SLOTS);
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -1806,7 +1891,7 @@ fn configure_serial_rate(
 }
 
 fn configure_pc8011(ui: &mut Ui, draft: &mut SettingsDraft) {
-    let has_proms = !draft.rom_paths[Kind::Pc8011Proms as usize].trim().is_empty();
+    let has_proms = draft.roms.image(draft.model, Kind::Pc8011Proms).is_some();
     let choice = &mut draft.expansion.pc8011;
     egui::Grid::new("PC-8011").num_columns(2).show(ui, |ui| {
         ui.label("RAM");
@@ -2050,21 +2135,19 @@ mod tests {
     use super::*;
     use crate::expansion::Pc8011Choice;
     use crate::keyboard::Position;
-    use crate::roms::{N80_BASIC_SIZE, N_BASIC_SIZE};
+    use crate::roms::tests::{add, image, remove};
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
-    use hacchi::pc8001::{
-        Mk2SrConfiguration, CHARACTER_ROM_SIZE, N80SR_ROM_SIZE, PC8011_PROM_AREA_SIZE,
-    };
+    use hacchi::pc8001::Mk2SrConfiguration;
     use hacchi::pcg::Voices;
-    use std::io::{Seek, Write};
+    use std::io::Write;
     use tempfile::NamedTempFile;
     use winit::keyboard::KeyCode;
 
-    /// Returns a temporary ROM image of the given size, whose contents are blank.
-    fn rom_image(size: usize) -> NamedTempFile {
+    /// Returns a temporary file with a ROM image that begins with the given bytes, and is blank after them.
+    fn rom_image(kind: Kind, start: &[u8]) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
-        file.write_all(&vec![0; size]).unwrap();
+        file.write_all(&image(kind, start).contents).unwrap();
         file
     }
 
@@ -2097,16 +2180,10 @@ mod tests {
         builder.with_size(size + Vec2::splat(16.0)).build_ui_state(show, app)
     }
 
-    /// Returns a window that opens ROM images of the given sizes.
-    fn window(rom_sizes: &[usize]) -> Harness<'static, App> {
-        let roms: Vec<_> = rom_sizes.iter().map(|size| rom_image(*size)).collect();
+    /// Returns a window that opens ROM images of the given kinds.
+    fn window(kinds: &[Kind]) -> Harness<'static, App> {
+        let roms: Vec<_> = kinds.iter().map(|kind| rom_image(*kind, &[])).collect();
         harness(roms.iter().map(|rom| rom.path().into()).collect())
-    }
-
-    /// Opens a ROM image of the given size in an existing window.
-    fn open_rom(window: &mut Harness<App>, size: usize) {
-        window.state_mut().open_files([rom_image(size).path().into()], None);
-        window.run_steps(5);
     }
 
     /// Clicks on a widget, then waits for the window to change.
@@ -2131,12 +2208,12 @@ mod tests {
 
     /// Connects a disk unit to a PC-8001.
     fn connect_disk_unit(window: &mut Harness<App>) {
-        let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
+        let firmware = (Kind::Pc8031, image(Kind::Pc8031, &[]));
         let mut draft = window.state().emulator.settings_draft();
-        draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
+        draft.import_roms(&[firmware]);
         draft.expansion.unit = ExpansionUnit::Pc8033;
         draft.peripherals.has_disk_unit = true;
-        assert!(window.state_mut().emulator.apply_settings(&draft));
+        window.state_mut().emulator.apply_settings(&draft);
         window.run_steps(5);
     }
 
@@ -2167,7 +2244,7 @@ mod tests {
     /// The picture is displayed at twice its size unless the menu is too high.
     #[test]
     fn default_size() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.run_steps(5);
         assert!(window.state().menu_height <= MENU_HEIGHT);
         assert_eq!(2.0, window.state().picture_scale);
@@ -2177,10 +2254,12 @@ mod tests {
     #[test]
     fn paused_picture() {
         let context = Context::default();
-        let roms = [rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE)];
+        let roms = [rom_image(Kind::NBasic, &[]), rom_image(Kind::Characters, &[])];
         let files = roms.iter().map(|rom| rom.path().into()).collect();
         let settings = Settings { is_aspect_corrected: false, ..Settings::default() };
-        let mut app = App::new(&context, None, settings, Library::new("".into()), None, files);
+        let folder = tempfile::tempdir().unwrap();
+        let library = Library::new(folder.path().into());
+        let mut app = App::new(&context, None, settings, library, None, files);
         app.emulator.is_paused = true;
         for (scale, filter) in [(2.0, TextureOptions::NEAREST), (1.5, TextureOptions::LINEAR)] {
             let show = |app: &mut App| {
@@ -2200,28 +2279,33 @@ mod tests {
         }
     }
 
-    /// The machine starts once both images are open. Opening an invalid one does not restart it.
+    /// The window names the images that are missing, and the machine starts once it has them. An invalid one does not
+    /// restart it.
     #[test]
     fn open_roms() {
-        let mut window = window(&[N_BASIC_SIZE]);
+        let mut window = window(&[Kind::NBasic]);
         assert!(window.state().emulator.machine.is_none());
-        window.get_by_label("The ROM images of the PC-8001 are missing");
+        window.get_by_label("Missing ROM images");
+        assert!(window.query_by_label("N-BASIC ROM (24 KB)").is_none());
+        window.get_by_label("Character generator ROM (2 KB)");
         // The keyboard is only drawn with a machine.
         click(&mut window, "Keyboard");
         click(&mut window, "Show the keyboard");
         assert!(!window.state().layout.has_keycaps);
         window.key_press(Key::Escape);
 
-        open_rom(&mut window, CHARACTER_ROM_SIZE);
+        let characters = rom_image(Kind::Characters, &[]);
+        open_files(&mut window, [characters.path().into()], None);
         assert!(window.state().emulator.machine.is_some());
-        assert!(window.query_by_label("The ROM images of the PC-8001 are missing").is_none());
+        assert!(window.query_by_label("Missing ROM images").is_none());
 
         window.state_mut().emulator.is_paused = true;
-        open_rom(&mut window, 100);
+        characters.as_file().set_len(100).unwrap();
+        open_files(&mut window, [characters.path().into()], None);
         assert!(window.state().emulator.is_paused);
-        window.get_by_label_contains("has 100 bytes, expected");
+        window.get_by_label_contains("cannot be used: its format is not known.");
         click(&mut window, "Close");
-        assert!(window.query_by_label_contains("has 100 bytes, expected").is_none());
+        assert!(window.query_by_label_contains("cannot be used").is_none());
     }
 
     /// Errors are shown in every window, and can be closed even once it is as small as possible, where a long text
@@ -2338,7 +2422,7 @@ mod tests {
     /// takes the place of the one that was connected.
     #[test]
     fn printer_configurations() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         let configuration = |window: &mut Harness<App>| {
             window
                 .state_mut()
@@ -2374,7 +2458,7 @@ mod tests {
     /// scroll above the buttons.
     #[test]
     fn printer_options() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().window_sizes.insert(SecondaryWindow::Settings, Vec2::ZERO);
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
@@ -2454,18 +2538,18 @@ mod tests {
             ]);
         }
         program.extend([0x18, 0xFE]); // JR -2
-        let (mut rom, font) = (rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE));
-        rom.rewind().unwrap();
-        rom.write_all(&program).unwrap();
         let mut window = window(&[]);
-        window.state_mut().emulator.open_files([rom.path().into(), font.path().into()]);
+        window.state_mut().emulator.import_roms(&[
+            (Kind::NBasic, image(Kind::NBasic, &program)),
+            (Kind::Characters, image(Kind::Characters, &[])),
+        ]);
         window.state_mut().emulator.is_turbo = true;
 
         let set = |window: &mut Harness<App>, change: fn(&mut SettingsDraft)| {
             let emulator = &mut window.state_mut().emulator;
             let mut draft = emulator.settings_draft();
             change(&mut draft);
-            assert!(emulator.apply_settings(&draft));
+            emulator.apply_settings(&draft);
         };
         // Has the program print a line, then returns the number of sheets.
         let print = |window: &mut Harness<App>| {
@@ -2498,14 +2582,14 @@ mod tests {
         let path = directory.path().join("printer.state");
         let emulator = &mut window.state_mut().emulator;
         std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
-        emulator.load_state(&path);
+        emulator.load(&path);
         assert_eq!(6, print(&mut window));
     }
 
     /// The window of the plotter opens when it begins to draw.
     #[test]
     fn plotter() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
         window.get_by_label("Printer port").scroll_to_me();
@@ -2527,7 +2611,7 @@ mod tests {
     /// The switch of the PCG-8100 can be used from the menu once the unit is connected.
     #[test]
     fn pcg() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         for is_connected in [false, true] {
             click(&mut window, "Peripherals");
             click(&mut window, "PCG-8100 switch");
@@ -2546,45 +2630,30 @@ mod tests {
         }
     }
 
-    /// The Settings window only changes the machine once its settings are accepted, and stays open if a ROM image
-    /// cannot be used.
+    /// The Settings window only changes the machine once its settings are accepted.
     #[test]
     fn settings() {
         let mut window = window(&[]);
-        let (program, font) = (rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE));
-        let path = |file: &NamedTempFile| file.path().display().to_string();
-        let choose = |app: &mut App, kind, file| {
-            app.settings_draft.as_mut().unwrap().rom_paths[kind as usize] = path(file);
-        };
-
-        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-        choose(window.state_mut(), Kind::NBasic, &program);
-        choose(window.state_mut(), Kind::Characters, &font);
-        window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
-        window.run_steps(5);
-        click(&mut window, "Cancel");
-        assert!(window.state().emulator.machine.is_none());
-        assert!(!window.state_mut().emulator.has_printer(PrinterPort::Machine));
-
-        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-        choose(window.state_mut(), Kind::NBasic, &font);
-        choose(window.state_mut(), Kind::Characters, &font);
-        window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
-        window.run_steps(5);
-        click(&mut window, "OK");
-        // The font is not a program, which is reported. The font itself is accepted, as is the printer.
-        assert_eq!(1, window.state().emulator.errors.len());
-        assert!(window.state().settings_draft.is_some());
-        assert!(window.state().emulator.machine.is_none());
-        assert!(window.state_mut().emulator.has_printer(PrinterPort::Machine));
-        window.state_mut().emulator.errors.clear();
-
-        choose(window.state_mut(), Kind::NBasic, &program);
-        window.run_steps(5);
-        click(&mut window, "OK");
-        assert!(window.state().settings_draft.is_none());
+        for button in ["Cancel", "OK"] {
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+            window.run_steps(5);
+            assert_eq!(2, window.query_all_by_value("Missing").count());
+            let draft = window.state_mut().settings_draft.as_mut().unwrap();
+            for kind in [Kind::NBasic, Kind::Characters] {
+                add(&mut draft.roms, draft.model, kind, image(kind, &[]));
+            }
+            draft.peripherals.has_printer = true;
+            window.run_steps(5);
+            window.get_by_value("NBasic.rom");
+            window.get_by_value("Characters.rom");
+            click(&mut window, button);
+            let is_accepted = button == "OK";
+            assert!(window.state().settings_draft.is_none());
+            assert_eq!(is_accepted, window.state().emulator.machine.is_some());
+            let has_printer = window.state_mut().emulator.has_printer(PrinterPort::Machine);
+            assert_eq!(is_accepted, has_printer);
+        }
         assert!(window.state().emulator.errors.is_empty());
-        assert!(window.state().emulator.machine.is_some());
 
         // The machine is taken out of a pause when settings are accepted.
         window.state_mut().emulator.is_paused = true;
@@ -2596,39 +2665,43 @@ mod tests {
         assert!(!window.state().emulator.is_paused);
     }
 
-    /// Files that are opened while the settings are shown change them there as well. Other files leave the changes that
-    /// were not accepted yet.
+    /// ROM images that are opened while the settings are shown appear there as well, and leave the other changes of the
+    /// user. Those that are dropped on the settings only apply with them.
     #[test]
     fn files_with_settings() {
         use hacchi::tape::Tape;
 
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.state_mut().settings_draft.as_mut().unwrap().ram = Ram::Kb32;
         let directory = tempfile::tempdir().unwrap();
         let tape = directory.path().join("tape.csw");
         std::fs::write(&tape, Tape::from_intervals(vec![1000; 8]).to_csw()).unwrap();
-        window.state_mut().open_files([tape], None);
-        while window.state().is_importing() {
-            window.run_steps(1);
+        open_files(&mut window, [tape], None);
+        let first_byte =
+            |roms: &roms::Roms| roms.contents(settings::Model::Pc8001, Kind::NBasic)[0];
+        for (byte, target, applied) in [(1, None, 1), (2, Some(SecondaryWindow::Settings), 1)] {
+            let rom = rom_image(Kind::NBasic, &[byte]);
+            open_files(&mut window, [rom.path().into()], target);
+            let app = window.state();
+            let draft = app.settings_draft.as_ref().unwrap();
+            assert_eq!((Ram::Kb32, byte), (draft.ram, first_byte(&draft.roms)));
+            assert_eq!(applied, first_byte(&app.emulator.roms));
         }
-        let draft = window.state().settings_draft.as_ref().unwrap();
-        assert_eq!((Ram::Kb32, true), (draft.ram, draft.peripherals.has_cassette));
-
-        let rom = rom_image(N_BASIC_SIZE);
-        window.state_mut().open_files([rom.path().into()], None);
-        let draft = window.state().settings_draft.as_ref().unwrap();
-        assert_eq!(rom.path().display().to_string(), draft.rom_paths[Kind::NBasic as usize]);
+        click(&mut window, "OK");
+        assert_eq!(2, first_byte(&window.state().emulator.roms));
+        assert_eq!(Ram::Kb32, window.state().emulator.settings_draft().ram);
+        assert!(window.state().emulator.peripherals.has_cassette);
     }
 
     /// The settings only show what the chosen model can have. A serial rate that the other one lacks goes back to that
     /// of a new machine.
     #[test]
     fn models() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
-        let labels = ["N-BASIC ROM", "PC-8011 PROMs", "32 KB", "PC-8033", "PCG-8100"];
+        let labels = ["N-BASIC ROM", "32 KB", "PC-8033", "PCG-8100"];
         assert!(labels.iter().all(|label| window.query_by_label(label).is_some()));
         assert!(window.query_by_label("PCG-8200").is_none());
         assert!(!window.state().keyboard.has_tab);
@@ -2662,7 +2735,7 @@ mod tests {
         assert_eq!(Basic::N, draft(&window).pc8001mk2.basic);
         click(&mut window, "OK");
         assert!(window.state().emulator.machine.is_none());
-        window.get_by_label("The ROM images of the PC-8001mkII are missing");
+        window.get_by_label("Missing ROM images");
 
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
@@ -2685,17 +2758,18 @@ mod tests {
         assert_eq!(expected, draft(&window).pc8001mk2sr);
         click(&mut window, "OK");
         assert!(window.state().keyboard.has_tab);
-        window.get_by_label("The ROM images of the PC-8001mkIISR are missing");
+        window.get_by_label("Missing ROM images");
     }
 
     /// The machine keeps running while a file dialog is open, but the windows cannot be used. The file is then given to
     /// the action of the dialog.
     #[test]
     fn file_dialog() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let action = |app: &mut App, path: PathBuf| {
-            app.settings_draft.as_mut().unwrap().rom_paths[0] = path.display().to_string();
+            assert_eq!(path, PathBuf::from("chosen.rom"));
+            app.settings_draft.as_mut().unwrap().ram = Ram::Kb32;
         };
         let dialog = FileDialog::new(FileRequest::Open(AsyncFileDialog::new()), action);
         window.state_mut().file_dialog = Some(dialog);
@@ -2712,7 +2786,7 @@ mod tests {
         window.state_mut().close_file_dialog(&Context::default(), vec!["chosen.rom".into()]);
         window.run_steps(5);
         let draft = window.state().settings_draft.as_ref().unwrap();
-        assert_eq!("chosen.rom", draft.rom_paths[0]);
+        assert_eq!(Ram::Kb32, draft.ram);
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
     }
@@ -2726,12 +2800,13 @@ mod tests {
         use std::panic::{catch_unwind, AssertUnwindSafe};
 
         let context = Context::default();
-        let roms = [rom_image(N_BASIC_SIZE), rom_image(CHARACTER_ROM_SIZE)];
+        let roms = [rom_image(Kind::NBasic, &[]), rom_image(Kind::Characters, &[])];
         let files = roms.iter().map(|rom| rom.path().into()).collect();
         let settings = Settings { has_keycaps: true, ..Settings::default() };
         let state = create_state();
-        let mut app =
-            App::new(&context, Some(&state), settings, Library::new("".into()), None, files);
+        let folder = tempfile::tempdir().unwrap();
+        let library = Library::new(folder.path().into());
+        let mut app = App::new(&context, Some(&state), settings, library, None, files);
         let strike = hacchi::printer::Strike { x: 0, y: 0, pins: 0xFF };
         let output = hacchi::printer::Output { strikes: vec![(0, strike)], ..Default::default() };
         app.printouts[0].paper.extend(output);
@@ -2785,7 +2860,7 @@ mod tests {
     /// The machine has the keyboard, except while a menu is open.
     #[test]
     fn keyboard_focus() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.run_steps(5);
         assert!(window.state().keyboard.is_connected);
         click(&mut window, "Machine");
@@ -2798,7 +2873,7 @@ mod tests {
     /// A modifier that was left down on the drawn keyboard is released once this keyboard is hidden.
     #[test]
     fn hidden_keycaps() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().layout.has_keycaps = true;
         window.run_steps(2);
         window.query_all_by_label("SHIFT").next().unwrap().click();
@@ -2812,15 +2887,11 @@ mod tests {
     /// Returns a window with a PC-8001mkIISR that runs the given program in the place of N80-BASIC. The ROM of
     /// N80SR-BASIC only has HALT.
     fn mk2sr_window(program: &[u8]) -> Harness<'static, App> {
-        let mut n80_basic = [0; N80_BASIC_SIZE];
-        n80_basic[..program.len()].copy_from_slice(program);
-        n80_basic[0x184E..0x1851].copy_from_slice(b"1.6");
-        let roms = [&n80_basic[..], &[0x76; N80SR_ROM_SIZE], &[0; 2 * CHARACTER_ROM_SIZE]];
-        let roms = roms.map(|contents| {
-            let mut file = NamedTempFile::new().unwrap();
-            file.write_all(contents).unwrap();
-            file
-        });
+        let roms = [
+            rom_image(Kind::Mk2SrN80Basic, program),
+            rom_image(Kind::N80SrBasic, &[0x76]),
+            rom_image(Kind::Mk2SrCharacters, &[]),
+        ];
         harness(roms.iter().map(|rom| rom.path().into()).collect())
     }
 
@@ -2897,7 +2968,7 @@ mod tests {
 
     #[test]
     fn menus() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
 
         click(&mut window, "Machine");
         click(&mut window, "Pause");
@@ -2919,14 +2990,14 @@ mod tests {
         assert!(window.state().emulator.is_turbo && window.state().emulator.errors.is_empty());
         window.state_mut().emulator.is_turbo = false;
 
-        // The settings tell where each ROM image is, and let the user choose another.
-        assert!(window.query_by_label("Browse…").is_none());
+        // The settings tell which ROM images there are, and let the user import others.
+        assert!(window.query_by_label("Import…").is_none());
         if window.query_by_label("Settings…").is_none() {
             click(&mut window, "Machine");
         }
         click(&mut window, "Settings…");
-        let kinds = Kind::ALL.into_iter().filter(|kind| kind.is_for(settings::Model::Pc8001));
-        assert_eq!(kinds.count(), window.query_all_by_label("Browse…").count());
+        let sockets = window.state().settings_draft.as_ref().unwrap().rom_sockets();
+        assert_eq!(sockets.len(), window.query_all_by_label("Import…").count());
         click(&mut window, "Cancel");
         assert!(window.state().settings_draft.is_none());
 
@@ -3013,7 +3084,7 @@ mod tests {
     /// The layout window opens without a selected key, even if there was one when it was closed.
     #[test]
     fn keyboard_layout() {
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         for _ in 0..2 {
             window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
             window.run_steps(5);
@@ -3033,7 +3104,7 @@ mod tests {
             window.state_mut().set_button(button, true);
             window.run_steps(5);
         };
-        let mut windows = [window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]), mk2sr_window(&[0x76])]; // HALT
+        let mut windows = [window(&[Kind::NBasic, Kind::Characters]), mk2sr_window(&[0x76])]; // HALT
         for window in &mut windows {
             window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
             window.run_steps(5);
@@ -3105,8 +3176,16 @@ mod tests {
             window.run_steps(30);
             click(window, unit);
         };
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        choose(&mut window, "PC-8013");
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
+        // Only the ROMs of the unit that is connected are shown.
+        for (unit, rom) in
+            [("PC-8033", None), ("PC-8011", Some(0)), ("PC-8012", Some(1)), ("PC-8013", Some(2))]
+        {
+            choose(&mut window, unit);
+            let roms = ["PC-8011 PROMs", "PC-8012 PROM", "PC-8013 PROM"];
+            let shown = roms.iter().position(|label| window.query_by_label(label).is_some());
+            assert_eq!(rom, shown);
+        }
         window.get_by_label("PC-8012-02 RAM cards");
         window.state_mut().settings_draft.as_mut().unwrap().expansion.pc8013.pc8012_02 = 2;
         click(&mut window, "OK");
@@ -3116,9 +3195,9 @@ mod tests {
         // The PC-8011 can only start with its PROMs once they have an image.
         choose(&mut window, "PC-8011");
         window.get_by_label("Needs the PC-8011 PROMs");
-        let proms = rom_image(PC8011_PROM_AREA_SIZE);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths[Kind::Pc8011Proms as usize] = proms.path().display().to_string();
+        let proms = image(Kind::Pc8011Proms, &[]);
+        add(&mut draft.roms, draft.model, Kind::Pc8011Proms, proms);
         draft.expansion.pc8011.memory_packs = 2;
         window.run_steps(5);
         assert!(window.query_by_label("Needs the PC-8011 PROMs").is_none());
@@ -3132,20 +3211,70 @@ mod tests {
         assert_eq!(expected, choice.pc8011);
     }
 
+    /// The settings have a list of the versions of each ROM image, which are only deleted once the user accepts it.
+    #[test]
+    fn rom_versions() {
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        let versions = [1, 2].map(|byte| rom_image(Kind::NBasic, &[byte]));
+        let labels = versions
+            .each_ref()
+            .map(|file| file.path().file_name().unwrap().to_string_lossy().into_owned());
+        let paths = versions.iter().map(|file| file.path().into()).collect();
+        window.state_mut().import_rom(settings::Model::Pc8001.into(), Kind::NBasic, paths);
+        window.run_steps(5);
+        window.get_by_value(&labels[1]).click();
+        window.run_steps(5);
+        click(&mut window, &labels[0]);
+        click(&mut window, "OK");
+        let first_byte = |window: &Harness<App>| {
+            window.state().emulator.roms.contents(settings::Model::Pc8001, Kind::NBasic)[0]
+        };
+        assert_eq!(1, first_byte(&window));
+
+        let count = |window: &Harness<App>| {
+            window.state().emulator.library.read_roms().0.images(Kind::NBasic).len()
+        };
+        for button in ["Cancel", "OK"] {
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+            window.run_steps(5);
+            window.query_all_by_label("Delete").next().unwrap().click();
+            window.run_steps(5);
+            assert!(window.query_by_value(&labels[0]).is_none());
+            assert_eq!(3, count(&window));
+            click(&mut window, button);
+            assert_eq!(button == "Cancel", first_byte(&window) == 1);
+        }
+        assert_eq!((2, 0), (count(&window), window.state().emulator.errors.len()));
+    }
+
     /// The window of the disk unit shows the disk of each drive, and opens when a disk image is dropped.
     #[test]
     fn disk_unit() {
         use hacchi::disk::{d88, Density, Disk, TrackByte};
 
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
-        let firmware = rom_image(hacchi::disk_unit::ROM_SIZE);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        // The unit needs a port, and the machine does not start without the ROM of the one that is connected.
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths[Kind::DiskUnit as usize] = firmware.path().display().to_string();
-        draft.expansion.unit = ExpansionUnit::Pc8033;
-        draft.peripherals.has_disk_unit = true;
+        draft.import_roms(&[(Kind::Pc80S31, image(Kind::Pc80S31, &[]))]);
+        assert_eq!(Model::Pc80S31, draft.peripherals.disk_unit_model);
         window.run_steps(5);
+        assert!(window.query_by_label("PC-80S31 ROM").is_none());
+        window.get_by_label("Needs an expansion unit");
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
+        draft.peripherals.disk_unit_model = Model::Pc8031_2W;
+        draft.expansion.unit = ExpansionUnit::Pc8033;
+        window.run_steps(5);
+        assert_eq!(0, window.query_all_by_value("Missing").count());
+        window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_disk_unit = true;
+        window.run_steps(5);
+        assert_eq!(1, window.query_all_by_value("Missing").count());
         click(&mut window, "OK");
+        window.get_by_label("Missing ROM images");
+        window.get_by_label("PC-8031-2W ROM (2 KB)");
+        let firmware = rom_image(Kind::Pc8031, &[]);
+        open_files(&mut window, [firmware.path().into()], None);
         assert!(window.state().emulator.errors.is_empty());
         assert!(window.state_mut().emulator.disk_unit().is_some());
 
@@ -3202,7 +3331,7 @@ mod tests {
         use hacchi::disk::{d88, Disk};
         use hacchi::tape::Tape;
 
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         let directory = tempfile::tempdir().unwrap();
         let file = |name: &str, contents: &[u8]| {
             let path = directory.path().join(name);
@@ -3292,7 +3421,7 @@ mod tests {
     fn library() {
         use hacchi::tape::Tape;
 
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         for name in ["other", "tape", "third tape"] {
             let tape = Tape::from_cmt(name.as_bytes()).unwrap();
             window.state_mut().emulator.library.add_tape(name, &tape).unwrap();
@@ -3401,7 +3530,7 @@ mod tests {
     fn insertions() {
         use hacchi::disk::{d88, Disk};
 
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         connect_disk_unit(&mut window);
         let library = &mut window.state_mut().emulator.library;
         for name in ["a", "b"] {
@@ -3481,7 +3610,7 @@ mod tests {
         use hacchi::disk::{Density, Disk, TrackByte};
         use hacchi::tape::Tape;
 
-        let mut window = window(&[N_BASIC_SIZE, CHARACTER_ROM_SIZE]);
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
         connect_disk_unit(&mut window);
         window.state_mut().emulator.is_paused = true;
 
@@ -3494,10 +3623,12 @@ mod tests {
         };
         assert!(has_disk(&mut window));
 
-        // The disk cannot be written, as its library is gone, and a file has taken its place.
-        let file = NamedTempFile::new().unwrap();
-        window.state_mut().emulator.library = Library::new(file.path().into());
-        let path = file.path().join("n80-basic.rom");
+        // Neither disks nor tapes can be written, as files have taken the places of their folders.
+        let directory = tempfile::tempdir().unwrap();
+        for folder in ["Disks", "Tapes"] {
+            std::fs::write(directory.path().join(folder), []).unwrap();
+        }
+        window.state_mut().emulator.library = Library::new(directory.path().into());
         let drive = window.state_mut().emulator.disk_unit().unwrap().drive(0).unwrap();
         drive.write(0, Density::Mfm, TrackByte::default());
         window.run_steps(5);
@@ -3534,7 +3665,6 @@ mod tests {
         without_unit.peripherals.has_disk_unit = false;
         let mut without_basic = draft.clone();
         without_basic.model = settings::Model::Pc8001Mk2;
-        without_basic.rom_paths[Kind::N80Basic as usize] = path.display().to_string();
         for draft in [without_unit, without_basic] {
             window.state_mut().settings_draft = Some(draft);
             window.run_steps(5);
@@ -3545,7 +3675,7 @@ mod tests {
         }
         window.state_mut().settings_draft = Some(draft);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        draft.rom_paths[Kind::NBasic as usize].clear();
+        remove(&mut draft.roms, Kind::NBasic);
         click(&mut window, "OK");
         assert!(has_disk(&mut window));
         click(&mut window, "Discard");
@@ -3587,11 +3717,8 @@ mod tests {
             0xDB, 0x20, 0xB7, 0x28, 0xF5,       // IN A, (0x20); OR A; JR Z, -11
             0xD3, 0x20, 0x18, 0xF1,             // OUT (0x20), A; JR -15
         ];
-        let mut rom = vec![0; N_BASIC_SIZE];
-        rom[..program.len()].copy_from_slice(&program);
-        let mut n_basic = NamedTempFile::new().unwrap();
-        n_basic.write_all(&rom).unwrap();
-        let font = rom_image(CHARACTER_ROM_SIZE);
+        let n_basic = rom_image(Kind::NBasic, &program);
+        let font = rom_image(Kind::Characters, &[]);
         let paths = vec![n_basic.path().into(), font.path().into()];
         let mut window = harness(paths);
 
