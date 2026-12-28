@@ -294,7 +294,7 @@ impl SettingsDraft {
 mod tests {
     use super::*;
     use crate::machine::PrinterPort;
-    use hacchi::pc8001::{Mk2SrBasic, RamCard, RamCardJumpers};
+    use hacchi::pc8001::{Mk2Card, Mk2SrBasic, RamCard, RamCardJumpers};
 
     /// The settings are the same once saved and read again, and the default ones without a file or with an invalid one.
     /// They are only written if they have changed.
@@ -320,7 +320,7 @@ mod tests {
             .into(),
             pc8001mk2sr: Mk2SrConfiguration {
                 basic: Mk2SrBasic::N,
-                ram_card: Some(RamCard::Pc8012_02(RamCardJumpers::bank(1))),
+                card: Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(1)))),
                 ..Default::default()
             },
             key_bindings: vec![(KeyCode::KeyA, Some(((1, 2), true))), (KeyCode::KeyB, None)],

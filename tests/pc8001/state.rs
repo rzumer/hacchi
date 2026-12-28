@@ -13,6 +13,7 @@ use hacchi::pc8001::{
 };
 use hacchi::pcg::{Model::*, Voices};
 use hacchi::printer::Pc8023;
+use hacchi::sound_board::{Model as SoundBoard, Ports};
 use hacchi::tape::{Mode, Recorder, Tape};
 use std::io::Read;
 use test_case::test_case;
@@ -83,8 +84,12 @@ fn restored_machine() {
 #[test_case(Mk2Configuration {
     cards: [Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 1 })), Some(Mk2Card::Pcg8200)], ..MK2
 }; "PC-8001mkII")]
+#[test_case(Mk2Configuration {
+    cards: [Ports::A0, Ports::A4].map(|ports| Some(Mk2Card::SoundBoard(SoundBoard::Gsx8800(ports)))),
+    ..MK2
+}; "PC-8001mkII with sound boards")]
 #[test_case(Mk2SrConfiguration {
-    ram_card: Some(RamCard::Pc8801_02 { number: 1 }), ..MK2SR
+    card: Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 1 })), ..MK2SR
 }; "PC-8001mkIISR")]
 fn random_ports(configuration: impl Into<Model>) {
     let model = configuration.into();

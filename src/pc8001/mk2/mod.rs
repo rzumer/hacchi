@@ -35,8 +35,8 @@
 //! and port 30 only at the even addresses of 30-3F for writes (PS, IC19 and IC25 to IC27). Reads from any of 30-3F give
 //! the state of the DIP switches.
 //!
-//! A slot can also take a PCG-8200 (see [`crate::pcg`]). Not emulated: the other cards, and the general-purpose
-//! connector, which nothing is connected to.
+//! A slot can also take a sound board (see [`crate::sound_board`]) or a PCG-8200 (see [`crate::pcg`]). Not emulated:
+//! the other cards, and the general-purpose connector, which nothing is connected to.
 //!
 //! The sources leave out the following, which is assumed:
 //! - The reset signal has the timing of that of the PC-8001 (see [`super::reset`]), although a gate array makes it from
@@ -88,6 +88,7 @@ pub mod sr;
 use super::board::FLOATING_BUS;
 use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, RamCard, RamCards};
 use crate::cpu::io::Outputs;
+use crate::sound_board::{self, SoundBoard};
 use crate::speaker::Speaker;
 pub use graphics::Graphics;
 use graphics::PLANE_SIZE;
@@ -158,6 +159,8 @@ pub enum Basic {
 pub enum Card {
     /// A PC-8012-02 must not be in bank 0, which the machine has.
     Ram(RamCard),
+    /// Two sound boards must not have the same ports.
+    SoundBoard(sound_board::Model),
     /// HAL Laboratory's PCG-8200, which is also connected to the socket of the character generator.
     Pcg8200,
 }
@@ -229,6 +232,7 @@ pub(super) struct Mk2 {
     is_sound_requesting: bool,
     pub disk_port: DiskPort,
     ram_cards: RamCards,
+    pub sound_boards: Vec<SoundBoard>,
     pub kanji_rom: KanjiRom,
     /// The circuits that only a PC-8001mkIISR has.
     pub sr: Option<Sr>,
@@ -236,10 +240,14 @@ pub(super) struct Mk2 {
 
 impl Mk2 {
     pub fn new(configuration: Configuration) -> Self {
-        let ram_cards = configuration.cards.into_iter().filter_map(|card| match card? {
-            Card::Ram(card) => Some(card),
-            Card::Pcg8200 => None,
-        });
+        let (mut ram_cards, mut sound_boards) = (Vec::new(), Vec::new());
+        for card in configuration.cards.into_iter().flatten() {
+            match card {
+                Card::Ram(card) => ram_cards.push(card),
+                Card::SoundBoard(model) => sound_boards.push(SoundBoard::new(model)),
+                Card::Pcg8200 => {}
+            }
+        }
         Self {
             // Bits 0 to 5 are those of DIP switches 8 to 3, which are 0 when they are on. Only switch 8 has a use. The
             // last two bits are inputs of the general-purpose connector, and read as 1 when nothing is connected
@@ -259,6 +267,7 @@ impl Mk2 {
             is_sound_requesting: false,
             disk_port: DiskPort::default(),
             ram_cards: RamCards::new(ram_cards),
+            sound_boards,
             kanji_rom: KanjiRom::default(),
             sr: None,
         }
@@ -269,9 +278,8 @@ impl Mk2 {
         Self {
             switches: configuration.basic.switches(),
             graphics: Graphics::new(Some(sr::Display::default())),
-            ram_cards: RamCards::new(configuration.ram_card),
             sr: Some(Sr::new(configuration)),
-            ..Self::new(Configuration::default())
+            ..Self::new(Configuration { cards: [configuration.card, None], ..Default::default() })
         }
     }
 
@@ -403,6 +411,16 @@ impl Mk2 {
         }
     }
 
+    /// Updates the sound boards after an edge of the CPU clock, given the state of the bus after it. Returns the byte
+    /// that they drive on the data bus, if any.
+    ///
+    /// It is not inlined, as inlining it slows down the machines without a board by 4 to 5%.
+    #[inline(never)]
+    fn update_sound_boards(&mut self, bus: &BusOutputs) -> Option<u8> {
+        let boards = self.sound_boards.iter_mut();
+        boards.fold(None, |data, board| data.or(board.clock_edge(&bus.cpu, bus.reset)))
+    }
+
     /// Updates the other circuits after an edge of the CPU clock, given the state of the bus after it and after the
     /// previous one, and the outputs of the CRT controller and of the USART that request interrupts. Returns the
     /// signals that they drive.
@@ -443,7 +461,10 @@ impl Mk2 {
         let card_data = self.ram_cards.clock_edge(bus, previous);
         // The machine and the cards both answer reads of port E2, where a low output wins.
         let data = data.map(|data| data & card_data.unwrap_or(FLOATING_BUS)).or(card_data);
-        let data = data.or(self.disk_port.clock_edge(bus, previous));
+        let mut data = data.or(self.disk_port.clock_edge(bus, previous));
+        if !self.sound_boards.is_empty() {
+            data = data.or(self.update_sound_boards(bus));
+        }
 
         let is_serial_enabled = self.interrupt_mask & interrupt_mask::SERIAL != 0;
         let is_retrace_enabled = self.interrupt_mask & interrupt_mask::VERTICAL_RETRACE != 0;

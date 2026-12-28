@@ -117,6 +117,7 @@ fn key(character: char) -> ((usize, usize), bool) {
         '8'..='9' => ((7, offset_from('8')), false),
         '-' => ((5, 7), false),
         '"' => ((6, 2), true),
+        '#' => ((6, 3), true),
         '$' => ((6, 4), true),
         '&' => ((6, 6), true),
         '(' => ((7, 0), true),

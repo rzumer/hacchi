@@ -1150,7 +1150,7 @@ mod tests {
             basic: Mk2SrBasic::N80,
             has_memory_wait: true,
             has_standard_speed: true,
-            ram_card: Some(RamCard::Pc8801_02 { number: 0 }),
+            card: Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 0 })),
         };
         draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud9600;
         assert_eq!(2, Emulator::drive_count(&draft));

@@ -29,8 +29,8 @@ use hacchi::disk::Disk;
 use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    Basic, Mk2SrBasic, Pc8011ResetMode, Ram, RamCard, RamCardJumpers, SerialRate, PC8012_SLOTS,
-    PC8013_SLOTS, RAM_CARD_BANKS,
+    Basic, Mk2Card, Mk2SrBasic, Pc8011ResetMode, Ram, RamCard, RamCardJumpers, SerialRate,
+    PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::tape::{Check, Mode, Tape, MAX_LOAD_LEVEL};
@@ -1977,10 +1977,10 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft) {
                 let large_card = RamCard::Pc8801_02 { number: 0 };
                 let cards = [
                     (None, "None"),
-                    (Some(small_card), "PC-8012-02 (32 KB)"),
-                    (Some(large_card), "PC-8801-02 (128 KB)"),
+                    (Some(Mk2Card::Ram(small_card)), "PC-8012-02 (32 KB)"),
+                    (Some(Mk2Card::Ram(large_card)), "PC-8801-02 (128 KB)"),
                 ];
-                let card = &mut draft.pc8001mk2sr.ram_card;
+                let card = &mut draft.pc8001mk2sr.card;
                 show_choice(ui, "RAM card", card, &cards).labelled_by(label.id);
             }
         }
@@ -2974,7 +2974,7 @@ mod tests {
             basic: Mk2SrBasic::N80,
             has_memory_wait: true,
             has_standard_speed: true,
-            ram_card: Some(RamCard::Pc8801_02 { number: 0 }),
+            card: Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 0 })),
         };
         assert_eq!(expected, draft(&window).pc8001mk2sr);
         click(&mut window, "OK");
