@@ -35,8 +35,7 @@ impl std::error::Error for StateError {}
 
 impl Pc8001 {
     /// Returns the state of the machine, which [`Self::load_state`] restores. It holds the RAM and everything that
-    /// the components keep track of, but not the contents of the ROMs. It also leaves out the cassette recorder, which
-    /// stays connected with its tape when a state is restored.
+    /// the components keep track of, along with the disks and the tape, but not the contents of the ROMs.
     pub fn save_state(&mut self) -> Vec<u8> {
         // The disk unit could not catch up once it is restored, as it does not have its firmware yet.
         self.board.disk_unit();
@@ -124,10 +123,6 @@ impl Board {
         if let (Some(unit), Some(own)) = (state.disk_unit(), self.disk_unit()) {
             unit.set_rom(own.rom());
         }
-        let recorder = self.disconnect_recorder();
         *self = state;
-        if let Some(recorder) = recorder {
-            self.connect_recorder(recorder);
-        }
     }
 }

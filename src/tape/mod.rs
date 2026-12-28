@@ -57,6 +57,7 @@ impl std::error::Error for FileError {}
 /// Data is recorded as a tone of 2400 Hz for a 1, which is also called a mark, and as a tone of 1200 Hz for a 0, or
 /// space. A byte is made of a start bit at 0, its bits from the lowest one, and stop bits at 1.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Tape {
     /// The durations for which the signal is alternately low and high, starting with low, in units of [`Tape::RATE`].
     intervals: Vec<u64>,
@@ -421,6 +422,7 @@ impl Area {
 
 /// What a cassette recorder does with its tape.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum Mode {
     #[default]
     Stop,
@@ -445,6 +447,7 @@ pub enum Mode {
 /// keys turn the motor while the remote control is off (<https://www.msx.org/wiki/NEC_PC-DR330>). The computer gets no
 /// signal meanwhile.
 #[derive(Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Recorder {
     tape: Tape,
     mode: Mode,
