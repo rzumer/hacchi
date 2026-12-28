@@ -164,8 +164,7 @@ pub(super) struct Board {
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
     pub printer_port: Option<PrinterPortDevice>,
-    /// The cassette recorder, if any. Saved states leave it out, as they would hold its whole tape.
-    #[cfg_attr(feature = "state", serde(skip))]
+    /// The cassette recorder, if any.
     recorder: Option<Recorder>,
     /// The number of clock edges that had elapsed when the recorder was last updated, and that after which the signal
     /// of its tape changes next.

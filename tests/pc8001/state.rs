@@ -162,8 +162,8 @@ fn printer() {
     }
 }
 
-/// A cassette recorder is not part of the state. When one is restored, the recorder stays connected and its tape goes
-/// on from where it is.
+/// A cassette recorder and its tape are part of the state. The tape goes on from where it was, also in a machine that
+/// had no recorder.
 #[test]
 fn recorder() {
     let position = |machine: &mut Pc8001| {
@@ -174,18 +174,24 @@ fn recorder() {
     };
 
     // LD A, 8; OUT (0x30), A, which starts the motor; JR -2
-    let mut machine = machine(&[0x3E, 0x08, 0xD3, 0x30, 0x18, 0xFE]);
+    let program = [0x3E, 0x08, 0xD3, 0x30, 0x18, 0xFE];
+    let mut machine = machine(&program);
     let mut recorder = Recorder::new(Tape::from_intervals(vec![1000; 1000]));
     recorder.set_mode(Mode::Play);
     machine.connect_recorder(recorder);
     run(&mut machine, 1000);
     let state = machine.save_state();
     let (start, start_position) = (machine.elapsed_cycles(), position(&mut machine));
+    let mut other = super::machine(&program);
     run(&mut machine, 1000);
-    assert_eq!(Ok(()), machine.load_state(&state));
-    run(&mut machine, 1000);
-    let cycles = machine.elapsed_cycles() - start;
-    assert_eq!(start_position + 2 * cycles, position(&mut machine));
+    let expected = (machine.elapsed_cycles(), position(&mut machine));
+    assert_eq!(start_position + expected.0 - start, expected.1);
+    for machine in [&mut machine, &mut other] {
+        assert_eq!(Ok(()), machine.load_state(&state));
+        assert!(state == machine.save_state());
+        run(machine, 1000);
+        assert_eq!(expected, (machine.elapsed_cycles(), position(machine)));
+    }
 }
 
 /// The characters and the sound of a PCG-8100 or of a PCG-8200 are part of the state. A machine without the unit
