@@ -28,7 +28,6 @@
 //! (IC89, <https://posfie.com/@mucom88/p/eSimK9I?page=9>). No schematic of it was found, and マイコンBASICマガジン suspects
 //! a difference, because some tapes for the PC-8001mkII with a loader of their own do not load (March 1985, p. 33).
 
-use super::Model;
 use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};
 use crate::usart::{Variant, I8251};
 
@@ -49,7 +48,7 @@ pub(crate) const RESET_DURATION: u64 = 7;
 /// A rate of the cassette interface.
 #[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-enum CassetteRate {
+pub enum CassetteRate {
     Baud1200,
     Baud600,
     Baud300,
@@ -170,12 +169,9 @@ impl SerialInterface {
     /// it lasts until the cassette recorder sends a signal, or the PC-8001mkII itself. Here, it starts as if a tone of
     /// 2400 Hz had been received. This is a 1, which is the level of a serial line at rest, so the USART does not see
     /// the beginning of a byte before a tape is played.
-    pub fn new(model: Model) -> Self {
-        let (is_mk2, second_rate) = match model {
-            Model::Pc8001(_) => (false, CassetteRate::Baud300),
-            Model::Pc8001Mk2(_) => (true, CassetteRate::Baud1200),
-            Model::Pc8001Mk2Sr(_) => (true, CassetteRate::Baud600),
-        };
+    ///
+    /// Bit 4 of port 30 selects the second rate of the cassette interface.
+    pub fn new(is_mk2: bool, second_rate: CassetteRate) -> Self {
         let lines = SerialInputs { rxd: !is_mk2, ..SerialInputs::default() };
         let mut interface = Self {
             // The parts list calls for a µPD8251C, which precedes the µPD8251AC.
@@ -405,7 +401,6 @@ impl SerialInterface {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Configuration;
     use super::*;
     use crate::pc8001::clock::Divider;
     use crate::tape::{tests::bytes, InputCircuit, Tape};
@@ -416,7 +411,7 @@ mod tests {
     /// this edge if the clock goes from high to low.
     #[test]
     fn clock_of_selected_channel() {
-        let mut interface = SerialInterface::new(Model::Pc8001(Configuration::default()));
+        let mut interface = SerialInterface::new(false, CassetteRate::Baud300);
         // The transmitter is enabled, with 8 bits without parity and a 0 to send.
         for (address, data) in [(0x21, 0x4E), (0x21, 0x01), (0x20, 0x00)] {
             interface.usart.write(address, data);
@@ -469,11 +464,8 @@ mod tests {
                 }
             }
 
-            let mut interface = SerialInterface::new(if is_mk2 {
-                Model::Pc8001Mk2(Default::default())
-            } else {
-                Model::Pc8001(Default::default())
-            });
+            let second_rate = if is_mk2 { CassetteRate::Baud1200 } else { CassetteRate::Baud300 };
+            let mut interface = SerialInterface::new(is_mk2, second_rate);
             interface.usart.write(USART_CONTROL, 0xCE);
             interface.usart.write(USART_CONTROL, 0x14);
             interface.set_settings(settings, 0);
