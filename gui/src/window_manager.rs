@@ -496,7 +496,7 @@ impl WindowManager {
                 let error = format!("The window cannot be opened: {error}.");
                 self.app.call(move |app| {
                     app.close_window(kind);
-                    app.emulator.errors.push(error);
+                    app.run_in(None, |app| app.emulator.errors.push(error));
                 });
             }
         }
@@ -534,7 +534,7 @@ impl WindowManager {
                             }
                             app.show(ui);
                         }
-                        app.show_dialogs(ui.ctx());
+                        app.show_dialogs(ui.ctx(), kind);
                         // The contents change with each frame of the machine, and the phosphors of the monitor fade in
                         // between. Every window asks for its next frame, as the main one is not always drawn. The
                         // machine can be paused during an import.

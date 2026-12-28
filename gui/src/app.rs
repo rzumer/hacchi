@@ -174,6 +174,8 @@ impl FileRequest {
 struct FileDialog {
     /// The request for the dialog, until a window takes it.
     request: Option<FileRequest>,
+    /// The secondary window that has asked for it, if it was not the main one.
+    window: Option<SecondaryWindow>,
     action: FileAction,
 }
 
@@ -185,7 +187,7 @@ impl FileDialog {
                 action(app, file);
             }
         };
-        Self { request: Some(request), action: Box::new(action) }
+        Self { request: Some(request), window: None, action: Box::new(action) }
     }
 }
 
@@ -212,6 +214,8 @@ struct Import {
     /// The disks and the tapes of the files so far. If the library has another item with the same label, this is the
     /// one of the library, along with that of the file, until the user has chosen which one to use.
     items: Vec<(Item, Option<Conversion>)>,
+    /// The secondary window that the files were given to, if it was not the main one.
+    window: Option<SecondaryWindow>,
     /// What could not be imported, which the user is told once all files are done.
     errors: Vec<String>,
     /// Where the disks are inserted, while the first tape goes in the cassette recorder. If there is none, everything
@@ -259,6 +263,9 @@ pub struct App {
     settings_draft: Option<SettingsDraft>,
     /// The file dialog that is open, if any. The windows cannot be used until it is closed.
     file_dialog: Option<FileDialog>,
+    /// The secondary window where the user did what the last errors come from, if they do not come from the main
+    /// window.
+    error_window: Option<SecondaryWindow>,
     library_window: LibraryWindow,
     /// The files that are being imported, followed by those that were given in the meantime.
     imports: VecDeque<Import>,
@@ -310,6 +317,7 @@ impl App {
             picture_scale: 1.0,
             settings_draft: None,
             file_dialog: None,
+            error_window: None,
             library_window: Default::default(),
             imports: VecDeque::new(),
             pending_action: None,
@@ -365,7 +373,7 @@ impl App {
 
     /// Ends the program, or asks the user first if some changes cannot be saved. Returns whether it ends.
     pub fn quit(&mut self) -> bool {
-        self.remove_media(|_| true, |app| app.has_quit = true);
+        self.run_in(None, |app| app.remove_media(|_| true, |app| app.has_quit = true));
         self.has_quit
     }
 
@@ -441,7 +449,7 @@ impl App {
                 _ => Some(Destination::Drives),
             };
             let (count, files) = (media.len(), media.into());
-            let import = Import { files, count, destination, ..Import::default() };
+            let import = Import { files, count, destination, window, ..Import::default() };
             // The machine waits for what is inserted, so this comes before what only goes in the library.
             let is_next = |other: &Import| destination.is_some() && other.destination.is_none();
             let index = self.imports.iter().position(is_next).unwrap_or(self.imports.len());
@@ -484,7 +492,13 @@ impl App {
             return;
         }
 
-        let Some(import) = self.imports.pop_front() else { return };
+        if let Some(import) = self.imports.pop_front() {
+            self.run_in(import.window, |app| app.finish_import(import));
+        }
+    }
+
+    /// Inserts what was imported, if it has to be, and tells the user what could not be imported.
+    fn finish_import(&mut self, import: Import) {
         self.emulator.errors.extend(import.errors);
         // Several files can have the same disk.
         let mut items = Vec::new();
@@ -526,8 +540,9 @@ impl App {
 
     /// Leaves out what is not imported yet of the current files. The user is still told what could not be.
     fn stop_import(&mut self) {
-        let import = self.imports.pop_front();
-        self.emulator.errors.extend(import.into_iter().flat_map(|import| import.errors));
+        if let Some(import) = self.imports.pop_front() {
+            self.run_in(import.window, |app| app.emulator.errors.extend(import.errors));
+        }
     }
 
     /// Inserts items in drives or in the cassette recorder. This removes what was there, and takes the items out of the
@@ -633,9 +648,9 @@ impl App {
 
     /// Runs the machine until the present. Returns when to call this again, or `None` if the machine does not run.
     pub fn update(&mut self) -> Option<Instant> {
-        self.emulator.autosave();
+        self.run_in(None, |app| app.emulator.autosave());
         self.import_next();
-        self.run_machine();
+        self.run_in(None, Self::run_machine);
         // The window of what is not connected anymore closes.
         self.open_windows.retain(|window| window.is_available(&mut self.emulator));
         let next_run = self.emulator.next_run().filter(|_| !self.is_machine_waiting());
@@ -987,6 +1002,7 @@ impl App {
                 let dialog = AsyncFileDialog::new().set_title("Import ROM images");
                 self.file_dialog = Some(FileDialog {
                     request: Some(FileRequest::Import(dialog)),
+                    window: None,
                     action: Box::new(|app, paths| app.open_files(paths, None)),
                 });
             }
@@ -1019,8 +1035,34 @@ impl App {
         }
     }
 
+    /// Does something for a window, or for the main one if it is `None`, which then shows the errors that this gives.
+    pub fn run_in(&mut self, window: Option<SecondaryWindow>, action: impl FnOnce(&mut Self)) {
+        let count = self.emulator.errors.len();
+        action(self);
+        if self.emulator.errors.len() > count {
+            self.error_window = window;
+        }
+    }
+
+    /// Returns whether a window, or the main one if it is `None`, shows the errors and the questions of the given one.
+    /// The main window shows those of a window that is closed.
+    fn shows_dialogs_of(
+        &self,
+        other: Option<SecondaryWindow>,
+        window: Option<SecondaryWindow>,
+    ) -> bool {
+        other.filter(|other| self.open_windows.contains(other)) == window
+    }
+
     /// Shows the contents of a secondary window.
     pub fn show_window(&mut self, ui: &mut Ui, window: SecondaryWindow) {
+        self.run_in(Some(window), |app| app.show_contents(ui, window));
+        if let Some(dialog) = self.file_dialog.as_mut().filter(|dialog| dialog.request.is_some()) {
+            dialog.window = Some(window);
+        }
+    }
+
+    fn show_contents(&mut self, ui: &mut Ui, window: SecondaryWindow) {
         self.open_dropped_files(ui, Some(window));
         if self.has_dialog() {
             ui.disable();
@@ -1198,6 +1240,7 @@ impl App {
                         let dialog = AsyncFileDialog::new().set_title(format!("Import the {kind}"));
                         self.file_dialog = Some(FileDialog {
                             request: Some(FileRequest::Import(dialog)),
+                            window: None,
                             action: Box::new(move |app, paths| app.import_rom(owner, kind, paths)),
                         });
                     }
@@ -1503,6 +1546,7 @@ impl App {
                 let dialog = dialog.add_filter("Disk and tape images", &extensions);
                 self.file_dialog = Some(FileDialog {
                     request: Some(FileRequest::Import(dialog)),
+                    window: None,
                     action: Box::new(|app, paths| {
                         app.open_files(paths, Some(SecondaryWindow::Library));
                     }),
@@ -1583,16 +1627,22 @@ impl App {
     /// Carries out the action of the file dialog, which the user has closed, unless no file was chosen.
     pub fn close_file_dialog(&mut self, ctx: &Context, files: Vec<PathBuf>) {
         if let Some(dialog) = self.file_dialog.take().filter(|_| !files.is_empty()) {
-            (dialog.action)(self, files);
+            self.run_in(dialog.window, |app| (dialog.action)(app, files));
         }
         // The windows can be used again.
         ctx.request_repaint();
     }
 
-    /// Shows the errors and the questions in front of the contents of a window.
-    pub fn show_dialogs(&mut self, ctx: &Context) {
-        self.show_import_question(ctx);
-        self.show_errors(ctx);
+    /// Shows the errors and the questions that come from a window, or from the main one if it is `None`, in front of
+    /// its contents.
+    pub fn show_dialogs(&mut self, ctx: &Context, window: Option<SecondaryWindow>) {
+        let import_window = self.imports.front().and_then(|import| import.window);
+        if self.shows_dialogs_of(import_window, window) {
+            self.show_import_question(ctx);
+        }
+        if self.shows_dialogs_of(self.error_window, window) {
+            self.show_errors(ctx);
+        }
     }
 
     /// Asks the user which items to use if the library has other ones with the labels of those that were imported.
@@ -1634,7 +1684,7 @@ impl App {
     }
 
     /// Shows the errors in front of the contents of a window, with the choice to discard the changes that are not saved
-    /// if something waits for it. All windows show them, since any of them can be hidden behind another one.
+    /// if something waits for it.
     fn show_errors(&mut self, ctx: &Context) {
         let errors = &mut self.emulator.errors;
         if errors.is_empty() {
@@ -1662,7 +1712,7 @@ impl App {
         let action = self.pending_action.take().filter(|_| is_discarded);
         self.emulator.errors.clear();
         if let Some(action) = action {
-            action(self);
+            self.run_in(self.error_window, action);
         }
         if has_settings {
             self.open_window(ctx, SecondaryWindow::Settings);
@@ -1671,6 +1721,10 @@ impl App {
 
     /// Shows the contents of the main window.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.run_in(None, |app| app.show_main_contents(ui));
+    }
+
+    fn show_main_contents(&mut self, ui: &mut Ui) {
         self.open_dropped_files(ui, None);
         let is_full_screen_key = |event: &Event| {
             matches!(event, Event::Key { key: FULL_SCREEN_KEY, pressed: true, repeat: false, .. })
@@ -1713,8 +1767,10 @@ impl App {
         );
 
         // The machine has the keyboard while this window has the focus, unless a menu, a dialog or an error is open.
+        let has_errors =
+            !self.emulator.errors.is_empty() && self.shows_dialogs_of(self.error_window, None);
         let is_interface_active = self.has_dialog()
-            || !self.emulator.errors.is_empty()
+            || has_errors
             || ui.ctx().any_popup_open()
             || !ui.input(|input| input.focused);
         self.keyboard.is_connected = self.emulator.machine.is_some() && !is_interface_active;
@@ -2161,6 +2217,8 @@ mod tests {
             assert!(directory.path().exists());
             app.update();
             app.show(ui);
+            // Each window takes the request that its contents have made.
+            app.take_file_request();
             for window in app.open_windows.clone() {
                 let (size, min_size) = app.window_size(window);
                 // They leave the menu uncovered.
@@ -2169,8 +2227,10 @@ mod tests {
                     .default_size(size)
                     .min_size(min_size)
                     .show(ui.ctx(), |ui| app.show_window(ui, window));
+                app.take_file_request();
+                app.show_dialogs(ui.ctx(), Some(window));
             }
-            app.show_dialogs(ui.ctx());
+            app.show_dialogs(ui.ctx(), None);
         };
         let library = Library::new(folder);
         let app = App::new(&Context::default(), None, Settings::default(), library, None, files);
@@ -2308,8 +2368,8 @@ mod tests {
         assert!(window.query_by_label_contains("cannot be used").is_none());
     }
 
-    /// Errors are shown in every window, and can be closed even once it is as small as possible, where a long text
-    /// scrolls above the button. An error that has occurred several times is only shown once.
+    /// Errors can be closed even once their window is as small as possible, where a long text scrolls above the button.
+    /// An error that has occurred several times is only shown once.
     #[test]
     fn errors() {
         for kind in [SecondaryWindow::CassetteRecorder, SecondaryWindow::DiskUnit] {
@@ -2322,11 +2382,12 @@ mod tests {
                 vec![],
             );
             let errors: Vec<_> = (1..=10).map(|disk| format!("Disk {disk} is missing.")).collect();
-            app.emulator.errors = [errors.clone(), errors].concat();
+            app.open_windows.insert(kind);
+            app.run_in(Some(kind), |app| app.emulator.errors = [errors.clone(), errors].concat());
             let (_, size) = app.window_size(kind);
             let show = move |ui: &mut Ui, app: &mut App| {
                 app.show_window(ui, kind);
-                app.show_dialogs(ui.ctx());
+                app.show_dialogs(ui.ctx(), Some(kind));
             };
             let mut window = Harness::builder().with_size(2.0 * size).build_ui_state(show, app);
             window.run_steps(5);
@@ -2340,7 +2401,34 @@ mod tests {
         }
     }
 
-    /// The text of an error can be selected and copied while two windows show it. If the user was choosing a key to
+    /// Errors are only shown in the window that they come from, or in the main one once it is closed.
+    #[test]
+    fn error_windows() {
+        const SETTINGS: Option<SecondaryWindow> = Some(SecondaryWindow::Settings);
+        let mut window = window(&[]);
+        let file = NamedTempFile::new().unwrap();
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        window.run_steps(5);
+        // The main window has the first button.
+        for (index, expected) in [(1, SETTINGS), (0, None), (1, SETTINGS)] {
+            window.query_all_by_label("Import…").nth(index).unwrap().click();
+            window.run_steps(5);
+            let app = window.state_mut();
+            app.close_file_dialog(&Context::default(), vec![file.path().into()]);
+            let shows = |other| app.shows_dialogs_of(app.error_window, other);
+            assert_eq!((1, true), (app.emulator.errors.len(), shows(expected)));
+            assert_ne!(shows(SETTINGS), shows(None));
+            window.run_steps(5);
+            click(&mut window, "Close");
+            assert!(window.state().emulator.errors.is_empty());
+        }
+        let app = window.state_mut();
+        app.run_in(SETTINGS, |app| app.emulator.errors.push("error".into()));
+        app.close_window(SecondaryWindow::Settings);
+        assert!(app.shows_dialogs_of(app.error_window, None));
+    }
+
+    /// The text of an error can be selected and copied while there are two windows. If the user was choosing a key to
     /// bind, CTRL+C is not taken for it.
     #[test]
     fn copied_errors() {
@@ -2366,7 +2454,7 @@ mod tests {
                 };
                 let mut main = context.run_ui(input.clone(), |ui| {
                     ui.ctx().show_viewport_deferred(layout.id(), Default::default(), |_, _| ());
-                    app.show_dialogs(ui.ctx());
+                    app.show_dialogs(ui.ctx(), None);
                 });
                 input.viewport_id = layout.id();
                 input.viewports = [(layout.id(), Default::default())].into_iter().collect();
@@ -2374,7 +2462,7 @@ mod tests {
                 input.events.push(event.clone());
                 output = context.run_ui(input, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| app.show_window(ui, layout));
-                    app.show_dialogs(ui.ctx());
+                    app.show_dialogs(ui.ctx(), Some(layout));
                 });
                 // egui expects the changes to the textures to be used.
                 main.textures_delta.clear();
@@ -2396,7 +2484,8 @@ mod tests {
         assert!(app.keyboard.is_capturing);
 
         let error = "Disk 1 is missing.";
-        app.emulator.errors.push(error.to_string());
+        app.open_windows.insert(layout);
+        app.run_in(Some(layout), |app| app.emulator.errors.push(error.to_string()));
         let output = draw(&mut app, &[Event::Copy, Event::Copy, Event::Copy]);
         assert!(!app.keyboard.is_capturing);
         let text = output.shapes.iter().find_map(|shape| match &shape.shape {
