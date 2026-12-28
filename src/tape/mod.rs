@@ -82,9 +82,18 @@ impl Tape {
     /// The signal of its cassette interface only changes every 832 units, or a multiple of that.
     pub const RATE: u32 = 3_993_600;
 
-    /// The maximum duration of a tape in seconds, which is that of one side of a C-180 cassette. The readers of all
-    /// formats refuse a longer one, as the signal that a damaged file describes may not fit in memory.
-    const MAX_DURATION: u32 = 90 * 60;
+    /// The maximum duration of a tape in seconds, which is that of one side of a C-120 cassette (see
+    /// [`Self::side_duration`]). The readers of all formats refuse a longer one, as the signal that a damaged file
+    /// describes may not fit in memory.
+    const MAX_DURATION: u32 = 120 * 63 / 2;
+
+    /// The common cassettes, by the minutes that both sides last together according to their names, such as C-60.
+    ///
+    /// Those of 30 minutes or more are in the standard series of Sony and TDK around 1980
+    /// (<https://compactcassettes.jp/sony/sonychf011.html>, <https://compactcassettes.jp/tdk/tdkd211.html>). A shop for
+    /// microcomputers in Akihabara, which also sold the PC-8001, listed those up to 30 minutes (advertisement of RAM,
+    /// 月刊マイコン, October 1979, p. 161).
+    pub const CASSETTES: [u32; 8] = [10, 15, 20, 30, 46, 60, 90, 120];
 
     /// The number of ticks of the T88 format in a second. A tick is half a period of 2400 Hz.
     const TICK_RATE: u32 = 4800;
@@ -116,6 +125,34 @@ impl Tape {
     /// of [`Tape::RATE`].
     pub fn from_intervals(intervals: Vec<u64>) -> Self {
         Self { intervals }
+    }
+
+    /// Returns the duration of a side of a cassette in units of [`Tape::RATE`], given the minutes in its name.
+    ///
+    /// It is 5% longer than this name says. The tape of a C-60 has a length of 90 m, that of a C-90 of 135 m, and that
+    /// of a C-120 of 180 m (Heinz Ritter, "Tape Questions - Tape Answers", BASF, 1971, table 4), of which 47.6 mm pass
+    /// in a second. The other cassettes are taken to have as much tape for each minute.
+    fn side_duration(minutes: u32) -> u64 {
+        u64::from(minutes) * 63 * u64::from(Self::RATE) / 2
+    }
+
+    /// Returns a blank side of a cassette, given the minutes in its name.
+    pub fn blank(minutes: u32) -> Self {
+        Self { intervals: vec![Self::side_duration(minutes)] }
+    }
+
+    /// Adds silence up to the end of a side of the shortest common cassette that the tape fits on, as images usually
+    /// end with the last program.
+    pub fn fit_cassette(mut self) -> Self {
+        let duration = self.duration();
+        let mut sides = Self::CASSETTES.into_iter().map(Self::side_duration);
+        // The readers accept less than a second more than the longest side.
+        let silence = sides.find(|side| *side >= duration).map_or(0, |side| side - duration);
+        match self.intervals.last_mut() {
+            Some(last) => *last += silence,
+            None => self.intervals.push(silence),
+        }
+        self
     }
 
     /// Returns the durations for which the signal is alternately low and high, starting with low.
@@ -389,8 +426,7 @@ pub enum Mode {
     Stop,
     /// Plays the tape from its current position, and stops at its end.
     Play,
-    /// Records over the tape from its current position, and stops 90 minutes from the beginning of the tape. What comes
-    /// after the recording stays.
+    /// Records over the tape from its current position, and stops at its end. What comes after the recording stays.
     Record,
     /// Winds the tape back, and stops at its beginning.
     Rewind,
@@ -398,7 +434,8 @@ pub enum Mode {
     FastForward,
 }
 
-/// A cassette recorder, which plays a tape to the cassette interface of a computer, or records its signal on it.
+/// A cassette recorder, which plays a tape to the cassette interface of a computer, or records its signal on it. A tape
+/// without any length stands for no cassette.
 ///
 /// The tape is only played or recorded while the computer lets the motor run, through the remote control plug. It
 /// starts and stops at once here. Recordings of real tapes lack the first 0.2 to 0.5 s of the signal after a start, and
@@ -435,17 +472,13 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// The position at which a recording stops.
-    const END: u64 = Tape::MAX_DURATION as u64 * Tape::RATE as u64;
-
     /// The speed of the tape in play, in mm/s.
     const TAPE_SPEED: f64 = 47.625;
     /// The radius of the hubs of a cassette in mm (ECMA-34, 3rd edition, 1976, p. 11).
     const HUB_RADIUS: f64 = 11.0;
-    /// The thickness of the tape of a C-60 in mm, and the duration of a side in seconds. Its tape has a length of 90 m
-    /// (Heinz Ritter, "Tape Questions - Tape Answers", BASF, 1971, table 4).
+    /// The thickness of the tape of a C-60 in mm. Longer cassettes have thinner tape, and shorter ones only have less
+    /// of it (National Diet Library, 国立国会図書館資料デジタル化の手引 録音資料編, 2018, p. 9).
     const C60_THICKNESS: f64 = 0.018;
-    const C60_DURATION: f64 = 1890.0;
     /// The turns per second of the reel that takes up the tape while it is wound. This was measured in videos of the
     /// PC-6081 (<https://www.youtube.com/watch?v=URpPRwqOGps>) and of the PC-6082
     /// (<https://www.youtube.com/watch?v=_KrIa_lCMl0>). It winds a C-60 in 92 s, and Matsushita gives 90 s for a data
@@ -484,7 +517,7 @@ impl Recorder {
         self.position
     }
 
-    /// Returns the duration of the tape in units of [`Tape::RATE`], including what is being recorded.
+    /// Returns the duration of the tape in units of [`Tape::RATE`].
     pub fn duration(&self) -> u64 {
         self.duration
     }
@@ -555,17 +588,17 @@ impl Recorder {
 
     /// Winds the tape for some time.
     ///
-    /// The reel that takes it up turns at a constant speed, so the tape moves faster as this reel fills. The length of
-    /// the cassette is not known, so it is taken to be that of what is on the tape. A side that is longer than that of
-    /// a C-60 has thinner tape, which takes the same space.
+    /// The reel that takes it up turns at a constant speed, so the tape moves faster as this reel fills. A side that is
+    /// longer than that of a C-60 has thinner tape, which takes the same space.
     fn wind(&mut self, duration: u64) {
         let seconds = |time: u64| time as f64 / f64::from(Tape::RATE);
         self.wind_time += duration;
         let is_forward = self.mode == Mode::FastForward;
         let start = if is_forward { self.wind_start } else { self.duration - self.wind_start };
 
+        let c60_duration = Tape::side_duration(60);
         let thickness =
-            Self::C60_THICKNESS * (Self::C60_DURATION / seconds(self.duration)).min(1.0);
+            Self::C60_THICKNESS * (seconds(c60_duration) / seconds(self.duration)).min(1.0);
         // From the side, the tape is a ring around the hub. This is the tape per mm² of it, in seconds of play.
         let density = 1.0 / (thickness * Self::TAPE_SPEED);
         let hub = PI * Self::HUB_RADIUS.powi(2) * density;
@@ -594,6 +627,8 @@ impl Recorder {
     ) -> Option<(bool, u64)> {
         match self.mode {
             Mode::Stop => {}
+            // Without a cassette, nothing ends that would release the keys.
+            _ if self.duration == 0 => {}
             Mode::Rewind | Mode::FastForward => self.wind(duration),
             _ if !is_motor_on || self.is_paused => {}
             Mode::Play => {
@@ -604,13 +639,12 @@ impl Recorder {
                 // The recorder stops by itself at the end of the tape.
                 self.mode = Mode::Stop;
             }
-            Mode::Record if self.position >= Self::END => self.set_mode(Mode::Stop),
+            Mode::Record if self.position >= self.duration => self.set_mode(Mode::Stop),
             // The motor can stop at the moment when the signal changes, before anything is recorded of it.
             Mode::Record if duration == 0 => {}
             Mode::Record => {
-                let duration = duration.min(Self::END - self.position);
+                let duration = duration.min(self.duration - self.position);
                 self.position += duration;
-                self.duration = self.duration.max(self.position);
                 self.is_modified = true;
                 // Intervals are alternately low and high.
                 if input != (self.interval % 2 == 1) {
@@ -846,7 +880,7 @@ pub(crate) mod tests {
         assert_eq!(Err(FileError::Csw(CswError::Header)), header);
         assert_eq!(Err(FileError::Wav(WavError::Format)), read(b"RIFF"));
         // More bytes than a tape can hold, which are those of another kind of file.
-        assert_eq!(Err(FileError::Cmt), read(&[0; 300_000]));
+        assert_eq!(Err(FileError::Cmt), read(&[0; 210_000]));
     }
 
     /// Winds a tape of some seconds back to its beginning.
@@ -865,7 +899,7 @@ pub(crate) mod tests {
             intervals.flat_map(|(index, n)| vec![index % 2 == 1; (n / 16) as usize]).collect()
         };
 
-        let mut recorder = Recorder::default();
+        let mut recorder = Recorder::new(Tape::from_intervals(vec![signal.duration()]));
         recorder.set_mode(Mode::Record);
         for level in levels(&signal) {
             recorder.advance(16, true, level);
@@ -916,14 +950,14 @@ pub(crate) mod tests {
         assert_eq!(Mode::Stop, recorder.mode());
         assert_eq!(recorder.tape().duration(), recorder.position());
 
-        // A recording that ends where the tape has the same level, which it extends, then one that goes past the end of
+        // A recording that ends where the tape has the same level, which it extends, then one that stops at the end of
         // the tape.
         rewind(&mut recorder);
         recorder.set_mode(Mode::Record);
         recorder.advance(120, true, true);
         assert_eq!(vec![0, 150, 30, 220, 100, 100], recorder.tape().intervals());
         recorder.advance(1000, true, false);
-        assert_eq!(vec![0, 120, 1000], recorder.tape().intervals());
+        assert_eq!(vec![0, 120, 480], recorder.tape().intervals());
     }
 
     /// The position and the duration are sums of intervals, whatever the recorder does.
@@ -995,26 +1029,52 @@ pub(crate) mod tests {
     /// A recording stops at the end of the tape, whose images can still be read.
     #[test]
     fn end_of_tape() {
-        // Intervals that are rounded up to a tick.
-        let mut recorder = Recorder::new(Tape::from_intervals(vec![Tape::TICK * 7 / 2; 100]));
-        recorder.set_mode(Mode::Play);
-        recorder.advance(Tape::TICK * 350, true, false);
+        let mut recorder = Recorder::new(Tape::blank(120));
         recorder.set_mode(Mode::Record);
         let end = u64::from(Tape::MAX_DURATION) * u64::from(Tape::RATE);
-        recorder.advance(end, true, true);
-        recorder.advance(1, true, false);
-        assert_eq!(Mode::Stop, recorder.mode());
+        recorder.advance(end - 1, true, true);
+        assert_eq!(Mode::Record, recorder.mode());
+        recorder.advance(2, true, true);
         assert_eq!(end, recorder.position());
-        assert_eq!(end, recorder.tape().duration());
+        recorder.clear_modified();
+        recorder.advance(1, true, false);
+        assert_eq!((Mode::Stop, end), (recorder.mode(), recorder.position()));
+        assert!(!recorder.is_modified());
+        assert_eq!([0, end], recorder.tape().intervals());
         assert!(Tape::from_t88(&recorder.tape().to_t88(InputCircuit::PC8001)).is_ok());
         assert!(Tape::from_csw(&recorder.tape().to_csw()).is_ok());
+    }
 
-        // Nothing is recorded from there on.
-        recorder.clear_modified();
-        recorder.set_mode(Mode::Record);
-        recorder.advance(1, true, true);
-        assert_eq!(Mode::Stop, recorder.mode());
-        assert!(!recorder.is_modified());
-        assert_eq!(end, recorder.tape().duration());
+    /// The keys stay down without a cassette, until another one is pressed.
+    #[test]
+    fn no_cassette() {
+        let mut recorder = Recorder::default();
+        for mode in [Mode::Play, Mode::Rewind, Mode::FastForward] {
+            recorder.set_mode(mode);
+            assert_eq!(None, recorder.advance(Tape::RATE.into(), true, false));
+            assert_eq!((mode, 0), (recorder.mode(), recorder.position()));
+        }
+        assert_eq!(Tape::default(), recorder.tape());
+    }
+
+    /// A tape gets the length of the shortest cassette that it fits on, once.
+    #[test]
+    fn cassettes() {
+        let minute = 60 * u64::from(Tape::RATE);
+        for (intervals, expected) in [
+            (vec![], Some(vec![5 * minute + minute / 4])),
+            // The tape of a C-30 lasts for longer than 15 minutes.
+            (vec![832, 15 * minute], Some(vec![832, 15 * minute + minute * 3 / 4 - 832])),
+            (vec![15 * minute, minute], Some(vec![15 * minute, 9 * minute + minute * 3 / 20])),
+            (vec![63 * minute + 1], None),
+        ] {
+            let tape = Tape::from_intervals(intervals.clone()).fit_cassette();
+            assert_eq!(expected.unwrap_or(intervals), tape.intervals());
+            assert_eq!(tape, tape.clone().fit_cassette());
+        }
+        for tape in Tape::CASSETTES.map(Tape::blank) {
+            assert_eq!(tape, tape.clone().fit_cassette());
+            assert_eq!(Ok(&tape), Tape::from_csw(&tape.to_csw()).as_ref());
+        }
     }
 }

@@ -8,6 +8,7 @@ use egui::{
     pos2, vec2, Button, Frame, Key, Panel, Rect, Response, ScrollArea, Sense, Sides, StrokeKind,
     TextEdit, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo,
 };
+use hacchi::tape::Tape;
 use std::ops::Range;
 
 /// The size of the window when it is opened for the first time, and the smallest one that it can have.
@@ -20,8 +21,9 @@ pub enum Action {
     Import,
     /// To leave out the files that are not imported yet.
     StopImport,
-    /// To add a blank disk or tape.
-    New(Kind),
+    /// To add a blank disk, or a blank tape of a cassette with the given minutes in its name.
+    NewDisk,
+    NewTape(u32),
     /// To insert an item in a drive or in the cassette recorder.
     Insert(Item, Medium),
     Rename(Item, String),
@@ -134,9 +136,16 @@ impl LibraryWindow {
             if ui.button("Import…").clicked() {
                 action = Some(Action::Import);
             }
-            let label = if self.kind == Kind::Disk { "New disk" } else { "New tape" };
-            if ui.button(label).clicked() {
-                action = Some(Action::New(self.kind));
+            if self.kind == Kind::Tape {
+                ui.menu_button("New tape", |ui| {
+                    for minutes in Tape::CASSETTES {
+                        if ui.button(format!("C-{minutes}")).clicked() {
+                            action = Some(Action::NewTape(minutes));
+                        }
+                    }
+                });
+            } else if ui.button("New disk").clicked() {
+                action = Some(Action::NewDisk);
             }
             let search = TextEdit::singleline(&mut self.filter).hint_text("Search");
             ui.add_sized(ui.available_size(), search);

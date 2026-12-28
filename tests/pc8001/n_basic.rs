@@ -362,13 +362,13 @@ fn n_basic_cassette() {
     let mut machine = boot();
     type_text(&mut machine, PROGRAM);
     type_text(&mut machine, "csave \"t\"");
-    let mut recorder = Recorder::default();
+    let mut recorder = Recorder::new(Tape::blank(10));
     recorder.set_mode(Mode::Record);
     run_tape(&mut machine, &mut recorder);
 
     // The recording starts and stops in the middle of an interval. The one in which it starts can be the second one, as
-    // the first one is always low.
-    let inner = |tape: &Tape| tape.intervals()[2..tape.intervals().len() - 1].to_vec();
+    // the first one is always low. The last one is the rest of the tape.
+    let inner = |tape: &Tape| tape.intervals()[2..tape.intervals().len() - 2].to_vec();
     let tape = recorder.tape();
     let intervals = inner(&tape);
     assert!(intervals.iter().all(|interval| [HALF_PERIOD, 2 * HALF_PERIOD].contains(interval)));
@@ -476,7 +476,7 @@ fn n_basic_tape_image() {
     let mut machine = boot();
     type_text(&mut machine, "10 print 6*7\n");
     type_text(&mut machine, "csave \"abc\"");
-    let mut recorder = Recorder::default();
+    let mut recorder = Recorder::new(Tape::blank(10));
     recorder.set_mode(Mode::Record);
     run_tape(&mut machine, &mut recorder);
 
@@ -528,7 +528,7 @@ fn n_basic_tape_recording() {
     let mut machine = boot();
     type_text(&mut machine, "10 print 6*7\n");
     type_text(&mut machine, "csave \"abc\"");
-    let mut recorder = Recorder::default();
+    let mut recorder = Recorder::new(Tape::blank(10));
     recorder.set_mode(Mode::Record);
     run_tape(&mut machine, &mut recorder);
 
@@ -560,7 +560,7 @@ fn n_basic_cmt_image() {
     let mut machine = boot();
     type_text(&mut machine, "10 print 6*7\n");
     type_text(&mut machine, "csave \"abc\"");
-    let mut recorder = Recorder::default();
+    let mut recorder = Recorder::new(Tape::blank(10));
     recorder.set_mode(Mode::Record);
     run_tape(&mut machine, &mut recorder);
     for (index, value) in VALUES.into_iter().enumerate() {

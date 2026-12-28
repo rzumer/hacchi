@@ -268,13 +268,14 @@ fn cassette_loopback(configuration: impl Into<Model>, settings: u8, baud_rate: u
         let byte = is_received.then_some(machine.cpu().registers[SingleRegisterType::A]);
         (byte, machine.disconnect_recorder().unwrap().tape())
     };
-    let (byte, tape) = run(Tape::default(), Mode::Record);
+    let (byte, tape) = run(Tape::blank(10), Mode::Record);
     assert_eq!(None, byte);
     assert_eq!(Some(BYTE), run(tape.clone(), Mode::Play).0);
 
     // The signal changes 4800 times per second for a 1, and 2400 times for a 0. The motor starts and stops in the
     // middle of an interval. The one in which it starts can be the second one, as the first one is always low.
-    let intervals = &tape.intervals()[2..tape.intervals().len() - 1];
+    // The last one is the rest of the tape.
+    let intervals = &tape.intervals()[2..tape.intervals().len() - 2];
     assert!(intervals.iter().all(|interval| [832, 1664].contains(interval)), "{intervals:?}");
     // The byte has 4 bits at 0, as does its start bit.
     let space_intervals = intervals.iter().filter(|interval| **interval == 1664).count();

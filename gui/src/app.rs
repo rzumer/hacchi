@@ -1588,11 +1588,12 @@ impl App {
                 });
             }
             Action::StopImport => self.stop_import(),
-            Action::New(kind) => {
+            Action::NewDisk | Action::NewTape(_) => {
                 let library = &mut self.emulator.library;
-                let result = match kind {
-                    ItemKind::Disk => library.add_disk("Disk", &Disk::unformatted(DISK_TRACKS)),
-                    ItemKind::Tape => library.add_tape("Tape", &Tape::default()),
+                let result = if let Action::NewTape(minutes) = action {
+                    library.add_tape("Tape", &Tape::blank(minutes))
+                } else {
+                    library.add_disk("Disk", &Disk::unformatted(DISK_TRACKS))
                 };
                 if self.select_item(result) {
                     self.library_window.edit_label();
@@ -3237,6 +3238,7 @@ mod tests {
         assert_eq!(Mode::Stop, window.state().emulator.cassette.recorder.mode());
         click(&mut window, "Insert…");
         click(&mut window, "New tape");
+        click(&mut window, "C-30");
         // The first one keeps the label, and the second one inserts the tape.
         for _ in 0..2 {
             window.key_press(Key::Enter);
@@ -3609,7 +3611,7 @@ mod tests {
         use hacchi::tape::Tape;
 
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
-        // It has 10 minutes.
+        // It has 10 minutes, on a side of 10.5 minutes.
         let tape = Tape::from_intervals(vec![u64::from(Tape::RATE) / 50; 10 * 60 * 50]);
         let tape = window.state_mut().emulator.library.add_tape("tape", &tape).unwrap();
         window.state_mut().insert_items(vec![(tape, Medium::Tape)]);
@@ -3919,6 +3921,7 @@ mod tests {
 
         // What is recorded on a tape cannot be saved either.
         let recorder = &mut window.state_mut().emulator.cassette.recorder;
+        *recorder = hacchi::tape::Recorder::new(Tape::blank(10));
         recorder.set_mode(Mode::Record);
         recorder.advance(u64::from(Tape::RATE), true, true);
         for answer in ["Cancel", "Discard"] {

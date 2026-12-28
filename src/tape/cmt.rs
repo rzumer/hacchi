@@ -17,8 +17,8 @@ impl Tape {
     /// the monitor, up to the next program. This includes the files of `PRINT #-1`, which begin with six 9Ch. N-BASIC
     /// puts the tones of a program before each of them, while they follow each other without any here.
     ///
-    /// Returns `None` if the tape would last for more than 90 minutes, which hold less than 300 KB. As nothing
-    /// identifies a CMT image, this is most likely another kind of file.
+    /// Returns `None` if the tape would last for more than a side of a C-120 cassette, which holds about 200 KB. As
+    /// nothing identifies a CMT image, this is most likely another kind of file.
     pub fn from_cmt(image: &[u8]) -> Option<Self> {
         // The durations of the tones, in ticks.
         const PROGRAM_LEADER: [Area; 2] = [Area::Space(11568), Area::Mark(1937)];
