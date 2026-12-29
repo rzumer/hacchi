@@ -201,6 +201,54 @@ fn midi_input() {
     assert!(is_after(times[2], TIME + MIDI_BYTE * 39 / 20), "{times:?}");
 }
 
+/// Compare two latches of counter 0, with and without a stretch of NOPs in main RAM. The duration
+/// separates a clock at half the CPU frequency from an independent 2 MHz clock by 50 or 40 counts.
+/// See research/pc8801-10.md for the hardware experiment. These are predictions for CPU/2.
+#[test_case(Mk2Configuration { cards: [Some(PC8801_10), None], ..MK2 }, 31_200; "mkII")]
+#[test_case(Mk2SrConfiguration { card: Some(PC8801_10), ..MK2SR }, 24_960; "mkIISR")]
+fn timer_clock(configuration: impl Into<Model>, expected: u16) {
+    let configuration = configuration.into();
+    let measure = |long: bool| {
+        const START: u16 = 0x8100;
+        const LENGTH: u16 = 12_480;
+        // DI; clear the NOP region, then copy the two pieces of the probe from ROM.
+        let mut program = vec![0xF3, 0x21, 0, 0x81, 0x36, 0, 0x11, 1, 0x81, 0x01];
+        program.extend(LENGTH.to_le_bytes());
+        program.extend([0xED, 0xB0]);
+        let mut first = [out(0xC7, 0x30), out(0xC4, 0), out(0xC4, 0)].concat();
+        first.extend([0xD3, 0xC7, 0xDB, 0xC4, 0x5F, 0xDB, 0xC4, 0x57, 0xAF, 0xC3]);
+        first.extend((START + if long { 0 } else { LENGTH }).to_le_bytes());
+        // Latch again, load HL, and store the two counts at C000 and C002.
+        let second = [
+            0xD3, 0xC7, 0xDB, 0xC4, 0x6F, 0xDB, 0xC4, 0x67, 0xED, 0x53, 0, 0xC0, 0x22, 2, 0xC0,
+            HALT,
+        ];
+        let entry = START - first.len() as u16;
+        for (source, destination, len) in
+            [(0x40, entry, first.len()), (0x80, START + LENGTH, second.len())]
+        {
+            program.extend([0x21, source, 0, 0x11]); // LD HL,source; LD DE,destination
+            program.extend(destination.to_le_bytes());
+            program.extend([0x01, len as u8, 0, 0xED, 0xB0]); // LD BC,len; LDIR
+        }
+        program.push(0xC3);
+        program.extend(entry.to_le_bytes());
+        program.resize(0x40, 0);
+        program.extend(first);
+        program.resize(0x80, 0);
+        program.extend(second);
+        let mut machine =
+            machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+        run_until_halt(&mut machine);
+        let count =
+            |address| u16::from_le_bytes([machine.peek(address), machine.peek(address + 1)]);
+        count(0xC000).wrapping_sub(count(0xC002))
+    };
+    let (control, long) = (measure(false), measure(true));
+    println!("{control} to {long}");
+    assert_eq!(expected, long.wrapping_sub(control), "{control} to {long}");
+}
+
 /// The timer of a PC-8801-10 interrupts a PC-8001mkII at level 3 when counter 0 ends in mode 0. It counts half of the
 /// CPU clock, and starts again when the handler writes a new count. The interrupt is not connected on a PC-8001mkIISR.
 #[test_case(Mk2Configuration { cards: [Some(PC8801_10), None], ..MK2 }, 100; "PC-8001mkII")]
