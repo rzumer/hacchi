@@ -19,8 +19,8 @@ const PORTS: RangeInclusive<u8> = 0xFC..=0xFF;
 /// The 8255 of the port, with the disk unit on its cable, if any.
 ///
 /// The disk unit runs on its own clock, and only affects the PC-8001 through this 8255. The reverse is also true, so it
-/// only has to catch up with the PC-8001 during I/O cycles and resets. In modes 1 and 2, where the signals of the disk
-/// unit change the state of the 8255, it does so on every edge.
+/// only has to catch up with the PC-8001 during accesses to the 8255 and resets. In modes 1 and 2, where the signals
+/// of the disk unit change the state of the 8255, it does so on every edge.
 #[derive(Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiskPort {
@@ -48,7 +48,8 @@ impl DiskPort {
     /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after
     /// it and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
-        let is_accessed = bus.cpu.iorq || previous.cpu.iorq || self.ppi.has_handshake();
+        let selected = |bus: &BusOutputs| bus.cpu.iorq && PORTS.contains(&bus.cpu.port());
+        let is_accessed = selected(bus) || selected(previous) || self.ppi.has_handshake();
         if !is_accessed && !bus.reset && !previous.reset {
             self.elapse();
             return None;
@@ -115,8 +116,10 @@ mod tests {
     /// is brought up to date on every edge.
     #[test]
     fn late_disk_unit() {
+        /// The input buffer of port B is full, in mode 1.
+        const IBF_B: u8 = 1 << 1;
         #[rustfmt::skip]
-        const FIRMWARE: [u8; 14] = [
+        const FIRMWARE: [u8; 16] = [
             0x3E, 0x91, // LD A, 0x91: port A as an input, and port B as an output
             0xD3, 0xFF, // OUT (0xFF), A
             0xDB, 0xFC, // IN A, (0xFC)
@@ -125,7 +128,8 @@ mod tests {
             0x79,       // LD A, C
             0xA8,       // XOR B
             0xD3, 0xFD, // OUT (0xFD), A
-            0x18, 0xF6, // JR -10
+            0xD3, 0xFE, // OUT (0xFE), A: bit 6 drives the strobe of port B on the host
+            0x18, 0xF4, // JR -12
         ];
         let mut firmware = [0; ROM_SIZE];
         firmware[..FIRMWARE.len()].copy_from_slice(&FIRMWARE);
@@ -138,29 +142,36 @@ mod tests {
 
         let mut previous = BusOutputs::default();
         let mut values = Vec::new();
+        let mut ibf_changes = 0;
         for access in 0..2000u16 {
-            // The first access sets the same mode as that of the disk unit. The others write port B and read port A,
-            // after a delay that sometimes exceeds the maximum one of the scheduler.
-            let (address, data) = match access {
-                0 => (0xFF, 0x91),
-                _ if access % 3 == 0 => (0xFD, access as u8),
-                _ => (0xFC, 0),
+            // Port B is an output in mode 0, then an input in mode 1, where the disk unit strobes it. Each access writes
+            // the given byte or reads, after a delay that sometimes exceeds the maximum one of the scheduler.
+            let (address, data) = match access % 200 {
+                0 => (0xFF, Some(0x91)),
+                100 => (0xFF, Some(0x97)),
+                _ if access % 5 == 0 => (0xC3, Some(0x55)), // Another device
+                phase if access % 3 == 0 => (0xFD, (phase < 100).then_some(access as u8)),
+                _ => (0xFC, None),
             };
             let delay = if access % 100 == 99 { 10_000 } else { access * 7 % 61 };
             for edge in 0..delay + 4 {
                 let is_active = edge >= delay;
                 let cpu = Outputs {
                     address,
-                    data,
+                    data: data.unwrap_or(0),
                     iorq: is_active,
-                    rd: is_active && address == 0xFC,
-                    wr: is_active && address != 0xFC,
+                    rd: is_active && data.is_none(),
+                    wr: is_active && data.is_some(),
                     ..Outputs::default()
                 };
                 let bus = BusOutputs { cpu, ..BusOutputs::default() };
+                let has_ibf = late.ppi.outputs(Port::C).pulled_up() & IBF_B != 0;
                 let value = late.clock_edge(&bus, &previous);
                 assert_eq!(punctual.clock_edge(&bus, &previous), value, "{access}, {edge}");
-                punctual.disk_unit();
+                punctual.update_cable();
+                let outputs = late.ppi.outputs(Port::C);
+                assert_eq!(punctual.ppi.outputs(Port::C), outputs, "{access}, {edge}");
+                ibf_changes += u32::from((outputs.pulled_up() & IBF_B != 0) != has_ibf);
                 values.extend(value);
                 previous = bus;
             }
@@ -168,6 +179,7 @@ mod tests {
         values.sort_unstable();
         values.dedup();
         assert!(values.len() > 200, "the disk unit answers with changing values");
+        assert!(ibf_changes > 20, "the disk unit strobes port B, and the host reads it");
     }
 
     /// A reset of the PC-8001 starts the firmware of the disk unit again and turns its motors off, but keeps its RAM.

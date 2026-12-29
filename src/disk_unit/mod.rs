@@ -461,14 +461,17 @@ impl Pc8031 {
 
         let outputs = Outputs::from(pins);
         let previous = mem::replace(&mut self.previous, outputs);
-        // The 8255 is selected at ports FC to FF.
-        let ppi_access = |outputs: &Outputs| Access {
-            address: outputs.port(),
-            data: outputs.data,
-            is_read: outputs.is_io_read() && outputs.port() >= port::PPI,
-            is_write: outputs.is_io_write() && outputs.port() >= port::PPI,
-        };
-        self.ppi.follow_bus(ppi_access(&outputs), ppi_access(&previous));
+        // The 8255 is selected at ports FC to FF. Writes take effect on the edge that ends them.
+        let selected = |bus: &Outputs| bus.iorq && bus.port() >= port::PPI;
+        if selected(&outputs) || selected(&previous) {
+            let access = |bus: &Outputs| Access {
+                address: bus.port(),
+                data: bus.data,
+                is_read: selected(bus) && bus.rd,
+                is_write: selected(bus) && bus.wr,
+            };
+            self.ppi.follow_bus(access(&outputs), access(&previous));
+        }
 
         if outputs.mreq && outputs.rd && !previous.rd {
             pins.data.set(self.read_memory(outputs.address));
