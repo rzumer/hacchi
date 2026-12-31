@@ -60,13 +60,36 @@ pub enum BoardOutput {
     Stereo,
 }
 
-/// The device connected to PORT on the PC-8001mkIISR.
+/// The device connected to PORT. The mkII and mkIISR have different connectors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum PortDevice {
     #[default]
     None,
     Joystick,
     ExternalKeyboard,
+    MicomJoystick,
+}
+
+impl PortDevice {
+    pub fn choices(model: Model) -> &'static [(Self, &'static str)] {
+        match model {
+            Model::Pc8001 => &[],
+            Model::Pc8001Mk2 => &[(Self::None, "None"), (Self::MicomJoystick, "Micom joystick")],
+            Model::Pc8001Mk2Sr => &[
+                (Self::None, "None"),
+                (Self::Joystick, "Joystick interface"),
+                (Self::ExternalKeyboard, "PC-8801 keyboard"),
+            ],
+        }
+    }
+
+    pub fn for_model(self, model: Model) -> Self {
+        if Self::choices(model).iter().any(|&(device, _)| device == self) {
+            self
+        } else {
+            Self::None
+        }
+    }
 }
 
 /// The state of the program that is restored at the next launch.

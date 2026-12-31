@@ -1,11 +1,11 @@
-//! The game controllers of the host, which act together as a joystick on the PORT connector of a PC-8001mkIISR.
+//! The game controllers of the host, which act together as a joystick on the PORT connector of a PC-8001mkII or PC-8001mkIISR.
 
 use crate::keyboard::Position;
 use crate::window_manager::Event;
 use gilrs::ev::filter::axis_dpad_to_button;
 use gilrs::ev::AxisOrBtn;
 use gilrs::{Axis, Button, Filter, Gamepad, GilrsBuilder};
-use hacchi::pc8001::Keyboard;
+use hacchi::pc8001::{GeneralPurposeInputs, Keyboard};
 use std::collections::{HashMap, HashSet};
 use std::thread;
 use std::time::Duration;
@@ -62,6 +62,19 @@ pub struct Controllers {
 }
 
 impl Controllers {
+    /// Adapt the PC-8801mkII circuit in Monthly Micom, September 1984, pp. 486-487,
+    /// fig. 3. Pins 1 and 2 have pull-ups. Right grounds both through diodes. Down has no wire.
+    /// The table on p. 486 gives both bits high for Down (C0h). The 50h on p. 487 cannot
+    /// result from AND C0h. On the mkII, IC41 reads these pins separately from the keyboard.
+    pub fn micom_inputs(&self) -> GeneralPurposeInputs {
+        let right = self.pressed.contains(&Button::DPadRight);
+        GeneralPurposeInputs {
+            uip1: !right && !self.pressed.contains(&Button::DPadLeft),
+            uip2: !right && !self.pressed.contains(&Button::DPadUp),
+            ..Default::default()
+        }
+    }
+
     /// Returns the position of the key that a button is bound to, if any.
     pub fn position(&self, button: Button) -> Option<Position> {
         let default = || BUTTONS.iter().find(|(other, ..)| *other == button)?.2;

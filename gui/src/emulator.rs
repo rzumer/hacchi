@@ -240,13 +240,9 @@ impl Emulator {
         }
     }
 
-    /// Keep the user's choice while a model without PORT is running.
+    /// Keep the user's choice while a model with a different connector is running.
     pub fn port_device(&self) -> PortDevice {
-        if self.model == Model::Pc8001Mk2Sr {
-            self.peripherals.port
-        } else {
-            PortDevice::None
-        }
+        self.peripherals.port.for_model(self.model)
     }
 
     pub fn has_external_keyboard(&self) -> bool {

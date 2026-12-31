@@ -17,7 +17,7 @@ NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with suppor
 | Character generator | HAL Laboratory PCG-8100, with 1 or 3 voices, and PCG-8200 |
 | Sound boards | HAL Laboratory GSX-8800, and PC-8801-10 with its MIDI interface |
 | Light pen | PC-8045, controlled with the mouse |
-| External input | Joystick interface and external PC-8801 series keyboard for the PORT connector of the PC-8001mkIISR |
+| External input | Micom joystick adapter for the PC-8001mkII, joystick interface and external PC-8801 series keyboard for the PORT connector of the PC-8001mkIISR |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
 Disks are read from D88, HFE, IMD and SCP (flux) images, and tapes from T88, CSW and CMT images and WAV recordings. They are saved as SCP and CSW images, and can be exported as D88 and T88 images.

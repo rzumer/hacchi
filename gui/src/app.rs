@@ -616,8 +616,7 @@ impl App {
         );
     }
 
-    fn release_inputs(&mut self) {
-        self.controllers.pressed.clear();
+    fn release_keys(&mut self) {
         self.keyboard.release();
         self.external_keyboard.release();
         self.keycaps.release();
@@ -628,7 +627,7 @@ impl App {
     fn update_keycaps(&mut self) {
         let model = KeyboardModel::from(self.emulator.model);
         if self.keyboard.model != model {
-            self.release_inputs();
+            self.release_keys();
             self.keyboard.model = model;
             self.keycaps.set_model(model);
             self.update_keyboard_layout();
@@ -730,10 +729,11 @@ impl App {
     /// Presses or releases a button of the controllers. The interface keeps the next one that is pressed while the user
     /// chooses what to bind to a key.
     pub fn set_button(&mut self, button: Button, is_pressed: bool) {
-        if self.emulator.port_device() != PortDevice::Joystick {
-            return;
-        }
-        if is_pressed && self.input.is_capturing {
+        // The host sends changes only. Keep the current position even before an adapter is attached.
+        if is_pressed
+            && self.input.is_capturing
+            && self.emulator.port_device() == PortDevice::Joystick
+        {
             self.input.capture(Input::Button(button), true);
         } else if is_pressed {
             self.controllers.pressed.insert(button);
@@ -752,19 +752,25 @@ impl App {
         if !self.emulator.is_powered() {
             return;
         }
-        // The controllers are connected to the machine along with the keyboard. Without the focus, Windows reports some
-        // of them as pushed to the top left.
-        if !self.input.is_connected {
-            self.controllers.pressed.clear();
-        }
+        let controllers = self.input.is_connected.then_some(&self.controllers);
         let port = self.emulator.port_device();
         let Some(machine) = &mut self.emulator.machine else { return };
         let mut keys = self.keyboard.positions();
         keys.extend(self.keycaps.pressed());
         machine.pc8001.keyboard().set_keys(&keys);
         match port {
-            PortDevice::None => machine.pc8001.disconnect_port(),
-            PortDevice::Joystick => machine.pc8001.set_joystick(&self.controllers.positions()),
+            PortDevice::None => {
+                machine.pc8001.disconnect_port();
+                machine.pc8001.set_general_purpose_inputs(Default::default());
+            }
+            PortDevice::MicomJoystick => {
+                let inputs = controllers.map(Controllers::micom_inputs).unwrap_or_default();
+                machine.pc8001.set_general_purpose_inputs(inputs);
+            }
+            PortDevice::Joystick => {
+                let contacts = controllers.map(Controllers::positions).unwrap_or_default();
+                machine.pc8001.set_joystick(&contacts);
+            }
             PortDevice::ExternalKeyboard => {
                 let mut keys = self.external_keyboard.positions();
                 keys.extend(self.external_keycaps.pressed());
@@ -1255,16 +1261,16 @@ impl App {
                 pcg::show_setting(ui, &mut draft);
             }
             let peripherals = &mut draft.peripherals;
-            if draft.model == settings::Model::Pc8001Mk2Sr {
+            let devices = PortDevice::choices(draft.model);
+            if !devices.is_empty() {
                 ui.horizontal(|ui| {
                     let label = ui.label("PORT connector");
-                    let devices = [
-                        (PortDevice::None, "None"),
-                        (PortDevice::Joystick, "Joystick interface"),
-                        (PortDevice::ExternalKeyboard, "PC-8801 keyboard"),
-                    ];
-                    show_choice(ui, "PORT connector", &mut peripherals.port, &devices)
-                        .labelled_by(label.id);
+                    let current = peripherals.port.for_model(draft.model);
+                    let mut selected = current;
+                    show_choice(ui, "PORT connector", &mut selected, devices).labelled_by(label.id);
+                    if selected != current {
+                        peripherals.port = selected;
+                    }
                 });
             }
             ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
@@ -1416,7 +1422,7 @@ impl App {
         if self.keyboard.model == KeyboardModel::from(self.emulator.model)
             && previous != self.emulator.port_device()
         {
-            self.release_inputs();
+            self.release_keys();
             self.update_keyboard_layout();
         }
         self.close_window(SecondaryWindow::Settings);
@@ -2023,6 +2029,11 @@ impl App {
             && !self.has_dialog()
             && !has_errors
             && !ui.ctx().any_popup_open();
+        // Keep held directions while attaching an adapter in Settings. Other windows and menus
+        // release them, as Windows can report a deflected stick when the machine loses focus.
+        if !self.input.is_connected && window != Some(SecondaryWindow::Settings) {
+            self.controllers.pressed.clear();
+        }
     }
 
     /// Returns the settings to be saved, except those of the main window.
@@ -3589,6 +3600,44 @@ mod tests {
         assert_eq!([0x7F, 0xFF], read(&mut window, false));
         connect_port(&mut window, "None");
         assert_eq!([0xFF; 2], read(&mut window, false));
+    }
+
+    #[test]
+    fn micom_joystick() {
+        let program = [
+            0xDB, 0x30, 0xE6, 0xC0, // IN A,(30h) / AND C0h
+            0x32, 0, 0xC0, 0x18, 0xF7, // LD (C000h),A / JR back
+        ];
+        let roms = [rom_image(Kind::N80Basic, &program), rom_image(Kind::Characters, &[])];
+        let mut window = harness(roms.iter().map(|rom| rom.path().into()).collect());
+        window.state_mut().emulator.is_turbo = true;
+        let read = |window: &mut Harness<App>, button| {
+            window.state_mut().set_button(button, true);
+            window.run_steps(3);
+            window.state_mut().set_button(button, false);
+            window.state().emulator.machine.as_ref().unwrap().pc8001.peek(0xC000)
+        };
+        window.run_steps(5);
+        assert_eq!(read(&mut window, Button::DPadRight), 0xC0);
+        window.state_mut().set_button(Button::DPadLeft, true);
+        connect_port(&mut window, "Micom joystick");
+        window.run_steps(3);
+        assert_eq!(window.state().emulator.machine.as_ref().unwrap().pc8001.peek(0xC000), 0x80);
+        // Closing both contacts has the same effect as Right. Releasing Up leaves Left closed.
+        assert_eq!(read(&mut window, Button::DPadUp), 0);
+        assert_eq!(read(&mut window, Button::DPadDown), 0x80);
+        window.state_mut().set_button(Button::DPadLeft, false);
+        for (button, value) in [
+            (Button::DPadUp, 0x40),
+            (Button::DPadRight, 0),
+            (Button::DPadLeft, 0x80),
+            (Button::DPadDown, 0xC0),
+            (Button::South, 0xC0),
+        ] {
+            assert_eq!(read(&mut window, button), value);
+        }
+        connect_port(&mut window, "None");
+        assert_eq!(read(&mut window, Button::DPadRight), 0xC0);
     }
 
     /// The buttons of the controllers press keys while the machine has the keyboard.
