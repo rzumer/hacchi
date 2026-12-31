@@ -108,6 +108,7 @@ fn tone(port: u8, expected_board: usize) {
         run_frames(&mut machine, 1);
         let count = machine.speaker().take_samples().len();
         for (samples, board) in samples.iter_mut().zip(machine.sound_boards()) {
+            assert!(board.take_stereo_samples().is_none());
             let new_samples = board.speaker().take_samples();
             assert_eq!(count, new_samples.len(), "frame {frame}");
             samples.extend(new_samples);
@@ -132,6 +133,66 @@ fn machine_with_midi(program: &[u8]) -> Pc8001 {
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     machine.sound_boards()[0].midi().unwrap().set_connected(true);
     machine
+}
+
+/// Plays a different tone on each of the selected chips of a PC-8801-10.
+fn playing_board(voice: u8, enabled: [bool; 2]) -> Pc8001 {
+    let mut program = Vec::new();
+    for (port, period, on) in [(0xA0, 100, enabled[0]), (0xA2, 200, enabled[1])] {
+        if on {
+            let mixer = 0x3F ^ (1 << voice);
+            for (register, data) in [(2 * voice, period), (7, mixer), (8 + voice, 0x0F)] {
+                program.extend([out(port, register), out(port + 1, data)].concat());
+            }
+        }
+    }
+    let mut machine = machine_with_midi(&program);
+    run_until_halt(&mut machine);
+    machine
+}
+
+/// Stereo follows the ports, and the same output through the speaker is the sum of the two chips.
+#[test_case(0; "voice A")]
+#[test_case(1; "voice B")]
+#[test_case(2; "voice C")]
+fn stereo(voice: u8) {
+    for enabled in [[true, false], [false, true], [true, true]] {
+        let mut machine = playing_board(voice, enabled);
+        let mut reference = playing_board(voice, enabled);
+        for rate in [44_100, 48_000] {
+            for m in [&mut machine, &mut reference] {
+                m.speaker().set_sample_rate(rate);
+                m.sound_boards()[0].speaker().set_sample_rate(rate);
+                run_frames(m, 2);
+            }
+            let samples = machine.sound_boards()[0].take_stereo_samples().unwrap();
+            assert_eq!(samples.len(), machine.speaker().take_samples().len());
+            assert!(machine.sound_boards()[0].speaker().take_samples().is_empty());
+            for (channel, on) in enabled.into_iter().enumerate() {
+                assert_eq!(on, samples.iter().any(|pair| pair[channel] != 0.0));
+            }
+            assert_eq!(
+                reference.sound_boards()[0].speaker().take_samples(),
+                samples.iter().map(|[a, b]| a + b).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "state")]
+#[test]
+fn stereo_state() {
+    let mut machine = playing_board(0, [true; 2]);
+    run_frames(&mut machine, 1);
+    machine.step();
+    let state = machine.save_state();
+    let play = |m: &mut Pc8001| {
+        run_frames(m, 1);
+        m.sound_boards()[0].take_stereo_samples().unwrap()
+    };
+    let before = play(&mut machine);
+    machine.load_state(&state).unwrap();
+    assert_eq!(before, play(&mut machine));
 }
 
 /// Bytes follow each other at the rate of MIDI. Those that are sent without a cable are lost.

@@ -27,8 +27,12 @@
 //!
 //! N80SR-BASIC writes to ports A0 to A3 for the PC-8801-10 (ROM 63A4; Reference Manual, 1985, p. 2-195), which has the
 //! same chips (<http://vuj.sakura.ne.jp/pc88/88_10.html>). The rest is taken to work like the GSX-8800.
-//! It also has a MIDI interface (see [`Midi`]), and a stereo output with each chip on its own side
-//! (<http://mydocuments.g2.xrea.com/html/p8/soundinfo.html>), which is not emulated.
+//! It also has a MIDI interface (see [`Midi`]) and, besides the built-in mono speaker, two LINE OUT jacks with three
+//! voices each (月刊マイコン, December 1985, p. 346, <https://archive.org/details/micom-1985-12/page/n347/mode/1up>).
+//! Each chip is reported to play on its own side (<https://mydocuments.g2.xrea.com/html/p8/soundinfo.html>).
+//! On board 5100045GB, IC15 output Y5 appears to select IC20 at A2/A3 through IC11.
+//! IC20 feeds R through IC21 and C18, leaving IC12 (A0/A1) on L through C21. Some traces
+//! are hidden under the chips (<https://auctions.yahoo.co.jp/jp/auction/q1161930580>).
 
 mod midi;
 
@@ -91,37 +95,35 @@ impl Clocked for SoundGenerator {
     }
 }
 
+/// The port jumper or MIDI interface fitted to the selected [`Model`].
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+enum Hardware {
+    Gsx8800(Ports),
+    Pc8801_10(Box<Midi>),
+}
+
 /// A sound board.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct SoundBoard {
-    /// The first port.
-    port: u8,
+    hardware: Hardware,
     sound: Domain<SoundGenerator>,
     /// The function that each chip has, and whether the board is reset.
     functions: [Function; 2],
     is_reset: bool,
-    /// The MIDI interface, which only a PC-8801-10 has.
-    midi: Option<Midi>,
 }
 
 impl SoundBoard {
     /// Returns a board that was just powered on.
     pub(crate) fn new(model: Model) -> Self {
-        let ports = match model {
-            Model::Gsx8800(ports) => ports,
-            Model::Pc8801_10 => Ports::A0,
-        };
         let speaker = Speaker::new(SAMPLE_RATE, 2);
         // The clock of the chips rises on every second rising edge of that of the CPU, whose first edge is rising.
         // Which ones these are is a matter of chance on a real board.
         let sound = Domain::new(SoundGenerator { chips: Default::default(), phase: 1, speaker });
-        Self {
-            port: ports as u8,
-            sound,
-            functions: Default::default(),
-            is_reset: false,
-            midi: (model == Model::Pc8801_10).then(Midi::new),
-        }
+        let hardware = match model {
+            Model::Gsx8800(ports) => Hardware::Gsx8800(ports),
+            Model::Pc8801_10 => Hardware::Pc8801_10(Box::new(Midi::new())),
+        };
+        Self { hardware, sound, functions: Default::default(), is_reset: false }
     }
 
     /// Follows the CPU after an edge of its clock, given its outputs, those after the previous edge, and whether the
@@ -133,14 +135,16 @@ impl SoundBoard {
         is_reset: bool,
     ) -> Option<u8> {
         self.sound.elapse(CPU_EDGE);
-        let midi_data =
-            self.midi.as_mut().and_then(|midi| midi.clock_edge(cpu, previous, is_reset));
+        let (ports, midi_data) = match &mut self.hardware {
+            Hardware::Gsx8800(ports) => (*ports, None),
+            Hardware::Pc8801_10(midi) => (Ports::A0, midi.clock_edge(cpu, previous, is_reset)),
+        };
         if is_reset != self.is_reset {
             self.is_reset = is_reset;
             self.sound.sync().chips.iter_mut().for_each(|chip| chip.set_reset(is_reset));
         }
 
-        let offset = cpu.port().wrapping_sub(self.port);
+        let offset = cpu.port().wrapping_sub(ports as u8);
         let is_data = offset % 2 != 0;
         let function = match (cpu.is_io_write(), cpu.is_io_read()) {
             (false, false) => Function::Inactive,
@@ -172,17 +176,30 @@ impl SoundBoard {
 
     /// Returns the output of the timer of a PC-8801-10, which requests an interrupt when it rises.
     pub(crate) fn timer_output(&self) -> bool {
-        self.midi.as_ref().is_some_and(Midi::timer_output)
+        matches!(&self.hardware, Hardware::Pc8801_10(midi) if midi.timer_output())
     }
 
     /// Returns the MIDI interface, which only a PC-8801-10 has.
     pub fn midi(&mut self) -> Option<&mut Midi> {
-        self.midi.as_mut()
+        match &mut self.hardware {
+            Hardware::Pc8801_10(midi) => Some(midi),
+            Hardware::Gsx8800(_) => None,
+        }
     }
 
     /// Returns the speaker, whose audio samples have the same times as those of the speaker of the machine. They are
     /// the sum of the voltages of the six voices, which go from 0 to 0.925.
     pub fn speaker(&mut self) -> &mut Speaker {
         &mut self.sound.sync().speaker
+    }
+
+    /// Takes the samples of the stereo output of a PC-8801-10, in left/right order (A0, A2).
+    /// This drains the same samples as [`Speaker::take_samples`], whose values are their sums.
+    /// Returns `None` for a GSX-8800 and leaves its speaker untouched.
+    pub fn take_stereo_samples(&mut self) -> Option<Vec<[f32; 2]>> {
+        match self.hardware {
+            Hardware::Pc8801_10(_) => Some(self.speaker().take_pairs()),
+            Hardware::Gsx8800(_) => None,
+        }
     }
 }
