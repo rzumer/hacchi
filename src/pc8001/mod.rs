@@ -437,8 +437,15 @@ impl Pc8001 {
         &mut self.board.keyboard
     }
 
+    /// Disconnects the device on the PORT connector of a PC-8001mkIISR.
+    pub fn disconnect_port(&mut self) {
+        if let Some(sr) = self.board.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
+            sr.port = keyboard::PortInput::None;
+        }
+    }
+
     /// Closes the contacts of a joystick on the PORT connector of a PC-8001mkIISR that press the keys at the given
-    /// positions, and opens all others. There, [`Keyboard::TAB`] is the TAB key of the PC-8801mkII, which only
+    /// positions, replacing any external keyboard. There, [`Keyboard::TAB`] is the TAB key of the PC-8801, which only
     /// N80SR-BASIC reads. Nothing changes on another machine, which does not have this connector.
     ///
     /// # Panics
@@ -446,11 +453,35 @@ impl Pc8001 {
     /// Panics if a position is outside of the 16 rows and the 8 columns of the connector.
     pub fn set_joystick(&mut self, contacts: &[(usize, usize)]) {
         if let Some(sr) = self.board.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
-            sr.joystick = [0; 16];
+            let mut rows = [0; 16];
             for &(row, column) in contacts {
                 assert!(row < 16 && column < 8, "invalid keyboard position ({row}, {column})");
-                sr.joystick[row] |= 1 << column;
+                rows[row] |= 1 << column;
             }
+            sr.port = keyboard::PortInput::Joystick(rows);
+        }
+    }
+
+    /// Presses the given keys on a PC-8801 keyboard on the PORT connector of a PC-8001mkIISR,
+    /// replacing any joystick interface. The built-in keyboard keeps its state.
+    /// Rows 0–9 match the built-in keyboard. Row 10 from bit 0 is TAB, ↓, ←, HELP, COPY, keypad minus,
+    /// keypad divide and CAPS. Row 11 has ROLL UP and ROLL DOWN.
+    /// Nothing changes on machines without PORT.
+    ///
+    /// # Panics
+    ///
+    /// Panics on the PC-8001mkIISR for a position outside rows 0 to 10, columns 0 to 7, or row 11, columns 0 and 1.
+    pub fn set_external_keys(&mut self, keys: &[(usize, usize)]) {
+        if let Some(sr) = self.board.mk2.as_mut().and_then(|mk2| mk2.sr.as_mut()) {
+            let mut rows = [0; 12];
+            for &(row, column) in keys {
+                assert!(
+                    row < 11 && column < 8 || row == 11 && column < 2,
+                    "invalid external keyboard position ({row}, {column})"
+                );
+                rows[row] |= 1 << column;
+            }
+            sr.port = keyboard::PortInput::Keyboard(rows);
         }
     }
 

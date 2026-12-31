@@ -251,8 +251,8 @@ fn ram_card() {
 /// Returns the rows of the keyboard where keys appear as pressed, with the values of their ports.
 fn read_rows(
     model: impl Into<Model>,
-    joystick: &[(usize, usize)],
     keys: &[(usize, usize)],
+    connect: impl FnOnce(&mut Pc8001),
 ) -> Vec<(u16, u8)> {
     #[rustfmt::skip]
     let program = [
@@ -264,11 +264,90 @@ fn read_rows(
         HALT,
     ];
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], model);
-    machine.set_joystick(joystick);
+    connect(&mut machine);
     machine.keyboard().set_keys(keys);
     run_until_halt(&mut machine);
     let rows = (0..16).map(|row| (row, machine.peek(0xC000 + row)));
     rows.filter(|(_, value)| *value != 0xFF).collect()
+}
+
+fn read_keyboards(
+    model: impl Into<Model>,
+    keys: &[(usize, usize)],
+    external: &[(usize, usize)],
+) -> Vec<(u16, u8)> {
+    read_rows(model, keys, |machine| machine.set_external_keys(external))
+}
+
+#[test]
+fn external_keyboard() {
+    // Both keyboards have the same first ten rows. TAB is a separate contact on the external keyboard.
+    let external: Vec<_> = (0..11)
+        .flat_map(|row| (0..8).map(move |bit| (row, bit)))
+        .chain([(11, 0), (11, 1)])
+        .collect();
+    assert_eq!(vec![(10, 0xFE)], read_keyboards(MK2SR, &[], &[Keyboard::TAB]));
+    assert_eq!(vec![(11, 0xFC)], read_keyboards(MK2SR, &[], &external[88..]));
+    // Holding TAB joins the ROLL UP column to all the other contacts of row 0A.
+    assert_eq!(vec![(10, 0x00), (11, 0x00)], read_keyboards(MK2SR, &[], &external[80..]));
+    for model in [Model::from(Configuration::default()), Model::from(MK2)] {
+        assert!(read_keyboards(model, &[], &external).is_empty());
+    }
+
+    // F and A are on different keyboards, so they cannot connect columns 6 and 1 just by sharing a row number.
+    assert_eq!(vec![(0, 0xBF), (2, 0xBD)], read_keyboards(MK2SR, &[(0, 6), (2, 1)], &[(2, 6)]));
+    // With both keys on one keyboard, a key on the other can pull down a column through them.
+    assert_eq!(
+        vec![(0, 0xB5), (2, 0xB5), (3, 0xB5)],
+        read_keyboards(MK2SR, &[(0, 6), (3, 1), (3, 3)], &[(2, 6), (2, 1)])
+    );
+}
+
+#[cfg(feature = "state")]
+#[test]
+fn external_keyboard_state() {
+    // IN A, (0A); LD (C000), A; HALT
+    let program = [0xDB, 0x0A, 0x32, 0x00, 0xC0, HALT];
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], MK2SR);
+    machine.set_joystick(&[(10, 3)]);
+    machine.set_external_keys(&[(10, 1)]);
+    machine.keyboard().set_keys(&[(2, 1), (2, 6)]);
+    let state = machine.save_state();
+    machine.disconnect_port();
+    machine.keyboard().set_keys(&[]);
+    machine.load_state(&state).unwrap();
+    run_until_halt(&mut machine);
+    assert_eq!(0xBD, machine.peek(0xC000));
+}
+
+/// A key with a diode conducts from a selected row to a column, but a low column cannot select that row.
+#[test]
+fn external_diodes() {
+    for (row, column) in (0..11).map(|row| (row, 7)).chain([(8, 4), (8, 5), (8, 6), (10, 5)]) {
+        let keys = [(row, column), (row, 0)];
+        // A built-in key on a different row pulls down one of the two columns.
+        let other = (row + 1) % 8;
+        let scan = |bit| {
+            read_keyboards(MK2SR, &[(other, bit)], &keys)
+                .into_iter()
+                .find(|&(address, _)| address == other as u16)
+                .unwrap()
+                .1
+        };
+        assert_eq!(scan(column), !(1 << column));
+        assert_eq!(scan(0), !(1 | (1 << column)));
+    }
+}
+
+/// N80SR-BASIC scans ports 0A down to 00 (ROM 08A5). The other versions miss the extra row.
+#[test_case(Mk2SrBasic::N80Sr, b"a\t-/"; "N80SR-BASIC")]
+#[test_case(Mk2SrBasic::N80, b"a"; "N80-BASIC")]
+#[test_case(Mk2SrBasic::N, b"a"; "N-BASIC")]
+#[ignore]
+fn external_in_basic(basic: Mk2SrBasic, expected: &[u8]) {
+    let contacts = [(2, 1), Keyboard::TAB, (10, 5), (10, 6)];
+    let configuration = Mk2SrConfiguration { basic, ..MK2SR };
+    assert_eq!(expected, read_codes(configuration, &contacts, Pc8001::set_external_keys));
 }
 
 /// The contacts of a joystick on the PORT connector pull down the columns of the keyboard. While A and F are held, that
@@ -278,16 +357,17 @@ fn read_rows(
 #[test_case(&[(0, 6)], &[(2, 1), (2, 6)], &[(0, 0xBD), (2, 0xBD)]; "right with A and F")]
 #[test_case(&[(0, 2), (0, 6), (9, 6)], &[], &[(0, 0xBB), (9, 0xBF)]; "2, 6 and SPACE")]
 #[test_case(&[], &[(0, 2), (0, 6), (9, 6)], &[(0, 0xBB), (9, 0xBB)]; "keys 2, 6 and SPACE")]
-#[test_case(&[Keyboard::TAB], &[], &[(10, 0xFE)]; "TAB key of the PC-8801mkII")]
+#[test_case(&[Keyboard::TAB], &[], &[(10, 0xFE)]; "TAB key of the PC-8801")]
 fn joystick(contacts: &[(usize, usize)], keys: &[(usize, usize)], expected: &[(u16, u8)]) {
-    assert_eq!(expected, read_rows(MK2SR, contacts, keys));
+    let connect = |machine: &mut Pc8001| machine.set_joystick(contacts);
+    assert_eq!(expected, read_rows(MK2SR, keys, connect));
     for model in [Configuration::default().into(), Model::from(MK2)] {
-        assert_eq!(read_rows(model, &[], keys), read_rows(model, contacts, keys));
+        assert_eq!(read_rows(model, keys, |_| {}), read_rows(model, keys, connect));
     }
 }
 
 /// A joystick presses keys in all versions of BASIC (I/O, September 1986, p. 165). Only N80SR-BASIC reads the TAB key
-/// of the PC-8801mkII.
+/// of the PC-8801.
 #[test_case(Mk2SrBasic::N80Sr, b"8246xz \r\t"; "N80SR-BASIC")]
 #[test_case(Mk2SrBasic::N80, b"8246xz \r"; "N80-BASIC")]
 #[test_case(Mk2SrBasic::N, b"8246xz \r"; "N-BASIC")]
