@@ -683,6 +683,10 @@ impl Board {
         self.crtc.outputs().vrtc
     }
 
+    pub fn general_purpose_outputs(&self) -> super::GeneralPurposeOutputs {
+        super::GeneralPurposeOutputs::from_latches(self.control, self.printer_data)
+    }
+
     /// Returns the port for a mini disk unit of a PC-8001mkII or of the unit on the expansion bus, if it has one.
     pub fn disk_port(&mut self) -> Option<&mut DiskPort> {
         match &mut self.mk2 {

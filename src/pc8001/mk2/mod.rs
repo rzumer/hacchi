@@ -36,7 +36,11 @@
 //! the state of the DIP switches.
 //!
 //! A slot can also take a sound board (see [`crate::sound_board`]) or a PCG-8200 (see [`crate::pcg`]). Not emulated:
-//! the other cards, and the general-purpose connector, which nothing is connected to.
+//! the other cards.
+//!
+//! The general-purpose connector (UM pp. 13-12 and 13-14, K2 pp. 165, 175 and 183) shares the latches of the
+//! printer and control ports (PS, IC15 and IC16). Pin 8 is pulled up by R21. IC37B combines it with the active-low
+//! INT2 of the slots, at level 5 (UM table 14.1). The SR replaces this connector with PORT.
 //!
 //! The sources leave out the following, which is assumed:
 //! - The reset signal has the timing of that of the PC-8001 (see [`super::reset`]), although a gate array makes it from
@@ -81,6 +85,7 @@
 //!
 //! The PC-8001mkIISR has these circuits as well, along with those of [`sr`].
 
+mod general_purpose;
 mod graphics;
 mod kanji_rom;
 pub mod sr;
@@ -90,6 +95,7 @@ use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, Ram
 use crate::cpu::io::Outputs;
 use crate::sound_board::{self, SoundBoard};
 use crate::speaker::Speaker;
+pub use general_purpose::{GeneralPurposeInputs, GeneralPurposeOutputs};
 pub use graphics::Graphics;
 use graphics::PLANE_SIZE;
 use kanji_rom::KanjiRom;
@@ -142,6 +148,7 @@ mod level {
     pub const TIMER: u8 = 3;
     /// That of the YM2203 of a PC-8001mkIISR.
     pub const SOUND: u8 = 4;
+    pub const GENERAL_PURPOSE: u8 = 5;
 }
 
 /// The version of BASIC that the machine starts with, which DIP switch 8 selects (UM appendix 3).
@@ -211,6 +218,7 @@ pub fn monochrome_voltage(color: u8) -> f32 {
 pub(super) struct Mk2 {
     /// The value of port 30, which gives the state of the DIP switches.
     switches: u8,
+    pub general_purpose: GeneralPurposeInputs,
     /// Whether DIP switch 2 is on. The PC-8001mkIISR has another circuit instead.
     pub has_memory_wait: bool,
     /// The contents of the expansion ROM, which are empty without one.
@@ -258,6 +266,7 @@ impl Mk2 {
             // last two bits are inputs of the general-purpose connector, and read as 1 when nothing is connected
             // (K2 pp. 175-177).
             switches: !u8::from(configuration.basic == Basic::N),
+            general_purpose: GeneralPurposeInputs::default(),
             has_memory_wait: configuration.has_memory_wait,
             expansion_rom: Vec::new(),
             lower_ram: vec![0; LOWER_RAM_SIZE],
@@ -463,8 +472,10 @@ impl Mk2 {
 
         let data = match (bus.cpu.port(), &self.sr) {
             _ if !bus.cpu.is_io_read() => None,
-            (port::SWITCHES, _) => Some(self.switches),
-            (address, None) if address & 0xF0 == port::SWITCHES => Some(self.switches),
+            (port::SWITCHES, Some(_)) => Some(self.switches),
+            (address, None) if address & 0xF0 == port::SWITCHES => {
+                Some(self.general_purpose.read(self.switches))
+            }
             (port::LOWER_RAM, _) => {
                 Some(!(self.lower_ram_access & (lower_ram::READ | lower_ram::WRITE)))
             }
@@ -489,7 +500,8 @@ impl Mk2 {
         let levels = u8::from(is_serial_enabled && rxrdy) << level::SERIAL
             | u8::from(self.is_retrace_requesting) << level::VERTICAL_RETRACE
             | u8::from(self.is_timer_requesting) << level::TIMER
-            | u8::from(self.is_sound_requesting) << level::SOUND;
+            | u8::from(self.is_sound_requesting) << level::SOUND
+            | u8::from(!self.general_purpose.uint2) << level::GENERAL_PURPOSE;
         let (vector, int) = self.interrupts.clock_edge(bus, previous, levels);
         if vector == Some(level::VERTICAL_RETRACE << 1) {
             self.is_retrace_requesting = false;

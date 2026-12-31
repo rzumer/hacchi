@@ -54,7 +54,8 @@ pub use expansion::{
 pub use keyboard::Keyboard;
 pub use mk2::sr::{Basic as Mk2SrBasic, Configuration as Mk2SrConfiguration, N80SR_ROM_SIZE};
 pub use mk2::{
-    Basic, Card as Mk2Card, Configuration as Mk2Configuration, KANJI_ROM_SIZE, SLOTS as MK2_SLOTS,
+    Basic, Card as Mk2Card, Configuration as Mk2Configuration, GeneralPurposeInputs,
+    GeneralPurposeOutputs, KANJI_ROM_SIZE, SLOTS as MK2_SLOTS,
 };
 pub use plotter::PlotterPort;
 use plotter::PrinterPortDevice;
@@ -506,6 +507,18 @@ impl Pc8001 {
         board.video.display_elapsed_dots(graphics, &mut board.monitor);
         board.monitor.pen.position = position;
         board.monitor.is_monochrome = monochrome;
+    }
+
+    /// Sets the input levels of the general-purpose connector. Only the PC-8001mkII has it.
+    pub fn set_general_purpose_inputs(&mut self, inputs: GeneralPurposeInputs) {
+        if let Some(mk2) = self.board.mk2.as_mut().filter(|mk2| mk2.sr.is_none()) {
+            mk2.general_purpose = inputs;
+        }
+    }
+
+    /// Returns the output levels of the general-purpose connector, if the machine has one.
+    pub fn general_purpose_outputs(&self) -> Option<GeneralPurposeOutputs> {
+        matches!(self.model, Model::Pc8001Mk2(_)).then(|| self.board.general_purpose_outputs())
     }
 
     /// Presses or releases the reset button.

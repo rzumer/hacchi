@@ -46,6 +46,37 @@ fn run(machine: &mut Pc8001, steps: usize) {
     (0..steps).for_each(|_| machine.step());
 }
 
+/// Save before the next character clock samples LPEN and before the CPU reads the connector.
+#[test]
+fn external_inputs() {
+    use hacchi::pc8001::GeneralPurposeInputs;
+
+    for (model, port, expected) in
+        [(Model::from(MK2), 0x30, 0x7F), (Model::from(MK2SR), 0x0A, 0xF7)]
+    {
+        let mut program = display_program(FORMAT_25_ROWS);
+        let start = program.len() as u16;
+        program.extend([0xDB, port, 0x47, 0xDB, CRTC_COMMAND, HALT]); // IN A,(port); LD B,A; IN A,(51)
+        let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], model);
+        while machine.cpu().registers[hacchi::cpu::register::RegisterPairType::PC] != start {
+            machine.step();
+        }
+        machine.set_light_pen(true);
+        machine
+            .set_general_purpose_inputs(GeneralPurposeInputs { uip2: false, ..Default::default() });
+        machine.set_external_keys(&[(10, 3)]);
+        let state = machine.save_state();
+        let mut other = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], model);
+        other.load_state(&state).unwrap();
+        run_until_halt(&mut other);
+        let [status, input, _] = super::ports::registers(&other);
+        assert_eq!(expected, input);
+        assert_eq!(1, status & 1);
+        run_until_halt(&mut machine);
+        assert!(machine.save_state() == other.save_state());
+    }
+}
+
 /// A machine that restores a state goes on exactly like the one that saved it, whenever the state is taken, including
 /// in the middle of a frame and during the reset that follows the power on.
 #[test]

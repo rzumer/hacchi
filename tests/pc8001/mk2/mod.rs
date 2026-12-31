@@ -27,6 +27,71 @@ fn mk2(program: &[u8]) -> Pc8001 {
     machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], MK2)
 }
 
+#[test]
+fn general_purpose_connector() {
+    use hacchi::pc8001::{GeneralPurposeInputs, GeneralPurposeOutputs};
+
+    for (uip1, uip2, expected) in
+        [(true, true, 0xFF), (true, false, 0x7F), (false, true, 0xBF), (false, false, 0x3F)]
+    {
+        for port in [0x30, 0x31, 0x3F] {
+            let mut machine = mk2(&[0xDB, port, HALT]);
+            machine.set_general_purpose_inputs(GeneralPurposeInputs { uip1, uip2, uint2: true });
+            assert_eq!(expected, run(&mut machine));
+        }
+    }
+
+    let mut machine = mk2(&[out(0x4F, 0x40), out(0x1F, 0x80), out(0x40, 0x80)].concat());
+    for (uop1, uop2, uop3) in [(true, false, false), (true, false, true), (false, true, true)] {
+        machine.step();
+        machine.step();
+        assert_eq!(
+            Some(GeneralPurposeOutputs { uop1, uop2, uop3 }),
+            machine.general_purpose_outputs()
+        );
+    }
+    machine.set_reset_button(true);
+    machine.set_reset_button(false);
+    machine.step();
+    assert_eq!(Some(GeneralPurposeOutputs::default()), machine.general_purpose_outputs());
+
+    for other in [
+        super::machine(&[HALT]),
+        machine_with_configuration(&[HALT], &[0; CHARACTER_ROM_SIZE], sr::MK2SR),
+    ] {
+        assert_eq!(None, other.general_purpose_outputs());
+    }
+}
+
+/// UINT2 shares INT2 at level 5. The three interrupt mask bits of port E6 do not affect it.
+#[test]
+fn general_purpose_interrupt() {
+    use hacchi::pc8001::GeneralPurposeInputs;
+
+    let (program, idle) = interrupt_counter(&[], 0x0A, 0, 0xFF);
+    let mut machine = mk2(&program);
+    for _ in 0..32 {
+        machine.step();
+    }
+    assert_eq!(idle, machine.cpu().registers[RegisterPairType::PC]);
+    assert_eq!(0, machine.peek(0xC100));
+    for expected in [1, 2] {
+        machine.set_general_purpose_inputs(GeneralPurposeInputs {
+            uint2: false,
+            ..Default::default()
+        });
+        // Release the line before the handler re-enables level 5 at port E4.
+        for _ in 0..3 {
+            machine.step();
+        }
+        machine.set_general_purpose_inputs(GeneralPurposeInputs::default());
+        for _ in 0..32 {
+            machine.step();
+        }
+        assert_eq!(expected, machine.peek(0xC100));
+    }
+}
+
 /// Port 31 selects what is at 6000-7FFF: the ROM of the machine, the expansion ROM or RAM. Port E2 lets the RAM be read
 /// and written separately, and has no effect while port 31 allows both.
 #[test]
