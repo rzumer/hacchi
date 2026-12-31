@@ -287,7 +287,7 @@ impl WindowManager {
         // those of the main keys, and ignores some keys, such as KANA.
         if matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_)) {
             let event = event.clone();
-            if self.app.call(move |app| app.keyboard.process_event(&event)) {
+            if self.app.call(move |app| app.keyboard_event(&event)) {
                 // The windows that show the keyboard change even while the machine is paused.
                 self.next_frame = Some(Instant::now());
                 return;

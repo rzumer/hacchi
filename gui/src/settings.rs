@@ -52,6 +52,15 @@ impl fmt::Display for Model {
     }
 }
 
+/// The device connected to PORT on the PC-8001mkIISR.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum PortDevice {
+    #[default]
+    None,
+    Joystick,
+    ExternalKeyboard,
+}
+
 /// The state of the program that is restored at the next launch.
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
@@ -108,6 +117,7 @@ pub struct Settings {
     pub has_keycaps: bool,
     /// The keys of the host that the user has bound to another key of the machine than the default one, or to none.
     pub key_bindings: Vec<(KeyCode, Option<keyboard::Binding>)>,
+    pub external_key_bindings: Vec<(KeyCode, Option<keyboard::Binding>)>,
     /// The buttons of the controllers that the user has bound to another key than the default one, or to none.
     pub button_bindings: Vec<(Button, Option<keyboard::Position>)>,
     /// Whether a diagonal of the controllers presses 1, 3, 7 or 9 of the numeric keypad, rather than two keys.
@@ -163,6 +173,7 @@ impl Default for Settings {
             serial_connections: Default::default(),
             has_keycaps: false,
             key_bindings: Vec::new(),
+            external_key_bindings: Vec::new(),
             button_bindings: Vec::new(),
             is_eight_way: false,
         }
@@ -182,6 +193,7 @@ pub struct Peripherals {
     pub plotter_mode: plotter::Mode,
     /// The address and the mode of the IEEE-488 interface of a PC-8011.
     pub ieee488_switches: Ieee488Switches,
+    pub port: PortDevice,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
     /// Whether a disk unit is connected to the machine or to its expansion unit.
@@ -346,6 +358,7 @@ mod tests {
             key_bindings: vec![(KeyCode::KeyA, Some(((1, 2), true))), (KeyCode::KeyB, None)],
             button_bindings: vec![(Button::DPadUp, Some((8, 1))), (Button::South, None)],
             is_eight_way: true,
+            peripherals: Peripherals { port: PortDevice::ExternalKeyboard, ..Default::default() },
             ..Settings::default()
         };
         settings.save(&path).unwrap();
@@ -358,6 +371,7 @@ mod tests {
         assert_eq!(settings.roms, loaded.roms);
         assert_eq!(settings.button_bindings, loaded.button_bindings);
         assert!(loaded.is_eight_way);
+        assert_eq!(loaded.peripherals.port, PortDevice::ExternalKeyboard);
 
         // Only an attempt to write a read-only file fails.
         let writable = std::fs::metadata(&path).unwrap().permissions();
