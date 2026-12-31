@@ -8,15 +8,15 @@ NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with suppor
 
 | Type | Models |
 |---|---|
-| Computers | PC-8001 with 16 or 32 KB of RAM, and PC-8001mkII and PC-8001mkIISR with an optional kanji ROM, each with an optional expansion ROM |
-| Expansion units of the PC-8001 | PC-8033, PC-8011, PC-8012 and PC-8013, including their PROMs, interrupt controller and real-time interrupt |
+| Computers | PC-8001 with 16 or 32 KB of RAM, PC-8001mkII and PC-8001mkIISR, optional kanji ROM and expansion ROM |
+| Expansion units | PC-8033, PC-8011, PC-8012 and PC-8013, including their PROMs, interrupt controller and real-time interrupt |
 | Memory | PC-8006 memory packs, and PC-8012-02 and PC-8801-02 RAM cards (up to 608 KB) |
 | Disk units | PC-8031, PC-8031-1V, PC-8031-1W, PC-8031-2W and PC-80S31, with up to 4 drives |
 | Printers | PC-8023 and PC-8023A-C, connected to the computer or to the disk unit |
 | Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |
 | Character generator | HAL Laboratory PCG-8100, with 1 or 3 voices, and PCG-8200 |
 | Sound boards | HAL Laboratory GSX-8800, and PC-8801-10 with its MIDI interface |
-| Joystick | Digital joystick for the PORT connector of the PC-8001mkIISR, controlled with a game controller |
+| External input | Joystick interface and external PC-8801 series keyboard for the PORT connector of the PC-8001mkIISR |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
 Disks are read from D88, HFE, IMD and SCP (flux) images, and tapes from T88, CSW and CMT images and WAV recordings. They are saved as SCP and CSW images, and can be exported as D88 and T88 images.
@@ -27,7 +27,7 @@ The serial ports of the PC-8011 and the computer's own serial connector can be c
 
 The Z80 CPU core aims for perfect accuracy and precise timing. It was written almost entirely between 2022 and 2024. It is edge-stepped and passes all known Z80 CPU test suites. Behavioral quirks are thoroughly researched and noted in code comments. It uses [DeZ80](https://github.com/rzumer/dez80) for instruction decoding and supports multiple model variants.
 
-WAIT states and the bus cycles that the display takes through DMA result from the signals of the chips, rather than from estimated delays. The resulting speed is tested against published measurements of the real machine, such as the "nearly 30%" gained by turning the display off (*PC-Techknow 8000*, 1982). The disk unit runs its original firmware on a second emulated CPU, and the monitor has its own oscillators, so that programs that disturb the synchronization distort the picture as they do on a CRT.
+WAIT states and the bus cycles that the display takes through DMA result from the signals of the chips, rather than from estimated delays. The resulting speed is tested against published measurements of the real machine. The disk unit runs its original firmware on a second emulated CPU, and the monitor has its own oscillators, so that programs that disturb the synchronization distort the picture as they do on a CRT.
 
 The implementation follows schematics, data sheets, NEC's manuals and publications of the time, which are cited in code comments. Wherever there is doubt, they are cross-checked against other reliable sources, and any assumption that remains necessary is noted in the comments.
 
@@ -68,7 +68,7 @@ The `gui` directory has a graphical interface for the emulator. To run it from t
 cargo run --release -p hacchi-gui
 ```
 
-It needs images of the ROMs of the machine, N-BASIC (24 KB, or its three chips of 8 KB) and the character generator (2 KB), which can be dropped on the window or imported in the settings. The PC-8001mkII needs its own ROM (32 KB) instead of N-BASIC, which holds both N80-BASIC and N-BASIC. The PC-8001mkIISR needs its own version of this ROM, the ROM of N80SR-BASIC (40 KB), and its character generator (4 KB). Disks also need the firmware of the disk unit (2 KB). There can be several versions of each ROM, such as those of N-BASIC and that of the PC-8001BE, and the settings have a list to choose one for each model and disk unit.
+It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character generator (2 KB), which can be dropped on the window or imported in the settings. The PC-8001mkII needs its own ROM (32 KB) with N80-BASIC, and the PC-8001mkIISR needs the ROM of N80SR-BASIC (40 KB) and its own character generator (4 KB). Disk units also need their own firmware (2 KB). There can be several versions of each ROM, so it is possible to swap between PC-8001 and PC-8001BE firmware, for example.
 
 Imported files are copied to a library, next to the settings (`%APPDATA%\Hacchi` on Windows). It has the ROM images in the `ROMs` folder, disks as compressed SCP images (`.scp.gz`) in `Disks`, and tapes as CSW images in `Tapes`. Disks and tapes that are dropped on the window are imported and inserted, and the Library window of the Machine menu manages them. The original files are never changed.
 
@@ -109,7 +109,7 @@ So far, the following standard Z80 test suites are included as integration tests
 
 Each set of suites above is implemented as a single unit, with the most exhaustive tests running first, and less exhaustive tests running on failure to help narrow errors down more precisely.
 
-The [SingleStepTests](https://github.com/SingleStepTests/z80) suite is also supported. It tests the full state of the CPU and memory before and after each instruction, with 1000 test cases per opcode. As it is over 1 GB in size, it is included as a submodule, which must be initialized with `git submodule update --init` to run it.
+The [SingleStepTests](https://github.com/SingleStepTests/z80) suite is also supported. It tests the full state of the CPU and memory before and after each instruction, with 1000 test cases per opcode. As it is over 1 GB in size, it is included as a submodule, which must be initialized with `git submodule update --init`.
 
 Each group can be run via `cargo test --release --test <group> -- --ignored`, where `<group>` is `exerciser` (ZEXDOC and ZEXALL), `zexall2`, `z80test`, `zx_spectrum_next_tests`, `woody`, or `single_step`. The other ignored tests need images of ROMs and disks, whose paths are taken from environment variables.
 
