@@ -6,7 +6,7 @@ use crate::emulator::{Emulator, Medium, DISK_UNIT_MISSING, SNAPSHOT_EXTENSION, S
 use crate::expansion::{ExpansionUnit, Mk2Slot, RamCardChoice};
 use crate::files;
 use crate::graphics;
-use crate::keyboard::{HostKeyboard, Input};
+use crate::keyboard::{Input, InputHandler, Keyboard, Model as KeyboardModel};
 use crate::keycaps::Keycaps;
 use crate::library::{self, Conversion, Item, Kind as ItemKind, Library};
 use crate::library_window::{self, Action, LibraryWindow};
@@ -17,7 +17,7 @@ use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
 use crate::roms::{self, Kind, Owner};
 use crate::serial::{self, SerialPort};
-use crate::settings::{self, Settings, SettingsDraft};
+use crate::settings::{self, PortDevice, Settings, SettingsDraft};
 use egui::collapsing_header::CollapsingState;
 use egui::epaint::{ImageDelta, TextureAtlas};
 use egui::{
@@ -83,6 +83,7 @@ pub enum SecondaryWindow {
     Settings,
     Library,
     KeyboardLayout,
+    ExternalKeyboard,
     Printer(PrinterPort),
     Plotter,
     CassetteRecorder,
@@ -96,6 +97,7 @@ impl SecondaryWindow {
             Self::Settings => "Settings",
             Self::Library => "Library",
             Self::KeyboardLayout => "Keyboard layout",
+            Self::ExternalKeyboard => "PC-8801 keyboard",
             Self::Printer(PrinterPort::Machine) => "Printer",
             Self::Printer(PrinterPort::DiskUnit) => "Disk unit printer",
             Self::Plotter => "Plotter",
@@ -114,6 +116,7 @@ impl SecondaryWindow {
     fn is_available(self, emulator: &mut Emulator) -> bool {
         match self {
             Self::Settings | Self::Library | Self::KeyboardLayout => true,
+            Self::ExternalKeyboard => emulator.has_external_keyboard(),
             Self::Printer(port) => emulator.has_printer(port),
             Self::Plotter => emulator.plotter().is_some(),
             Self::CassetteRecorder => emulator.peripherals.has_cassette,
@@ -255,7 +258,10 @@ struct Printout {
 /// The emulator, and the state of its interface.
 pub struct App {
     pub emulator: Emulator,
-    pub keyboard: HostKeyboard,
+    input: InputHandler,
+    keyboard: Keyboard,
+    /// The external keyboard keeps its bindings and lock positions even while disconnected.
+    external_keyboard: Keyboard,
     controllers: Controllers,
     /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
     printouts: [Printout; 2],
@@ -291,6 +297,8 @@ pub struct App {
     keycaps: Keycaps,
     /// The keyboard of [`SecondaryWindow::KeyboardLayout`].
     layout_keycaps: Keycaps,
+    /// The keyboard of [`SecondaryWindow::ExternalKeyboard`].
+    external_keycaps: Keycaps,
     /// A layout that waits for the window to take its new size, so that the picture does not move in between. It comes
     /// with the size of the window when it was asked for, and the number of frames since.
     pending_layout: Option<(Layout, Option<Vec2>, u8)>,
@@ -310,7 +318,9 @@ impl App {
         crate::keycaps::load_badge_fonts(ctx);
         let mut app = Self {
             emulator: Emulator::new(&settings, library, audio),
-            keyboard: HostKeyboard::default(),
+            input: InputHandler::default(),
+            keyboard: Keyboard::default(),
+            external_keyboard: Keyboard::new(KeyboardModel::Pc8801),
             controllers: Controllers::default(),
             printouts: Default::default(),
             plotter_window: Default::default(),
@@ -337,9 +347,12 @@ impl App {
             midi_devices: Default::default(),
             keycaps: Keycaps::new(),
             layout_keycaps: Keycaps::new(),
+            external_keycaps: Keycaps::new(),
             pending_layout: None,
         };
         app.keyboard.set_bindings(settings.key_bindings);
+        app.external_keyboard.set_bindings(settings.external_key_bindings);
+        app.external_keycaps.set_model(KeyboardModel::Pc8801);
         app.controllers.bindings = settings.button_bindings.into_iter().collect();
         app.controllers.is_eight_way = settings.is_eight_way;
         app.open_files(files, None);
@@ -600,15 +613,27 @@ impl App {
         );
     }
 
+    fn release_inputs(&mut self) {
+        self.controllers.pressed.clear();
+        self.keyboard.release();
+        self.external_keyboard.release();
+        self.keycaps.release();
+        self.external_keycaps.release();
+    }
+
     /// Gives the model of the machine and its characters to the pictures of its keyboard.
     fn update_keycaps(&mut self) {
-        let model = self.emulator.model;
-        self.keyboard.has_tab = model != settings::Model::Pc8001;
-        self.keycaps.set_model(model);
-        self.layout_keycaps.set_model(model);
+        let model = KeyboardModel::from(self.emulator.model);
+        if self.keyboard.model != model {
+            self.release_inputs();
+            self.keyboard.model = model;
+            self.keycaps.set_model(model);
+            self.update_keyboard_layout();
+        }
         if let Some(characters) = self.emulator.characters() {
             self.keycaps.set_characters(characters);
             self.layout_keycaps.set_characters(characters);
+            self.external_keycaps.set_characters(characters);
         }
     }
 
@@ -618,6 +643,9 @@ impl App {
             ctx.send_viewport_cmd_to(window.id(), ViewportCommand::Focus);
         } else {
             self.requested_window = Some(window);
+            if window == SecondaryWindow::KeyboardLayout {
+                self.update_keyboard_layout();
+            }
             if window == SecondaryWindow::Settings {
                 self.settings_draft = Some(self.emulator.settings_draft());
                 self.midi_devices = midi::Devices::list();
@@ -634,8 +662,9 @@ impl App {
         self.open_windows.remove(&window);
         match window {
             SecondaryWindow::Settings => self.settings_draft = None,
+            SecondaryWindow::ExternalKeyboard => self.external_keycaps.release(),
             SecondaryWindow::KeyboardLayout => {
-                self.keyboard.set_capturing(false);
+                self.input.set_capturing(false);
                 self.layout_keycaps.deselect();
             }
             SecondaryWindow::Library => self.library_window = Default::default(),
@@ -648,6 +677,7 @@ impl App {
     pub fn window_size(&mut self, window: SecondaryWindow) -> (Vec2, Vec2) {
         let (size, min_size) = match window {
             SecondaryWindow::Settings => (vec2(560.0, 560.0), vec2(400.0, 160.0)),
+            SecondaryWindow::ExternalKeyboard => (vec2(900.0, 357.0), vec2(450.0, 184.0)),
             SecondaryWindow::KeyboardLayout => (vec2(900.0, 420.0), vec2(600.0, 320.0)),
             // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
             SecondaryWindow::Printer(_) => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
@@ -685,11 +715,23 @@ impl App {
             || self.imports.iter().any(|import| import.destination.is_some())
     }
 
+    pub fn keyboard_event(&mut self, event: &winit::event::WindowEvent) -> bool {
+        let keyboard = if self.emulator.has_external_keyboard() {
+            &mut self.external_keyboard
+        } else {
+            &mut self.keyboard
+        };
+        self.input.process_event(event, keyboard)
+    }
+
     /// Presses or releases a button of the controllers. The interface keeps the next one that is pressed while the user
     /// chooses what to bind to a key.
     pub fn set_button(&mut self, button: Button, is_pressed: bool) {
-        if is_pressed && self.keyboard.is_capturing {
-            self.keyboard.capture(Input::Button(button), true);
+        if self.emulator.port_device() != PortDevice::Joystick {
+            return;
+        }
+        if is_pressed && self.input.is_capturing {
+            self.input.capture(Input::Button(button), true);
         } else if is_pressed {
             self.controllers.pressed.insert(button);
         } else {
@@ -703,17 +745,31 @@ impl App {
             self.emulator.pause();
             return;
         }
-        let mut keys = self.keyboard.next_positions();
-        keys.extend(self.keycaps.pressed());
+        self.emulator.update_power();
+        if !self.emulator.is_powered() {
+            return;
+        }
         // The controllers are connected to the machine along with the keyboard. Without the focus, Windows reports some
         // of them as pushed to the top left.
-        if !self.keyboard.is_connected {
+        if !self.input.is_connected {
             self.controllers.pressed.clear();
         }
-        if let Some(machine) = &mut self.emulator.machine {
-            machine.pc8001.set_joystick(&self.controllers.positions());
+        let port = self.emulator.port_device();
+        let Some(machine) = &mut self.emulator.machine else { return };
+        let mut keys = self.keyboard.positions();
+        keys.extend(self.keycaps.pressed());
+        machine.pc8001.keyboard().set_keys(&keys);
+        match port {
+            PortDevice::None => machine.pc8001.disconnect_port(),
+            PortDevice::Joystick => machine.pc8001.set_joystick(&self.controllers.positions()),
+            PortDevice::ExternalKeyboard => {
+                let mut keys = self.external_keyboard.positions();
+                keys.extend(self.external_keycaps.pressed());
+                machine.pc8001.set_external_keys(&keys);
+            }
         }
-        let is_updated = self.emulator.run(&keys);
+
+        let is_updated = self.emulator.run();
         if is_updated.is_some() {
             self.update_printouts();
             if let Some(plotter) = self.emulator.plotter() {
@@ -931,11 +987,21 @@ impl App {
             });
 
             ui.menu_button("Keyboard", |ui| {
-                ui.checkbox(&mut self.keyboard.is_kana_locked, "KANA");
+                let external = self.emulator.has_external_keyboard();
+                let keyboard =
+                    if external { &mut self.external_keyboard } else { &mut self.keyboard };
+                ui.checkbox(&mut keyboard.is_kana_locked, "KANA");
                 ui.add_enabled_ui(self.emulator.machine.is_some(), |ui| {
                     let mut layout = self.next_layout();
                     if ui.checkbox(&mut layout.has_keycaps, "Show the keyboard").changed() {
                         self.set_layout(ui.ctx(), layout);
+                    }
+                    if external {
+                        self.show_window_button(
+                            ui,
+                            "Show PC-8801 keyboard…",
+                            SecondaryWindow::ExternalKeyboard,
+                        );
                     }
                     if ui.button("Layout…").clicked() {
                         self.open_window(ui.ctx(), SecondaryWindow::KeyboardLayout);
@@ -1085,6 +1151,9 @@ impl App {
     /// Shows the contents of a secondary window.
     pub fn show_window(&mut self, ui: &mut Ui, window: SecondaryWindow) {
         self.run_in(Some(window), |app| app.show_contents(ui, window));
+        if ui.ctx().viewport_id() == window.id() {
+            self.update_keyboard_focus(ui, Some(window));
+        }
         if let Some(dialog) = self.file_dialog.as_mut().filter(|dialog| dialog.request.is_some()) {
             dialog.window = Some(window);
         }
@@ -1099,6 +1168,9 @@ impl App {
             SecondaryWindow::Settings => self.show_settings(ui),
             SecondaryWindow::Library => self.show_library(ui),
             SecondaryWindow::KeyboardLayout => self.show_layout(ui),
+            SecondaryWindow::ExternalKeyboard => {
+                self.external_keycaps.show(ui, &mut self.external_keyboard, false)
+            }
             SecondaryWindow::Printer(port) => self.show_printer(ui, port),
             SecondaryWindow::Plotter => self.show_plotter(ui),
             SecondaryWindow::CassetteRecorder => self.show_cassette_recorder(ui),
@@ -1159,6 +1231,18 @@ impl App {
                 pcg::show_setting(ui, &mut draft);
             }
             let peripherals = &mut draft.peripherals;
+            if draft.model == settings::Model::Pc8001Mk2Sr {
+                ui.horizontal(|ui| {
+                    let label = ui.label("PORT connector");
+                    let devices = [
+                        (PortDevice::None, "None"),
+                        (PortDevice::Joystick, "Joystick interface"),
+                        (PortDevice::ExternalKeyboard, "PC-8801 keyboard"),
+                    ];
+                    show_choice(ui, "PORT connector", &mut peripherals.port, &devices)
+                        .labelled_by(label.id);
+                });
+            }
             ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
             ui.horizontal(|ui| {
                 if has_disk_port {
@@ -1303,7 +1387,14 @@ impl App {
     /// Applies the settings that the user has accepted.
     fn apply_settings(&mut self, ctx: &Context) {
         let Some(draft) = &self.settings_draft else { return };
+        let previous = self.emulator.port_device();
         self.emulator.apply_settings(draft);
+        if self.keyboard.model == KeyboardModel::from(self.emulator.model)
+            && previous != self.emulator.port_device()
+        {
+            self.release_inputs();
+            self.update_keyboard_layout();
+        }
         self.close_window(SecondaryWindow::Settings);
         self.update_keycaps();
         // The disk unit may have more drives than before.
@@ -1312,27 +1403,58 @@ impl App {
         ctx.send_viewport_cmd_to(window.id(), ViewportCommand::MinInnerSize(min_size));
     }
 
+    fn update_keyboard_layout(&mut self) {
+        self.input.set_capturing(false);
+        let model = if self.emulator.has_external_keyboard() {
+            self.external_keyboard.model
+        } else {
+            self.keyboard.model
+        };
+        self.layout_keycaps.set_model(model);
+    }
+
     /// Shows a keyboard to choose a key from, the keys of the host that stand for it, the option for the diagonals of a
     /// joystick, and a button to undo all changes.
     fn show_layout(&mut self, ui: &mut Ui) {
+        let port = self.emulator.port_device();
+        if port == PortDevice::ExternalKeyboard {
+            egui::Panel::top("keyboard choice").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let mut model = self.layout_keycaps.model();
+                    ui.selectable_value(&mut model, self.keyboard.model, "Built-in");
+                    ui.selectable_value(&mut model, self.external_keyboard.model, "PC-8801");
+                    if model != self.layout_keycaps.model() {
+                        self.input.set_capturing(false);
+                        self.layout_keycaps.set_model(model);
+                    }
+                });
+            });
+        }
+        let keyboard = if self.layout_keycaps.model() == KeyboardModel::Pc8801 {
+            &mut self.external_keyboard
+        } else {
+            &mut self.keyboard
+        };
         egui::Panel::bottom("bindings").exact_size(116.0).show(ui, |ui| {
             ui.add_space(8.0);
-            self.layout_keycaps.show_bindings(ui, &mut self.keyboard, &mut self.controllers);
+            let controllers = (port == PortDevice::Joystick).then_some(&mut self.controllers);
+            self.layout_keycaps.show_bindings(ui, &mut self.input, keyboard, controllers);
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
                 ui.add_space(8.0);
-                // The row starts from the right.
                 ui.horizontal(|ui| {
                     if ui.button("Reset to defaults").clicked() {
-                        self.keyboard.set_bindings([]);
-                        self.controllers = Controllers::default();
+                        keyboard.set_bindings([]);
+                        if port == PortDevice::Joystick {
+                            self.controllers = Controllers::default();
+                        }
                     }
-                    if self.emulator.model == settings::Model::Pc8001Mk2Sr {
+                    if port == PortDevice::Joystick {
                         ui.checkbox(&mut self.controllers.is_eight_way, "8-way joystick");
                     }
                 });
             });
         });
-        self.layout_keycaps.show(ui, &mut self.keyboard, true);
+        self.layout_keycaps.show(ui, keyboard, true);
     }
 
     /// Shows what a printer has printed, which can be saved or torn off.
@@ -1744,7 +1866,7 @@ impl App {
         let Some(import) = self.imports.front().filter(|import| import.has_question()) else {
             return;
         };
-        self.keyboard.set_capturing(false);
+        self.input.set_capturing(false);
         let known = import.items.iter().filter(|(_, conversion)| conversion.is_some());
         let labels: Vec<_> = known.map(|(item, _)| item.label.as_str()).collect();
         let text = format!("The library has other items with these names:\n{}", labels.join("\n"));
@@ -1787,7 +1909,7 @@ impl App {
             return;
         }
         // The dialog receives the keys, such as CTRL+C to copy its text, even if the user was choosing one to bind.
-        self.keyboard.set_capturing(false);
+        self.input.set_capturing(false);
         // The same error can occur again while it is shown, such as when a disk cannot be saved.
         let mut seen = BTreeSet::new();
         errors.retain(|error| seen.insert(error.clone()));
@@ -1861,14 +1983,22 @@ impl App {
             },
         );
 
-        // The machine has the keyboard while this window has the focus, unless a menu, a dialog or an error is open.
+        self.update_keyboard_focus(ui, None);
+    }
+
+    fn update_keyboard_focus(&mut self, ui: &Ui, window: Option<SecondaryWindow>) {
+        // Focus loss releases the keys in InputHandler. A redraw of an inactive window must not
+        // disconnect the keyboard of the focused one.
+        if !ui.input(|input| input.focused) {
+            return;
+        }
         let has_errors =
-            !self.emulator.errors.is_empty() && self.shows_dialogs_of(self.error_window, None);
-        let is_interface_active = self.has_dialog()
-            || has_errors
-            || ui.ctx().any_popup_open()
-            || !ui.input(|input| input.focused);
-        self.keyboard.is_connected = self.emulator.machine.is_some() && !is_interface_active;
+            !self.emulator.errors.is_empty() && self.shows_dialogs_of(self.error_window, window);
+        self.input.is_connected = matches!(window, None | Some(SecondaryWindow::ExternalKeyboard))
+            && self.emulator.machine.is_some()
+            && !self.has_dialog()
+            && !has_errors
+            && !ui.ctx().any_popup_open();
     }
 
     /// Returns the settings to be saved, except those of the main window.
@@ -1880,6 +2010,7 @@ impl App {
             monitor: self.crt.monitor,
             has_keycaps: self.layout.has_keycaps,
             key_bindings: self.keyboard.bindings(),
+            external_key_bindings: self.external_keyboard.bindings(),
             button_bindings: self.controllers.changed_bindings(),
             is_eight_way: self.controllers.is_eight_way,
             ..self.emulator.settings()
@@ -2671,13 +2802,13 @@ mod tests {
 
         let key = (0.45 * size).to_pos2();
         draw(&mut app, &drag(key, key));
-        assert!(app.keyboard.is_capturing);
+        assert!(app.input.is_capturing);
 
         let error = "Disk 1 is missing.";
         app.open_windows.insert(layout);
         app.run_in(Some(layout), |app| app.emulator.errors.push(error.to_string()));
         let output = draw(&mut app, &[Event::Copy, Event::Copy, Event::Copy]);
-        assert!(!app.keyboard.is_capturing);
+        assert!(!app.input.is_capturing);
         let text = output.shapes.iter().find_map(|shape| match &shape.shape {
             Shape::Text(text) if text.galley.text() == error => Some(text.visual_bounding_rect()),
             _ => None,
@@ -2701,7 +2832,8 @@ mod tests {
     fn choose_in(window: &mut Harness<App>, label: &str, value: &str) {
         window.get_by_role_and_label(Role::ComboBox, label).click();
         window.run_steps(5);
-        click(window, value);
+        window.get_by_role_and_label(Role::Button, value).click();
+        window.run_steps(5);
     }
 
     /// The model and the country of the printer are chosen in the settings, and a printer of another configuration
@@ -2990,7 +3122,7 @@ mod tests {
         let labels = ["N-BASIC ROM", "32 KB", "PC-8033", "PCG-8100"];
         assert!(labels.iter().all(|label| window.query_by_label(label).is_some()));
         assert!(window.query_by_label("PCG-8200").is_none());
-        assert!(!window.state().keyboard.has_tab);
+        assert_eq!(window.state().keyboard.model, KeyboardModel::Pc8001);
 
         click(&mut window, "PC-8001mkII");
         assert!(labels.iter().all(|label| window.query_by_label(label).is_none()));
@@ -3043,7 +3175,7 @@ mod tests {
         };
         assert_eq!(expected, draft(&window).pc8001mk2sr);
         click(&mut window, "OK");
-        assert!(window.state().keyboard.has_tab);
+        assert_eq!(window.state().keyboard.model, KeyboardModel::Pc8001Mk2Sr);
         window.get_by_label("Missing ROM images");
     }
 
@@ -3177,12 +3309,32 @@ mod tests {
     fn keyboard_focus() {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.run_steps(5);
-        assert!(window.state().keyboard.is_connected);
+        assert!(window.state().input.is_connected);
         click(&mut window, "Machine");
-        assert!(!window.state().keyboard.is_connected);
+        assert!(!window.state().input.is_connected);
         window.key_press(Key::Escape);
         window.run_steps(5);
-        assert!(window.state().keyboard.is_connected);
+        assert!(window.state().input.is_connected);
+    }
+
+    #[test]
+    fn external_keyboard_focus() {
+        let mut window = mk2sr_window(&[0x76]);
+        connect_port(&mut window, "PC-8801 keyboard");
+        let app = window.state_mut();
+        let context = Context::default();
+        for (kind, focused, connected) in [
+            (Some(SecondaryWindow::Settings), true, false),
+            (Some(SecondaryWindow::ExternalKeyboard), true, true),
+            (None, false, true),
+            (Some(SecondaryWindow::KeyboardLayout), true, false),
+            (Some(SecondaryWindow::ExternalKeyboard), false, false),
+            (None, true, true),
+        ] {
+            let input = egui::RawInput { focused, ..Default::default() };
+            context.run_ui(input, |ui| app.update_keyboard_focus(ui, kind)).textures_delta.clear();
+            assert_eq!(app.input.is_connected, connected);
+        }
     }
 
     /// A modifier that was left down on the drawn keyboard is released once this keyboard is hidden.
@@ -3227,11 +3379,145 @@ mod tests {
         for (is_pressed, expected) in [(true, 0xBF), (false, 0xFF)] {
             window.state_mut().keyboard.set_key(KeyCode::ShiftLeft, is_pressed);
             click(&mut window, "Machine");
-            assert!(!window.state().keyboard.is_connected);
+            assert!(!window.state().input.is_connected);
             click(&mut window, "Reset");
             window.run_steps(5);
             assert_eq!(expected, row(&window));
         }
+    }
+
+    fn connect_port(window: &mut Harness<App>, device: &str) {
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        window.run_steps(5);
+        choose_in(window, "PORT connector", device);
+        click(window, "OK");
+    }
+
+    /// The first IN after power-on must see the whole chord, even if BASIC would scan its keys separately.
+    #[test]
+    fn shifted_binding_at_power_on() {
+        let mut window = mk2sr_window(&[0xDB, 8, 0x32, 0, 0xC0, 0x76]);
+        window.run_steps(5);
+        window.state_mut().keyboard.set_key(KeyCode::ArrowDown, true);
+        window.state_mut().emulator.power_off();
+        std::thread::sleep(std::time::Duration::from_millis(310));
+        window.run_steps(2);
+        let machine = window.state().emulator.machine.as_ref().unwrap();
+        assert_eq!(0xBD, machine.pc8001.peek(0xC000)); // SHIFT and the up arrow
+    }
+
+    #[test]
+    fn external_shift_at_power_on() {
+        let mut window = mk2sr_window(&[0xDB, 8, 0x32, 0, 0xC0, 0x76]);
+        window.state_mut().emulator.is_turbo = true;
+        window.run_steps(5);
+        connect_port(&mut window, "PC-8801 keyboard");
+        window.state_mut().external_keyboard.set_key(KeyCode::ShiftLeft, true);
+        window.state_mut().emulator.power_off();
+        std::thread::sleep(std::time::Duration::from_millis(310));
+        window.run_steps(2);
+        let machine = window.state().emulator.machine.as_ref().unwrap();
+        assert_eq!(0xBF, machine.pc8001.peek(0xC000));
+    }
+
+    #[test]
+    fn switching_keyboards_releases_held_keys() {
+        let mut window = mk2sr_window(&[0x76]);
+        window.run_steps(5);
+        let app = window.state_mut();
+        assert_eq!(app.emulator.port_device(), PortDevice::None);
+        app.keyboard.set_key(KeyCode::ArrowLeft, true);
+        app.keyboard.set_key(KeyCode::CapsLock, true);
+        connect_port(&mut window, "PC-8801 keyboard");
+        assert_eq!(window.state().emulator.port_device(), PortDevice::ExternalKeyboard);
+        assert_eq!(window.state().keyboard.positions(), [hacchi::pc8001::Keyboard::KANA]);
+        assert!(window.state().external_keyboard.positions().is_empty());
+    }
+
+    #[test]
+    fn kana_menu_follows_the_host_keyboard() {
+        let mut window = mk2sr_window(&[0x76]);
+        window.run_steps(5);
+        for external in [false, true] {
+            if external {
+                connect_port(&mut window, "PC-8801 keyboard");
+            }
+            click(&mut window, "Keyboard");
+            click(&mut window, "KANA");
+            window.key_press(Key::Escape);
+            window.run_steps(5);
+            assert!(window.state().keyboard.is_kana_locked);
+            assert_eq!(window.state().external_keyboard.is_kana_locked, external);
+        }
+    }
+
+    #[test]
+    fn external_keyboard_windows() {
+        let mut window = mk2sr_window(&[0x76]);
+        let layout = SecondaryWindow::KeyboardLayout;
+        window.state_mut().open_window(&Context::default(), layout);
+        window.run_steps(5);
+        assert!(window.query_by_label("HELP").is_none());
+        assert!(window.query_by_label("PC-8801").is_none());
+        connect_port(&mut window, "PC-8801 keyboard");
+        click(&mut window, "HELP");
+        window.state_mut().input.capture(Input::Key(KeyCode::F13), true);
+        window.run_steps(3);
+        assert_eq!(window.state().external_keyboard.position(KeyCode::F13), Some(((10, 3), false)));
+        click(&mut window, "Built-in");
+        assert_eq!(window.state().keyboard.position(KeyCode::F13), None);
+        assert!(!window.state().input.is_capturing);
+        window.state_mut().close_window(layout);
+        click(&mut window, "Keyboard");
+        click(&mut window, "Show PC-8801 keyboard…");
+        click(&mut window, "CAPS");
+        assert!(window.state().external_keyboard.is_caps_locked);
+        assert!(window.state().keyboard.positions().is_empty());
+        connect_port(&mut window, "None");
+        assert!(!window.state().open_windows.contains(&SecondaryWindow::ExternalKeyboard));
+        assert!(!window.state_mut().settings().external_key_bindings.is_empty());
+        connect_port(&mut window, "PC-8801 keyboard");
+        assert!(window.state().external_keyboard.is_caps_locked);
+        assert_eq!(window.state().external_keyboard.position(KeyCode::F13), Some(((10, 3), false)));
+    }
+
+    #[test]
+    fn external_keyboard() {
+        #[rustfmt::skip]
+        let mut window = mk2sr_window(&[
+            0xDB, 0x0A, 0x32, 0x00, 0xC0, // IN A, (0A); LD (0xC000), A
+            0xDB, 0x0B, 0x32, 0x01, 0xC0, // IN A, (0B); LD (0xC001), A
+            0x18, 0xF4,                   // JR -12
+        ]);
+        window.state_mut().emulator.is_turbo = true;
+        window.run_steps(5);
+        connect_port(&mut window, "PC-8801 keyboard");
+        let settings = window.state_mut().settings();
+        assert_eq!(settings.peripherals.port, PortDevice::ExternalKeyboard);
+        let app = App::new(
+            &Context::default(),
+            None,
+            settings,
+            Library::new("".into()),
+            None,
+            Vec::new(),
+        );
+        assert_eq!(app.emulator.port_device(), PortDevice::ExternalKeyboard);
+        let read = |window: &mut Harness<App>, down| {
+            for key in [KeyCode::Tab, KeyCode::ArrowLeft, KeyCode::PageUp] {
+                window.state_mut().external_keyboard.set_key(key, down);
+            }
+            window.run_steps(2);
+            let machine = window.state().emulator.machine.as_ref().unwrap();
+            [0xC000, 0xC001].map(|address| machine.pc8001.peek(address))
+        };
+        // TAB, left and ROLL UP also make the ROLL UP row see column 2.
+        assert_eq!([0xFA, 0xFA], read(&mut window, true));
+        assert_eq!([0xFF; 2], read(&mut window, false));
+        window.state_mut().external_keyboard.is_caps_locked = true;
+        assert_eq!([0x7F, 0xFF], read(&mut window, false));
+        connect_port(&mut window, "None");
+        assert_eq!([0xFF; 2], read(&mut window, false));
     }
 
     /// The buttons of the controllers press keys while the machine has the keyboard.
@@ -3251,6 +3537,8 @@ mod tests {
             [0xC000, 0xC009].map(|address| machine.pc8001.peek(address))
         };
         window.run_steps(5);
+        assert_eq!([0xFF; 2], press(&mut window, Button::DPadRight, true));
+        connect_port(&mut window, "Joystick interface");
         assert_eq!([0xBF, 0xFF], press(&mut window, Button::DPadRight, true));
         assert_eq!([0xBF, 0xBF], press(&mut window, Button::South, true));
         assert_eq!([0xFF, 0xBF], press(&mut window, Button::DPadRight, false));
@@ -3260,13 +3548,16 @@ mod tests {
         assert_eq!([0xFF; 2], press(&mut window, Button::DPadRight, true));
         window.key_press(Key::Escape);
         window.run_steps(5);
-        assert!(window.state().keyboard.is_connected);
+        assert!(window.state().input.is_connected);
         assert_eq!([0xFF; 2], press(&mut window, Button::DPadRight, false));
 
         // A button can be released while the user chooses what to bind to a key.
         assert_eq!([0xFF, 0xBF], press(&mut window, Button::South, true));
-        window.state_mut().keyboard.set_capturing(true);
+        window.state_mut().input.set_capturing(true);
         assert_eq!([0xFF; 2], press(&mut window, Button::South, false));
+        window.state_mut().input.set_capturing(false);
+        connect_port(&mut window, "PC-8801 keyboard");
+        assert_eq!([0xFF; 2], press(&mut window, Button::South, true));
     }
 
     /// The lamp N80SR-BASIC is lit while the machine is powered on in N80SR mode.
@@ -3433,6 +3724,7 @@ mod tests {
             window.run_steps(5);
         };
         let mut windows = [window(&[Kind::NBasic, Kind::Characters]), mk2sr_window(&[0x76])]; // HALT
+        connect_port(&mut windows[1], "Joystick interface");
         for window in &mut windows {
             window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
             window.run_steps(5);
@@ -3468,6 +3760,7 @@ mod tests {
     #[test]
     fn eight_way_joystick() {
         let mut window = mk2sr_window(&[0x76]); // HALT
+        connect_port(&mut window, "Joystick interface");
         window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
         window.run_steps(5);
         click(&mut window, "8-way joystick");
@@ -3487,6 +3780,7 @@ mod tests {
 
         for model in [settings::Model::Pc8001, settings::Model::Pc8001Mk2] {
             window.state_mut().emulator.model = model;
+            window.state_mut().update_keycaps();
             window.run_steps(1);
             assert!(window.query_by_label("8-way joystick").is_none());
         }
@@ -3700,11 +3994,11 @@ mod tests {
             };
             let start = cycles(&window);
             window.run_steps(5);
-            assert!(start == cycles(&window) && !window.state().keyboard.is_connected);
+            assert!(start == cycles(&window) && !window.state().input.is_connected);
             click(&mut window, answer);
             window.get_by_label_contains("invalid.d88 cannot be used: ");
             click(&mut window, "Close");
-            assert!(start < cycles(&window) && window.state().keyboard.is_connected);
+            assert!(start < cycles(&window) && window.state().input.is_connected);
             assert_eq!(name, tape_name(&window));
         }
         assert_eq!(["tape", "tape (2)"], *labels(&window, ItemKind::Tape));

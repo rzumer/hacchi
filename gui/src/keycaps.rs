@@ -1,4 +1,4 @@
-//! A picture of the keyboard of the PC-8001, of the PC-8001mkII or of the PC-8001mkIISR, whose keys can be clicked.
+//! Clickable keyboards of the PC-8001 family and the PC-8801.
 //!
 //! The position of the keys and their legends follow the key layout chart of パソコンPCシリーズ 8001・6001 ハンドブック
 //! (朝日ソノラマ, 1982, pp. 6-7), and a photograph of a PC-8001 (Wikimedia Commons, "PC-8001 keyboard.jpg"), which also
@@ -20,8 +20,8 @@
 //! legends while GRPH is down.
 
 use crate::controllers::Controllers;
-use crate::keyboard::{Binding, HostKeyboard, Input, Position};
-use crate::settings::Model;
+use crate::keyboard::{Binding, Input, InputHandler, Keyboard, Model, Position, CAPS};
+use crate::settings;
 use egui::emath::Rot2;
 use egui::epaint::TextShape;
 use egui::text::{LayoutJob, TextFormat};
@@ -29,10 +29,12 @@ use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Role, Sense, Stroke,
     StrokeKind, Ui, Vec2, WidgetInfo,
 };
-use hacchi::pc8001::Keyboard;
+use hacchi::pc8001::Keyboard as Matrix;
 
 /// The width of the keyboard and its height, in keys, with a margin around the keys.
 const SIZE: Vec2 = vec2(20.0, 6.5);
+/// The strip above the keys on the PC-8801, in key heights.
+const PC8801_HEADER: f32 = 1.0;
 /// The size of legends as a share of that of a key: the character of the key alone, its other characters, and words,
 /// which are all written at the same size.
 const CHARACTER_SIZE: f32 = 0.3;
@@ -47,13 +49,15 @@ const CHARACTER_OFFSETS: [Vec2; 4] =
 const CASE: Color32 = Color32::from_rgb(72, 66, 62);
 const MK2_CASE: Color32 = Color32::from_rgb(94, 81, 57);
 const MK2SR_CASE: Color32 = Color32::from_rgb(219, 221, 202);
-/// The openings of the case of the PC-8001mkIISR for the keys, and its part with the name of the machine.
-const MK2SR_OPENING: Color32 = Color32::from_rgb(20, 13, 5);
+const PC8801_CASE: Color32 = Color32::from_rgb(213, 206, 184);
 const MK2SR_NAMEPLATE: Color32 = Color32::from_rgb(112, 94, 79);
 const LIGHT_KEY: Color32 = Color32::from_rgb(204, 200, 182);
 const DARK_KEY: Color32 = Color32::from_rgb(138, 136, 114);
 const MK2_DARK_KEY: Color32 = Color32::from_rgb(180, 165, 127);
 const MK2SR_DARK_KEY: Color32 = Color32::from_rgb(131, 121, 105);
+const PC8801_LIGHT_KEY: Color32 = Color32::from_rgb(210, 204, 192);
+const PC8801_DARK_KEY: Color32 = Color32::from_rgb(104, 96, 81);
+const KEY_OPENING: Color32 = Color32::from_rgb(20, 13, 5);
 const PRESSED_KEY: Color32 = Color32::from_rgb(232, 150, 60);
 const SELECTED_KEY: Color32 = Color32::from_rgb(110, 170, 230);
 const LIT_LAMP: Color32 = Color32::from_rgb(60, 190, 80);
@@ -64,7 +68,7 @@ const LIGHT_LEGEND: Color32 = Color32::from_rgb(240, 240, 232);
 const DARK_LEGEND: Color32 = Color32::from_rgb(40, 38, 36);
 
 /// The keys that are held along with another one, which a click keeps down until the next key is released.
-const MODIFIERS: [Position; 3] = [Keyboard::SHIFT, Keyboard::GRAPH, Keyboard::CTRL];
+const MODIFIERS: [Position; 3] = [Matrix::SHIFT, Matrix::GRAPH, Matrix::CTRL];
 
 /// The character that each key gives with GRPH, by its position in the matrix, or 0 if it gives none.
 #[rustfmt::skip]
@@ -97,18 +101,19 @@ enum Legend {
     Words(&'static [&'static [u8]]),
     /// The directions of two arrows, one above the other: 0 for up, then clockwise. The upper one is that of the key
     /// with SHIFT.
-    Arrows([u8; 2]),
+    Arrows(&'static [u8]),
     /// The bent arrow of the RETURN keys of the PC-8001mkIISR.
     Return,
 }
 
 struct Key {
-    /// The position of the left edge of the key and its row from the top, then its width, in keys.
-    x: f32,
-    row: u8,
-    width: f32,
+    /// Bounds in units of one key, relative to the case.
+    rect: Rect,
+    /// Extra width on the top row of a stepped key.
+    overhang: f32,
+    is_dark: bool,
     legend: Legend,
-    /// The position of the key in the matrix that the machine reads, or [`Keyboard::TAB`].
+    /// The position of the key in the matrix that the machine reads, or [`Matrix::TAB`].
     position: Position,
 }
 
@@ -118,11 +123,14 @@ impl Key {
         let text =
             |codes: &[u8]| codes.iter().filter_map(|code| character(*code)).collect::<String>();
         match &self.legend {
-            _ if self.position == Keyboard::KANA => "KANA".to_string(),
+            _ if self.position == Matrix::KANA => "KANA".to_string(),
             Legend::Characters(codes) => text(&codes[..2]),
             Legend::Words([]) => "Space".to_string(),
             Legend::Words(words) => {
                 words.iter().map(|word| text(word)).collect::<Vec<_>>().join(" ")
+            }
+            Legend::Arrows([direction]) => {
+                ["Up", "Right", "Down", "Left"][*direction as usize].into()
             }
             Legend::Arrows([2, _]) => "Up / Down".to_string(),
             Legend::Arrows(_) => "Right / Left".to_string(),
@@ -134,31 +142,41 @@ impl Key {
 /// The legend of a key with characters, and its position in the matrix.
 type CharacterKey = (&'static [u8; 4], Position);
 
-/// Returns the keys of a model.
-fn keys(model: Model) -> Vec<Key> {
-    use Legend::{Arrows, Characters, Return, Words};
-    let is_mk2 = model != Model::Pc8001;
-    let is_mk2sr = model == Model::Pc8001Mk2Sr;
-    // The keys of the PC-8001mkII take up 19.75 widths, from half a key further to the left, and those of the PC-8001
-    // 19.5. Both are at the center of the case.
-    let left = if is_mk2 { 0.375 } else { 0.0 };
-    let mut keys = Vec::new();
-    let mut add = |x: f32, row: u8, width: f32, legend, position| {
-        keys.push(Key { x: left + x, row, width, legend, position });
-    };
+struct Layout {
+    model: Model,
+    size: Vec2,
+    keys: Vec<Key>,
+}
 
-    let function_keys: [&'static [&'static [u8]]; 5] =
-        [&[b"f \xA5 1"], &[b"f \xA5 2"], &[b"f \xA5 3"], &[b"f \xA5 4"], &[b"f \xA5 5"]];
-    for (index, label) in function_keys.into_iter().enumerate() {
-        add(2.5 + 2.0 * index as f32, 0, 2.0, Words(label), (9, 1 + index));
+impl Layout {
+    fn new(model: Model) -> Self {
+        let mut layout = Self { model, size: SIZE, keys: Vec::new() };
+        match model {
+            Model::Pc8001 | Model::Pc8001Mk2 | Model::Pc8001Mk2Sr => layout.built_in(model),
+            Model::Pc8801 => layout.external(),
+        }
+        layout
     }
 
-    // The rows of characters, each with the position of its first key, then the legend of each key and its
-    // position in the matrix.
-    let rows: [(f32, u8, &[CharacterKey]); 4] = [
-        (
-            0.5,
-            1,
+    fn add(&mut self, x: f32, y: f32, width: f32, legend: Legend, position: Position) -> &mut Key {
+        let rect = Rect::from_min_size(pos2(x + 0.25, y + 0.25), vec2(width, 1.0));
+        let is_dark = !matches!(legend, Legend::Characters(_) | Legend::Words([]));
+        self.keys.push(Key { rect, overhang: 0.0, is_dark, legend, position });
+        self.keys.last_mut().unwrap()
+    }
+
+    fn function_keys(&mut self, start: f32) {
+        let function_keys: [&'static [&'static [u8]]; 5] =
+            [&[b"f \xA5 1"], &[b"f \xA5 2"], &[b"f \xA5 3"], &[b"f \xA5 4"], &[b"f \xA5 5"]];
+        for (index, label) in function_keys.into_iter().enumerate() {
+            self.add(start + 2.0 * index as f32, 0.0, 2.0, Legend::Words(label), (9, 1 + index));
+        }
+    }
+
+    fn characters(&mut self, starts: [f32; 4], top: f32, is_mk2sr: bool) {
+        // The rows of characters, with the legend of each key and its
+        // position in the matrix.
+        let rows: [&[CharacterKey]; 4] = [
             &[
                 (b"1!\xC7 ", (6, 1)),
                 (b"2\"\xCC ", (6, 2)),
@@ -174,10 +192,6 @@ fn keys(model: Model) -> Vec<Key> {
                 (b"^ \xCD ", (5, 6)),
                 (if is_mk2sr { b"\\|\xB0 " } else { b"\\ \xB0 " }, (5, 4)),
             ],
-        ),
-        (
-            1.0,
-            2,
             &[
                 (b"Q \xC0 ", (4, 1)),
                 (b"W \xC3 ", (4, 7)),
@@ -192,10 +206,6 @@ fn keys(model: Model) -> Vec<Key> {
                 (b"@ \xDE ", (2, 0)),
                 (b"[ \xDF\xA2", (5, 3)),
             ],
-        ),
-        (
-            1.25,
-            3,
             &[
                 (b"A \xC1 ", (2, 1)),
                 (b"S \xC4 ", (4, 3)),
@@ -210,10 +220,6 @@ fn keys(model: Model) -> Vec<Key> {
                 (b":*\xB9 ", (7, 2)),
                 (b"] \xD1\xA3", (5, 5)),
             ],
-        ),
-        (
-            1.75,
-            4,
             &[
                 (b"Z \xC2\xAF", (5, 2)),
                 (b"X \xBB ", (5, 0)),
@@ -227,56 +233,125 @@ fn keys(model: Model) -> Vec<Key> {
                 (b"/?\xD2\xA5", (7, 6)),
                 (b" _\xDB ", (7, 7)),
             ],
-        ),
-    ];
-    for (start, row, characters) in rows {
-        for (index, (legend, position)) in characters.iter().enumerate() {
-            add(start + index as f32, row, 1.0, Characters(**legend), *position);
+        ];
+        for (row, (start, characters)) in starts.into_iter().zip(rows).enumerate() {
+            for (index, (legend, position)) in characters.iter().enumerate() {
+                self.add(
+                    start + index as f32,
+                    top + row as f32,
+                    1.0,
+                    Legend::Characters(**legend),
+                    *position,
+                );
+            }
         }
     }
 
-    add(13.5, 1, 1.0, Words(&[b"STOP"]), Keyboard::STOP);
-    if is_mk2 {
-        add(-0.5, 1, 1.0, Words(&[b"ESC"]), (9, 7));
-        add(0.0, 2, 1.0, Words(&[b"TAB"]), Keyboard::TAB);
-        let legend = if is_mk2sr { Return } else { Words(&[b"RETURN"]) };
-        add(13.0, 2, 1.75, legend, Keyboard::RETURN);
-    } else {
-        add(0.0, 2, 1.0, Words(&[b"ESC"]), (9, 7));
-        add(13.0, 2, 1.5, Words(&[b"RETURN"]), Keyboard::RETURN);
-    }
-    add(0.25, 3, 1.0, Words(&[b"CTRL"]), Keyboard::CTRL);
-    let kana: &[&[u8]] = if is_mk2sr { &[b"\xB6\xC5"] } else { &[b"\xB6", b"\xC5"] };
-    add(13.25, 3, 1.0, Words(kana), Keyboard::KANA);
-    add(0.0, 4, 1.75, Words(&[b"SHIFT"]), Keyboard::SHIFT);
-    add(12.75, 4, 1.75, Words(&[b"SHIFT"]), Keyboard::SHIFT);
-    let (graph, pad) = if is_mk2 { (2.75, 15.25) } else { (2.5, 15.5) };
-    add(graph, 5, 1.0, Words(&[b"GRPH"]), Keyboard::GRAPH);
-    add(graph + 1.0, 5, 8.0, Words(&[]), (9, 6));
+    // PC-Techknow 8801mkII, p. 316, fig. 11 and AKIBA PC Hotline's photograph:
+    // https://asset.watch.impress.co.jp/img/ah/docs/1068/992/mretrohard6m18.jpg
+    fn external(&mut self) {
+        use Legend::{Arrows, Characters, Return, Words};
+        // The four openings in the top row are equally spaced.
+        let gap = 0.75;
+        let functions = 2.0 + gap;
+        let roll = functions + 10.0 + gap;
+        let right = roll + 2.0;
+        let pad = right + gap;
+        self.size = vec2(pad + 4.5, PC8801_HEADER + 7.0);
+        self.function_keys(functions);
+        self.characters([1.25, 1.75, 2.0, 2.5], 1.5, false);
+        self.add(0.0, 0.0, 1.0, Words(&[b"STOP"]), Matrix::STOP);
+        self.add(1.0, 0.0, 1.0, Words(&[b"COPY"]), (10, 4));
+        self.add(roll, 0.0, 1.0, Words(&[b"ROLL", b"UP"]), (11, 0));
+        self.add(roll + 1.0, 0.0, 1.0, Words(&[b"ROLL", b"DOWN"]), (11, 1));
+        self.add(pad, 0.0, 1.0, Arrows(&[0]), (8, 1));
+        self.add(pad + 1.0, 0.0, 1.0, Arrows(&[2]), (10, 1));
+        self.add(pad + 2.0, 0.0, 1.0, Arrows(&[3]), (10, 2));
+        self.add(pad + 3.0, 0.0, 1.0, Arrows(&[1]), (8, 2));
+        self.add(0.0, 1.5, 1.25, Words(&[b"ESC"]), (9, 7));
+        self.add(14.25, 1.5, right - 14.25, Words(&[b"INS", b"DEL"]), (8, 3));
+        self.add(0.0, 2.5, 1.75, Words(&[b"TAB"]), Matrix::TAB);
+        let enter = self.add(14.0, 2.5, right - 14.0, Return, Matrix::RETURN);
+        enter.rect.max.y += 1.0;
+        enter.overhang = 0.25;
+        self.add(0.0, 3.5, 1.0, Words(&[b"CTRL"]), Matrix::CTRL);
+        self.add(1.0, 3.5, 1.0, Words(&[b"CAPS"]), CAPS);
+        self.add(0.0, 4.5, 2.5, Words(&[b"SHIFT"]), Matrix::SHIFT);
+        self.add(13.5, 4.5, right - 13.5, Words(&[b"SHIFT"]), Matrix::SHIFT);
+        self.add(2.5, 5.5, 1.0, Words(&[b"\xB6\xC5"]), Matrix::KANA);
+        self.add(3.5, 5.5, 1.0, Words(&[b"GRPH"]), Matrix::GRAPH);
+        self.add(4.5, 5.5, 8.0, Words(&[]), (9, 6));
+        self.add(pad, 1.5, 1.0, Words(&[b"HOME", b"CLR"]), (8, 0));
+        self.add(pad + 1.0, 1.5, 1.0, Words(&[b"HELP"]), (10, 3));
+        self.add(pad + 2.0, 1.5, 1.0, Characters(*b"-   "), (10, 5)).is_dark = true;
+        self.add(pad + 3.0, 1.5, 1.0, Characters(*b"/   "), (10, 6)).is_dark = true;
+        self.keypad(pad, 2.5, true);
 
-    // The numeric keypad.
-    add(pad, 1, 1.0, Words(&[b"HOME", b"CLR"]), (8, 0));
-    add(pad + 1.0, 1, 1.0, Arrows([2, 0]), (8, 1));
-    add(pad + 2.0, 1, 1.0, Arrows([3, 1]), (8, 2));
-    add(pad + 3.0, 1, 1.0, Words(&[b"INS", b"DEL"]), (8, 3));
-    let pad_rows: [[(&[u8], Position); 4]; 4] = [
-        [(b"7", (0, 7)), (b"8", (1, 0)), (b"9", (1, 1)), (b"*", (1, 2))],
-        [(b"4", (0, 4)), (b"5", (0, 5)), (b"6", (0, 6)), (b"+", (1, 3))],
-        [(b"1", (0, 1)), (b"2", (0, 2)), (b"3", (0, 3)), (b"=", (1, 4))],
-        [(b"0", (0, 0)), (b",", (1, 5)), (b".", (1, 6)), (b"RET", Keyboard::RETURN)],
-    ];
-    for (row, keys) in pad_rows.into_iter().enumerate() {
-        for (column, (label, position)) in keys.into_iter().enumerate() {
-            let legend = match label {
-                b"RET" if is_mk2sr => Return,
-                b"RET" => Words(&[b"RET"]),
-                _ => Characters([label[0], b' ', b' ', b' ']),
-            };
-            add(pad + column as f32, row as u8 + 2, 1.0, legend, position);
+        // Leave room above the keys for the raised strip with the name of the machine.
+        for key in &mut self.keys {
+            key.rect = key.rect.translate(vec2(0.0, PC8801_HEADER));
         }
     }
 
-    keys
+    fn built_in(&mut self, model: Model) {
+        use Legend::{Arrows, Return, Words};
+        let is_mk2 = model != Model::Pc8001;
+        let is_mk2sr = model == Model::Pc8001Mk2Sr;
+        let left = if is_mk2 { 0.375 } else { 0.0 };
+        self.function_keys(left + 2.5);
+        self.characters([0.5, 1.0, 1.25, 1.75].map(|x| left + x), 1.0, is_mk2sr);
+        let mut add = |x: f32, row: u8, width, legend, position| {
+            self.add(left + x, f32::from(row), width, legend, position);
+        };
+        add(13.5, 1, 1.0, Words(&[b"STOP"]), Matrix::STOP);
+        if is_mk2 {
+            add(-0.5, 1, 1.0, Words(&[b"ESC"]), (9, 7));
+            add(0.0, 2, 1.0, Words(&[b"TAB"]), Matrix::TAB);
+            let legend = if is_mk2sr { Return } else { Words(&[b"RETURN"]) };
+            add(13.0, 2, 1.75, legend, Matrix::RETURN);
+        } else {
+            add(0.0, 2, 1.0, Words(&[b"ESC"]), (9, 7));
+            add(13.0, 2, 1.5, Words(&[b"RETURN"]), Matrix::RETURN);
+        }
+        add(0.25, 3, 1.0, Words(&[b"CTRL"]), Matrix::CTRL);
+        let kana: &[&[u8]] = if is_mk2sr { &[b"\xB6\xC5"] } else { &[b"\xB6", b"\xC5"] };
+        add(13.25, 3, 1.0, Words(kana), Matrix::KANA);
+        add(0.0, 4, 1.75, Words(&[b"SHIFT"]), Matrix::SHIFT);
+        add(12.75, 4, 1.75, Words(&[b"SHIFT"]), Matrix::SHIFT);
+        let (graph, pad) = if is_mk2 { (2.75, 15.25) } else { (2.5, 15.5) };
+        add(graph, 5, 1.0, Words(&[b"GRPH"]), Matrix::GRAPH);
+        add(graph + 1.0, 5, 8.0, Words(&[]), (9, 6));
+
+        // The numeric keypad.
+        add(pad, 1, 1.0, Words(&[b"HOME", b"CLR"]), (8, 0));
+        add(pad + 1.0, 1, 1.0, Arrows(&[2, 0]), (8, 1));
+        add(pad + 2.0, 1, 1.0, Arrows(&[3, 1]), (8, 2));
+        add(pad + 3.0, 1, 1.0, Words(&[b"INS", b"DEL"]), (8, 3));
+        self.keypad(left + pad, 2.0, is_mk2sr);
+    }
+
+    fn keypad(&mut self, pad: f32, top: f32, dark_operators: bool) {
+        use Legend::{Characters, Return, Words};
+        let pad_rows: [[(&[u8], Position); 4]; 4] = [
+            [(b"7", (0, 7)), (b"8", (1, 0)), (b"9", (1, 1)), (b"*", (1, 2))],
+            [(b"4", (0, 4)), (b"5", (0, 5)), (b"6", (0, 6)), (b"+", (1, 3))],
+            [(b"1", (0, 1)), (b"2", (0, 2)), (b"3", (0, 3)), (b"=", (1, 4))],
+            [(b"0", (0, 0)), (b",", (1, 5)), (b".", (1, 6)), (b"RET", Matrix::RETURN)],
+        ];
+        for (row, keys) in pad_rows.into_iter().enumerate() {
+            for (column, (label, position)) in keys.into_iter().enumerate() {
+                let legend = match label {
+                    b"RET" if dark_operators => Return,
+                    b"RET" => Words(&[b"RET"]),
+                    _ => Characters([label[0], b' ', b' ', b' ']),
+                };
+                let key = self.add(pad + column as f32, top + row as f32, 1.0, legend, position);
+                if dark_operators && column == 3 {
+                    key.is_dark = true;
+                }
+            }
+        }
+    }
 }
 
 /// A key or a button of the host that the user wants to bind to the selected key, although it stands for another one.
@@ -288,24 +363,25 @@ struct PendingBinding {
 
 /// Binds a key or a button of the host to a key of the machine, or to none.
 fn bind(
-    keyboard: &mut HostKeyboard,
-    controllers: &mut Controllers,
+    keyboard: &mut Keyboard,
+    controllers: Option<&mut Controllers>,
     input: Input,
     binding: Option<Binding>,
 ) {
     match input {
         Input::Key(key) => keyboard.bind(key, binding),
         Input::Button(button) => {
-            controllers.bindings.insert(button, binding.map(|(position, _)| position));
+            if let Some(controllers) = controllers {
+                controllers.bindings.insert(button, binding.map(|(position, _)| position));
+            }
         }
     }
 }
 
 /// The keyboard that is drawn under the picture, or in the window where its keys are bound to those of the host.
 pub struct Keycaps {
-    keys: Vec<Key>,
-    /// The model that the keyboard belongs to.
-    model: Model,
+    layout: Layout,
+
     /// The contents of the character generator of the machine, with which the legends are written.
     characters: Vec<u8>,
     /// Pictures of all the characters, in rows of 16, for each number of pixels that a dot was drawn with.
@@ -329,8 +405,7 @@ impl Keycaps {
     pub const PROPORTIONS: f32 = SIZE.y / SIZE.x;
     pub fn new() -> Self {
         Self {
-            keys: keys(Model::default()),
-            model: Model::default(),
+            layout: Layout::new(Model::default()),
             characters: Vec::new(),
             pictures: Default::default(),
             held: None,
@@ -343,10 +418,13 @@ impl Keycaps {
         }
     }
 
+    pub fn model(&self) -> Model {
+        self.layout.model
+    }
+
     /// Shows the keyboard of another model.
     pub fn set_model(&mut self, model: Model) {
-        self.model = model;
-        self.keys = keys(model);
+        self.layout = Layout::new(model);
         self.deselect();
     }
 
@@ -376,43 +454,79 @@ impl Keycaps {
     /// Draws the keyboard in the available space, and handles clicks on its keys. Keys that the host holds down are
     /// highlighted. While the layout is edited, a click selects a key instead, and the next key of the host that is
     /// pressed is bound to it.
-    pub fn show(&mut self, ui: &mut Ui, keyboard: &mut HostKeyboard, is_editing: bool) {
+    pub fn show(&mut self, ui: &mut Ui, keyboard: &mut Keyboard, is_editing: bool) {
         let area = ui.available_rect_before_wrap();
-        let (case, dark_key) = match self.model {
-            Model::Pc8001 => (CASE, DARK_KEY),
-            Model::Pc8001Mk2 => (MK2_CASE, MK2_DARK_KEY),
-            Model::Pc8001Mk2Sr => (MK2SR_CASE, MK2SR_DARK_KEY),
+        let (case, light_key, dark_key) = match self.layout.model {
+            Model::Pc8001 => (CASE, LIGHT_KEY, DARK_KEY),
+            Model::Pc8001Mk2 => (MK2_CASE, LIGHT_KEY, MK2_DARK_KEY),
+            Model::Pc8001Mk2Sr => (MK2SR_CASE, LIGHT_KEY, MK2SR_DARK_KEY),
+            Model::Pc8801 => (PC8801_CASE, PC8801_LIGHT_KEY, PC8801_DARK_KEY),
+        };
+        let size = self.layout.size;
+        let unit = (area.size() / size).min_elem();
+        let area = if self.layout.model == Model::Pc8801 {
+            Rect::from_center_size(area.center(), size * unit)
+        } else {
+            area
         };
         ui.painter().rect_filled(area, CornerRadius::ZERO, case);
 
-        let unit = (area.size() / SIZE).min_elem();
-        let origin = pos2(area.center().x - unit * SIZE.x / 2.0, area.top());
+        let origin = pos2(area.center().x - unit * size.x / 2.0, area.top());
         let host_keys = keyboard.positions();
-        let is_graph =
-            self.latched.contains(&Keyboard::GRAPH) || host_keys.contains(&Keyboard::GRAPH);
-        match self.model {
+        let is_graph = self.latched.contains(&Matrix::GRAPH) || host_keys.contains(&Matrix::GRAPH);
+        match self.layout.model {
             Model::Pc8001 => draw_badge(ui, origin, unit, self.is_powered),
             Model::Pc8001Mk2 => draw_mk2_badge(ui, origin, unit, self.is_powered),
             Model::Pc8001Mk2Sr => {
                 draw_mk2sr_badge(ui, origin, unit, self.is_powered, self.is_n80sr_lamp_lit);
             }
+            Model::Pc8801 => {
+                let seam = Stroke::new(unit * 0.035, Color32::from_black_alpha(35));
+                ui.painter().hline(area.x_range(), origin.y + unit * PC8801_HEADER, seam);
+                draw_name(
+                    ui,
+                    origin + unit * vec2(17.5, 0.24),
+                    unit,
+                    "PC-8801",
+                    0.5,
+                    MODEL_FONT,
+                    DARK_LEGEND,
+                );
+            }
         }
-        let key_area = |key: &Key| {
-            let corner = origin + unit * vec2(key.x + 0.25, f32::from(key.row) + 0.25);
-            Rect::from_min_size(corner, unit * vec2(key.width, 1.0))
+        let key_areas = |key: &Key| {
+            let rect =
+                Rect::from_min_size(origin + unit * key.rect.min.to_vec2(), unit * key.rect.size());
+            let top = (key.overhang > 0.0).then(|| {
+                let mut top = rect;
+                top.min.x -= unit * key.overhang;
+                top.max.y = top.min.y + unit;
+                top
+            });
+            (rect, top)
         };
-        if self.model == Model::Pc8001Mk2Sr {
-            for key in &self.keys {
-                ui.painter().rect_filled(key_area(key).expand(unit * 0.06), 0.0, MK2SR_OPENING);
+        if matches!(self.layout.model, Model::Pc8001Mk2Sr | Model::Pc8801) {
+            for key in &self.layout.keys {
+                let (rect, top) = key_areas(key);
+                for area in std::iter::once(rect).chain(top) {
+                    ui.painter().rect_filled(area.expand(unit * 0.06), 0.0, KEY_OPENING);
+                }
             }
         }
 
         let mut held = None;
-        for (index, key) in self.keys.iter().enumerate() {
-            let rect = key_area(key).shrink(unit * 0.04);
+        for (index, key) in self.layout.keys.iter().enumerate() {
+            let (rect, top) = key_areas(key);
+            let rect = rect.shrink(unit * 0.04);
+            let top = top.map(|area| area.shrink(unit * 0.04));
             // A key that only sensed clicks would be released after 0.8 seconds or as soon as the pointer moves.
             let sense = Sense::click_and_drag();
-            let response = ui.interact(rect, ui.scope_id().with(("key", index)), sense);
+            let id = ui.scope_id().with(("key", index));
+            let mut response = ui.interact(rect, id, sense);
+            if let Some(top) = top {
+                let side = Rect::from_min_max(top.min, pos2(rect.left(), top.bottom()));
+                response = response.union(ui.interact(side, id.with("overhang"), sense));
+            }
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, key.name()));
 
             if is_editing {
@@ -420,8 +534,10 @@ impl Keycaps {
                     self.selected = (self.selected != Some(key.position)).then_some(key.position);
                     self.pending = None;
                 }
-            } else if key.position == Keyboard::KANA {
+            } else if key.position == Matrix::KANA {
                 keyboard.is_kana_locked ^= response.clicked();
+            } else if key.position == CAPS {
+                keyboard.is_caps_locked ^= response.clicked();
             } else if MODIFIERS.contains(&key.position) {
                 if response.clicked() {
                     match self.latched.iter().position(|latched| *latched == key.position) {
@@ -439,22 +555,17 @@ impl Keycaps {
             let is_pressed = held == Some(key.position)
                 || self.latched.contains(&key.position)
                 || host_keys.contains(&key.position);
-            // Keys with a word or an arrow are darker than those with characters, as is the space bar. On the
-            // PC-8001mkIISR, the keys *, + and = of the numeric keypad are dark as well.
-            let is_dark = match &key.legend {
-                Legend::Words(words) => !words.is_empty(),
-                Legend::Arrows(_) | Legend::Return => true,
-                Legend::Characters(_) => {
-                    self.model == Model::Pc8001Mk2Sr && matches!(key.position, (1, 2..=4))
-                }
-            };
+            let is_dark = key.is_dark;
             let color = match (self.selected == Some(key.position), is_pressed, is_dark) {
                 (true, ..) => SELECTED_KEY,
                 (_, true, _) => PRESSED_KEY,
                 (_, _, true) => dark_key,
-                _ => LIGHT_KEY,
+                _ => light_key,
             };
             ui.painter().rect_filled(rect, unit * 0.12, color);
+            if let Some(top) = top {
+                ui.painter().rect_filled(top, unit * 0.12, color);
+            }
             let legend = if is_dark { LIGHT_LEGEND } else { DARK_LEGEND };
             let graph = GRAPH_CHARACTERS.get(key.position.0).map_or(0, |row| row[key.position.1]);
             if is_graph && graph != 0 {
@@ -476,13 +587,15 @@ impl Keycaps {
     pub fn show_bindings(
         &mut self,
         ui: &mut Ui,
-        keyboard: &mut HostKeyboard,
-        controllers: &mut Controllers,
+        host: &mut InputHandler,
+        keyboard: &mut Keyboard,
+        mut controllers: Option<&mut Controllers>,
     ) {
-        let name = |position| self.keys.iter().find(|key| key.position == position).map(Key::name);
+        let name =
+            |position| self.layout.keys.iter().find(|key| key.position == position).map(Key::name);
         // The keys that are typed in the other windows are for them.
         let has_focus = ui.input(|input| input.focused);
-        keyboard.set_capturing(has_focus && self.selected.is_some() && self.pending.is_none());
+        host.set_capturing(has_focus && self.selected.is_some() && self.pending.is_none());
         let Some(position) = self.selected else {
             ui.label("Click a key to view and edit its bindings.");
             return;
@@ -507,22 +620,20 @@ impl Keycaps {
             return;
         }
 
-        // The other machines have no connector for a joystick. A button closes a single contact, so it cannot press
-        // SHIFT along with the key.
-        let has_joystick = self.model == Model::Pc8001Mk2Sr;
-        let can_bind_buttons = has_joystick && !self.is_binding_with_shift;
+        // A button closes a single contact, so it cannot press SHIFT along with the key.
+        let can_bind_buttons = controllers.is_some() && !self.is_binding_with_shift;
         let can_bind = |input: &Input| can_bind_buttons || matches!(input, Input::Key(_));
-        if let Some(input) = keyboard.take_captured().filter(can_bind) {
+        if let Some(input) = host.take_captured().filter(can_bind) {
             let current = match input {
                 Input::Key(key) => keyboard.position(key).map(|(position, _)| position),
-                Input::Button(button) => controllers.position(button),
+                Input::Button(button) => controllers.as_ref().and_then(|c| c.position(button)),
             };
             match current.filter(|other| *other != position) {
                 Some(other) => {
                     let current = name(other).unwrap_or_default();
                     self.pending = Some(PendingBinding { input, current });
                 }
-                None => bind(keyboard, controllers, input, binding),
+                None => bind(keyboard, controllers.as_deref_mut(), input, binding),
             }
         }
 
@@ -530,12 +641,12 @@ impl Keycaps {
             ui.strong(name(position).unwrap_or_default());
             let keys = keyboard.host_keys(position).into_iter();
             let keys = keys.map(|(key, is_shifted)| (Input::Key(key), is_shifted));
-            let buttons = controllers.buttons(position).into_iter().filter(|_| has_joystick);
-            let buttons = buttons.map(|button| (Input::Button(button), false));
+            let buttons = controllers.as_ref().map(|c| c.buttons(position)).unwrap_or_default();
+            let buttons = buttons.into_iter().map(|button| (Input::Button(button), false));
             for (input, is_shifted) in keys.chain(buttons) {
                 let shift = if is_shifted { " (SHIFT inverted)" } else { "" };
                 if ui.button(format!("{input}{shift}  \u{d7}")).clicked() {
-                    bind(keyboard, controllers, input, None);
+                    bind(keyboard, controllers.as_deref_mut(), input, None);
                 }
             }
         });
@@ -634,9 +745,9 @@ impl Keycaps {
 
         let longest =
             |words: &[&[u8]]| words.iter().map(|word| self.word_width(word)).max().unwrap_or(0);
-        let sizes = self.keys.iter().filter_map(|key| match &key.legend {
+        let sizes = self.layout.keys.iter().filter_map(|key| match &key.legend {
             Legend::Words(words) if longest(words) > 0 => {
-                Some(key.width * unit * WIDTH * 8.0 / longest(words) as f32)
+                Some(key.rect.width() * unit * WIDTH * 8.0 / longest(words) as f32)
             }
             _ => None,
         });
@@ -675,7 +786,11 @@ impl Keycaps {
             Legend::Arrows(directions) => {
                 let size = unit * CHARACTER_SIZE;
                 for (line, direction) in directions.iter().enumerate() {
-                    let center = center + vec2(0.0, (line as f32 - 0.5) * size * 1.1);
+                    let center = center
+                        + vec2(
+                            0.0,
+                            (line as f32 - (directions.len() - 1) as f32 / 2.0) * size * 1.1,
+                        );
                     let vector = [vec2(0.0, -1.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0)]
                         [usize::from(*direction)]
                         * size
@@ -798,28 +913,42 @@ fn draw_badge(ui: &Ui, origin: egui::Pos2, unit: f32, is_powered: bool) {
     painter.circle_filled(lamp, unit * 0.17, if is_powered { LIT_LAMP } else { UNLIT_LAMP });
 }
 
-/// Draws the name of the PC-8001mkII or of the PC-8001mkIISR. `line` is the upper end of the line between its two
-/// parts, and all other positions and sizes are multiplied by `scale`.
-fn draw_mk2_name(ui: &Ui, line: Pos2, scale: f32, model: Model) {
+/// The divider between NEC and the model name starts at `line`. All dimensions are in units of `scale`.
+fn draw_name(
+    ui: &Ui,
+    line: Pos2,
+    scale: f32,
+    model: &str,
+    size: f32,
+    subtitle_font: &str,
+    color: Color32,
+) {
     let painter = ui.painter();
     let write = |anchor: Align2, offset: Vec2, size: f32, font: &str, text: &str| {
         let font = FontId::new(scale * size, FontFamily::Name(font.into()));
-        painter.text(line + scale * offset, anchor, text, font, Color32::WHITE);
+        painter.text(line + scale * offset, anchor, text, font, color);
     };
     // The letters NEC are placed by their right edge, as their width depends on the font.
     write(Align2::RIGHT_CENTER, vec2(-0.13, 0.13), 0.34, LOGO_FONT, "NEC");
-    let stroke = Stroke::new(scale * 0.03, Color32::WHITE);
+    let stroke = Stroke::new(scale * 0.03, color);
     painter.vline(line.x, line.y..=line.y + scale * 0.57, stroke);
-    let size = if model == Model::Pc8001Mk2Sr { 0.38 } else { 0.44 };
-    write(Align2::LEFT_CENTER, vec2(0.06, 0.19), size, MODEL_FONT, &model.to_string());
-    write(Align2::LEFT_CENTER, vec2(0.06, 0.48), 0.16, KIND_FONT, "PERSONAL COMPUTER");
+    write(Align2::LEFT_CENTER, vec2(0.06, 0.19), size, MODEL_FONT, model);
+    write(Align2::LEFT_CENTER, vec2(0.06, 0.48), 0.16, subtitle_font, "PERSONAL COMPUTER");
 }
 
 /// Draws the name of the PC-8001mkII and its power lamp above the numeric keypad. On the machine, the name is higher,
 /// on a part of the case that is not drawn here. The lamp is a thin one next to the word POWER. The photograph shows
 /// it turned off, but others show that it has the color of that of the PC-8001.
 fn draw_mk2_badge(ui: &Ui, origin: Pos2, unit: f32, is_powered: bool) {
-    draw_mk2_name(ui, origin + unit * vec2(16.9, 0.12), unit, Model::Pc8001Mk2);
+    draw_name(
+        ui,
+        origin + unit * vec2(16.9, 0.12),
+        unit,
+        &settings::Model::Pc8001Mk2.to_string(),
+        0.44,
+        KIND_FONT,
+        Color32::WHITE,
+    );
     let painter = ui.painter();
     let lamp = origin + unit * vec2(18.72, 0.88);
     let color = if is_powered { LIT_LAMP } else { UNLIT_LAMP };
@@ -838,7 +967,15 @@ fn draw_mk2sr_badge(ui: &Ui, origin: Pos2, unit: f32, is_powered: bool, is_n80sr
     let corner = origin + unit * vec2(0.065, 0.19);
     let nameplate = Rect::from_min_size(corner, unit * vec2(2.9, 0.51));
     painter.rect_filled(nameplate, 0.0, MK2SR_NAMEPLATE);
-    draw_mk2_name(ui, corner + unit * vec2(0.725, 0.05), unit * 0.73, Model::Pc8001Mk2Sr);
+    draw_name(
+        ui,
+        corner + unit * vec2(0.725, 0.05),
+        unit * 0.73,
+        &settings::Model::Pc8001Mk2Sr.to_string(),
+        0.38,
+        KIND_FONT,
+        Color32::WHITE,
+    );
 
     let power_color = if is_powered { LIT_LAMP } else { UNLIT_LAMP };
     let n80sr_color = if is_n80sr_lamp_lit { LIT_N80SR_LAMP } else { UNLIT_N80SR_LAMP };
@@ -868,34 +1005,37 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
 
-    /// Every key of the matrix has a place on the keyboard, as does the TAB key of the PC-8001mkII and of the
-    /// PC-8001mkIISR. Keys do not overlap.
+    /// Both SHIFT keys and both RETURN keys share a position. Every other contact occurs once.
     #[test]
     fn layout() {
-        for model in Model::ALL {
-            let keys = keys(model);
-            let has_tab = model != Model::Pc8001;
-            for row in 0..10 {
-                for column in 0..8 {
+        for (model, count) in [
+            (Model::Pc8001, 80),
+            (Model::Pc8001Mk2, 81),
+            (Model::Pc8001Mk2Sr, 81),
+            (Model::Pc8801, 90),
+        ] {
+            let layout = Layout::new(model);
+            assert_eq!(layout.keys.len(), count + 2);
+            for n in 0..count {
+                let position = (n / 8, n % 8);
+                let copies = if matches!(position, Matrix::SHIFT | Matrix::RETURN) { 2 } else { 1 };
+                assert_eq!(
+                    layout.keys.iter().filter(|key| key.position == position).count(),
+                    copies,
+                    "{model:?} {position:?}"
+                );
+            }
+            let case = Rect::from_min_size(Pos2::ZERO, layout.size);
+            for (i, key) in layout.keys.iter().enumerate() {
+                assert!(case.contains_rect(key.rect));
+                for other in &layout.keys[i + 1..] {
                     assert!(
-                        keys.iter().any(|key| key.position == (row, column)),
-                        "{row}, {column}"
+                        !key.rect.intersect(other.rect).is_positive(),
+                        "{model:?} {:?} and {:?}",
+                        key.position,
+                        other.position
                     );
                 }
-            }
-            // Both SHIFT keys and both RETURN keys share a position.
-            assert_eq!(80 + 2 + usize::from(has_tab), keys.len());
-            assert_eq!(has_tab, keys.iter().any(|key| key.position == Keyboard::TAB));
-
-            for (index, key) in keys.iter().enumerate() {
-                for other in &keys[index + 1..] {
-                    let is_apart = key.row != other.row
-                        || key.x + key.width <= other.x
-                        || other.x + other.width <= key.x;
-                    assert!(is_apart, "{:?} and {:?}", key.position, other.position);
-                }
-                // The keys begin a quarter of a key inside the case.
-                assert!(key.x > -0.25 && key.x + key.width < SIZE.x - 0.25);
             }
         }
     }
@@ -904,14 +1044,14 @@ mod tests {
     #[test]
     fn names() {
         for (model, yen) in [(Model::Pc8001, "¥"), (Model::Pc8001Mk2Sr, "¥|")] {
-            let keys = keys(model);
+            let keys = Layout::new(model).keys;
             let name = |position| keys.iter().find(|key| key.position == position).unwrap().name();
-            assert_eq!("STOP", name(Keyboard::STOP));
-            assert_eq!("RETURN", name(Keyboard::RETURN));
+            assert_eq!("STOP", name(Matrix::STOP));
+            assert_eq!("RETURN", name(Matrix::RETURN));
             assert_eq!("1!", name((6, 1)));
             assert_eq!(yen, name((5, 4)));
             assert_eq!("HOME CLR", name((8, 0)));
-            assert_eq!("KANA", name(Keyboard::KANA));
+            assert_eq!("KANA", name(Matrix::KANA));
             assert_eq!("Up / Down", name((8, 1)));
             assert_eq!("Space", name((9, 6)));
         }
@@ -925,20 +1065,20 @@ mod tests {
         let builder = Harness::builder().with_context_setup(load_badge_fonts);
         let mut window = builder.with_size(40.0 * SIZE).build_ui_state(
             |ui, (keycaps, keyboard): &mut (Keycaps, _)| keycaps.show(ui, keyboard, false),
-            (Keycaps::new(), HostKeyboard::default()),
+            (Keycaps::new(), Keyboard::default()),
         );
         let pressed =
             |window: &Harness<(Keycaps, _)>| -> Vec<_> { window.state().0.pressed().collect() };
         window.query_all_by_label("SHIFT").next().unwrap().click();
         window.run_steps(2);
-        assert_eq!(vec![Keyboard::SHIFT], pressed(&window));
+        assert_eq!(vec![Matrix::SHIFT], pressed(&window));
 
         let key = window.get_by_label("A").rect().center();
         window.hover_at(key);
         window.drag_at(key);
         // Each step lasts a quarter of a second.
         window.run_steps(8);
-        assert_eq!(vec![A, Keyboard::SHIFT], pressed(&window));
+        assert_eq!(vec![A, Matrix::SHIFT], pressed(&window));
         window.drop_at(key);
         window.run_steps(1);
         assert!(pressed(&window).is_empty());
