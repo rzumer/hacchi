@@ -1,7 +1,7 @@
 //! The emulator without its interface: the machine, the peripherals connected to it, and the files that the user opens
 //! and saves.
 
-use crate::audio::Audio;
+use crate::audio::{Audio, Samples};
 use crate::cassette::Cassette;
 use crate::disks;
 use crate::drive_sounds::DriveSounds;
@@ -13,7 +13,7 @@ use crate::midi::Midi;
 use crate::printer::Sound;
 use crate::roms::{checksum, Image, Kind, Owner, Roms};
 use crate::serial::{Connection, SerialPort};
-use crate::settings::{Model, Peripherals, PortDevice, Settings, SettingsDraft};
+use crate::settings::{BoardOutput, Model, Peripherals, PortDevice, Settings, SettingsDraft};
 use hacchi::disk::Disk;
 use hacchi::disk_unit::{self, Pc8031, MAX_DRIVES};
 use hacchi::pc8001::{self, Configuration, Mk2SrConfiguration, CHARACTER_ROM_SIZE};
@@ -101,6 +101,7 @@ pub struct Emulator {
     pub pcg_volume: u8,
     /// The volume of the sound boards in percent.
     pub sound_board_volume: u8,
+    pc8801_10_output: BoardOutput,
     pub cassette: Cassette,
     /// Whether the switch on the front of the PCG-8100 is on. It keeps its position while the unit is not connected.
     pub is_pcg_switch_on: bool,
@@ -154,6 +155,7 @@ impl Emulator {
             last_tape_sample: 0.0,
             pcg_volume: settings.pcg_volume,
             sound_board_volume: settings.sound_board_volume,
+            pc8801_10_output: settings.pc8801_10_output,
             cassette: Cassette::default(),
             is_pcg_switch_on: settings.is_pcg_switch_on,
             disk_images: Default::default(),
@@ -192,6 +194,7 @@ impl Emulator {
             tape_volume: self.tape_volume,
             pcg_volume: self.pcg_volume,
             sound_board_volume: self.sound_board_volume,
+            pc8801_10_output: self.pc8801_10_output,
             peripherals: self.peripherals,
             midi: self.midi.settings().clone(),
             pcg: self.pc8001_configuration.pcg,
@@ -223,6 +226,7 @@ impl Emulator {
             expansion: self.expansion,
             pcg: self.pc8001_configuration.pcg,
             peripherals: self.peripherals,
+            pc8801_10_output: self.pc8801_10_output,
             midi: self.midi.settings().clone(),
         }
     }
@@ -285,6 +289,7 @@ impl Emulator {
                 && (new.disk_unit_model != old.disk_unit_model
                     || new.has_disk_unit_expansion != old.has_disk_unit_expansion);
         self.peripherals = new;
+        self.pc8801_10_output = draft.pc8801_10_output;
         self.midi.set_settings(draft.midi.clone());
         if is_changed {
             self.power_on();
@@ -857,7 +862,15 @@ impl Emulator {
         if let Some(pcg) = machine.pc8001.pcg() {
             unit_samples.push((self.pcg_volume, pcg.speaker().take_samples()));
         }
+        let mut stereo = None;
         for board in machine.pc8001.sound_boards() {
+            if self.pc8801_10_output == BoardOutput::Stereo {
+                if let Some(pairs) = board.take_stereo_samples() {
+                    // The PC-8801-10 always uses ports A0-A3, so only one board can have this output.
+                    stereo = Some(pairs);
+                    continue;
+                }
+            }
             unit_samples.push((self.sound_board_volume, board.speaker().take_samples()));
         }
         let tape_samples = machine.pc8001.recorder_speaker().take_samples();
@@ -898,7 +911,14 @@ impl Emulator {
                 *sample += level(self.tape_volume) * self.last_tape_sample;
             }
         }
-        machine.speed = audio.play(&samples, self.is_turbo);
+        let output = match stereo {
+            Some(mut pairs) => {
+                mix_line_out(&samples, &mut pairs, level(self.sound_board_volume));
+                Samples::Stereo(pairs)
+            }
+            None => Samples::Mono(samples),
+        };
+        machine.speed = audio.play(output, self.is_turbo);
     }
 
     /// Returns when the machine has to run again, or `None` if there is none or if it is paused.
@@ -959,6 +979,14 @@ pub struct Media {
 fn disks(machine: &mut Machine) -> [Option<Disk>; MAX_DRIVES] {
     let mut unit = machine.pc8001.disk_unit();
     std::array::from_fn(|drive| unit.as_mut()?.drive(drive)?.disk().cloned())
+}
+
+/// Add the centered speaker mix to the two outputs of the PC-8801-10.
+fn mix_line_out(mono: &[f32], pairs: &mut [[f32; 2]], board_level: f32) {
+    assert_eq!(pairs.len(), mono.len(), "sound board and machine are out of sync");
+    for (pair, &center) in pairs.iter_mut().zip(mono) {
+        *pair = pair.map(|sample| center + board_level * sample);
+    }
 }
 
 #[cfg(test)]
@@ -1075,6 +1103,22 @@ mod tests {
         }
     }
 
+    #[test]
+    #[should_panic(expected = "sound board and machine are out of sync")]
+    fn missing_board_samples() {
+        mix_line_out(&[0.0], &mut [], 1.0);
+    }
+
+    #[test]
+    fn stereo_mix() {
+        let mono = [0.25, -0.5];
+        let mut pairs = [[1.0, 0.0], [0.0, 0.5]];
+        mix_line_out(&mono, &mut pairs, 0.5);
+        assert_eq!([[0.75, 0.25], [-0.5, -0.25]], pairs);
+        mix_line_out(&mono, &mut pairs, 0.0);
+        assert_eq!([[0.25; 2], [-0.5; 2]], pairs);
+    }
+
     /// Each file that cannot be used has its own error, as has a disk without a drive.
     #[test]
     fn errors() {
@@ -1125,6 +1169,7 @@ mod tests {
             },
             serial_rates: [SerialRate::Baud1200, SerialRate::Baud300, SerialRate::Baud4800],
         };
+        draft.pc8801_10_output = BoardOutput::Stereo;
         emulator.apply_settings(&draft);
         emulator.drive_volume = 50;
         emulator.tape_volume = 25;
@@ -1138,6 +1183,7 @@ mod tests {
         assert_eq!(draft, other.settings_draft());
         assert_eq!((50, 25, 100), (other.drive_volume, other.tape_volume, other.pcg_volume));
         assert_eq!(25, other.sound_board_volume);
+        assert_eq!(BoardOutput::Stereo, other.pc8801_10_output);
         assert!(other.is_pcg_switch_on);
     }
 

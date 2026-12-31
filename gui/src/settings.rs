@@ -52,6 +52,14 @@ impl fmt::Display for Model {
     }
 }
 
+/// The output of a PC-8801-10 to play. The LINE OUT order is inferred from board 5100045GB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum BoardOutput {
+    #[default]
+    Speaker,
+    Stereo,
+}
+
 /// The device connected to PORT on the PC-8001mkIISR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum PortDevice {
@@ -91,6 +99,7 @@ pub struct Settings {
     /// The volume of the sound boards in percent, which have their own amplifier and volume control. The loudest voice
     /// is about as loud as the speaker of a PC-8001mkII at 100%.
     pub sound_board_volume: u8,
+    pub pc8801_10_output: BoardOutput,
     pub peripherals: Peripherals,
     /// The MIDI devices that a PC-8801-10 is connected to.
     pub midi: midi::Settings,
@@ -158,6 +167,7 @@ impl Default for Settings {
             // The three voices together do not reach the highest level of the output device at this volume.
             pcg_volume: 50,
             sound_board_volume: 50,
+            pc8801_10_output: BoardOutput::Speaker,
             peripherals: Peripherals::default(),
             midi: Default::default(),
             pcg: None,
@@ -233,6 +243,7 @@ pub struct SettingsDraft {
     pub expansion: ExpansionChoice,
     pub pcg: Option<Voices>,
     pub peripherals: Peripherals,
+    pub pc8801_10_output: BoardOutput,
     pub midi: midi::Settings,
 }
 
@@ -243,7 +254,7 @@ impl SettingsDraft {
     }
 
     /// Returns whether a slot has a PC-8801-10, whose MIDI interface can be connected to devices.
-    pub fn has_midi(&self) -> bool {
+    pub fn has_pc8801_10(&self) -> bool {
         match self.model {
             Model::Pc8001 => false,
             Model::Pc8001Mk2 => self.pc8001mk2.slots.contains(&Mk2Slot::Pc8801_10),
@@ -359,6 +370,7 @@ mod tests {
             button_bindings: vec![(Button::DPadUp, Some((8, 1))), (Button::South, None)],
             is_eight_way: true,
             peripherals: Peripherals { port: PortDevice::ExternalKeyboard, ..Default::default() },
+            pc8801_10_output: BoardOutput::Stereo,
             ..Settings::default()
         };
         settings.save(&path).unwrap();
@@ -372,6 +384,7 @@ mod tests {
         assert_eq!(settings.button_bindings, loaded.button_bindings);
         assert!(loaded.is_eight_way);
         assert_eq!(loaded.peripherals.port, PortDevice::ExternalKeyboard);
+        assert_eq!(BoardOutput::Stereo, loaded.pc8801_10_output);
 
         // Only an attempt to write a read-only file fails.
         let writable = std::fs::metadata(&path).unwrap().permissions();

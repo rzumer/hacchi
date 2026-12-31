@@ -17,7 +17,7 @@ use crate::plotter::{self, PlotterWindow};
 use crate::printer::Paper;
 use crate::roms::{self, Kind, Owner};
 use crate::serial::{self, SerialPort};
-use crate::settings::{self, PortDevice, Settings, SettingsDraft};
+use crate::settings::{self, BoardOutput, PortDevice, Settings, SettingsDraft};
 use egui::collapsing_header::CollapsingState;
 use egui::epaint::{ImageDelta, TextureAtlas};
 use egui::{
@@ -1198,7 +1198,8 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.heading("Machine");
             ui.add_space(8.0);
-            configure_machine(ui, &mut draft, &self.midi_devices);
+            let mono = self.emulator.audio.as_ref().is_some_and(|audio| !audio.has_stereo());
+            configure_machine(ui, &mut draft, &self.midi_devices, mono);
             let is_pc8001 = draft.model == settings::Model::Pc8001;
 
             ui.add_space(24.0);
@@ -2048,7 +2049,12 @@ fn show_dialog<T>(
 }
 
 /// Shows the choice of the machine, with what can be chosen of its board.
-fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft, midi_devices: &midi::Devices) {
+fn configure_machine(
+    ui: &mut Ui,
+    draft: &mut SettingsDraft,
+    midi_devices: &midi::Devices,
+    mono: bool,
+) {
     egui::Grid::new("machine").num_columns(2).show(ui, |ui| {
         ui.label("Model");
         ui.horizontal(|ui| {
@@ -2129,7 +2135,18 @@ fn configure_machine(ui: &mut Ui, draft: &mut SettingsDraft, midi_devices: &midi
         }
         ui.end_row();
 
-        if draft.has_midi() {
+        if draft.has_pc8801_10() {
+            ui.label("PC-8801-10 output");
+            ui.horizontal(|ui| {
+                let output = &mut draft.pc8801_10_output;
+                ui.radio_value(output, BoardOutput::Speaker, "Speaker (mono)");
+                ui.radio_value(output, BoardOutput::Stereo, "Line out (stereo)");
+                if mono {
+                    ui.label("This device plays the mono mix.");
+                }
+            });
+            ui.end_row();
+
             let devices = [
                 ("MIDI output", &mut draft.midi.output, &midi_devices.outputs),
                 ("MIDI input", &mut draft.midi.input, &midi_devices.inputs),
@@ -3190,7 +3207,10 @@ mod tests {
         window.state_mut().midi_devices = midi::Devices { outputs, inputs: Vec::new() };
         window.run_steps(5);
         assert!(window.query_by_label("MIDI output").is_none());
+        assert!(window.query_by_label("PC-8801-10 output").is_none());
         choose_in(&mut window, "Slot 2", "PC-8801-10 (sound)");
+        click(&mut window, "Line out (stereo)");
+        assert_eq!(window.state().emulator.settings_draft().pc8801_10_output, BoardOutput::Speaker);
         choose_in(&mut window, "MIDI output", "Tone generator");
         window.get_by_value("Keyboard (not connected)");
         let draft = window.state().settings_draft.as_ref().unwrap();
@@ -3198,6 +3218,7 @@ mod tests {
             output: Some("Tone generator".into()),
             input: Some("Keyboard".into()),
         };
+        assert_eq!(draft.pc8801_10_output, BoardOutput::Stereo);
         assert_eq!(expected, draft.midi);
         window.get_by_role_and_label(Role::ComboBox, "MIDI input").click();
         window.run_steps(5);
@@ -3206,6 +3227,7 @@ mod tests {
         assert_eq!(None, window.state().settings_draft.as_ref().unwrap().midi.input);
         choose_in(&mut window, "Slot 2", "GSX-8800 (sound)");
         assert!(window.query_by_label("MIDI output").is_none());
+        assert!(window.query_by_label("PC-8801-10 output").is_none());
     }
 
     /// The machine keeps running while a file dialog is open, but the windows cannot be used. The file is then given to

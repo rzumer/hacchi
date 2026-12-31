@@ -92,6 +92,15 @@ impl Speaker {
         }
         samples
     }
+
+    /// Takes the two inputs of a sound board separately, before they are added for the speaker.
+    pub(crate) fn take_pairs(&mut self) -> Vec<[f32; 2]> {
+        let [first, second] = self.channels.as_mut_slice() else {
+            unreachable!("a sound board has two chips")
+        };
+        assert_eq!(first.samples.len(), second.samples.len());
+        first.samples.drain(..).zip(second.samples.drain(..)).map(|(a, b)| [a, b]).collect()
+    }
 }
 
 #[cfg(test)]
@@ -141,5 +150,22 @@ mod tests {
         speaker.drive(0, false, 2 * SECOND);
         speaker.drive(0, true, SECOND);
         assert_eq!(vec![1.0; 100], speaker.take_samples());
+    }
+
+    #[test]
+    fn paired_samples() {
+        let mut speaker = Speaker::new(100, 2);
+        for channel in 0..2 {
+            speaker.drive(channel, false, SECOND);
+            speaker.drive(channel, channel == 0, SECOND + 5 * MILLISECOND);
+        }
+        assert_eq!(vec![[1.0, 0.0]; 100], speaker.take_pairs());
+        assert!(speaker.take_samples().is_empty());
+        speaker.drive(0, false, 5 * MILLISECOND);
+        speaker.drive(1, true, 5 * MILLISECOND);
+        assert_eq!(vec![[0.5, 0.5]], speaker.take_pairs());
+        speaker.drive(0, true, SECOND);
+        speaker.set_sample_rate(200);
+        assert!(speaker.take_pairs().is_empty());
     }
 }
