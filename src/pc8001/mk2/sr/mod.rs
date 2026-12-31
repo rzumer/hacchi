@@ -64,10 +64,9 @@
 //!   I/O, September 1986, pp. 164 and 165) or the keyboard of the PC-8801mkII (マイコンBASICマガジン, March 1985,
 //!   p. 32). It may be the general-purpose interface in the tables of MM (p. 237) and PiO (p. 36), as two owners call
 //!   it a general-purpose input interface (ZK, <http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/073>).
+//!   N80SR-BASIC reads the external TAB, HELP and other keys at port 0A (ROM 0891 and 08F2).
 //!
 //! The following is not emulated:
-//! - The keyboard of the PC-8801mkII on the PORT connector. N80SR-BASIC reads its TAB, HELP and other keys at port 0A
-//!   (ROM 0891).
 //! - The second level of the kanji ROM.
 //! - DIP switch 4, which chooses between the signals of the two slots of the PC-8001mkII for the only one here (QR).
 //!
@@ -102,6 +101,7 @@ mod display;
 mod sound;
 
 use super::super::board::FLOATING_BUS;
+use super::super::keyboard::PortInput;
 use super::super::ROM_SIZE;
 use super::Card;
 use crate::cpu::io::Outputs;
@@ -190,8 +190,8 @@ pub struct Sr {
     is_graphics_rom_selected: bool,
     pub alu: Alu,
     pub sound: Sound,
-    /// The columns of the keyboard that a joystick on the PORT connector pulls down in each row.
-    pub joystick: [u8; 16],
+    /// The contacts of an input device on the general 13-pin DIN (PORT) connector.
+    pub port: PortInput,
     /// The number of WAIT states that the CPU was asked for since the access to memory began.
     wait_states: u8,
 }
@@ -206,7 +206,7 @@ impl Sr {
             is_graphics_rom_selected: false,
             alu: Alu::default(),
             sound: Sound::default(),
-            joystick: [0; 16],
+            port: PortInput::None,
             wait_states: 0,
         }
     }

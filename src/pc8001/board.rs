@@ -4,7 +4,7 @@
 
 use super::clock::{Divider, VideoClock, CPU_EDGE};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
-use super::keyboard::Keyboard;
+use super::keyboard::{Keyboard, PortInput};
 use super::memory::Memory;
 use super::mk2::Mk2;
 use super::plotter::PrinterPortDevice;
@@ -546,8 +546,7 @@ impl Board {
         let value = match Port::new(address, self.mk2.as_deref()) {
             Port::Keyboard => {
                 let sr = self.mk2.as_ref().and_then(|mk2| mk2.sr.as_ref());
-                let joystick = sr.map_or(0, |sr| sr.joystick[usize::from(address & 0x0F)]);
-                self.keyboard.read(address, joystick)
+                self.keyboard.read(address, sr.map_or(&PortInput::None, |sr| &sr.port))
             }
             Port::Control => self.status(),
             Port::Usart if is_starting => self.serial.usart.read(address),
