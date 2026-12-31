@@ -16,6 +16,7 @@ NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with suppor
 | Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |
 | Character generator | HAL Laboratory PCG-8100, with 1 or 3 voices, and PCG-8200 |
 | Sound boards | HAL Laboratory GSX-8800, and PC-8801-10 with its MIDI interface |
+| Light pen | PC-8045, controlled with the mouse |
 | External input | Joystick interface and external PC-8801 series keyboard for the PORT connector of the PC-8001mkIISR |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 

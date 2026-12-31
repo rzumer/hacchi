@@ -485,6 +485,29 @@ impl Pc8001 {
         }
     }
 
+    /// Drives LPEN at the CRT controller (PC-8001mkII User's Manual, pp. 13-3 and 13-4).
+    /// A rising edge sampled on the character clock records a position after the controller's own delay.
+    /// The caller supplies the signal, including any delay of the pen and the display.
+    pub fn set_light_pen(&mut self, high: bool) {
+        self.board.monitor.pen.input = high;
+    }
+
+    /// Presses a PC-8045 against a dot of the monitor picture, or lifts it with `None`.
+    /// The monochrome CRT socket must be wired for LPEN. A monochrome monitor can plug
+    /// into the pen's interface box (鈴木雅晴, 月刊マイコン, January 1981, p. 129).
+    /// Detection assumes a one-dot aperture and the same delay on both displays.
+    pub fn aim_light_pen(&mut self, position: Option<(usize, usize)>, monochrome: bool) {
+        let board = &mut self.board;
+        if board.monitor.pen.position == position && board.monitor.is_monochrome == monochrome {
+            return;
+        }
+        // Dots already scanned belong to the previous aim, even partway through a character.
+        let graphics = board.mk2.as_ref().map(|mk2| &mk2.graphics);
+        board.video.display_elapsed_dots(graphics, &mut board.monitor);
+        board.monitor.pen.position = position;
+        board.monitor.is_monochrome = monochrome;
+    }
+
     /// Presses or releases the reset button.
     pub fn set_reset_button(&mut self, is_pressed: bool) {
         self.board.reset.set_button(is_pressed);

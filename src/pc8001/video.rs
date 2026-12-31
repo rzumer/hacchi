@@ -113,8 +113,8 @@ pub(super) struct Video {
     /// The number of dots that have elapsed since the last edge of the character clock, which is bits 0-2 of the
     /// counter that generates it (IC65).
     elapsed_dots: u8,
-    /// The number of dots that were sent to the monitor since then. Nothing else depends on them, so this is only done
-    /// once the character is over, or before their colors change.
+    /// The number of dots sent to the monitor since then. Send the remaining dots at the end of the character,
+    /// or before their colors or the aim of the light pen change.
     displayed_dots: u8,
     /// Whether this is the second half of a wide character (bit 3 of IC65).
     is_second_half: bool,
@@ -221,7 +221,7 @@ impl Video {
             if let Some(graphics) = graphics {
                 graphics.load(crtc.outputs());
             }
-            self.end_character(crtc, pcg);
+            self.end_character(crtc, pcg, monitor.pen.clock());
         }
     }
 
@@ -279,7 +279,7 @@ impl Video {
     }
 
     /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
-    fn end_character(&mut self, crtc: &mut crtc::Upd3301, pcg: Option<&Pcg8100>) {
+    fn end_character(&mut self, crtc: &mut crtc::Upd3301, pcg: Option<&Pcg8100>, pulse: bool) {
         // The counter comes first because the latches reach it after its clock when they change on the same edge.
         self.count_retrace_character(crtc.outputs());
         if self.settings.has_80_columns {
@@ -289,7 +289,7 @@ impl Video {
 
         self.is_second_half = !self.is_second_half;
         self.synchronize(crtc.outputs());
-        crtc.tick(false);
+        crtc.tick(pulse);
     }
 
     /// Returns whether an output of the shift register becomes a dot of the text, once its attributes are applied.
@@ -411,6 +411,17 @@ impl Video {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_pen_between_dots() {
+        let mut machine = crate::pc8001::Pc8001::new([None; 4], &[0; CHARACTER_ROM_SIZE]);
+        machine.board.video.elapsed_dots = 3;
+        machine.aim_light_pen(Some((40, 10)), false);
+        assert_eq!(machine.board.video.displayed_dots, 3);
+        machine.board.video.elapsed_dots = 6;
+        machine.aim_light_pen(None, false);
+        assert_eq!(machine.board.video.displayed_dots, 6);
+    }
 
     /// The shift register outputs the same dots in one go as one at a time, from any position to any other. It shifts
     /// before each narrow dot, and before those in odd positions with wide ones.

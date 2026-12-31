@@ -26,6 +26,29 @@ pub fn registers(machine: &Pc8001) -> [u8; 3] {
         .map(|register| machine.cpu().registers[register])
 }
 
+/// With LPEN held high, the controller records just one position. Reading both coordinates clears LP.
+#[test_case(Configuration::default(); "PC-8001")]
+#[test_case(MK2; "PC-8001mkII")]
+fn light_pen(configuration: impl Into<Model>) {
+    let mut program = display_program(FORMAT_25_ROWS);
+    let start = program.len() as u16;
+    program.extend([0; 8]); // Give the controller time to latch the position.
+    program.extend([0xDB, CRTC_COMMAND, 0x47]); // IN A,(51); LD B,A
+    program.extend(out(CRTC_COMMAND, 0x60));
+    program.extend([0xDB, CRTC_PARAMETER, 0xDB, CRTC_COMMAND, 0x4F]); // column, then status into C
+    program.extend([0xDB, CRTC_PARAMETER, 0xDB, CRTC_COMMAND, HALT]); // row, then status into A
+    let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
+    while machine.cpu().registers[RegisterPairType::PC] != start {
+        machine.step();
+    }
+    machine.set_light_pen(true);
+    run_until_halt(&mut machine);
+    let [after, before, between] = registers(&machine);
+    assert_eq!(1, before & 1);
+    assert_eq!(1, between & 1);
+    assert_eq!(0, after & 1);
+}
+
 /// The lower half of the memory map belongs to ROM sockets, which can be empty, and the third quarter to RAM sockets,
 /// which can be empty as well. The last quarter always has RAM.
 #[test]

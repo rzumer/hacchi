@@ -20,6 +20,10 @@
 //! thrash about on others (<http://upd780c1.g1.xrea.com/pc-8001/j80-23.html>). A single set of characteristics cannot
 //! account for that.
 
+mod light_pen;
+
+use light_pen::LightPen;
+
 /// A monitor, whose inputs are sampled for every dot of the picture.
 ///
 /// Dots are expected at the rate of the PC-8001, 14.31818 MHz. Colors are made of 3 bits: blue (bit 0), red (bit 1) and
@@ -31,6 +35,9 @@
 /// those of 25 rows, and those of 40 columns are 1 dot to the left of those of 80 columns.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Monitor {
+    /// The physical display selected by the host. Both video outputs carry the same dots.
+    pub(crate) is_monochrome: bool,
+    pub(crate) pen: LightPen,
     /// The colors of the picture, from left to right, then from top to bottom.
     picture: Vec<u8>,
     hsync: bool,
@@ -59,6 +66,8 @@ impl Default for Monitor {
     fn default() -> Self {
         Self {
             picture: vec![0; Self::WIDTH * Self::HEIGHT],
+            is_monochrome: false,
+            pen: LightPen::default(),
             hsync: false,
             vsync: false,
             phase: 0.0,
@@ -165,6 +174,14 @@ impl Monitor {
         }
 
         let position = self.phase as usize;
+        if let Some((x, y)) = self.pen.position {
+            if y == row && x < Self::WIDTH {
+                let offset = (Self::LEFT + x).wrapping_sub(position);
+                if let Some(&color) = colors.get(offset) {
+                    self.pen.detect(color, self.is_monochrome);
+                }
+            }
+        }
         // Most of the time, these are the 8 dots of a character in the middle of the picture.
         let column = position.checked_sub(Self::LEFT).filter(|column| column + 8 <= Self::WIDTH);
         if let (Some(column), Ok(colors)) = (column, <&[u8; 8]>::try_from(colors)) {

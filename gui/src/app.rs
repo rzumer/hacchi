@@ -278,6 +278,8 @@ pub struct App {
     renderer: graphics::Choice,
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
+    /// Whether pressing the mouse button on the picture aims the PC-8045.
+    use_light_pen: bool,
     settings_draft: Option<SettingsDraft>,
     /// The file dialog that is open, if any. The windows cannot be used until it is closed.
     file_dialog: Option<FileDialog>,
@@ -337,6 +339,7 @@ impl App {
                 .map(|state| graphics::Choice::new(settings.renderer, state))
                 .unwrap_or_default(),
             picture_scale: 1.0,
+            use_light_pen: false,
             settings_draft: None,
             file_dialog: None,
             error_window: None,
@@ -957,6 +960,8 @@ impl App {
                     if self.crt.monitor != monitor {
                         self.update_texture();
                     }
+                    ui.separator();
+                    ui.checkbox(&mut self.use_light_pen, "PC-8045 light pen");
                 });
                 ui.menu_button("Renderer", |ui| self.renderer.show(ui));
                 let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
@@ -1075,6 +1080,24 @@ impl App {
         // Pixels are blurry if the picture is not aligned with those of the host.
         let corner = ((area.center() * pixels_per_point).to_vec2() - size / 2.0).round();
         let picture = Rect::from_min_size(corner.to_pos2(), size) / pixels_per_point;
+
+        let mut target = None;
+        if self.use_light_pen
+            && ui.is_enabled()
+            && ui.rect_contains_pointer(picture)
+            && ui.input(|input| input.focused)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            if let Some(pos) = ui.input(|input| {
+                input.pointer.interact_pos().filter(|_| input.pointer.primary_down())
+            }) {
+                target = pen_position(picture, pos);
+            }
+        }
+        if let Some(machine) = &mut self.emulator.machine {
+            let monochrome = self.crt.monitor.is_some_and(crate::crt::Model::is_monochrome);
+            machine.pc8001.aim_light_pen(target, monochrome);
+        }
 
         if !self.crt.paint(ui.painter(), picture) {
             let texture_area = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -2507,6 +2530,18 @@ fn content_proportions(layout: Layout) -> f32 {
     PICTURE_SIZE.y / PICTURE_SIZE.x * stretch + keycaps
 }
 
+/// Undo the same scaling and letterboxing as the picture, including any aspect correction.
+fn pen_position(picture: Rect, pos: Pos2) -> Option<(usize, usize)> {
+    let relative = (pos - picture.min) / picture.size();
+    if !(0.0..1.0).contains(&relative.x) || !(0.0..1.0).contains(&relative.y) {
+        return None;
+    }
+    Some((
+        (relative.x * Monitor::WIDTH as f32) as usize,
+        (relative.y * Monitor::HEIGHT as f32) as usize,
+    ))
+}
+
 /// Returns the largest size of the picture that fits in the given one with its proportions, in pixels.
 fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
     let size = PICTURE_SIZE * vec2(1.0, if is_aspect_corrected { STRETCH } else { 1.0 });
@@ -2606,6 +2641,20 @@ mod tests {
         draft.peripherals.has_disk_unit = true;
         window.state_mut().emulator.apply_settings(&draft);
         window.run_steps(5);
+    }
+
+    #[test]
+    fn pen_coordinates() {
+        for corrected in [false, true] {
+            let picture = Rect::from_min_size(
+                egui::pos2(63.0, 27.0),
+                fit_picture(vec2(983.0, 710.0), corrected),
+            );
+            assert_eq!(Some((0, 0)), pen_position(picture, picture.min));
+            assert_eq!(Some((719, 223)), pen_position(picture, picture.max - vec2(0.1, 0.1)));
+            assert_eq!(None, pen_position(picture, picture.max));
+            assert_eq!(None, pen_position(picture, picture.min - vec2(1.0, 0.0)));
+        }
     }
 
     #[test]

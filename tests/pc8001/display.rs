@@ -211,6 +211,50 @@ fn colors() {
     assert_eq!("7".repeat(64), dots(&monochrome, LEFT_80_COLUMNS, TOP, 64));
 }
 
+/// 月刊マイコン, January 1981, pp. 128–130, figure 3. The horizontal counter wraps at 80 and
+/// reports horizontal retrace in bit 7. Y does not need a correction.
+#[test]
+fn light_pen_on_raster() {
+    let mut format = FORMAT_25_ROWS;
+    format[4] = COLOR_ATTRIBUTES;
+    let attributes = [[0, 0x08], [1, 0x48], [2, 0xE8]]; // black, red, then white
+
+    // Suzuki's JAPAN V2.0 response test (p. 131, program 1, lines 470–500) discards a
+    // possibly stale reading. A pen held against the screen must trigger again.
+    let mut program = Vec::new();
+    for _ in 0..2 {
+        program.extend([0xDB, CRTC_COMMAND, 0xE6, 1, 0x28, 0xFA]); // wait for LP
+        program.extend(out(CRTC_COMMAND, 0x60));
+        program.extend([0xDB, CRTC_PARAMETER, 0x47, 0xDB, CRTC_PARAMETER]); // B = X, A = Y
+    }
+    program.push(HALT);
+    for (column, monochrome, expected) in
+        [(74, true, 79), (75, true, 0x80), (79, true, 0x84), (74, false, 79), (75, false, 0x80)]
+    {
+        let mut machine = display_then(
+            Configuration::default(),
+            &program,
+            format,
+            COLUMNS_80 | COLOR,
+            &[SOLID; 80],
+            &attributes,
+        );
+        let aim = |x: usize| Some((LEFT_80_COLUMNS + 8 * x + 4, TOP + 8 * 3 + 2));
+        for dark in [0, 1] {
+            machine.aim_light_pen(aim(dark), false);
+            machine.run_frame();
+            assert!(!machine.cpu().pins.halt.get());
+        }
+        machine.aim_light_pen(aim(column), monochrome);
+        machine.run_frame();
+        assert!(!machine.cpu().pins.halt.get());
+        machine.run_frame();
+        assert!(machine.cpu().pins.halt.get());
+        let [row, x, _] = super::ports::registers(&machine);
+        assert_eq!((3, expected), (row, x));
+    }
+}
+
 /// The levels of the monochrome output follow the order of the color codes: black, blue, red, magenta, green, cyan,
 /// yellow and white. Green accounts for about half of the range, red for a quarter and blue for a sixth, and black is
 /// set apart.
