@@ -107,9 +107,10 @@
 //! When the card is powered on, it displays the ROM, and the contents of its RAM are random
 //! (<http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/062>). They are zeros here.
 
+use crate::circuits::{clock::CPU_EDGE, video::CHARACTER_ROM_SIZE};
 use crate::clock::{Clocked, Domain, Duration};
 use crate::cpu::io::{Outputs, PinSet};
-use crate::pc8001::{CHARACTER_ROM_SIZE, CPU_EDGE, SAMPLE_RATE};
+use crate::pc8001::SAMPLE_RATE;
 use crate::pit::I8253;
 use crate::speaker::Speaker;
 use std::ops::RangeInclusive;

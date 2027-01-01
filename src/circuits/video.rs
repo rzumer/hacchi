@@ -9,8 +9,8 @@
 //! NEC gives 16.2 ms for a frame, which lies between the frames of N-BASIC with 25 rows (256 lines, 16.0 ms) and with
 //! 20 rows (260 lines, 16.3 ms).
 //!
-//! The monochrome video output carries the same picture as the color outputs, with a shade of gray for each color:
-//! see [`monochrome_voltage`].
+//! The monochrome video output carries the same picture as the color outputs, with a shade of gray for each color that
+//! depends on the machine.
 
 use crate::crtc;
 use crate::monitor::Monitor;
@@ -18,34 +18,6 @@ use crate::pcg::Pcg8100;
 
 /// The size of the character generator ROM (IC72), which holds 256 characters of 8 lines of 8 dots.
 pub const CHARACTER_ROM_SIZE: usize = 0x800;
-
-/// Returns the voltage that the monochrome video output follows for a color of the picture, through a transistor (TR2,
-/// p. 6).
-///
-/// It is that of a divider: R38 (240 Ω) to 5 V and R37 (430 Ω) to ground, according to the parts list. Open-collector
-/// buffers lower it through one more resistor to ground for each color that is off (IC50): R40 (160 Ω) for green, R42
-/// (390 Ω) for red and R41 (820 Ω) for blue. Another one does so through R39 (200 Ω) when all three are off (IC41),
-/// which sets black apart from blue. The synchronization signals pull the divider to ground, below black. An exclusive
-/// OR combines them (IC34), so HSYNC is inverted during VSYNC.
-///
-/// This gives 3.21 V for white and 0.97 V for black. The buffers are taken to reach ground, whereas real ones stay a
-/// few tenths of a volt above it. This raises the voltage of black, by 0.14 V if they stay 0.2 V above ground, but it
-/// leaves the levels as they are, since every one of them moves in proportion between black and white. The current that
-/// the transistor draws is neglected.
-pub fn monochrome_voltage(color: u8) -> f32 {
-    const SUPPLY: f32 = 5.0;
-    const PULL_UP: f32 = 240.0;
-    const PULL_DOWN: f32 = 430.0;
-    const BLACK: f32 = 200.0;
-    // The resistors of blue, red and green, in the order of the bits of a color.
-    const COLORS: [f32; 3] = [820.0, 390.0, 160.0];
-
-    let is_black = color & 0b111 == 0;
-    let resistors = COLORS.iter().enumerate().filter(|(bit, _)| color >> bit & 1 == 0);
-    let conductance = resistors.map(|(_, resistor)| 1.0 / resistor).sum::<f32>()
-        + if is_black { 1.0 / BLACK } else { 0.0 };
-    SUPPLY / PULL_UP / (1.0 / PULL_UP + 1.0 / PULL_DOWN + conductance)
-}
 
 /// Returns a character generator without contents, which stands for the real one while a state is being restored.
 #[cfg(feature = "state")]
@@ -101,7 +73,7 @@ pub trait Mixer {
 /// The state of the output ports that control the circuits.
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) struct Settings {
+pub struct Settings {
     /// 80/40, which selects the width of characters.
     pub has_80_columns: bool,
     /// /COLOR, which selects the source of the color and general purpose attributes.
@@ -126,7 +98,7 @@ struct Latches {
 
 /// The video circuits, including the clock of the CRT controller.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) struct Video {
+pub struct Video {
     /// The contents of the character generator, which are not part of a saved state. Only the PC-8001mkIISR has the
     /// second set of characters, with hiragana.
     #[cfg_attr(feature = "state", serde(skip, default = "blank_characters"))]

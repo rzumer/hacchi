@@ -7,9 +7,9 @@
 //! port C. The cable also passes the RESET signal of the PC-8001 to it.
 
 use super::BusOutputs;
+use crate::circuits::clock::CPU_EDGE;
 use crate::clock::Domain;
 use crate::disk_unit::Pc8031;
-use crate::pc8001::clock::CPU_EDGE;
 use crate::ppi::{Port, I8255};
 use std::ops::RangeInclusive;
 

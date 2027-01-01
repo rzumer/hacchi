@@ -4,7 +4,7 @@
 //! clocks come from (IC85 and IC86). PC-8001マシン語活用ハンドブック (p. 187) and PC-Techknow 8000 (p. 236) agree with the
 //! schematic, and call the setting that connects nothing prohibited. The numbers of the parts are those of the PC-8001,
 //! except in [`Circuit`], which describes what differs on other machines. The sources on the PC-8001mkII are
-//! abbreviated as in [`super::mk2`].
+//! abbreviated as in `pc8001::mk2`.
 
 use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};
 use crate::usart::{Variant, I8251};
@@ -21,7 +21,7 @@ mod divider {
 /// The number of clock cycles for which an edge of the cassette signal holds the counter of the demodulator in reset.
 /// A delay of 11 kΩ and 220 pF makes this pulse (IC76, R59 and C108; R47 and C79 on the PC-8001mkII), which lasts for
 /// 1.7 µs if the gate switches at half the supply voltage.
-pub(crate) const RESET_DURATION: u64 = 7;
+pub const RESET_DURATION: u64 = 7;
 
 /// A rate of the cassette interface.
 #[derive(Clone, Copy, PartialEq)]
@@ -60,7 +60,7 @@ enum Channel {
 /// The parts of the interface that depend on the machine.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy)]
-pub(super) struct Circuit {
+pub struct Circuit {
     /// What each value of bits 5 and 4 of port 30 (BS2 and BS1) connects the USART to.
     channels: [Channel; 4],
     /// Whether the clock of the receiver for the cassette interface is a pulse on each edge of an output of the
@@ -176,7 +176,7 @@ impl SerialRate {
 /// inverters. On the PC-8001, these are logic chips (IC53, IC58 and IC62), so the connector does not have the levels of
 /// RS-232C.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) struct SerialInterface {
+pub struct SerialInterface {
     pub usart: I8251,
     circuit: Circuit,
     channel: Channel,
@@ -442,7 +442,7 @@ impl SerialInterface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pc8001::clock::Divider;
+    use crate::circuits::clock::Divider;
     use crate::tape::{tests::bytes, InputCircuit, Tape};
     use std::collections::BTreeSet;
     use test_case::test_case;

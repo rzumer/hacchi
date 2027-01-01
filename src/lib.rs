@@ -5,6 +5,7 @@
 
 mod bytes;
 pub mod calendar;
+mod circuits;
 pub mod clock;
 pub mod cpu;
 pub mod crtc;
