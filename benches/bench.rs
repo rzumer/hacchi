@@ -3,14 +3,15 @@ extern crate criterion;
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+mod stress;
 
 use common::System;
 use criterion::{Criterion, Throughput};
 use dez80::register::RegisterPairType;
 use hacchi::disk_unit::{self, Model, Pc8031};
 use hacchi::pc8001::{
-    self, Configuration, Expansion, Mk2Configuration, Pc8001, CHARACTER_ROM_SIZE, PC8012_SLOTS,
-    ROM_SIZE,
+    self, Configuration, Expansion, Mk2Configuration, Pc8001, CHARACTER_ROM_SIZE, N80SR_ROM_SIZE,
+    PC8012_SLOTS, ROM_SIZE,
 };
 use hacchi::tape::{Mode, Recorder, Tape};
 use std::time::Duration;
@@ -137,6 +138,10 @@ fn create_pc8001(configuration: impl Into<pc8001::Model>, main_loop: &[u8]) -> P
         &[0; CHARACTER_ROM_SIZE],
         configuration,
     );
+    // The program continues at the same address if it switches a PC-8001mkIISR to the N80SR mode.
+    let mut n80sr_rom = [0; N80SR_ROM_SIZE];
+    n80sr_rom[..ROM_SIZE].copy_from_slice(&rom);
+    machine.set_n80sr_rom(&n80sr_rom);
     for _ in 0..3 {
         machine.run_frame();
     }
@@ -144,8 +149,8 @@ fn create_pc8001(configuration: impl Into<pc8001::Model>, main_loop: &[u8]) -> P
 }
 
 /// Benchmarks the PC-8001 for the duration of a frame, while it displays 80x25 characters and runs a loop, alone and
-/// with each expansion unit, and the PC-8001mkII with and without graphics. The CPU has to run at 4 MHz for the machine
-/// to keep up with real time.
+/// with each expansion unit, and the PC-8001mkII with and without graphics. Those of the PC-8001mkIISR are in
+/// [`stress`]. The CPU has to run at 4 MHz for the machine to keep up with real time.
 ///
 /// The loop reads and writes memory, except in the benchmark that reads the port of the disk unit all the time, as
 /// during a transfer.
@@ -190,6 +195,7 @@ fn bench_pc8001(c: &mut Criterion) {
         group.throughput(Throughput::Elements(machine.elapsed_cycles() - start));
         group.bench_function(name, |b| b.iter(|| machine.run_frame()));
     }
+    stress::bench(&mut group);
 }
 
 /// Benchmarks the PC-8001 for the duration of a frame, while a cassette recorder plays a tape to it.

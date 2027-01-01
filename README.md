@@ -117,5 +117,5 @@ Each group can be run via `cargo test --release --test <group> -- --ignored`, wh
 
 Benchmarks are run with optimizations enabled via `cargo bench`, and report throughput in CPU clock cycles/second:
 
-- `cargo bench -- PC-8001` measures the whole machine for the duration of a frame with a full screen of text: alone, with each expansion unit, with a disk unit, and with a tape.
+- `cargo bench -- PC-8001` measures each machine: the PC-8001 alone and with its peripherals, the PC-8001mkII with and without graphics, and the PC-8001mkIISR under a heavy load of graphics, sound, MIDI and disk transfers.
 - `cargo bench -- CPU` measures the CPU by itself, with short programs that each cover a kind of instruction.
