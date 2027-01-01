@@ -17,9 +17,9 @@ use crate::serial::{Connection, SerialPort};
 use crate::settings::{BoardOutput, Model, Peripherals, PortDevice, Settings, SettingsDraft};
 use hacchi::disk::Disk;
 use hacchi::disk_unit::{self, Pc8031, MAX_DRIVES};
-use hacchi::pc8001::{self, Configuration, Mk2SrConfiguration, CHARACTER_ROM_SIZE};
+use hacchi::pc8001::{self, Configuration, Mk2SrConfiguration, PlotterPort, CHARACTER_ROM_SIZE};
 use hacchi::plotter::Wx4671;
-use hacchi::printer;
+use hacchi::printer::Pc8023;
 use hacchi::serial::Link;
 use hacchi::tape::{InputCircuit, Tape, OUTPUT_TIME_CONSTANT};
 use std::fmt;
@@ -87,10 +87,9 @@ pub struct Emulator {
     /// The output device for the sound, if the host has one.
     pub audio: Option<Audio>,
     pub is_muted: bool,
-    /// The volume of the sounds of the printers in percent, and those of the printer on each port, in the order of
-    /// [`PrinterPort::ALL`], if there is an output device.
+    /// The volume of the sounds of the printer in percent, and these sounds, if there is an output device.
     pub printer_volume: u8,
-    printer_sounds: Option<[Sound; 2]>,
+    printer_sound: Option<Sound>,
     /// The volume of the sounds of the disk drives in percent, and these sounds, if there are an output device and the
     /// recordings that they are played from.
     pub drive_volume: u8,
@@ -149,7 +148,7 @@ impl Emulator {
             audio,
             is_muted: settings.is_muted,
             printer_volume: settings.printer_volume,
-            printer_sounds: None,
+            printer_sound: None,
             drive_volume: settings.drive_volume,
             drive_sounds: None,
             tape_volume: settings.tape_volume,
@@ -174,11 +173,11 @@ impl Emulator {
         emulator
     }
 
-    /// Prepares the sounds of the printers and of the disk drives for the sample rate of the output device, if there is
+    /// Prepares the sounds of the printer and of the disk drives for the sample rate of the output device, if there is
     /// one.
     fn prepare_sounds(&mut self) {
         let Some(sample_rate) = self.audio.as_ref().map(Audio::sample_rate) else { return };
-        self.printer_sounds = Some([(); 2].map(|()| Sound::new(sample_rate)));
+        self.printer_sound = Some(Sound::new(sample_rate));
         self.drive_sounds = DriveSounds::folder().and_then(|folder| {
             let sounds = DriveSounds::open(&folder, sample_rate);
             sounds.map_err(|error| self.errors.push(error)).ok()
@@ -580,7 +579,7 @@ impl Emulator {
         }
     }
 
-    /// Restores the state of the machine from a file. The printers and the plotter that the state has are connected, as
+    /// Restores the state of the machine from a file. The printer and the plotter that the state has are connected, as
     /// is the cassette recorder if the state has a tape, and the serial ports have its rates. A disk unit must be
     /// connected already if the state has one, as its firmware is not in the state.
     fn load_state(&mut self, path: &Path) {
@@ -596,10 +595,11 @@ impl Emulator {
         self.midi.reset();
 
         let peripherals = &mut self.peripherals;
-        let configuration = machine.printer_configuration(PrinterPort::Machine);
-        peripherals.has_printer = configuration.is_some();
-        peripherals.printer = configuration.unwrap_or(peripherals.printer);
-        peripherals.plotter = machine.pc8001.plotter_port();
+        peripherals.printer_port = machine.printer_port();
+        if let Some(printer) = machine.printer() {
+            peripherals.printer = printer.configuration();
+        }
+        peripherals.plotter_port = machine.pc8001.plotter_port();
         if let Some(plotter) = machine.pc8001.plotter() {
             peripherals.plotter_mode = plotter.mode();
         }
@@ -615,9 +615,6 @@ impl Emulator {
             peripherals.disk_unit_model = unit.model();
             peripherals.has_disk_unit_expansion = unit.has_expansion();
         }
-        let configuration = machine.printer_configuration(PrinterPort::DiskUnit);
-        peripherals.has_disk_unit_printer = configuration.is_some();
-        peripherals.disk_unit_printer = configuration.unwrap_or(peripherals.disk_unit_printer);
         for port in SerialPort::ALL {
             let rate = &mut peripherals.serial_rates[port.index()];
             *rate = machine.serial_rate(port).unwrap_or(*rate);
@@ -694,7 +691,7 @@ impl Emulator {
         self.replace_machine(self.new_machine());
     }
 
-    /// Replaces the machine. The disk unit, the printers and the plotter have separate power supplies, so they stay
+    /// Replaces the machine. The disk unit, the printer and the plotter have separate power supplies, so they stay
     /// turned on, with their disks and their paper. The disk unit is lost if a ROM or the port for it is missing.
     fn replace_machine(&mut self, machine: Option<Machine>) {
         let old = std::mem::replace(&mut self.machine, machine);
@@ -731,9 +728,6 @@ impl Emulator {
             return;
         };
         self.errors.extend(self.midi.connect(machine.midi()));
-        // The plotter changes ports first, as the printer would take its place on the printer port.
-        machine.set_plotter(peripherals.plotter, peripherals.plotter_mode);
-        machine.set_printer(peripherals.has_printer.then_some(peripherals.printer));
         machine.set_ieee488_switches(peripherals.ieee488_switches);
         machine.set_disk_unit(
             firmware,
@@ -741,10 +735,19 @@ impl Emulator {
             peripherals.has_disk_unit_expansion,
         );
         // The PC-80S31 has no printer port.
-        let has_disk_unit_printer = peripherals.has_disk_unit_printer
-            && peripherals.disk_unit_model != disk_unit::Model::Pc80S31;
-        machine
-            .set_disk_unit_printer(has_disk_unit_printer.then_some(peripherals.disk_unit_printer));
+        let printer_port = peripherals.printer_port.filter(|port| match port {
+            PrinterPort::Machine => true,
+            PrinterPort::DiskUnit => unit.is_some_and(|unit| unit != disk_unit::Model::Pc80S31),
+        });
+        let plotter_port = peripherals.plotter_port;
+        // The device on the printer port is connected last, since it would replace the other one if it is still there.
+        if plotter_port == Some(PlotterPort::Printer) {
+            machine.set_printer(printer_port, peripherals.printer);
+            machine.set_plotter(plotter_port, peripherals.plotter_mode);
+        } else {
+            machine.set_plotter(plotter_port, peripherals.plotter_mode);
+            machine.set_printer(printer_port, peripherals.printer);
+        }
         let drives = machine.pc8001.disk_unit().map_or(0, |unit| unit.drive_count());
         self.disk_images[drives..].fill_with(Default::default);
         for port in SerialPort::ALL {
@@ -754,22 +757,9 @@ impl Emulator {
         self.insert_waiting_disks();
     }
 
-    /// Returns whether a printer is connected to a port.
-    pub fn has_printer(&mut self, port: PrinterPort) -> bool {
-        match port {
-            PrinterPort::Machine => self.peripherals.has_printer,
-            PrinterPort::DiskUnit => {
-                self.machine.as_mut().is_some_and(|machine| machine.printer(port).is_some())
-            }
-        }
-    }
-
-    /// Returns the configuration of the printer on a port, or the one that it has once it is connected.
-    pub fn printer_configuration(&self, port: PrinterPort) -> printer::Configuration {
-        match port {
-            PrinterPort::Machine => self.peripherals.printer,
-            PrinterPort::DiskUnit => self.peripherals.disk_unit_printer,
-        }
+    /// Returns the printer, if it is connected.
+    pub fn printer(&mut self) -> Option<&mut Pc8023> {
+        self.machine.as_mut().and_then(Machine::printer)
     }
 
     /// Returns the plotter, if it is connected.
@@ -811,7 +801,7 @@ impl Emulator {
     }
 
     /// Runs the machine and its peripherals up to the present. Returns whether it has
-    /// displayed a new frame, or `None` if there is no machine or if it is paused. What the printers have made has to
+    /// displayed a new frame, or `None` if there is no machine or if it is paused. What the printer has made has to
     /// be taken before the next call, as its sound would be played again.
     pub fn run(&mut self) -> Option<bool> {
         if self.audio.as_mut().is_some_and(Audio::reopen) {
@@ -902,12 +892,8 @@ impl Emulator {
             }
         }
         if self.printer_volume > 0 {
-            for (port, sound) in
-                PrinterPort::ALL.into_iter().zip(self.printer_sounds.iter_mut().flatten())
-            {
-                if let Some(printer) = machine.printer(port) {
-                    sound.add(printer, level(self.printer_volume), &mut samples);
-                }
+            if let (Some(sound), Some(printer)) = (&mut self.printer_sound, machine.printer()) {
+                sound.add(printer, level(self.printer_volume), &mut samples);
             }
         }
         if self.tape_volume > 0 {
@@ -1003,7 +989,6 @@ fn mix_line_out(mono: &[f32], pairs: &mut [[f32; 2]], board_level: f32) {
 mod tests {
     use super::*;
     use crate::expansion::{ExpansionUnit, Mk2Slot, RamCardChoice};
-    use crate::machine::PrinterSwitch;
     use crate::roms::tests::{image, remove};
     use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track, TrackByte};
     use hacchi::disk_unit::Model::{Pc8031_2W, Pc80S31};
@@ -1013,7 +998,7 @@ mod tests {
     };
     use hacchi::pcg::{Model::Pcg8100, Model::Pcg8200, Voices};
     use hacchi::plotter::Mode;
-    use hacchi::printer::Country;
+    use hacchi::printer::{self, Country};
     use hacchi::tape::{self, Tape};
     use std::path::PathBuf;
     use tempfile::{tempdir, TempDir};
@@ -1162,9 +1147,12 @@ mod tests {
         draft.expansion.pc8011.memory_packs = 2;
         draft.pcg = Some(Voices::Three);
         draft.peripherals = Peripherals {
-            has_printer: true,
-            printer: printer::Model::Pc8023A_C.into(),
-            plotter: Some(PlotterPort::Pc8011),
+            printer_port: Some(PrinterPort::DiskUnit),
+            printer: printer::Configuration {
+                country: Country::Germany,
+                ..printer::Model::Pc8023A_C.into()
+            },
+            plotter_port: Some(PlotterPort::Pc8011),
             plotter_mode: Mode::Printer,
             ieee488_switches: Ieee488Switches { address: 12, is_slave: true },
             has_joy_801: true,
@@ -1173,11 +1161,6 @@ mod tests {
             has_disk_unit: true,
             disk_unit_model: disk_unit::Model::Pc8031_1V,
             has_disk_unit_expansion: true,
-            has_disk_unit_printer: true,
-            disk_unit_printer: printer::Configuration {
-                country: Country::Germany,
-                ..Default::default()
-            },
             serial_rates: [SerialRate::Baud1200, SerialRate::Baud300, SerialRate::Baud4800],
         };
         draft.pc8801_10_output = BoardOutput::Stereo;
@@ -1288,7 +1271,7 @@ mod tests {
         let directory = tempdir().unwrap();
         let mut emulator = self::emulator(&directory);
         let mut draft = emulator.settings_draft();
-        draft.peripherals.has_printer = true;
+        draft.peripherals.printer_port = Some(PrinterPort::Machine);
         draft.peripherals.printer = printer::Model::Pc8023A_C.into();
         draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud600;
         emulator.apply_settings(&draft);
@@ -1325,7 +1308,7 @@ mod tests {
         let disk = blank_disk(&mut emulator, "system");
         assert!(emulator.insert_disk(0, &disk));
         let mut draft = emulator.settings_draft();
-        draft.peripherals.has_printer = true;
+        draft.peripherals.printer_port = Some(PrinterPort::Machine);
         emulator.apply_settings(&draft);
 
         // The snapshot turns on the motor of the cassette recorder: LD A, 8; OUT (0x30), A; HALT
@@ -1354,7 +1337,7 @@ mod tests {
         assert_eq!(Some(true), emulator.run());
         let machine = emulator.machine.as_mut().unwrap();
         assert!(machine.pc8001.is_tape_motor_on());
-        assert!(machine.printer(PrinterPort::Machine).is_some());
+        assert!(machine.printer().is_some());
         assert!(drive(&mut emulator, 0).disk().is_some());
         assert_eq!(draft, emulator.settings_draft());
     }
@@ -1386,43 +1369,65 @@ mod tests {
         assert!(state == emulator.machine.as_mut().unwrap().pc8001.save_state());
     }
 
-    /// The printers stay turned on when the machine is turned off, and when another disk unit takes the place of the
-    /// one that a printer is connected to. A printer that was just turned on is selected, unlike these.
+    /// The printer stays turned on when the machine is turned off, when it changes ports, even along with the plotter,
+    /// and when another disk unit takes the place of the one that it is connected to. It is turned off to change its
+    /// configuration. It is selected once it is turned on, unlike here.
     #[test]
-    fn printers_with_their_own_power() {
+    fn printer() {
         let directory = tempdir().unwrap();
         let mut emulator = emulator_with_disk_unit(&directory);
         import_roms(&mut emulator, &[Kind::Pc80S31]);
         let mut draft = emulator.settings_draft();
-        draft.peripherals.has_printer = true;
-        draft.peripherals.has_disk_unit_printer = true;
-        emulator.apply_settings(&draft);
-        let machine = emulator.machine.as_mut().unwrap();
-        for port in PrinterPort::ALL {
-            machine.press_printer_switch(port, PrinterSwitch::Select);
-        }
-
-        let are_selected = |emulator: &mut Emulator| {
-            let machine = emulator.machine.as_mut().unwrap();
-            PrinterPort::ALL.map(|port| machine.is_printer_selected(port))
+        // Returns whether the printer that is connected was turned on already.
+        let connect = |emulator: &mut Emulator, draft: &SettingsDraft, port| {
+            emulator.apply_settings(draft);
+            assert_eq!(port, emulator.machine.as_mut().unwrap().printer_port());
+            let printer = emulator.printer()?;
+            let was_on = !printer.is_selected();
+            if !was_on {
+                printer.press_select();
+            }
+            Some(was_on)
         };
+        let (machine, disk_unit) = (Some(PrinterPort::Machine), Some(PrinterPort::DiskUnit));
+        assert_eq!(None, connect(&mut emulator, &draft, None));
+        draft.peripherals.printer_port = machine;
+        assert_eq!(Some(false), connect(&mut emulator, &draft, machine));
         emulator.power_on();
-        assert_eq!([Some(false), Some(false)], are_selected(&mut emulator));
         draft.ram = Ram::Kb32;
-        emulator.apply_settings(&draft);
-        assert_eq!([Some(false), Some(false)], are_selected(&mut emulator));
+        assert_eq!(Some(true), connect(&mut emulator, &draft, machine));
+
+        (draft.peripherals.printer_port, draft.peripherals.plotter_port) =
+            (disk_unit, Some(PlotterPort::Printer));
+        assert_eq!(Some(true), connect(&mut emulator, &draft, disk_unit));
+        emulator.power_on();
         draft.peripherals.disk_unit_model = disk_unit::Model::Pc8031;
-        emulator.apply_settings(&draft);
-        assert_eq!([Some(false), Some(false)], are_selected(&mut emulator));
+        assert_eq!(Some(true), connect(&mut emulator, &draft, disk_unit));
+        emulator.plotter().unwrap();
+        (draft.peripherals.printer_port, draft.peripherals.plotter_port) = (machine, None);
+        assert_eq!(Some(true), connect(&mut emulator, &draft, machine));
 
         draft.peripherals.printer.has_slashed_zero = false;
-        emulator.apply_settings(&draft);
-        assert_eq!([Some(true), Some(false)], are_selected(&mut emulator));
+        assert_eq!(Some(false), connect(&mut emulator, &draft, machine));
+
+        // A state has the printer with its port.
+        draft.peripherals.printer_port = disk_unit;
+        assert_eq!(Some(true), connect(&mut emulator, &draft, disk_unit));
+        let path = directory.path().join("machine.state");
+        std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
+        draft.peripherals.printer_port = None;
+        draft.peripherals.printer = Default::default();
+        assert_eq!(None, connect(&mut emulator, &draft, None));
+        emulator.load_state(&path);
+        assert!(!emulator.printer().unwrap().is_selected());
+        let peripherals = emulator.settings().peripherals;
+        assert_eq!(disk_unit, peripherals.printer_port);
+        assert!(!peripherals.printer.has_slashed_zero);
 
         // The PC-80S31 has no printer port.
+        draft.peripherals.printer_port = disk_unit;
         draft.peripherals.disk_unit_model = disk_unit::Model::Pc80S31;
-        emulator.apply_settings(&draft);
-        assert_eq!([Some(true), None], are_selected(&mut emulator));
+        assert_eq!(None, connect(&mut emulator, &draft, None));
     }
 
     /// The plotter takes the printer port, or the parallel port of a PC-8011. It stays turned on, here with its ALARM
@@ -1438,13 +1443,13 @@ mod tests {
             let mut draft = emulator.settings_draft();
             draft.ram = ram;
             draft.expansion.unit = unit;
-            draft.peripherals.has_printer = port != Some(PlotterPort::Printer);
-            draft.peripherals.plotter = port;
+            draft.peripherals.printer_port =
+                (port != Some(PlotterPort::Printer)).then_some(PrinterPort::Machine);
+            draft.peripherals.plotter_port = port;
             emulator.apply_settings(&draft);
             assert_eq!(draft, emulator.settings_draft());
             let machine = emulator.machine.as_mut().unwrap();
-            let printer = machine.printer_configuration(PrinterPort::Machine);
-            assert_eq!(draft.peripherals.has_printer, printer.is_some());
+            assert_eq!(draft.peripherals.printer_port, machine.printer_port());
             let plotter = machine.pc8001.plotter()?;
             let was_on = plotter.is_alarm_lit();
             for code in *b"?\n" {
@@ -1471,15 +1476,15 @@ mod tests {
         let path = directory.path().join("machine.state");
         std::fs::write(&path, emulator.machine.as_mut().unwrap().pc8001.save_state()).unwrap();
         let mut draft = emulator.settings_draft();
-        draft.peripherals.plotter = None;
+        draft.peripherals.plotter_port = None;
         emulator.apply_settings(&draft);
         assert!(emulator.plotter().is_none());
         emulator.load_state(&path);
         assert!(emulator.plotter().unwrap().is_alarm_lit());
-        assert_eq!(parallel_port, emulator.settings().peripherals.plotter);
+        assert_eq!(parallel_port, emulator.settings().peripherals.plotter_port);
 
         // The state also has its mode.
-        draft.peripherals.plotter = parallel_port;
+        draft.peripherals.plotter_port = parallel_port;
         draft.peripherals.plotter_mode = Mode::Printer;
         emulator.apply_settings(&draft);
         let plotter = emulator.plotter().unwrap();
@@ -1580,7 +1585,7 @@ mod tests {
         }
 
         let mut draft = emulator.settings_draft();
-        draft.peripherals.has_printer ^= true;
+        draft.peripherals.printer_port = Some(PrinterPort::Machine);
         emulator.apply_settings(&draft);
         assert!(is_motor_on(&emulator));
         draft.peripherals.has_disk_unit_expansion = true;

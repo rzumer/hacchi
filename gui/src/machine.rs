@@ -1,4 +1,4 @@
-//! The machine with its peripherals, as the interface uses it: how it keeps up with real time, and how its printers,
+//! The machine with its peripherals, as the interface uses it: how it keeps up with real time, and how its printer,
 //! its plotter, its disk unit and its serial ports are connected and configured.
 
 use crate::roms::{Kind, Roms};
@@ -19,23 +19,11 @@ use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-/// The printer ports that a printer can be connected to.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+/// The ports that the printer can be connected to.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub enum PrinterPort {
     Machine,
     DiskUnit,
-}
-
-impl PrinterPort {
-    pub const ALL: [Self; 2] = [Self::Machine, Self::DiskUnit];
-}
-
-/// The switches on the control panel of the printer.
-#[derive(Clone, Copy)]
-pub enum PrinterSwitch {
-    Select,
-    LineFeed,
-    TopOfForm,
 }
 
 /// Returns a time of the host in the format of the calendar clock.
@@ -61,8 +49,8 @@ pub struct Machine {
     /// The speed of the machine, as a factor of its original speed. It follows the clock that the host plays the sound
     /// with.
     pub speed: f64,
-    /// Whether each printer is another one than when its output was last taken, in the order of [`PrinterPort::ALL`].
-    are_printers_new: [bool; 2],
+    /// Whether the printer is another one than when its output was last taken.
+    is_printer_new: bool,
 }
 
 /// The relation between the time of the host and the clock cycles of the machine.
@@ -142,13 +130,7 @@ impl Machine {
     }
 
     fn from_pc8001(pc8001: Pc8001, now: Instant) -> Self {
-        Self {
-            pc8001,
-            last_update: Some(now),
-            delay: 0.0,
-            speed: 1.0,
-            are_printers_new: [false; 2],
-        }
+        Self { pc8001, last_update: Some(now), delay: 0.0, speed: 1.0, is_printer_new: false }
     }
 
     /// Runs the machine up to the given time, and returns whether it has displayed a new frame.
@@ -223,7 +205,7 @@ impl Machine {
     /// those that are connected.
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), String> {
         self.pc8001.load_state(state).map_err(|error| error.to_string())?;
-        self.are_printers_new = [true; 2];
+        self.is_printer_new = true;
         Ok(())
     }
 
@@ -234,51 +216,51 @@ impl Machine {
         Ok(())
     }
 
-    /// Connects a printer of the given configuration to the machine, or disconnects it if there is none. A printer of
-    /// another configuration is replaced, along with what it has yet to print.
-    pub fn set_printer(&mut self, configuration: Option<printer::Configuration>) {
-        if self.printer_configuration(PrinterPort::Machine) == configuration {
+    /// Connects the printer to a port, or disconnects it if there is none or if the machine does not have this port. It
+    /// stays turned on when it goes from one port to the other, but a printer of another configuration is replaced,
+    /// along with what it has yet to print.
+    pub fn set_printer(
+        &mut self,
+        port: Option<PrinterPort>,
+        configuration: printer::Configuration,
+    ) {
+        let is_same = self.printer().is_none_or(|printer| printer.configuration() == configuration);
+        if self.printer_port() == port && is_same {
             return;
         }
-        self.pc8001.disconnect_printer();
-        if let Some(configuration) = configuration {
-            self.pc8001.connect_printer(Pc8023::new(configuration));
-            self.are_printers_new[PrinterPort::Machine as usize] = true;
+        let disk_unit_printer = self.pc8001.disk_unit().and_then(Pc8031::disconnect_printer);
+        let printer = self.pc8001.disconnect_printer().or(disk_unit_printer);
+        let Some(port) = port else { return };
+        let printer = printer.filter(|_| is_same).unwrap_or_else(|| {
+            self.is_printer_new = true;
+            Pc8023::new(configuration)
+        });
+        match (port, self.pc8001.disk_unit()) {
+            (PrinterPort::Machine, _) => self.pc8001.connect_printer(printer),
+            (PrinterPort::DiskUnit, Some(unit)) => unit.connect_printer(printer),
+            (PrinterPort::DiskUnit, None) => {}
         }
     }
 
-    /// Returns the configuration of the printer on a port, if one is connected.
-    pub fn printer_configuration(&mut self, port: PrinterPort) -> Option<printer::Configuration> {
-        self.printer(port).map(|printer| printer.configuration())
+    /// Returns the port that the printer is connected to, if any.
+    pub fn printer_port(&mut self) -> Option<PrinterPort> {
+        if self.pc8001.printer().is_some() {
+            return Some(PrinterPort::Machine);
+        }
+        self.pc8001.disk_unit()?.printer().map(|_| PrinterPort::DiskUnit)
     }
 
-    /// Returns the printer on a port, if one is connected.
-    pub fn printer(&mut self, port: PrinterPort) -> Option<&mut Pc8023> {
-        match port {
+    /// Returns the printer, if it is connected.
+    pub fn printer(&mut self) -> Option<&mut Pc8023> {
+        match self.printer_port()? {
             PrinterPort::Machine => self.pc8001.printer(),
-            PrinterPort::DiskUnit => self.pc8001.disk_unit().and_then(Pc8031::printer),
+            PrinterPort::DiskUnit => self.pc8001.disk_unit()?.printer(),
         }
     }
 
-    /// Returns whether the printer on a port is selected, if one is connected.
-    pub fn is_printer_selected(&mut self, port: PrinterPort) -> Option<bool> {
-        self.printer(port).map(|printer| printer.is_selected())
-    }
-
-    /// Presses a switch of the printer on a port, if one is connected.
-    pub fn press_printer_switch(&mut self, port: PrinterPort, switch: PrinterSwitch) {
-        if let Some(printer) = self.printer(port) {
-            match switch {
-                PrinterSwitch::Select => printer.press_select(),
-                PrinterSwitch::LineFeed => printer.press_line_feed(),
-                PrinterSwitch::TopOfForm => printer.press_top_of_form(),
-            }
-        }
-    }
-
-    /// Takes the disk unit, the printers and the plotter of the machine that this one replaces. They have separate
-    /// power supplies, so they stay turned on in the meantime. The disk unit and the plotter are only kept if this
-    /// machine has a port for them.
+    /// Takes the disk unit, the printer and the plotter of the machine that this one replaces. They have separate power
+    /// supplies, so they stay turned on in the meantime. The disk unit, along with a printer on its port, and the
+    /// plotter are only kept if this machine has a port for them.
     pub fn take_peripherals(&mut self, mut other: Self) {
         if let Some(unit) = other.pc8001.disconnect_disk_unit() {
             // The unit is dropped if there is no port for it.
@@ -291,7 +273,7 @@ impl Machine {
         if let (Some(port), Some(plotter)) = (port, other.pc8001.disconnect_plotter()) {
             self.pc8001.connect_plotter(port, plotter);
         }
-        self.are_printers_new = other.are_printers_new;
+        self.is_printer_new = other.is_printer_new;
     }
 
     /// Connects a disk unit of the given model with the given firmware, or disconnects it if there is none. A unit
@@ -331,31 +313,11 @@ impl Machine {
         let _ = self.pc8001.connect_disk_unit(unit);
     }
 
-    /// Connects a printer of the given configuration to the disk unit, or disconnects it if there is none, as
-    /// [`Self::set_printer`] does. Without a disk unit, this does nothing.
-    pub fn set_disk_unit_printer(&mut self, configuration: Option<printer::Configuration>) {
-        if self.printer_configuration(PrinterPort::DiskUnit) == configuration {
-            return;
-        }
-        let Some(unit) = self.pc8001.disk_unit() else { return };
-        unit.disconnect_printer();
-        if let Some(configuration) = configuration {
-            unit.connect_printer(Pc8023::new(configuration));
-            self.are_printers_new[PrinterPort::DiskUnit as usize] = true;
-        }
-    }
-
-    /// Returns the position of the head and of the paper of the printer on a port, if one is connected (see
-    /// [`Pc8023::position`]).
-    pub fn printer_position(&mut self, port: PrinterPort) -> Option<(u32, i32)> {
-        self.printer(port).map(|printer| printer.position())
-    }
-
-    /// Removes and returns what the printer on a port has printed since the last call, if one is connected, and whether
-    /// it is another printer than before.
-    pub fn take_printed(&mut self, port: PrinterPort) -> Option<(Output, bool)> {
-        let output = self.printer(port)?.take_output();
-        Some((output, std::mem::take(&mut self.are_printers_new[port as usize])))
+    /// Removes and returns what the printer has printed since the last call, if it is connected, and whether it is
+    /// another printer than before.
+    pub fn take_printed(&mut self) -> Option<(Output, bool)> {
+        let output = self.printer()?.take_output();
+        Some((output, std::mem::take(&mut self.is_printer_new)))
     }
 
     /// Connects the plotter to a port, or disconnects it if there is none. It stays turned on when it goes from one
