@@ -509,9 +509,28 @@ impl Pc8001 {
         board.monitor.is_monochrome = monochrome;
     }
 
+    /// Connects the experimental LD-7000 to PORT with a side loaded, or ejects it.
+    pub fn set_laserdisc(&mut self, side: Option<crate::laserdisc::Side>) {
+        let Some(outputs) = self.general_purpose_outputs() else { return };
+        let now = self.elapsed_cycles();
+        if let Some(mk2) = &mut self.board.mk2 {
+            mk2.general_purpose = GeneralPurposeInputs::default();
+            mk2.laserdisc = side.map(|side| {
+                let mut player = Box::new(crate::laserdisc::Player::new(side));
+                player.control(now, outputs.uop1);
+                player
+            });
+        }
+    }
+
+    pub fn laserdisc(&self) -> Option<&crate::laserdisc::Player> {
+        self.board.mk2.as_ref()?.laserdisc.as_deref()
+    }
+
     /// Sets the input levels of the general-purpose connector. Only the PC-8001mkII has it.
     pub fn set_general_purpose_inputs(&mut self, inputs: GeneralPurposeInputs) {
         if let Some(mk2) = self.board.mk2.as_mut().filter(|mk2| mk2.sr.is_none()) {
+            mk2.laserdisc = None;
             mk2.general_purpose = inputs;
         }
     }

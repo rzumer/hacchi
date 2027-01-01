@@ -360,7 +360,7 @@ impl Board {
             let time = self.elapsed_edges / 2;
             mk2.update_sound(time, &self.bus_outputs, &previous, &mut self.speaker);
             let (vrtc, rxrdy) = (self.crtc.outputs().vrtc, self.serial.usart.rxrdy());
-            mk2.clock_edge(&self.bus_outputs, &previous, vrtc, rxrdy)
+            mk2.clock_edge(&self.bus_outputs, &previous, vrtc, rxrdy, time)
         } else {
             BusInputs::default()
         };
@@ -516,7 +516,8 @@ impl Board {
             self.is_printer_waiting = false;
             self.video.has_hiragana = false;
             if self.mk2.is_some() && (self.printer_data, self.control) != (0, 0) {
-                (self.printer_data, self.control) = (0, 0);
+                self.printer_data = 0;
+                self.set_control(0);
                 self.update_calendar();
                 self.update_video();
             }
@@ -605,7 +606,7 @@ impl Board {
                 self.update_video();
             }
             Port::Control => {
-                self.control = data;
+                self.set_control(data);
                 self.update_printer();
                 self.update_calendar();
                 self.update_video();
@@ -613,6 +614,14 @@ impl Board {
             Port::Crtc => self.crtc.write(address, data),
             Port::Dmac => self.dmac.write(address, data),
             Port::Keyboard | Port::Expansion => {}
+        }
+    }
+
+    fn set_control(&mut self, data: u8) {
+        self.control = data;
+        let high = self.general_purpose_outputs().uop1;
+        if let Some(player) = self.mk2.as_mut().and_then(|mk2| mk2.laserdisc.as_mut()) {
+            player.control(self.elapsed_edges / 2, high);
         }
     }
 

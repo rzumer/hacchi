@@ -1,6 +1,7 @@
 //! Tests of what the PC-8001mkII has in addition to the PC-8001.
 
 mod graphics;
+mod laserdisc;
 mod sound_board;
 pub mod sr;
 

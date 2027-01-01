@@ -40,7 +40,12 @@ impl Pc8001 {
         // The disk unit could not catch up once it is restored, as it does not have its firmware yet.
         self.board.disk_unit();
         let state = (self.board.rom_checksum(), self.model, &self.cpu, &self.board);
-        let state = postcard::to_stdvec(&state).expect("the state of the machine can be written");
+        let mut state =
+            postcard::to_stdvec(&state).expect("the state of the machine can be written");
+        // Leave the original format intact when there is no external player.
+        if let Some(player) = self.laserdisc() {
+            state.extend(postcard::to_stdvec(player).expect("the player can be saved"));
+        }
         // This makes a disk in a drive 2.5 to 40 times smaller.
         let mut encoder = ZlibEncoder::new(STATE_HEADER.to_vec(), Compression::fast());
         let result = encoder.write_all(&state).and_then(|()| encoder.finish());
@@ -62,7 +67,16 @@ impl Pc8001 {
         let ((rom_checksum, model, cpu, mut board), rest): (State, &[u8]) =
             postcard::take_from_bytes(&contents).map_err(|_| StateError::Format)?;
         if !rest.is_empty() {
-            return Err(StateError::Format);
+            let (player, tail): (crate::laserdisc::Player, _) =
+                postcard::take_from_bytes(rest).map_err(|_| StateError::Format)?;
+            if !tail.is_empty() {
+                return Err(StateError::Format);
+            }
+            if self.laserdisc().map(|p| p.side()) != Some(player.side()) {
+                return Err(StateError::Configuration);
+            }
+            let mk2 = board.mk2.as_mut().ok_or(StateError::Format)?;
+            mk2.laserdisc = Some(Box::new(player));
         }
         // Machines with other hardware also have other ROMs, which would be a misleading reason.
         if model != self.model || board.disk_unit().is_some() != self.board.disk_unit().is_some() {

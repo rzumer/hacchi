@@ -219,6 +219,9 @@ pub(super) struct Mk2 {
     /// The value of port 30, which gives the state of the DIP switches.
     switches: u8,
     pub general_purpose: GeneralPurposeInputs,
+    // Stored separately so that unplugged machines keep the same state format.
+    #[cfg_attr(feature = "state", serde(skip))]
+    pub laserdisc: Option<Box<crate::laserdisc::Player>>,
     /// Whether DIP switch 2 is on. The PC-8001mkIISR has another circuit instead.
     pub has_memory_wait: bool,
     /// The contents of the expansion ROM, which are empty without one.
@@ -267,6 +270,7 @@ impl Mk2 {
             // (K2 pp. 175-177).
             switches: !u8::from(configuration.basic == Basic::N),
             general_purpose: GeneralPurposeInputs::default(),
+            laserdisc: None,
             has_memory_wait: configuration.has_memory_wait,
             expansion_rom: Vec::new(),
             lower_ram: vec![0; LOWER_RAM_SIZE],
@@ -453,6 +457,7 @@ impl Mk2 {
         previous: &BusOutputs,
         is_vertical_retrace: bool,
         rxrdy: bool,
+        time: u64,
     ) -> BusInputs {
         if bus.reset {
             self.graphics.mode = 0;
@@ -474,7 +479,11 @@ impl Mk2 {
             _ if !bus.cpu.is_io_read() => None,
             (port::SWITCHES, Some(_)) => Some(self.switches),
             (address, None) if address & 0xF0 == port::SWITCHES => {
-                Some(self.general_purpose.read(self.switches))
+                let mut inputs = self.general_purpose;
+                if let Some(player) = &self.laserdisc {
+                    inputs.uip2 = player.ready(time);
+                }
+                Some(inputs.read(self.switches))
             }
             (port::LOWER_RAM, _) => {
                 Some(!(self.lower_ram_access & (lower_ram::READ | lower_ram::WRITE)))
