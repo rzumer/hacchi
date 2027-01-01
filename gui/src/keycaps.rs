@@ -173,7 +173,8 @@ impl Layout {
         }
     }
 
-    fn characters(&mut self, starts: [f32; 4], top: f32, is_mk2sr: bool) {
+    fn characters(&mut self, starts: [f32; 4], top: f32) {
+        let has_bar = matches!(self.model, Model::Pc8001Mk2Sr | Model::Pc8801Mk2);
         // The rows of characters, with the legend of each key and its
         // position in the matrix.
         let rows: [&[CharacterKey]; 4] = [
@@ -190,7 +191,7 @@ impl Layout {
                 (b"0 \xDC\xA6", (6, 0)),
                 (b"-=\xCE ", (5, 7)),
                 (b"^ \xCD ", (5, 6)),
-                (if is_mk2sr { b"\\|\xB0 " } else { b"\\ \xB0 " }, (5, 4)),
+                (if has_bar { b"\\|\xB0 " } else { b"\\ \xB0 " }, (5, 4)),
             ],
             &[
                 (b"Q \xC0 ", (4, 1)),
@@ -259,7 +260,7 @@ impl Layout {
         let pad = right + gap;
         self.size = vec2(pad + 4.5, PC8801MK2_HEADER + 7.0);
         self.function_keys(functions);
-        self.characters([1.25, 1.75, 2.0, 2.5], 1.5, false);
+        self.characters([1.25, 1.75, 2.0, 2.5], 1.5);
         self.add(0.0, 0.0, 1.0, Words(&[b"STOP"]), Matrix::STOP);
         self.add(1.0, 0.0, 1.0, Words(&[b"COPY"]), (10, 4));
         self.add(roll, 0.0, 1.0, Words(&[b"ROLL", b"UP"]), (11, 0));
@@ -299,7 +300,7 @@ impl Layout {
         let is_mk2sr = model == Model::Pc8001Mk2Sr;
         let left = if is_mk2 { 0.375 } else { 0.0 };
         self.function_keys(left + 2.5);
-        self.characters([0.5, 1.0, 1.25, 1.75].map(|x| left + x), 1.0, is_mk2sr);
+        self.characters([0.5, 1.0, 1.25, 1.75].map(|x| left + x), 1.0);
         let mut add = |x: f32, row: u8, width, legend, position| {
             self.add(left + x, f32::from(row), width, legend, position);
         };
@@ -1043,7 +1044,11 @@ mod tests {
     /// Keys are named after their legends.
     #[test]
     fn names() {
-        for (model, yen) in [(Model::Pc8001, "¥"), (Model::Pc8001Mk2Sr, "¥|")] {
+        for (model, yen, up) in [
+            (Model::Pc8001, "¥", "Up / Down"),
+            (Model::Pc8001Mk2Sr, "¥|", "Up / Down"),
+            (Model::Pc8801Mk2, "¥|", "Up"),
+        ] {
             let keys = Layout::new(model).keys;
             let name = |position| keys.iter().find(|key| key.position == position).unwrap().name();
             assert_eq!("STOP", name(Matrix::STOP));
@@ -1052,7 +1057,7 @@ mod tests {
             assert_eq!(yen, name((5, 4)));
             assert_eq!("HOME CLR", name((8, 0)));
             assert_eq!("KANA", name(Matrix::KANA));
-            assert_eq!("Up / Down", name((8, 1)));
+            assert_eq!(up, name((8, 1)));
             assert_eq!("Space", name((9, 6)));
         }
     }
