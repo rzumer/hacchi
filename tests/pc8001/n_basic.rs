@@ -119,6 +119,7 @@ fn key(character: char) -> ((usize, usize), bool) {
         '"' => ((6, 2), true),
         '#' => ((6, 3), true),
         '$' => ((6, 4), true),
+        '%' => ((6, 5), true),
         '&' => ((6, 6), true),
         '(' => ((7, 0), true),
         ')' => ((7, 1), true),
@@ -127,6 +128,7 @@ fn key(character: char) -> ((usize, usize), bool) {
         '+' => ((7, 3), true),
         ';' => ((7, 3), false),
         ',' => ((7, 4), false),
+        '<' => ((7, 4), true),
         '?' => ((7, 6), true),
         '=' => ((5, 7), true),
         ' ' => ((9, 6), false),
@@ -231,6 +233,33 @@ fn n_basic_display_cost() {
 
     let speedup = with_display as f64 / without_display as f64 - 1.0;
     assert!((0.27..0.30).contains(&speedup), "expected almost 30%, got {:.1}%", 100.0 * speedup);
+}
+
+/// Four benchmarks take the given numbers of seconds with and without the display, which port 51 stops (神田和也,
+/// PC-8001の高速化, I/O, January 1983, p. 347, table 1). The times with the display were also published with the original
+/// programs (笠作貴弥, HERO-09の製作, I/O, October 1982, p. 252, table 1).
+///
+/// The last program is published as 6 seconds without the display. This contradicts its 10 seconds with the display,
+/// which slows programs down by 1.4 times, so that it has to take more than 7 seconds without it.
+#[test_case("30 for i=1 to 10000\n40 next\n", 13, 9; "loop")]
+#[test_case("30 for i%=1 to 10000\n40 next\n", 6, 4; "integer loop")]
+#[test_case("30 for i=0 to 500\n40 x=cos(i):y=sin(i)\n50 next\n", 21, 15; "functions")]
+#[test_case("30 i=0\n40 x=i*i:i=i+1\n50 if i<1000 then 40\n", 10, 7; "multiplication")]
+#[ignore]
+fn n_basic_benchmarks(program: &str, with_display: u64, without_display: u64) {
+    for (setup, expected) in [("", with_display), ("10 out 81,0\n", without_display)] {
+        let mut machine = boot();
+        type_text(&mut machine, "width 40,25\n");
+        type_text(
+            &mut machine,
+            &format!("{setup}20 time$=\"00:00:00\"\n{program}60 ?time$\nrun\n"),
+        );
+        run_frames(&mut machine, 62 * (expected as usize + 2));
+
+        let screen = read_screen(&machine);
+        let expected = format!("00:00:{expected:02}");
+        assert!(screen.lines().any(|line| line == expected), "unexpected screen:\n{screen}");
+    }
 }
 
 /// The update flag of the DMA controller is set from the end of a frame until the first transfer of the next one. Akira
