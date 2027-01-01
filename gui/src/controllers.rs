@@ -26,7 +26,8 @@ use winit::event_loop::EventLoopProxy;
 /// (<http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/073>). An adapter for PlayStation 4 controllers
 /// also has four directions on the left stick, and eight on the right one
 /// (<https://pasopia700.blogspot.com/2024/07/88mk280sr.html>). The JOY-88SR and the β-88 have a switch for eight
-/// directions, with which a diagonal only presses 1, 3, 7 or 9. [`Controllers::is_eight_way`] is this switch.
+/// directions, with which a diagonal only presses 1, 3, 7 or 9 ([`DIAGONALS`]). [`Controllers::is_eight_way`] is this
+/// switch.
 #[rustfmt::skip]
 pub const BUTTONS: [(Button, &str, Option<Position>); 18] = [
     (Button::DPadUp, "Joystick up", Some((1, 0))), // 8
@@ -47,6 +48,15 @@ pub const BUTTONS: [(Button, &str, Option<Position>); 18] = [
     (Button::Start, "Start button", None),
     (Button::LeftThumb, "Left stick button", None),
     (Button::RightThumb, "Right stick button", None),
+];
+
+/// The pairs of directions that press a single key of the numeric keypad with a joystick for eight directions, with the
+/// name of the diagonal in the interface and the position of the key.
+const DIAGONALS: [([Button; 2], &str, Position); 4] = [
+    ([Button::DPadUp, Button::DPadLeft], "Joystick up left", (0, 7)), // 7
+    ([Button::DPadUp, Button::DPadRight], "Joystick up right", (1, 1)), // 9
+    ([Button::DPadDown, Button::DPadLeft], "Joystick down left", (0, 1)), // 1
+    ([Button::DPadDown, Button::DPadRight], "Joystick down right", (0, 3)), // 3
 ];
 
 /// The state of the controllers.
@@ -70,17 +80,9 @@ impl Controllers {
 
     /// Returns the positions of the keys that the controllers press.
     pub fn positions(&self) -> Vec<Position> {
-        use Button::{DPadDown, DPadLeft, DPadRight, DPadUp};
-
-        let diagonals = [
-            ([DPadUp, DPadLeft], (0, 7)),    // 7
-            ([DPadUp, DPadRight], (1, 1)),   // 9
-            ([DPadDown, DPadLeft], (0, 1)),  // 1
-            ([DPadDown, DPadRight], (0, 3)), // 3
-        ];
         let mut pressed = self.pressed.clone();
         let mut positions = Vec::new();
-        for (directions, position) in diagonals {
+        for (directions, _, position) in DIAGONALS {
             if self.is_eight_way && directions.iter().all(|button| self.pressed.contains(button)) {
                 pressed.retain(|button| !directions.contains(button));
                 positions.push(position);
@@ -94,6 +96,17 @@ impl Controllers {
     pub fn buttons(&self, position: Position) -> Vec<Button> {
         let buttons = BUTTONS.iter().map(|(button, ..)| *button);
         buttons.filter(|button| self.position(*button) == Some(position)).collect()
+    }
+
+    /// Returns the name of the diagonal that presses the key at the given position, if any.
+    pub fn diagonal(&self, position: Position) -> Option<&'static str> {
+        let mut diagonals = DIAGONALS.iter().filter(|_| self.is_eight_way);
+        diagonals.find(|(.., other)| *other == position).map(|(_, name, _)| *name)
+    }
+
+    /// Returns whether a button or a diagonal is bound to the key at the given position.
+    pub fn has_binding(&self, position: Position) -> bool {
+        self.diagonal(position).is_some() || !self.buttons(position).is_empty()
     }
 
     /// Returns the bindings that differ from the default ones. Their order is always the same, so that they are only

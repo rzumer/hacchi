@@ -7,7 +7,7 @@ use crate::expansion::{ExpansionUnit, Mk2Slot, RamCardChoice};
 use crate::files;
 use crate::graphics;
 use crate::keyboard::{Input, InputHandler, Keyboard, Model as KeyboardModel};
-use crate::keycaps::Keycaps;
+use crate::keycaps::{Bindings, Keycaps};
 use crate::library::{self, Conversion, Item, Kind as ItemKind, Library};
 use crate::library_window::{self, Action, LibraryWindow};
 use crate::machine::{Machine, PrinterPort, PrinterSwitch};
@@ -297,6 +297,9 @@ pub struct App {
     keycaps: Keycaps,
     /// The keyboard of [`SecondaryWindow::KeyboardLayout`].
     layout_keycaps: Keycaps,
+    /// Whether the Controller tab of [`SecondaryWindow::KeyboardLayout`] is selected. It shows the bindings of the
+    /// controllers instead of those of the keyboard, and is only available with a joystick.
+    is_controller_tab_selected: bool,
     /// The keyboard of [`SecondaryWindow::ExternalKeyboard`].
     external_keycaps: Keycaps,
     /// A layout that waits for the window to take its new size, so that the picture does not move in between. It comes
@@ -347,6 +350,7 @@ impl App {
             midi_devices: Default::default(),
             keycaps: Keycaps::new(),
             layout_keycaps: Keycaps::new(),
+            is_controller_tab_selected: false,
             external_keycaps: Keycaps::new(),
             pending_layout: None,
         };
@@ -1173,7 +1177,8 @@ impl App {
             SecondaryWindow::Library => self.show_library(ui),
             SecondaryWindow::KeyboardLayout => self.show_layout(ui),
             SecondaryWindow::ExternalKeyboard => {
-                self.external_keycaps.show(ui, &mut self.external_keyboard, false)
+                let bindings = Bindings::Keyboard(&mut self.external_keyboard);
+                self.external_keycaps.show(ui, bindings, false)
             }
             SecondaryWindow::Printer(port) => self.show_printer(ui, port),
             SecondaryWindow::Plotter => self.show_plotter(ui),
@@ -1418,48 +1423,60 @@ impl App {
         self.layout_keycaps.set_model(model);
     }
 
-    /// Shows a keyboard to choose a key from, the keys of the host that stand for it, the option for the diagonals of a
-    /// joystick, and a button to undo all changes.
+    /// Shows a keyboard to choose a key from, the keys of the host or the buttons of the controllers that stand for it,
+    /// the option for the diagonals of a joystick, and a button to undo all changes.
     fn show_layout(&mut self, ui: &mut Ui) {
         let port = self.emulator.port_device();
-        if port == PortDevice::ExternalKeyboard {
+        self.is_controller_tab_selected &= port == PortDevice::Joystick;
+        if port != PortDevice::None {
             egui::Panel::top("keyboard choice").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mut model = self.layout_keycaps.model();
-                    ui.selectable_value(&mut model, self.keyboard.model, "Built-in");
-                    ui.selectable_value(&mut model, self.external_keyboard.model, "PC-8801mkII");
-                    if model != self.layout_keycaps.model() {
+                    let current = (self.layout_keycaps.model(), self.is_controller_tab_selected);
+                    let mut choice = current;
+                    let (built_in, external) = (self.keyboard.model, self.external_keyboard.model);
+                    if port == PortDevice::Joystick {
+                        ui.selectable_value(&mut choice, (built_in, false), "Keyboard");
+                        ui.selectable_value(&mut choice, (built_in, true), "Controller");
+                    } else {
+                        ui.selectable_value(&mut choice, (built_in, false), "Built-in");
+                        ui.selectable_value(&mut choice, (external, false), "PC-8801mkII");
+                    }
+                    if choice != current {
                         self.input.set_capturing(false);
-                        self.layout_keycaps.set_model(model);
+                        self.layout_keycaps.set_model(choice.0);
+                        self.is_controller_tab_selected = choice.1;
                     }
                 });
             });
         }
-        let keyboard = if self.layout_keycaps.model() == KeyboardModel::Pc8801Mk2 {
-            &mut self.external_keyboard
+        let mut bindings = if self.is_controller_tab_selected {
+            Bindings::Controllers(&mut self.controllers)
+        } else if self.layout_keycaps.model() == KeyboardModel::Pc8801Mk2 {
+            Bindings::Keyboard(&mut self.external_keyboard)
         } else {
-            &mut self.keyboard
+            Bindings::Keyboard(&mut self.keyboard)
         };
         egui::Panel::bottom("bindings").exact_size(116.0).show(ui, |ui| {
             ui.add_space(8.0);
-            let controllers = (port == PortDevice::Joystick).then_some(&mut self.controllers);
-            self.layout_keycaps.show_bindings(ui, &mut self.input, keyboard, controllers);
+            self.layout_keycaps.show_bindings(ui, &mut self.input, &mut bindings);
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Reset to defaults").clicked() {
-                        keyboard.set_bindings([]);
-                        if port == PortDevice::Joystick {
-                            self.controllers = Controllers::default();
+                    let is_reset = ui.button("Reset to defaults").clicked();
+                    match &mut bindings {
+                        Bindings::Keyboard(keyboard) if is_reset => keyboard.set_bindings([]),
+                        Bindings::Controllers(controllers) => {
+                            if is_reset {
+                                **controllers = Controllers::default();
+                            }
+                            ui.checkbox(&mut controllers.is_eight_way, "8-way joystick");
                         }
-                    }
-                    if port == PortDevice::Joystick {
-                        ui.checkbox(&mut self.controllers.is_eight_way, "8-way joystick");
+                        Bindings::Keyboard(_) => {}
                     }
                 });
             });
         });
-        self.layout_keycaps.show(ui, keyboard, true);
+        self.layout_keycaps.show(ui, bindings, true);
     }
 
     /// Shows what a printer has printed, which can be saved or torn off.
@@ -1972,7 +1989,7 @@ impl App {
                 let machine = self.emulator.machine.as_ref();
                 self.keycaps.is_n80sr_lamp_lit = self.keycaps.is_powered
                     && machine.is_some_and(|machine| machine.pc8001.is_n80sr_lamp_lit());
-                self.keycaps.show(ui, &mut self.keyboard, false);
+                self.keycaps.show(ui, Bindings::Keyboard(&mut self.keyboard), false);
             });
         } else {
             self.keycaps.release();
@@ -2523,7 +2540,7 @@ mod tests {
     use crate::expansion::Pc8011Choice;
     use crate::keyboard::Position;
     use crate::roms::tests::{add, image, remove};
-    use egui::accesskit::Role;
+    use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
     use hacchi::pc8001::Mk2SrConfiguration;
@@ -3811,18 +3828,20 @@ mod tests {
         assert!(pc8001.query_by_label_contains("button").is_none());
         assert!(pc8001.state_mut().settings().button_bindings.is_empty());
 
-        // A button cannot press SHIFT along with the key.
-        click(&mut window, "Invert SHIFT state");
-        press(&mut window, Button::East);
+        // The bindings of the buttons are apart from those of the keys.
         window.get_by_label("Press a key to bind it.");
-        click(&mut window, "Invert SHIFT state");
-        window.get_by_label("Press a key or a controller button to bind it.");
-        press(&mut window, Button::East);
+        assert!(window.query_by_label_contains("button").is_none());
+        click(&mut window, "Controller");
+        click(&mut window, "Space");
+        window.get_by_label("Press a controller button to bind it.");
+        for button in [Button::Start, Button::East] {
+            press(&mut window, button);
+        }
         window.get_by_label("Right face button is bound to RETURN. Rebind it to Space?");
         click(&mut window, "Yes");
         click(&mut window, "Bottom face button  \u{d7}");
         assert!(window.query_by_label_contains("Bottom face button").is_none());
-        for name in ["Space", "Right face button", "Start button"] {
+        for name in ["Right face button", "Start button"] {
             window.get_by_label(&format!("{name}  \u{d7}"));
         }
         let expected =
@@ -3832,14 +3851,29 @@ mod tests {
         assert!(window.state_mut().settings().button_bindings.is_empty());
     }
 
-    /// Only the PC-8001mkIISR has the option for eight directions. It is saved, and reset along with the bindings.
+    /// The joystick of the PC-8001mkIISR has the option for eight directions, with which a diagonal presses a key. It is
+    /// saved, and reset along with the bindings.
     #[test]
     fn eight_way_joystick() {
         let mut window = mk2sr_window(&[0x76]); // HALT
         connect_port(&mut window, "Joystick interface");
         window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
         window.run_steps(5);
+        assert!(window.query_by_label("8-way joystick").is_none());
+        click(&mut window, "Controller");
+        // The keys that are highlighted have a button or a diagonal.
+        let highlighted = |window: &Harness<App>| {
+            ["4", "7", "9"].map(|key| {
+                let key = window.get_by_role_and_label(Role::Button, key);
+                key.accesskit_node().toggled() == Some(Toggled::True)
+            })
+        };
+        assert_eq!([true, false, false], highlighted(&window));
+        click(&mut window, "7");
+        assert!(window.query_by_label("Joystick up left").is_none());
         click(&mut window, "8-way joystick");
+        window.get_by_label("Joystick up left");
+        assert_eq!([true; 3], highlighted(&window));
         let settings = window.state_mut().settings();
         assert!(settings.is_eight_way);
         let mut app = App::new(
