@@ -445,8 +445,8 @@ impl Pc8001 {
     }
 
     /// Closes the contacts of a joystick on the PORT connector of a PC-8001mkIISR that press the keys at the given
-    /// positions, replacing any external keyboard. There, [`Keyboard::TAB`] is the TAB key of the PC-8801, which only
-    /// N80SR-BASIC reads. Nothing changes on another machine, which does not have this connector.
+    /// positions, replacing any external keyboard. There, [`Keyboard::TAB`] is the TAB key of the PC-8801mkII, which
+    /// only N80SR-BASIC reads. Nothing changes on another machine, which does not have this connector.
     ///
     /// # Panics
     ///
@@ -462,7 +462,7 @@ impl Pc8001 {
         }
     }
 
-    /// Presses the given keys on a PC-8801 keyboard on the PORT connector of a PC-8001mkIISR,
+    /// Presses the given keys on a PC-8801mkII keyboard on the PORT connector of a PC-8001mkIISR,
     /// replacing any joystick interface. The built-in keyboard keeps its state.
     /// Rows 0–9 match the built-in keyboard. Row 10 from bit 0 is TAB, ↓, ←, HELP, COPY, keypad minus,
     /// keypad divide and CAPS. Row 11 has ROLL UP and ROLL DOWN.

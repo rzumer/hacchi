@@ -357,7 +357,7 @@ fn external_in_basic(basic: Mk2SrBasic, expected: &[u8]) {
 #[test_case(&[(0, 6)], &[(2, 1), (2, 6)], &[(0, 0xBD), (2, 0xBD)]; "right with A and F")]
 #[test_case(&[(0, 2), (0, 6), (9, 6)], &[], &[(0, 0xBB), (9, 0xBF)]; "2, 6 and SPACE")]
 #[test_case(&[], &[(0, 2), (0, 6), (9, 6)], &[(0, 0xBB), (9, 0xBB)]; "keys 2, 6 and SPACE")]
-#[test_case(&[Keyboard::TAB], &[], &[(10, 0xFE)]; "TAB key of the PC-8801")]
+#[test_case(&[Keyboard::TAB], &[], &[(10, 0xFE)]; "TAB key of the PC-8801mkII")]
 fn joystick(contacts: &[(usize, usize)], keys: &[(usize, usize)], expected: &[(u16, u8)]) {
     let connect = |machine: &mut Pc8001| machine.set_joystick(contacts);
     assert_eq!(expected, read_rows(MK2SR, keys, connect));
@@ -367,7 +367,7 @@ fn joystick(contacts: &[(usize, usize)], keys: &[(usize, usize)], expected: &[(u
 }
 
 /// A joystick presses keys in all versions of BASIC (I/O, September 1986, p. 165). Only N80SR-BASIC reads the TAB key
-/// of the PC-8801.
+/// of the PC-8801mkII.
 #[test_case(Mk2SrBasic::N80Sr, b"8246xz \r\t"; "N80SR-BASIC")]
 #[test_case(Mk2SrBasic::N80, b"8246xz \r"; "N80-BASIC")]
 #[test_case(Mk2SrBasic::N, b"8246xz \r"; "N-BASIC")]

@@ -1,4 +1,4 @@
-//! Clickable keyboards of the PC-8001 family and the PC-8801.
+//! Clickable keyboards of the PC-8001 family and the PC-8801mkII.
 //!
 //! The position of the keys and their legends follow the key layout chart of パソコンPCシリーズ 8001・6001 ハンドブック
 //! (朝日ソノラマ, 1982, pp. 6-7), and a photograph of a PC-8001 (Wikimedia Commons, "PC-8001 keyboard.jpg"), which also
@@ -33,8 +33,8 @@ use hacchi::pc8001::Keyboard as Matrix;
 
 /// The width of the keyboard and its height, in keys, with a margin around the keys.
 const SIZE: Vec2 = vec2(20.0, 6.5);
-/// The strip above the keys on the PC-8801, in key heights.
-const PC8801_HEADER: f32 = 1.0;
+/// The strip above the keys on the PC-8801mkII, in key heights.
+const PC8801MK2_HEADER: f32 = 1.0;
 /// The size of legends as a share of that of a key: the character of the key alone, its other characters, and words,
 /// which are all written at the same size.
 const CHARACTER_SIZE: f32 = 0.3;
@@ -49,14 +49,14 @@ const CHARACTER_OFFSETS: [Vec2; 4] =
 const CASE: Color32 = Color32::from_rgb(72, 66, 62);
 const MK2_CASE: Color32 = Color32::from_rgb(94, 81, 57);
 const MK2SR_CASE: Color32 = Color32::from_rgb(219, 221, 202);
-const PC8801_CASE: Color32 = Color32::from_rgb(213, 206, 184);
+const PC8801MK2_CASE: Color32 = Color32::from_rgb(213, 206, 184);
 const MK2SR_NAMEPLATE: Color32 = Color32::from_rgb(112, 94, 79);
 const LIGHT_KEY: Color32 = Color32::from_rgb(204, 200, 182);
 const DARK_KEY: Color32 = Color32::from_rgb(138, 136, 114);
 const MK2_DARK_KEY: Color32 = Color32::from_rgb(180, 165, 127);
 const MK2SR_DARK_KEY: Color32 = Color32::from_rgb(131, 121, 105);
-const PC8801_LIGHT_KEY: Color32 = Color32::from_rgb(210, 204, 192);
-const PC8801_DARK_KEY: Color32 = Color32::from_rgb(104, 96, 81);
+const PC8801MK2_LIGHT_KEY: Color32 = Color32::from_rgb(210, 204, 192);
+const PC8801MK2_DARK_KEY: Color32 = Color32::from_rgb(104, 96, 81);
 const KEY_OPENING: Color32 = Color32::from_rgb(20, 13, 5);
 const PRESSED_KEY: Color32 = Color32::from_rgb(232, 150, 60);
 const SELECTED_KEY: Color32 = Color32::from_rgb(110, 170, 230);
@@ -153,7 +153,7 @@ impl Layout {
         let mut layout = Self { model, size: SIZE, keys: Vec::new() };
         match model {
             Model::Pc8001 | Model::Pc8001Mk2 | Model::Pc8001Mk2Sr => layout.built_in(model),
-            Model::Pc8801 => layout.external(),
+            Model::Pc8801Mk2 => layout.external(),
         }
         layout
     }
@@ -257,7 +257,7 @@ impl Layout {
         let roll = functions + 10.0 + gap;
         let right = roll + 2.0;
         let pad = right + gap;
-        self.size = vec2(pad + 4.5, PC8801_HEADER + 7.0);
+        self.size = vec2(pad + 4.5, PC8801MK2_HEADER + 7.0);
         self.function_keys(functions);
         self.characters([1.25, 1.75, 2.0, 2.5], 1.5, false);
         self.add(0.0, 0.0, 1.0, Words(&[b"STOP"]), Matrix::STOP);
@@ -289,7 +289,7 @@ impl Layout {
 
         // Leave room above the keys for the raised strip with the name of the machine.
         for key in &mut self.keys {
-            key.rect = key.rect.translate(vec2(0.0, PC8801_HEADER));
+            key.rect = key.rect.translate(vec2(0.0, PC8801MK2_HEADER));
         }
     }
 
@@ -460,11 +460,11 @@ impl Keycaps {
             Model::Pc8001 => (CASE, LIGHT_KEY, DARK_KEY),
             Model::Pc8001Mk2 => (MK2_CASE, LIGHT_KEY, MK2_DARK_KEY),
             Model::Pc8001Mk2Sr => (MK2SR_CASE, LIGHT_KEY, MK2SR_DARK_KEY),
-            Model::Pc8801 => (PC8801_CASE, PC8801_LIGHT_KEY, PC8801_DARK_KEY),
+            Model::Pc8801Mk2 => (PC8801MK2_CASE, PC8801MK2_LIGHT_KEY, PC8801MK2_DARK_KEY),
         };
         let size = self.layout.size;
         let unit = (area.size() / size).min_elem();
-        let area = if self.layout.model == Model::Pc8801 {
+        let area = if self.layout.model == Model::Pc8801Mk2 {
             Rect::from_center_size(area.center(), size * unit)
         } else {
             area
@@ -480,15 +480,15 @@ impl Keycaps {
             Model::Pc8001Mk2Sr => {
                 draw_mk2sr_badge(ui, origin, unit, self.is_powered, self.is_n80sr_lamp_lit);
             }
-            Model::Pc8801 => {
+            Model::Pc8801Mk2 => {
                 let seam = Stroke::new(unit * 0.035, Color32::from_black_alpha(35));
-                ui.painter().hline(area.x_range(), origin.y + unit * PC8801_HEADER, seam);
+                ui.painter().hline(area.x_range(), origin.y + unit * PC8801MK2_HEADER, seam);
                 draw_name(
                     ui,
-                    origin + unit * vec2(17.5, 0.24),
-                    unit,
-                    "PC-8801",
-                    0.5,
+                    origin + unit * vec2(17.2, 0.36),
+                    unit * 0.86,
+                    "PC-8801mkII",
+                    0.41,
                     MODEL_FONT,
                     DARK_LEGEND,
                 );
@@ -505,7 +505,7 @@ impl Keycaps {
             });
             (rect, top)
         };
-        if matches!(self.layout.model, Model::Pc8001Mk2Sr | Model::Pc8801) {
+        if matches!(self.layout.model, Model::Pc8001Mk2Sr | Model::Pc8801Mk2) {
             for key in &self.layout.keys {
                 let (rect, top) = key_areas(key);
                 for area in std::iter::once(rect).chain(top) {
@@ -1012,7 +1012,7 @@ mod tests {
             (Model::Pc8001, 80),
             (Model::Pc8001Mk2, 81),
             (Model::Pc8001Mk2Sr, 81),
-            (Model::Pc8801, 90),
+            (Model::Pc8801Mk2, 90),
         ] {
             let layout = Layout::new(model);
             assert_eq!(layout.keys.len(), count + 2);
