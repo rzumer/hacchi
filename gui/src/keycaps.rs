@@ -32,8 +32,8 @@ use egui::emath::Rot2;
 use egui::epaint::TextShape;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Role, Sense, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo,
+    pos2, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Role, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use hacchi::pc8001::Keyboard as Matrix;
 
@@ -108,8 +108,9 @@ enum Legend {
     /// The directions of two arrows, one above the other: 0 for up, then clockwise. The upper one is that of the key
     /// with SHIFT.
     Arrows(&'static [u8]),
-    /// The bent arrow of the RETURN keys of the PC-8001mkIISR.
-    Return,
+    /// The outline of a bent arrow, which the RETURN keys of the PC-8001mkIISR and of the PC-8801mkII have, with its
+    /// size in keys. The sizes were measured on the photographs.
+    Return(Vec2),
 }
 
 struct Key {
@@ -140,7 +141,7 @@ impl Key {
             }
             Legend::Arrows([2, _]) => "Up / Down".to_string(),
             Legend::Arrows(_) => "Right / Left".to_string(),
-            Legend::Return => "RETURN".to_string(),
+            Legend::Return(_) => "RETURN".to_string(),
         }
     }
 }
@@ -277,7 +278,7 @@ impl Layout {
         self.add(0.0, 1.5, 1.25, Words(&[b"ESC"]), (9, 7));
         self.add(14.25, 1.5, right - 14.25, Words(&[b"INS", b"DEL"]), (8, 3));
         self.add(0.0, 2.5, 1.75, Words(&[b"TAB"]), Matrix::TAB);
-        let enter = self.add(14.0, 2.5, right - 14.0, Return, Matrix::RETURN);
+        let enter = self.add(14.0, 2.5, right - 14.0, Return(vec2(0.51, 0.55)), Matrix::RETURN);
         enter.rect.max.y += 1.0;
         enter.overhang = 0.25;
         self.add(0.0, 3.5, 1.0, Words(&[b"CTRL"]), Matrix::CTRL);
@@ -313,7 +314,7 @@ impl Layout {
         if is_mk2 {
             add(-0.5, 1, 1.0, Words(&[b"ESC"]), (9, 7));
             add(0.0, 2, 1.0, Words(&[b"TAB"]), Matrix::TAB);
-            let legend = if is_mk2sr { Return } else { Words(&[b"RETURN"]) };
+            let legend = if is_mk2sr { Return(vec2(0.72, 0.32)) } else { Words(&[b"RETURN"]) };
             add(13.0, 2, 1.75, legend, Matrix::RETURN);
         } else {
             add(0.0, 2, 1.0, Words(&[b"ESC"]), (9, 7));
@@ -347,7 +348,7 @@ impl Layout {
         for (row, keys) in pad_rows.into_iter().enumerate() {
             for (column, (label, position)) in keys.into_iter().enumerate() {
                 let legend = match label {
-                    b"RET" if dark_operators => Return,
+                    b"RET" if dark_operators => Return(vec2(0.27, 0.25)),
                     b"RET" => Words(&[b"RET"]),
                     _ => Characters([label[0], b' ', b' ', b' ']),
                 };
@@ -808,12 +809,24 @@ impl Keycaps {
                     );
                 }
             }
-            Legend::Return => {
-                let size = vec2(rect.width() * 0.42, unit * 0.2);
-                let corner = center + size / 2.0;
-                let stroke = Stroke::new(unit * CHARACTER_SIZE * 0.12, color);
-                ui.painter().vline(corner.x, corner.y - size.y..=corner.y, stroke);
-                ui.painter().arrow(corner, vec2(-size.x, 0.0), stroke);
+            Legend::Return(size) => {
+                // The head is twice as wide as the shaft. The outer corner is cut, as it is round on the keys.
+                let (shaft, cut) = (0.3 * size.y, 0.15 * size.y);
+                let outline = [
+                    vec2(size.x, 0.0),
+                    vec2(size.x, size.y - shaft / 2.0 - cut),
+                    vec2(size.x - cut, size.y - shaft / 2.0),
+                    vec2(shaft, size.y - shaft / 2.0),
+                    vec2(shaft, size.y),
+                    vec2(0.0, size.y - shaft),
+                    vec2(shaft, size.y - 2.0 * shaft),
+                    vec2(shaft, size.y - 1.5 * shaft),
+                    vec2(size.x - shaft, size.y - 1.5 * shaft),
+                    vec2(size.x - shaft, 0.0),
+                ];
+                let points = outline.map(|point| center + unit * (point - *size / 2.0)).to_vec();
+                let stroke = Stroke::new(unit * 0.03, color);
+                ui.painter().add(Shape::closed_line(points, stroke));
             }
         }
     }
