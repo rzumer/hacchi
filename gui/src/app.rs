@@ -1,7 +1,7 @@
 //! The contents of the windows: the picture of the machine under a menu, the settings, and the peripherals.
 
 use crate::audio::Audio;
-use crate::controllers::Controllers;
+use crate::controllers::{Controllers, Joystick};
 use crate::emulator::{Emulator, Medium, DISK_UNIT_MISSING, SNAPSHOT_EXTENSION, STATE_EXTENSION};
 use crate::expansion::{ExpansionUnit, Mk2Slot, RamCardChoice};
 use crate::files;
@@ -731,7 +731,7 @@ impl App {
     /// Presses or releases a button of the controllers. The interface keeps the next one that is pressed while the user
     /// chooses what to bind to a key.
     pub fn set_button(&mut self, button: Button, is_pressed: bool) {
-        if self.emulator.port_device() != PortDevice::Joystick {
+        if self.emulator.joystick().is_none() {
             return;
         }
         if is_pressed && self.input.is_capturing {
@@ -761,13 +761,18 @@ impl App {
         if !self.input.is_connected {
             self.controllers.pressed.clear();
         }
-        let port = self.emulator.port_device();
+        let (port, joystick) = (self.emulator.port_device(), self.emulator.joystick());
         let Some(machine) = &mut self.emulator.machine else { return };
-        let keys = self.keyboard.next_positions(self.keycaps.pressed());
+        let mut keys = self.keyboard.next_positions(self.keycaps.pressed());
+        if joystick == Some(Joystick::Joy801) {
+            keys.extend(self.controllers.positions(Joystick::Joy801));
+        }
         machine.pc8001.keyboard().set_keys(&keys);
         match port {
             PortDevice::None => machine.pc8001.disconnect_port(),
-            PortDevice::Joystick => machine.pc8001.set_joystick(&self.controllers.positions()),
+            PortDevice::Joystick => {
+                machine.pc8001.set_joystick(&self.controllers.positions(Joystick::Port));
+            }
             PortDevice::ExternalKeyboard => {
                 let drawn = self.external_keycaps.pressed();
                 let keys = self.external_keyboard.next_positions(drawn);
@@ -1252,6 +1257,11 @@ impl App {
                     show_choice(ui, "PORT connector", &mut peripherals.port, &devices)
                         .labelled_by(label.id);
                 });
+            } else {
+                ui.checkbox(
+                    &mut peripherals.has_joy_801,
+                    if is_pc8001 { "JOY-801 joystick" } else { "JOY-801MK joystick" },
+                );
             }
             ui.checkbox(&mut peripherals.has_cassette, "Cassette recorder");
             ui.horizontal(|ui| {
@@ -1397,10 +1407,11 @@ impl App {
     /// Applies the settings that the user has accepted.
     fn apply_settings(&mut self, ctx: &Context) {
         let Some(draft) = &self.settings_draft else { return };
-        let previous = self.emulator.port_device();
+        let inputs = |emulator: &Emulator| (emulator.port_device(), emulator.joystick());
+        let previous = inputs(&self.emulator);
         self.emulator.apply_settings(draft);
         if self.keyboard.model == KeyboardModel::from(self.emulator.model)
-            && previous != self.emulator.port_device()
+            && previous != inputs(&self.emulator)
         {
             self.release_inputs();
             self.update_keyboard_layout();
@@ -1426,15 +1437,15 @@ impl App {
     /// Shows a keyboard to choose a key from, the keys of the host or the buttons of the controllers that stand for it,
     /// the option for the diagonals of a joystick, and a button to undo all changes.
     fn show_layout(&mut self, ui: &mut Ui) {
-        let port = self.emulator.port_device();
-        self.is_controller_tab_selected &= port == PortDevice::Joystick;
-        if port != PortDevice::None {
+        let joystick = self.emulator.joystick();
+        self.is_controller_tab_selected &= joystick.is_some();
+        if joystick.is_some() || self.emulator.has_external_keyboard() {
             egui::Panel::top("keyboard choice").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let current = (self.layout_keycaps.model(), self.is_controller_tab_selected);
                     let mut choice = current;
                     let (built_in, external) = (self.keyboard.model, self.external_keyboard.model);
-                    if port == PortDevice::Joystick {
+                    if joystick.is_some() {
                         ui.selectable_value(&mut choice, (built_in, false), "Keyboard");
                         ui.selectable_value(&mut choice, (built_in, true), "Controller");
                     } else {
@@ -1449,8 +1460,9 @@ impl App {
                 });
             });
         }
-        let mut bindings = if self.is_controller_tab_selected {
-            Bindings::Controllers(&mut self.controllers)
+        let joystick = joystick.filter(|_| self.is_controller_tab_selected);
+        let mut bindings = if let Some(joystick) = joystick {
+            Bindings::Controllers(&mut self.controllers, joystick)
         } else if self.layout_keycaps.model() == KeyboardModel::Pc8801Mk2 {
             Bindings::Keyboard(&mut self.external_keyboard)
         } else {
@@ -1465,11 +1477,14 @@ impl App {
                     let is_reset = ui.button("Reset to defaults").clicked();
                     match &mut bindings {
                         Bindings::Keyboard(keyboard) if is_reset => keyboard.set_bindings([]),
-                        Bindings::Controllers(controllers) => {
+                        Bindings::Controllers(controllers, joystick) => {
                             if is_reset {
-                                **controllers = Controllers::default();
+                                controllers.bindings.clear();
                             }
-                            ui.checkbox(&mut controllers.is_eight_way, "8-way joystick");
+                            if *joystick == Joystick::Port {
+                                controllers.is_eight_way &= !is_reset;
+                                ui.checkbox(&mut controllers.is_eight_way, "8-way joystick");
+                            }
                         }
                         Bindings::Keyboard(_) => {}
                     }
@@ -3651,6 +3666,67 @@ mod tests {
         window.state_mut().input.set_capturing(false);
         connect_port(&mut window, "PC-8801mkII keyboard");
         assert_eq!([0xFF; 2], press(&mut window, Button::South, true));
+    }
+
+    /// The JOY-801 of the PC-8001 and the JOY-801MK of the PC-8001mkII press six keys along with the keyboard. Buttons
+    /// that are bound to other keys do nothing, and diagonals press the keys of both directions.
+    #[test]
+    fn joy_801() {
+        #[rustfmt::skip]
+        const PROGRAM: [u8; 22] = [
+            0xDB, 0x00, 0x32, 0x00, 0xC0, // IN A, (0); LD (0xC000), A
+            0xDB, 0x01, 0x32, 0x01, 0xC0, // IN A, (1); LD (0xC001), A
+            0xDB, 0x05, 0x32, 0x05, 0xC0, // IN A, (5); LD (0xC005), A
+            0xDB, 0x09, 0x32, 0x09, 0xC0, // IN A, (9); LD (0xC009), A
+            0x18, 0xEA,                   // JR -22
+        ];
+        for (rom, joystick) in
+            [(Kind::NBasic, "JOY-801 joystick"), (Kind::N80Basic, "JOY-801MK joystick")]
+        {
+            let roms = [rom_image(rom, &PROGRAM), rom_image(Kind::Characters, &[])];
+            let mut window = harness(roms.iter().map(|rom| rom.path().into()).collect());
+            window.state_mut().emulator.is_turbo = true;
+            window.state_mut().controllers.is_eight_way = true;
+            let press = |window: &mut Harness<App>, button| {
+                window.state_mut().set_button(button, true);
+                window.run_steps(2);
+                let machine = window.state().emulator.machine.as_ref().unwrap();
+                [0xC000, 0xC001, 0xC005, 0xC009].map(|address| machine.pc8001.peek(address))
+            };
+            window.run_steps(5);
+            assert_eq!([0xFF; 4], press(&mut window, Button::DPadRight));
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+            window.run_steps(5);
+            window.get_by_label(joystick).scroll_to_me();
+            window.run_steps(20);
+            click(&mut window, joystick);
+            click(&mut window, "OK");
+            for (button, expected) in [
+                (Button::DPadRight, [0xBF, 0xFF, 0xFF, 0xFF]),
+                (Button::DPadUp, [0xBF, 0xFE, 0xFF, 0xFF]),
+                (Button::South, [0xBF, 0xFE, 0xFF, 0xBF]),
+                (Button::East, [0xBF, 0x7E, 0xFF, 0xBF]),
+                (Button::West, [0xBF, 0x7E, 0xFF, 0xBF]), // X
+            ] {
+                assert_eq!(expected, press(&mut window, button));
+            }
+
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::KeyboardLayout);
+            window.run_steps(5);
+            click(&mut window, "Controller");
+            assert!(window.query_by_label("8-way joystick").is_none());
+            for (key, is_available) in [("4", true), ("RETURN", true), ("7", false), ("X", false)] {
+                let key = window.get_by_label(key).accesskit_node();
+                let is_highlighted = key.toggled() == Some(Toggled::True);
+                assert_eq!([is_available; 2], [!key.is_disabled(), is_highlighted]);
+            }
+
+            // The 8-way option is that of another joystick.
+            window.state_mut().controllers.bindings.insert(Button::North, None);
+            click(&mut window, "Reset to defaults");
+            let settings = window.state_mut().settings();
+            assert!(settings.button_bindings.is_empty() && settings.is_eight_way);
+        }
     }
 
     /// The lamp N80SR-BASIC is lit while the machine is powered on in N80SR mode.

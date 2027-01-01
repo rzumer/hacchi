@@ -16,7 +16,7 @@ NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with suppor
 | Plotter | Watanabe WX4671, connected to the computer or to the parallel port of the PC-8011 |
 | Character generator | HAL Laboratory PCG-8100, with 1 or 3 voices, and PCG-8200 |
 | Sound boards | HAL Laboratory GSX-8800, and PC-8801-10 with its MIDI interface |
-| External input | Joystick interface and external PC-8801mkII keyboard for the PORT connector of the PC-8001mkIISR |
+| External input | JOY-801 joystick for the PC-8001, JOY-801MK for the PC-8001mkII, and joystick interface or external PC-8801mkII keyboard for the PORT connector of the PC-8001mkIISR |
 | Monitors | PC-8041 (monochrome), PC-8042 and PC-8043 (color) |
 
 Disks are read from D88, HFE, IMD and SCP (flux) images, and tapes from T88, CSW and CMT images and WAV recordings. They are saved as SCP and CSW images, and can be exported as D88 and T88 images.
@@ -72,7 +72,7 @@ It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character ge
 
 Imported files are copied to a library, next to the settings (`%APPDATA%\Hacchi` on Windows). It has the ROM images in the `ROMs` folder, disks as compressed SCP images (`.scp.gz`) in `Disks`, and tapes as CSW images in `Tapes`. Disks and tapes that are dropped on the window are imported and inserted, and the Library window of the Machine menu manages them. The original files are never changed.
 
-Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the machine under the picture, and its keys can be clicked. The layout window of this menu shows which of your keys stand for those of the machine, such as STOP, and can change them.
+Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the machine under the picture, and its keys can be clicked. The layout window of this menu shows which of your keys stand for those of the machine, such as STOP, and can change them. It does the same for the buttons of game controllers while a joystick is connected.
 
 The `demos` directory has [programs](demos/README.md) that demonstrate some of its features.
 

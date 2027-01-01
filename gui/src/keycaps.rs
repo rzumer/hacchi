@@ -25,7 +25,7 @@
 //! of the photograph, these characters are on stickers on the front of the keys. Here, they take the place of the
 //! legends while GRPH is down.
 
-use crate::controllers::Controllers;
+use crate::controllers::{Controllers, Joystick};
 use crate::keyboard::{Binding, Input, InputHandler, Keyboard, Model, Position, CAPS};
 use crate::settings;
 use egui::emath::Rot2;
@@ -66,6 +66,8 @@ const PC8801MK2_DARK_KEY: Color32 = Color32::from_rgb(122, 123, 117);
 const KEY_OPENING: Color32 = Color32::from_rgb(20, 13, 5);
 const PRESSED_KEY: Color32 = Color32::from_rgb(232, 150, 60);
 const SELECTED_KEY: Color32 = Color32::from_rgb(110, 170, 230);
+/// The opacity of the keys that a joystick cannot press, while its bindings are edited.
+const UNAVAILABLE_OPACITY: f32 = 0.35;
 const LIT_LAMP: Color32 = Color32::from_rgb(60, 190, 80);
 const UNLIT_LAMP: Color32 = Color32::from_rgb(30, 62, 36);
 const LIT_N80SR_LAMP: Color32 = Color32::from_rgb(230, 50, 80);
@@ -368,10 +370,11 @@ struct PendingBinding {
     current: String,
 }
 
-/// What the keys of a keyboard are bound to: the keys of the host, or the buttons of its controllers.
+/// What the keys of a keyboard are bound to: the keys of the host, or the buttons of its controllers, which act as a
+/// joystick.
 pub enum Bindings<'a> {
     Keyboard(&'a mut Keyboard),
-    Controllers(&'a mut Controllers),
+    Controllers(&'a mut Controllers, Joystick),
 }
 
 impl Bindings<'_> {
@@ -379,7 +382,9 @@ impl Bindings<'_> {
     fn position(&self, input: Input) -> Option<Position> {
         match (self, input) {
             (Self::Keyboard(keyboard), Input::Key(key)) => Some(keyboard.position(key)?.0),
-            (Self::Controllers(controllers), Input::Button(button)) => controllers.position(button),
+            (Self::Controllers(controllers, _), Input::Button(button)) => {
+                controllers.position(button)
+            }
             _ => None,
         }
     }
@@ -391,7 +396,7 @@ impl Bindings<'_> {
                 let keys = keyboard.host_keys(position).into_iter();
                 keys.map(|(key, is_shifted)| (Input::Key(key), is_shifted)).collect()
             }
-            Self::Controllers(controllers) => {
+            Self::Controllers(controllers, _) => {
                 let buttons = controllers.buttons(position).into_iter();
                 buttons.map(|button| (Input::Button(button), false)).collect()
             }
@@ -403,7 +408,7 @@ impl Bindings<'_> {
     fn bind(&mut self, input: Input, binding: Option<Binding>) {
         match (self, input) {
             (Self::Keyboard(keyboard), Input::Key(key)) => keyboard.bind(key, binding),
-            (Self::Controllers(controllers), Input::Button(button)) => {
+            (Self::Controllers(controllers, _), Input::Button(button)) => {
                 controllers.bindings.insert(button, binding.map(|(position, _)| position));
             }
             _ => {}
@@ -504,6 +509,12 @@ impl Keycaps {
         ui.painter().rect_filled(area, CornerRadius::ZERO, case);
 
         let origin = pos2(area.center().x - unit * size.x / 2.0, area.top());
+        let joystick = match &bindings {
+            Bindings::Controllers(_, joystick) => Some(*joystick),
+            Bindings::Keyboard(_) => None,
+        };
+        let is_available =
+            |position: Position| joystick.is_none_or(|joystick| joystick.has_key(position));
         let (highlighted, is_graph) = match &bindings {
             Bindings::Keyboard(keyboard) => {
                 let pressed = keyboard.positions();
@@ -511,9 +522,13 @@ impl Keycaps {
                 let is_graph = self.latched.contains(graph) || pressed.contains(graph);
                 (pressed, is_graph)
             }
-            Bindings::Controllers(controllers) => {
+            Bindings::Controllers(controllers, joystick) => {
                 let keys = self.layout.keys.iter().map(|key| key.position);
-                (keys.filter(|position| controllers.has_binding(*position)).collect(), false)
+                let is_bound = |position: &Position| {
+                    controllers.diagonal(*joystick, *position).is_some()
+                        || !controllers.buttons(*position).is_empty()
+                };
+                (keys.filter(|position| is_available(*position)).filter(is_bound).collect(), false)
             }
         };
         match self.layout.model {
@@ -562,7 +577,8 @@ impl Keycaps {
             let rect = rect.shrink(unit * 0.04);
             let top = top.map(|area| area.shrink(unit * 0.04));
             // A key that only sensed clicks would be released after 0.8 seconds or as soon as the pointer moves.
-            let sense = Sense::click_and_drag();
+            let is_available = is_available(key.position);
+            let sense = if is_available { Sense::click_and_drag() } else { Sense::hover() };
             let id = ui.scope_id().with(("key", index));
             let mut response = ui.interact(rect, id, sense);
             if let Some(top) = top {
@@ -598,8 +614,9 @@ impl Keycaps {
             let is_pressed = held == Some(key.position)
                 || self.latched.contains(&key.position)
                 || highlighted.contains(&key.position);
-            response
-                .widget_info(|| WidgetInfo::selected(Role::Button, true, is_pressed, key.name()));
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::Button, is_available, is_pressed, key.name())
+            });
             let is_dark = key.is_dark;
             let color = match (self.selected == Some(key.position), is_pressed, is_dark) {
                 (true, ..) => SELECTED_KEY,
@@ -607,11 +624,14 @@ impl Keycaps {
                 (_, _, true) => dark_key,
                 _ => light_key,
             };
+            let opacity = if is_available { 1.0 } else { UNAVAILABLE_OPACITY };
+            let color = color.gamma_multiply(opacity);
             ui.painter().rect_filled(rect, unit * 0.12, color);
             if let Some(top) = top {
                 ui.painter().rect_filled(top, unit * 0.12, color);
             }
             let legend = if is_dark { LIGHT_LEGEND } else { DARK_LEGEND };
+            let legend = legend.gamma_multiply(opacity);
             let graph = GRAPH_CHARACTERS.get(key.position.0).map_or(0, |row| row[key.position.1]);
             if is_graph && graph != 0 {
                 self.draw_dots(ui, graph, rect.center(), unit * 0.5, legend);
@@ -659,7 +679,7 @@ impl Keycaps {
             return;
         }
 
-        let has_controllers = matches!(bindings, Bindings::Controllers(_));
+        let has_controllers = matches!(bindings, Bindings::Controllers(..));
         if let Some(input) = host.take_captured() {
             match bindings.position(input).filter(|other| *other != position) {
                 Some(other) => {
@@ -678,8 +698,8 @@ impl Keycaps {
                     bindings.bind(input, None);
                 }
             }
-            if let Bindings::Controllers(controllers) = bindings {
-                if let Some(diagonal) = controllers.diagonal(position) {
+            if let Bindings::Controllers(controllers, joystick) = bindings {
+                if let Some(diagonal) = controllers.diagonal(*joystick, position) {
                     ui.label(diagonal);
                 }
             }
