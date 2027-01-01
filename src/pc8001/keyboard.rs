@@ -116,6 +116,11 @@ impl Keyboard {
     /// PC-Techknow 8801mkII (1985, p. 316, fig. 11) shows diodes on every key of column 7, on GRAPH, カナ, both
     /// SHIFT keys and the numeric minus key. Both RETURN keys share a position, as do both SHIFT keys. The external
     /// TAB key is a normal contact at port 0A, without the gates of the internal one.
+    ///
+    /// The keyboard of the first PC-8801 has the same keys at the same positions, but only six diodes (川村, PC-8801
+    /// N88-BASIC 解析マニュアル, 1982, p. 251). It does not fit the PORT connector, as its plug has 14 pins
+    /// (<https://qiita.com/Arei1126/items/e01e8c096786dd07aaac>), and the connector 13
+    /// (<https://pasopia700.blogspot.com/2013/11/80srusb.html>).
     pub(super) fn read(&self, address: u8, port: &PortInput) -> u8 {
         // A row that is low pulls down the columns of all its keys, including those with a diode, and that of CTRL or I
         // through the gates of TAB.

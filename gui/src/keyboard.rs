@@ -17,7 +17,7 @@ pub enum Model {
     Pc8001,
     Pc8001Mk2,
     Pc8001Mk2Sr,
-    Pc8801,
+    Pc8801Mk2,
 }
 
 impl From<settings::Model> for Model {
@@ -35,7 +35,7 @@ impl Model {
         match position {
             (0..=9, 0..=7) => true,
             Matrix::TAB => self != Self::Pc8001,
-            (10, 1..=7) | (11, 0..=1) => self == Self::Pc8801,
+            (10, 1..=7) | (11, 0..=1) => self == Self::Pc8801Mk2,
             _ => false,
         }
     }
@@ -195,7 +195,7 @@ const BUILT_IN_BINDINGS: &[(KeyCode, Position, bool)] = {
     ]
 };
 
-/// Extra contacts of the PC-8801 keyboard. PC-Techknow 8801mkII, fig. 11, p. 316.
+/// Extra contacts of the PC-8801mkII keyboard. PC-Techknow 8801mkII, fig. 11, p. 316.
 /// TAB already has position (10, 0) in the default bindings.
 const EXTERNAL_BINDINGS: &[(KeyCode, Position, bool)] = {
     use KeyCode::*;
@@ -312,7 +312,7 @@ impl Keyboard {
 
     fn defaults(&self) -> impl Iterator<Item = (KeyCode, Position, bool)> {
         let specific =
-            if self.model == Model::Pc8801 { EXTERNAL_BINDINGS } else { BUILT_IN_BINDINGS };
+            if self.model == Model::Pc8801Mk2 { EXTERNAL_BINDINGS } else { BUILT_IN_BINDINGS };
         specific.iter().chain(DEFAULT_BINDINGS).copied()
     }
 
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn unique_defaults() {
-        for model in [Model::Pc8001, Model::Pc8001Mk2, Model::Pc8001Mk2Sr, Model::Pc8801] {
+        for model in [Model::Pc8001, Model::Pc8001Mk2, Model::Pc8001Mk2Sr, Model::Pc8801Mk2] {
             let keyboard = Keyboard { model, ..Default::default() };
             let mut keys = std::collections::BTreeSet::new();
             for (key, position, shift) in keyboard.defaults() {
@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn external_keys() {
-        let mut keyboard = Keyboard { model: Model::Pc8801, ..Default::default() };
+        let mut keyboard = Keyboard { model: Model::Pc8801Mk2, ..Default::default() };
         for &(key, position, _) in EXTERNAL_BINDINGS {
             assert_eq!(Some((position, false)), keyboard.position(key));
         }

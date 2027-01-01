@@ -97,7 +97,7 @@ impl SecondaryWindow {
             Self::Settings => "Settings",
             Self::Library => "Library",
             Self::KeyboardLayout => "Keyboard layout",
-            Self::ExternalKeyboard => "PC-8801 keyboard",
+            Self::ExternalKeyboard => "PC-8801mkII keyboard",
             Self::Printer(PrinterPort::Machine) => "Printer",
             Self::Printer(PrinterPort::DiskUnit) => "Disk unit printer",
             Self::Plotter => "Plotter",
@@ -320,7 +320,7 @@ impl App {
             emulator: Emulator::new(&settings, library, audio),
             input: InputHandler::default(),
             keyboard: Keyboard::default(),
-            external_keyboard: Keyboard::new(KeyboardModel::Pc8801),
+            external_keyboard: Keyboard::new(KeyboardModel::Pc8801Mk2),
             controllers: Controllers::default(),
             printouts: Default::default(),
             plotter_window: Default::default(),
@@ -352,7 +352,7 @@ impl App {
         };
         app.keyboard.set_bindings(settings.key_bindings);
         app.external_keyboard.set_bindings(settings.external_key_bindings);
-        app.external_keycaps.set_model(KeyboardModel::Pc8801);
+        app.external_keycaps.set_model(KeyboardModel::Pc8801Mk2);
         app.controllers.bindings = settings.button_bindings.into_iter().collect();
         app.controllers.is_eight_way = settings.is_eight_way;
         app.open_files(files, None);
@@ -1003,7 +1003,7 @@ impl App {
                     if external {
                         self.show_window_button(
                             ui,
-                            "Show PC-8801 keyboard…",
+                            "Show PC-8801mkII keyboard…",
                             SecondaryWindow::ExternalKeyboard,
                         );
                     }
@@ -1242,7 +1242,7 @@ impl App {
                     let devices = [
                         (PortDevice::None, "None"),
                         (PortDevice::Joystick, "Joystick interface"),
-                        (PortDevice::ExternalKeyboard, "PC-8801 keyboard"),
+                        (PortDevice::ExternalKeyboard, "PC-8801mkII keyboard"),
                     ];
                     show_choice(ui, "PORT connector", &mut peripherals.port, &devices)
                         .labelled_by(label.id);
@@ -1427,7 +1427,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let mut model = self.layout_keycaps.model();
                     ui.selectable_value(&mut model, self.keyboard.model, "Built-in");
-                    ui.selectable_value(&mut model, self.external_keyboard.model, "PC-8801");
+                    ui.selectable_value(&mut model, self.external_keyboard.model, "PC-8801mkII");
                     if model != self.layout_keycaps.model() {
                         self.input.set_capturing(false);
                         self.layout_keycaps.set_model(model);
@@ -1435,7 +1435,7 @@ impl App {
                 });
             });
         }
-        let keyboard = if self.layout_keycaps.model() == KeyboardModel::Pc8801 {
+        let keyboard = if self.layout_keycaps.model() == KeyboardModel::Pc8801Mk2 {
             &mut self.external_keyboard
         } else {
             &mut self.keyboard
@@ -3346,7 +3346,7 @@ mod tests {
     #[test]
     fn external_keyboard_focus() {
         let mut window = mk2sr_window(&[0x76]);
-        connect_port(&mut window, "PC-8801 keyboard");
+        connect_port(&mut window, "PC-8801mkII keyboard");
         let app = window.state_mut();
         let context = Context::default();
         for (kind, focused, connected) in [
@@ -3487,7 +3487,7 @@ mod tests {
         let mut window = mk2sr_window(&[0xDB, 8, 0x32, 0, 0xC0, 0x76]);
         window.state_mut().emulator.is_turbo = true;
         window.run_steps(5);
-        connect_port(&mut window, "PC-8801 keyboard");
+        connect_port(&mut window, "PC-8801mkII keyboard");
         window.state_mut().external_keyboard.set_key(KeyCode::ShiftLeft, true);
         window.state_mut().emulator.power_off();
         std::thread::sleep(std::time::Duration::from_millis(310));
@@ -3504,7 +3504,7 @@ mod tests {
         assert_eq!(app.emulator.port_device(), PortDevice::None);
         app.keyboard.set_key(KeyCode::ArrowLeft, true);
         app.keyboard.set_key(KeyCode::CapsLock, true);
-        connect_port(&mut window, "PC-8801 keyboard");
+        connect_port(&mut window, "PC-8801mkII keyboard");
         assert_eq!(window.state().emulator.port_device(), PortDevice::ExternalKeyboard);
         assert_eq!(window.state().keyboard.positions(), [hacchi::pc8001::Keyboard::KANA]);
         assert!(window.state().external_keyboard.positions().is_empty());
@@ -3516,7 +3516,7 @@ mod tests {
         window.run_steps(5);
         for external in [false, true] {
             if external {
-                connect_port(&mut window, "PC-8801 keyboard");
+                connect_port(&mut window, "PC-8801mkII keyboard");
             }
             click(&mut window, "Keyboard");
             click(&mut window, "KANA");
@@ -3534,8 +3534,8 @@ mod tests {
         window.state_mut().open_window(&Context::default(), layout);
         window.run_steps(5);
         assert!(window.query_by_label("HELP").is_none());
-        assert!(window.query_by_label("PC-8801").is_none());
-        connect_port(&mut window, "PC-8801 keyboard");
+        assert!(window.query_by_label("PC-8801mkII").is_none());
+        connect_port(&mut window, "PC-8801mkII keyboard");
         click(&mut window, "HELP");
         window.state_mut().input.capture(Input::Key(KeyCode::F13), true);
         window.run_steps(3);
@@ -3545,14 +3545,14 @@ mod tests {
         assert!(!window.state().input.is_capturing);
         window.state_mut().close_window(layout);
         click(&mut window, "Keyboard");
-        click(&mut window, "Show PC-8801 keyboard…");
+        click(&mut window, "Show PC-8801mkII keyboard…");
         click(&mut window, "CAPS");
         assert!(window.state().external_keyboard.is_caps_locked);
         assert!(window.state().keyboard.positions().is_empty());
         connect_port(&mut window, "None");
         assert!(!window.state().open_windows.contains(&SecondaryWindow::ExternalKeyboard));
         assert!(!window.state_mut().settings().external_key_bindings.is_empty());
-        connect_port(&mut window, "PC-8801 keyboard");
+        connect_port(&mut window, "PC-8801mkII keyboard");
         assert!(window.state().external_keyboard.is_caps_locked);
         assert_eq!(window.state().external_keyboard.position(KeyCode::F13), Some(((10, 3), false)));
     }
@@ -3567,7 +3567,7 @@ mod tests {
         ]);
         window.state_mut().emulator.is_turbo = true;
         window.run_steps(5);
-        connect_port(&mut window, "PC-8801 keyboard");
+        connect_port(&mut window, "PC-8801mkII keyboard");
         let settings = window.state_mut().settings();
         assert_eq!(settings.peripherals.port, PortDevice::ExternalKeyboard);
         let app = App::new(
@@ -3632,7 +3632,7 @@ mod tests {
         window.state_mut().input.set_capturing(true);
         assert_eq!([0xFF; 2], press(&mut window, Button::South, false));
         window.state_mut().input.set_capturing(false);
-        connect_port(&mut window, "PC-8801 keyboard");
+        connect_port(&mut window, "PC-8801mkII keyboard");
         assert_eq!([0xFF; 2], press(&mut window, Button::South, true));
     }
 
