@@ -15,6 +15,12 @@
 //! reference card, and the colors a photograph on the same page
 //! (<https://hachibitto.com/jvcc/makers/view_model.php?id=78>), compared with the color of the light keys.
 //!
+//! The position of the keys, the legends and the colors of the PC-8801mkII keyboard follow two photographs
+//! (<https://akiba-pc.watch.impress.co.jp/docs/column/retrohard/1068992.html>). The colors are the average of those of
+//! the flat parts on both. An advertisement on the same page shows them on a new one. Another keyboard with the name
+//! PC-8801 has the same keys in other colors
+//! (<https://akiba-pc.watch.impress.co.jp/docs/column/retrohard/1086591.html>).
+//!
 //! The graphic character that each key gives with GRPH is what N-BASIC 1.1 puts on the screen for it. On the keyboard
 //! of the photograph, these characters are on stickers on the front of the keys. Here, they take the place of the
 //! legends while GRPH is down.
@@ -49,14 +55,14 @@ const CHARACTER_OFFSETS: [Vec2; 4] =
 const CASE: Color32 = Color32::from_rgb(72, 66, 62);
 const MK2_CASE: Color32 = Color32::from_rgb(94, 81, 57);
 const MK2SR_CASE: Color32 = Color32::from_rgb(219, 221, 202);
-const PC8801MK2_CASE: Color32 = Color32::from_rgb(213, 206, 184);
+const PC8801MK2_CASE: Color32 = Color32::from_rgb(225, 226, 222);
 const MK2SR_NAMEPLATE: Color32 = Color32::from_rgb(112, 94, 79);
 const LIGHT_KEY: Color32 = Color32::from_rgb(204, 200, 182);
 const DARK_KEY: Color32 = Color32::from_rgb(138, 136, 114);
 const MK2_DARK_KEY: Color32 = Color32::from_rgb(180, 165, 127);
 const MK2SR_DARK_KEY: Color32 = Color32::from_rgb(131, 121, 105);
-const PC8801MK2_LIGHT_KEY: Color32 = Color32::from_rgb(210, 204, 192);
-const PC8801MK2_DARK_KEY: Color32 = Color32::from_rgb(104, 96, 81);
+const PC8801MK2_LIGHT_KEY: Color32 = Color32::from_rgb(191, 181, 158);
+const PC8801MK2_DARK_KEY: Color32 = Color32::from_rgb(122, 123, 117);
 const KEY_OPENING: Color32 = Color32::from_rgb(20, 13, 5);
 const PRESSED_KEY: Color32 = Color32::from_rgb(232, 150, 60);
 const SELECTED_KEY: Color32 = Color32::from_rgb(110, 170, 230);
@@ -248,8 +254,7 @@ impl Layout {
         }
     }
 
-    // PC-Techknow 8801mkII, p. 316, fig. 11 and AKIBA PC Hotline's photograph:
-    // https://asset.watch.impress.co.jp/img/ah/docs/1068/992/mretrohard6m18.jpg
+    // The positions in the matrix come from PC-Techknow 8801mkII, p. 316, fig. 11.
     fn external(&mut self) {
         use Legend::{Arrows, Characters, Return, Words};
         // The four openings in the top row are equally spaced.
