@@ -93,14 +93,6 @@ impl LibraryWindow {
         self.edit = Some(Edit::Replacement);
     }
 
-    /// Returns the drive from which on imported disks are inserted, if the window was opened to insert something.
-    pub fn first_drive(&self) -> Option<usize> {
-        self.target.map(|target| match target {
-            Medium::Disk(drive) => drive,
-            Medium::Tape => 0,
-        })
-    }
-
     /// Lists the items of the given kind.
     fn list(&mut self, kind: Kind) {
         if self.kind != kind {

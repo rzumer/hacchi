@@ -203,8 +203,6 @@ enum Destination {
     Drives,
     /// The same from the first empty drive on, if there is one.
     EmptyDrives,
-    /// The drives from the given one on, for which the library was opened.
-    Drive(usize),
 }
 
 /// Files that are being imported into the library. A thread converts one after the other, so that the windows can be
@@ -407,9 +405,8 @@ impl App {
     }
 
     /// Opens files that were dropped on the given window, or on the main one if it is `None`. Disks and tapes,
-    /// including those in folders, are imported into the library. They are then inserted, but from the window of the
-    /// library only if it was opened for this. The first disk goes in drive 1, or in the first empty drive from the
-    /// window of the disk unit.
+    /// including those in folders, are imported into the library, and then inserted unless they were dropped on its
+    /// window. The first disk goes in drive 1, or in the first empty drive from the window of the disk unit.
     fn open_files(
         &mut self,
         paths: impl IntoIterator<Item = PathBuf>,
@@ -478,9 +475,7 @@ impl App {
             // The user can have changed the folder of the library.
             self.emulator.library.refresh();
             let destination = match window {
-                Some(SecondaryWindow::Library) => {
-                    self.library_window.first_drive().map(Destination::Drive)
-                }
+                Some(SecondaryWindow::Library) => None,
                 Some(SecondaryWindow::DiskUnit) => Some(Destination::EmptyDrives),
                 _ => Some(Destination::Drives),
             };
@@ -542,22 +537,19 @@ impl App {
             }
         }
         let Some(destination) = import.destination else {
-            // The user can have opened the library for a drive or for the recorder in the meantime.
             let window = &mut self.library_window;
-            if window.target.is_none() && !window.is_editing() {
-                if let Some(item) = items.last() {
-                    window.select(item);
-                }
+            // A library that was opened for a drive or for the recorder only lists what goes there.
+            let is_listed = |item: &&Item| window.target.is_none() || item.kind == window.kind;
+            if let Some(item) = items.iter().rfind(is_listed).filter(|_| !window.is_editing()) {
+                window.select(item);
             }
             return;
         };
-        let (first_drive, can_stay) = match destination {
-            Destination::Drives => (0, true),
-            Destination::EmptyDrives => (self.emulator.empty_drive().unwrap_or(0), true),
-            Destination::Drive(drive) => (drive, false),
+        let first_drive = match destination {
+            Destination::Drives => 0,
+            Destination::EmptyDrives => self.emulator.empty_drive().unwrap_or(0),
         };
-        let place = |item| self.emulator.find_medium(item).filter(|_| can_stay);
-        let places: Vec<_> = items.iter().map(place).collect();
+        let places: Vec<_> = items.iter().map(|item| self.emulator.find_medium(item)).collect();
         let drives = self.emulator.disk_unit().map_or(MAX_DRIVES, |unit| unit.drive_count());
         let drives = (first_drive..drives).map(Medium::Disk);
         let mut free_drives = drives.filter(|drive| !places.contains(&Some(*drive)));
@@ -4418,7 +4410,7 @@ mod tests {
         assert_eq!([None, Some("b".to_string())], names(&window));
         assert!(!has_library(&window));
 
-        // The disk of the drive is selected. Another file goes in its place.
+        // The disk of the drive is selected. Another file is only imported and selected.
         insert(&mut window, 1);
         window.get_by_label("In drive 2");
         let directory = tempfile::tempdir().unwrap();
@@ -4428,6 +4420,10 @@ mod tests {
             path
         };
         open_files(&mut window, [file("c.d88")], Some(SecondaryWindow::Library));
+        assert_eq!([None, Some("b".to_string())], names(&window));
+        assert!(has_library(&window));
+        window.key_press(Key::Enter);
+        window.run_steps(5);
         assert_eq!([None, Some("c".to_string())], names(&window));
         assert!(!has_library(&window));
 
@@ -4438,24 +4434,24 @@ mod tests {
         // A disk that is in a drive already stays there. The others go in the other drives.
         open_files(&mut window, [file("c.d88"), file("d.d88"), file("e.d88")], None);
         assert_eq!(both(["d", "c"]), names(&window));
-        // It only leaves its drive if the library was opened for another one.
         insert(&mut window, 0);
         open_files(&mut window, [file("c.d88")], None);
         assert!(has_library(&window));
         assert_eq!(both(["d", "c"]), names(&window));
-        open_files(&mut window, [file("c.d88")], Some(SecondaryWindow::Library));
-        assert_eq!([Some("c".to_string()), None], names(&window));
 
-        // What is only imported is not selected in a library that was opened for a drive in the meantime.
-        window.state_mut().open_files([file("i.d88")], Some(SecondaryWindow::Library));
-        window.state_mut().open_library(&Context::default(), Medium::Disk(0));
-        open_files(&mut window, [], Some(SecondaryWindow::Library));
+        // A tape does not go in the list of disks.
+        let tape = directory.path().join("tape.cmt");
+        std::fs::write(&tape, b"tape").unwrap();
+        open_files(&mut window, [file("i.d88"), tape], Some(SecondaryWindow::Library));
+        assert_eq!("No tape", window.state().emulator.cassette.name());
         window.key_press(Key::Enter);
         window.run_steps(5);
-        assert_eq!([Some("c".to_string()), None], names(&window));
+        assert_eq!(both(["i", "c"]), names(&window));
 
         // Several files can have the same disk, and others can follow before it is inserted.
-        window.state_mut().emulator.eject_disk(0);
+        for drive in [0, 1] {
+            window.state_mut().emulator.eject_disk(drive);
+        }
         std::fs::create_dir(directory.path().join("copy")).unwrap();
         let files = [file("g.d88"), file("copy/g.d88")];
         window.state_mut().open_files(files, Some(SecondaryWindow::DiskUnit));
