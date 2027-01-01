@@ -376,12 +376,22 @@ impl Keyboard {
         true
     }
 
+    /// Returns the keys of the host that press a key of the machine. If two of them stand for the same one, such as the
+    /// left and right arrows, this is the last one that was pressed.
+    fn effective_keys(&self) -> impl Iterator<Item = &(KeyCode, Binding)> + Clone {
+        self.pressed.iter().enumerate().filter_map(|(index, key)| {
+            let (_, (position, _)) = key;
+            let is_last = self.pressed[index + 1..].iter().all(|(_, (other, _))| other != position);
+            is_last.then_some(key)
+        })
+    }
+
     /// Returns the keys of the machine that are pressed, by their position in its matrix.
     ///
     /// A key of the host that presses SHIFT along with a key of the machine does the opposite while SHIFT itself is
     /// held: it then presses that key alone. Home thus gives HOME, and CLR with SHIFT.
     pub fn positions(&self) -> Vec<Position> {
-        let bindings = self.pressed.iter().map(|(_, binding)| *binding);
+        let bindings = self.effective_keys().map(|(_, binding)| *binding);
         let is_shift_held = bindings.clone().any(|binding| binding == (Matrix::SHIFT, false));
         let invert_shift = bindings.clone().any(|(_, shift)| shift);
         let mut positions: Vec<_> = bindings.map(|(position, _)| position).collect();
@@ -402,6 +412,9 @@ impl Keyboard {
     /// takes the key without SHIFT if both are pressed in between, which is the case for 3% of the presses in a loop on
     /// `INKEY$`. A program that checks them last would do so when both are released. A modifier that the user does not
     /// press or release directly therefore changes a frame after keys are released, and a frame before others are pressed.
+    ///
+    /// The left and right arrows stand for the same key, with and without SHIFT. If one is pressed before the other is
+    /// released, the key is released first as well, as BASIC only takes a key that was not pressed before.
     pub fn next_positions(&self, drawn: impl IntoIterator<Item = Position>) -> Vec<Position> {
         let mut positions = self.positions();
         positions.extend(drawn);
@@ -417,7 +430,9 @@ impl Keyboard {
         if !MODIFIERS.iter().any(is_changed) {
             return positions;
         }
-        let is_held = |key: &Position| MODIFIERS.contains(key) || positions.contains(key);
+        let is_held = |key: &Position| {
+            MODIFIERS.contains(key) || positions.contains(key) && has_same_key(key)
+        };
         if !self.last_positions.iter().all(is_held) {
             return self.last_positions.iter().copied().filter(is_held).collect();
         }
@@ -566,6 +581,27 @@ mod tests {
                 keyboard.set_key(modifier, is_pressed);
                 keyboard.set_key(KeyCode::KeyA, is_pressed);
                 assert_eq!(expected, keyboard.next_positions([]));
+                keyboard.end_frame([]);
+            }
+        }
+    }
+
+    /// The last arrow that was pressed has the key that it shares with the opposite one, which is released in between.
+    #[test]
+    fn opposite_arrows() {
+        const RIGHT: Position = (8, 2);
+        let mut keyboard = Keyboard::default();
+        let left: [&[Position]; 3] = [&[], &[Matrix::SHIFT], &[RIGHT, Matrix::SHIFT]];
+        for (key, is_pressed, expected) in [
+            (KeyCode::ArrowRight, true, [&[RIGHT][..]; 3]),
+            (KeyCode::ArrowLeft, true, left),
+            (KeyCode::ArrowRight, false, [left[2]; 3]),
+            (KeyCode::ArrowRight, true, [&[Matrix::SHIFT], &[], &[RIGHT]]),
+            (KeyCode::ArrowRight, false, left),
+        ] {
+            keyboard.set_key(key, is_pressed);
+            for expected in expected {
+                assert_eq!(expected, keyboard.next_positions([]), "{key:?}, {is_pressed}");
                 keyboard.end_frame([]);
             }
         }
