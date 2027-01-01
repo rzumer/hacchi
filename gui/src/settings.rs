@@ -203,6 +203,8 @@ pub struct Peripherals {
     pub plotter_mode: plotter::Mode,
     /// The address and the mode of the IEEE-488 interface of a PC-8011.
     pub ieee488_switches: Ieee488Switches,
+    /// Whether a JOY-801 is connected to a PC-8001, or a JOY-801MK to a PC-8001mkII.
+    pub has_joy_801: bool,
     pub port: PortDevice,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,

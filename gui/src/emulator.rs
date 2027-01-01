@@ -3,6 +3,7 @@
 
 use crate::audio::{Audio, Samples};
 use crate::cassette::Cassette;
+use crate::controllers::Joystick;
 use crate::disks;
 use crate::drive_sounds::DriveSounds;
 use crate::expansion::{ExpansionChoice, Mk2Choice};
@@ -246,6 +247,15 @@ impl Emulator {
             self.peripherals.port
         } else {
             PortDevice::None
+        }
+    }
+
+    /// Returns the joystick that the controllers of the host act as, if the machine has one.
+    pub fn joystick(&self) -> Option<Joystick> {
+        if self.model == Model::Pc8001Mk2Sr {
+            (self.peripherals.port == PortDevice::Joystick).then_some(Joystick::Port)
+        } else {
+            self.peripherals.has_joy_801.then_some(Joystick::Joy801)
         }
     }
 
@@ -1157,6 +1167,7 @@ mod tests {
             plotter: Some(PlotterPort::Pc8011),
             plotter_mode: Mode::Printer,
             ieee488_switches: Ieee488Switches { address: 12, is_slave: true },
+            has_joy_801: true,
             port: PortDevice::ExternalKeyboard,
             has_cassette: true,
             has_disk_unit: true,

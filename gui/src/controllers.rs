@@ -1,4 +1,4 @@
-//! The game controllers of the host, which act together as a joystick on the PORT connector of a PC-8001mkIISR.
+//! The game controllers of the host, which act together as a joystick that presses keys of the machine.
 
 use crate::keyboard::Position;
 use crate::window_manager::Event;
@@ -10,6 +10,33 @@ use std::collections::{HashMap, HashSet};
 use std::thread;
 use std::time::Duration;
 use winit::event_loop::EventLoopProxy;
+
+/// The joysticks that the controllers can act as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joystick {
+    /// The JOY-801 for the PC-8001 and the JOY-801MK for the PC-8001mkII, by スピタル産業.
+    ///
+    /// They have a stick with switches for 2, 4, 6 and 8 of the numeric keypad, and two buttons. The keyboard works
+    /// while they are connected (I/O, July 1983, p. 401, <https://archive.org/details/Io19837/page/n404>). The buttons of
+    /// the JOY-801MK press SPACE and RETURN (I/O, January 1984, p. 200,
+    /// <https://archive.org/details/Io19841/page/n201>), and those of the JOY-801 are taken to do the same.
+    ///
+    /// The JOY-801MK goes between the keyboard and the main board of the computer. Its board only has connectors on the
+    /// photograph of an owner (<http://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/073>), so the contacts
+    /// are taken to be in parallel with those of the keys. The JOY-801 is taken to be connected in the same way.
+    Joy801,
+    /// A joystick on the PORT connector of the PC-8001mkIISR, as described for [`BUTTONS`].
+    Port,
+}
+
+impl Joystick {
+    /// Returns whether the joystick can press the key at the given position.
+    pub fn has_key(self, position: Position) -> bool {
+        const JOY_801: [Position; 6] = [(0, 2), (0, 4), (0, 6), (1, 0), (9, 6), Keyboard::RETURN]; // 2, 4, 6, 8, SPACE, RETURN
+
+        self == Self::Port || JOY_801.contains(&position)
+    }
+}
 
 /// The buttons of a controller, with their names in the interface, and the position of the key of the machine that each
 /// one is bound to unless the user decides otherwise. The left stick also presses those of the D-pad. The names tell
@@ -66,8 +93,8 @@ pub struct Controllers {
     pub pressed: HashSet<Button>,
     /// The buttons that the user has bound to another key of the machine than the default one, or to none.
     pub bindings: HashMap<Button, Option<Position>>,
-    /// Whether two neighboring directions press the key of the numeric keypad between them, which is 1, 3, 7 or 9,
-    /// instead of those that they are bound to.
+    /// Whether two neighboring directions of a joystick on the PORT connector press the key of the numeric keypad
+    /// between them, which is 1, 3, 7 or 9, instead of those that they are bound to.
     pub is_eight_way: bool,
 }
 
@@ -78,17 +105,20 @@ impl Controllers {
         self.bindings.get(&button).copied().unwrap_or_else(default)
     }
 
-    /// Returns the positions of the keys that the controllers press.
-    pub fn positions(&self) -> Vec<Position> {
+    /// Returns the positions of the keys that the controllers press as the given joystick.
+    pub fn positions(&self, joystick: Joystick) -> Vec<Position> {
         let mut pressed = self.pressed.clone();
         let mut positions = Vec::new();
         for (directions, _, position) in DIAGONALS {
-            if self.is_eight_way && directions.iter().all(|button| self.pressed.contains(button)) {
+            if self.diagonal(joystick, position).is_some()
+                && directions.iter().all(|button| self.pressed.contains(button))
+            {
                 pressed.retain(|button| !directions.contains(button));
                 positions.push(position);
             }
         }
         positions.extend(pressed.iter().filter_map(|button| self.position(*button)));
+        positions.retain(|position| joystick.has_key(*position));
         positions
     }
 
@@ -98,15 +128,11 @@ impl Controllers {
         buttons.filter(|button| self.position(*button) == Some(position)).collect()
     }
 
-    /// Returns the name of the diagonal that presses the key at the given position, if any.
-    pub fn diagonal(&self, position: Position) -> Option<&'static str> {
-        let mut diagonals = DIAGONALS.iter().filter(|_| self.is_eight_way);
+    /// Returns the name of the diagonal of a joystick that presses the key at the given position, if any.
+    pub fn diagonal(&self, joystick: Joystick, position: Position) -> Option<&'static str> {
+        let is_eight_way = self.is_eight_way && joystick == Joystick::Port;
+        let mut diagonals = DIAGONALS.iter().filter(|_| is_eight_way);
         diagonals.find(|(.., other)| *other == position).map(|(_, name, _)| *name)
-    }
-
-    /// Returns whether a button or a diagonal is bound to the key at the given position.
-    pub fn has_binding(&self, position: Position) -> bool {
-        self.diagonal(position).is_some() || !self.buttons(position).is_empty()
     }
 
     /// Returns the bindings that differ from the default ones. Their order is always the same, so that they are only
@@ -198,7 +224,7 @@ mod tests {
     fn bindings() {
         let mut controllers = Controllers::default();
         controllers.pressed.extend([Button::South, Button::Start]);
-        assert_eq!(vec![SPACE], controllers.positions());
+        assert_eq!(vec![SPACE], controllers.positions(Joystick::Port));
         assert_eq!(vec![Button::South], controllers.buttons(SPACE));
 
         controllers.bindings.extend([
@@ -206,7 +232,7 @@ mod tests {
             (Button::South, None),
             (Button::East, Some(Keyboard::RETURN)),
         ]);
-        assert_eq!(vec![UP], controllers.positions());
+        assert_eq!(vec![UP], controllers.positions(Joystick::Port));
         assert_eq!(vec![Button::Start], controllers.buttons(UP));
         assert!(controllers.buttons(SPACE).is_empty());
         let expected = vec![(Button::South, None), (Button::Start, Some(UP))];
@@ -220,7 +246,7 @@ mod tests {
         use Button::{DPadDown, DPadLeft, DPadRight, DPadUp, South};
         let press = |controllers: &mut Controllers, buttons: &[Button]| {
             controllers.pressed = buttons.iter().copied().collect();
-            let mut positions = controllers.positions();
+            let mut positions = controllers.positions(Joystick::Port);
             positions.sort();
             positions
         };
