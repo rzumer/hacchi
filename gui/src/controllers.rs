@@ -1,4 +1,4 @@
-//! The game controllers of the host, which act together as a joystick on the PORT connector of a PC-8001mkII or PC-8001mkIISR.
+//! The game controllers of the host, which act together as a joystick on a PC-8001mkII or PC-8001mkIISR.
 
 use crate::keyboard::Position;
 use crate::window_manager::Event;
@@ -62,6 +62,23 @@ pub struct Controllers {
 }
 
 impl Controllers {
+    /// The JOY-801MK plugs between the mkII keyboard and the main board. An owner lists
+    /// keypad 2, 4, 6, 8, SPACE and RETURN (<https://www5f.biglobe.ne.jp/~apaslothy/cgi_bin/adiary/adiary.cgi/073>).
+    /// Model the switches as parallel contacts. The photograph does not establish diode isolation.
+    pub fn joy801mk_keys(&self) -> impl Iterator<Item = Position> + '_ {
+        use Button::{DPadDown, DPadLeft, DPadRight, DPadUp, East, South};
+
+        self.pressed.iter().filter_map(|button| match button {
+            DPadUp => Some((1, 0)),
+            DPadDown => Some((0, 2)),
+            DPadLeft => Some((0, 4)),
+            DPadRight => Some((0, 6)),
+            South => Some((9, 6)),
+            East => Some(Keyboard::RETURN),
+            _ => None,
+        })
+    }
+
     /// Adapt the PC-8801mkII circuit in Monthly Micom, September 1984, pp. 486-487,
     /// fig. 3. Pins 1 and 2 have pull-ups. Right grounds both through diodes. Down has no wire.
     /// The table on p. 486 gives both bits high for Down (C0h). The 50h on p. 487 cannot

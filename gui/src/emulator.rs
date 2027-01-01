@@ -1154,6 +1154,7 @@ mod tests {
             plotter_mode: Mode::Printer,
             ieee488_switches: Ieee488Switches { address: 12, is_slave: true },
             port: PortDevice::ExternalKeyboard,
+            has_joy801mk: true,
             has_cassette: true,
             has_disk_unit: true,
             disk_unit_model: disk_unit::Model::Pc8031_1V,

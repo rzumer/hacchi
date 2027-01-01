@@ -227,6 +227,8 @@ pub struct Peripherals {
     /// The address and the mode of the IEEE-488 interface of a PC-8011.
     pub ieee488_switches: Ieee488Switches,
     pub port: PortDevice,
+    /// The JOY-801MK connects inline with the built-in keyboard, leaving PORT free.
+    pub has_joy801mk: bool,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
     /// Whether a disk unit is connected to the machine or to its expansion unit.

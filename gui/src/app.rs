@@ -757,6 +757,12 @@ impl App {
         let Some(machine) = &mut self.emulator.machine else { return };
         let mut keys = self.keyboard.positions();
         keys.extend(self.keycaps.pressed());
+        if self.input.is_connected
+            && self.emulator.model == settings::Model::Pc8001Mk2
+            && self.emulator.peripherals.has_joy801mk
+        {
+            keys.extend(self.controllers.joy801mk_keys());
+        }
         machine.pc8001.keyboard().set_keys(&keys);
         match port {
             PortDevice::None => {
@@ -1261,13 +1267,20 @@ impl App {
                 pcg::show_setting(ui, &mut draft);
             }
             let peripherals = &mut draft.peripherals;
+            if draft.model == settings::Model::Pc8001Mk2 {
+                ui.checkbox(&mut peripherals.has_joy801mk, "JOY-801MK joystick")
+                    .on_hover_text("Connects to the keyboard. The D-pad and left stick press keypad 2, 4, 6 and 8. The bottom and right buttons press Space and Return.");
+            }
             let devices = PortDevice::choices(draft.model);
             if !devices.is_empty() {
                 ui.horizontal(|ui| {
                     let label = ui.label("PORT connector");
                     let current = peripherals.port.for_model(draft.model);
                     let mut selected = current;
-                    show_choice(ui, "PORT connector", &mut selected, devices).labelled_by(label.id);
+                    let choice = show_choice(ui, "PORT connector", &mut selected, devices).labelled_by(label.id);
+                    if selected == PortDevice::MicomJoystick {
+                        choice.on_hover_text("For programs that read port 30h. For keyboard controls, use the JOY-801MK joystick.");
+                    }
                     if selected != current {
                         peripherals.port = selected;
                     }
@@ -3600,6 +3613,51 @@ mod tests {
         assert_eq!([0x7F, 0xFF], read(&mut window, false));
         connect_port(&mut window, "None");
         assert_eq!([0xFF; 2], read(&mut window, false));
+    }
+
+    #[test]
+    fn joy801mk() {
+        #[rustfmt::skip]
+        let program = [
+            0xDB, 0, 0x32, 0, 0xC0, // IN A,(0) / LD (C000h),A
+            0xDB, 1, 0x32, 1, 0xC0, // Row 1
+            0xDB, 9, 0x32, 9, 0xC0, // Row 9
+            0xDB, 0x30, 0xE6, 0xC0, 0x32, 0x30, 0xC0, // PORT inputs
+            0x18, 0xE8, // JR back
+        ];
+        let roms = [rom_image(Kind::N80Basic, &program), rom_image(Kind::Characters, &[])];
+        let mut window = harness(roms.iter().map(|rom| rom.path().into()).collect());
+        window.state_mut().emulator.is_turbo = true;
+        let read = |window: &mut Harness<App>| {
+            window.run_steps(3);
+            let machine = window.state().emulator.machine.as_ref().unwrap();
+            [0, 1, 9, 0x30].map(|offset| machine.pc8001.peek(0xC000 + offset))
+        };
+        let toggle = |window: &mut Harness<App>| {
+            window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+            window.run_steps(5);
+            click(window, "JOY-801MK joystick");
+            click(window, "OK");
+        };
+        window.run_steps(5);
+        window.state_mut().set_button(Button::DPadDown, true);
+        assert_eq!(read(&mut window), [0xFF, 0xFF, 0xFF, 0xC0]);
+        toggle(&mut window);
+        assert_eq!(read(&mut window), [0xFB, 0xFF, 0xFF, 0xC0]);
+        window.state_mut().set_button(Button::DPadDown, false);
+        window.state_mut().set_button(Button::DPadUp, true);
+        window.state_mut().set_button(Button::DPadLeft, true);
+        window.state_mut().set_button(Button::South, true);
+        assert_eq!(read(&mut window), [0xEF, 0xFE, 0xBF, 0xC0]);
+        window.state_mut().set_button(Button::DPadLeft, false);
+        window.state_mut().set_button(Button::South, false);
+        window.state_mut().set_button(Button::DPadRight, true);
+        window.state_mut().set_button(Button::East, true);
+        assert_eq!(read(&mut window), [0xBF, 0x7E, 0xFF, 0xC0]);
+        connect_port(&mut window, "Micom joystick");
+        assert_eq!(read(&mut window), [0xBF, 0x7E, 0xFF, 0]);
+        toggle(&mut window);
+        assert_eq!(read(&mut window), [0xFF, 0xFF, 0xFF, 0]);
     }
 
     #[test]
