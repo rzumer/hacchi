@@ -22,6 +22,8 @@ NEC PC-8001, PC-8001mkII and PC-8001mkIISR emulator written in Rust, with suppor
 
 Disks are read from D88, HFE, IMD and SCP (flux) images, and tapes from T88, CSW and CMT images and WAV recordings. They are saved as SCP and CSW images, and can be exported as D88 and T88 images.
 
+The optional [Pioneer LD-7000 player](tools/laserdisc/README.md) connects to the PC-8001mkII PORT through a wired adapter. It plays prepared NTSC CAV sides in a separate window.
+
 The serial ports of the PC-8011 and the computer's own serial connector can be connected to other programs over TCP. The slots of the PC-8001mkII only support RAM cards, sound boards and the PCG-8200 for now, and that of the PC-8001mkIISR only RAM cards and sound boards.
 
 ## Design

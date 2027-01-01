@@ -20,6 +20,8 @@ mod graphics;
 mod hdr;
 mod keyboard;
 mod keycaps;
+#[cfg(feature = "laserdisc")]
+mod laserdisc;
 mod library;
 mod library_window;
 mod machine;

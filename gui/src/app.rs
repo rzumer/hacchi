@@ -89,6 +89,7 @@ pub enum SecondaryWindow {
     CassetteRecorder,
     DiskUnit,
     SerialPorts,
+    LaserDisc,
 }
 
 impl SecondaryWindow {
@@ -104,6 +105,7 @@ impl SecondaryWindow {
             Self::CassetteRecorder => "Cassette recorder",
             Self::DiskUnit => "Disk unit",
             Self::SerialPorts => "Serial ports",
+            Self::LaserDisc => "Pioneer LD-7000",
         }
     }
 
@@ -122,6 +124,9 @@ impl SecondaryWindow {
             Self::CassetteRecorder => emulator.peripherals.has_cassette,
             Self::DiskUnit => emulator.disk_unit().is_some(),
             Self::SerialPorts => emulator.machine.is_some(),
+            Self::LaserDisc => {
+                emulator.port_device() == PortDevice::LaserDisc && emulator.machine.is_some()
+            }
         }
     }
 }
@@ -692,6 +697,7 @@ impl App {
                 (size, size)
             }
             SecondaryWindow::SerialPorts => (vec2(760.0, 130.0), vec2(600.0, 100.0)),
+            SecondaryWindow::LaserDisc => (vec2(660.0, 530.0), vec2(320.0, 260.0)),
             SecondaryWindow::Library => (library_window::SIZE, library_window::MIN_SIZE),
         };
         (self.window_sizes.get(&window).copied().unwrap_or(size).max(min_size), min_size)
@@ -769,6 +775,7 @@ impl App {
                 machine.pc8001.disconnect_port();
                 machine.pc8001.set_general_purpose_inputs(Default::default());
             }
+            PortDevice::LaserDisc => {}
             PortDevice::MicomJoystick => {
                 let inputs = controllers.map(Controllers::micom_inputs).unwrap_or_default();
                 machine.pc8001.set_general_purpose_inputs(inputs);
@@ -995,6 +1002,9 @@ impl App {
                 ui.add_enabled_ui(has_pcg_switch, |ui| {
                     ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
                 });
+                if self.emulator.port_device() == PortDevice::LaserDisc {
+                    self.show_window_button(ui, "Show the LD-7000…", SecondaryWindow::LaserDisc);
+                }
                 let recorder = SecondaryWindow::CassetteRecorder;
                 self.show_window_button(ui, "Show the cassette recorder…", recorder);
                 self.show_window_button(ui, "Show the disk unit…", SecondaryWindow::DiskUnit);
@@ -1211,7 +1221,54 @@ impl App {
             SecondaryWindow::CassetteRecorder => self.show_cassette_recorder(ui),
             SecondaryWindow::DiskUnit => self.show_disk_unit(ui),
             SecondaryWindow::SerialPorts => self.show_serial_ports(ui),
+            SecondaryWindow::LaserDisc => {
+                #[cfg(feature = "laserdisc")]
+                self.show_laserdisc(ui);
+            }
         }
+    }
+
+    #[cfg(feature = "laserdisc")]
+    fn show_laserdisc(&mut self, ui: &mut Ui) {
+        let Some(machine) = &mut self.emulator.machine else { return };
+        ui.horizontal(|ui| {
+            if ui.button("Load side…").clicked() {
+                let dialog = AsyncFileDialog::new()
+                    .set_title("Select side.ld in a prepared LaserDisc folder")
+                    .add_filter("LaserDisc side", &["ld"]);
+                self.file_dialog = Some(FileDialog::new(FileRequest::Open(dialog), |app, path| {
+                    let emulator = &mut app.emulator;
+                    if emulator.port_device() != PortDevice::LaserDisc {
+                        return;
+                    }
+                    match crate::laserdisc::Disc::open(&path) {
+                        Ok(disc) => {
+                            if let Some(machine) = &mut emulator.machine {
+                                machine.pc8001.set_laserdisc(Some(disc.side));
+                                emulator.laserdisc = Some(disc);
+                            }
+                        }
+                        Err(error) => emulator.errors.push(format!("{}: {error}", path.display())),
+                    }
+                }));
+            }
+            if self.emulator.laserdisc.is_some() && ui.button("Eject").clicked() {
+                self.emulator.laserdisc = None;
+                machine.pc8001.set_laserdisc(None);
+            }
+        });
+        let (Some(disc), Some(player)) = (&mut self.emulator.laserdisc, machine.pc8001.laserdisc())
+        else {
+            ui.label("Choose side.ld from a side prepared with tools/laserdisc/prepare.py.");
+            return;
+        };
+        let now = machine.pc8001.elapsed_cycles();
+        let frame = player.frame(now);
+        match frame {
+            Some(n) => ui.label(format!("Frame {n} of {}", disc.side.frames)),
+            None => ui.label(format!("{} frames", disc.side.frames)),
+        };
+        disc.show(ui, frame);
     }
 
     /// Shows the settings of the machine: its model, its RAM, its ROM images, its expansion unit and its peripherals.
@@ -3613,6 +3670,33 @@ mod tests {
         assert_eq!([0x7F, 0xFF], read(&mut window, false));
         connect_port(&mut window, "None");
         assert_eq!([0xFF; 2], read(&mut window, false));
+    }
+
+    #[cfg(feature = "laserdisc")]
+    #[test]
+    fn laserdisc() {
+        let mut window = window(&[Kind::N80Basic, Kind::Characters]);
+        connect_port(&mut window, "Pioneer LD-7000");
+        click(&mut window, "Peripherals");
+        click(&mut window, "Show the LD-7000…");
+        let dir = crate::laserdisc::test_side();
+        click(&mut window, "Load side…");
+        window.state_mut().close_file_dialog(&Context::default(), vec![dir.path().join("side.ld")]);
+        window.run_steps(3);
+        let loaded = |window: &Harness<App>| {
+            window
+                .state()
+                .emulator
+                .machine
+                .as_ref()
+                .unwrap()
+                .pc8001
+                .laserdisc()
+                .map(|player| player.side().frames)
+        };
+        assert_eq!(loaded(&window), Some(1));
+        click(&mut window, "Eject");
+        assert_eq!(loaded(&window), None);
     }
 
     #[test]

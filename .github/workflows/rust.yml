@@ -21,6 +21,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes libasound2-dev libudev-dev
       - run: cargo build --workspace --verbose
       - run: cargo test --workspace --verbose
+      - run: cargo test -p hacchi-gui --features laserdisc laserdisc
       - run: cargo bench --no-run
   test-z80test:
     name: Build and run z80test tests

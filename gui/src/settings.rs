@@ -68,13 +68,19 @@ pub enum PortDevice {
     Joystick,
     ExternalKeyboard,
     MicomJoystick,
+    LaserDisc,
 }
 
 impl PortDevice {
     pub fn choices(model: Model) -> &'static [(Self, &'static str)] {
         match model {
             Model::Pc8001 => &[],
-            Model::Pc8001Mk2 => &[(Self::None, "None"), (Self::MicomJoystick, "Micom joystick")],
+            Model::Pc8001Mk2 => &[
+                (Self::None, "None"),
+                (Self::MicomJoystick, "Micom joystick"),
+                #[cfg(feature = "laserdisc")]
+                (Self::LaserDisc, "Pioneer LD-7000"),
+            ],
             Model::Pc8001Mk2Sr => &[
                 (Self::None, "None"),
                 (Self::Joystick, "Joystick interface"),

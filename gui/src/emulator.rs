@@ -85,6 +85,8 @@ pub struct Emulator {
     power_on_time: Option<Instant>,
     /// The output device for the sound, if the host has one.
     pub audio: Option<Audio>,
+    #[cfg(feature = "laserdisc")]
+    pub laserdisc: Option<crate::laserdisc::Disc>,
     pub is_muted: bool,
     /// The volume of the sounds of the printers in percent, and those of the printer on each port, in the order of
     /// [`PrinterPort::ALL`], if there is an output device.
@@ -146,6 +148,8 @@ impl Emulator {
             is_turbo: false,
             power_on_time: None,
             audio,
+            #[cfg(feature = "laserdisc")]
+            laserdisc: None,
             is_muted: settings.is_muted,
             printer_volume: settings.printer_volume,
             printer_sounds: None,
@@ -580,6 +584,10 @@ impl Emulator {
             return;
         }
         self.midi.reset();
+        #[cfg(feature = "laserdisc")]
+        if machine.pc8001.laserdisc().is_none() && self.peripherals.port == PortDevice::LaserDisc {
+            self.laserdisc = None;
+        }
 
         let peripherals = &mut self.peripherals;
         let configuration = machine.printer_configuration(PrinterPort::Machine);
@@ -716,6 +724,14 @@ impl Emulator {
             self.disk_images = Default::default();
             return;
         };
+        #[cfg(feature = "laserdisc")]
+        if peripherals.port.for_model(self.model) == PortDevice::LaserDisc {
+            if machine.pc8001.laserdisc().is_none() {
+                machine.pc8001.set_laserdisc(self.laserdisc.as_ref().map(|disc| disc.side));
+            }
+        } else if machine.pc8001.laserdisc().is_some() {
+            machine.pc8001.set_laserdisc(None);
+        }
         self.errors.extend(self.midi.connect(machine.midi()));
         // The plotter changes ports first, as the printer would take its place on the printer port.
         machine.set_plotter(peripherals.plotter, peripherals.plotter_mode);
@@ -913,6 +929,20 @@ impl Emulator {
                 Samples::Stereo(pairs)
             }
             None => Samples::Mono(samples),
+        };
+        #[cfg(feature = "laserdisc")]
+        let output = {
+            let mut output = output;
+            if let (Some(disc), Some(player)) = (&mut self.laserdisc, machine.pc8001.laserdisc()) {
+                if let Err(error) = player.playback().try_for_each(|run| {
+                    disc.mix(run, machine.pc8001.elapsed_cycles(), audio.sample_rate(), &mut output)
+                }) {
+                    self.errors.push(format!("LD-7000 audio: {error}"));
+                    self.laserdisc = None;
+                    machine.pc8001.set_laserdisc(None);
+                }
+            }
+            output
         };
         machine.speed = audio.play(output, self.is_turbo);
     }
