@@ -18,21 +18,18 @@
 //! clock.
 
 mod board;
-mod clock;
 mod expansion;
 mod keyboard;
 mod memory;
 mod mk2;
 mod pcg;
 mod plotter;
-mod reset;
-mod serial;
 mod snapshot;
 #[cfg(feature = "state")]
 mod state;
-mod video;
 
 use crate::calendar::Upd1990;
+pub use crate::circuits::{clock::CPU_FREQUENCY, serial::SerialRate, video::CHARACTER_ROM_SIZE};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::monitor::Monitor;
@@ -43,8 +40,6 @@ use crate::sound_board::SoundBoard;
 use crate::speaker::Speaker;
 use crate::tape::Recorder;
 use board::Board;
-pub(crate) use clock::CPU_EDGE;
-pub use clock::CPU_FREQUENCY;
 use expansion::DiskPort;
 pub use expansion::{
     Expansion, Ieee488Switches, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, Pc8012,
@@ -58,12 +53,9 @@ pub use mk2::{
 };
 pub use plotter::PlotterPort;
 use plotter::PrinterPortDevice;
-pub use serial::SerialRate;
-pub(crate) use serial::RESET_DURATION;
 pub use snapshot::SnapshotError;
 #[cfg(feature = "state")]
 pub use state::StateError;
-pub use video::CHARACTER_ROM_SIZE;
 
 /// The number of ROM sockets. The first three hold N-BASIC, and the last one is free for an additional ROM.
 pub const ROM_SOCKETS: usize = 4;
@@ -232,7 +224,7 @@ impl Pc8001 {
     /// Returns the level of the monochrome video output for a color of the picture, from 0 for black to 1 for white.
     pub fn monochrome_level(&self, color: u8) -> f32 {
         let voltage = match self.model {
-            Model::Pc8001(_) => video::monochrome_voltage,
+            Model::Pc8001(_) => board::monochrome_voltage,
             Model::Pc8001Mk2(_) | Model::Pc8001Mk2Sr(_) => mk2::monochrome_voltage,
         };
         (voltage(color) - voltage(0)) / (voltage(0b111) - voltage(0))

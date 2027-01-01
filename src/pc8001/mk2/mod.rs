@@ -3,9 +3,9 @@
 //! a connector for a kanji ROM (see [`kanji_rom`]).
 //!
 //! The rest of the board works mostly like that of the PC-8001. Its differences, such as the WAIT states and the serial
-//! interface, are described where they are emulated (see [`super::board`] and [`super::serial`]). A photograph of a
-//! real one (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals, 15.9744 MHz
-//! for the CPU and 14.31818 MHz for the display, and the same chips: a µPD780C-1, a µPD8257C-5, a µPD8251C,
+//! interface, are described where they are emulated (see [`super::board`] and [`crate::circuits::serial`]). A
+//! photograph of a real one (<https://commons.wikimedia.org/wiki/File:Pc8001mk2_マザーボード.jpg>) shows the same crystals,
+//! 15.9744 MHz for the CPU and 14.31818 MHz for the display, and the same chips: a µPD780C-1, a µPD8257C-5, a µPD8251C,
 //! a µPD1990AC and a µPD3301AC-2, which is a later version of the CRT controller. Four gate arrays take the place of
 //! many logic chips. Their contents are not documented, so the behavior of the machine comes from these sources:
 //! - UM: PC-8001mkII User's Manual (NEC, 1983).
@@ -39,11 +39,12 @@
 //! the other cards, and the general-purpose connector, which nothing is connected to.
 //!
 //! The sources leave out the following, which is assumed:
-//! - The reset signal has the timing of that of the PC-8001 (see [`super::reset`]), although a gate array makes it from
-//!   the button (PS, IC23). The first PC-8801 makes the pulse of its button with the same circuit (K88 p. 237), and the
-//!   gate array of the PC-8801mkII also receives M1 (TK2 p. 310). At power-on, the signal may last longer than here.
-//!   The photograph shows a comparator (µPC311) next to a capacitor of 10 µF, like the circuit that makes it last for
-//!   about 0.35 s on the first PC-8801 (K88 p. 237). Its resistors look different, and its connections are unknown.
+//! - The reset signal has the timing of that of the PC-8001 (see [`crate::circuits::reset`]), although a gate array
+//!   makes it from the button (PS, IC23). The first PC-8801 makes the pulse of its button with the same circuit
+//!   (K88 p. 237), and the gate array of the PC-8801mkII also receives M1 (TK2 p. 310). At power-on, the signal may
+//!   last longer than here. The photograph shows a comparator (µPC311) next to a capacitor of 10 µF, like the circuit
+//!   that makes it last for about 0.35 s on the first PC-8801 (K88 p. 237). Its resistors look different, and its
+//!   connections are unknown.
 //! - A reset selects the main RAM, where the ROM puts its stack without writing to port 5F first. It also disables the
 //!   interrupts of port E6. The RAM at 0000-7FFF can be written after it, as NEC describes this RAM as bank 0 of
 //!   a PC-8012-02 (UM p. 12-3), which has that state (see [`super::expansion`]).
@@ -181,11 +182,10 @@ pub struct Configuration {
 
 /// Returns the voltage that the monochrome video output follows for a color of the picture.
 ///
-/// The PC-8001mkII has an R-2R ladder in place of the divider of the PC-8001
-/// ([`video::monochrome_voltage`](super::video::monochrome_voltage)), so the levels of its colors are nearly evenly
-/// spaced. An open-collector inverter (IC79) drives the node of each color through 1 kΩ, and has a pull-up of 220 Ω to
-/// 5 V. The nodes of blue, red and green follow each other through 510 Ω. The first one also has 1 kΩ to ground,
-/// and the last one, which is the output, 910 Ω to 5 V and 510 Ω to ground.
+/// The PC-8001mkII has an R-2R ladder in place of the divider of the PC-8001 ([`super::board::monochrome_voltage`]), so
+/// the levels of its colors are nearly evenly spaced. An open-collector inverter (IC79) drives the node of each color
+/// through 1 kΩ, and has a pull-up of 220 Ω to 5 V. The nodes of blue, red and green follow each other through 510 Ω.
+/// The first one also has 1 kΩ to ground, and the last one, which is the output, 910 Ω to 5 V and 510 Ω to ground.
 ///
 /// PS only shows the connections at both ends of the ladder. The others are those of the PC-8801mkII (TK2 p. 319),
 /// whose resistors have the same values as R55 to R65 on the photograph, next to IC79. The first PC-8801 has the same

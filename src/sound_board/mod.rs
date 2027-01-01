@@ -36,9 +36,10 @@
 
 mod midi;
 
+use crate::circuits::clock::CPU_EDGE;
 use crate::clock::{Clocked, Domain, Duration};
 use crate::cpu::io::Outputs;
-use crate::pc8001::{CPU_EDGE, SAMPLE_RATE};
+use crate::pc8001::SAMPLE_RATE;
 use crate::psg::{Ay38910, Function};
 use crate::speaker::Speaker;
 pub use midi::{Midi, TimedByte};

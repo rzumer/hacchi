@@ -2,17 +2,17 @@
 //!
 //! The sources on the PC-8001mkII are abbreviated as in [`super::mk2`].
 
-use super::clock::{Divider, VideoClock, CPU_EDGE};
 use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
 use super::keyboard::{Keyboard, PortInput};
 use super::memory::Memory;
 use super::mk2::Mk2;
 use super::plotter::PrinterPortDevice;
-use super::reset::ResetCircuit;
-use super::serial::{self, SerialInterface};
-use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{Configuration, Model, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
+use crate::circuits::clock::{Divider, VideoClock, CPU_EDGE};
+use crate::circuits::reset::ResetCircuit;
+use crate::circuits::serial::{self, SerialInterface};
+use crate::circuits::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use crate::clock::{Domain, Duration, MILLISECOND};
 use crate::cpu::io::{Outputs, PinSet};
 use crate::crtc;
@@ -46,6 +46,34 @@ pub(super) const FLOATING_BUS: u8 = 0xFF;
 /// 63 ms, and thresholds from 1.4 to 1.9 V give 54 to 78 ms. 70 ms is a round value in this range, as the actual
 /// duration also depends on the tolerance of these parts, and on how fast the power supply rises.
 const POWER_ON_RESET: Duration = 70 * MILLISECOND;
+
+/// Returns the voltage that the monochrome video output follows for a color of the picture, through a transistor (TR2,
+/// p. 6).
+///
+/// It is that of a divider: R38 (240 Ω) to 5 V and R37 (430 Ω) to ground, according to the parts list. Open-collector
+/// buffers lower it through one more resistor to ground for each color that is off (IC50): R40 (160 Ω) for green, R42
+/// (390 Ω) for red and R41 (820 Ω) for blue. Another one does so through R39 (200 Ω) when all three are off (IC41),
+/// which sets black apart from blue. The synchronization signals pull the divider to ground, below black. An exclusive
+/// OR combines them (IC34), so HSYNC is inverted during VSYNC.
+///
+/// This gives 3.21 V for white and 0.97 V for black. The buffers are taken to reach ground, whereas real ones stay a
+/// few tenths of a volt above it. This raises the voltage of black, by 0.14 V if they stay 0.2 V above ground, but it
+/// leaves the levels as they are, since every one of them moves in proportion between black and white. The current that
+/// the transistor draws is neglected.
+pub fn monochrome_voltage(color: u8) -> f32 {
+    const SUPPLY: f32 = 5.0;
+    const PULL_UP: f32 = 240.0;
+    const PULL_DOWN: f32 = 430.0;
+    const BLACK: f32 = 200.0;
+    // The resistors of blue, red and green, in the order of the bits of a color.
+    const COLORS: [f32; 3] = [820.0, 390.0, 160.0];
+
+    let is_black = color & 0b111 == 0;
+    let resistors = COLORS.iter().enumerate().filter(|(bit, _)| color >> bit & 1 == 0);
+    let conductance = resistors.map(|(_, resistor)| 1.0 / resistor).sum::<f32>()
+        + if is_black { 1.0 / BLACK } else { 0.0 };
+    SUPPLY / PULL_UP / (1.0 / PULL_UP + 1.0 / PULL_DOWN + conductance)
+}
 
 /// The peripheral selected by an I/O address.
 ///
@@ -746,7 +774,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pc8001::clock::CPU_FREQUENCY;
+    use crate::circuits::clock::CPU_FREQUENCY;
     use crate::pc8001::expansion::tests::Driver;
 
     /// Returns a board with a device that drives the given signals on the expansion bus, and whose first ROM socket
