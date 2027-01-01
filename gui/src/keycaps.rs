@@ -68,7 +68,7 @@ const LIGHT_LEGEND: Color32 = Color32::from_rgb(240, 240, 232);
 const DARK_LEGEND: Color32 = Color32::from_rgb(40, 38, 36);
 
 /// The keys that are held along with another one, which a click keeps down until the next key is released.
-const MODIFIERS: [Position; 3] = [Matrix::SHIFT, Matrix::GRAPH, Matrix::CTRL];
+pub const MODIFIERS: [Position; 3] = [Matrix::SHIFT, Matrix::GRAPH, Matrix::CTRL];
 
 /// The character that each key gives with GRPH, by its position in the matrix, or 0 if it gives none.
 #[rustfmt::skip]

@@ -747,6 +747,9 @@ impl App {
         }
         self.emulator.update_power();
         if !self.emulator.is_powered() {
+            // The keys that are held by now are all pressed once the machine is powered on.
+            self.keyboard.end_frame(self.keycaps.pressed());
+            self.external_keyboard.end_frame(self.external_keycaps.pressed());
             return;
         }
         // The controllers are connected to the machine along with the keyboard. Without the focus, Windows reports some
@@ -756,15 +759,14 @@ impl App {
         }
         let port = self.emulator.port_device();
         let Some(machine) = &mut self.emulator.machine else { return };
-        let mut keys = self.keyboard.positions();
-        keys.extend(self.keycaps.pressed());
+        let keys = self.keyboard.next_positions(self.keycaps.pressed());
         machine.pc8001.keyboard().set_keys(&keys);
         match port {
             PortDevice::None => machine.pc8001.disconnect_port(),
             PortDevice::Joystick => machine.pc8001.set_joystick(&self.controllers.positions()),
             PortDevice::ExternalKeyboard => {
-                let mut keys = self.external_keyboard.positions();
-                keys.extend(self.external_keycaps.pressed());
+                let drawn = self.external_keycaps.pressed();
+                let keys = self.external_keyboard.next_positions(drawn);
                 machine.pc8001.set_external_keys(&keys);
             }
         }
@@ -779,6 +781,8 @@ impl App {
             }
         }
         if is_updated == Some(true) {
+            self.keyboard.end_frame(self.keycaps.pressed());
+            self.external_keyboard.end_frame(self.external_keycaps.pressed());
             self.update_texture();
         }
     }
@@ -3415,6 +3419,55 @@ mod tests {
         click(window, "OK");
     }
 
+    /// A program never misses SHIFT when the down arrow or Insert presses or releases it along with another key, whether
+    /// it reads SHIFT before that key, like BASIC, or after it.
+    #[test]
+    fn shift_around_key() {
+        for (device, key, bit) in [
+            (PortDevice::None, KeyCode::ArrowDown, 1),
+            (PortDevice::ExternalKeyboard, KeyCode::Insert, 3),
+        ] {
+            #[rustfmt::skip]
+            let mut window = mk2sr_window(&[
+                0xDB, 8, 0x4F,     // IN A,(8); LD C,A, which has SHIFT
+                0x06, 0, 0x10, 0xFE, // LD B,0; DJNZ -2
+                0xDB, 8,           // IN A,(8), which has the other key
+                0xCB, 0x47 | bit << 3, 0x20, 0xF3, // BIT bit,A; JR NZ,-13
+                0x79, 0x32, 0, 0xC0, // LD A,C; LD (C000),A
+                0x10, 0xFE,        // DJNZ -2
+                0xDB, 8, 0xB1,     // IN A,(8); OR C, which has SHIFT before and after the other key
+                0xE6, 0x40, 0x28, 0xE6, // AND 40h; JR Z,-26
+                0x32, 1, 0xC0, 0x18, 0xE1, // LD (C001),A; JR -31
+            ]);
+            window.state_mut().emulator.peripherals.port = device;
+            window.run_steps(5);
+            let cycles = |window: &Harness<App>| {
+                window.state().emulator.machine.as_ref().unwrap().pc8001.elapsed_cycles()
+            };
+            for is_pressed in [true, false].repeat(5) {
+                // The updates of a paused machine are not frames.
+                let app = window.state_mut();
+                app.emulator.is_paused = true;
+                let keyboard = match device {
+                    PortDevice::ExternalKeyboard => &mut app.external_keyboard,
+                    _ => &mut app.keyboard,
+                };
+                keyboard.set_key(key, is_pressed);
+                window.run_steps(3);
+                window.state_mut().emulator.is_paused = false;
+                for _ in 0..2 {
+                    let start = cycles(&window);
+                    while cycles(&window) == start {
+                        window.run_steps(1);
+                    }
+                }
+            }
+            let machine = window.state().emulator.machine.as_ref().unwrap();
+            let expected = [0xBF & !(1 << bit), 0];
+            assert_eq!(expected, [0xC000, 0xC001].map(|address| machine.pc8001.peek(address)));
+        }
+    }
+
     /// The first IN after power-on must see the whole chord, even if BASIC would scan its keys separately.
     #[test]
     fn shifted_binding_at_power_on() {
@@ -3422,6 +3475,7 @@ mod tests {
         window.run_steps(5);
         window.state_mut().keyboard.set_key(KeyCode::ArrowDown, true);
         window.state_mut().emulator.power_off();
+        window.run_steps(1);
         std::thread::sleep(std::time::Duration::from_millis(310));
         window.run_steps(2);
         let machine = window.state().emulator.machine.as_ref().unwrap();
