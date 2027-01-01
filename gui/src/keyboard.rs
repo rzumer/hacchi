@@ -1,6 +1,7 @@
 //! The correspondence between the keyboard of the host and that of the machine.
 
 use crate::controllers::BUTTONS;
+use crate::keycaps::MODIFIERS;
 use crate::settings;
 use gilrs::Button;
 use hacchi::pc8001::Keyboard as Matrix;
@@ -293,6 +294,9 @@ pub struct Keyboard {
     pub is_kana_locked: bool,
     pub is_caps_locked: bool,
     pressed: Vec<(KeyCode, Binding)>,
+    /// The keys that the machine had pressed during its last frame, and the keys of the host that pressed them.
+    last_positions: Vec<Position>,
+    last_keys: Vec<(KeyCode, Binding)>,
     bindings: BTreeMap<KeyCode, Option<Binding>>,
 }
 
@@ -390,6 +394,42 @@ impl Keyboard {
         positions.extend(self.is_caps_locked.then_some(CAPS));
         positions
     }
+
+    /// Returns the keys to press during the next frame of the machine, including those of the drawn keyboard.
+    ///
+    /// A key of the host can press or release SHIFT along with another key, such as the down arrow, whereas a person
+    /// presses SHIFT first. BASIC checks the modifiers before it scans the other keys (N-BASIC 1007 and 1089), so it
+    /// takes the key without SHIFT if both are pressed in between, which is the case for 3% of the presses in a loop on
+    /// `INKEY$`. A program that checks them last would do so when both are released. A modifier that the user does not
+    /// press or release directly therefore changes a frame after keys are released, and a frame before others are pressed.
+    pub fn next_positions(&self, drawn: impl IntoIterator<Item = Position>) -> Vec<Position> {
+        let mut positions = self.positions();
+        positions.extend(drawn);
+        let was_pressed = |key: &Position| self.last_positions.contains(key);
+        // Whether the key of the host that presses it, if any, is the same as in the last frame.
+        let has_same_key = |position: &Position| {
+            let [key, last_key] = [&self.pressed, &self.last_keys]
+                .map(|keys| keys.iter().rfind(|(_, (other, _))| other == position));
+            key == last_key
+        };
+        let is_changed =
+            |key: &Position| positions.contains(key) != was_pressed(key) && has_same_key(key);
+        if !MODIFIERS.iter().any(is_changed) {
+            return positions;
+        }
+        let is_held = |key: &Position| MODIFIERS.contains(key) || positions.contains(key);
+        if !self.last_positions.iter().all(is_held) {
+            return self.last_positions.iter().copied().filter(is_held).collect();
+        }
+        positions.retain(|key| MODIFIERS.contains(key) || was_pressed(key));
+        positions
+    }
+
+    /// Ends a frame of the machine that had the keys of [`Self::next_positions`].
+    pub fn end_frame(&mut self, drawn: impl IntoIterator<Item = Position>) {
+        self.last_positions = self.next_positions(drawn);
+        self.last_keys.clone_from(&self.pressed);
+    }
 }
 
 #[cfg(test)]
@@ -479,6 +519,56 @@ mod tests {
         assert_eq!(vec![(10, 2), CAPS], keyboard.positions());
         keyboard.release();
         assert_eq!(vec![CAPS], keyboard.positions());
+    }
+
+    /// SHIFT changes after a key is released, and before another one is pressed. So do the other modifiers.
+    #[test]
+    fn modifier_order() {
+        const A: Position = (2, 1);
+        const UP: Position = (8, 1);
+        let mut keyboard = Keyboard::default();
+        for (key, is_pressed, expected) in [
+            (KeyCode::ArrowDown, true, [&[Matrix::SHIFT][..], &[UP, Matrix::SHIFT]]),
+            (KeyCode::ArrowDown, false, [&[Matrix::SHIFT], &[]]),
+            (KeyCode::ShiftLeft, true, [&[Matrix::SHIFT], &[Matrix::SHIFT]]),
+            (KeyCode::ArrowDown, true, [&[], &[UP]]),
+            (KeyCode::KeyA, true, [&[UP, A], &[UP, A]]),
+            (KeyCode::ArrowDown, false, [&[A], &[Matrix::SHIFT, A]]),
+            (KeyCode::ShiftLeft, false, [&[A], &[A]]),
+            (KeyCode::KeyA, false, [&[], &[]]),
+        ] {
+            keyboard.set_key(key, is_pressed);
+            for expected in expected {
+                for _ in 0..2 {
+                    assert_eq!(expected, keyboard.next_positions([]), "{key:?}, {is_pressed}");
+                }
+                keyboard.end_frame([]);
+            }
+        }
+
+        // The drawn keyboard releases its modifiers along with the key that was clicked.
+        for (drawn, expected) in [
+            (&[Matrix::CTRL][..], &[Matrix::CTRL][..]),
+            (&[A, Matrix::CTRL], &[A, Matrix::CTRL]),
+            (&[], &[Matrix::CTRL]),
+            (&[], &[]),
+        ] {
+            let drawn = drawn.iter().copied();
+            assert_eq!(expected, keyboard.next_positions(drawn.clone()));
+            keyboard.end_frame(drawn);
+        }
+
+        // Nothing is delayed when the user presses or releases a modifier and another key at once.
+        for (modifier, position) in
+            [(KeyCode::ShiftLeft, Matrix::SHIFT), (KeyCode::ControlLeft, Matrix::CTRL)]
+        {
+            for (is_pressed, expected) in [(true, &[position, A][..]), (false, &[])] {
+                keyboard.set_key(modifier, is_pressed);
+                keyboard.set_key(KeyCode::KeyA, is_pressed);
+                assert_eq!(expected, keyboard.next_positions([]));
+                keyboard.end_frame([]);
+            }
+        }
     }
 
     /// The KANA key remains down until it is pressed again.
