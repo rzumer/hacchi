@@ -2361,7 +2361,8 @@ fn printer_options(ui: &Ui, id: &str) -> CollapsingState {
     CollapsingState::load_with_default_open(ui.ctx(), id, false)
 }
 
-/// Shows the options of a printer under its model, if they are unfolded. They only change while it is connected.
+/// Shows the options of a printer under its model, if they are unfolded. They are those of its DIP switches, in their
+/// order and with the terms of its manual (PC-8023A-C User's Manual, pp. 34-37).
 fn configure_printer_options(
     ui: &mut Ui,
     id: &str,
@@ -2374,48 +2375,59 @@ fn configure_printer_options(
         }
         ui.indent((id, "options"), |ui| {
             egui::Grid::new((id, "options")).num_columns(2).show(ui, |ui| {
-                ui.label("Page length");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut configuration.form_length, FormLength::Lines66, "66 lines");
-                    ui.radio_value(&mut configuration.form_length, FormLength::Lines72, "72 lines");
-                });
-                ui.end_row();
-                ui.label("Zero");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut configuration.has_slashed_zero, true, "Slashed");
-                    ui.radio_value(&mut configuration.has_slashed_zero, false, "Plain");
-                });
-                ui.end_row();
-                ui.label("Initial pitch");
-                ui.horizontal(|ui| {
-                    let is_proportional = &mut configuration.is_initially_proportional;
-                    ui.radio_value(is_proportional, false, "Pica");
-                    ui.radio_value(is_proportional, true, "Proportional");
-                });
-                ui.end_row();
-                ui.label("Data bits");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut configuration.has_7_bit_codes, false, "8");
-                    ui.radio_value(&mut configuration.has_7_bit_codes, true, "7");
-                });
-                ui.end_row();
-                let label = ui.label("Selected by number");
-                let numbers =
-                    [(None, "No"), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3")];
-                show_choice(ui, (id, "number"), &mut configuration.device_number, &numbers)
-                    .labelled_by(label.id);
-                ui.end_row();
+                let lengths =
+                    [(FormLength::Lines66, "66 lines"), (FormLength::Lines72, "72 lines")];
+                show_option(ui, "Page length", &mut configuration.form_length, lengths);
+                let choices = [(true, "Valid"), (false, "Invalid")];
+                show_option(ui, "DC1 and DC3", &mut configuration.has_selection_codes, choices);
+                let choices = [(true, "With LF"), (false, "Without LF")];
+                show_option(ui, "Full line", &mut configuration.has_full_line_feed, choices);
+                let choices = [(false, "CR only"), (true, "CR, LF, VT and FF")];
+                show_option(
+                    ui,
+                    "Print command",
+                    &mut configuration.are_feeds_print_commands,
+                    choices,
+                );
+                let choices = [(false, "CR"), (true, "CR+LF")];
+                show_option(ui, "CR function", &mut configuration.has_return_feed, choices);
+                let choices = [(true, "Slashed"), (false, "Plain")];
+                show_option(ui, "Zero", &mut configuration.has_slashed_zero, choices);
+                let numbers = [
+                    (None, "None"),
+                    (Some(0), "0"),
+                    (Some(1), "1"),
+                    (Some(2), "2"),
+                    (Some(3), "3"),
+                ];
+                show_option(ui, "Device number", &mut configuration.device_number, numbers);
+                let choices = [(false, "Pica"), (true, "Proportional")];
+                let is_proportional = &mut configuration.is_initially_proportional;
+                show_option(ui, "Power-on print mode", is_proportional, choices);
+                let choices = [(false, "8 bits"), (true, "7 bits")];
+                show_option(ui, "Data", &mut configuration.has_7_bit_codes, choices);
+                let choices = [(true, "Select"), (false, "Deselect")];
+                let is_selected = &mut configuration.is_initially_selected;
+                show_option(ui, "Power-on mode", is_selected, choices);
             });
-            let label = "Line feed after a carriage return";
-            ui.checkbox(&mut configuration.has_return_feed, label);
-            ui.checkbox(&mut configuration.has_full_line_feed, "Line feed after a full line");
-            let label = "Print the line before a paper feed";
-            ui.checkbox(&mut configuration.are_feeds_print_commands, label);
-            let label = "Programs can select and deselect the printer";
-            ui.checkbox(&mut configuration.has_selection_codes, label);
-            ui.checkbox(&mut configuration.is_initially_selected, "Selected at power-on");
         });
     });
+}
+
+/// Shows a row of a grid with the values that an option can have.
+fn show_option<T: PartialEq, const N: usize>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    choices: [(T, &str); N],
+) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        for (choice, name) in choices {
+            ui.radio_value(value, choice, name);
+        }
+    });
+    ui.end_row();
 }
 
 /// Shows the access lamp of a drive of the disk unit with the given level of light, from 0 to 1. It is red (NEC,
@@ -2943,14 +2955,15 @@ mod tests {
         window.run_steps(20);
         for label in [
             "72 lines",
+            "Invalid",
+            "Without LF",
+            "CR, LF, VT and FF",
+            "CR+LF",
             "Plain",
+            "2",
             "Proportional",
-            "7",
-            "Line feed after a carriage return",
-            "Line feed after a full line",
-            "Print the line before a paper feed",
-            "Programs can select and deselect the printer",
-            "Selected at power-on",
+            "7 bits",
+            "Deselect",
         ] {
             window.get_by_label(label).scroll_to_me();
             window.run_steps(20);
@@ -2958,11 +2971,6 @@ mod tests {
             assert!(bottom <= window.get_by_label("OK").rect().top());
             click(&mut window, label);
         }
-        window.get_by_label("Selected by number").scroll_to_me();
-        window.run_steps(20);
-        window.get_by_value("No").click();
-        window.run_steps(5);
-        click(&mut window, "2");
         let expected = printer::Configuration {
             model: printer::Model::Pc8023,
             country: Country::Japan,
