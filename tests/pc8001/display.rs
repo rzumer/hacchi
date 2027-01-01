@@ -211,6 +211,84 @@ fn colors() {
     assert_eq!("7".repeat(64), dots(&monochrome, LEFT_80_COLUMNS, TOP, 64));
 }
 
+/// Displays rows of solid characters in the given colors on a color or a monochrome monitor, and returns the column and
+/// the row that the CPU reads while a light pen is held against the picture, or nothing if it detects no light.
+fn read_light_pen(colors: &[u8], is_monochrome: bool, position: (usize, usize)) -> Option<[u8; 2]> {
+    let mut program = Vec::new();
+    // The pen is still there after the first reading, and gives the same position again.
+    for _ in 0..2 {
+        program.extend([0xDB, CRTC_COMMAND, 0xE6, 0x01, 0x28, 0xFA]); // IN A, (0x51); AND 1; JR Z, -6
+        program.extend(out(CRTC_COMMAND, 0x60));
+        program.extend([0xDB, CRTC_PARAMETER, 0x47, 0xDB, CRTC_PARAMETER]); // IN A, (0x50); LD B, A; IN A, (0x50)
+    }
+    program.push(HALT);
+
+    let mut format = FORMAT_25_ROWS;
+    format[4] = COLOR_ATTRIBUTES;
+    let attributes: Vec<_> =
+        (0..).zip(colors).map(|(column, color)| [column, color << 5 | 0x08]).collect();
+    let text = vec![SOLID; 80];
+    let settings = COLUMNS_80 | COLOR;
+    let mut machine =
+        display_then(Configuration::default(), &program, format, settings, &text, &attributes);
+    machine.set_monochrome_monitor(is_monochrome);
+    machine.hold_light_pen(Some(position));
+    for _ in 0..3 {
+        machine.run_frame();
+    }
+    let [row, column, _] = super::ports::registers(&machine);
+    machine.cpu().pins.halt.get().then_some([column, row])
+}
+
+/// Columns are 5 too high, and start again from 80h after 79 (月刊マイコン, January 1981, p. 130, figure 3).
+#[test_case(0, 0x05)]
+#[test_case(74, 0x4F)]
+#[test_case(75, 0x80)]
+#[test_case(79, 0x84)]
+fn light_pen_position(column: usize, expected: u8) {
+    let position = (LEFT_80_COLUMNS + 8 * column + 4, TOP + 8 * 3 + 4);
+    assert_eq!(Some([expected, 3]), read_light_pen(&[7], false, position));
+}
+
+/// The light pen detects a color once enough of its dots are within the tip. The numbers are those of the colors from
+/// black to white, where 7 means that the 6 dots of the tip are not enough. On a color monitor, it detects all colors
+/// except black and red, from 2 dots for yellow and 1 for white (月刊マイコン, January 1981, pp. 128-131).
+#[test_case(false, [7, 3, 7, 2, 2, 1, 2, 1]; "color monitor")]
+#[test_case(true, [7, 7, 7, 7, 5, 3, 2, 1]; "monochrome monitor")]
+fn light_pen_sensitivity(is_monochrome: bool, dots: [usize; 8]) {
+    for (color, dots) in (0..).zip(dots) {
+        // Only the character in column 10 is lit.
+        let mut colors = [0; 12];
+        colors[10] = color;
+        for (dots, is_detected) in [(dots - 1, false), (dots, dots <= 6)] {
+            let position = (LEFT_80_COLUMNS + 80 - 3 + dots, TOP + 28);
+            let reading = read_light_pen(&colors, is_monochrome, position);
+            assert_eq!(is_detected, reading.is_some(), "{dots} dots of color {color}");
+        }
+    }
+}
+
+/// The tip of the light pen covers 6 dots on 3 lines.
+#[test]
+fn light_pen_tip() {
+    // Only the character in column 10 is lit.
+    let mut colors = [0; 12];
+    colors[10] = 7;
+    let (left, line) = (LEFT_80_COLUMNS + 80, TOP + 28);
+    for (position, is_detected) in [
+        ((left - 3, line), false),
+        ((left - 2, line), true),
+        ((left + 10, line), true),
+        ((left + 11, line), false),
+        ((left, TOP - 2), false),
+        ((left, TOP - 1), true),
+        ((left, TOP + 200), true),
+        ((left, TOP + 201), false),
+    ] {
+        assert_eq!(is_detected, read_light_pen(&colors, false, position).is_some(), "{position:?}");
+    }
+}
+
 /// The levels of the monochrome output follow the order of the color codes: black, blue, red, magenta, green, cyan,
 /// yellow and white. Green accounts for about half of the range, red for a quarter and blue for a sixth, and black is
 /// set apart.

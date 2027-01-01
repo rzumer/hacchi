@@ -207,6 +207,8 @@ pub struct Peripherals {
     /// Whether a JOY-801 is connected to a PC-8001, or a JOY-801MK to a PC-8001mkII.
     pub has_joy_801: bool,
     pub port: PortDevice,
+    /// Whether a light pen is connected, which touches the picture where a mouse button is held.
+    pub has_light_pen: bool,
     /// Whether a cassette recorder is connected to the machine.
     pub has_cassette: bool,
     /// Whether a disk unit is connected to the machine or to its expansion unit.

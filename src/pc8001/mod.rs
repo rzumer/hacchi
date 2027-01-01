@@ -32,6 +32,7 @@ use crate::calendar::Upd1990;
 pub use crate::circuits::{clock::CPU_FREQUENCY, serial::SerialRate, video::CHARACTER_ROM_SIZE};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
+use crate::light_pen;
 use crate::monitor::Monitor;
 use crate::pcg::Voices;
 use crate::printer::Pc8023;
@@ -219,6 +220,22 @@ impl Pc8001 {
     /// Returns the monitor, whose picture is complete when [`Self::run_frame`] returns.
     pub fn monitor(&self) -> &Monitor {
         &self.board.monitor
+    }
+
+    /// Connects a monochrome monitor, or a color one. A light pen does not detect the same colors on them.
+    pub fn set_monochrome_monitor(&mut self, is_monochrome: bool) {
+        self.board.monitor.flashes = if is_monochrome {
+            let level = |color| self.monochrome_level(color as u8);
+            std::array::from_fn(|color| light_pen::monochrome_flash(level(color)))
+        } else {
+            light_pen::color_flashes()
+        };
+    }
+
+    /// Holds a PC-8045 light pen against the picture, with the center of its tip at the given column and line, or moves
+    /// it away.
+    pub fn hold_light_pen(&mut self, position: Option<(usize, usize)>) {
+        self.board.monitor.light_pen.position = position;
     }
 
     /// Returns the level of the monochrome video output for a color of the picture, from 0 for black to 1 for white.

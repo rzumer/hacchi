@@ -20,6 +20,8 @@
 //! thrash about on others (<http://upd780c1.g1.xrea.com/pc-8001/j80-23.html>). A single set of characteristics cannot
 //! account for that.
 
+use crate::light_pen::{self, Pc8045};
+
 /// A monitor, whose inputs are sampled for every dot of the picture.
 ///
 /// Dots are expected at the rate of the PC-8001, 14.31818 MHz. Colors are made of 3 bits: blue (bit 0), red (bit 1) and
@@ -33,6 +35,10 @@
 pub struct Monitor {
     /// The colors of the picture, from left to right, then from top to bottom.
     picture: Vec<u8>,
+    /// The height of the flash of a dot in each color, which a light pen detects. It depends on the phosphors.
+    pub(crate) flashes: [f32; 8],
+    /// The light pen that is held against the screen.
+    pub(crate) light_pen: Pc8045,
     hsync: bool,
     vsync: bool,
 
@@ -59,6 +65,8 @@ impl Default for Monitor {
     fn default() -> Self {
         Self {
             picture: vec![0; Self::WIDTH * Self::HEIGHT],
+            flashes: light_pen::color_flashes(),
+            light_pen: Pc8045::default(),
             hsync: false,
             vsync: false,
             phase: 0.0,
@@ -165,6 +173,8 @@ impl Monitor {
         }
 
         let position = self.phase as usize;
+        let column = position as isize - Self::LEFT as isize;
+        self.light_pen.detect(colors, column, row, &self.flashes);
         // Most of the time, these are the 8 dots of a character in the middle of the picture.
         let column = position.checked_sub(Self::LEFT).filter(|column| column + 8 <= Self::WIDTH);
         if let (Some(column), Ok(colors)) = (column, <&[u8; 8]>::try_from(colors)) {

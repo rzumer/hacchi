@@ -217,7 +217,7 @@ impl Video {
             if let Some(graphics) = graphics {
                 graphics.load(crtc.outputs());
             }
-            self.end_character(crtc, pcg);
+            self.end_character(crtc, pcg, monitor.light_pen.clock());
         }
     }
 
@@ -257,7 +257,7 @@ impl Video {
     }
 
     /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
-    fn end_character(&mut self, crtc: &mut crtc::Upd3301, pcg: Option<&Pcg8100>) {
+    fn end_character(&mut self, crtc: &mut crtc::Upd3301, pcg: Option<&Pcg8100>, light_pen: bool) {
         // The counter comes first because the latches reach it after its clock when they change on the same edge.
         self.count_retrace_character(crtc.outputs());
         if self.settings.has_80_columns {
@@ -267,7 +267,7 @@ impl Video {
 
         self.is_second_half = !self.is_second_half;
         self.synchronize(crtc.outputs());
-        crtc.tick(false);
+        crtc.tick(light_pen);
     }
 
     /// Returns whether an output of the shift register becomes a dot of the text, once its attributes are applied.

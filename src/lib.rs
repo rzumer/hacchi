@@ -15,6 +15,7 @@ pub mod dma;
 pub mod fdc;
 pub mod fm;
 pub mod ieee488;
+mod light_pen;
 pub mod monitor;
 pub mod pc8001;
 pub mod pcg;

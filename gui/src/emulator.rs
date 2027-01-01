@@ -1157,6 +1157,7 @@ mod tests {
             ieee488_switches: Ieee488Switches { address: 12, is_slave: true },
             has_joy_801: true,
             port: PortDevice::ExternalKeyboard,
+            has_light_pen: true,
             has_cassette: true,
             has_disk_unit: true,
             disk_unit_model: disk_unit::Model::Pc8031_1V,
