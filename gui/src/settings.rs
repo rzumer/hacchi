@@ -86,6 +86,8 @@ pub struct Settings {
     pub is_aspect_corrected: bool,
     /// The monitor that is emulated, if any, rather than the output of the machine displayed as it is.
     pub monitor: Option<crt::Model>,
+    /// Whether a light pen is connected, which the mouse controls.
+    pub has_light_pen: bool,
     /// Whether all sounds are left out, including those of the peripherals.
     pub is_muted: bool,
     /// The volume of the sounds of the printer in percent, which is 0 if they are left out.
@@ -161,6 +163,7 @@ impl Default for Settings {
             renderer: None,
             is_aspect_corrected: true,
             monitor: None,
+            has_light_pen: false,
             is_muted: false,
             printer_volume: 0,
             drive_volume: 100,

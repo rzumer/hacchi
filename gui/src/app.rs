@@ -272,6 +272,8 @@ pub struct App {
     layout: Layout,
     crt: crate::crt::Crt,
     renderer: graphics::Choice,
+    /// Whether a light pen is connected, which touches the picture where a mouse button is held.
+    has_light_pen: bool,
     /// The number of pixels of the host that a dot of the picture was last displayed with, horizontally.
     picture_scale: f32,
     settings_draft: Option<SettingsDraft>,
@@ -335,6 +337,7 @@ impl App {
             renderer: state
                 .map(|state| graphics::Choice::new(settings.renderer, state))
                 .unwrap_or_default(),
+            has_light_pen: settings.has_light_pen,
             picture_scale: 1.0,
             settings_draft: None,
             file_dialog: None,
@@ -954,6 +957,8 @@ impl App {
                     if self.crt.monitor != monitor {
                         self.update_texture();
                     }
+                    ui.separator();
+                    ui.checkbox(&mut self.has_light_pen, "PC-8045 light pen");
                 });
                 ui.menu_button("Renderer", |ui| self.renderer.show(ui));
                 let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
@@ -1071,6 +1076,21 @@ impl App {
         // Pixels are blurry if the picture is not aligned with those of the host.
         let corner = ((area.center() * pixels_per_point).to_vec2() - size / 2.0).round();
         let picture = Rect::from_min_size(corner.to_pos2(), size) / pixels_per_point;
+        if let Some(machine) = &mut self.emulator.machine {
+            let mut pointer = None;
+            if self.has_light_pen {
+                let response = ui.allocate_rect(picture, egui::Sense::drag());
+                pointer = response.interact_pointer_pos().filter(|point| picture.contains(*point));
+                response.on_hover_cursor(egui::CursorIcon::Crosshair);
+            }
+            let is_monochrome = self.crt.monitor.is_some_and(crate::crt::Model::is_monochrome);
+            machine.pc8001.set_monochrome_monitor(is_monochrome);
+            machine.pc8001.hold_light_pen(pointer.map(|point| {
+                let size = vec2(Monitor::WIDTH as f32, Monitor::HEIGHT as f32);
+                let dot = (point - picture.min) / picture.size() * size;
+                (dot.x as usize, dot.y as usize)
+            }));
+        }
 
         if !self.crt.paint(ui.painter(), picture) {
             let texture_area = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -2000,6 +2020,7 @@ impl App {
             renderer: self.renderer.api,
             is_aspect_corrected: self.layout.is_aspect_corrected,
             monitor: self.crt.monitor,
+            has_light_pen: self.has_light_pen,
             has_keycaps: self.layout.has_keycaps,
             key_bindings: self.keyboard.bindings(),
             external_key_bindings: self.external_keyboard.bindings(),
@@ -3548,6 +3569,88 @@ mod tests {
             rom_image(Kind::Mk2SrCharacters, &[]),
         ];
         harness(roms.iter().map(|rom| rom.path().into()).collect())
+    }
+
+    /// The light pen is at the position of the mouse while its button is held, and only if it is connected.
+    #[test]
+    fn light_pen() {
+        // The display starts with 25 rows of blue characters in reverse, whose only attribute is their color. The
+        // program then stores the number of positions that were read at C000, and the last one at C001 and C002.
+        #[rustfmt::skip]
+        let registers = [
+            (0x51, 0x00), (0x50, 0xCE), (0x50, 0x98), (0x50, 0x67), (0x50, 0xDE), (0x50, 0x40), // CRT controller
+            (0x68, 0x80), (0x64, 0x00), (0x64, 0xF3), (0x65, 0x01), (0x65, 0x88), (0x68, 0xC4), // DMA controller
+            (0x30, 0x01), (0x51, 0x21),
+        ];
+        let mut program = Vec::new();
+        for (port, value) in registers {
+            program.extend([0x3E, value, 0xD3, port]); // LD A, value; OUT (port), A
+        }
+        #[rustfmt::skip]
+        program.extend([
+            0x21, 0x50, 0xF3, 0x11, 0x51, 0x00, 0x06, 0x19, // LD HL, 0xF350; LD DE, 81; LD B, 25
+            0x36, 0x00, 0x23, 0x36, 0x28, 0x19, 0x10, 0xF8, // LD (HL), 0; INC HL; LD (HL), 0x28; ADD HL, DE; DJNZ -8
+            0x21, 0x00, 0xC0, 0x36, 0x00, // LD HL, 0xC000; LD (HL), 0
+            0xDB, 0x51, 0x0F, 0x30, 0xFB, // IN A, (0x51); RRCA; JR NC, -5
+            0x3E, 0x60, 0xD3, 0x51,       // LD A, 0x60; OUT (0x51), A
+            0xDB, 0x50, 0x32, 0x01, 0xC0, // IN A, (0x50); LD (0xC001), A
+            0xDB, 0x50, 0x32, 0x02, 0xC0, // IN A, (0x50); LD (0xC002), A
+            0x34, 0x18, 0xEA,             // INC (HL); JR -22
+        ]);
+        let mut window = harness(
+            [rom_image(Kind::NBasic, &program), rom_image(Kind::Characters, &[])]
+                .iter()
+                .map(|rom| rom.path().into())
+                .collect(),
+        );
+        window.state_mut().emulator.is_turbo = true;
+        window.run_steps(20);
+        let read = |window: &Harness<App>| {
+            let machine = &window.state().emulator.machine.as_ref().unwrap().pc8001;
+            [0xC000, 0xC001, 0xC002].map(|address| machine.peek(address))
+        };
+
+        let center = window.ctx.content_rect().center();
+        window.hover_at(center);
+        window.drag_at(center);
+        window.run_steps(5);
+        assert_eq!(0, read(&window)[0]);
+        window.drop_at(center);
+        window.state_mut().has_light_pen = true;
+        window.run_steps(5);
+        window.hover_at(center);
+        window.run_steps(5);
+        assert_eq!(0, read(&window)[0]);
+
+        window.drag_at(center);
+        window.run_steps(5);
+        let [count, column, row] = read(&window);
+        assert!(count > 0);
+        // The tip also covers the end of column 39, and columns are 5 too high.
+        assert_eq!(44, column);
+        // 80 dots to the right and 16 lines lower
+        let scale = window.state().picture_scale;
+        window.hover_at(center + vec2(80.0, 32.0 * STRETCH) * scale);
+        window.run_steps(5);
+        assert_eq!([column + 10, row + 2], read(&window)[1..]);
+
+        // The pen does not detect blue on a monochrome monitor.
+        for (monitor, is_detected) in [
+            (Some(crate::crt::Model::Pc8041), false),
+            (Some(crate::crt::Model::Pc8043), true),
+            (None, true),
+        ] {
+            window.state_mut().crt.monitor = monitor;
+            window.run_steps(5);
+            let [count, ..] = read(&window);
+            window.run_steps(5);
+            assert_eq!(is_detected, read(&window)[0] != count, "{monitor:?}");
+        }
+
+        // The choice is saved.
+        let (context, library) = (Context::default(), Library::new("".into()));
+        let settings = window.state_mut().settings();
+        assert!(App::new(&context, None, settings, library, None, vec![]).has_light_pen);
     }
 
     /// A key that is held while the menu opens stays pressed during a reset. BASIC reads SHIFT and CTRL then, to choose
