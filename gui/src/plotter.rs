@@ -1,9 +1,6 @@
-//! The window of the plotter, with the sheet of paper that it draws on, and its setting.
+//! The window of the plotter, with the sheet of paper that it draws on, and the setting of its mode.
 
-use crate::expansion::ExpansionUnit;
-use crate::settings::{Model, SettingsDraft};
 use egui::{pos2, vec2, Color32, Pos2, Rect, Ui, Vec2};
-use hacchi::pc8001::PlotterPort;
 use hacchi::plotter::{Mode, Point, PositionKey, Stroke, Wx4671};
 use std::time::{Duration, Instant};
 
@@ -26,37 +23,12 @@ fn position(point: Point) -> Pos2 {
     pos2(margin.x + millimeters(point.x), SHEET_SIZE.y - margin.y - millimeters(point.y))
 }
 
-/// Shows the choice of the port of the plotter and of its mode.
-pub fn show_setting(ui: &mut Ui, draft: &mut SettingsDraft) {
-    let has_pc8011 = draft.model == Model::Pc8001 && draft.expansion.unit == ExpansionUnit::Pc8011;
-    let peripherals = &mut draft.peripherals;
-    // The printer port only takes one of them, which is the last one that the user has chosen.
-    if peripherals.has_printer && peripherals.plotter == Some(PlotterPort::Printer) {
-        peripherals.plotter = None;
+/// Shows the choice of the mode of the plotter.
+pub fn show_mode(ui: &mut Ui, mode: &mut Mode) {
+    let mut is_printer = *mode == Mode::Printer;
+    if ui.checkbox(&mut is_printer, "Printer mode").clicked() {
+        *mode = if is_printer { Mode::Printer } else { Mode::Plotter };
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Plotter");
-        for (port, label, is_available) in [
-            (None, "None", true),
-            (Some(PlotterPort::Printer), "Printer port", true),
-            (Some(PlotterPort::Pc8011), "PC-8011 parallel port", has_pc8011),
-        ] {
-            let button = egui::RadioButton::new(peripherals.plotter == port, label);
-            if ui.add_enabled(is_available, button).clicked() {
-                peripherals.plotter = port;
-                peripherals.has_printer &= port != Some(PlotterPort::Printer);
-            }
-        }
-        let is_connected = match peripherals.plotter {
-            Some(PlotterPort::Pc8011) => has_pc8011,
-            port => port.is_some(),
-        };
-        let mut is_printer = peripherals.plotter_mode == Mode::Printer;
-        let checkbox = egui::Checkbox::new(&mut is_printer, "Printer mode");
-        if ui.add_enabled(is_connected, checkbox).clicked() {
-            peripherals.plotter_mode = if is_printer { Mode::Printer } else { Mode::Plotter };
-        }
-    });
 }
 
 /// The window of the plotter.
@@ -193,9 +165,6 @@ impl PlotterWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulator::Emulator;
-    use crate::library::Library;
-    use crate::settings::Settings;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
     use hacchi::clock::{MILLISECOND, SECOND};
@@ -209,51 +178,6 @@ mod tests {
             plotter.advance(100 * SECOND, *code, false);
         }
         plotter
-    }
-
-    /// The printer and the plotter take the printer port from each other. The parallel port needs a PC-8011, which
-    /// stays in the settings but is not connected while the PC-8001mkII is selected.
-    #[test]
-    fn setting() {
-        let mut draft =
-            Emulator::new(&Settings::default(), Library::new("".into()), None).settings_draft();
-        draft.peripherals.has_printer = true;
-        let mut window = Harness::new_ui_state(show_setting, draft);
-        let mut choose = |unit, label: &str| {
-            window.state_mut().expansion.unit = unit;
-            window.run();
-            window.get_by_label(label).click();
-            window.run();
-            let peripherals = &mut window.state_mut().peripherals;
-            let choice = (peripherals.has_printer, peripherals.plotter);
-            peripherals.has_printer = true;
-            choice
-        };
-        let (none, pc8011) = (ExpansionUnit::None, ExpansionUnit::Pc8011);
-        assert_eq!((true, None), choose(none, "PC-8011 parallel port"));
-        assert_eq!((true, Some(PlotterPort::Pc8011)), choose(pc8011, "PC-8011 parallel port"));
-        assert_eq!((false, Some(PlotterPort::Printer)), choose(pc8011, "Printer port"));
-        window.run();
-        assert_eq!(None, window.state().peripherals.plotter);
-        window.get_by_label("Printer mode").click();
-        window.run();
-        assert_eq!(Mode::Plotter, window.state().peripherals.plotter_mode);
-        window.get_by_label("PC-8011 parallel port").click();
-        window.run();
-        window.get_by_label("Printer mode").click();
-        window.run();
-        assert_eq!(Mode::Printer, window.state().peripherals.plotter_mode);
-
-        window.state_mut().model = Model::Pc8001Mk2;
-        window.run();
-        window.get_by_label("Printer mode").click();
-        window.run();
-        assert_eq!(Mode::Printer, window.state().peripherals.plotter_mode);
-        window.state_mut().peripherals.plotter = None;
-        window.run();
-        window.get_by_label("PC-8011 parallel port").click();
-        window.run();
-        assert_eq!(None, window.state().peripherals.plotter);
     }
 
     /// The keys of the panel move the pen while they are held.

@@ -2,6 +2,7 @@
 
 use crate::app::SecondaryWindow;
 use crate::expansion::{ExpansionChoice, ExpansionUnit, Mk2Choice, Mk2Slot};
+use crate::machine::PrinterPort;
 use crate::roms::{self, Image, Kind, Owner, Roms};
 use crate::{crt, files, keyboard, midi, serial};
 use egui::Vec2;
@@ -87,7 +88,7 @@ pub struct Settings {
     pub monitor: Option<crt::Model>,
     /// Whether all sounds are left out, including those of the peripherals.
     pub is_muted: bool,
-    /// The volume of the sounds of the printers in percent, which is 0 if they are left out.
+    /// The volume of the sounds of the printer in percent, which is 0 if they are left out.
     pub printer_volume: u8,
     /// The volume of the sounds of the disk drives in percent, which is 0 if they are left out.
     pub drive_volume: u8,
@@ -195,11 +196,11 @@ impl Default for Settings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Peripherals {
-    /// Whether a printer is connected to the machine, and its configuration.
-    pub has_printer: bool,
+    /// The port that the printer is connected to, if any, and its configuration.
+    pub printer_port: Option<PrinterPort>,
     pub printer: printer::Configuration,
-    /// The port that the plotter is connected to, if any.
-    pub plotter: Option<PlotterPort>,
+    /// The port that the plotter is connected to, if any, and its mode.
+    pub plotter_port: Option<PlotterPort>,
     pub plotter_mode: plotter::Mode,
     /// The address and the mode of the IEEE-488 interface of a PC-8011.
     pub ieee488_switches: Ieee488Switches,
@@ -213,9 +214,6 @@ pub struct Peripherals {
     /// The model of the disk unit, and whether it has the drives of its expansion.
     pub disk_unit_model: disk_unit::Model,
     pub has_disk_unit_expansion: bool,
-    /// Whether a printer is connected to the printer port of the disk unit, and its configuration.
-    pub has_disk_unit_printer: bool,
-    pub disk_unit_printer: printer::Configuration,
     /// The rate of each serial port, in the order of [`serial::SerialPort::ALL`].
     pub serial_rates: [SerialRate; 3],
 }
@@ -338,7 +336,6 @@ impl SettingsDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::PrinterPort;
     use hacchi::pc8001::{Mk2Card, Mk2SrBasic, RamCard, RamCardJumpers};
 
     /// The settings are the same once saved and read again, and the default ones without a file or with an invalid one.
@@ -351,7 +348,7 @@ mod tests {
         let mut settings = Settings {
             window_sizes: [
                 (SecondaryWindow::Settings, Vec2::new(560.0, 420.5)),
-                (SecondaryWindow::Printer(PrinterPort::DiskUnit), Vec2::new(300.0, 400.0)),
+                (SecondaryWindow::Printer, Vec2::new(300.0, 400.0)),
             ]
             .into(),
             zoom: 1.25,

@@ -10,7 +10,7 @@ use crate::keyboard::{Input, InputHandler, Keyboard, Model as KeyboardModel};
 use crate::keycaps::{Bindings, Keycaps};
 use crate::library::{self, Conversion, Item, Kind as ItemKind, Library};
 use crate::library_window::{self, Action, LibraryWindow};
-use crate::machine::{Machine, PrinterPort, PrinterSwitch};
+use crate::machine::{Machine, PrinterPort};
 use crate::midi;
 use crate::pcg;
 use crate::plotter::{self, PlotterWindow};
@@ -30,8 +30,8 @@ use hacchi::disk::Disk;
 use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001::{
-    Basic, Mk2Card, Mk2SrBasic, Pc8011ResetMode, Ram, RamCard, RamCardJumpers, SerialRate,
-    PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
+    Basic, Mk2Card, Mk2SrBasic, Pc8011ResetMode, PlotterPort, Ram, RamCard, RamCardJumpers,
+    SerialRate, PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
 use hacchi::sound_board::{Model as SoundBoard, Ports};
@@ -84,7 +84,7 @@ pub enum SecondaryWindow {
     Library,
     KeyboardLayout,
     ExternalKeyboard,
-    Printer(PrinterPort),
+    Printer,
     Plotter,
     CassetteRecorder,
     DiskUnit,
@@ -98,8 +98,7 @@ impl SecondaryWindow {
             Self::Library => "Library",
             Self::KeyboardLayout => "Keyboard layout",
             Self::ExternalKeyboard => "PC-8801mkII keyboard",
-            Self::Printer(PrinterPort::Machine) => "Printer",
-            Self::Printer(PrinterPort::DiskUnit) => "Disk unit printer",
+            Self::Printer => "Printer",
             Self::Plotter => "Plotter",
             Self::CassetteRecorder => "Cassette recorder",
             Self::DiskUnit => "Disk unit",
@@ -117,7 +116,7 @@ impl SecondaryWindow {
         match self {
             Self::Settings | Self::Library | Self::KeyboardLayout => true,
             Self::ExternalKeyboard => emulator.has_external_keyboard(),
-            Self::Printer(port) => emulator.has_printer(port),
+            Self::Printer => emulator.printer().is_some(),
             Self::Plotter => emulator.plotter().is_some(),
             Self::CassetteRecorder => emulator.peripherals.has_cassette,
             Self::DiskUnit => emulator.disk_unit().is_some(),
@@ -245,7 +244,7 @@ impl Import {
     }
 }
 
-/// What a printer has printed since its paper was last torn off.
+/// What the printer has printed since its paper was last torn off.
 #[derive(Default)]
 struct Printout {
     paper: Paper,
@@ -261,8 +260,7 @@ pub struct App {
     /// The external keyboard keeps its bindings and lock positions even while disconnected.
     external_keyboard: Keyboard,
     controllers: Controllers,
-    /// What the printer of the machine and that of the disk unit have printed, in the order of [`PrinterPort::ALL`].
-    printouts: [Printout; 2],
+    printout: Printout,
     plotter_window: PlotterWindow,
     pub open_windows: BTreeSet<SecondaryWindow>,
     /// The window that the user has opened last. It takes the keyboard, unlike those that open by themselves.
@@ -323,7 +321,7 @@ impl App {
             keyboard: Keyboard::default(),
             external_keyboard: Keyboard::new(KeyboardModel::Pc8801Mk2),
             controllers: Controllers::default(),
-            printouts: Default::default(),
+            printout: Default::default(),
             plotter_window: Default::default(),
             open_windows: BTreeSet::new(),
             requested_window: None,
@@ -375,9 +373,7 @@ impl App {
         ctx.tex_manager().write().set(TextureId::default(), font);
         self.update_texture();
         self.update_keycaps();
-        for printout in &mut self.printouts {
-            printout.paper.reload_textures();
-        }
+        self.printout.paper.reload_textures();
     }
 
     /// Does something that removes the tape or some of the disks, once their changes are saved. The user is asked first
@@ -676,7 +672,7 @@ impl App {
             SecondaryWindow::ExternalKeyboard => (vec2(900.0, 357.0), vec2(450.0, 184.0)),
             SecondaryWindow::KeyboardLayout => (vec2(900.0, 420.0), vec2(600.0, 320.0)),
             // The window has about the proportions of a sheet of 8.5 by 11 inches under the buttons.
-            SecondaryWindow::Printer(_) => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
+            SecondaryWindow::Printer => (vec2(440.0, 600.0), vec2(300.0, 300.0)),
             // The window has about the proportions of a sheet of A3 under the buttons.
             SecondaryWindow::Plotter => (vec2(660.0, 510.0), vec2(300.0, 250.0)),
             SecondaryWindow::CassetteRecorder => (vec2(420.0, 135.0), vec2(420.0, 135.0)),
@@ -735,7 +731,7 @@ impl App {
         }
     }
 
-    /// Runs the machine until the present, and updates the picture and the paper of the printers and of the plotter.
+    /// Runs the machine until the present, and updates the picture and the paper of the printer and of the plotter.
     fn run_machine(&mut self) {
         if self.is_machine_waiting() {
             self.emulator.pause();
@@ -774,7 +770,7 @@ impl App {
 
         let is_updated = self.emulator.run();
         if is_updated.is_some() {
-            self.update_printouts();
+            self.update_printout();
             if let Some(plotter) = self.emulator.plotter() {
                 if self.plotter_window.update(plotter) {
                     self.open_windows.insert(SecondaryWindow::Plotter);
@@ -788,30 +784,26 @@ impl App {
         }
     }
 
-    /// Adds what the printers have printed since the last call to their paper, on a new sheet for another printer than
-    /// before. The window of a printer opens when it begins to print, but stays closed if the user closes it while it
-    /// prints.
-    fn update_printouts(&mut self) {
+    /// Adds what the printer has printed since the last call to its paper, on a new sheet for another printer than
+    /// before. Its window opens when it begins to print, but stays closed if the user closes it while it prints.
+    fn update_printout(&mut self) {
         let now = Instant::now();
-        for port in PrinterPort::ALL {
-            let form_length = self.emulator.printer_configuration(port).form_length;
-            let Some(machine) = &mut self.emulator.machine else { return };
-            let printout = &mut self.printouts[port as usize];
-            let Some((_, y)) = machine.printer_position(port) else { continue };
-            let Some((output, is_new_printer)) = machine.take_printed(port) else { continue };
-            if is_new_printer {
-                // The printer may have fed the paper since its first strike.
-                let y = output.strikes.first().map_or(y, |(_, strike)| strike.y);
-                printout.paper.start_sheet(y, form_length);
-            }
-            if !output.strikes.is_empty() {
-                if printout.last_print.is_none_or(|time| now - time > PRINT_PAUSE) {
-                    self.open_windows.insert(SecondaryWindow::Printer(port));
-                }
-                printout.last_print = Some(now);
-            }
-            printout.paper.extend(output);
+        let Some(machine) = &mut self.emulator.machine else { return };
+        let Some((_, y)) = machine.printer().map(|printer| printer.position()) else { return };
+        let Some((output, is_new_printer)) = machine.take_printed() else { return };
+        let printout = &mut self.printout;
+        if is_new_printer {
+            // The printer may have fed the paper since its first strike.
+            let y = output.strikes.first().map_or(y, |(_, strike)| strike.y);
+            printout.paper.start_sheet(y, self.emulator.peripherals.printer.form_length);
         }
+        if !output.strikes.is_empty() {
+            if printout.last_print.is_none_or(|time| now - time > PRINT_PAUSE) {
+                self.open_windows.insert(SecondaryWindow::Printer);
+            }
+            printout.last_print = Some(now);
+        }
+        printout.paper.extend(output);
     }
 
     /// Displays the picture of the machine.
@@ -905,9 +897,7 @@ impl App {
                     }
                 });
                 let has_sound = self.emulator.audio.is_some() && !self.emulator.is_muted;
-                let has_printer =
-                    PrinterPort::ALL.into_iter().any(|port| self.emulator.has_printer(port));
-                let has_printer_sound = has_sound && has_printer;
+                let has_printer_sound = has_sound && self.emulator.printer().is_some();
                 let has_drives = self.emulator.disk_unit().is_some();
                 let has_drive_sound =
                     has_sound && has_drives && self.emulator.drive_sounds.is_some();
@@ -975,8 +965,7 @@ impl App {
 
             ui.menu_button("Peripherals", |ui| {
                 // The windows are listed in the order of the peripherals in the settings.
-                let printer = SecondaryWindow::Printer(PrinterPort::Machine);
-                self.show_window_button(ui, "Show the printer…", printer);
+                self.show_window_button(ui, "Show the printer…", SecondaryWindow::Printer);
                 self.show_window_button(ui, "Show the plotter…", SecondaryWindow::Plotter);
                 let pcg = self.emulator.configuration().pcg();
                 let has_pcg_switch = matches!(pcg, Some(hacchi::pcg::Model::Pcg8100(_)));
@@ -986,8 +975,6 @@ impl App {
                 let recorder = SecondaryWindow::CassetteRecorder;
                 self.show_window_button(ui, "Show the cassette recorder…", recorder);
                 self.show_window_button(ui, "Show the disk unit…", SecondaryWindow::DiskUnit);
-                let printer = SecondaryWindow::Printer(PrinterPort::DiskUnit);
-                self.show_window_button(ui, "Show the disk unit printer…", printer);
                 self.show_window_button(ui, "Show the serial ports…", SecondaryWindow::SerialPorts);
             });
 
@@ -1177,7 +1164,7 @@ impl App {
                 let bindings = Bindings::Keyboard(&mut self.external_keyboard);
                 self.external_keycaps.show(ui, bindings, false)
             }
-            SecondaryWindow::Printer(port) => self.show_printer(ui, port),
+            SecondaryWindow::Printer => self.show_printer(ui),
             SecondaryWindow::Plotter => self.show_plotter(ui),
             SecondaryWindow::CassetteRecorder => self.show_cassette_recorder(ui),
             SecondaryWindow::DiskUnit => self.show_disk_unit(ui),
@@ -1224,16 +1211,7 @@ impl App {
             ui.heading("Peripherals");
             ui.add_space(8.0);
             let has_disk_port = settings::has_disk_port(draft.model, draft.expansion.unit);
-            let peripherals = &mut draft.peripherals;
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut peripherals.has_printer, "Printer");
-                ui.add_enabled_ui(peripherals.has_printer, |ui| {
-                    configure_printer(ui, "printer", &mut peripherals.printer);
-                });
-            });
-            let is_connected = peripherals.has_printer;
-            configure_printer_options(ui, "printer", is_connected, &mut peripherals.printer);
-            plotter::show_setting(ui, &mut draft);
+            configure_printer_and_plotter(ui, &mut draft);
             if is_pc8001 {
                 pcg::show_setting(ui, &mut draft);
             }
@@ -1294,20 +1272,6 @@ impl App {
                         format!("Adds {added} drives")
                     });
                 });
-                // The PC-80S31 has no printer port.
-                if model == Model::Pc80S31 {
-                    return;
-                }
-                let printer = &mut peripherals.disk_unit_printer;
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut peripherals.has_disk_unit_printer, "Printer");
-                    ui.add_enabled_ui(peripherals.has_disk_unit_printer, |ui| {
-                        configure_printer(ui, "disk unit printer", printer);
-                    });
-                    ui.weak("On the disk unit's port");
-                });
-                let is_connected = peripherals.has_disk_unit_printer;
-                configure_printer_options(ui, "disk unit printer", is_connected, printer);
             });
         });
 
@@ -1486,48 +1450,44 @@ impl App {
         self.layout_keycaps.show(ui, bindings, true);
     }
 
-    /// Shows what a printer has printed, which can be saved or torn off.
-    fn show_printer(&mut self, ui: &mut Ui, port: PrinterPort) {
-        let form_length = self.emulator.printer_configuration(port).form_length;
-        let machine = self.emulator.machine.as_mut();
-        let position =
-            machine.and_then(|machine| machine.printer_position(port)).unwrap_or_default();
+    /// Shows what the printer has printed, which can be saved or torn off.
+    fn show_printer(&mut self, ui: &mut Ui) {
+        let form_length = self.emulator.peripherals.printer.form_length;
+        let Some(position) = self.emulator.printer().map(|printer| printer.position()) else {
+            return;
+        };
         ui.horizontal(|ui| {
+            let Some(printer) = self.emulator.printer() else { return };
             // The control panel has a SEL lamp, which is green while the printer is selected, and three switches
             // (PC-8023A-C User's Manual, pp. 7-8).
-            if let Some(machine) = &mut self.emulator.machine {
-                if let Some(is_selected) = machine.is_printer_selected(port) {
-                    let (lamp, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-                    let color = if is_selected {
-                        Color32::from_rgb(60, 220, 80)
-                    } else {
-                        Color32::from_rgb(20, 60, 25)
-                    };
-                    ui.painter().circle_filled(lamp.center(), 4.0, color);
-                    let switches = [
-                        ("SEL", PrinterSwitch::Select),
-                        ("LF", PrinterSwitch::LineFeed),
-                        ("TOF", PrinterSwitch::TopOfForm),
-                    ];
-                    for (label, switch) in switches {
-                        if ui.button(label).clicked() {
-                            machine.press_printer_switch(port, switch);
-                        }
-                    }
-                    ui.separator();
-                }
+            let (lamp, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+            let color = if printer.is_selected() {
+                Color32::from_rgb(60, 220, 80)
+            } else {
+                Color32::from_rgb(20, 60, 25)
+            };
+            ui.painter().circle_filled(lamp.center(), 4.0, color);
+            if ui.button("SEL").clicked() {
+                printer.press_select();
             }
-            ui.add_enabled_ui(!self.printouts[port as usize].paper.is_empty(), |ui| {
+            if ui.button("LF").clicked() {
+                printer.press_line_feed();
+            }
+            if ui.button("TOF").clicked() {
+                printer.press_top_of_form();
+            }
+            ui.separator();
+            ui.add_enabled_ui(!self.printout.paper.is_empty(), |ui| {
                 if ui.button("Save…").clicked() {
-                    self.save_paper(port);
+                    self.save_paper();
                 }
                 if ui.button("Tear off").clicked() {
-                    self.printouts[port as usize].paper.tear_off(position.1, form_length);
+                    self.printout.paper.tear_off(position.1, form_length);
                 }
             });
         });
         ui.separator();
-        self.printouts[port as usize].paper.show(ui, form_length, position);
+        self.printout.paper.show(ui, form_length, position);
     }
 
     /// Shows the plotter, and saves its drawing in a file that the user selects.
@@ -1853,13 +1813,12 @@ impl App {
         }));
     }
 
-    /// Saves what a printer has printed as a PDF document that the user selects.
-    fn save_paper(&mut self, port: PrinterPort) {
+    /// Saves what the printer has printed as a PDF document that the user selects.
+    fn save_paper(&mut self) {
         let dialog = AsyncFileDialog::new().set_title("Save what was printed");
         let dialog = dialog.add_filter("PDF document", &["pdf"]).set_file_name("printer.pdf");
         self.file_dialog = Some(FileDialog::new(FileRequest::Save(dialog), move |app, path| {
-            let form_length = app.emulator.printer_configuration(port).form_length;
-            let document = app.printouts[port as usize].paper.pdf(form_length);
+            let document = app.printout.paper.pdf(app.emulator.peripherals.printer.form_length);
             app.emulator.errors.extend(files::write(&path, &document).err());
         }));
     }
@@ -2313,11 +2272,67 @@ fn configure_ram_cards(ui: &mut Ui, choice: &mut RamCardChoice, min: usize, slot
     });
 }
 
-/// Shows a choice of the model of a printer and of its country, and the button that unfolds its options. Another model
-/// comes with the country that NEC sets it for.
-fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configuration) {
+/// Shows the choice of the ports of the printer and of the plotter, each with the options of the device. Both can be
+/// connected to the printer port of the machine, which the last one that is chosen takes.
+fn configure_printer_and_plotter(ui: &mut Ui, draft: &mut SettingsDraft) {
+    let mut printer_ports = vec![(None, "None"), (Some(PrinterPort::Machine), "Printer port")];
+    // The PC-80S31 has no printer port.
+    if draft.disk_unit().is_some_and(|unit| unit != Model::Pc80S31) {
+        printer_ports.push((Some(PrinterPort::DiskUnit), "Disk unit printer port"));
+    }
+    let mut plotter_ports = vec![(None, "None"), (Some(PlotterPort::Printer), "Printer port")];
+    if draft.model == settings::Model::Pc8001 && draft.expansion.unit == ExpansionUnit::Pc8011 {
+        plotter_ports.push((Some(PlotterPort::Pc8011), "PC-8011 parallel port"));
+    }
+    let peripherals = &mut draft.peripherals;
+    let shared_port = (Some(PrinterPort::Machine), Some(PlotterPort::Printer));
+
+    let mut is_connected = false;
+    ui.horizontal(|ui| {
+        is_connected = show_port(ui, "Printer", &mut peripherals.printer_port, &printer_ports);
+        if is_connected {
+            configure_printer(ui, &mut peripherals.printer);
+        }
+    });
+    if is_connected {
+        configure_printer_options(ui, &mut peripherals.printer);
+    }
+    if (peripherals.printer_port, peripherals.plotter_port) == shared_port {
+        peripherals.plotter_port = None;
+    }
+    ui.horizontal(|ui| {
+        if show_port(ui, "Plotter", &mut peripherals.plotter_port, &plotter_ports) {
+            plotter::show_mode(ui, &mut peripherals.plotter_mode);
+        }
+    });
+    if (peripherals.printer_port, peripherals.plotter_port) == shared_port {
+        peripherals.printer_port = None;
+    }
+}
+
+/// Shows the choice of the port of a device among those that the machine has, and returns whether the device is
+/// connected. Another port is shown as none, but stays chosen for when the machine has it again.
+fn show_port<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    device: &str,
+    port: &mut Option<T>,
+    ports: &[(Option<T>, &str)],
+) -> bool {
+    let current = port.filter(|port| ports.iter().any(|(choice, _)| *choice == Some(*port)));
+    let mut choice = current;
+    let label = ui.label(device);
+    show_choice(ui, device, &mut choice, ports).labelled_by(label.id);
+    if choice != current {
+        *port = choice;
+    }
+    choice.is_some()
+}
+
+/// Shows a choice of the model of the printer and of its country, and the button that unfolds its options. Another
+/// model comes with the country that NEC sets it for.
+fn configure_printer(ui: &mut Ui, configuration: &mut printer::Configuration) {
     let model = configuration.model;
-    egui::ComboBox::from_id_salt((id, "model")).selected_text(model.to_string()).show_ui(
+    egui::ComboBox::from_id_salt("printer model").selected_text(model.to_string()).show_ui(
         ui,
         |ui| {
             for choice in printer::Model::ALL {
@@ -2332,7 +2347,7 @@ fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configu
         },
     );
     ui.label("Country");
-    egui::ComboBox::from_id_salt((id, "country"))
+    egui::ComboBox::from_id_salt("printer country")
         .selected_text(configuration.country.to_string())
         .width(0.0)
         .show_ui(ui, |ui| {
@@ -2340,33 +2355,25 @@ fn configure_printer(ui: &mut Ui, id: &str, configuration: &mut printer::Configu
                 ui.selectable_value(&mut configuration.country, choice, choice.to_string());
             }
         });
-    let mut options = printer_options(ui, id);
+    let mut options = printer_options(ui);
     if ui.add(egui::Button::new("Options").selected(options.is_open())).clicked() {
         options.toggle(ui);
         options.store(ui.ctx());
     }
 }
 
-/// Returns whether the options of a printer are unfolded, which they are not at first.
-fn printer_options(ui: &Ui, id: &str) -> CollapsingState {
-    let id = egui::Id::unique((id, "options"));
+/// Returns whether the options of the printer are unfolded, which they are not at first.
+fn printer_options(ui: &Ui) -> CollapsingState {
+    let id = egui::Id::unique("printer options");
     CollapsingState::load_with_default_open(ui.ctx(), id, false)
 }
 
-/// Shows the options of a printer under its model, if they are unfolded. They are those of its DIP switches, in their
+/// Shows the options of the printer under its model, if they are unfolded. They are those of its DIP switches, in their
 /// order and with the terms of its manual (PC-8023A-C User's Manual, pp. 34-37).
-fn configure_printer_options(
-    ui: &mut Ui,
-    id: &str,
-    is_connected: bool,
-    configuration: &mut printer::Configuration,
-) {
-    printer_options(ui, id).show_body_unindented(ui, |ui| {
-        if !is_connected {
-            ui.disable();
-        }
-        ui.indent((id, "options"), |ui| {
-            egui::Grid::new((id, "options")).num_columns(2).show(ui, |ui| {
+fn configure_printer_options(ui: &mut Ui, configuration: &mut printer::Configuration) {
+    printer_options(ui).show_body_unindented(ui, |ui| {
+        ui.indent("printer options", |ui| {
+            egui::Grid::new("printer options").num_columns(2).show(ui, |ui| {
                 let lengths =
                     [(FormLength::Lines66, "66 lines"), (FormLength::Lines72, "72 lines")];
                 show_option(ui, "Page length", &mut configuration.form_length, lengths);
@@ -2665,7 +2672,7 @@ mod tests {
     fn window_sizes() {
         let mut window = window(&[]);
         let app = window.state_mut();
-        let printer = SecondaryWindow::Printer(PrinterPort::Machine);
+        let printer = SecondaryWindow::Printer;
         assert_eq!((vec2(440.0, 600.0), vec2(300.0, 300.0)), app.window_size(printer));
         app.window_sizes.insert(printer, vec2(200.0, 400.0));
         assert_eq!((vec2(300.0, 400.0), vec2(300.0, 300.0)), app.window_size(printer));
@@ -2899,26 +2906,19 @@ mod tests {
     fn printer_configurations() {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
         let configuration = |window: &mut Harness<App>| {
-            window
-                .state_mut()
-                .emulator
-                .machine
-                .as_mut()
-                .unwrap()
-                .printer_configuration(PrinterPort::Machine)
+            window.state_mut().emulator.printer().map(|printer| printer.configuration())
         };
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-        window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
+        let peripherals = &mut window.state_mut().settings_draft.as_mut().unwrap().peripherals;
+        peripherals.printer_port = Some(PrinterPort::Machine);
         window.run_steps(5);
         click(&mut window, "OK");
         assert_eq!(Some(printer::Configuration::default()), configuration(&mut window));
 
-        // Another model comes with its own country. The printer of the disk unit has choices of its own.
+        // Another model comes with its own country.
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
         choose(&mut window, "PC-8023", "PC-8023A-C");
-        assert_eq!(1, window.query_all_by_value("US").count());
-        assert_eq!(1, window.query_all_by_value("PC-8023").count());
         choose(&mut window, "US", "SW");
         click(&mut window, "OK");
         let expected =
@@ -2926,24 +2926,23 @@ mod tests {
         assert_eq!(Some(expected), configuration(&mut window));
         let peripherals = window.state().emulator.settings_draft().peripherals;
         assert_eq!(expected, peripherals.printer);
-        assert_eq!(printer::Configuration::default(), peripherals.disk_unit_printer);
     }
 
-    /// The options of a printer unfold below its model, and another model keeps them. Even in the smallest window, they
-    /// scroll above the buttons.
+    /// The options of the printer unfold below its model, and another model keeps them. Even in the smallest window,
+    /// they scroll above the buttons.
     #[test]
     fn printer_options() {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().window_sizes.insert(SecondaryWindow::Settings, Vec2::ZERO);
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-        window.state_mut().settings_draft.as_mut().unwrap().peripherals.has_printer = true;
+        window.state_mut().settings_draft.as_mut().unwrap().peripherals.printer_port =
+            Some(PrinterPort::Machine);
         window.run_steps(5);
         assert!(window.query_by_label("Page length").is_none());
 
-        // The first button is that of the printer of the machine, and the other one that of the disk unit.
-        window.query_all_by_label("Options").next().unwrap().scroll_to_me();
+        window.get_by_label("Options").scroll_to_me();
         window.run_steps(20);
-        window.query_all_by_label("Options").next().unwrap().click();
+        window.get_by_label("Options").click();
         window.run_steps(20);
         for label in [
             "72 lines",
@@ -2977,8 +2976,17 @@ mod tests {
             has_7_bit_codes: true,
             is_initially_selected: false,
         };
-        let draft = window.state().settings_draft.as_ref().unwrap();
+        let draft = window.state_mut().settings_draft.as_mut().unwrap();
         assert_eq!(expected, draft.peripherals.printer);
+
+        // They disappear along with the printer.
+        draft.peripherals.printer_port = None;
+        window.run_steps(5);
+        assert!(window.query_by_label("Page length").is_none());
+        window.state_mut().settings_draft.as_mut().unwrap().peripherals.printer_port =
+            Some(PrinterPort::Machine);
+        window.run_steps(5);
+        window.get_by_label("Page length");
 
         choose(&mut window, "PC-8023", "PC-8023A-C");
         click(&mut window, "OK");
@@ -2989,7 +2997,6 @@ mod tests {
             ..expected
         };
         assert_eq!(expected, peripherals.printer);
-        assert_eq!(printer::Configuration::default(), peripherals.disk_unit_printer);
     }
 
     /// Another printer begins on a new sheet, whether it has other options, is connected again, or comes from a state.
@@ -3016,7 +3023,7 @@ mod tests {
         ]);
         window.state_mut().emulator.is_turbo = true;
 
-        let set = |window: &mut Harness<App>, change: fn(&mut SettingsDraft)| {
+        let set = |window: &mut Harness<App>, change: &dyn Fn(&mut SettingsDraft)| {
             let emulator = &mut window.state_mut().emulator;
             let mut draft = emulator.settings_draft();
             change(&mut draft);
@@ -3024,30 +3031,30 @@ mod tests {
         };
         // Has the program print a line, then returns the number of sheets.
         let print = |window: &mut Harness<App>| {
-            let printer = PrinterPort::Machine as usize;
-            window.state_mut().printouts[printer].last_print = None;
+            window.state_mut().printout.last_print = None;
             window.state_mut().emulator.machine.as_mut().unwrap().reset();
             for _ in 0..1000 {
                 window.step();
-                if window.state().printouts[printer].last_print.is_some() {
+                if window.state().printout.last_print.is_some() {
                     break;
                 }
             }
-            let pdf = window.state().printouts[printer].paper.pdf(FormLength::Lines66);
+            let pdf = window.state().printout.paper.pdf(FormLength::Lines66);
             String::from_utf8_lossy(&pdf).matches("/Type /Page /Parent").count()
         };
-        set(&mut window, |draft| draft.peripherals.has_printer = true);
+        let port = Some(PrinterPort::Machine);
+        set(&mut window, &|draft| draft.peripherals.printer_port = port);
         assert_eq!(1, print(&mut window));
         assert_eq!(1, print(&mut window));
-        set(&mut window, |draft| draft.ram = Ram::Kb32);
+        set(&mut window, &|draft| draft.ram = Ram::Kb32);
         assert_eq!(1, print(&mut window));
 
         for sheets in 2..5 {
-            set(&mut window, |draft| draft.peripherals.printer.has_slashed_zero ^= true);
+            set(&mut window, &|draft| draft.peripherals.printer.has_slashed_zero ^= true);
             assert_eq!(sheets, print(&mut window));
         }
-        set(&mut window, |draft| draft.peripherals.has_printer = false);
-        set(&mut window, |draft| draft.peripherals.has_printer = true);
+        set(&mut window, &|draft| draft.peripherals.printer_port = None);
+        set(&mut window, &|draft| draft.peripherals.printer_port = port);
         assert_eq!(5, print(&mut window));
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("printer.state");
@@ -3057,15 +3064,82 @@ mod tests {
         assert_eq!(6, print(&mut window));
     }
 
+    /// The printer and the plotter take the printer port of the machine from each other. The printer can also be
+    /// connected to a disk unit, except for the PC-80S31, and the plotter to a PC-8011, which only the PC-8001 has.
+    #[test]
+    fn printer_and_plotter_ports() {
+        let mut window = window(&[Kind::NBasic, Kind::Characters]);
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        window.run_steps(5);
+        let set = |window: &mut Harness<App>, change: fn(&mut SettingsDraft)| {
+            change(window.state_mut().settings_draft.as_mut().unwrap());
+            window.run_steps(5);
+        };
+        // Chooses a port in the list of a device, which offers the given number of them.
+        let choose = |window: &mut Harness<App>, device: &str, port: &str, count: usize| {
+            window.get_by_role_and_label(Role::ComboBox, device).scroll_to_me();
+            window.run_steps(30);
+            window.get_by_role_and_label(Role::ComboBox, device).click();
+            window.run_steps(5);
+            let is_port = |label: &str| label == "None" || label.ends_with(" port");
+            let ports = window.query_all_by_role(Role::Button);
+            let ports = ports.filter(|button| {
+                button.accesskit_node().label().is_some_and(|label| is_port(&label))
+            });
+            assert_eq!(1 + count, ports.count());
+            window.get_by_role_and_label(Role::Button, port).click();
+            window.run_steps(5);
+            let peripherals = &window.state().settings_draft.as_ref().unwrap().peripherals;
+            (peripherals.printer_port, peripherals.plotter_port)
+        };
+        let (machine, disk_unit) = (Some(PrinterPort::Machine), Some(PrinterPort::DiskUnit));
+        let (printer, pc8011) = (Some(PlotterPort::Printer), Some(PlotterPort::Pc8011));
+        assert_eq!((machine, None), choose(&mut window, "Printer", "Printer port", 1));
+        assert_eq!((None, printer), choose(&mut window, "Plotter", "Printer port", 1));
+        assert!(window.query_by_label("Options").is_none());
+        click(&mut window, "Printer mode");
+        assert_eq!((machine, None), choose(&mut window, "Printer", "Printer port", 1));
+        assert!(window.query_by_label("Printer mode").is_none());
+
+        set(&mut window, |draft| {
+            draft.expansion.unit = ExpansionUnit::Pc8011;
+            draft.peripherals.has_disk_unit = true;
+        });
+        let parallel_port = "PC-8011 parallel port";
+        assert_eq!((machine, pc8011), choose(&mut window, "Plotter", parallel_port, 2));
+        let disk_unit_port = "Disk unit printer port";
+        assert_eq!((disk_unit, pc8011), choose(&mut window, "Printer", disk_unit_port, 2));
+        assert_eq!((disk_unit, printer), choose(&mut window, "Plotter", "Printer port", 2));
+        assert_eq!((disk_unit, pc8011), choose(&mut window, "Plotter", parallel_port, 2));
+
+        // They come back along with their ports.
+        window.get_by_label("Options");
+        window.get_by_label("Printer mode");
+        set(&mut window, |draft| {
+            draft.model = settings::Model::Pc8001Mk2;
+            draft.peripherals.disk_unit_model = Model::Pc80S31;
+        });
+        assert!(window.query_by_label("Options").is_none());
+        assert!(window.query_by_label("Printer mode").is_none());
+        set(&mut window, |draft| {
+            draft.model = settings::Model::Pc8001;
+            draft.peripherals.disk_unit_model = Model::Pc8031_2W;
+        });
+        window.get_by_label("Options");
+        window.get_by_label("Printer mode");
+        let draft = window.state().settings_draft.as_ref().unwrap();
+        assert_eq!(hacchi::plotter::Mode::Printer, draft.peripherals.plotter_mode);
+        assert_eq!((None, pc8011), choose(&mut window, "Printer", "None", 2));
+    }
+
     /// The window of the plotter opens when it begins to draw.
     #[test]
     fn plotter() {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         window.run_steps(5);
-        window.get_by_label("Printer port").scroll_to_me();
-        window.run_steps(30);
-        click(&mut window, "Printer port");
+        window.state_mut().settings_draft.as_mut().unwrap().peripherals.plotter_port =
+            Some(PlotterPort::Printer);
         click(&mut window, "OK");
         assert!(window.query_by_label("ALARM").is_none());
 
@@ -3113,7 +3187,7 @@ mod tests {
             for kind in [Kind::NBasic, Kind::Characters] {
                 add(&mut draft.roms, draft.model, kind, image(kind, &[]));
             }
-            draft.peripherals.has_printer = true;
+            draft.peripherals.printer_port = Some(PrinterPort::Machine);
             window.run_steps(5);
             window.get_by_value("NBasic.rom");
             window.get_by_value("Characters.rom");
@@ -3121,8 +3195,7 @@ mod tests {
             let is_accepted = button == "OK";
             assert!(window.state().settings_draft.is_none());
             assert_eq!(is_accepted, window.state().emulator.machine.is_some());
-            let has_printer = window.state_mut().emulator.has_printer(PrinterPort::Machine);
-            assert_eq!(is_accepted, has_printer);
+            assert_eq!(is_accepted, window.state_mut().emulator.printer().is_some());
         }
         assert!(window.state().emulator.errors.is_empty());
 
@@ -3314,13 +3387,13 @@ mod tests {
         let mut app = App::new(&context, Some(&state), settings, library, None, files);
         let strike = hacchi::printer::Strike { x: 0, y: 0, pins: 0xFF };
         let output = hacchi::printer::Output { strikes: vec![(0, strike)], ..Default::default() };
-        app.printouts[0].paper.extend(output);
+        app.printout.paper.extend(output);
 
         // Draws the main window and the paper, whose textures all have to be there.
         let draw = |app: &mut App, RenderState { device, queue, renderer, .. }: &RenderState| {
             let output = context.run_ui(Default::default(), |ui| {
                 app.show(ui);
-                app.show_window(ui, SecondaryWindow::Printer(PrinterPort::Machine));
+                app.show_window(ui, SecondaryWindow::Printer);
             });
             let mut renderer = renderer.write();
             let mut textures = output.textures_delta;
@@ -3793,10 +3866,11 @@ mod tests {
         // The peripherals are connected in the settings, and their windows are shown from the menu.
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
-        (draft.peripherals.has_printer, draft.peripherals.has_cassette) = (true, true);
+        draft.peripherals.printer_port = Some(PrinterPort::Machine);
+        draft.peripherals.has_cassette = true;
         window.run_steps(5);
         click(&mut window, "OK");
-        assert!(window.state_mut().emulator.has_printer(PrinterPort::Machine));
+        assert!(window.state_mut().emulator.printer().is_some());
         assert!(window.state().emulator.peripherals.has_cassette);
 
         // The printer shows its paper.
@@ -3806,26 +3880,17 @@ mod tests {
         window.get_by_label("Tear off");
         // The SEL switch deselects the printer, which is selected once connected, and LF then feeds the paper.
         click(&mut window, "SEL");
-        assert_eq!(
-            Some(false),
-            window
-                .state_mut()
-                .emulator
-                .machine
-                .as_mut()
-                .unwrap()
-                .is_printer_selected(PrinterPort::Machine)
-        );
+        assert!(!window.state_mut().emulator.printer().unwrap().is_selected());
         click(&mut window, "LF");
         click(&mut window, "TOF");
         // What it has printed is drawn on the paper, until the paper is torn off.
         let strike = hacchi::printer::Strike { x: 0, y: 0, pins: 0xFF };
         let output = hacchi::printer::Output { strikes: vec![(0, strike)], ..Default::default() };
-        window.state_mut().printouts[PrinterPort::Machine as usize].paper.extend(output);
+        window.state_mut().printout.paper.extend(output);
         window.run_steps(5);
         click(&mut window, "Tear off");
-        assert!(window.state().printouts[PrinterPort::Machine as usize].paper.is_empty());
-        window.state_mut().close_window(SecondaryWindow::Printer(PrinterPort::Machine));
+        assert!(window.state().printout.paper.is_empty());
+        window.state_mut().close_window(SecondaryWindow::Printer);
         window.run_steps(5);
 
         // The cassette recorder has its buttons. New tapes are made in the library.
@@ -4118,18 +4183,16 @@ mod tests {
         assert!(unit.drive(0).unwrap().disk().is_none());
         assert_eq!(2, window.query_all_by_label("No disk").count());
 
-        // A PC-8032-2W adds two drives, which the window shows, and a printer can be connected to the unit.
+        // A PC-8032-2W adds two drives, which the window shows.
         window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
         let draft = window.state_mut().settings_draft.as_mut().unwrap();
         draft.peripherals.has_disk_unit_expansion = true;
-        draft.peripherals.has_disk_unit_printer = true;
         window.run_steps(5);
         click(&mut window, "OK");
         window.run_steps(5);
         assert_eq!(4, window.query_all_by_label("No disk").count());
         // The lamp of each drive is in the menu bar and beside its disk.
         assert_eq!(2, window.query_all_by_label("Lamp of drive 4").count());
-        assert!(window.state_mut().emulator.has_printer(PrinterPort::DiskUnit));
     }
 
     /// Files are imported into the library, and inserted if they are dropped on the main window. If the library has
