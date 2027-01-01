@@ -925,3 +925,36 @@ fn start_cp_m(configuration: impl Into<pc8001::Model>) {
     let screen = read_screen_80(&machine);
     assert!(screen.contains("STAT     COM"), "unexpected screen:\n{screen}");
 }
+
+/// CLOAD the remote control, select a frame, then play, pause and stop.
+#[test]
+#[ignore = "requires N80_BASIC_ROM"]
+fn ld7000() {
+    let mut machine =
+        boot_with_configuration(&[0; CHARACTER_ROM_SIZE], Mk2Configuration::default());
+    let tape = Tape::from_t88(include_bytes!("../../demos/ld7000.t88")).unwrap();
+    let mut recorder = Recorder::new(tape);
+    recorder.set_mode(Mode::Play);
+    type_text(&mut machine, "cload \"LD7000\"");
+    run_tape(&mut machine, &mut recorder);
+    run_frames(&mut machine, 30);
+    machine.set_laserdisc(Some(hacchi::laserdisc::Side { frames: 300, checksum: 0 }));
+    type_text(&mut machine, "run\n");
+    run_frames(&mut machine, 200);
+    assert!(read_screen(&machine).contains("PIONEER LD-7000"));
+    let mut send = |keys, frames| {
+        type_text(&mut machine, keys);
+        run_frames(&mut machine, frames);
+        let now = machine.elapsed_cycles();
+        let player = machine.laserdisc().unwrap();
+        (player.frame(now), player.playing(now))
+    };
+    send("f", 30);
+    assert_eq!(send("121\n", 175), (Some(121), false));
+    let (frame, playing) = send("p", 60);
+    assert!(playing && frame.unwrap() > 121);
+    let (paused, playing) = send("h", 45);
+    assert!(!playing && paused >= frame);
+    assert_eq!(send("", 30), (paused, false));
+    assert_eq!(send("s", 45), (None, false));
+}
