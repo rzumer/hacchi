@@ -450,7 +450,7 @@ impl Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keycaps::{load_badge_fonts, Keycaps};
+    use crate::keycaps::{load_badge_fonts, Bindings, Keycaps};
     use egui::vec2;
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
@@ -694,8 +694,9 @@ mod tests {
         let builder = Harness::builder().with_context_setup(load_badge_fonts);
         let mut window = builder.with_size(vec2(800.0, 400.0)).build_ui_state(
             |ui, (keycaps, host, keyboard): &mut (Keycaps, InputHandler, Keyboard)| {
-                keycaps.show_bindings(ui, host, keyboard, None);
-                keycaps.show(ui, keyboard, true);
+                let mut bindings = Bindings::Keyboard(keyboard);
+                keycaps.show_bindings(ui, host, &mut bindings);
+                keycaps.show(ui, bindings, true);
             },
             (Keycaps::new(), InputHandler::default(), Keyboard::default()),
         );

@@ -368,19 +368,45 @@ struct PendingBinding {
     current: String,
 }
 
-/// Binds a key or a button of the host to a key of the machine, or to none.
-fn bind(
-    keyboard: &mut Keyboard,
-    controllers: Option<&mut Controllers>,
-    input: Input,
-    binding: Option<Binding>,
-) {
-    match input {
-        Input::Key(key) => keyboard.bind(key, binding),
-        Input::Button(button) => {
-            if let Some(controllers) = controllers {
+/// What the keys of a keyboard are bound to: the keys of the host, or the buttons of its controllers.
+pub enum Bindings<'a> {
+    Keyboard(&'a mut Keyboard),
+    Controllers(&'a mut Controllers),
+}
+
+impl Bindings<'_> {
+    /// Returns the key of the machine that a key or a button of the host is bound to, if any.
+    fn position(&self, input: Input) -> Option<Position> {
+        match (self, input) {
+            (Self::Keyboard(keyboard), Input::Key(key)) => Some(keyboard.position(key)?.0),
+            (Self::Controllers(controllers), Input::Button(button)) => controllers.position(button),
+            _ => None,
+        }
+    }
+
+    /// Returns the keys or the buttons that are bound to a key of the machine, and whether each one inverts SHIFT.
+    fn inputs(&self, position: Position) -> Vec<(Input, bool)> {
+        match self {
+            Self::Keyboard(keyboard) => {
+                let keys = keyboard.host_keys(position).into_iter();
+                keys.map(|(key, is_shifted)| (Input::Key(key), is_shifted)).collect()
+            }
+            Self::Controllers(controllers) => {
+                let buttons = controllers.buttons(position).into_iter();
+                buttons.map(|button| (Input::Button(button), false)).collect()
+            }
+        }
+    }
+
+    /// Binds a key or a button of the host to a key of the machine, or to none. Keyboards ignore buttons, and
+    /// controllers ignore keys.
+    fn bind(&mut self, input: Input, binding: Option<Binding>) {
+        match (self, input) {
+            (Self::Keyboard(keyboard), Input::Key(key)) => keyboard.bind(key, binding),
+            (Self::Controllers(controllers), Input::Button(button)) => {
                 controllers.bindings.insert(button, binding.map(|(position, _)| position));
             }
+            _ => {}
         }
     }
 }
@@ -459,9 +485,8 @@ impl Keycaps {
     }
 
     /// Draws the keyboard in the available space, and handles clicks on its keys. Keys that the host holds down are
-    /// highlighted. While the layout is edited, a click selects a key instead, and the next key of the host that is
-    /// pressed is bound to it.
-    pub fn show(&mut self, ui: &mut Ui, keyboard: &mut Keyboard, is_editing: bool) {
+    /// highlighted, or all those that controllers can press. While bindings are edited, a click selects a key instead.
+    pub fn show(&mut self, ui: &mut Ui, mut bindings: Bindings, is_editing: bool) {
         let area = ui.available_rect_before_wrap();
         let (case, light_key, dark_key) = match self.layout.model {
             Model::Pc8001 => (CASE, LIGHT_KEY, DARK_KEY),
@@ -479,8 +504,18 @@ impl Keycaps {
         ui.painter().rect_filled(area, CornerRadius::ZERO, case);
 
         let origin = pos2(area.center().x - unit * size.x / 2.0, area.top());
-        let host_keys = keyboard.positions();
-        let is_graph = self.latched.contains(&Matrix::GRAPH) || host_keys.contains(&Matrix::GRAPH);
+        let (highlighted, is_graph) = match &bindings {
+            Bindings::Keyboard(keyboard) => {
+                let pressed = keyboard.positions();
+                let graph = &Matrix::GRAPH;
+                let is_graph = self.latched.contains(graph) || pressed.contains(graph);
+                (pressed, is_graph)
+            }
+            Bindings::Controllers(controllers) => {
+                let keys = self.layout.keys.iter().map(|key| key.position);
+                (keys.filter(|position| controllers.has_binding(*position)).collect(), false)
+            }
+        };
         match self.layout.model {
             Model::Pc8001 => draw_badge(ui, origin, unit, self.is_powered),
             Model::Pc8001Mk2 => draw_mk2_badge(ui, origin, unit, self.is_powered),
@@ -534,17 +569,18 @@ impl Keycaps {
                 let side = Rect::from_min_max(top.min, pos2(rect.left(), top.bottom()));
                 response = response.union(ui.interact(side, id.with("overhang"), sense));
             }
-            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, key.name()));
 
             if is_editing {
                 if response.clicked() {
                     self.selected = (self.selected != Some(key.position)).then_some(key.position);
                     self.pending = None;
                 }
-            } else if key.position == Matrix::KANA {
-                keyboard.is_kana_locked ^= response.clicked();
-            } else if key.position == CAPS {
-                keyboard.is_caps_locked ^= response.clicked();
+            } else if [Matrix::KANA, CAPS].contains(&key.position) {
+                if let Bindings::Keyboard(keyboard) = &mut bindings {
+                    let is_kana = key.position == Matrix::KANA;
+                    keyboard.is_kana_locked ^= is_kana && response.clicked();
+                    keyboard.is_caps_locked ^= !is_kana && response.clicked();
+                }
             } else if MODIFIERS.contains(&key.position) {
                 if response.clicked() {
                     match self.latched.iter().position(|latched| *latched == key.position) {
@@ -561,7 +597,9 @@ impl Keycaps {
 
             let is_pressed = held == Some(key.position)
                 || self.latched.contains(&key.position)
-                || host_keys.contains(&key.position);
+                || highlighted.contains(&key.position);
+            response
+                .widget_info(|| WidgetInfo::selected(Role::Button, true, is_pressed, key.name()));
             let is_dark = key.is_dark;
             let color = match (self.selected == Some(key.position), is_pressed, is_dark) {
                 (true, ..) => SELECTED_KEY,
@@ -589,15 +627,9 @@ impl Keycaps {
         self.held = held;
     }
 
-    /// Shows the keys and the buttons of the host that stand for the selected key, each with a button to remove it, and
+    /// Shows the keys or the buttons of the host that stand for the selected key, each with a button to remove it, and
     /// binds the next one that is pressed to it. One that stands for another key is only bound once the user agrees.
-    pub fn show_bindings(
-        &mut self,
-        ui: &mut Ui,
-        host: &mut InputHandler,
-        keyboard: &mut Keyboard,
-        mut controllers: Option<&mut Controllers>,
-    ) {
+    pub fn show_bindings(&mut self, ui: &mut Ui, host: &mut InputHandler, bindings: &mut Bindings) {
         let name =
             |position| self.layout.keys.iter().find(|key| key.position == position).map(Key::name);
         // The keys that are typed in the other windows are for them.
@@ -619,7 +651,7 @@ impl Keycaps {
                 is_refused = ui.button("No").clicked();
             });
             if is_accepted {
-                bind(keyboard, controllers, *input, binding);
+                bindings.bind(*input, binding);
             }
             if is_accepted || is_refused {
                 self.pending = None;
@@ -627,45 +659,40 @@ impl Keycaps {
             return;
         }
 
-        // A button closes a single contact, so it cannot press SHIFT along with the key.
-        let can_bind_buttons = controllers.is_some() && !self.is_binding_with_shift;
-        let can_bind = |input: &Input| can_bind_buttons || matches!(input, Input::Key(_));
-        if let Some(input) = host.take_captured().filter(can_bind) {
-            let current = match input {
-                Input::Key(key) => keyboard.position(key).map(|(position, _)| position),
-                Input::Button(button) => controllers.as_ref().and_then(|c| c.position(button)),
-            };
-            match current.filter(|other| *other != position) {
+        let has_controllers = matches!(bindings, Bindings::Controllers(_));
+        if let Some(input) = host.take_captured() {
+            match bindings.position(input).filter(|other| *other != position) {
                 Some(other) => {
                     let current = name(other).unwrap_or_default();
                     self.pending = Some(PendingBinding { input, current });
                 }
-                None => bind(keyboard, controllers.as_deref_mut(), input, binding),
+                None => bindings.bind(input, binding),
             }
         }
 
         ui.horizontal_wrapped(|ui| {
             ui.strong(name(position).unwrap_or_default());
-            let keys = keyboard.host_keys(position).into_iter();
-            let keys = keys.map(|(key, is_shifted)| (Input::Key(key), is_shifted));
-            let buttons = controllers.as_ref().map(|c| c.buttons(position)).unwrap_or_default();
-            let buttons = buttons.into_iter().map(|button| (Input::Button(button), false));
-            for (input, is_shifted) in keys.chain(buttons) {
+            for (input, is_shifted) in bindings.inputs(position) {
                 let shift = if is_shifted { " (SHIFT inverted)" } else { "" };
                 if ui.button(format!("{input}{shift}  \u{d7}")).clicked() {
-                    bind(keyboard, controllers.as_deref_mut(), input, None);
+                    bindings.bind(input, None);
+                }
+            }
+            if let Bindings::Controllers(controllers) = bindings {
+                if let Some(diagonal) = controllers.diagonal(position) {
+                    ui.label(diagonal);
                 }
             }
         });
-        ui.horizontal(|ui| {
-            // The checkbox would move if it came after the text, which depends on it.
-            ui.checkbox(&mut self.is_binding_with_shift, "Invert SHIFT state");
-            ui.label(if can_bind_buttons {
-                "Press a key or a controller button to bind it."
-            } else {
-                "Press a key to bind it."
+        if has_controllers {
+            ui.label("Press a controller button to bind it.");
+        } else {
+            ui.horizontal(|ui| {
+                // The checkbox would move if it came after the text.
+                ui.checkbox(&mut self.is_binding_with_shift, "Invert SHIFT state");
+                ui.label("Press a key to bind it.");
             });
-        });
+        }
     }
 
     /// Returns a picture of all the characters, in which each dot has the given number of pixels. Every character
@@ -1087,7 +1114,9 @@ mod tests {
         const A: Position = (2, 1);
         let builder = Harness::builder().with_context_setup(load_badge_fonts);
         let mut window = builder.with_size(40.0 * SIZE).build_ui_state(
-            |ui, (keycaps, keyboard): &mut (Keycaps, _)| keycaps.show(ui, keyboard, false),
+            |ui, (keycaps, keyboard): &mut (Keycaps, _)| {
+                keycaps.show(ui, Bindings::Keyboard(keyboard), false);
+            },
             (Keycaps::new(), Keyboard::default()),
         );
         let pressed =
