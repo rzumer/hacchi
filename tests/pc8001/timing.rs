@@ -51,13 +51,17 @@ fn wait_states_in_ram() {
 }
 
 /// The frame rate is set by the CRT controller, with 112 characters of 8 dots per line, and 256 lines per frame in the
-/// format with 25 rows. Every byte that it displays takes 6 clock cycles away from the CPU.
-#[test]
-fn display() {
+/// format with 25 rows. Every byte that it displays takes 6 clock cycles away from the CPU, also in burst mode, where all
+/// the bytes of a row are transferred at once.
+#[test_case(FORMAT_25_ROWS[0]; "character mode")]
+#[test_case(FORMAT_25_ROWS[0] & 0x7F; "burst mode")]
+fn display(mode: u8) {
     const FRAMES: u64 = 50;
     const BYTES_PER_FRAME: u64 = 25 * (80 + 2 * 20);
 
-    let mut program = display_program(FORMAT_25_ROWS);
+    let mut format = FORMAT_25_ROWS;
+    format[0] = mode;
+    let mut program = display_program(format);
     program.push(HALT);
     let mut machine = machine(&program);
     run_until_halt(&mut machine);
