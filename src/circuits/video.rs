@@ -15,6 +15,7 @@
 use crate::crtc;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
+use std::ops::Range;
 
 /// The size of the character generator ROM (IC72), which holds 256 characters of 8 lines of 8 dots.
 pub const CHARACTER_ROM_SIZE: usize = 0x800;
@@ -52,6 +53,88 @@ pub fn double_bits(bits: u8) -> u16 {
     let bits = (bits | bits << 2) & 0x3333;
     let bits = (bits | bits << 1) & 0x5555;
     bits * 3
+}
+
+/// Returns the 8 dots of a line of a semigraphic character. Each half of its code is a column of 4 blocks from top to
+/// bottom, starting from the left (IC73).
+pub fn semigraphic(code: u8, line: u8) -> u8 {
+    let block = |column: u8| code >> (4 * column + line / 2) & 1;
+    (0xF0 * block(0)) | (0x0F * block(1))
+}
+
+/// The shift register that outputs the dots of the characters (IC89).
+#[derive(Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Shifter {
+    /// Its contents, with its output in bit 8. Its first shift comes immediately after it is loaded, so that the first
+    /// dot appears on the same edge.
+    bits: u16,
+}
+
+impl Shifter {
+    /// Loads the 8 dots of a character, with the leftmost one in the upper bit.
+    pub fn load(&mut self, dots: u8) {
+        self.bits = dots.into();
+    }
+
+    /// Returns the dots that it outputs between two positions from the last edge of the character clock, with one in
+    /// each byte from the lowest. The bytes that follow those of the dots are meaningless.
+    pub fn output(&mut self, positions: Range<u8>, has_80_columns: bool) -> u64 {
+        let Range { start, end } = positions;
+        let (dots, shifts) = if has_80_columns {
+            (self.bits, end - start)
+        } else {
+            // Wide dots only shift the register on odd positions, so they last for two of them.
+            let dots = double_bits((self.bits >> 1) as u8) << (1 + (start & 1));
+            (dots >> 8, end / 2 - start / 2)
+        };
+        self.bits <<= shifts;
+        spread_bits(dots as u8)
+    }
+}
+
+/// The counters that time the synchronization signals within the retraces.
+#[derive(Default)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
+pub struct Retrace {
+    /// The number of character clocks since the beginning of the horizontal retrace (IC66).
+    characters: u8,
+    /// The number of lines since the beginning of the vertical retrace (IC60).
+    pub lines: u8,
+    /// The horizontal synchronization signal, which lasts for 8 characters from the 10th one of the retrace (IC59).
+    pub hsync: bool,
+}
+
+impl Retrace {
+    /// Counts a character of the horizontal retrace, and returns whether HSYNC ends there.
+    pub fn count_character(&mut self) -> bool {
+        self.set_characters(self.characters.wrapping_add(1));
+        let is_ending = self.hsync && self.characters & 0b0001_0010 == 0b0001_0010;
+        self.hsync &= !is_ending;
+        is_ending
+    }
+
+    /// Updates the counters when the latches are about to take new outputs of the CRT controller.
+    pub fn load(&mut self, latches: &Latches, crtc: &crtc::Outputs) {
+        if !crtc.vrtc {
+            self.lines = 0;
+        } else if latches.vrtc && latches.hrtc && !crtc.hrtc {
+            self.lines = self.lines.wrapping_add(1);
+        }
+        if !crtc.hrtc {
+            self.set_characters(0);
+        }
+    }
+
+    /// Updates the counter of characters, which starts HSYNC at the 10th one.
+    ///
+    /// The signal is a flip-flop, whose clock is the end of a condition on the outputs of the counter. Therefore, it
+    /// also starts if the counter is cleared at the 8th or 9th character.
+    fn set_characters(&mut self, count: u8) {
+        let is_preceding_hsync = |count: u8| count & 0b0001_1010 == 0b0000_1000;
+        self.hsync |= is_preceding_hsync(self.characters) && !is_preceding_hsync(count);
+        self.characters = count;
+    }
 }
 
 /// The next dots of the text, with a byte for each one from the lowest.
@@ -95,15 +178,29 @@ pub struct Settings {
 /// The outputs of the CRT controller that are held for the duration of a character (IC48 and IC55).
 #[derive(Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-struct Latches {
+pub struct Latches {
     /// The color attributes, in the order that [`Monitor`] expects.
-    color: u8,
-    vsp: bool,
-    sl12: bool,
-    rvv: bool,
-    csr: bool,
-    hrtc: bool,
-    vrtc: bool,
+    pub color: u8,
+    pub vsp: bool,
+    pub sl12: bool,
+    pub rvv: bool,
+    pub csr: bool,
+    pub hrtc: bool,
+    pub vrtc: bool,
+}
+
+impl From<&crtc::Outputs> for Latches {
+    fn from(crtc: &crtc::Outputs) -> Self {
+        Self {
+            color: crtc.lc >> 1,
+            vsp: crtc.vsp,
+            sl12: crtc.sl12,
+            rvv: crtc.rvv,
+            csr: crtc.csr,
+            hrtc: crtc.hrtc,
+            vrtc: crtc.vrtc,
+        }
+    }
 }
 
 /// The video circuits, including the clock of the CRT controller.
@@ -133,19 +230,13 @@ pub struct Video {
 
     /// The line displayed within the row (IC71).
     line: u8,
-    /// The shift register (IC89), with its output in bit 8. Its first shift comes immediately after it is loaded, so
-    /// that the first dot appears on the same edge.
-    shifter: u16,
+    shifter: Shifter,
     latches: Latches,
 
-    /// The number of character clocks since the beginning of the horizontal retrace (IC66).
-    retrace_characters: u8,
-    /// Whether the latches already held HRTC on the last edge of the character clock, which lets this counter run.
+    retrace: Retrace,
+    /// Whether the latches already held HRTC on the last edge of the character clock, which lets the counter of
+    /// characters run.
     is_retrace_counted: bool,
-    /// The number of lines since the beginning of the vertical retrace (IC60).
-    retrace_lines: u8,
-    /// The horizontal synchronization signal (IC59).
-    hsync: bool,
 }
 
 impl Video {
@@ -161,12 +252,10 @@ impl Video {
             is_synchronized: false,
             missed_dots: 0,
             line: 0,
-            shifter: 0,
+            shifter: Shifter::default(),
             latches: Latches::default(),
-            retrace_characters: 0,
+            retrace: Retrace::default(),
             is_retrace_counted: false,
-            retrace_lines: 0,
-            hsync: false,
         }
     }
 
@@ -210,7 +299,7 @@ impl Video {
         self.missed_dots -= missed_dots;
         for _ in 0..missed_dots {
             let color = if self.is_text(false) { self.text_color() } else { 0 };
-            monitor.display(&[color], self.hsync, self.vsync());
+            monitor.display(&[color], self.retrace.hsync, self.vsync());
         }
 
         self.elapsed_dots += dots - missed_dots;
@@ -234,9 +323,7 @@ impl Video {
     /// Displays dots from the shift register up to the given position from the last edge of the character clock, in
     /// front of the graphics.
     fn display_dots(&mut self, end: u8, graphics: Option<&impl Mixer>, monitor: &mut Monitor) {
-        let (dots, shifts) = self.next_dots(end);
-        self.shifter <<= shifts;
-
+        let dots = self.shifter.output(self.displayed_dots..end, self.settings.has_80_columns);
         let (off, on) = (u64::from(self.is_text(false)), u64::from(self.is_text(true)));
         let text = Text {
             dots: (off * FIRST_BITS) ^ (dots * (off ^ on)),
@@ -248,22 +335,8 @@ impl Video {
             None => text.colors(),
         };
         let count = usize::from(end - self.displayed_dots);
-        monitor.display(&colors.to_le_bytes()[..count], self.hsync, self.vsync());
+        monitor.display(&colors.to_le_bytes()[..count], self.retrace.hsync, self.vsync());
         self.displayed_dots = end;
-    }
-
-    /// Returns the dots that the shift register outputs up to the given position, with one in each byte from the
-    /// lowest, and the number of times that it shifts. The bytes that follow those of the dots are meaningless.
-    fn next_dots(&self, end: u8) -> (u64, u8) {
-        let start = self.displayed_dots;
-        let (bits, shifts) = if self.settings.has_80_columns {
-            (self.shifter, end - start)
-        } else {
-            // Wide dots only shift the register on odd positions, so they last for two of them.
-            let bits = double_bits((self.shifter >> 1) as u8) << (1 + (start & 1));
-            (bits >> 8, end / 2 - start / 2)
-        };
-        (spread_bits(bits as u8), shifts)
     }
 
     /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
@@ -298,48 +371,29 @@ impl Video {
     /// Returns the vertical synchronization signal, which lasts for 8 lines from the end of the 16th horizontal retrace
     /// of the vertical one (IC60).
     fn vsync(&self) -> bool {
-        self.retrace_lines & 0b0011_1000 == 0b0001_0000
+        self.retrace.lines & 0b0011_1000 == 0b0001_0000
     }
 
     /// Begins to display the character that the CRT controller outputs, with its attributes.
     fn load(&mut self, crtc: &crtc::Outputs, pcg: Option<&Pcg8100>) {
         // LC0 takes the place of GPA in the color mode (IC63).
         let is_semigraphic = if self.settings.has_color { crtc.lc & 1 != 0 } else { crtc.gpa };
-        self.shifter = if self.line >= 8 {
+        self.shifter.load(if self.line >= 8 {
             // The shift register is held in reset past the 8th line.
             0
         } else if is_semigraphic {
-            // Each half of the character code is a column of 4 blocks from top to bottom, starting from the left
-            // (IC73).
-            let block = |column: u8| crtc.cc >> (4 * column + self.line / 2) & 1;
-            u16::from((0xF0 * block(0)) | (0x0F * block(1)))
+            semigraphic(crtc.cc, self.line)
         } else {
             let address = usize::from(crtc.cc) << 3 | usize::from(self.line);
             let characters = &self.characters[usize::from(self.has_hiragana)];
             match pcg {
-                Some(pcg) => pcg.read_character(address, characters).into(),
-                None => characters[address].into(),
+                Some(pcg) => pcg.read_character(address, characters),
+                None => characters[address],
             }
-        };
+        });
 
-        if !crtc.vrtc {
-            self.retrace_lines = 0;
-        } else if self.latches.vrtc && self.latches.hrtc && !crtc.hrtc {
-            self.retrace_lines = self.retrace_lines.wrapping_add(1);
-        }
-
-        self.latches = Latches {
-            color: crtc.lc >> 1,
-            vsp: crtc.vsp,
-            sl12: crtc.sl12,
-            rvv: crtc.rvv,
-            csr: crtc.csr,
-            hrtc: crtc.hrtc,
-            vrtc: crtc.vrtc,
-        };
-        if !crtc.hrtc {
-            self.set_retrace_characters(0);
-        }
+        self.retrace.load(&self.latches, crtc);
+        self.latches = crtc.into();
     }
 
     /// Counts the characters of the horizontal retrace, on an edge of the character clock.
@@ -355,25 +409,11 @@ impl Video {
     /// PC-8001 that goes from 40 to 80 columns (<https://www.youtube.com/watch?v=ZG2A62JtmwA>, 1:48 to 3:42) shows the
     /// first column at the same place within about a dot, which rules this out for that machine.
     fn count_retrace_character(&mut self, crtc: &crtc::Outputs) {
-        if self.latches.hrtc && self.is_retrace_counted {
-            self.set_retrace_characters(self.retrace_characters.wrapping_add(1));
-        }
-        // HSYNC ends at the 18th character. The line counter is also latched at that point, since it shares the pins of
-        // color attributes, which take its place outside of the horizontal retrace.
-        if self.hsync && self.retrace_characters & 0b0001_0010 == 0b0001_0010 {
-            self.hsync = false;
+        // The line counter is latched at the end of HSYNC, since it shares the pins of color attributes, which take its
+        // place outside of the horizontal retrace.
+        if self.latches.hrtc && self.is_retrace_counted && self.retrace.count_character() {
             self.line = crtc.lc;
         }
-    }
-
-    /// Updates the counter of characters, which starts HSYNC at the 10th one.
-    ///
-    /// The signal is a flip-flop, whose clock is the end of a condition on the outputs of the counter. Therefore, it
-    /// also starts if the counter is cleared at the 8th or 9th character.
-    fn set_retrace_characters(&mut self, count: u8) {
-        let is_preceding_hsync = |count: u8| count & 0b0001_1010 == 0b0000_1000;
-        self.hsync |= is_preceding_hsync(self.retrace_characters) && !is_preceding_hsync(count);
-        self.retrace_characters = count;
     }
 
     /// Resets the counter of dots at the second character of the horizontal retrace.
@@ -404,13 +444,9 @@ mod tests {
     /// before each narrow dot, and before those in odd positions with wide ones.
     #[test_case::test_case(true; "80 columns")]
     #[test_case::test_case(false; "40 columns")]
-    fn next_dots(has_80_columns: bool) {
+    fn shifter_output(has_80_columns: bool) {
         for shifter in 0..0x200u16 {
             for (start, end) in (0..8).flat_map(|start| (start..=8).map(move |end| (start, end))) {
-                let mut video = Video::new(&[0; CHARACTER_ROM_SIZE]);
-                video.settings.has_80_columns = has_80_columns;
-                (video.shifter, video.displayed_dots) = (shifter, start);
-
                 let mut expected_shifter = shifter;
                 let expected: Vec<u8> = (start..end)
                     .map(|position| {
@@ -419,10 +455,10 @@ mod tests {
                     })
                     .collect();
 
-                let (dots, shifts) = video.next_dots(end);
-                let dots = &dots.to_le_bytes()[..expected.len()];
-                assert_eq!(expected, dots, "{shifter:03X}, {start} to {end}");
-                assert_eq!(expected_shifter, shifter << shifts, "{shifter:03X}, {start} to {end}");
+                let mut actual = Shifter { bits: shifter };
+                let dots = actual.output(start..end, has_80_columns).to_le_bytes();
+                assert_eq!(expected, dots[..expected.len()], "{shifter:03X}, {start} to {end}");
+                assert_eq!(expected_shifter, actual.bits, "{shifter:03X}, {start} to {end}");
             }
         }
     }
