@@ -897,25 +897,27 @@ impl App {
                     }
                 });
                 let has_sound = self.emulator.audio.is_some() && !self.emulator.is_muted;
-                let has_printer_sound = has_sound && self.emulator.printer().is_some();
-                let has_drives = self.emulator.disk_unit().is_some();
-                let has_drive_sound =
-                    has_sound && has_drives && self.emulator.drive_sounds.is_some();
-                let has_tape_sound = has_sound && self.emulator.peripherals.has_cassette;
+                let has_printer = self.emulator.printer().is_some();
+                let has_drives =
+                    self.emulator.disk_unit().is_some() && self.emulator.drive_sounds.is_some();
+                let has_recorder = self.emulator.peripherals.has_cassette;
                 let configuration = self.emulator.configuration();
-                let has_pcg_sound = has_sound && configuration.pcg().is_some();
+                let has_pcg = configuration.pcg().is_some();
                 let is_sound_board = |card: &Mk2Card| matches!(card, Mk2Card::SoundBoard(_));
-                let has_board_sound =
-                    has_sound && configuration.cards().iter().flatten().any(is_sound_board);
+                let has_board = configuration.cards().iter().flatten().any(is_sound_board);
                 let sounds = [
-                    ("Printer sound", has_printer_sound, &mut self.emulator.printer_volume),
-                    ("Drive sound", has_drive_sound, &mut self.emulator.drive_volume),
-                    ("Tape sound", has_tape_sound, &mut self.emulator.tape_volume),
-                    ("PCG sound", has_pcg_sound, &mut self.emulator.pcg_volume),
-                    ("Sound board", has_board_sound, &mut self.emulator.sound_board_volume),
+                    ("Printer sound", true, has_printer, &mut self.emulator.printer_volume),
+                    ("Drive sound", true, has_drives, &mut self.emulator.drive_volume),
+                    ("Tape sound", true, has_recorder, &mut self.emulator.tape_volume),
+                    ("PCG sound", false, has_pcg, &mut self.emulator.pcg_volume),
+                    ("Sound board", false, has_board, &mut self.emulator.sound_board_volume),
                 ];
-                for (name, is_enabled, volume) in sounds {
-                    ui.add_enabled_ui(is_enabled, |ui| {
+                // Less common devices are only listed once they are connected.
+                for (name, is_common, is_connected, volume) in sounds {
+                    if !is_common && !is_connected {
+                        continue;
+                    }
+                    ui.add_enabled_ui(has_sound && is_connected, |ui| {
                         ui.menu_button(name, |ui| {
                             for (percentage, label) in
                                 [(0, "Off"), (25, "25%"), (50, "50%"), (100, "100%")]
@@ -964,18 +966,20 @@ impl App {
             });
 
             ui.menu_button("Peripherals", |ui| {
-                // The windows are listed in the order of the peripherals in the settings.
                 self.show_window_button(ui, "Show the printer…", SecondaryWindow::Printer);
-                self.show_window_button(ui, "Show the plotter…", SecondaryWindow::Plotter);
-                let pcg = self.emulator.configuration().pcg();
-                let has_pcg_switch = matches!(pcg, Some(hacchi::pcg::Model::Pcg8100(_)));
-                ui.add_enabled_ui(has_pcg_switch, |ui| {
-                    ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
-                });
                 let recorder = SecondaryWindow::CassetteRecorder;
                 self.show_window_button(ui, "Show the cassette recorder…", recorder);
                 self.show_window_button(ui, "Show the disk unit…", SecondaryWindow::DiskUnit);
                 self.show_window_button(ui, "Show the serial ports…", SecondaryWindow::SerialPorts);
+                // Less common devices are only listed once they are connected. They come last, so that the others do
+                // not move.
+                if self.emulator.plotter().is_some() {
+                    self.show_window_button(ui, "Show the plotter…", SecondaryWindow::Plotter);
+                }
+                let pcg = self.emulator.configuration().pcg();
+                if matches!(pcg, Some(hacchi::pcg::Model::Pcg8100(_))) {
+                    ui.checkbox(&mut self.emulator.is_pcg_switch_on, "PCG-8100 switch");
+                }
             });
 
             ui.menu_button("Keyboard", |ui| {
@@ -3157,22 +3161,75 @@ mod tests {
     #[test]
     fn pcg() {
         let mut window = window(&[Kind::NBasic, Kind::Characters]);
-        for is_connected in [false, true] {
-            click(&mut window, "Peripherals");
-            click(&mut window, "PCG-8100 switch");
-            assert_eq!(is_connected, window.state().emulator.is_pcg_switch_on);
-            if is_connected {
-                break;
+        window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
+        window.run_steps(5);
+        window.get_by_label("PCG-8100").scroll_to_me();
+        window.run_steps(30);
+        click(&mut window, "PCG-8100");
+        click(&mut window, "1 voice");
+        click(&mut window, "OK");
+        assert_eq!(Some(Voices::One), window.state().emulator.settings_draft().pcg);
+        assert!(!window.state().emulator.is_pcg_switch_on);
+        click(&mut window, "Peripherals");
+        click(&mut window, "PCG-8100 switch");
+        assert!(window.state().emulator.is_pcg_switch_on);
+    }
+
+    /// Less common devices are only in the menus once they are connected, below the others.
+    #[test]
+    fn less_common_devices() {
+        /// Returns the devices of both menus, from top to bottom.
+        fn listed_devices(window: &mut Harness<App>) -> Vec<&'static str> {
+            let mut devices = Vec::new();
+            for (menu, labels) in [
+                ("Machine", ["Tape sound", "PCG sound", "Sound board"].as_slice()),
+                (
+                    "Peripherals",
+                    &["Show the plotter…", "PCG-8100 switch", "Show the serial ports…"],
+                ),
+            ] {
+                click(window, menu);
+                let top = |label: &&str| Some(window.query_by_label(label)?.rect().top());
+                let mut listed: Vec<_> =
+                    labels.iter().filter_map(|label| Some((top(label)?, *label))).collect();
+                listed.sort_by(|a, b| a.0.total_cmp(&b.0));
+                devices.extend(listed.into_iter().map(|(_, label)| label));
+                click(window, menu);
             }
-            window.state_mut().open_window(&Context::default(), SecondaryWindow::Settings);
-            window.run_steps(5);
-            window.get_by_label("PCG-8100").scroll_to_me();
-            window.run_steps(30);
-            click(&mut window, "PCG-8100");
-            click(&mut window, "1 voice");
-            click(&mut window, "OK");
-            assert_eq!(Some(Voices::One), window.state().emulator.settings_draft().pcg);
+            devices
         }
+
+        let mut window = window(&[Kind::NBasic, Kind::N80Basic, Kind::Characters]);
+        let mut draft = window.state().emulator.settings_draft();
+        draft.model = settings::Model::Pc8001;
+        window.state_mut().emulator.apply_settings(&draft);
+        window.run_steps(5);
+        assert_eq!(vec!["Tape sound", "Show the serial ports…"], listed_devices(&mut window));
+
+        draft.pcg = Some(Voices::One);
+        draft.peripherals.plotter_port = Some(PlotterPort::Printer);
+        window.state_mut().emulator.apply_settings(&draft);
+        window.run_steps(5);
+        assert_eq!(
+            vec![
+                "Tape sound",
+                "PCG sound",
+                "Show the serial ports…",
+                "Show the plotter…",
+                "PCG-8100 switch"
+            ],
+            listed_devices(&mut window)
+        );
+
+        // The PCG-8100 does not fit the PC-8001mkII, which has slots for sound boards.
+        draft.model = settings::Model::Pc8001Mk2;
+        draft.pc8001mk2.slots[0] = Mk2Slot::Pc8801_10;
+        window.state_mut().emulator.apply_settings(&draft);
+        window.run_steps(5);
+        assert_eq!(
+            vec!["Tape sound", "Sound board", "Show the serial ports…", "Show the plotter…"],
+            listed_devices(&mut window)
+        );
     }
 
     /// The Settings window only changes the machine once its settings are accepted.
