@@ -10,10 +10,11 @@
 //! The machine has the same main chips as the PC-8001, the interrupt controller of its expansion units, and circuits
 //! that are close to those of the PC-8001mkII. Those that both series share are in `circuits`.
 //!
-//! The following parts are not emulated yet: the graphics, the disk units, the cassette recorder, the printer, the
-//! serial connector, the slots and the kanji ROM.
+//! The following parts are not emulated yet: the disk units, the cassette recorder, the printer, the serial connector,
+//! the slots and the kanji ROM.
 
 mod board;
+mod graphics;
 mod keyboard;
 mod memory;
 mod video;

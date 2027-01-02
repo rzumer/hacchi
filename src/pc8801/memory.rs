@@ -23,7 +23,7 @@ const WINDOW: std::ops::Range<u16> = 0x8000..0x8400;
 /// The address of the graphics RAM.
 const GRAPHICS_RAM: u16 = 0xC000;
 /// The size of a plane of the graphics RAM.
-const PLANE_SIZE: usize = 0x4000;
+pub const PLANE_SIZE: usize = 0x4000;
 
 /// The memory, with the signals that select it.
 pub struct Memory {
@@ -33,7 +33,7 @@ pub struct Memory {
     /// The main RAM of 64 KB.
     ram: Vec<u8>,
     /// The planes of the graphics RAM: blue, red and green.
-    planes: [Vec<u8>; 3],
+    pub planes: [Box<[u8; PLANE_SIZE]>; 3],
 
     /// The ROM that is selected (RMODE, bit 2 of port 31).
     pub basic: Basic,
@@ -54,7 +54,7 @@ impl Memory {
             fourth_rom: Box::new(*roms.fourth_rom),
             n_basic: Box::new(*roms.n_basic),
             ram: vec![0; 0x1_0000],
-            planes: [(); 3].map(|()| vec![0; PLANE_SIZE]),
+            planes: [(); 3].map(|()| Box::new([0; PLANE_SIZE])),
             basic: Basic::N88,
             is_ram_selected: false,
             is_fourth_rom_selected: false,
@@ -81,6 +81,11 @@ impl Memory {
             && address & FOURTH_ROM == FOURTH_ROM
     }
 
+    /// Returns the plane of the graphics RAM that the CPU accesses at an address, if any.
+    pub fn plane_at(&self, address: u16) -> Option<usize> {
+        self.plane.filter(|_| address >= GRAPHICS_RAM)
+    }
+
     /// Returns the value that the CPU reads at an address.
     pub fn read(&self, address: u16) -> u8 {
         if usize::from(address) < BASIC_ROM_SIZE && !self.is_ram_selected {
@@ -93,22 +98,18 @@ impl Memory {
                 }
             };
         }
-        match self.plane {
-            Some(plane) if address >= GRAPHICS_RAM => {
-                self.planes[plane][usize::from(address - GRAPHICS_RAM)]
-            }
-            _ => self.ram[self.ram_address(address)],
+        match self.plane_at(address) {
+            Some(plane) => self.planes[plane][usize::from(address - GRAPHICS_RAM)],
+            None => self.ram[self.ram_address(address)],
         }
     }
 
     /// Writes a value from the CPU at an address. The RAM takes the writes below 8000 even while a ROM is selected, and
     /// the selected plane takes those from C000 on.
     pub fn write(&mut self, address: u16, value: u8) {
-        match self.plane {
-            Some(plane) if address >= GRAPHICS_RAM => {
-                self.planes[plane][usize::from(address - GRAPHICS_RAM)] = value;
-            }
-            _ => {
+        match self.plane_at(address) {
+            Some(plane) => self.planes[plane][usize::from(address - GRAPHICS_RAM)] = value,
+            None => {
                 let address = self.ram_address(address);
                 self.ram[address] = value;
             }

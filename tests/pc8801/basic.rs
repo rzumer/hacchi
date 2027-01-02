@@ -1,6 +1,7 @@
 //! Tests that run BASIC. The paths to images of the ROMs of the first PC-8801 must be set in environment variables:
 //! N88-BASIC in `N88_BASIC_ROM`, the 4th ROM in `N88_FOURTH_ROM`, and its version of N-BASIC in `PC8801_N_BASIC_ROM`.
 
+use super::display::{dots, LEFT, TOP_15_KHZ, TOP_24_KHZ};
 use super::programs::key;
 use super::*;
 use hacchi::calendar::Time;
@@ -79,6 +80,33 @@ fn start(basic: Basic, scan_rate: ScanRate) {
     let screen = read_screen(&machine, text_address);
     assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
     assert!(screen.contains("12:34:0"), "unexpected screen:\n{screen}");
+}
+
+/// A box that BASIC draws around the screen covers its first and last lines and columns, in the color mode or with 400
+/// lines. At 24 kHz, 200 lines only take every other line of the picture.
+#[test_case(ScanRate::Khz15, 0, 200)]
+#[test_case(ScanRate::Khz24, 0, 200)]
+#[test_case(ScanRate::Khz24, 2, 400)]
+#[ignore]
+fn graphics(scan_rate: ScanRate, mode: u8, height: usize) {
+    let mut machine = boot(Configuration { scan_rate, ..Default::default() });
+    let last_line = height - 1;
+    // Port 53 hides the text, along with the cursor and the labels of the function keys.
+    let commands = format!("width 80,25:screen {mode}:line(0,0)-(639,{last_line}),7,b:out 83,1");
+    type_text(&mut machine, &format!("\n{commands}\n"));
+    (0..120).for_each(|_| machine.run_frame());
+
+    let (top, line_height) = match scan_rate {
+        ScanRate::Khz15 => (TOP_15_KHZ, 1),
+        ScanRate::Khz24 => (TOP_24_KHZ, 400 / height),
+    };
+    let left = LEFT + if mode == 0 { 2 } else { 1 };
+    let line = |line| dots(&machine, left, top + line * line_height, 640);
+    assert_eq!("7".repeat(640), line(0));
+    assert_eq!("7".repeat(640), line(last_line));
+    for index in 1..last_line {
+        assert_eq!(format!("7{}7", ".".repeat(638)), line(index), "line {index}");
+    }
 }
 
 /// Four benchmarks take the given numbers of seconds on a real PC-8801 (笠作貴弥, HERO-09の製作, I/O, October 1982,

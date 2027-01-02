@@ -1,5 +1,6 @@
 //! The circuits that connect the CPU to memory and peripherals (K88 pp. 236-251, 259, 260 and 266).
 
+use super::graphics;
 use super::keyboard::Keyboard;
 use super::memory::Memory;
 use super::video::{Settings, Video};
@@ -44,6 +45,8 @@ enum Port {
     Colors,
     /// 53: the parts of the picture that are hidden, for writes.
     Layers,
+    /// 54-5B: the colors of the palette, for writes.
+    Palette,
     /// 5C-5F: the planes of the graphics RAM, then the main RAM, which writing any value selects. Reads give the plane.
     Plane,
     /// 60-6F: the DMA controller.
@@ -56,8 +59,7 @@ enum Port {
     NextWindowPage,
     /// E6: the interrupts that are enabled, for writes. The interrupt controller has the first bit, and port E4.
     InterruptMask,
-    /// The other addresses, including those of the palette (54-5B) and of the disk unit (FC-FF), which are not emulated
-    /// yet.
+    /// The other addresses, including those of the disk unit (FC-FF), which is not emulated yet.
     Unused,
 }
 
@@ -74,6 +76,7 @@ impl Port {
             0x50 | 0x51 => Self::Crtc,
             0x52 => Self::Colors,
             0x53 => Self::Layers,
+            0x54..=0x5B => Self::Palette,
             0x5C..=0x5F => Self::Plane,
             0x60..=0x6F => Self::Dmac,
             0x70..=0x77 if is_even => Self::WindowPage,
@@ -91,20 +94,22 @@ mod settings {
     pub const COLOR: u8 = 1 << 1; // Active low
 }
 
-/// The signals controlled by port 31 (IC24). Those of the graphics that are left out have no effect yet.
+/// The signals controlled by port 31 (IC24).
 mod mode {
+    pub const LINES_200: u8 = 1 << 0;
     pub const RAM: u8 = 1 << 1;
     pub const N_BASIC: u8 = 1 << 2;
+    pub const GRAPHICS: u8 = 1 << 3;
     pub const COLOR_GRAPHICS: u8 = 1 << 4;
     pub const ROWS_25: u8 = 1 << 5;
 }
 
-/// The signals controlled by port 40 (IC142). The others go to the printer, to the graphics and to the cassette
-/// connector.
+/// The signals controlled by port 40 (IC142). The others go to the printer and to the cassette connector.
 mod control {
     pub const CALENDAR_STROBE: u8 = 1 << 1;
     pub const CALENDAR_CLOCK: u8 = 1 << 2;
     pub const CHARACTER_CLOCK_SYNC: u8 = 1 << 3;
+    pub const FLASHING: u8 = 1 << 4;
     pub const SPEAKER: u8 = 1 << 5;
 }
 
@@ -243,7 +248,7 @@ impl Board {
         if is_transfer_active && !self.dmac.outputs().iow {
             self.transfer_byte();
         }
-        self.video.advance(&mut self.crtc, &mut self.monitor);
+        self.video.advance(&mut self.crtc, &self.memory, &mut self.monitor);
         self.calendar.elapse(CPU_EDGE);
 
         let previous = self.bus;
@@ -261,12 +266,19 @@ impl Board {
         let previous = &previous.cpu;
 
         if self.bus.cpu.mreq && self.bus.cpu.rd {
-            // Neither the address nor the contents of memory change during a read cycle.
-            if !previous.rd {
-                pins.data.set(self.memory.read(self.bus.cpu.address));
+            // Neither the address nor the contents of memory change during a read cycle, but the display can take the
+            // graphics RAM.
+            if !previous.rd || self.memory.plane.is_some() {
+                pins.data.set(if self.is_display_using_plane() {
+                    FLOATING_BUS
+                } else {
+                    self.memory.read(self.bus.cpu.address)
+                });
             }
         } else if self.bus.cpu.mreq && self.bus.cpu.wr {
-            self.memory.write(self.bus.cpu.address, self.bus.cpu.data);
+            if !self.is_display_using_plane() {
+                self.memory.write(self.bus.cpu.address, self.bus.cpu.data);
+            }
         } else if self.bus.cpu.is_io_read() {
             self.read_port(pins, !previous.is_io_read());
         } else if self.bus.cpu.iorq && self.bus.cpu.m1 {
@@ -291,8 +303,17 @@ impl Board {
             self.is_speaker_on = is_speaker_on;
         }
 
-        pins.busrq.set(self.dmac.outputs().hrq);
+        let is_display_requesting =
+            self.memory.plane.is_some() && self.video.graphics.is_requesting_bus();
+        pins.busrq.set(self.dmac.outputs().hrq || is_display_requesting);
         pins.reset.set(self.bus.reset);
+    }
+
+    /// Returns whether the CPU addresses a plane of the graphics RAM whose chips are connected to the display (p. 254,
+    /// SEL2). This only happens if the horizontal retrace is too short for the CPU to stop in time. Its writes are then
+    /// lost, and its reads are taken to give a floating bus, although they can also give a byte that is displayed.
+    fn is_display_using_plane(&self) -> bool {
+        self.memory.plane_at(self.bus.cpu.address).is_some() && self.video.graphics.is_using_ram()
     }
 
     /// Updates synchronous circuits on a rising edge.
@@ -311,7 +332,8 @@ impl Board {
     /// Updates synchronous circuits on a falling edge.
     fn falling_edge(&mut self) {
         // The request of the CRT controller has no flip-flop, unlike on the PC-8001 (p. 266). Channels 0 and 1 belong
-        // to the slots.
+        // to the slots. The CPU may also have released the bus for the display. A gate then keeps HLDA inactive, which
+        // makes no difference to the controller, as it ignores HLDA unless it requests the bus.
         self.dmac.falling_edge([false, false, self.crtc.drq(), false], self.bus.cpu.busack);
 
         if let Some(value) = self.divider.falling_edge() {
@@ -399,6 +421,7 @@ impl Board {
             Port::PrinterData
             | Port::Colors
             | Port::Layers
+            | Port::Palette
             | Port::NextWindowPage
             | Port::InterruptMask
             | Port::Unused => FLOATING_BUS,
@@ -420,7 +443,7 @@ impl Board {
     ///
     /// The gates that make the clocks of ports 31 and 40 are drawn as OR gates, but have the pin numbers of an LS02,
     /// whose gates are NOR (p. 242, IC120). These registers therefore take their values at the beginning of the signal.
-    /// The plane is held by latches, which follow it (p. 259, IC35).
+    /// The palette and the plane are held by latches, which follow it (p. 259, IC35, and p. 260, IC1 and IC2).
     fn begin_port_write(&mut self) {
         let Outputs { data, .. } = self.bus.cpu;
         let address = self.bus.cpu.port();
@@ -435,6 +458,9 @@ impl Board {
                 self.control = data;
                 self.update_calendar();
                 self.update_video();
+            }
+            Port::Palette => {
+                self.video.set_color(address - 0x54, data & 0b111, &mut self.monitor);
             }
             Port::Plane => {
                 let plane = usize::from(address & 0b11);
@@ -476,7 +502,12 @@ impl Board {
                 self.memory.window_page = self.memory.window_page.wrapping_add(1);
             }
             Port::InterruptMask => self.interrupt_mask = data,
-            Port::Mode | Port::Control | Port::Keyboard | Port::Plane | Port::Unused => {}
+            Port::Mode
+            | Port::Control
+            | Port::Keyboard
+            | Port::Palette
+            | Port::Plane
+            | Port::Unused => {}
         }
     }
 
@@ -515,12 +546,18 @@ impl Board {
         let settings = Settings {
             has_80_columns: self.settings & settings::COLUMNS_80 != 0,
             has_color: self.settings & settings::COLOR == 0,
-            has_color_graphics: self.mode & mode::COLOR_GRAPHICS != 0,
             has_25_rows: self.mode & mode::ROWS_25 != 0,
             is_synchronizing: self.control & control::CHARACTER_CLOCK_SYNC != 0,
             border_color: self.colors & 0b111,
             background_color: self.colors >> 4 & 0b111,
             is_text_hidden: self.layers & 1 != 0,
+            graphics: graphics::Settings {
+                is_on: self.mode & mode::GRAPHICS != 0,
+                has_color: self.mode & mode::COLOR_GRAPHICS != 0,
+                has_200_lines: self.mode & mode::LINES_200 != 0,
+                hidden_planes: self.layers >> 1,
+                is_flashing: self.control & control::FLASHING != 0,
+            },
         };
         self.video.set_settings(settings, &mut self.monitor);
     }

@@ -5,17 +5,17 @@ use hacchi::monitor::Monitor;
 use test_case::test_case;
 
 /// Bits of port 30.
-const COLUMNS_80: u8 = 1 << 0;
+pub const COLUMNS_80: u8 = 1 << 0;
 const MONOCHROME: u8 = 1 << 1;
 /// Bits of port 31.
-const COLOR_GRAPHICS: u8 = 1 << 4;
-const ROWS_25: u8 = 1 << 5;
+pub const COLOR_GRAPHICS: u8 = 1 << 4;
+pub const ROWS_25: u8 = 1 << 5;
 
 /// The position of the text from the left of the picture, and its position from the top with 25 rows, at 15 and at
 /// 24 kHz. The text is 4 lines lower with 20 rows at 15 kHz, and 8 lines higher at 24 kHz.
-const LEFT: usize = 40;
-const TOP_15_KHZ: usize = 10;
-const TOP_24_KHZ: usize = 17;
+pub const LEFT: usize = 40;
+pub const TOP_15_KHZ: usize = 10;
+pub const TOP_24_KHZ: usize = 17;
 
 /// A character whose lines are all different from each other, and are not symmetric.
 const PATTERN: u8 = b'A';
@@ -24,35 +24,37 @@ const PATTERN_LINES: [u8; 8] = [
     0b1000_0000, 0b0100_0001, 0b0010_0010, 0b0001_0011, 0b0000_1100, 0b0000_0101, 0b1111_0110, 0b1010_0111,
 ];
 /// A character whose dots are all lit.
-const SOLID: u8 = 0xFF;
+pub const SOLID: u8 = 0xFF;
 
 /// White characters, white semigraphic characters, and white characters with a line below.
-const WHITE: [u8; 2] = [0, 0xE8];
+pub const WHITE: [u8; 2] = [0, 0xE8];
 const WHITE_SEMIGRAPHICS: [u8; 2] = [0, 0xF8];
-const UNDERLINE: [u8; 2] = [0, 0x20];
-const REVERSE: [u8; 2] = [0, 0x04];
+pub const UNDERLINE: [u8; 2] = [0, 0x20];
+pub const REVERSE: [u8; 2] = [0, 0x04];
 
 /// What a machine displays, with 80x25 characters by default, a blue border and a red background.
-struct Screen<'a> {
-    scan_rate: ScanRate,
-    format: [u8; 5],
+pub struct Screen<'a> {
+    pub scan_rate: ScanRate,
+    pub format: [u8; 5],
     /// The values of ports 30, 31, 52 and 53.
-    settings: u8,
-    mode: u8,
-    colors: u8,
-    layers: u8,
+    pub settings: u8,
+    pub mode: u8,
+    pub colors: u8,
+    pub layers: u8,
     /// The text of each row.
-    text: &'a [u8],
+    pub text: &'a [u8],
     /// The attributes of each row, which are made of the number of characters that precede them, and of a code.
-    attributes: &'a [[u8; 2]],
+    pub attributes: &'a [[u8; 2]],
     /// Whether a cursor covers the first character of the first row.
-    has_cursor: bool,
+    pub has_cursor: bool,
+    /// Parts of the graphics RAM that are filled: a plane, an address, a number of bytes and their value.
+    pub graphics: &'a [(u8, u16, u16, u8)],
     /// What the CPU runs once everything is set.
-    program: &'a [u8],
+    pub program: &'a [u8],
 }
 
 impl Screen<'_> {
-    fn new(scan_rate: ScanRate) -> Self {
+    pub fn new(scan_rate: ScanRate) -> Self {
         Self {
             scan_rate,
             format: match scan_rate {
@@ -66,12 +68,13 @@ impl Screen<'_> {
             text: &[SOLID; 80],
             attributes: &[WHITE],
             has_cursor: false,
+            graphics: &[],
             program: &[],
         }
     }
 
     /// Returns a machine that displays the screen.
-    fn display(&self) -> Pc8801 {
+    pub fn display(&self) -> Pc8801 {
         let mut row = [0; 120];
         row[..self.text.len()].copy_from_slice(self.text);
         // The last attribute is repeated until the end.
@@ -81,7 +84,16 @@ impl Screen<'_> {
             .zip(attributes)
             .for_each(|(bytes, code)| bytes.copy_from_slice(code));
 
-        let mut program = display_program(self.format);
+        let mut program = vec![];
+        for &(plane, address, count, value) in self.graphics {
+            let [low, high] = (0xC000 + address).to_le_bytes();
+            let [count_low, count_high] = count.to_le_bytes();
+            program.extend([0xD3, 0x5C + plane]); // OUT (0x5C + plane), A
+            program.extend([0x21, low, high, 0x01, count_low, count_high]); // LD HL, address; LD BC, count
+            program.extend([0x36, value, 0x23, 0x0B, 0x78, 0xB1, 0x20, 0xF8]); // LD (HL), value until the end
+        }
+        program.extend(out(0x5F, 0));
+        program.extend(display_program(self.format));
         program.extend(
             [
                 out(0x30, self.settings),
@@ -124,11 +136,16 @@ impl Screen<'_> {
 }
 
 /// Returns the dots of a line of the picture, where each digit is a color, and black is represented by a dot.
-fn dots(machine: &Pc8801, left: usize, line: usize, width: usize) -> String {
+pub fn dots(machine: &Pc8801, left: usize, line: usize, width: usize) -> String {
     machine.monitor().picture()[line * Monitor::WIDTH + left..][..width]
         .iter()
         .map(|color| if *color == 0 { '.' } else { (b'0' + color).into() })
         .collect()
+}
+
+/// Returns the color and the width of each run of dots of a line.
+pub fn runs(line: &str) -> Vec<(char, usize)> {
+    line.as_bytes().chunk_by(|a, b| a == b).map(|dots| (dots[0].into(), dots.len())).collect()
 }
 
 /// Returns the white dots of a line of a character on the red background.
@@ -276,12 +293,14 @@ fn port_writes_within_line() {
     let screen = Screen { text: &[0], program: &program, ..Screen::new(ScanRate::Khz15) };
     // DMA transfers are over by the last line of the row.
     let line = dots(&screen.display(), LEFT, TOP_15_KHZ + 7, 640);
-    let colors: Vec<_> = line.as_bytes().chunk_by(|a, b| a == b).collect();
-    let start = (1..).find(|index| colors[*index][0] == b'2').unwrap();
-    assert_eq!([b'3', b'.'], [1, 2].map(|index| colors[start + index][0]));
-    for (dots, cycles) in colors[start..].iter().zip([20, 18, 20]) {
+    let runs = runs(&line);
+    let start = (1..).find(|index| runs[*index].0 == '2').unwrap();
+    for ((color, width), (expected_color, cycles)) in
+        runs[start..].iter().zip([('2', 20), ('3', 18), ('.', 20)])
+    {
         let expected = ScanRate::Khz15.dot_frequency() * f64::from(cycles) / CPU_FREQUENCY as f64;
-        assert!((dots.len() as f64 - expected).abs() < 1.5, "unexpected line: {line}");
+        assert_eq!(expected_color, *color);
+        assert!((*width as f64 - expected).abs() < 1.5, "unexpected line: {line}");
     }
 }
 
