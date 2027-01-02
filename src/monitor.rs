@@ -151,9 +151,14 @@ impl Monitor {
         self.frame_dots += colors.len() as u32;
         self.filter_dots += colors.len() as u32;
         while !colors.is_empty() {
-            // Display dots up to the end of the line at most.
-            let remaining = (self.period - self.phase).ceil().max(1.0) as usize;
-            let (line_colors, rest) = colors.split_at(remaining.min(colors.len()));
+            // Display dots up to the end of the line at most, which only matters if the last one is past it.
+            let remaining = self.period - self.phase;
+            let count = if ((colors.len() - 1) as f64) < remaining {
+                colors.len()
+            } else {
+                colors.len().min(remaining.ceil().max(1.0) as usize)
+            };
+            let (line_colors, rest) = colors.split_at(count);
             self.display_on_line(line_colors);
             colors = rest;
 
