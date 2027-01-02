@@ -45,9 +45,10 @@
 //! [`super::pc8033`]). It grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198).
 
 use super::ieee488::{Ieee488, Ieee488Switches};
-use super::{BusInputs, Device, DiskPort, PROM_SIZE};
+use super::{BusInputs, Device, PROM_SIZE};
 use crate::circuits::bus::BusOutputs;
 use crate::circuits::clock::CPU_EDGE;
+use crate::circuits::disk_port::DiskPort;
 use crate::circuits::interrupts::InterruptController;
 use crate::circuits::serial::SerialRate;
 use crate::pc8001::ROM_SOCKETS;

@@ -13,8 +13,9 @@
 //! The board of a real PC-8033 has the same chips and resistors (Ryo Mukai, "PC-8033の中身", 2020,
 //! <https://web.archive.org/web/20211107030655/https://blog.goo.ne.jp/tk-80/e/6ac4226f93ae2f80224ee7fcf31cb796>).
 
-use super::{BusInputs, Device, DiskPort};
+use super::{BusInputs, Device};
 use crate::circuits::bus::BusOutputs;
+use crate::circuits::disk_port::DiskPort;
 
 /// A PC-8033, with the disk unit on its cable, if any.
 #[derive(Default)]

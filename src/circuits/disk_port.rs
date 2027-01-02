@@ -6,14 +6,14 @@
 //! The disk unit has its own CPU, which exchanges commands and data with N-BASIC through the 8255, with a handshake on
 //! port C. The cable also passes the RESET signal of the PC-8001 to it.
 
-use crate::circuits::bus::BusOutputs;
-use crate::circuits::clock::CPU_EDGE;
+use super::bus::BusOutputs;
+use super::clock::CPU_EDGE;
 use crate::clock::Domain;
 use crate::disk_unit::Pc8031;
 use crate::ppi::{Port, I8255};
 use std::ops::RangeInclusive;
 
-/// The ports of the 8255. It is selected when A2-A7 are high (see [`super::pc8033`]).
+/// The ports of the 8255. It is selected when A2-A7 are high (see `pc8001::expansion::pc8033`).
 const PORTS: RangeInclusive<u8> = 0xFC..=0xFF;
 
 /// The 8255 of the port, with the disk unit on its cable, if any.

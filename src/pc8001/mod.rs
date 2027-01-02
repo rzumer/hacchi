@@ -30,6 +30,7 @@ mod state;
 mod video;
 
 use crate::calendar::Upd1990;
+use crate::circuits::disk_port::DiskPort;
 pub use crate::circuits::{clock::CPU_FREQUENCY, serial::SerialRate, video::CHARACTER_ROM_SIZE};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
@@ -42,7 +43,6 @@ use crate::sound_board::SoundBoard;
 use crate::speaker::Speaker;
 use crate::tape::Recorder;
 use board::Board;
-use expansion::DiskPort;
 pub use expansion::{
     Expansion, Ieee488Switches, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, Pc8012,
     Pc8033, RamCard, RamCardJumpers, Unit as ExpansionUnit, PC8011_MAX_MEMORY_PACKS,
