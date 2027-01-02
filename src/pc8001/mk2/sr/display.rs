@@ -52,7 +52,7 @@
 
 use super::super::graphics::PLANE_SIZE;
 use super::{mode, PLANES};
-use crate::circuits::video::{double_bits, spread_bits};
+use crate::circuits::video::{double_bits, nonzero_bytes, repeat, spread_bits, Text, FIRST_BITS};
 
 /// The ports of the circuits.
 mod port {
@@ -81,10 +81,10 @@ pub struct Display {
     hidden_layers: u8,
     /// The colors of the palette, in the order that [`Monitor`](crate::monitor::Monitor) expects.
     palette: [u8; 8],
-    /// What the graphics RAM holds for each of the current 8 dots from the left, or `None` during the retraces. Bits 0
-    /// to 2 come from the first half of each plane, and bits 3 to 5 from the second half, which only has pages with 320
-    /// dots.
-    dots: Option<[u8; 8]>,
+    /// What the graphics RAM holds for each of the current 8 dots, with a byte for each one from the lowest, or `None`
+    /// during the retraces. Bits 0 to 2 of a byte come from the first half of each plane, and bits 3 to 5 from the
+    /// second half, which only has pages with 320 dots.
+    dots: Option<u64>,
 }
 
 impl Display {
@@ -120,51 +120,49 @@ impl Display {
                     dots |= spread_bits(plane[position]) << number;
                 }
             }
-            dots.to_le_bytes()
+            dots
         });
     }
 
-    /// Returns the color of one of the current 8 dots in N80SR mode, given the value of port 31, the position of the
-    /// dot from the left, whether it belongs to the text once its attributes are applied, its color if it does, and the
-    /// reverse attribute.
-    pub fn color(
-        &self,
-        graphics_mode: u8,
-        position: usize,
-        is_text: bool,
-        text_color: u8,
-        is_reversed: bool,
-    ) -> u8 {
+    /// Returns the colors of the next dots in N80SR mode, with a byte for each one from the lowest, given the value of
+    /// port 31, the text, and how many of the 8 dots of the graphics were already displayed.
+    pub fn mix(&self, graphics_mode: u8, text: &Text, displayed_dots: u8) -> u64 {
         let has_text = self.hidden_layers & 1 == 0;
-        let is_text = is_text && has_text;
+        let text_dots = if has_text { text.dots } else { 0 };
         let is_on = graphics_mode & graphics_mode::DISPLAY != 0;
         let has_color = graphics_mode & graphics_mode::COLOR != 0;
         let has_background = is_on || !has_color && has_text;
         let Some(dots) = self.dots.filter(|_| has_background) else {
-            return if is_text { text_color } else { 0 };
+            return text_dots * u64::from(text.color);
         };
-        let dot = if is_on { dots[position] } else { 0 };
+        let dots = if is_on { dots >> (8 * displayed_dots) } else { 0 };
         let hidden_pages = self.hidden_layers >> 1;
 
         if !has_color {
-            let is_lit = dot & !hidden_pages != 0;
-            let is_lit = if is_lit && has_text { !is_reversed } else { is_lit || is_text };
+            let lit = nonzero_bytes(dots & repeat(!hidden_pages));
+            let is_reversed = text.is_reversed && has_text;
+            let lit = if is_reversed { text_dots & !lit } else { text_dots | lit };
             let background = graphics_mode >> graphics_mode::BACKGROUND_SHIFT;
-            return if is_lit { text_color } else { background };
+            return (lit * u64::from(text.color)) | ((lit ^ FIRST_BITS) * u64::from(background));
         }
-        let first = if hidden_pages & 0b01 == 0 { dot & 0b111 } else { 0 };
-        let second = if hidden_pages & 0b10 == 0 { dot >> PLANES } else { 0 };
-        let (front, back) = if self.mode & mode::SECOND_PAGE_IN_FRONT == 0 {
-            (first, second)
-        } else {
-            (second, first)
+        let page = |number: u32| {
+            let is_hidden = hidden_pages >> number & 1 != 0;
+            if is_hidden {
+                0
+            } else {
+                dots >> (PLANES as u32 * number) & repeat(0b111)
+            }
         };
-        let number = if front != 0 { front } else { back };
-        let is_behind_text = number == 0 || self.mode & mode::GRAPHICS_IN_FRONT == 0;
-        if is_text && is_behind_text {
-            text_color
+        let (front, back) = if self.mode & mode::SECOND_PAGE_IN_FRONT == 0 {
+            (page(0), page(1))
         } else {
-            self.palette[usize::from(number)]
-        }
+            (page(1), page(0))
+        };
+        let numbers = front | back & !(nonzero_bytes(front) * 0xFF);
+        let has_graphics_in_front = self.mode & mode::GRAPHICS_IN_FRONT != 0;
+        let text_dots =
+            if has_graphics_in_front { text_dots & !nonzero_bytes(numbers) } else { text_dots };
+        let colors = numbers.to_le_bytes().map(|number| self.palette[usize::from(number & 0b111)]);
+        (text_dots * u64::from(text.color)) | (u64::from_le_bytes(colors) & !(text_dots * 0xFF))
     }
 }
