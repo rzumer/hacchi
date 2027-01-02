@@ -5,10 +5,10 @@
 //! Durations are compared with those of a real PC-8001 according to PC-Techknow 8000 (System Soft, 1982).
 
 use super::expansion::pc8011;
+use super::images::{disk_unit, read_rom};
 use super::*;
 use hacchi::calendar::Time;
 use hacchi::cpu::register::RegisterPairType;
-use hacchi::disk::{d88, imd};
 use hacchi::disk_unit::{Model, Pc8031};
 use hacchi::monitor::Monitor;
 use hacchi::pc8001;
@@ -17,7 +17,7 @@ use hacchi::pc8001::{
     PC8012_SLOTS, SERIAL_CHANNELS,
 };
 use hacchi::tape::{InputCircuit, Mode, Recorder, Tape, NORMAL_LOAD_LEVEL};
-use std::{env, fs};
+use std::fs;
 use test_case::test_case;
 
 /// The address of the text displayed by N-BASIC, with 80 characters and 40 bytes of attributes per row.
@@ -51,11 +51,6 @@ pub fn power_on(
     configuration: impl Into<pc8001::Model>,
 ) -> Pc8001 {
     let model = configuration.into();
-    let read_rom = |variable| {
-        let path = env::var(variable)
-            .unwrap_or_else(|_| panic!("{variable} must be set to the path of a ROM image"));
-        fs::read(path).unwrap()
-    };
     let image = read_rom(match model {
         pc8001::Model::Pc8001(_) => "N_BASIC_ROM",
         pc8001::Model::Pc8001Mk2(_) => "N80_BASIC_ROM",
@@ -671,7 +666,7 @@ fn n_basic_pc8033_without_disk_unit() {
 #[test]
 #[ignore]
 fn n_basic_expansion_proms() {
-    let proms = fs::read(env::var("EXPANSION_ROM").expect("EXPANSION_ROM must be set")).unwrap();
+    let proms = read_rom("EXPANSION_ROM");
     let expansion = Expansion::Pc8011 { reset_mode: Pc8011ResetMode::Mode3, memory_packs: 0 };
     let configuration = Configuration { expansion: Some(expansion), ..Configuration::default() };
     let mut machine = power_on(&[0; CHARACTER_ROM_SIZE], configuration);
@@ -685,25 +680,6 @@ fn n_basic_expansion_proms() {
     run_frames(&mut machine, 60);
     let screen = read_screen(&machine);
     assert!(screen.contains("CMD HELP|HELLO|TMON"), "unexpected screen:\n{screen}");
-}
-
-/// Returns a disk unit of the given model, with the disk of the image in the given environment variable in its first
-/// drive. The firmware is in the `PC_80S31_ROM` environment variable for the PC-80S31, and in `DISK_UNIT_ROM` for the
-/// others. The image is in the IMD format if its name ends with `.imd`, and in the D88 format otherwise.
-pub fn disk_unit(model: Model, image: &str) -> Pc8031 {
-    let path = |name| env::var(name).unwrap_or_else(|_| panic!("{name} must be set"));
-    let firmware = if model == Model::Pc80S31 { "PC_80S31_ROM" } else { "DISK_UNIT_ROM" };
-    let rom = fs::read(path(firmware)).unwrap();
-    let path = path(image);
-    let image = fs::read(&path).unwrap();
-    let disk = if path.to_lowercase().ends_with(".imd") {
-        imd::read(&image).unwrap()
-    } else {
-        d88::read(&image).unwrap()
-    };
-    let mut unit = Pc8031::new(&rom.try_into().unwrap(), model, false);
-    unit.drive(0).unwrap().insert(disk);
-    unit
 }
 
 /// With a PC-8033 and a PC-8031-2W, N-BASIC starts DISK BASIC from a system disk. NEC describes the start as about 9

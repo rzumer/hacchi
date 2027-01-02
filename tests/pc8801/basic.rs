@@ -1,33 +1,33 @@
 //! Tests that run BASIC. The paths to images of the ROMs of the first PC-8801 must be set in environment variables:
 //! N88-BASIC in `N88_BASIC_ROM`, the 4th ROM in `N88_FOURTH_ROM`, and its version of N-BASIC in `PC8801_N_BASIC_ROM`.
+//! The firmware of the disk units and the system disks are in others (see [`disk_unit`]).
 
 use super::display::{dots, LEFT, TOP_15_KHZ, TOP_24_KHZ};
+use super::images::{disk_unit, read_rom};
 use super::programs::key;
 use super::*;
 use hacchi::calendar::Time;
+use hacchi::disk_unit::Model;
 use hacchi::pc8801::{Basic, Switches};
-use std::{env, fs};
 use test_case::test_case;
-
-/// Returns the contents of the file whose path is in an environment variable.
-fn read_rom<const SIZE: usize>(variable: &str) -> [u8; SIZE] {
-    let path = env::var(variable)
-        .unwrap_or_else(|_| panic!("{variable} must be set to the path of a ROM image"));
-    fs::read(path).unwrap().try_into().expect("unexpected size")
-}
 
 /// Returns a machine with the given configuration that has run BASIC for a while since it was powered on.
 fn boot(configuration: Configuration) -> Pc8801 {
-    let roms = Roms {
-        n88_basic: &read_rom("N88_BASIC_ROM"),
-        fourth_rom: &read_rom("N88_FOURTH_ROM"),
-        n_basic: &read_rom("PC8801_N_BASIC_ROM"),
-        characters: &[0; CHARACTER_ROM_SIZE],
-    };
-    let mut machine = Pc8801::new(&roms, configuration);
+    let mut machine = power_on(configuration);
     (0..120).for_each(|_| machine.run_frame());
 
     machine
+}
+
+/// Returns a machine with BASIC and the given configuration, which was just powered on.
+fn power_on(configuration: Configuration) -> Pc8801 {
+    let roms = Roms {
+        n88_basic: &read_rom("N88_BASIC_ROM").try_into().unwrap(),
+        fourth_rom: &read_rom("N88_FOURTH_ROM").try_into().unwrap(),
+        n_basic: &read_rom("PC8801_N_BASIC_ROM").try_into().unwrap(),
+        characters: &[0; CHARACTER_ROM_SIZE],
+    };
+    Pc8801::new(&roms, configuration)
 }
 
 /// Returns the contents of the screen with 80 columns, given the address of the text.
@@ -125,4 +125,45 @@ fn benchmarks(program: &str, seconds: usize) {
     let screen = read_screen(&machine, 0xF3C8);
     let expected = format!("00:00:{seconds:02}");
     assert!(screen.lines().any(|line| line == expected), "unexpected screen:\n{screen}");
+}
+
+/// Each BASIC starts DISK BASIC from its system disk, whose image must be given in the `N88_DISK_IMAGE` and
+/// `DISK_IMAGE` environment variables. It starts again after a reset, and after the machine alone was powered off and
+/// on.
+#[test_case(Basic::N88, Model::Pc8031_2W, "N88_DISK_IMAGE"; "N88-BASIC")]
+#[test_case(Basic::N88, Model::Pc80S31, "N88_DISK_IMAGE"; "N88-BASIC with a PC-80S31")]
+#[test_case(Basic::N, Model::Pc8031_2W, "DISK_IMAGE"; "N-BASIC")]
+#[ignore]
+fn disk_basic(basic: Basic, model: Model, image: &str) {
+    let switches = Switches { basic, ..Switches::default() };
+    let configuration = Configuration { switches, ..Configuration::default() };
+    let text_address = if basic == Basic::N { 0xF300 } else { 0xF3C8 };
+    let is_started = |machine: &Pc8801| {
+        // N-BASIC starts with 40 columns, which are those at even positions.
+        read_screen(machine, text_address).replace(' ', "").contains("Howmanyfiles")
+    };
+    let wait = |machine: &mut Pc8801| {
+        let end = machine.elapsed_cycles() + 30 * CPU_FREQUENCY;
+        while !is_started(machine) {
+            let screen = read_screen(machine, text_address);
+            assert!(machine.elapsed_cycles() < end, "unexpected screen:\n{screen}");
+            machine.run_frame();
+        }
+    };
+    let mut machine = power_on(configuration);
+    machine.connect_disk_unit(disk_unit(model, image));
+    wait(&mut machine);
+
+    for is_pressed in [true, false] {
+        machine.set_reset_button(is_pressed);
+    }
+    while is_started(&machine) {
+        machine.run_frame();
+    }
+    wait(&mut machine);
+
+    let unit = machine.disconnect_disk_unit().unwrap();
+    machine = power_on(configuration);
+    machine.connect_disk_unit(unit);
+    wait(&mut machine);
 }

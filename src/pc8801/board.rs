@@ -8,6 +8,7 @@ use super::{Basic, Configuration, Roms};
 use crate::calendar::{self, Upd1990};
 use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
 use crate::circuits::clock::{Divider, CPU_EDGE};
+use crate::circuits::disk_port::DiskPort;
 use crate::circuits::interrupts::InterruptController;
 use crate::circuits::reset::ResetCircuit;
 use crate::circuits::serial::{self, SerialInterface};
@@ -59,7 +60,8 @@ enum Port {
     NextWindowPage,
     /// E6: the interrupts that are enabled, for writes. The interrupt controller has the first bit, and port E4.
     InterruptMask,
-    /// The other addresses, including those of the disk unit (FC-FF), which is not emulated yet.
+    /// FC-FF: the 8255 for the disk unit.
+    DiskUnit,
     Unused,
 }
 
@@ -83,6 +85,7 @@ impl Port {
             0x70..=0x77 => Self::FourthRom,
             0x78..=0x7F => Self::NextWindowPage,
             0xE6 => Self::InterruptMask,
+            0xFC..=0xFF => Self::DiskUnit,
             _ => Self::Unused,
         }
     }
@@ -150,6 +153,7 @@ pub struct Board {
     pub keyboard: Keyboard,
     pub reset: ResetCircuit,
     interrupts: InterruptController,
+    pub disk_port: DiskPort,
     divider: Divider,
     speaker: Speaker,
     pub elapsed_edges: u64,
@@ -206,6 +210,7 @@ impl Board {
             keyboard: Keyboard::default(),
             reset: ResetCircuit::new(POWER_ON_RESET),
             interrupts: InterruptController::new(1, level::TIMER),
+            disk_port: DiskPort::default(),
             divider: Divider::new(true),
             speaker: Speaker::new(SAMPLE_RATE, 1),
             elapsed_edges: 0,
@@ -261,6 +266,7 @@ impl Board {
         self.bus.clock = pins.clk.get();
         self.bus.sclock = self.divider.sclock();
         let (vector, int) = self.update_interrupts(&previous);
+        let disk_unit_data = self.disk_port.clock_edge(&self.bus, &previous);
         pins.wait.set(self.wait);
         pins.int.set(int);
         let previous = &previous.cpu;
@@ -280,7 +286,7 @@ impl Board {
                 self.memory.write(self.bus.cpu.address, self.bus.cpu.data);
             }
         } else if self.bus.cpu.is_io_read() {
-            self.read_port(pins, !previous.is_io_read());
+            self.read_port(pins, !previous.is_io_read(), disk_unit_data);
         } else if self.bus.cpu.iorq && self.bus.cpu.m1 {
             pins.data.set(vector.unwrap_or(FLOATING_BUS));
         }
@@ -400,8 +406,9 @@ impl Board {
     }
 
     /// Drives the data bus for an I/O read cycle. As on the PC-8001, the signals that go through simple buffers can
-    /// change during the whole cycle, whereas the registers of chips are read once, at the beginning.
-    fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
+    /// change during the whole cycle, whereas the registers of chips are read once, at the beginning. The 8255 of the
+    /// disk unit gives its output as `disk_unit_data`.
+    fn read_port(&mut self, pins: &PinSet, is_starting: bool, disk_unit_data: Option<u8>) {
         let address = self.bus.cpu.port();
         pins.data.set(match Port::new(address) {
             Port::Keyboard => self.keyboard.read(address),
@@ -418,6 +425,7 @@ impl Board {
             Port::Crtc if is_starting => self.crtc.start_read(address),
             Port::Dmac if is_starting => self.dmac.start_read(address).unwrap_or(FLOATING_BUS),
             Port::Usart | Port::Crtc | Port::Dmac => return,
+            Port::DiskUnit => disk_unit_data.unwrap_or(FLOATING_BUS),
             Port::PrinterData
             | Port::Colors
             | Port::Layers
@@ -507,18 +515,23 @@ impl Board {
             | Port::Keyboard
             | Port::Palette
             | Port::Plane
+            | Port::DiskUnit
             | Port::Unused => {}
         }
     }
 
-    /// Returns the status signals that are read from port 40 (p. 243). Nothing is connected to the printer and disk
-    /// unit connectors, whose inputs are then high.
+    /// Returns the status signals that are read from port 40 (p. 243). Nothing is connected to the printer port, whose
+    /// input is then high.
+    ///
+    /// The connector of the disk unit has an input that tells whether one is connected, EXTON, with a pull-up resistor
+    /// (pp. 243 and 246). All the lines of the disk unit other than RESET and those of the 8255 are grounds
+    /// (electrelic.com, node 330), so it is taken to be low with any disk unit, even if it is turned off.
     fn status(&mut self) -> u8 {
         let signals = [
             (status::PRINTER_BUSY, true),
             (status::KHZ_15, self.monitor.scan_rate() == ScanRate::Khz15),
             (status::CARRIER, self.serial.carrier()),
-            (status::DISK_UNIT, true),
+            (status::DISK_UNIT, self.disk_port.disk_unit.is_none()),
             (status::CALENDAR_DATA, self.calendar.sync().data_out()),
             (status::VERTICAL_RETRACE, self.video.is_vertical_retrace()),
         ];

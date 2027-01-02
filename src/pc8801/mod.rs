@@ -10,8 +10,8 @@
 //! The machine has the same main chips as the PC-8001, the interrupt controller of its expansion units, and circuits
 //! that are close to those of the PC-8001mkII. Those that both series share are in `circuits`.
 //!
-//! The following parts are not emulated yet: the disk units, the cassette recorder, the printer, the serial connector,
-//! the slots and the kanji ROM.
+//! The following parts are not emulated yet: the cassette recorder, the printer, the serial connector, the slots and the
+//! kanji ROM.
 
 mod board;
 mod graphics;
@@ -22,6 +22,7 @@ mod video;
 use crate::calendar::Upd1990;
 pub use crate::circuits::{clock::CPU_FREQUENCY, video::CHARACTER_ROM_SIZE};
 use crate::cpu::{Z80Variant, Z80};
+use crate::disk_unit::Pc8031;
 use crate::monitor::{Monitor, ScanRate};
 use crate::speaker::Speaker;
 use crate::usart::Parity;
@@ -162,6 +163,21 @@ impl Pc8801 {
     /// Returns the value that the CPU would read at the given address.
     pub fn peek(&self, address: u16) -> u8 {
         self.board.memory.read(address)
+    }
+
+    /// Connects a disk unit, in place of the one that is connected, if any. N88-BASIC looks for it when it starts.
+    pub fn connect_disk_unit(&mut self, unit: Pc8031) {
+        self.board.disk_port.connect(unit);
+    }
+
+    /// Disconnects the disk unit, if any, and returns it with the disks in its drives.
+    pub fn disconnect_disk_unit(&mut self) -> Option<Pc8031> {
+        self.board.disk_port.disconnect()
+    }
+
+    /// Returns the disk unit, if one is connected, for example to insert disks in its drives.
+    pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
+        self.board.disk_port.disk_unit()
     }
 
     /// Returns the monitor, whose picture is complete when [`Self::run_frame`] returns.

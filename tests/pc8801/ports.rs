@@ -9,7 +9,7 @@ use std::ops::RangeInclusive;
 use test_case::test_case;
 
 /// Returns instructions that store the value of a port at the given address, through register A.
-const fn store(port: u8, address: u16) -> [u8; 5] {
+pub const fn store(port: u8, address: u16) -> [u8; 5] {
     let [low, high] = address.to_le_bytes();
     [0xDB, port, 0x32, low, high] // IN A, (port); LD (address), A
 }

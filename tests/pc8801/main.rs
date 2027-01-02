@@ -3,6 +3,9 @@
 mod basic;
 mod display;
 mod graphics;
+#[path = "../common/images.rs"]
+mod images;
+mod peripherals;
 mod ports;
 #[path = "../common/programs.rs"]
 mod programs;
