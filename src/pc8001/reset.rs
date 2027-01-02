@@ -1,10 +1,11 @@
-use super::clock::CPU_FREQUENCY;
+use super::clock::CPU_EDGE;
+use crate::clock::{Duration, MICROSECOND};
 
 /// The circuit that generates the RESET signal (schematic, p. 2). The values of its resistors and capacitors come from
 /// the parts list.
 ///
-/// When the machine is powered on, the signal is active until C81 (22 µF) is charged through R33 (10 kΩ) up to the
-/// threshold of a Schmitt trigger (IC42).
+/// When the machine is powered on, the signal is active until a capacitor is charged (C81), which takes a time that
+/// depends on the machine.
 ///
 /// The reset button does not drive the signal: it clears a flip-flop (IC43) through a filter that removes its bounces
 /// (R77, C98 and IC42). Once the button is released, the next opcode fetch sets the flip-flop again, and a gate (IC35)
@@ -31,24 +32,23 @@ pub(super) struct ResetCircuit {
 }
 
 impl ResetCircuit {
-    /// The duration of the power-on reset in CPU clock edges, or about 70 ms.
-    ///
-    /// R33 brings C81 to the positive threshold of a 74LS14 in this time, with the help of the current that comes out
-    /// of its input. The typical values (1.6 V and 0.14 mA, Texas Instruments, SDLS049C, p. 5) give 63 ms, and
-    /// thresholds from 1.4 to 1.9 V give 54 to 78 ms. 70 ms is a round value in this range, as the actual duration also
-    /// depends on the tolerance of these parts, and on how fast the power supply rises.
-    const POWER_ON_EDGES: u32 = Self::edges(70_000);
-
     /// The duration of the pulse in CPU clock edges. NEC gives it as approximately 20 µs (PC-8011B Expansion Unit
     /// Reference Manual, p. 6-4).
     ///
     /// This agrees with the parts: it is the time that the output of a 74LS14 takes to bring C77 (0.22 µF) to
     /// the threshold of a 74LS27 through R34 (100 Ω), which is in the order of a third of the product of the
     /// capacitance and of the total resistance, given the resistance of the output itself.
-    const PULSE_EDGES: u32 = Self::edges(20);
+    const PULSE_EDGES: u32 = (20 * MICROSECOND / CPU_EDGE) as u32;
 
-    const fn edges(microseconds: u64) -> u32 {
-        (CPU_FREQUENCY * 2 * microseconds / 1_000_000) as u32
+    /// Returns the circuit in the state that it is in when the machine is powered on, given the duration of the reset
+    /// that follows.
+    pub fn new(power_on_reset: Duration) -> Self {
+        Self {
+            is_button_pressed: false,
+            is_armed: true,
+            power_on_edges: (power_on_reset / CPU_EDGE) as u32,
+            pulse_edges: 0,
+        }
     }
 
     pub fn set_button(&mut self, is_pressed: bool) {
@@ -73,17 +73,5 @@ impl ResetCircuit {
     /// Returns the state of the RESET signal.
     pub fn is_active(&self) -> bool {
         self.power_on_edges > 0 || self.pulse_edges > 0
-    }
-}
-
-impl Default for ResetCircuit {
-    /// Returns the circuit in the state that it is in when the machine is powered on.
-    fn default() -> Self {
-        Self {
-            is_button_pressed: false,
-            is_armed: true,
-            power_on_edges: Self::POWER_ON_EDGES,
-            pulse_edges: 0,
-        }
     }
 }

@@ -13,7 +13,7 @@ use super::serial::{self, SerialInterface};
 use super::video::{Settings, Video, CHARACTER_ROM_SIZE};
 use super::{Configuration, Model, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
-use crate::clock::Domain;
+use crate::clock::{Domain, Duration, MILLISECOND};
 use crate::cpu::io::{Outputs, PinSet};
 use crate::crtc;
 use crate::disk_unit::Pc8031;
@@ -38,6 +38,14 @@ use crate::tape::{Mode, Recorder};
 /// level than they source at a high one: 24 mA against 2.6 mA for the 74LS367 that buffers the status of port 40
 /// (IC25), and against 15 mA for a 74LS245 (Texas Instruments, SN74LS367A and SN74LS245 data sheets).
 pub(super) const FLOATING_BUS: u8 = 0xFF;
+
+/// The duration of the reset when the machine is powered on.
+///
+/// R33 (10 kΩ) brings C81 (22 µF) to the positive threshold of a 74LS14 (IC42) in this time, with the help of the
+/// current that comes out of its input. The typical values (1.6 V and 0.14 mA, Texas Instruments, SDLS049C, p. 5) give
+/// 63 ms, and thresholds from 1.4 to 1.9 V give 54 to 78 ms. 70 ms is a round value in this range, as the actual
+/// duration also depends on the tolerance of these parts, and on how fast the power supply rises.
+const POWER_ON_RESET: Duration = 70 * MILLISECOND;
 
 /// The peripheral selected by an I/O address.
 ///
@@ -221,7 +229,7 @@ impl Board {
             serial: SerialInterface::new(serial_circuit),
             calendar: Domain::new(calendar),
             keyboard: Keyboard::default(),
-            reset: ResetCircuit::default(),
+            reset: ResetCircuit::new(POWER_ON_RESET),
             video_clock: VideoClock::default(),
             divider: Divider::new(mk2.is_some()),
             // The second channel is for the YM2203.
