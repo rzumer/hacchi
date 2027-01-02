@@ -141,7 +141,7 @@ impl Graphics {
     }
 
     /// Returns the colors of the current 8 dots from the left where there is no text, or `None` if no graphics are
-    /// displayed. Those of N80SR mode come from [`Display::color`] instead.
+    /// displayed. Those of N80SR mode come from [`Display::mix`] instead.
     fn colors(&self) -> Option<[u8; 8]> {
         let byte = self.byte.filter(|_| self.is_on())?;
         let selected = self.mode >> mode::COLOR_SHIFT;
@@ -186,12 +186,7 @@ impl Mixer for Graphics {
 
     fn mix(&self, text: &Text, displayed_dots: u8) -> u64 {
         if let Some(display) = self.sr.as_ref().filter(|display| display.is_n80sr_mode()) {
-            let mut colors = text.dots.to_le_bytes();
-            for (position, color) in (usize::from(displayed_dots)..8).zip(&mut colors) {
-                let is_text = *color != 0;
-                *color = display.color(self.mode, position, is_text, text.color, text.is_reversed);
-            }
-            return u64::from_le_bytes(colors);
+            return display.mix(self.mode, text, displayed_dots);
         }
         let Some(behind) = self.colors() else { return text.colors() };
         let shift = 8 * displayed_dots;

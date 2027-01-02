@@ -26,13 +26,23 @@ fn blank_characters() -> [[u8; CHARACTER_ROM_SIZE]; 2] {
 }
 
 /// The first bit of each byte.
-const FIRST_BITS: u64 = 0x0101_0101_0101_0101;
+pub const FIRST_BITS: u64 = 0x0101_0101_0101_0101;
+
+/// Returns 8 times the same byte.
+pub fn repeat(byte: u8) -> u64 {
+    u64::from(byte) * FIRST_BITS
+}
+
+/// Returns 8 bytes that are each 1 if the corresponding one, which must be at most 80h, is not 0.
+pub fn nonzero_bytes(bytes: u64) -> u64 {
+    // Adding 7F carries to bit 7 unless the byte is 0.
+    (bytes + repeat(0x7F)) >> 7 & FIRST_BITS
+}
 
 /// Returns 8 bytes, the first of which is the lowest, that are each 1 if the corresponding bit from the left is set.
 pub fn spread_bits(bits: u8) -> u64 {
-    // Each byte keeps a different bit, which is then carried to bit 7 unless it is 0.
-    let bits = (u64::from(bits) * FIRST_BITS) & 0x0102_0408_1020_4080;
-    (bits + 0x7F * FIRST_BITS) >> 7 & FIRST_BITS
+    // Each byte keeps a different bit.
+    nonzero_bytes(repeat(bits) & 0x0102_0408_1020_4080)
 }
 
 /// Returns every bit twice in a row.
