@@ -23,17 +23,22 @@
 //!   to 3, and requests an interrupt from the CPU until the interrupt acknowledge cycle reads it. Bit 4 is the ENLG
 //!   output of the first chip, which is only high when the second one has the interrupt, and the other bits are 0. A
 //!   reset clears the request of the µPB8212.
+//! - With a single chip, the µPB8212 is only selected while ENLG is low (p. 244, IC144). ENLG rises if a device
+//!   withdraws its request and the program then writes a current status that accepts all levels. The CPU then gets no
+//!   vector for an interrupt that the µPB8212 already requests, and the request stays. With two chips, the µPB8212 is
+//!   taken to be always selected, as the second one needs it while ENLG is high.
 //! - The chips share their INT line (月刊マイコン, p. 122, figure 2), so an interrupt from either disables both until
 //!   their current status is written, as the data sheet in the manual describes (p. C-6). N-BASIC only writes that of
 //!   the first, so a program that takes the interrupts of the second chip has to write its port as well.
 //! - CLK is the clock of the CPU, INTE is always high, and ELR always active.
 //! - The real-time interrupt sets a flip-flop every 128 periods of SCLOCK, which the interrupt acknowledge cycle of its
-//!   level clears, as the manual has external devices do for their requests (figure 7-2). The PC-8012 also latches
-//!   those of its slots (堀口, pp. 136-137, see [`crate::pc8001::Pc8012`]). Without a flip-flop, a request that is still
-//!   there once the handler writes the current status again would be taken again. The flip-flop also stays clear while
-//!   the interrupt is disabled, as it is after a reset. On the PC-8801, its clock is the last output of a divider that
-//!   is never reset, and whose first one has the frequency of SCLOCK (pp. 245 and 248). Here, a counter of the falling
-//!   edges of SCLOCK stands for the other outputs, and sets the flip-flop when the last one rises.
+//!   level clears and keeps clear until it ends, as the manual has external devices do for their requests (figure 7-2).
+//!   The PC-8012 also latches those of its slots (堀口, pp. 136-137, see [`crate::pc8001::Pc8012`]). Without a flip-flop,
+//!   a request that is still there once the handler writes the current status again would be taken again. The flip-flop
+//!   also stays clear while the interrupt is disabled, as it is after a reset. On the PC-8801, its clock is the last
+//!   output of a divider that is never reset, and whose first one has the frequency of SCLOCK (pp. 245 and 248). Here,
+//!   a counter of the falling edges of SCLOCK stands for the other outputs, and sets the flip-flop when the last one
+//!   rises.
 //! - Port E6 takes its data at the end of a write. 月刊マイコン asks programs to disable the interrupts of the µPB8214
 //!   before they disable the real-time interrupt, but leaves out the reason (p. 124).
 //!
@@ -65,6 +70,8 @@ pub struct InterruptController {
     /// The data of the µPB8212 and whether it requests an interrupt.
     vector: u8,
     is_requesting: bool,
+    /// Whether the µPB8212 is selected during interrupt acknowledge cycles.
+    is_selected: bool,
     /// The vector that the µPB8212 drives during the interrupt acknowledge cycle under way, if it has one.
     acknowledged: Option<u8>,
     /// The requests of the other devices, and whether the INT line of the chips was active, after the previous edge.
@@ -86,6 +93,7 @@ impl InterruptController {
             timer_level,
             vector: 0,
             is_requesting: false,
+            is_selected: true,
             acknowledged: None,
             levels: 0,
             was_interrupting: false,
@@ -146,12 +154,12 @@ impl InterruptController {
         // real-time interrupt if it is the one that is taken.
         if !(bus.cpu.iorq && bus.cpu.m1) {
             self.acknowledged = None;
-        } else if self.acknowledged.is_none() && self.is_requesting {
+        } else if self.acknowledged.is_none() && self.is_requesting && self.is_selected {
             self.acknowledged = Some(self.vector);
             self.is_requesting = false;
-            if self.vector == self.timer_level << 1 {
-                self.is_timer_requesting = false;
-            }
+        }
+        if self.acknowledged == Some(self.timer_level << 1) {
+            self.is_timer_requesting = false;
         }
 
         let levels = self.levels | u8::from(self.is_timer_requesting) << self.timer_level;
@@ -168,6 +176,7 @@ impl InterruptController {
         };
         let first = self.first.update(&inputs);
         let mut vector = first.level << 1;
+        self.is_selected = self.second.is_some() || !first.enlg;
         if let Some(second) = &mut self.second {
             let second = second.update(&Inputs {
                 // The requests come from the extended I/O bus, where nothing is connected.
@@ -192,41 +201,89 @@ impl InterruptController {
 mod tests {
     use super::*;
     use crate::cpu::io::Outputs;
+    use test_case::test_case;
+
+    /// A controller with a single chip and the real-time interrupt on level 0, and the previous state of its bus.
+    struct Test {
+        controller: InterruptController,
+        previous: BusOutputs,
+    }
+
+    impl Test {
+        /// Returns a controller that accepts all levels.
+        fn new() -> Self {
+            let controller = InterruptController::new(1, 0);
+            let mut test = Self { controller, previous: BusOutputs::default() };
+            test.write(STATUS_PORT, 0xFF);
+            test
+        }
+
+        /// Goes through a cycle of the CPU clock with the given outputs of the CPU, which is also a period of SCLOCK
+        /// here. Returns the vector that the controller drives, if any, and whether it requests an interrupt.
+        fn run(&mut self, cpu: Outputs) -> (Option<u8>, bool) {
+            let [_, outputs] = [true, false].map(|level| {
+                let bus = BusOutputs { cpu, clock: level, sclock: level, reset: false };
+                let outputs = self.controller.clock_edge(&bus, &self.previous, 0);
+                self.previous = bus;
+                outputs
+            });
+            outputs
+        }
+
+        /// Writes a value to a port in a single cycle. The write only ends at the beginning of the next one.
+        fn write(&mut self, port: u8, data: u8) {
+            let address = port.into();
+            self.run(Outputs { address, data, iorq: true, wr: true, ..Outputs::default() });
+        }
+
+        /// Returns whether the controller requests an interrupt during any of the given number of cycles.
+        fn has_request(&mut self, cycles: u8) -> bool {
+            (0..cycles).any(|_| self.run(Outputs::default()).1)
+        }
+    }
 
     /// Port E6 takes its data at the end of a write, so a period of the real-time interrupt that ends during the write
     /// gives no interrupt.
     #[test]
     fn timer_enable() {
-        let mut controller = InterruptController::new(1, 0);
-        let mut previous = BusOutputs::default();
-        // Goes through a period of SCLOCK, which only lasts for one of the CPU clock here, while the CPU writes to the
-        // given port, if any. Returns whether the controller requests an interrupt.
-        let mut run = |write: Option<(u8, u8)>| {
-            let (address, data) = write.unwrap_or_default();
-            let is_active = write.is_some();
-            let cpu = Outputs {
-                address: address.into(),
-                data,
-                iorq: is_active,
-                wr: is_active,
-                ..Outputs::default()
-            };
-            let mut is_requesting = false;
-            for level in [true, false] {
-                let bus = BusOutputs { cpu, clock: level, sclock: level, reset: false };
-                (_, is_requesting) = controller.clock_edge(&bus, &previous, 0);
-                previous = bus;
-            }
-            is_requesting
-        };
-
-        run(Some((STATUS_PORT, 0xFF)));
-        for _ in 2..TIMER_DIVISOR / 2 {
-            run(None);
-        }
+        let mut test = Test::new();
+        assert!(!test.has_request(TIMER_DIVISOR / 2 - 2));
         // The 64th period ends during this write, and the next interrupt comes 128 periods later.
-        run(Some((TIMER_PORT, 1)));
-        assert!((0..TIMER_DIVISOR).all(|_| !run(None)));
-        assert!((0..3).any(|_| run(None)));
+        test.write(TIMER_PORT, 1);
+        assert!(!test.has_request(TIMER_DIVISOR));
+        assert!(test.has_request(3));
+    }
+
+    /// The acknowledge cycle of the real-time interrupt ignores another period that ends before it does.
+    #[test]
+    fn timer_acknowledge() {
+        let mut test = Test::new();
+        test.write(TIMER_PORT, 1);
+        assert!(test.has_request(TIMER_DIVISOR));
+        for _ in 0..TIMER_DIVISOR {
+            let outputs = test.run(Outputs { m1: true, iorq: true, ..Outputs::default() });
+            assert_eq!((Some(0), false), outputs);
+        }
+        test.write(STATUS_PORT, 0xFF);
+        assert!(!test.has_request(TIMER_DIVISOR - 10));
+        assert!(test.has_request(10));
+    }
+
+    /// An interrupt that was already requested from the CPU only loses its vector if its device withdraws it and the
+    /// program then accepts all levels.
+    #[test_case(&[], (Some(0), false); "pending")]
+    #[test_case(&[(TIMER_PORT, 0)], (Some(0), false); "withdrawn")]
+    #[test_case(&[(TIMER_PORT, 0), (STATUS_PORT, 0x00)], (Some(0), false); "withdrawn and masked")]
+    #[test_case(&[(TIMER_PORT, 0), (STATUS_PORT, 0xFF)], (None, true); "withdrawn and accepted")]
+    fn withdrawn_interrupt(writes: &[(u8, u8)], expected: (Option<u8>, bool)) {
+        let mut test = Test::new();
+        test.write(TIMER_PORT, 1);
+        assert!(test.has_request(TIMER_DIVISOR));
+        for &(port, data) in writes {
+            test.write(port, data);
+            test.run(Outputs::default());
+        }
+        let outputs = test.run(Outputs { m1: true, iorq: true, ..Outputs::default() });
+        assert_eq!(expected, outputs);
     }
 }
