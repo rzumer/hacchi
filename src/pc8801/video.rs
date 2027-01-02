@@ -10,10 +10,6 @@
 //!
 //! The graphics are not displayed yet. The background is black in the color mode of the graphics, as on the real
 //! machine while they are off.
-//!
-//! As drawn, the border only ends where the text begins if the CRT controller outputs HRTC a character or two before
-//! the characters that it goes with (pp. 252 and 262, IC69). The one emulated here outputs both at once (see
-//! [`crate::crtc`]), so the border follows the characters directly.
 
 use crate::circuits::clock::{VideoClock, CPU_EDGE};
 use crate::circuits::video::{
@@ -87,8 +83,11 @@ pub struct Video {
     shifter: Shifter,
     latches: Latches,
     retrace: Retrace,
-    /// The number of dots that remain before the border, which begins 2 dots after the end of the text (IC69, IC193 and
-    /// IC190).
+    /// Whether the latches held HRTC or VRTC on the last two edges of the character clock, from the last one (IC69).
+    /// This makes up for the two characters by which the CRT controller outputs them early.
+    was_retrace: [bool; 2],
+    /// The number of dots that remain before the border, which ends at once but begins 2 dots late (IC193 and IC190).
+    /// It has no meaning until then.
     dots_before_border: u8,
     /// Whether the outputs are black, from VSYNC to the 40th line of the vertical retrace.
     is_blank: bool,
@@ -115,9 +114,15 @@ impl Video {
             shifter: Shifter::default(),
             latches: Latches::default(),
             retrace: Retrace::default(),
+            was_retrace: [false; 2],
             dots_before_border: 0,
             is_blank: false,
         }
+    }
+
+    /// Returns whether the picture of the frame is complete (see the same method of the PC-8001).
+    pub fn is_picture_complete(&self) -> bool {
+        self.retrace.lines > 0
     }
 
     /// Returns whether the vertical retrace has reached the latches. The rest of the machine only gets this signal from
@@ -202,6 +207,13 @@ impl Video {
     /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
     fn end_character(&mut self, crtc: &mut Upd3301, light_pen: bool) {
         let outputs = crtc.outputs();
+        let [was_retrace, was_border] = self.was_retrace;
+        self.was_retrace = [self.latches.hrtc || self.latches.vrtc, was_retrace];
+        if !was_retrace {
+            self.dots_before_border = u8::MAX;
+        } else if !was_border {
+            self.dots_before_border = 2;
+        }
         // The counter comes first because the latches reach it after its clock. With 40 columns, they only change a dot
         // later, so HSYNC keeps its position.
         if self.latches.hrtc && self.retrace.count_character() {
@@ -211,14 +223,6 @@ impl Video {
             self.load(outputs);
         } else if self.is_second_half {
             self.next_character = Some(outputs.clone());
-        }
-        // The border follows the latches, on every edge of the character clock with both widths.
-        let is_border = match &self.next_character {
-            Some(outputs) => outputs.hrtc || outputs.vrtc,
-            None => self.latches.hrtc || self.latches.vrtc,
-        };
-        if !is_border {
-            self.dots_before_border = 8 + 2;
         }
 
         self.is_second_half = !self.is_second_half;
@@ -244,8 +248,7 @@ impl Video {
         self.retrace.lines & 0b0011_1000 == first_line
     }
 
-    /// Latches the line counter at the end of HSYNC, since its pins carry color attributes outside of the horizontal
-    /// retrace.
+    /// Latches the line counter at the end of HSYNC, since its pins carry color attributes next to the characters.
     ///
     /// The CRT controller has 4 pins for its line counter, which go back to 0 on the 17th line of a row. Another
     /// counter finds the last 4 lines of a row of 20. It counts the falling edges of LC1, of which there are 5 in such
@@ -270,9 +273,9 @@ impl Video {
 
     /// Begins to display a character that the CRT controller outputs, with its attributes.
     ///
-    /// During the horizontal retrace, the shift register is no longer loaded, and only outputs blank dots. Its color,
-    /// VSP and SL12 attributes stay those of the last character (p. 253, IC67, IC43 and IC82), so the lines of SL12 go
-    /// on until the border.
+    /// While both HRTC and VSP are active, which begins after the last character, the shift register is no longer
+    /// loaded, and only outputs blank dots. Its color, VSP and SL12 attributes stay those of the last character (p.
+    /// 253, IC67, IC43 and IC82), so the lines of SL12 go on until the border.
     fn load(&mut self, crtc: &crtc::Outputs) {
         // LC0 takes the place of GPA in the color mode.
         let is_semigraphic = if self.settings.has_color { crtc.lc & 1 != 0 } else { crtc.gpa };
@@ -305,8 +308,8 @@ impl Video {
         self.is_blank &= self.retrace.lines & 0b0010_1000 != 0b0010_1000;
     }
 
-    /// Resets the counter of dots at the second character of the horizontal retrace, like the same circuit of the
-    /// PC-8001. The pulse lasts for a dot at 15 kHz, and is taken to last for two at 24 kHz, as the dots are shorter.
+    /// Resets the counter of dots at the end of each line, like the same circuit of the PC-8001. The pulse lasts for a
+    /// dot at 15 kHz, and is taken to last for two at 24 kHz, as the dots are shorter.
     fn synchronize(&mut self, crtc: &crtc::Outputs) {
         let is_retrace = self.settings.is_synchronizing && crtc.vsp && crtc.hrtc;
         if is_retrace && !self.is_synchronized {

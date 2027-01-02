@@ -121,13 +121,12 @@ fn cursor_output() {
 #[test]
 fn light_pen_position() {
     // (clocks between the beginning of a row and the signal, recorded column)
-    for (clocks, expected) in [(0, 0x80 | 3), (28, 0x80 | 31), (29, 0), (108, 79), (109, 0x80)] {
+    for (clocks, expected) in [(0, 0x80 | 1), (30, 0x80 | 31), (31, 0), (110, 79), (111, 0x80)] {
         let mut system = system_with_cursor(0b10, 8, 0);
         system.run_until_row(3);
         system.run(clocks);
         system.crtc.tick(true);
-        // The position is recorded after 3 clocks.
-        system.run(2);
+        // The position is recorded on the next clock.
         assert_eq!(system.status() & 1, 0);
         system.run(1);
         assert_eq!(system.status() & 1, 1);
@@ -151,19 +150,21 @@ fn light_pen_hold() {
     let mut system = system_with_cursor(0b10, 8, 0);
     system.run_until_row(3);
     system.run(42);
-    // The delay of the second signal ends between the command and the reads.
-    for level in [true, true, false, true] {
+    for level in [true, true, false] {
         system.crtc.tick(level);
     }
-    system.command(READ_LIGHT_PEN);
-    system.run(1);
-    assert_eq!([system.read(0), system.read(0)], [13, 3]);
+    // The delay of the second signal ends between the command and the reads.
+    system.crtc.write(1, READ_LIGHT_PEN);
+    for level in [false, true, true] {
+        system.crtc.tick(level);
+    }
+    assert_eq!([system.read(0), system.read(0)], [11, 3]);
 
     // LPEN has to drop before another position is recorded.
     let hold = |system: &mut System, level| (0..4).for_each(|_| system.crtc.tick(level));
     system.command(READ_LIGHT_PEN);
     hold(&mut system, true);
-    assert_eq!([system.read(0), system.read(0)], [22, 3]);
+    assert_eq!([system.read(0), system.read(0)], [19, 3]);
     hold(&mut system, true);
     assert_eq!(system.status() & 1, 0);
     hold(&mut system, false);

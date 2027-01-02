@@ -58,8 +58,8 @@ impl ScanRate {
     /// Returns the position of the picture from the beginning of the horizontal retrace, in dots.
     const fn left(self) -> usize {
         match self {
-            Self::Khz15 => 134,
-            Self::Khz24 => 88,
+            Self::Khz15 => 150,
+            Self::Khz24 => 104,
         }
     }
 
@@ -506,9 +506,9 @@ mod tests {
     }
 
     /// The text that N88-BASIC displays at 24 kHz with 25 or 20 rows is steady, and lies within the picture. Its lines
-    /// are made of 80 characters and a retrace of 26, where HSYNC lasts for 8 characters from the 10th one. VSYNC also
-    /// lasts for 8 lines, from the end of the 8th horizontal retrace of the vertical one (K, p. 261). The first of
-    /// these comes at the end of the last line of the text.
+    /// are made of 80 characters and a retrace of 26, where HSYNC lasts for 8 characters, and begins 8 characters after
+    /// the text. VSYNC also lasts for 8 lines, from the end of the 8th horizontal retrace of the vertical one (K, p.
+    /// 261). The first of these comes at the end of the last line of the text.
     #[test_case::test_case(48, 17; "25 rows")]
     #[test_case::test_case(40, 9; "20 rows")]
     fn text_at_24_khz(retrace_lines: usize, top: usize) {
@@ -518,9 +518,9 @@ mod tests {
                 let color = if line < 400 { 7 } else { 0 };
                 let vsync = (407..415).contains(&line);
                 monitor.display(&[color; 80 * 8], false, vsync);
-                monitor.display(&[0; 10 * 8], false, vsync);
-                monitor.display(&[0; 8 * 8], true, vsync);
                 monitor.display(&[0; 8 * 8], false, vsync);
+                monitor.display(&[0; 8 * 8], true, vsync);
+                monitor.display(&[0; 10 * 8], false, vsync);
             }
         }
 

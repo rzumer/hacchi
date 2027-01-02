@@ -80,18 +80,18 @@ fn measure_frames(scan_rate: ScanRate, program: &[u8]) -> (u64, u64) {
     let configuration = Configuration { scan_rate, ..Default::default() };
     let mut machine = machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], configuration);
     run(&mut machine);
-    // The display starts at the end of the first full frame.
-    (0..3).for_each(|_| machine.run_frame());
-
-    let start = machine.elapsed_cycles();
-    let mut instructions = 0;
-    for _ in 0..FRAMES {
-        for is_retrace in [true, false] {
+    let mut count_instructions = |frames| {
+        let mut instructions = 0;
+        for is_retrace in [true, false].repeat(frames) {
             while machine.is_vertical_retrace() == is_retrace {
                 machine.step();
                 instructions += 1;
             }
         }
-    }
-    (machine.elapsed_cycles() - start, instructions)
+        (machine.elapsed_cycles(), instructions)
+    };
+    // The display starts at the end of the first full frame.
+    let (start, _) = count_instructions(3);
+    let (end, instructions) = count_instructions(FRAMES as usize);
+    (end - start, instructions)
 }

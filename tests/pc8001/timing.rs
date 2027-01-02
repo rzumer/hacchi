@@ -51,8 +51,8 @@ fn wait_states_in_ram() {
 }
 
 /// The frame rate is set by the CRT controller, with 112 characters of 8 dots per line, and 256 lines per frame in the
-/// format with 25 rows. Every byte that it displays takes 6 clock cycles away from the CPU, also in burst mode, where all
-/// the bytes of a row are transferred at once.
+/// format with 25 rows. Every byte that it displays takes 6 clock cycles away from the CPU, also in burst mode, where
+/// all the bytes of a row are transferred at once.
 #[test_case(FORMAT_25_ROWS[0]; "character mode")]
 #[test_case(FORMAT_25_ROWS[0] & 0x7F; "burst mode")]
 fn display(mode: u8) {
@@ -65,24 +65,20 @@ fn display(mode: u8) {
     program.push(HALT);
     let mut machine = machine(&program);
     run_until_halt(&mut machine);
+    let mut count_instructions = |frames| {
+        let mut instructions = 0;
+        for is_retrace in [true, false].repeat(frames) {
+            while machine.is_vertical_retrace() == is_retrace {
+                machine.step();
+                instructions += 1;
+            }
+        }
+        (machine.elapsed_cycles(), instructions)
+    };
     // The display starts at the end of the first full frame.
-    for _ in 0..3 {
-        machine.run_frame();
-    }
-
-    let start = machine.elapsed_cycles();
-    let mut instructions = 0;
-    for _ in 0..FRAMES {
-        while machine.is_vertical_retrace() {
-            machine.step();
-            instructions += 1;
-        }
-        while !machine.is_vertical_retrace() {
-            machine.step();
-            instructions += 1;
-        }
-    }
-    let cycles = machine.elapsed_cycles() - start;
+    let (start, _) = count_instructions(3);
+    let (end, instructions) = count_instructions(FRAMES as usize);
+    let cycles = end - start;
 
     let dot_frequency = 4.0 * 315_000_000.0 / 88.0;
     let frame_rate = dot_frequency / f64::from(112 * 8 * 256);

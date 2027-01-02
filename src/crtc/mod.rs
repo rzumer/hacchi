@@ -53,6 +53,7 @@ use format::ScreenFormat;
 pub use outputs::Outputs;
 use raster::Raster;
 use row_buffer::RowBuffer;
+use std::mem;
 
 /// Number of rising edges of the character clock before a CPU write takes effect.
 ///
@@ -61,15 +62,32 @@ use row_buffer::RowBuffer;
 /// as the command cycle time of 2 clocks + 200 ns suggests.
 const WRITE_DELAY: u8 = 2;
 
+/// Number of character clocks by which HRTC and VRTC precede the other video outputs.
+///
+/// The data sheet does not mention it, and HRTC changes along with the characters on the Intel 8275 (1981 data sheet,
+/// line timing). It follows from the circuits of the first PC-8801 (川村清, PC-8801 N88-BASIC 解析マニュアル, 1982, pp.
+/// 252-255 and 262). There, HRTC takes three character clocks to open or close the text area and to start or stop the
+/// graphics, whereas a character only takes one to reach the screen. The text, the graphics and the border are only
+/// aligned if HRTC comes two characters early. In addition, the character clock of this machine and that of the
+/// PC-8001 synchronize with HRTC once VSP is active, a condition that would be redundant if both changed together.
+///
+/// The chip of the PC-8001 is assumed to have the same delay. HSYNC, which is timed from HRTC, then begins 8 characters
+/// after the text, instead of 10 without the delay. This is closer to the 7 characters that NEC recommends for lines of
+/// the same length (JC-1203DHE Service Manual, p. 5).
+///
+/// VRTC is assumed to change along with HRTC. The circuits delay both equally, and do not show its exact position.
+const CHARACTER_DELAY: usize = 2;
+
 /// Number of rising edges of the character clock between the one that samples a rising edge of LPEN and the one that
 /// records the position.
 ///
 /// The column that NEC's light pen gives on a PC-8001 is at least 4 characters too high, due to delays in the pen and
 /// in the "internal processing", and 5 too high in an example (月刊マイコン, January 1981, p. 130). N88-BASIC subtracts 6
-/// on a PC-8801 (ASCII, February 1986, p. 179). The board accounts for 1 of the 5, since a character appears one clock
-/// after the chip outputs it, and the pen for another one. The other 3 are attributed to the chip, which verifies the
-/// signal twice (日本電気技報, October 1980, pp. 67-69).
-const LIGHT_PEN_DELAY: u8 = 3;
+/// on a PC-8801 (ASCII, February 1986, p. 179). The chip accounts for 2 of the 5, as its counters are ahead of the
+/// characters (see [`CHARACTER_DELAY`]), and the board for another one, since a character appears one clock after the
+/// chip outputs it. The pen is taken to account for one as well. The last one is attributed to the chip, which verifies
+/// the signal twice (日本電気技報, October 1980, pp. 67-69).
+const LIGHT_PEN_DELAY: u8 = 1;
 
 /// Number of lines per row under which the underline cursor does not appear, according to Enri.
 const UNDERLINE_CURSOR_MIN_LINES: u8 = 14;
@@ -196,13 +214,16 @@ pub struct Upd3301 {
     /// Position of the next attribute code in the FIFO
     next_code: usize,
 
+    /// The outputs that go with the next positions of the raster counters, from the first one
+    next_outputs: [Outputs; CHARACTER_DELAY],
     outputs: Outputs,
 }
 
 impl Default for Upd3301 {
     /// Returns a stopped controller. The chip has no reset pin, and its actual state is undefined at power-on.
     fn default() -> Self {
-        let mut crtc = Upd3301 {
+        let blank = Outputs { vsp: true, ..Outputs::default() };
+        Upd3301 {
             format: ScreenFormat::default(),
             display: Display::Stopped,
             reverse_screen: false,
@@ -224,10 +245,9 @@ impl Default for Upd3301 {
             attributes: Attributes::default(),
             row_attributes: Attributes::default(),
             next_code: 0,
-            outputs: Outputs::default(),
-        };
-        crtc.update_outputs();
-        crtc
+            next_outputs: [blank.clone(), blank.clone()],
+            outputs: blank,
+        }
     }
 }
 
@@ -555,7 +575,8 @@ impl Upd3301 {
         }
     }
 
-    /// Updates the video outputs for the current position, and moves on to the next attributes.
+    /// Updates the video outputs, prepares those of the character at the current position, and moves on to the next
+    /// attributes.
     fn update_outputs(&mut self) {
         let Raster { character, line, row, horizontal_retrace, vertical_retrace } = self.raster;
 
@@ -567,25 +588,27 @@ impl Upd3301 {
 
         // VSP is active in the retrace intervals (LSI handbook). The other outputs are not documented. Characters and
         // attributes are not output here, since the PC-8001 requires RVV to be inactive to blank the screen.
-        self.outputs = Outputs {
-            lc: line & 0x0F,
-            vsp: true,
-            hrtc: horizontal_retrace,
-            vrtc: vertical_retrace,
-            ..Outputs::default()
+        let mut outputs = if is_visible {
+            self.character_outputs(character, line, row)
+        } else {
+            Outputs { vsp: true, ..Outputs::default() }
+        };
+        outputs.lc = if self.format.color && !horizontal_retrace {
+            self.attributes.color
+        } else {
+            line & 0x0F
         };
 
-        if is_visible {
-            self.output_character(character, line, row);
-        }
-
-        if self.format.color && !horizontal_retrace {
-            self.outputs.lc = self.attributes.color;
-        }
+        let [first, second] = &mut self.next_outputs;
+        self.outputs = Outputs {
+            hrtc: horizontal_retrace,
+            vrtc: vertical_retrace,
+            ..mem::replace(first, mem::replace(second, outputs))
+        };
     }
 
-    /// Outputs a visible character with its attributes.
-    fn output_character(&mut self, column: u8, line: u8, row: u8) {
+    /// Returns the outputs for a visible character with its attributes, except for LC.
+    fn character_outputs(&mut self, column: u8, line: u8, row: u8) -> Outputs {
         // Attributes are read again on each line of the row.
         if column == 0 {
             self.attributes = self.row_attributes;
@@ -610,7 +633,7 @@ impl Upd3301 {
 
         let attributes = &self.attributes;
         let is_last_line = line + 1 >= self.format.lines;
-        self.outputs = Outputs {
+        let outputs = Outputs {
             cc: cell.character,
             csr: self.is_cursor_active(column, line, row),
             rvv: attributes.reverse != self.reverse_screen,
@@ -623,13 +646,14 @@ impl Upd3301 {
             sl12: attributes.overline && line == 0 || attributes.underline && is_last_line,
             hlgt: attributes.highlight,
             gpa: attributes.general_purpose,
-            ..self.outputs
+            ..Outputs::default()
         };
 
         self.attributes.end_character();
         if is_attribute {
             self.attributes.apply(cell.character & 0x7F, false);
         }
+        outputs
     }
 
     /// Returns the current phase of the attribute blinking period, from 0 to 3.

@@ -135,7 +135,9 @@ impl Pc8801 {
     pub fn run_frame(&mut self) {
         let end = self.elapsed_cycles() + CPU_FREQUENCY / 4;
         for is_complete in [true, false] {
-            while self.is_vertical_retrace() == is_complete && self.elapsed_cycles() < end {
+            while self.board.video.is_picture_complete() == is_complete
+                && self.elapsed_cycles() < end
+            {
                 self.step();
             }
         }

@@ -1,7 +1,31 @@
 //! Tests of the raster timing.
 
 use crate::common::*;
-use hacchi::crtc::Upd3301;
+use hacchi::crtc::{Outputs, Upd3301};
+
+/// HRTC begins at the last two characters of a line, and ends two characters before the first one. VRTC begins along
+/// with it. This follows from the circuits of the first PC-8801 (川村清, PC-8801 N88-BASIC 解析マニュアル, 1982, pp.
+/// 252-255 and 262).
+#[test]
+fn retrace_lead() {
+    let mut format = FORMAT_80X25;
+    format[4] = 0x20;
+    let mut system = System::new(format, (0..25 * 80).map(|address| address as u8).collect());
+    system.run_until_frame();
+    for line in 0..200 {
+        system.run_until(|outputs| !outputs.hrtc);
+        system.run(CHARACTER_DELAY - 1);
+        assert!(system.crtc.outputs().vsp);
+        let first = line / 8 * 80;
+        for column in 0..80 {
+            let Outputs { cc, vsp, hrtc, vrtc, .. } = *system.tick();
+            let is_ahead = column >= 80 - CHARACTER_DELAY;
+            let expected = ((first + column) as u8, false, is_ahead, is_ahead && line == 199);
+            assert_eq!((cc, vsp, hrtc, vrtc), expected, "line {line}, column {column}");
+        }
+        assert!(system.tick().vsp);
+    }
+}
 
 /// Measures the number of character clocks in a line and in a frame, along with the width of the retrace signals.
 fn measure(format: [u8; 5]) -> [usize; 4] {
@@ -84,7 +108,7 @@ fn retrace_alignment() {
     }
 }
 
-/// The line counter advances when the horizontal retrace begins, and is limited to the 4 bits of LC0-3: okuyam2y found
+/// The line counter advances after the last character of a line, and is limited to the 4 bits of LC0-3: okuyam2y found
 /// that characters repeat from their top after 16 lines on a PC-8801FH.
 #[test]
 fn line_counter() {
@@ -92,6 +116,7 @@ fn line_counter() {
     format[2] = 0x60 | 19;
     let mut system = System::new(format, vec![0]);
     system.run_until_frame();
+    system.run(CHARACTER_DELAY);
 
     for line in 0..40 {
         let expected = line % 20 % 16;
@@ -110,9 +135,9 @@ fn reset_counters() {
     system.run(5000);
     system.command(RESET_COUNTERS);
 
-    // The first character is output while the counters are held.
+    // The counters are held for the duration of the first character.
     assert!(!system.crtc.outputs().hrtc && !system.crtc.outputs().vrtc);
     assert_eq!(system.run_until(|outputs| outputs.hrtc), 80);
-    assert_eq!(system.crtc.outputs().lc, 1);
-    assert_eq!(system.run_until(|outputs| outputs.vrtc), 199 * CLOCKS_PER_LINE);
+    assert_eq!(system.run_until(|outputs| outputs.lc == 1), CHARACTER_DELAY);
+    assert_eq!(system.run_until(|outputs| outputs.vrtc), 199 * CLOCKS_PER_LINE - CHARACTER_DELAY);
 }

@@ -222,16 +222,16 @@ fn semigraphics(scan_rate: ScanRate, top: usize, block_height: usize) {
     }
 }
 
-/// With 40 columns, the border follows the characters that are displayed. These are in odd positions if the horizontal
-/// retrace lasts for an odd number of characters. The synchronization puts them back in even positions at the
-/// beginning of the next retrace, so the border comes a character later.
+/// With 40 columns, the characters that are displayed are in odd positions if the horizontal retrace lasts for an odd
+/// number of characters, and the border follows them. The last one goes on for a character after the end of the line,
+/// where the synchronization puts the next ones back in even positions.
 #[test]
 fn odd_retrace() {
     let [rows, lines, cursor, retrace, attributes] = FORMAT_25_ROWS;
     let format = [rows, lines, cursor, retrace + 1, attributes];
     let machine = Screen { format, settings: 0, ..Screen::new(ScanRate::Khz15) }.display();
     let line = dots(&machine, 0, TOP_15_KHZ, Monitor::WIDTH);
-    assert_eq!(format!("2{}7{}", "7".repeat(640), "2".repeat(8 + 1)), line.trim_matches('1'));
+    assert_eq!(format!("2{}72", "7".repeat(640)), line.trim_matches('1'));
 }
 
 /// Port 53 hides the text, the cursor and the reverse attribute, but not the lines of the other attributes. These go on

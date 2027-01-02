@@ -1,14 +1,14 @@
 /// The video output pins of the chip.
 ///
-/// All of them belong to the same character. They change after the rising edge of the character clock, as the data
-/// sheet specifies, and remain stable until the next one.
+/// They change after the rising edge of the character clock, as the data sheet specifies, and remain stable until the
+/// next one. HRTC and VRTC change two characters before the other outputs, which all belong to the same character.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Outputs {
     /// Character code (CC0-7)
     pub cc: u8,
-    /// Line counter (LC0-3), or color attributes in the color mode, outside of the horizontal retrace: green, red, blue
-    /// and general purpose color from LC3 to LC0
+    /// Line counter (LC0-3), or color attributes in the color mode, except between two lines of characters: green, red,
+    /// blue and general purpose color from LC3 to LC0
     ///
     /// There are no dedicated pins for colors: the system configuration of the data sheet shows them branching out of
     /// LC0-3. The schematic of the PC-8001 reveals how they are multiplexed. The line counter is latched at the end of
