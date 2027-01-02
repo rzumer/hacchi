@@ -95,10 +95,19 @@ impl<T: Clocked> Domain<T> {
     #[inline]
     pub fn sync(&mut self) -> &mut T {
         if self.delay >= T::PERIOD {
-            self.part.run(self.delay / T::PERIOD);
-            self.delay %= T::PERIOD;
+            self.catch_up();
         }
         &mut self.part
+    }
+
+    /// Runs the part for the time that has passed.
+    ///
+    /// It is not inlined, as the callers run on every clock edge but rarely need it. The code of the part would slow
+    /// them down.
+    #[inline(never)]
+    fn catch_up(&mut self) {
+        self.part.run(self.delay / T::PERIOD);
+        self.delay %= T::PERIOD;
     }
 
     /// Brings the part up to date and returns it without its scheduler.

@@ -107,6 +107,7 @@ impl Slot {
 
     /// Updates the card after an edge of the clock, given the state of the bus and the one after the previous edge.
     /// Returns the value that it drives on the data bus, if any.
+    #[inline(never)]
     fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
         if bus.cpu.is_io_read() {
             let bank = self.bank?;
@@ -161,6 +162,7 @@ impl RamCards {
 
     /// Updates the cards after an edge of the clock, given the state of the bus and the one after the previous edge.
     /// Returns the value that they drive on the data bus, if any. A low output wins if there are several.
+    #[inline]
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
         let mut data = None;
         for slot in &mut self.0 {

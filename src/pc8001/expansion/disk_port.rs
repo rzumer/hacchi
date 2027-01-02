@@ -47,13 +47,20 @@ impl DiskPort {
 
     /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after
     /// it and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
+    #[inline]
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
         let selected = |bus: &BusOutputs| bus.cpu.iorq && PORTS.contains(&bus.cpu.port());
         let is_accessed = selected(bus) || selected(previous) || self.ppi.has_handshake();
-        if !is_accessed && !bus.reset && !previous.reset {
-            self.elapse();
-            return None;
+        if is_accessed || bus.reset || previous.reset {
+            return self.follow_bus(bus, previous);
         }
+        self.elapse();
+        None
+    }
+
+    /// Updates the 8255 and the disk unit when the 8255 is accessed or reset, or depends on the disk unit.
+    #[inline(never)]
+    fn follow_bus(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
         // The 8255 sees what the disk unit had on the cable before this edge.
         self.update_cable();
 
