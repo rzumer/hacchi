@@ -1,9 +1,7 @@
 //! The connection of a plotter to the machine, which takes the printer port or the parallel port of a PC-8011.
 
 use super::{ExpansionUnit, Pc8001};
-use crate::clock::Duration;
 use crate::plotter::Wx4671;
-use crate::printer::Pc8023;
 
 /// The ports that a plotter can be connected to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,46 +18,13 @@ pub enum PlotterPort {
     Pc8011,
 }
 
-/// A device on the printer port.
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(super) enum PrinterPortDevice {
-    Printer(Box<Pc8023>),
-    Plotter(Wx4671),
-}
-
-impl PrinterPortDevice {
-    /// Lets time pass, then samples the data lines and the strobe line.
-    pub fn advance(&mut self, duration: Duration, data: u8, is_strobe_active: bool) {
-        match self {
-            Self::Printer(printer) => printer.advance(duration, data, is_strobe_active),
-            Self::Plotter(plotter) => plotter.advance(duration, data, is_strobe_active),
-        }
-    }
-
-    pub fn is_busy(&self) -> bool {
-        match self {
-            Self::Printer(printer) => printer.is_busy(),
-            Self::Plotter(plotter) => plotter.is_busy(),
-        }
-    }
-
-    pub fn is_acknowledging(&self) -> bool {
-        match self {
-            Self::Printer(printer) => printer.is_acknowledging(),
-            Self::Plotter(plotter) => plotter.is_acknowledging(),
-        }
-    }
-}
-
 impl Pc8001 {
     /// Connects a plotter to a port, in place of the plotter that the machine has, if any. If the machine does not have
     /// this port, both are dropped, along with what they have yet to draw.
     pub fn connect_plotter(&mut self, port: PlotterPort, plotter: Wx4671) {
         self.disconnect_plotter();
         match (port, &mut self.board.expansion) {
-            (PlotterPort::Printer, _) => {
-                self.board.printer_port = Some(PrinterPortDevice::Plotter(plotter));
-            }
+            (PlotterPort::Printer, _) => self.board.printer_port.connect_plotter(plotter),
             (PlotterPort::Pc8011, Some(ExpansionUnit::Pc8011(unit))) => {
                 unit.plotter = Some(Box::new(plotter));
             }
@@ -70,32 +35,27 @@ impl Pc8001 {
     /// Disconnects the plotter, if any, and returns it with what it has yet to draw. It can be connected to another
     /// machine, like the printer, since it is powered from the mains (m&p COMPUTER 6, September 1980, p. 43).
     pub fn disconnect_plotter(&mut self) -> Option<Wx4671> {
-        let port = self.plotter_port()?;
-        let plotter = std::mem::take(self.plotter()?);
-        match (port, &mut self.board.expansion) {
-            (PlotterPort::Pc8011, Some(ExpansionUnit::Pc8011(unit))) => unit.plotter = None,
-            _ => self.board.printer_port = None,
-        }
-        Some(plotter.unplugged())
+        self.board.printer_port.disconnect_plotter().or_else(|| match &mut self.board.expansion {
+            Some(ExpansionUnit::Pc8011(unit)) => {
+                unit.plotter.take().map(|plotter| plotter.unplugged())
+            }
+            _ => None,
+        })
     }
 
     /// Returns the port that the plotter is connected to, if any.
-    pub fn plotter_port(&self) -> Option<PlotterPort> {
-        match (&self.board.printer_port, &self.board.expansion) {
-            (Some(PrinterPortDevice::Plotter(_)), _) => Some(PlotterPort::Printer),
-            (_, Some(ExpansionUnit::Pc8011(unit))) if unit.plotter.is_some() => {
-                Some(PlotterPort::Pc8011)
-            }
-            _ => None,
+    pub fn plotter_port(&mut self) -> Option<PlotterPort> {
+        if self.board.printer_port.plotter().is_some() {
+            return Some(PlotterPort::Printer);
         }
+        self.plotter().map(|_| PlotterPort::Pc8011)
     }
 
     /// Returns the plotter, if one is connected, in order to take what it has drawn.
     pub fn plotter(&mut self) -> Option<&mut Wx4671> {
-        match (&mut self.board.printer_port, &mut self.board.expansion) {
-            (Some(PrinterPortDevice::Plotter(plotter)), _) => Some(plotter),
-            (_, Some(ExpansionUnit::Pc8011(unit))) => unit.plotter.as_deref_mut(),
+        self.board.printer_port.plotter().or(match &mut self.board.expansion {
+            Some(ExpansionUnit::Pc8011(unit)) => unit.plotter.as_deref_mut(),
             _ => None,
-        }
+        })
     }
 }

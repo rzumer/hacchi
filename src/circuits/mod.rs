@@ -18,6 +18,7 @@ pub mod clock;
 pub mod disk_port;
 pub mod interrupts;
 pub mod keyboard;
+pub mod printer_port;
 pub mod reset;
 pub mod serial;
 pub mod video;

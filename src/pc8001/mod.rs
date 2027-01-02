@@ -54,7 +54,6 @@ pub use mk2::{
     Basic, Card as Mk2Card, Configuration as Mk2Configuration, KANJI_ROM_SIZE, SLOTS as MK2_SLOTS,
 };
 pub use plotter::PlotterPort;
-use plotter::PrinterPortDevice;
 pub use snapshot::SnapshotError;
 #[cfg(feature = "state")]
 pub use state::StateError;
@@ -329,25 +328,18 @@ impl Pc8001 {
     /// The BUSY signal reads as active while nothing is connected, and N-BASIC then waits forever when it has something
     /// to print.
     pub fn connect_printer(&mut self, printer: Pc8023) {
-        self.board.printer_port = Some(PrinterPortDevice::Printer(Box::new(printer)));
+        self.board.printer_port.connect_printer(printer);
     }
 
     /// Disconnects the printer, if any, and returns it with what it has yet to print. It can be connected to another
     /// machine, as when this one is turned off, since a printer has a power supply of its own.
     pub fn disconnect_printer(&mut self) -> Option<Pc8023> {
-        self.printer()?;
-        match self.board.printer_port.take() {
-            Some(PrinterPortDevice::Printer(printer)) => Some(printer.unplugged()),
-            _ => None,
-        }
+        self.board.printer_port.disconnect_printer()
     }
 
     /// Returns the printer, if one is connected, in order to take what it has received.
     pub fn printer(&mut self) -> Option<&mut Pc8023> {
-        match &mut self.board.printer_port {
-            Some(PrinterPortDevice::Printer(printer)) => Some(printer),
-            _ => None,
-        }
+        self.board.printer_port.printer()
     }
 
     /// Sets the lines of the serial connector that the machine reads. Until then, they are as when nothing is

@@ -6,13 +6,13 @@ use super::expansion::{BusInputs, Device, Unit};
 use super::keyboard::{Keyboard, PortInput};
 use super::memory::Memory;
 use super::mk2::Mk2;
-use super::plotter::PrinterPortDevice;
 use super::video::{Settings, Video};
 use super::{Configuration, Model, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
 use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
 use crate::circuits::clock::{Divider, VideoClock, CPU_EDGE};
 use crate::circuits::disk_port::DiskPort;
+use crate::circuits::printer_port::PrinterPort;
 use crate::circuits::reset::ResetCircuit;
 use crate::circuits::serial::{self, SerialInterface};
 use crate::circuits::video::CHARACTER_ROM_SIZE;
@@ -182,7 +182,7 @@ pub(super) struct Board {
     control: u8,
     /// Whether data was sent to the printer, and it has yet to acknowledge it (IC59).
     is_printer_waiting: bool,
-    pub printer_port: Option<PrinterPortDevice>,
+    pub printer_port: PrinterPort,
     /// The device on the expansion bus, or the additional circuits of a PC-8001mkII, which has slots instead. Both see
     /// the same signals of the board and drive the same ones.
     pub expansion: Option<Unit>,
@@ -250,7 +250,7 @@ impl Board {
             settings: 0,
             control: 0,
             is_printer_waiting: false,
-            printer_port: None,
+            printer_port: PrinterPort::default(),
             expansion: pc8001.expansion.map(Unit::new),
             mk2,
             bus_inputs: BusInputs::default(),
@@ -329,15 +329,11 @@ impl Board {
         }
         self.write_port(previous);
 
-        if let Some(device) = &mut self.printer_port {
-            let was_acknowledging = device.is_acknowledging();
-            let is_strobe_active = self.control & control::PRINTER_STROBE == 0;
-            device.advance(CPU_EDGE, self.printer_data, is_strobe_active);
+        let is_strobe_active = self.control & control::PRINTER_STROBE == 0;
+        if self.printer_port.clock_edge(self.printer_data, is_strobe_active) {
             // The flip-flop is cleared when the ACK signal begins, unless the strobe signal is still active.
-            if device.is_acknowledging() && !was_acknowledging {
-                self.is_printer_waiting = false;
-                self.update_printer();
-            }
+            self.is_printer_waiting = false;
+            self.update_printer();
         }
 
         // The speaker is on while the tone is high, if the output port lets it through (IC9, p. 7). PC-8001マシン語活用
@@ -595,11 +591,7 @@ impl Board {
     /// Returns the status signals that are read from port 40.
     fn status(&mut self) -> u8 {
         let signals = [
-            // The input of the buffer is left floating when nothing is connected, which makes it high.
-            (
-                status::PRINTER_BUSY,
-                self.printer_port.as_ref().is_none_or(PrinterPortDevice::is_busy),
-            ),
+            (status::PRINTER_BUSY, self.printer_port.is_busy()),
             // The printer connector of the PC-8001mkII has no ACK pin, and leaves this bit unused (K2 p. 182).
             (status::PRINTER_WAITING, self.is_printer_waiting || self.mk2.is_some()),
             (status::CARRIER, self.serial.carrier()),
