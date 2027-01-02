@@ -138,17 +138,19 @@ fn status_during_interrupt() {
     assert_eq!(!3 & 0b111, chip.update(&inputs).level);
 }
 
-/// Nothing changes in an idle chip that is not updated.
+/// The chip only changes along with its inputs, so that it does not have to be updated on every clock edge.
 #[test]
-fn idle() {
+fn unchanged_inputs() {
     let mut chip = I8214::default();
-    let mut inputs = inputs(0);
-    write_status(&mut chip, &mut inputs, 0x0F);
-    assert!(chip.is_idle());
-    let mut updated = chip.clone();
-    assert_eq!(clock(&mut updated, &mut inputs), chip.set_clock(true));
-    chip.set_clock(false);
-    assert_eq!(updated, chip);
+    for number in 0..=0xFFF_u16 {
+        let [low, high] = number.reverse_bits().to_be_bytes();
+        let int = chip.set_clock(number % 2 != 0);
+        let inputs = Inputs { status: low >> 4, ecs: low & 1 != 0, int, ..inputs(high & low) };
+        let outputs = chip.update(&inputs);
+        let updated = chip.clone();
+        assert_eq!(outputs, chip.update(&inputs));
+        assert_eq!(updated, chip);
+    }
 }
 
 /// INTE and ETLG must be active for the chip to request an interrupt.
