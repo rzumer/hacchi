@@ -181,8 +181,9 @@ pub(super) struct Board {
     is_recorder_speaker_on: bool,
     last_speaker_edge: u64,
 
-    /// The outputs of the CPU after the last clock edge. IC39 gates IORQ with RD and WR into IOR and IOW.
-    cpu: Outputs,
+    /// The outputs of the CPU and the other signals that the expansion bus has, after the last clock edge. IC39 gates
+    /// IORQ with RD and WR into IOR and IOW.
+    bus: BusOutputs,
     /// The request for a WAIT state (IC43).
     wait: bool,
     /// Whether writes can also have WAIT states, which only happens on the PC-8001mkIISR.
@@ -210,7 +211,6 @@ pub(super) struct Board {
     /// the same signals of the board and drive the same ones.
     pub expansion: Option<Unit>,
     pub mk2: Option<Box<Mk2>>,
-    bus_outputs: BusOutputs,
     bus_inputs: BusInputs,
 }
 
@@ -267,7 +267,7 @@ impl Board {
             is_speaker_on: false,
             is_recorder_speaker_on: false,
             last_speaker_edge: 0,
-            cpu: Outputs::default(),
+            bus: BusOutputs::default(),
             wait: false,
             has_write_wait: is_sr,
             dma_request: false,
@@ -282,7 +282,6 @@ impl Board {
             next_tape_edge: u64::MAX,
             expansion: pc8001.expansion.map(Unit::new),
             mk2,
-            bus_outputs: BusOutputs::default(),
             bus_inputs: BusInputs::default(),
         };
         board.update_printer();
@@ -313,38 +312,51 @@ impl Board {
         self.video.advance(dots, &mut self.crtc, self.pcg.as_deref(), graphics, &mut self.monitor);
         self.calendar.elapse(CPU_EDGE);
 
-        let previous = std::mem::replace(&mut self.cpu, pins.into());
+        // Each field is written once and read from where it is. A copy of the new value would have to wait for all of
+        // them, as processors cannot forward several narrow stores to a wide load.
+        let previous = self.bus;
+        self.bus.cpu = pins.into();
         if let Some(pcg) = &mut self.pcg {
             // The unit answers some read cycles itself.
-            self.cpu.rd &= !pcg.clock_edge(pins, &self.video.characters[0]);
+            self.bus.cpu.rd &= !pcg.clock_edge(pins, &self.video.characters[0]);
         }
-        self.update_reset(!previous.m1 && self.cpu.m1);
+        self.update_reset(!previous.cpu.m1 && self.bus.cpu.m1);
         self.update_dma();
         // The flip-flop that requests WAIT states is held in reset outside of read cycles, except on the PC-8001mkIISR.
-        self.wait &= self.cpu.rd | self.has_write_wait;
-        self.update_expansion(pins);
+        self.wait &= self.bus.cpu.rd | self.has_write_wait;
+        self.bus.reset = self.reset.is_active();
+        self.bus.clock = pins.clk.get();
+        // SCLOCK is the first output of IC87 (p. 7).
+        self.bus.sclock = self.divider.sclock();
+        let inputs = self.update_expansion(&previous);
+        // The WAIT signals of the board and of the expansion bus are combined by an AND gate, as they are active low
+        // (IC9).
+        pins.wait.set(self.wait || inputs.wait);
+        pins.int.set(inputs.int);
+        pins.nmi.set(inputs.nmi);
+        let previous = &previous.cpu;
 
-        if self.cpu.mreq && self.cpu.rd {
+        if self.bus.cpu.mreq && self.bus.cpu.rd {
             // Neither the address nor the contents of memory change during a read cycle.
             if !previous.rd {
-                pins.data.set(self.read_memory(self.cpu.address) & self.bus_data());
+                pins.data.set(self.read_memory(self.bus.cpu.address) & self.bus_data());
             }
-        } else if self.cpu.mreq && self.cpu.wr {
-            let (address, data) = (self.cpu.address, self.cpu.data);
+        } else if self.bus.cpu.mreq && self.bus.cpu.wr {
+            let (address, data) = (self.bus.cpu.address, self.bus.cpu.data);
             if !self.mk2.as_mut().is_some_and(|mk2| mk2.write(address, data)) {
                 self.memory.write(address, data);
             }
-        } else if self.cpu.is_io_read() {
+        } else if self.bus.cpu.is_io_read() {
             self.read_port(pins, !previous.is_io_read());
-        } else if self.cpu.iorq && self.cpu.m1 {
+        } else if self.bus.cpu.iorq && self.bus.cpu.m1 {
             // The board of the PC-8001 has no source of interrupts. The vector comes from the expansion bus, or from
             // the interrupt controller of a PC-8001mkII.
             pins.data.set(self.bus_data());
         }
-        if previous.is_io_read() && !self.cpu.is_io_read() {
-            self.end_port_read(&previous);
+        if previous.is_io_read() && !self.bus.cpu.is_io_read() {
+            self.end_port_read(previous);
         }
-        self.write_port(&previous);
+        self.write_port(previous);
 
         if let Some(device) = &mut self.printer_port {
             let was_acknowledging = device.is_acknowledging();
@@ -372,39 +384,26 @@ impl Board {
             self.is_speaker_on = is_speaker_on;
         }
 
-        pins.busrq.set(self.dmac.outputs().hrq || self.bus_inputs.busrq);
-        // The WAIT signals of the board and of the expansion bus are combined by an AND gate, as they are active low
-        // (IC9).
-        pins.wait.set(self.wait || self.bus_inputs.wait);
-        pins.int.set(self.bus_inputs.int);
-        pins.nmi.set(self.bus_inputs.nmi);
-        pins.reset.set(self.reset.is_active());
+        pins.busrq.set(self.dmac.outputs().hrq || inputs.busrq);
+        pins.reset.set(self.bus.reset);
     }
 
-    /// Updates the device on the expansion bus or the additional circuits of a PC-8001mkII, if any, with the outputs of
-    /// the CPU after the last clock edge, along with the signals that they drive.
-    fn update_expansion(&mut self, pins: &PinSet) {
-        if self.expansion.is_none() && self.mk2.is_none() {
-            return;
-        }
-        let previous = self.bus_outputs;
-        self.bus_outputs = BusOutputs {
-            cpu: self.cpu,
-            reset: self.reset.is_active(),
-            clock: pins.clk.get(),
-            // SCLOCK is the first output of IC87 (p. 7).
-            sclock: self.divider.sclock(),
-        };
-        self.bus_inputs = if let Some(expansion) = &mut self.expansion {
-            expansion.clock_edge(&self.bus_outputs, &previous)
+    /// Updates the device on the expansion bus or the additional circuits of a PC-8001mkII, if any, after a clock edge,
+    /// given the state of the bus after the previous edge. Returns the signals that they drive, which are kept in
+    /// `bus_inputs`.
+    fn update_expansion(&mut self, previous: &BusOutputs) -> BusInputs {
+        let inputs = if let Some(expansion) = &mut self.expansion {
+            expansion.clock_edge(&self.bus, previous)
         } else if let Some(mk2) = &mut self.mk2 {
             let time = self.elapsed_edges / 2;
-            mk2.update_sound(time, &self.bus_outputs, &previous, &mut self.speaker);
+            mk2.update_sound(time, &self.bus, previous, &mut self.speaker);
             let (vrtc, rxrdy) = (self.crtc.outputs().vrtc, self.serial.usart.rxrdy());
-            mk2.clock_edge(&self.bus_outputs, &previous, vrtc, rxrdy)
+            mk2.clock_edge(&self.bus, previous, vrtc, rxrdy)
         } else {
-            BusInputs::default()
+            return BusInputs::default();
         };
+        self.bus_inputs = inputs;
+        inputs
     }
 
     /// Returns the value that the expansion bus puts on the data bus.
@@ -436,11 +435,13 @@ impl Board {
         // the RD output of the CPU like that of the PC-8001 (K88 p. 239).
         //
         // The PC-8001mkIISR has another circuit instead.
-        let can_wait = !self.wait && self.cpu.rd;
+        let can_wait = !self.wait && self.bus.cpu.rd;
         self.wait = match &mut self.mk2 {
-            None => can_wait && (self.cpu.m1 || self.cpu.address & 0x8000 == 0),
-            Some(mk2) if mk2.sr.is_some() => mk2.rising_edge(&self.cpu, self.crtc.outputs().vrtc),
-            Some(mk2) => can_wait && (self.cpu.m1 || mk2.has_memory_wait && self.cpu.mreq),
+            None => can_wait && (self.bus.cpu.m1 || self.bus.cpu.address & 0x8000 == 0),
+            Some(mk2) if mk2.sr.is_some() => {
+                mk2.rising_edge(&self.bus.cpu, self.crtc.outputs().vrtc)
+            }
+            Some(mk2) => can_wait && (self.bus.cpu.m1 || mk2.has_memory_wait && self.bus.cpu.mreq),
         };
 
         self.dma_request = self.crtc.drq();
@@ -451,7 +452,7 @@ impl Board {
     /// Updates synchronous circuits on a falling edge.
     fn falling_edge(&mut self) {
         // Only channel 2 is used.
-        self.dmac.falling_edge([false, false, self.dma_request, false], self.cpu.busack);
+        self.dmac.falling_edge([false, false, self.dma_request, false], self.bus.cpu.busack);
 
         if self.elapsed_edges >= self.next_tape_edge {
             self.update_recorder();
@@ -583,7 +584,7 @@ impl Board {
     /// [`Self::end_port_read`], whereas the USART deactivates RxRDY on the leading edge of its RD input (Oki,
     /// MSM82C51A-2).
     fn read_port(&mut self, pins: &PinSet, is_starting: bool) {
-        let address = self.cpu.port();
+        let address = self.bus.cpu.port();
         let value = match Port::new(address, self.mk2.as_deref()) {
             Port::Keyboard => {
                 let sr = self.mk2.as_ref().and_then(|mk2| mk2.sr.as_ref());
@@ -615,14 +616,14 @@ impl Board {
     /// Most peripherals take the data at the end of the write signal. Only port 10 of the PC-8001 is made of
     /// transparent latches, which follow the data bus for as long as it is active.
     fn write_port(&mut self, previous: &Outputs) {
-        if self.cpu.is_io_write() {
-            if self.mk2.is_none() && Port::new(self.cpu.port(), None) == Port::PrinterData {
-                self.printer_data = self.cpu.data;
+        if self.bus.cpu.is_io_write() {
+            if self.mk2.is_none() && Port::new(self.bus.cpu.port(), None) == Port::PrinterData {
+                self.printer_data = self.bus.cpu.data;
                 self.update_calendar();
             }
             return;
         }
-        let Some((address, data)) = self.cpu.ended_io_write(previous) else {
+        let Some((address, data)) = self.bus.cpu.ended_io_write(previous) else {
             return;
         };
         if let Some(mk2) = &mut self.mk2 {
