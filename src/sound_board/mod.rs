@@ -129,6 +129,7 @@ impl SoundBoard {
 
     /// Follows the CPU after an edge of its clock, given its outputs, those after the previous edge, and whether the
     /// machine resets the board. Returns the byte that the board drives on the data bus, if any.
+    #[inline]
     pub(crate) fn clock_edge(
         &mut self,
         cpu: &Outputs,
@@ -136,9 +137,22 @@ impl SoundBoard {
         is_reset: bool,
     ) -> Option<u8> {
         self.sound.elapse(CPU_EDGE);
+        if let Hardware::Pc8801_10(midi) = &mut self.hardware {
+            midi.elapse();
+        }
+        // Only time passes outside of I/O cycles and resets, which is the case on most edges.
+        if !(cpu.iorq || previous.iorq || is_reset || self.is_reset) {
+            return None;
+        }
+        self.follow_bus(cpu, previous, is_reset)
+    }
+
+    /// Updates the chips and the MIDI interface during an I/O cycle or a reset, and when it ends.
+    #[inline(never)]
+    fn follow_bus(&mut self, cpu: &Outputs, previous: &Outputs, is_reset: bool) -> Option<u8> {
         let (ports, midi_data) = match &mut self.hardware {
             Hardware::Gsx8800(ports) => (*ports, None),
-            Hardware::Pc8801_10(midi) => (Ports::A0, midi.clock_edge(cpu, previous, is_reset)),
+            Hardware::Pc8801_10(midi) => (Ports::A0, midi.follow_bus(cpu, previous, is_reset)),
         };
         if is_reset != self.is_reset {
             self.is_reset = is_reset;

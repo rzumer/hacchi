@@ -99,14 +99,9 @@ impl Midi {
         }
     }
 
-    /// Follows the CPU after an edge of its clock, given its outputs, those after the previous edge, and whether the
-    /// machine resets the board. Returns the byte that the interface drives on the data bus, if any.
-    pub(super) fn clock_edge(
-        &mut self,
-        cpu: &Outputs,
-        previous: &Outputs,
-        is_reset: bool,
-    ) -> Option<u8> {
+    /// Advances past an edge of the clock of the CPU.
+    #[inline]
+    pub(super) fn elapse(&mut self) {
         self.edges += 1;
         if self.usart_clock.advance(CPU_EDGE) != 0 {
             self.clock_usart();
@@ -114,6 +109,16 @@ impl Midi {
         if self.edges >= self.next_timer_change {
             self.run_timer();
         }
+    }
+
+    /// Follows the CPU after an edge of its clock, given its outputs, those after the previous edge, and whether the
+    /// machine resets the board. Returns the byte that the interface drives on the data bus, if any.
+    pub(super) fn follow_bus(
+        &mut self,
+        cpu: &Outputs,
+        previous: &Outputs,
+        is_reset: bool,
+    ) -> Option<u8> {
         if is_reset {
             self.usart.reset();
         }
@@ -146,6 +151,7 @@ impl Midi {
     }
 
     /// Runs the USART and the cables for an edge of their clock.
+    #[inline(never)]
     fn clock_usart(&mut self) {
         self.is_usart_clock_high = !self.is_usart_clock_high;
         if self.is_usart_clock_high {
@@ -173,6 +179,7 @@ impl Midi {
     }
 
     /// Brings the first counter of the timer up to date, and finds out when its output changes next.
+    #[inline(never)]
     fn run_timer(&mut self) {
         /// The highest number of edges to look ahead, which is more than the longest count takes.
         const LIMIT: u64 = 1 << 18;

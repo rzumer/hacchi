@@ -290,6 +290,37 @@ impl Mk2 {
         }
     }
 
+    fn reset(&mut self) {
+        self.graphics.mode = 0;
+        self.lower_ram_access = lower_ram::WRITE;
+        self.interrupt_mask = 0;
+        self.plane = None;
+        self.can_stop_cpu = false;
+        self.is_sound_requesting = false;
+        self.is_timer_requesting = false;
+        if let Some(sr) = &mut self.sr {
+            sr.reset();
+        }
+        if let Some(display) = &mut self.graphics.sr {
+            display.mode = 0;
+        }
+    }
+
+    /// Returns the value of an I/O port, or `None` if these circuits do not have it.
+    fn read_port(&self, address: u8) -> Option<u8> {
+        match (address, &self.sr) {
+            (port::SWITCHES, _) => Some(self.switches),
+            (_, None) if address & 0xF0 == port::SWITCHES => Some(self.switches),
+            (port::LOWER_RAM, _) => {
+                Some(!(self.lower_ram_access & (lower_ram::READ | lower_ram::WRITE)))
+            }
+            (_, sr) => {
+                let data = sr.as_ref().and_then(|sr| sr.read_port(address, self.plane));
+                data.or_else(|| self.kanji_rom.read_port(address))
+            }
+        }
+    }
+
     /// Writes to an I/O port.
     pub fn write_port(&mut self, address: u8, data: u8) {
         match address {
@@ -446,33 +477,10 @@ impl Mk2 {
         rxrdy: bool,
     ) -> BusInputs {
         if bus.reset {
-            self.graphics.mode = 0;
-            self.lower_ram_access = lower_ram::WRITE;
-            self.interrupt_mask = 0;
-            self.plane = None;
-            self.can_stop_cpu = false;
-            self.is_sound_requesting = false;
-            self.is_timer_requesting = false;
-            if let Some(sr) = &mut self.sr {
-                sr.reset();
-            }
-            if let Some(display) = &mut self.graphics.sr {
-                display.mode = 0;
-            }
+            self.reset();
         }
 
-        let data = match (bus.cpu.port(), &self.sr) {
-            _ if !bus.cpu.is_io_read() => None,
-            (port::SWITCHES, _) => Some(self.switches),
-            (address, None) if address & 0xF0 == port::SWITCHES => Some(self.switches),
-            (port::LOWER_RAM, _) => {
-                Some(!(self.lower_ram_access & (lower_ram::READ | lower_ram::WRITE)))
-            }
-            (address, sr) => {
-                let data = sr.as_ref().and_then(|sr| sr.read_port(address, self.plane));
-                data.or_else(|| self.kanji_rom.read_port(address))
-            }
-        };
+        let data = if bus.cpu.is_io_read() { self.read_port(bus.cpu.port()) } else { None };
         let card_data = self.ram_cards.clock_edge(bus, previous);
         // The machine and the cards both answer reads of port E2, where a low output wins.
         let data = data.map(|data| data & card_data.unwrap_or(FLOATING_BUS)).or(card_data);
