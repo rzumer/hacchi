@@ -43,7 +43,7 @@ impl ScanRate {
     pub const fn dot_frequency(self) -> f64 {
         match self {
             Self::Khz15 => 4.0 * 315_000_000.0 / 88.0,
-            Self::Khz24 => 21_052_600.0,
+            Self::Khz24 => 400_000_000.0 / 19.0,
         }
     }
 

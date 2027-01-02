@@ -133,6 +133,11 @@ impl Circuit {
         ],
         ..Self::PC8001_MK2
     };
+    /// The circuit of the first PC-8801 (川村清, PC-8801 N88-BASIC 解析マニュアル, 1982, pp. 248-249). The relay of the motor
+    /// has a single contact, so the signal of the recorder always stays connected. With bits 4 and 5 of port 30 both
+    /// set, the clock of the USART can come from the connector, if a jumper selects it (J2). It is taken to select
+    /// the internal one.
+    pub const PC8801: Self = Self { has_loopback: false, ..Self::PC8001_MK2 };
 }
 
 /// The rate of the serial connector, which a jumper selects among the outputs of the divider (CN8), from the first one

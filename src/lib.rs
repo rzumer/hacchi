@@ -1,7 +1,7 @@
-//! An emulator of the NEC PC-8001, PC-8001mkII and PC-8001mkIISR.
+//! An emulator of the NEC PC-8001, PC-8001mkII and PC-8001mkIISR, and of the PC-8801, which is in progress.
 //!
-//! [`pc8001::Pc8001`] is the whole machine. Its main chips and its peripherals each have a module, and only interact
-//! through signals, as on the real machine.
+//! [`pc8001::Pc8001`] and [`pc8801::Pc8801`] are whole machines. Their main chips and their peripherals each have
+//! a module, and only interact through signals, as on the real machines.
 
 mod bytes;
 pub mod calendar;
@@ -18,6 +18,7 @@ pub mod ieee488;
 mod light_pen;
 pub mod monitor;
 pub mod pc8001;
+pub mod pc8801;
 pub mod pcg;
 pub mod pic;
 pub mod pit;

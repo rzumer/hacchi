@@ -5,7 +5,7 @@ mod sound_board;
 pub mod sr;
 
 use super::display::{dots, COLOR, COLUMNS_80, LEFT_80_COLUMNS, TOP};
-use super::expansion::{interrupt_counter, interrupt_delay, read_ram_banks, BANK_SELECTIONS};
+use super::expansion::{interrupt_delay, read_ram_banks, BANK_SELECTIONS};
 use super::n_basic::{boot_with_configuration, read_screen, run_frames, type_text};
 use super::ports::{registers, run};
 use super::*;

@@ -2,17 +2,19 @@
 //!
 //! The sources on the PC-8001mkII are abbreviated as in [`super::mk2`].
 
-use super::expansion::{BusInputs, BusOutputs, Device, DiskPort, Unit};
+use super::expansion::{BusInputs, Device, DiskPort, Unit};
 use super::keyboard::{Keyboard, PortInput};
 use super::memory::Memory;
 use super::mk2::Mk2;
 use super::plotter::PrinterPortDevice;
+use super::video::{Settings, Video};
 use super::{Configuration, Model, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
+use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
 use crate::circuits::clock::{Divider, VideoClock, CPU_EDGE};
 use crate::circuits::reset::ResetCircuit;
 use crate::circuits::serial::{self, SerialInterface};
-use crate::circuits::video::{Settings, Video, CHARACTER_ROM_SIZE};
+use crate::circuits::video::CHARACTER_ROM_SIZE;
 use crate::clock::{Domain, Duration, MILLISECOND};
 use crate::cpu::io::{Outputs, PinSet};
 use crate::crtc;
@@ -20,24 +22,8 @@ use crate::disk_unit::Pc8031;
 use crate::dma;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
-use crate::speaker::Speaker;
+use crate::speaker::{Speaker, SAMPLE_RATE};
 use crate::tape::{Mode, Recorder};
-
-/// The value read when nothing drives the data bus.
-///
-/// The CPU reads the bus through a buffer (IC21), whose inputs are joined by those of the output latches (IC14, IC15,
-/// IC26 and IC27). The schematic does not show any pull-up resistors, but the inputs of such LS-TTL chips supply
-/// current themselves, and are only low when something draws it. The PC-8001mkII has such inputs on the data bus of its
-/// CPU as well (PS, see [`super::mk2`], IC28 and IC31). No measurement on either machine was found to confirm it, but
-/// unused ports read FF on a PC-8801FH (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/239>). This machine may have
-/// pull-up resistors on this bus though, like the PC-8801mkII (TK2 p. 306, MR13) and the PC-8001mkIISR (TM, see
-/// [`super::mk2::sr`], MR24).
-///
-/// When a device on the expansion bus drives the data bus at the same time as the board, which working hardware never
-/// does, the result is taken to be the AND of both. A low output wins, as LS-TTL outputs sink more current at a low
-/// level than they source at a high one: 24 mA against 2.6 mA for the 74LS367 that buffers the status of port 40
-/// (IC25), and against 15 mA for a 74LS245 (Texas Instruments, SN74LS367A and SN74LS245 data sheets).
-pub(super) const FLOATING_BUS: u8 = 0xFF;
 
 /// The duration of the reset when the machine is powered on.
 ///
@@ -261,8 +247,8 @@ impl Board {
             video_clock: VideoClock::default(),
             divider: Divider::new(mk2.is_some()),
             // The second channel is for the YM2203.
-            speaker: Speaker::new(super::SAMPLE_RATE, if is_sr { 2 } else { 1 }),
-            recorder_speaker: Speaker::new(super::SAMPLE_RATE, 1),
+            speaker: Speaker::new(SAMPLE_RATE, if is_sr { 2 } else { 1 }),
+            recorder_speaker: Speaker::new(SAMPLE_RATE, 1),
             elapsed_edges: 0,
             is_speaker_on: false,
             is_recorder_speaker_on: false,

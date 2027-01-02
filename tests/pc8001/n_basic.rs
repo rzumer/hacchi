@@ -102,41 +102,6 @@ pub fn read_screen_at(machine: &Pc8001, address: u16) -> String {
     (0..ROWS).map(|index| row(index).trim_end().to_string()).collect::<Vec<_>>().join("\n")
 }
 
-/// Returns the position of a character in the keyboard matrix, and whether it requires the SHIFT key.
-/// Letters are in lower case without it, which N-BASIC does not distinguish.
-fn key(character: char) -> ((usize, usize), bool) {
-    let offset_from = |first: char| character as usize - first as usize;
-    match character {
-        '@' => ((2, 0), false),
-        'a'..='z' => {
-            let position = offset_from('a') + 1;
-            ((2 + position / 8, position % 8), false)
-        }
-        'A'..='Z' => (key(character.to_ascii_lowercase()).0, true),
-        '0'..='7' => ((6, offset_from('0')), false),
-        '8'..='9' => ((7, offset_from('8')), false),
-        '-' => ((5, 7), false),
-        '"' => ((6, 2), true),
-        '#' => ((6, 3), true),
-        '$' => ((6, 4), true),
-        '%' => ((6, 5), true),
-        '&' => ((6, 6), true),
-        '(' => ((7, 0), true),
-        ')' => ((7, 1), true),
-        ':' => ((7, 2), false),
-        '*' => ((7, 2), true),
-        '+' => ((7, 3), true),
-        ';' => ((7, 3), false),
-        ',' => ((7, 4), false),
-        '<' => ((7, 4), true),
-        '?' => ((7, 6), true),
-        '=' => ((5, 7), true),
-        ' ' => ((9, 6), false),
-        '\n' => (Keyboard::RETURN, false),
-        _ => panic!("unsupported character {character:?}"),
-    }
-}
-
 /// Types text on the keyboard.
 ///
 /// N-BASIC scans the keyboard once per frame, but it first displays the labels of the function keys again when the

@@ -73,7 +73,8 @@
 //!   so this would be its end.
 //! - This interrupt is only requested if port E6 enables it when the retrace begins. Disabling it later clears the
 //!   flip-flop of the request, but the CPU still takes one that the µPB8212 of the controller has already latched, as
-//!   on the first PC-8801 (K88 pp. 244-246). A PC-8801FH, which is newer, drops it instead
+//!   on the first PC-8801 (K88 pp. 244-246), unless port E4 then accepts all levels (see
+//!   [`crate::circuits::interrupts`]). A PC-8801FH, which is newer, drops it instead
 //!   (<https://github.com/MiSTer-devel/PC88_MiSTer/pull/148>). The serial interface requests its own as long as RxRDY
 //!   is active.
 //! - The real-time interrupt is requested when its clock rises, as on the first PC-8801 (K88 pp. 245 and 248).
@@ -86,8 +87,9 @@ mod graphics;
 mod kanji_rom;
 pub mod sr;
 
-use super::board::FLOATING_BUS;
-use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, RamCard, RamCards};
+use super::expansion::{BusInputs, DiskPort, RamCard, RamCards};
+use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
+use crate::circuits::interrupts::InterruptController;
 use crate::cpu::io::Outputs;
 use crate::sound_board::{self, SoundBoard};
 use crate::speaker::Speaker;

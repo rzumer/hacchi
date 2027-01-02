@@ -381,7 +381,7 @@ fn voices(pcg: pcg::Model, counter: u8, switches: u8, is_heard: bool) {
     if is_heard {
         let middle = (highest + lowest) / 2.0;
         let periods = samples.windows(2).filter(|pair| pair[0] < middle && pair[1] >= middle);
-        let duration = samples.len() as f64 / hacchi::pc8001::SAMPLE_RATE as f64;
+        let duration = samples.len() as f64 / hacchi::speaker::SAMPLE_RATE as f64;
         let frequency = periods.count() as f64 / duration;
         assert!((frequency - CPU_FREQUENCY as f64 / 10_000.0).abs() < 3.0, "{frequency} Hz");
     }

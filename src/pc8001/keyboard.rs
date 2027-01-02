@@ -1,3 +1,5 @@
+use crate::circuits::keyboard::{low_columns, Row};
+
 /// A joystick interface only drives the selected row. An external keyboard also connects columns
 /// through closed contacts on other rows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,7 +69,11 @@ impl Keyboard {
     /// was not verified in detail. The PC-8801mkII also has them on these four keys, as they are meant to be held with
     /// others (PC-Techknow 8801mkII, 1985, pp. 67 and 316). An adapter on the PORT connector of the PC-8001mkIISR,
     /// which has the same keyboard, disables the same four keys (see [`super::mk2::sr`]).
-    const DIODES: (usize, u8) = (8, 0b1111_0000);
+    const DIODES: [u8; Self::ROWS] = [0, 0, 0, 0, 0, 0, 0, 0, 0b1111_0000, 0];
+    /// Those of the keyboard of the PC-8801mkII: every key of column 7, GRAPH, カナ, both SHIFT keys and the minus key
+    /// of the numeric pad (PC-Techknow 8801mkII, 1985, p. 316, fig. 11).
+    const EXTERNAL_DIODES: [u8; 12] =
+        [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xF0, 0x80, 0xA0, 0x80];
 
     /// Presses the keys at the given positions, and releases all others.
     ///
@@ -104,18 +110,12 @@ impl Keyboard {
     /// connector of a PC-8001mkIISR (see [`super::mk2::sr`]).
     /// The columns are pulled up, so they are high for addresses that do not select any row.
     ///
-    /// The decoder pulls the selected row down, and leaves the other ones floating. A key connects its row to its
-    /// column, so a column that is low in turn pulls down the other rows that have a key pressed in it, and with them
-    /// the columns of their other keys. This is how three keys at the corners of a rectangle make the fourth one appear
-    /// as pressed. The diodes prevent it in one direction: a column cannot pull down a row through them.
-    ///
     /// The PC-8801mkII keyboard has its own 74159 decoder. Only the eight columns are shared with the internal
     /// keyboard, so each can pull down rows of the other through closed contacts. An unselected row on one keyboard
     /// does not directly pull down the same row on the other.
     ///
-    /// PC-Techknow 8801mkII (1985, p. 316, fig. 11) shows diodes on every key of column 7, on GRAPH, カナ, both
-    /// SHIFT keys and the numeric minus key. Both RETURN keys share a position, as do both SHIFT keys. The external
-    /// TAB key is a normal contact at port 0A, without the gates of the internal one.
+    /// Both RETURN keys of the PC-8801mkII keyboard share a position, as do both SHIFT keys. Its TAB key is a normal
+    /// contact at port 0A, without the gates of the internal one.
     ///
     /// The keyboard of the first PC-8801 has the same keys at the same positions, but only six diodes (川村, PC-8801
     /// N88-BASIC 解析マニュアル, 1982, p. 251). It does not fit the PORT connector, as its plug has 14 pins
@@ -128,41 +128,26 @@ impl Keyboard {
         rows[Self::CTRL.0] |= u8::from(self.is_tab_pressed) << Self::CTRL.1;
         rows[Self::I.0] |= u8::from(self.is_tab_latched) << Self::I.1;
         let selected = usize::from(address & 0x0F);
-        let mut low_columns = *rows.get(selected).unwrap_or(&0);
+        let mut columns = *rows.get(selected).unwrap_or(&0);
         let external: &[u8] = match port {
             PortInput::None => &[],
             PortInput::Joystick(contacts) => {
-                low_columns |= contacts[selected];
+                columns |= contacts[selected];
                 &[]
             }
             PortInput::Keyboard(keys) => {
-                low_columns |= keys.get(selected).unwrap_or(&0);
+                columns |= keys.get(selected).unwrap_or(&0);
                 keys
             }
         };
-        loop {
-            let mut columns = low_columns;
-            for (row, pressed) in self.pressed.iter().enumerate() {
-                let diodes = if row == Self::DIODES.0 { Self::DIODES.1 } else { 0 };
-                if pressed & !diodes & low_columns != 0 {
-                    columns |= rows[row];
-                }
-            }
-            for (row, pressed) in external.iter().enumerate() {
-                let diodes = match row {
-                    8 => 0xF0,
-                    10 => 0xA0,
-                    _ => 0x80,
-                };
-                if pressed & !diodes & low_columns != 0 {
-                    columns |= pressed;
-                }
-            }
-            if columns == low_columns {
-                return !columns;
-            }
-            low_columns = columns;
-        }
+        // The gates of TAB do not let a column pull down a row.
+        let internal =
+            self.pressed.iter().zip(Self::DIODES).zip(rows).map(|((pressed, diodes), columns)| {
+                Row { columns, return_columns: pressed & !diodes }
+            });
+        let external = external.iter().zip(Self::EXTERNAL_DIODES);
+        let external = external.map(|(pressed, diodes)| Row::new(*pressed, diodes));
+        !low_columns(columns, internal.chain(external))
     }
 
     /// Ends the read of a row, which clocks the flip-flop of the TAB key.

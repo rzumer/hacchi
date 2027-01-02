@@ -4,7 +4,7 @@ use super::{mk2sr, SR_MODE};
 use crate::expansion::program_with_handler;
 use crate::ports::{registers, run};
 use crate::*;
-use hacchi::pc8001::SAMPLE_RATE;
+use hacchi::speaker::SAMPLE_RATE;
 use test_case::test_case;
 
 /// The ports of the chip. Reading the first one gives its status.

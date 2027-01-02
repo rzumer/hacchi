@@ -27,6 +27,7 @@ mod plotter;
 mod snapshot;
 #[cfg(feature = "state")]
 mod state;
+mod video;
 
 use crate::calendar::Upd1990;
 pub use crate::circuits::{clock::CPU_FREQUENCY, serial::SerialRate, video::CHARACTER_ROM_SIZE};
@@ -62,9 +63,6 @@ pub use state::StateError;
 pub const ROM_SOCKETS: usize = 4;
 /// The size of the ROM that a socket holds.
 pub const ROM_SIZE: usize = 0x2000;
-
-/// The rate of the audio samples in Hz, until [`Speaker::set_sample_rate`] changes it.
-pub const SAMPLE_RATE: u64 = 48_000;
 
 /// The amount of RAM of a PC-8001.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

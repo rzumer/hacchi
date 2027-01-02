@@ -64,8 +64,9 @@
 //!   goes through a flip-flop with one clock per character (K88 p. 254).
 
 use super::sr::{Display, PLANES};
-use crate::circuits::video::{spread_bits, Mixer, Text};
+use crate::circuits::video::spread_bits;
 use crate::crtc;
+use crate::pc8001::video::{Mixer, Text};
 use std::ops::Range;
 
 /// The size of a plane of the graphics RAM. The PC-8001mkII has one, and the PC-8001mkIISR has three.

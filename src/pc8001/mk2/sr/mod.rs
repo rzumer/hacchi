@@ -100,10 +100,10 @@ mod alu;
 mod display;
 mod sound;
 
-use super::super::board::FLOATING_BUS;
 use super::super::keyboard::PortInput;
 use super::super::ROM_SIZE;
 use super::Card;
+use crate::circuits::bus::FLOATING_BUS;
 use crate::cpu::io::Outputs;
 use alu::Alu;
 pub use display::Display;
