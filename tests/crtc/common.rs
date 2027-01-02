@@ -22,6 +22,8 @@ pub const VIDEO_ENABLE: u8 = 0x10;
 
 /// Number of character clocks in each line of the N-BASIC formats
 pub const CLOCKS_PER_LINE: usize = 112;
+/// Number of character clocks by which HRTC and VRTC precede the other outputs
+pub const CHARACTER_DELAY: usize = 2;
 
 pub struct System {
     pub crtc: Upd3301,
@@ -153,19 +155,28 @@ impl System {
         self.run(row * 8 * CLOCKS_PER_LINE);
     }
 
-    /// Returns the outputs for each line of the next frame.
+    /// Returns the outputs for each line of the next frame, where HRTC and VRTC are those that go with the others.
     pub fn next_frame(&mut self) -> Vec<Vec<Outputs>> {
         self.run_until_frame();
 
-        let mut lines = vec![Vec::new()];
+        let mut outputs = Vec::new();
         while !self.crtc.outputs().vrtc {
-            let outputs = self.crtc.outputs().clone();
-            if !outputs.hrtc {
-                lines.last_mut().unwrap().push(outputs);
+            outputs.push(self.crtc.outputs().clone());
+            self.tick();
+        }
+        for _ in 0..CHARACTER_DELAY {
+            outputs.push(self.crtc.outputs().clone());
+            self.tick();
+        }
+
+        let mut lines = vec![Vec::new()];
+        for (retraces, character) in outputs.iter().zip(&outputs[CHARACTER_DELAY..]) {
+            if !retraces.hrtc {
+                let Outputs { hrtc, vrtc, .. } = *retraces;
+                lines.last_mut().unwrap().push(Outputs { hrtc, vrtc, ..character.clone() });
             } else if !lines.last().unwrap().is_empty() {
                 lines.push(Vec::new());
             }
-            self.tick();
         }
         lines
     }

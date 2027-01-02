@@ -186,8 +186,8 @@ fn stop_display() {
     let address = system.address;
     assert!(!system.crtc.drq());
     // The command was given during the horizontal retrace of the first line.
-    system.run_until(|outputs| !outputs.hrtc);
-    system.run_until(|outputs| outputs.hrtc && outputs.lc == 0);
+    system.run_until(|outputs| outputs.lc == 7);
+    system.run_until(|outputs| outputs.lc == 0);
     for _ in 0..2 * 256 * CLOCKS_PER_LINE {
         assert!(system.tick().vsp);
         assert!(!system.crtc.drq());

@@ -172,8 +172,8 @@ fn color_independence() {
     assert_eq!(columns(&rows[0], |outputs| outputs.lc == BLUE), (10..80).collect::<Vec<_>>());
 }
 
-/// In color mode, LC0-3 hold color attributes next to each character, and the line counter during the horizontal
-/// retrace. The PC-8001 schematic latches the latter at the end of HSYNC, to be used on the next line.
+/// In color mode, LC0-3 hold color attributes next to each character, and the line counter between two lines. The
+/// PC-8001 schematic latches the latter at the end of HSYNC, to be used on the next line.
 #[test]
 fn color_multiplexing() {
     let mut system = System::with_attributes(COLOR, &[&[0x00, 0x58]]);
@@ -184,7 +184,8 @@ fn color_multiplexing() {
         for clock in 0..CLOCKS_PER_LINE {
             let outputs = system.crtc.outputs();
             assert_eq!(outputs.hrtc, clock < 32);
-            assert_eq!(outputs.lc, if outputs.hrtc { line % 8 } else { 0b0101 });
+            let has_line = (CHARACTER_DELAY..CHARACTER_DELAY + 32).contains(&clock);
+            assert_eq!(outputs.lc, if has_line { line % 8 } else { 0b0101 });
             system.tick();
         }
     }
@@ -240,6 +241,7 @@ fn blinking() {
             .map(|_| {
                 system.run_until_frame();
                 system.run_until(|outputs| !outputs.hrtc);
+                system.run(CHARACTER_DELAY);
                 let characters = [0; 4].map(|_| {
                     let outputs = system.crtc.outputs().clone();
                     system.tick();

@@ -119,10 +119,10 @@ impl Video {
         }
     }
 
-    /// Returns whether the vertical retrace has reached the latches. This happens once the last character that precedes
-    /// the retrace has been displayed.
-    pub fn is_vertical_retrace(&self) -> bool {
-        self.latches.vrtc
+    /// Returns whether the picture of the frame is complete. This is taken to be at the end of the first horizontal
+    /// retrace of the vertical one, since VRTC begins before the last characters are displayed.
+    pub fn is_picture_complete(&self) -> bool {
+        self.retrace.lines > 0
     }
 
     /// Changes the settings, which takes effect from the current dot.
@@ -270,15 +270,15 @@ impl Video {
     /// first column at the same place within about a dot, which rules this out for that machine.
     fn count_retrace_character(&mut self, crtc: &crtc::Outputs) {
         // The line counter is latched at the end of HSYNC, since it shares the pins of color attributes, which take its
-        // place outside of the horizontal retrace.
+        // place next to the characters.
         if self.latches.hrtc && self.is_retrace_counted && self.retrace.count_character() {
             self.line = crtc.lc;
         }
     }
 
-    /// Resets the counter of dots at the second character of the horizontal retrace.
+    /// Resets the counter of dots at the end of each line, once both HRTC and VSP are active.
     ///
-    /// A flip-flop notices the retrace on an edge of the character clock, and another one turns it into a short pulse
+    /// A flip-flop notices them on an edge of the character clock, and another one turns them into a short pulse
     /// (IC64). Given the typical delays of these chips, the pulse reaches the counter about a dot after that edge, when
     /// its value is still 0, and holds it there for 45 ns or so. The counter therefore misses a dot, which makes the
     /// line a dot longer for as long as the synchronization is on. Slower chips could make it miss a second one.
