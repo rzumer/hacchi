@@ -461,31 +461,13 @@ impl Pc8031 {
 
         let outputs = Outputs::from(pins);
         let previous = mem::replace(&mut self.previous, outputs);
-        // The 8255 is selected at ports FC to FF. Writes take effect on the edge that ends them.
-        let selected = |bus: &Outputs| bus.iorq && bus.port() >= port::PPI;
-        if selected(&outputs) || selected(&previous) {
-            let access = |bus: &Outputs| Access {
-                address: bus.port(),
-                data: bus.data,
-                is_read: selected(bus) && bus.rd,
-                is_write: selected(bus) && bus.wr,
-            };
-            self.ppi.follow_bus(access(&outputs), access(&previous));
-        }
-
         if outputs.mreq && outputs.rd && !previous.rd {
             pins.data.set(self.read_memory(outputs.address));
         } else if outputs.mreq && outputs.wr {
             self.write_memory(outputs.address, outputs.data);
-        } else if outputs.is_io_read() {
-            if let Some(value) = self.read_port(outputs.port(), !previous.is_io_read()) {
-                pins.data.set(value);
-            }
-        } else if outputs.iorq && outputs.m1 {
-            pins.data.set(INTERRUPT_INSTRUCTION);
         }
-        if let Some((port, data)) = outputs.ended_io_write(&previous) {
-            self.write_port(port, data);
+        if outputs.iorq || previous.iorq {
+            self.follow_io_cycle(pins, &outputs, &previous);
         }
 
         if pins.reset.get() {
@@ -498,6 +480,34 @@ impl Pc8031 {
         }
 
         pins.int.set(self.fdc.int());
+    }
+
+    /// Updates the circuits that the processor accesses during an I/O or interrupt acknowledge cycle, and when it ends,
+    /// given its outputs after this edge of the clock and after the previous one.
+    #[inline(never)]
+    fn follow_io_cycle(&mut self, pins: &PinSet, outputs: &Outputs, previous: &Outputs) {
+        // The 8255 is selected at ports FC to FF. Writes take effect on the edge that ends them.
+        let selected = |bus: &Outputs| bus.iorq && bus.port() >= port::PPI;
+        if selected(outputs) || selected(previous) {
+            let access = |bus: &Outputs| Access {
+                address: bus.port(),
+                data: bus.data,
+                is_read: selected(bus) && bus.rd,
+                is_write: selected(bus) && bus.wr,
+            };
+            self.ppi.follow_bus(access(outputs), access(previous));
+        }
+
+        if outputs.is_io_read() {
+            if let Some(value) = self.read_port(outputs.port(), !previous.is_io_read()) {
+                pins.data.set(value);
+            }
+        } else if outputs.iorq && outputs.m1 {
+            pins.data.set(INTERRUPT_INSTRUCTION);
+        }
+        if let Some((port, data)) = outputs.ended_io_write(previous) {
+            self.write_port(port, data);
+        }
     }
 
     fn read_memory(&self, address: u16) -> u8 {
