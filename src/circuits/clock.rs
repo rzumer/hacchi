@@ -1,9 +1,10 @@
-//! The clocks of the PC-8001, which come from three independent oscillators.
+//! The clocks of the PC-8001, which come from three independent oscillators. The PC-8801 has the same ones, and another
+//! one for its video circuits at 24 kHz.
 //!
-//! The circuits of X1 are those of the CPU. The others only affect them through signals sampled by a flip-flop on the
-//! edges of the CPU clock (IC46, for the DMA requests of the CRT controller), or read by the CPU from a port. An edge
-//! of X2 or X3 is therefore processed along with the next edge of the CPU clock, once the circuits of the CPU have
-//! sampled the signals that precede both.
+//! The circuits of X1 are those of the CPU. The others only affect them through signals sampled on the edges of the CPU
+//! clock, such as the DMA requests of the CRT controller (by a flip-flop, IC46, on the PC-8001, and by the DMA
+//! controller itself on the PC-8801), or read by the CPU from a port. An edge of X2 or X3 is therefore processed along
+//! with the next edge of the CPU clock, once the circuits of the CPU have sampled the signals that precede both.
 //!
 //! These signals are thus seen as if they took 125 ns to change, which is in line with the delays of real ones. NEC
 //! gives those of most outputs of the CRT controller as 400 ns at most after its clock, or 300 ns for its faster
