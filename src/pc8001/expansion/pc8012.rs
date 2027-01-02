@@ -28,8 +28,9 @@
 //! the PC-8012, and the PC-8013 is taken to be the same.
 
 use super::ram_card::{RamCard, RamCards};
-use super::{BusInputs, Device, DiskPort};
+use super::{BusInputs, Device};
 use crate::circuits::bus::BusOutputs;
+use crate::circuits::disk_port::DiskPort;
 use crate::circuits::interrupts::InterruptController;
 use crate::pc8001::ROM_SOCKETS;
 

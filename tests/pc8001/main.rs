@@ -3,6 +3,8 @@
 mod display;
 mod expansion;
 mod ieee488;
+#[path = "../common/images.rs"]
+mod images;
 mod mk2;
 mod n_basic;
 mod pcg;

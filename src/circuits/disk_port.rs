@@ -1,25 +1,26 @@
 //! The port of NEC's expansion units for a mini disk unit such as the PC-8031: a µPD8255A at ports FC to FF, whose
 //! ports A, B and C go to the cable of the disk unit (PC-8011B Expansion Unit Reference Manual, p. A-8). The PC-8033 is
 //! this port alone, and the PC-8011, PC-8012 and PC-8013 have it as well (NEC catalogs of the PC-8011, PC-8012 and
-//! PC-8013). The PC-8001mkII has it on its board (see [`crate::pc8001::mk2`]).
+//! PC-8013). The PC-8001mkII has it on its board (see [`crate::pc8001::mk2`]), and so does the PC-8801 (川村清, PC-8801
+//! N88-BASIC 解析マニュアル, 1982, p. 246, IC140).
 //!
-//! The disk unit has its own CPU, which exchanges commands and data with N-BASIC through the 8255, with a handshake on
-//! port C. The cable also passes the RESET signal of the PC-8001 to it.
+//! The disk unit has its own CPU, which exchanges commands and data with BASIC through the 8255, with a handshake on
+//! port C. The cable also passes the RESET signal of the machine to it.
 
-use crate::circuits::bus::BusOutputs;
-use crate::circuits::clock::CPU_EDGE;
+use super::bus::BusOutputs;
+use super::clock::CPU_EDGE;
 use crate::clock::Domain;
 use crate::disk_unit::Pc8031;
 use crate::ppi::{Port, I8255};
 use std::ops::RangeInclusive;
 
-/// The ports of the 8255. It is selected when A2-A7 are high (see [`super::pc8033`]).
+/// The ports of the 8255. It is selected when A2-A7 are high (see `pc8001::expansion::pc8033`).
 const PORTS: RangeInclusive<u8> = 0xFC..=0xFF;
 
 /// The 8255 of the port, with the disk unit on its cable, if any.
 ///
-/// The disk unit runs on its own clock, and only affects the PC-8001 through this 8255. The reverse is also true, so it
-/// only has to catch up with the PC-8001 during accesses to the 8255 and resets. In modes 1 and 2, where the signals
+/// The disk unit runs on its own clock, and only affects the machine through this 8255. The reverse is also true, so it
+/// only has to catch up with the machine during accesses to the 8255 and resets. In modes 1 and 2, where the signals
 /// of the disk unit change the state of the 8255, it does so on every edge.
 #[derive(Default)]
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
@@ -45,7 +46,7 @@ impl DiskPort {
         self.disk_unit.as_mut().map(Domain::sync)
     }
 
-    /// Updates the 8255 and the disk unit after an edge of the clock of the PC-8001, given the state of the bus after
+    /// Updates the 8255 and the disk unit after an edge of the clock of the machine, given the state of the bus after
     /// it and after the previous one. Returns the value that the 8255 drives on the data bus, if any.
     #[inline]
     pub fn clock_edge(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
@@ -85,7 +86,7 @@ impl DiskPort {
         }
     }
 
-    /// Leaves the disk unit behind by one more edge of the clock of the PC-8001.
+    /// Leaves the disk unit behind by one more edge of the clock of the machine.
     fn elapse(&mut self) {
         if let Some(unit) = &mut self.disk_unit {
             unit.elapse(CPU_EDGE);
@@ -189,7 +190,7 @@ mod tests {
         assert!(ibf_changes > 20, "the disk unit strobes port B, and the host reads it");
     }
 
-    /// A reset of the PC-8001 starts the firmware of the disk unit again and turns its motors off, but keeps its RAM.
+    /// A reset of the machine starts the firmware of the disk unit again and turns its motors off, but keeps its RAM.
     #[test]
     fn reset() {
         #[rustfmt::skip]

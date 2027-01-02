@@ -4,7 +4,8 @@
 use super::sound::frequency;
 use super::MK2SR;
 use crate::display::{LEFT_80_COLUMNS, TOP};
-use crate::n_basic::{boot_with_configuration, disk_unit, power_on, run_frames, type_text};
+use crate::images::disk_unit;
+use crate::n_basic::{boot_with_configuration, power_on, run_frames, type_text};
 use crate::*;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;

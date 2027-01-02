@@ -15,6 +15,7 @@
 
 pub mod bus;
 pub mod clock;
+pub mod disk_port;
 pub mod interrupts;
 pub mod keyboard;
 pub mod reset;

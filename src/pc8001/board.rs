@@ -2,7 +2,7 @@
 //!
 //! The sources on the PC-8001mkII are abbreviated as in [`super::mk2`].
 
-use super::expansion::{BusInputs, Device, DiskPort, Unit};
+use super::expansion::{BusInputs, Device, Unit};
 use super::keyboard::{Keyboard, PortInput};
 use super::memory::Memory;
 use super::mk2::Mk2;
@@ -12,6 +12,7 @@ use super::{Configuration, Model, Ram, ROM_SIZE, ROM_SOCKETS};
 use crate::calendar;
 use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
 use crate::circuits::clock::{Divider, VideoClock, CPU_EDGE};
+use crate::circuits::disk_port::DiskPort;
 use crate::circuits::reset::ResetCircuit;
 use crate::circuits::serial::{self, SerialInterface};
 use crate::circuits::video::CHARACTER_ROM_SIZE;

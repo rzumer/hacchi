@@ -6,11 +6,11 @@ use crate::display::{
     display_then, dots, COLOR, COLOR_ATTRIBUTES, COLUMNS_80, LEFT_80_COLUMNS, MONOCHROME, PATTERN,
     SOLID, TOP,
 };
+use crate::images::read_rom;
 use crate::n_basic::{boot_with_configuration, run_frames, type_text};
 use crate::*;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::pc8001::{Mk2SrBasic, Mk2SrConfiguration};
-use std::{env, fs};
 use test_case::test_case;
 
 /// The port that controls the graphics, and its bits.
@@ -276,8 +276,7 @@ fn n80_basic_circle(configuration: impl Into<Model>) {
 #[test]
 #[ignore]
 fn n80_basic_kanji() {
-    let path = env::var("KANJI_ROM").expect("KANJI_ROM must be set to the path of a ROM image");
-    let contents = fs::read(path).unwrap().try_into().expect("unexpected size");
+    let contents = read_rom("KANJI_ROM").try_into().expect("unexpected size");
     let mut machine = boot_with_configuration(&[0; CHARACTER_ROM_SIZE], MK2);
     machine.connect_kanji_rom(&contents);
     for command in
