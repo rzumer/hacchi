@@ -3,7 +3,7 @@
 use super::mk2::MK2;
 use super::*;
 use hacchi::cpu::register::SingleRegisterType;
-use hacchi::pc8001::{Mk2Card, Mk2Configuration};
+use hacchi::pc8001::{Card, Mk2Configuration};
 use hacchi::pcg::Model::{Pcg8100, Pcg8200};
 use hacchi::pcg::{self, Voices};
 use test_case::test_case;
@@ -34,7 +34,7 @@ fn characters_of_rom() -> [u8; CHARACTER_ROM_SIZE] {
 pub fn machine_with_pcg(program: &[u8], pcg: pcg::Model) -> Pc8001 {
     let model: Model = match pcg {
         Pcg8100(voices) => Configuration { pcg: Some(voices), ..Default::default() }.into(),
-        Pcg8200 => Mk2Configuration { cards: [None, Some(Mk2Card::Pcg8200)], ..MK2 }.into(),
+        Pcg8200 => Mk2Configuration { cards: [None, Some(Card::Pcg8200)], ..MK2 }.into(),
     };
     machine_with_configuration(program, &characters_of_rom(), model)
 }

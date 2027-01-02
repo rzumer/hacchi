@@ -13,8 +13,7 @@ use hacchi::calendar::Time;
 use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::disk_unit::{self, Pc8031};
 use hacchi::pc8001::{
-    Basic, Mk2Card, Mk2Configuration, RamCard, RamCardJumpers, SerialRate, KANJI_ROM_SIZE,
-    MK2_SLOTS,
+    Basic, Card, Mk2Configuration, RamCard, RamCardJumpers, SerialRate, KANJI_ROM_SIZE, MK2_SLOTS,
 };
 use hacchi::serial::SerialInputs;
 use sr::MK2SR;
@@ -139,7 +138,7 @@ fn reset() {
 #[test_case(1; "card 1")]
 fn ram_cards(number: u8) {
     let small_card = RamCard::Pc8012_02(RamCardJumpers::bank(1));
-    let cards = [RamCard::Pc8801_02 { number }, small_card].map(|card| Some(Mk2Card::Ram(card)));
+    let cards = [RamCard::Pc8801_02 { number }, small_card].map(|card| Some(Card::Ram(card)));
     let results = read_ram_banks(Mk2Configuration { cards, ..MK2 });
     // A reset selects card 0.
     assert_eq!([0xEF, if number == 0 { 0xF0 } else { 0xFF }], results[..2]);
@@ -169,7 +168,7 @@ fn ram_card_priority() {
     program.extend(out(0xE2, 0x00));
     program.extend([0x3A, 0x00, 0x10, HALT]); // LD A, (0x1000)
 
-    let cards = [Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(1)))), None];
+    let cards = [Some(Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(1)))), None];
     let configuration = Mk2Configuration { cards, ..MK2 };
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);
     assert_eq!(0x34, run(&mut machine));

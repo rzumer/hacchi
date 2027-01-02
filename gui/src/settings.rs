@@ -8,7 +8,7 @@ use crate::{crt, files, keyboard, midi, serial};
 use egui::Vec2;
 use egui_winit::WindowSettings;
 use gilrs::Button;
-use hacchi::pc8001::{Ieee488Switches, Mk2Card, Mk2SrConfiguration, PlotterPort, Ram, SerialRate};
+use hacchi::pc8001::{Card, Ieee488Switches, Mk2SrConfiguration, PlotterPort, Ram, SerialRate};
 use hacchi::pcg::Voices;
 use hacchi::sound_board::Model as SoundBoard;
 use hacchi::{disk_unit, pc8001, plotter, printer};
@@ -261,7 +261,7 @@ impl SettingsDraft {
             Model::Pc8001 => false,
             Model::Pc8001Mk2 => self.pc8001mk2.slots.contains(&Mk2Slot::Pc8801_10),
             Model::Pc8001Mk2Sr => {
-                self.pc8001mk2sr.card == Some(Mk2Card::SoundBoard(SoundBoard::Pc8801_10))
+                self.pc8001mk2sr.card == Some(Card::SoundBoard(SoundBoard::Pc8801_10))
             }
         }
     }
@@ -338,7 +338,7 @@ impl SettingsDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hacchi::pc8001::{Mk2Card, Mk2SrBasic, RamCard, RamCardJumpers};
+    use hacchi::pc8001::{Card, Mk2SrBasic, RamCard, RamCardJumpers};
 
     /// The settings are the same once saved and read again, and the default ones without a file or with an invalid one.
     /// They are only written if they have changed.
@@ -364,7 +364,7 @@ mod tests {
             .into(),
             pc8001mk2sr: Mk2SrConfiguration {
                 basic: Mk2SrBasic::N,
-                card: Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(1)))),
+                card: Some(Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(1)))),
                 ..Default::default()
             },
             key_bindings: vec![(KeyCode::KeyA, Some(((1, 2), true))), (KeyCode::KeyB, None)],

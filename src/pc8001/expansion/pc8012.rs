@@ -27,11 +27,11 @@
 //! grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198). Both sources name
 //! the PC-8012, and the PC-8013 is taken to be the same.
 
-use super::ram_card::{RamCard, RamCards};
 use super::{BusInputs, Device};
 use crate::circuits::bus::BusOutputs;
 use crate::circuits::disk_port::DiskPort;
 use crate::circuits::interrupts::InterruptController;
+use crate::circuits::ram_card::{RamCard, RamCards};
 use crate::pc8001::ROM_SOCKETS;
 
 /// The port that enables the PROM.

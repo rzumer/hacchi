@@ -31,7 +31,14 @@ mod video;
 
 use crate::calendar::Upd1990;
 use crate::circuits::disk_port::DiskPort;
-pub use crate::circuits::{clock::CPU_FREQUENCY, serial::SerialRate, video::CHARACTER_ROM_SIZE};
+pub use crate::circuits::{
+    clock::CPU_FREQUENCY,
+    kanji_rom::SIZE as KANJI_ROM_SIZE,
+    ram_card::{RamCard, RamCardJumpers, BANKS as RAM_CARD_BANKS},
+    serial::SerialRate,
+    slots::Card,
+    video::CHARACTER_ROM_SIZE,
+};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::light_pen;
@@ -45,14 +52,12 @@ use crate::tape::Recorder;
 use board::Board;
 pub use expansion::{
     Expansion, Ieee488Switches, ParallelInputs, ParallelOutputs, Pc8011, Pc8011ResetMode, Pc8012,
-    Pc8033, RamCard, RamCardJumpers, Unit as ExpansionUnit, PC8011_MAX_MEMORY_PACKS,
-    PC8011_PROM_AREA_SIZE, PC8012_SLOTS, PC8013_SLOTS, PROM_SIZE, RAM_CARD_BANKS, SERIAL_CHANNELS,
+    Pc8033, Unit as ExpansionUnit, PC8011_MAX_MEMORY_PACKS, PC8011_PROM_AREA_SIZE, PC8012_SLOTS,
+    PC8013_SLOTS, PROM_SIZE, SERIAL_CHANNELS,
 };
 pub use keyboard::Keyboard;
 pub use mk2::sr::{Basic as Mk2SrBasic, Configuration as Mk2SrConfiguration, N80SR_ROM_SIZE};
-pub use mk2::{
-    Basic, Card as Mk2Card, Configuration as Mk2Configuration, KANJI_ROM_SIZE, SLOTS as MK2_SLOTS,
-};
+pub use mk2::{Basic, Configuration as Mk2Configuration, SLOTS as MK2_SLOTS};
 pub use plotter::PlotterPort;
 pub use snapshot::SnapshotError;
 #[cfg(feature = "state")]
@@ -101,7 +106,7 @@ pub enum Model {
 
 impl Model {
     /// Returns the cards in the slots of a PC-8001mkII or of a PC-8001mkIISR. The PC-8001 has none.
-    pub fn cards(self) -> [Option<Mk2Card>; MK2_SLOTS] {
+    pub fn cards(self) -> [Option<Card>; MK2_SLOTS] {
         match self {
             Self::Pc8001(_) => [None; MK2_SLOTS],
             Self::Pc8001Mk2(configuration) => configuration.cards,
@@ -252,7 +257,7 @@ impl Pc8001 {
 
     /// Returns the sound boards in the slots, for example to take their sound.
     pub fn sound_boards(&mut self) -> &mut [SoundBoard] {
-        self.board.mk2.as_mut().map_or(&mut [], |mk2| &mut mk2.sound_boards)
+        self.board.mk2.as_mut().map_or(&mut [], |mk2| &mut mk2.slots.sound_boards)
     }
 
     /// Returns the unit on the expansion bus, if any, for example to reach the serial and parallel ports of a PC-8011.

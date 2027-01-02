@@ -1,7 +1,6 @@
 //! The connection of a PCG-8100 or of a PCG-8200 to the machine.
 
-use super::mk2::Card;
-use super::{Model, Pc8001};
+use super::{Card, Model, Pc8001};
 use crate::pcg::{self, Pcg8100};
 
 impl Model {

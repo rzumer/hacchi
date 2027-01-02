@@ -11,7 +11,7 @@ use crate::n_basic::{power_on, read_screen_at, run_frames, type_text};
 use crate::ports::run;
 use crate::*;
 use hacchi::pc8001::{
-    Mk2Card, Mk2SrBasic, Mk2SrConfiguration, RamCard, RamCardJumpers, N80SR_ROM_SIZE,
+    Card, Mk2SrBasic, Mk2SrConfiguration, RamCard, RamCardJumpers, N80SR_ROM_SIZE,
 };
 use test_case::test_case;
 
@@ -241,7 +241,7 @@ fn ram_card() {
     let mut instructions = [out(SR_MODE, N80SR), out(0xE2, 0x22)].concat();
     instructions.extend([0x3E, 0x5A, 0x32, 0x00, 0x10]); // LD A, 0x5A; LD (0x1000), A
     instructions.extend([0xAF, 0x3A, 0x00, 0x10, HALT]); // XOR A; LD A, (0x1000)
-    let card = Some(Mk2Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(1))));
+    let card = Some(Card::Ram(RamCard::Pc8012_02(RamCardJumpers::bank(1))));
     let configuration = Mk2SrConfiguration { card, ..MK2SR };
     let program = run_from_ram(&instructions);
     let mut machine = machine_with_configuration(&program, &[0; CHARACTER_ROM_SIZE], configuration);

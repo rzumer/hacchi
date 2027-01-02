@@ -1,7 +1,7 @@
 //! The kanji ROM board of the PC-8001mkII (PC-8001MKII-01), which holds the 2965 kanji of the first level of JIS and
 //! about 700 other characters (UM p. 11-4). N80-BASIC draws them with `CMD PUT`.
 //!
-//! The sources are those of the [parent module](super). The ROM has 64K words of 16 bits. A word holds a line of
+//! The sources are those of `pc8001::mk2`. The ROM has 64K words of 16 bits. A word holds a line of
 //! a character, or two if the character is only 8 dots wide, with the first dots in the upper bits. The CPU reads it
 //! through four ports (K2 pp. 207-214, TK2 pp. 123-127):
 //!

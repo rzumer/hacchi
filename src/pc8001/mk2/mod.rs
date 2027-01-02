@@ -1,6 +1,6 @@
 //! The circuits that the PC-8001mkII has in addition to those of the PC-8001: 32 KB of RAM at 0000-7FFF, bitmap
 //! graphics (see [`graphics`]), an interrupt controller, the port for a mini disk unit, two slots for cards and
-//! a connector for a kanji ROM (see [`kanji_rom`]).
+//! a connector for a kanji ROM (see [`crate::circuits::kanji_rom`]).
 //!
 //! The rest of the board works mostly like that of the PC-8001. Its differences, such as the WAIT states and the serial
 //! interface, are described where they are emulated (see [`super::board`] and [`crate::circuits::serial`]). A
@@ -84,20 +84,18 @@
 //! The PC-8001mkIISR has these circuits as well, along with those of [`sr`].
 
 mod graphics;
-mod kanji_rom;
 pub mod sr;
 
-use super::expansion::{BusInputs, RamCard, RamCards};
+use super::expansion::BusInputs;
 use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
 use crate::circuits::disk_port::DiskPort;
 use crate::circuits::interrupts::InterruptController;
+use crate::circuits::kanji_rom::KanjiRom;
+use crate::circuits::slots::{Card, Slots};
 use crate::cpu::io::Outputs;
-use crate::sound_board::{self, SoundBoard};
 use crate::speaker::Speaker;
 pub use graphics::Graphics;
 use graphics::PLANE_SIZE;
-use kanji_rom::KanjiRom;
-pub use kanji_rom::SIZE as KANJI_ROM_SIZE;
 use sr::Sr;
 
 /// The number of slots.
@@ -142,8 +140,6 @@ mod interrupt_mask {
 mod level {
     pub const SERIAL: u8 = 0;
     pub const VERTICAL_RETRACE: u8 = 1;
-    /// That of the timer of a PC-8801-10.
-    pub const TIMER: u8 = 3;
     /// That of the YM2203 of a PC-8001mkIISR.
     pub const SOUND: u8 = 4;
 }
@@ -157,18 +153,6 @@ pub enum Basic {
     N80,
     /// N-BASIC, with the switch on.
     N,
-}
-
-/// A card for a slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub enum Card {
-    /// A PC-8012-02 must not be in bank 0, which the machine has.
-    Ram(RamCard),
-    /// Two sound boards must not have the same ports.
-    SoundBoard(sound_board::Model),
-    /// HAL Laboratory's PCG-8200, which is also connected to the socket of the character generator.
-    Pcg8200,
 }
 
 /// The hardware of a PC-8001mkII that stays the same while it runs.
@@ -231,16 +215,12 @@ pub(super) struct Mk2 {
     can_stop_cpu: bool,
     interrupts: InterruptController,
     was_vertical_retrace: bool,
-    /// The flip-flops that hold the interrupts of the vertical retrace, of the YM2203 of a PC-8001mkIISR and of the
-    /// timer of a PC-8801-10 until they are acknowledged.
+    /// The flip-flops that hold the interrupts of the vertical retrace and of the YM2203 of a PC-8001mkIISR until they
+    /// are acknowledged.
     is_retrace_requesting: bool,
     is_sound_requesting: bool,
-    is_timer_requesting: bool,
-    /// The output of this timer after the previous edge.
-    last_timer_output: bool,
     pub disk_port: DiskPort,
-    ram_cards: RamCards,
-    pub sound_boards: Vec<SoundBoard>,
+    pub slots: Slots,
     pub kanji_rom: KanjiRom,
     /// The circuits that only a PC-8001mkIISR has.
     pub sr: Option<Sr>,
@@ -248,14 +228,6 @@ pub(super) struct Mk2 {
 
 impl Mk2 {
     pub fn new(configuration: Configuration) -> Self {
-        let (mut ram_cards, mut sound_boards) = (Vec::new(), Vec::new());
-        for card in configuration.cards.into_iter().flatten() {
-            match card {
-                Card::Ram(card) => ram_cards.push(card),
-                Card::SoundBoard(model) => sound_boards.push(SoundBoard::new(model)),
-                Card::Pcg8200 => {}
-            }
-        }
         Self {
             // Bits 0 to 5 are those of DIP switches 8 to 3, which are 0 when they are on. Only switch 8 has a use. The
             // last two bits are inputs of the general-purpose connector, and read as 1 when nothing is connected
@@ -273,11 +245,8 @@ impl Mk2 {
             was_vertical_retrace: false,
             is_retrace_requesting: false,
             is_sound_requesting: false,
-            is_timer_requesting: false,
-            last_timer_output: false,
             disk_port: DiskPort::default(),
-            ram_cards: RamCards::new(ram_cards),
-            sound_boards,
+            slots: Slots::new(configuration.cards.into_iter().flatten()),
             kanji_rom: KanjiRom::default(),
             sr: None,
         }
@@ -300,7 +269,6 @@ impl Mk2 {
         self.plane = None;
         self.can_stop_cpu = false;
         self.is_sound_requesting = false;
-        self.is_timer_requesting = false;
         if let Some(sr) = &mut self.sr {
             sr.reset();
         }
@@ -380,7 +348,7 @@ impl Mk2 {
     pub fn read(&self, address: u16) -> Option<u8> {
         let offset = usize::from(address);
         if offset < LOWER_RAM_SIZE {
-            if self.ram_cards.is_rom_killed() {
+            if self.slots.is_rom_killed() {
                 return Some(FLOATING_BUS);
             }
             let mode = self.graphics.mode;
@@ -414,7 +382,7 @@ impl Mk2 {
         if offset < LOWER_RAM_SIZE {
             let is_writable = self.lower_ram_access & lower_ram::WRITE != 0
                 || self.graphics.mode & mode::LOWER_RAM != 0;
-            if is_writable && !self.ram_cards.is_rom_killed() {
+            if is_writable && !self.slots.is_rom_killed() {
                 self.lower_ram[offset] = value;
             }
             return true;
@@ -452,23 +420,6 @@ impl Mk2 {
         }
     }
 
-    /// Updates the sound boards after an edge of the CPU clock, given the state of the bus after it and after the
-    /// previous one. Returns the byte that they drive on the data bus, if any.
-    ///
-    /// It is not inlined, as inlining it slows down the machines without a board by 4 to 5%.
-    #[inline(never)]
-    fn update_sound_boards(&mut self, bus: &BusOutputs, previous: &BusOutputs) -> Option<u8> {
-        let mut data = None;
-        for board in &mut self.sound_boards {
-            data = data.or(board.clock_edge(&bus.cpu, &previous.cpu, bus.reset));
-        }
-        // The interrupts of the board must be disconnected on a PC-8001mkIISR (see [`crate::sound_board::Midi`]).
-        let output = self.sr.is_none() && self.sound_boards.iter().any(SoundBoard::timer_output);
-        self.is_timer_requesting |= output && !self.last_timer_output;
-        self.last_timer_output = output;
-        data
-    }
-
     /// Updates the other circuits after an edge of the CPU clock, given the state of the bus after it and after the
     /// previous one, and the outputs of the CRT controller and of the USART that request interrupts. Returns the
     /// signals that they drive.
@@ -484,32 +435,31 @@ impl Mk2 {
         }
 
         let data = if bus.cpu.is_io_read() { self.read_port(bus.cpu.port()) } else { None };
-        let card_data = self.ram_cards.clock_edge(bus, previous);
+        let card_data = self.slots.clock_edge(bus, previous);
         // The machine and the cards both answer reads of port E2, where a low output wins.
         let data = data.map(|data| data & card_data.unwrap_or(FLOATING_BUS)).or(card_data);
-        let mut data = data.or(self.disk_port.clock_edge(bus, previous));
-        if !self.sound_boards.is_empty() {
-            data = data.or(self.update_sound_boards(bus, previous));
-        }
+        let data = data.or(self.disk_port.clock_edge(bus, previous));
 
         let is_serial_enabled = self.interrupt_mask & interrupt_mask::SERIAL != 0;
         let is_retrace_enabled = self.interrupt_mask & interrupt_mask::VERTICAL_RETRACE != 0;
         self.is_retrace_requesting |= is_vertical_retrace && !self.was_vertical_retrace;
         self.is_retrace_requesting &= is_retrace_enabled;
         self.was_vertical_retrace = is_vertical_retrace;
+        // The interrupts of a card must be disconnected on a PC-8001mkIISR (see [`crate::sound_board::Midi`]).
+        let slot_interrupts = if self.sr.is_none() { self.slots.interrupts } else { 0 };
         let levels = u8::from(is_serial_enabled && rxrdy) << level::SERIAL
             | u8::from(self.is_retrace_requesting) << level::VERTICAL_RETRACE
-            | u8::from(self.is_timer_requesting) << level::TIMER
-            | u8::from(self.is_sound_requesting) << level::SOUND;
+            | u8::from(self.is_sound_requesting) << level::SOUND
+            | slot_interrupts;
         let (vector, int) = self.interrupts.clock_edge(bus, previous, levels);
         if vector == Some(level::VERTICAL_RETRACE << 1) {
             self.is_retrace_requesting = false;
         }
-        if vector == Some(level::TIMER << 1) {
-            self.is_timer_requesting = false;
-        }
         if vector == Some(level::SOUND << 1) {
             self.is_sound_requesting = false;
+        }
+        if let Some(vector) = vector {
+            self.slots.acknowledge(vector);
         }
 
         BusInputs {

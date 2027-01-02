@@ -30,7 +30,7 @@ use hacchi::disk::Disk;
 use hacchi::disk_unit::{Model, MAX_DRIVES};
 use hacchi::monitor::{Monitor, ScanRate};
 use hacchi::pc8001::{
-    Basic, Mk2Card, Mk2SrBasic, Pc8011ResetMode, PlotterPort, Ram, RamCard, RamCardJumpers,
+    Basic, Card, Mk2SrBasic, Pc8011ResetMode, PlotterPort, Ram, RamCard, RamCardJumpers,
     SerialRate, PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
 };
 use hacchi::printer::{self, Country, FormLength};
@@ -920,7 +920,7 @@ impl App {
                 let has_recorder = self.emulator.peripherals.has_cassette;
                 let configuration = self.emulator.configuration();
                 let has_pcg = configuration.pcg().is_some();
-                let is_sound_board = |card: &Mk2Card| matches!(card, Mk2Card::SoundBoard(_));
+                let is_sound_board = |card: &Card| matches!(card, Card::SoundBoard(_));
                 let has_board = configuration.cards().iter().flatten().any(is_sound_board);
                 let sounds = [
                     ("Printer sound", true, has_printer, &mut self.emulator.printer_volume),
@@ -2148,10 +2148,10 @@ fn configure_machine(
                 let large_card = RamCard::Pc8801_02 { number: 0 };
                 let cards = [
                     (None, "None"),
-                    (Some(Mk2Card::Ram(small_card)), "PC-8012-02 (32 KB)"),
-                    (Some(Mk2Card::Ram(large_card)), "PC-8801-02 (128 KB)"),
-                    (Some(Mk2Card::SoundBoard(SoundBoard::Gsx8800(Ports::A0))), "GSX-8800 (sound)"),
-                    (Some(Mk2Card::SoundBoard(SoundBoard::Pc8801_10)), "PC-8801-10 (sound)"),
+                    (Some(Card::Ram(small_card)), "PC-8012-02 (32 KB)"),
+                    (Some(Card::Ram(large_card)), "PC-8801-02 (128 KB)"),
+                    (Some(Card::SoundBoard(SoundBoard::Gsx8800(Ports::A0))), "GSX-8800 (sound)"),
+                    (Some(Card::SoundBoard(SoundBoard::Pc8801_10)), "PC-8801-10 (sound)"),
                 ];
                 let card = &mut draft.pc8001mk2sr.card;
                 show_choice(ui, "Slot", card, &cards).labelled_by(label.id);
@@ -3399,7 +3399,7 @@ mod tests {
             basic: Mk2SrBasic::N80,
             has_memory_wait: true,
             has_standard_speed: true,
-            card: Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 0 })),
+            card: Some(Card::Ram(RamCard::Pc8801_02 { number: 0 })),
         };
         assert_eq!(expected, draft(&window).pc8001mk2sr);
         click(&mut window, "OK");

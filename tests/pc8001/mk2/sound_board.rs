@@ -10,15 +10,14 @@ use hacchi::tape::{Mode, Recorder, Tape};
 use std::fs;
 use test_case::test_case;
 
-const PC8801_10: Mk2Card = Mk2Card::SoundBoard(SoundBoard::Pc8801_10);
+const PC8801_10: Card = Card::SoundBoard(SoundBoard::Pc8801_10);
 
 /// The number of clock cycles that a byte takes on a MIDI cable: 10 bits at 31,250 baud, rounded down.
 const MIDI_BYTE: u64 = 10 * CPU_FREQUENCY / 31_250;
 
 /// Returns a machine whose slots have a sound board at each of the given ports.
 fn machine_with_boards(program: &[u8], ports: [Option<Ports>; MK2_SLOTS]) -> Pc8001 {
-    let cards =
-        ports.map(|ports| ports.map(|ports| Mk2Card::SoundBoard(SoundBoard::Gsx8800(ports))));
+    let cards = ports.map(|ports| ports.map(|ports| Card::SoundBoard(SoundBoard::Gsx8800(ports))));
     let configuration = Mk2Configuration { cards, ..MK2 };
     machine_with_configuration(program, &[0; CHARACTER_ROM_SIZE], configuration)
 }
