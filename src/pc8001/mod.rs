@@ -400,20 +400,20 @@ impl Pc8001 {
     /// The machine always sends it a signal, whether or not data is being saved: a tone of 2400 Hz for a 1, and of
     /// 1200 Hz for a 0.
     pub fn connect_recorder(&mut self, recorder: Recorder) {
-        self.board.connect_recorder(recorder);
+        self.board.serial.connect_recorder(recorder, self.elapsed_cycles());
     }
 
     /// Disconnects the cassette recorder, if any, and returns it. This is also how its buttons and its tape are reached
     /// between two frames, as connecting it again goes on from there without any effect on the machine.
     pub fn disconnect_recorder(&mut self) -> Option<Recorder> {
-        self.board.disconnect_recorder()
+        self.board.serial.disconnect_recorder(self.elapsed_cycles())
     }
 
     /// Returns the speaker of the cassette recorder, which plays the sound of the tape, including while it is recorded.
     /// Its audio samples have the same times as those of the speaker of the machine, and are silent while no recorder
     /// is connected.
     pub fn recorder_speaker(&mut self) -> &mut Speaker {
-        self.board.recorder_speaker()
+        self.board.serial.recorder_speaker(self.elapsed_cycles())
     }
 
     /// Returns whether the machine lets the motor of the cassette recorder run, through its remote control plug.
