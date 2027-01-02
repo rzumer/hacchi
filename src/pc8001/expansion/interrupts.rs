@@ -67,7 +67,9 @@ pub struct InterruptController {
     is_requesting: bool,
     /// The vector that the µPB8212 drives during the interrupt acknowledge cycle under way, if it has one.
     acknowledged: Option<u8>,
-    /// Whether the INT line of the chips was active after the previous edge.
+    /// The requests of the other parts of the unit, and whether the INT line of the chips was active, after the
+    /// previous edge.
+    levels: u8,
     was_interrupting: bool,
     /// The real-time interrupt: whether it is enabled, the periods of SCLOCK counted towards it, and its flip-flop.
     is_timer_enabled: bool,
@@ -86,6 +88,7 @@ impl InterruptController {
             vector: 0,
             is_requesting: false,
             acknowledged: None,
+            levels: 0,
             was_interrupting: false,
             is_timer_enabled: false,
             timer_count: 0,
@@ -96,12 +99,34 @@ impl InterruptController {
     /// Updates the controller after an edge of the clock, given the requests of the other parts of the unit to the
     /// first chip, bit n for level n. Returns the vector that it drives on the data bus during an interrupt acknowledge
     /// cycle, if any, and whether it requests an interrupt.
+    #[inline]
     pub fn clock_edge(
         &mut self,
         bus: &BusOutputs,
         previous: &BusOutputs,
         levels: u8,
     ) -> (Option<u8>, bool) {
+        let mut is_interrupting = self.first.set_clock(bus.clock);
+        if let Some(second) = &mut self.second {
+            is_interrupting |= second.set_clock(bus.clock);
+        }
+        // The chips only change along with their inputs, which stay the same on most edges.
+        if bus.cpu.iorq
+            || previous.cpu.iorq
+            || bus.reset
+            || bus.sclock != previous.sclock
+            || levels != self.levels
+            || is_interrupting != self.was_interrupting
+        {
+            self.levels = levels;
+            self.update(bus, previous, is_interrupting);
+        }
+        (self.acknowledged, self.is_requesting)
+    }
+
+    /// Updates the controller after a change of its inputs or of the INT line of the chips.
+    #[inline(never)]
+    fn update(&mut self, bus: &BusOutputs, previous: &BusOutputs, is_interrupting: bool) {
         if bus.reset {
             self.is_requesting = false;
             self.is_timer_enabled = false;
@@ -130,23 +155,8 @@ impl InterruptController {
             }
         }
 
-        let mut is_interrupting = self.first.set_clock(bus.clock);
-        if let Some(second) = &mut self.second {
-            is_interrupting |= second.set_clock(bus.clock);
-        }
-        let levels = levels | u8::from(self.is_timer_requesting) << self.timer_level;
+        let levels = self.levels | u8::from(self.is_timer_requesting) << self.timer_level;
         let is_writing = bus.cpu.is_io_write();
-        // While nothing requests an interrupt and no port is written, only the clock of the chips changes, which is
-        // done above. This is the case on most edges.
-        let is_idle = levels == 0
-            && !is_writing
-            && !self.was_interrupting
-            && self.first.is_idle()
-            && self.second.as_ref().is_none_or(I8214::is_idle);
-        if is_idle {
-            return (self.acknowledged, self.is_requesting);
-        }
-
         let inputs = Inputs {
             // R7 is the highest request of a chip, which is level 0.
             requests: levels.reverse_bits(),
@@ -176,7 +186,6 @@ impl InterruptController {
             self.is_requesting = true;
         }
         self.was_interrupting = is_interrupting;
-        (self.acknowledged, self.is_requesting)
     }
 }
 

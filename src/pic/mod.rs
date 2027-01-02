@@ -148,10 +148,4 @@ impl I8214 {
             enlg: inputs.etlg && highest.is_none() && self.is_comparison_disabled,
         }
     }
-
-    /// Returns whether [`Self::update`] has no effect for as long as the chip gets no request and its current status is
-    /// not written.
-    pub fn is_idle(&self) -> bool {
-        self.requests == 0 && !self.interrupt && !self.ecs
-    }
 }
