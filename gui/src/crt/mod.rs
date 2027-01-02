@@ -49,7 +49,7 @@ mod signal;
 
 use egui::{ColorImage, Rect};
 use egui_wgpu::{wgpu, CallbackResources, RenderState, ScreenDescriptor};
-use hacchi::monitor::Monitor;
+use hacchi::monitor::{Monitor, ScanRate};
 use renderer::{AfterglowUniforms, Renderer, ScreenUniforms, SignalUniforms, SpotUniforms};
 use serde::{Deserialize, Serialize};
 use signal::Amplifier;
@@ -441,6 +441,8 @@ impl Faceplate {
 /// A monitor: its tube, and the circuits that drive it.
 #[derive(Clone, Copy)]
 struct Tube {
+    /// The signals that the monitor is made for.
+    scan_rate: ScanRate,
     /// The width of a dot and the distance between two lines on the screen, in millimeters.
     dot: [f32; 2],
     spot: Spot,
@@ -475,6 +477,7 @@ impl Tube {
     /// the green filter of the SD426 (product database).
     fn pc8041() -> Self {
         Self {
+            scan_rate: ScanRate::Khz15,
             dot: [210.0 / 640.0, 150.0 / 200.0],
             spot: Spot::from_resolution(210.0, 640.0),
             phosphors: [Phosphor::p31(); 3],
@@ -505,6 +508,7 @@ impl Tube {
     fn pc8043() -> Self {
         let mask = Mask { kind: MaskKind::Dots, pitch: 0.31 };
         Self {
+            scan_rate: ScanRate::Khz15,
             dot: [243.0 / 680.0, 183.0 / 230.0],
             spot: Spot::from_resolution(243.0, 680.0),
             phosphors: Phosphor::p22(),
@@ -525,7 +529,8 @@ impl Tube {
 
     /// Returns the size of the picture of [`Monitor`] on the screen, in millimeters.
     fn size(&self) -> [f32; 2] {
-        [self.dot[0] * Monitor::WIDTH as f32, self.dot[1] * Monitor::HEIGHT as f32]
+        let [width, height] = self.dot;
+        [width * Monitor::WIDTH as f32, height * self.scan_rate.height() as f32]
     }
 
     /// Returns the uniforms of the shader that turns the signal into light, for a frame that is drawn some time after
@@ -552,7 +557,9 @@ impl Tube {
             },
             elapsed,
             gamma: Self::GAMMA,
-            natural_frequency: self.amplifier.natural_frequency(),
+            natural_frequency: self
+                .amplifier
+                .natural_frequency(self.scan_rate.dot_frequency() as f32),
             damping: Amplifier::DAMPING,
             samples: renderer::SAMPLES as i32,
             padding: Default::default(),
@@ -861,13 +868,15 @@ mod tests {
     fn shaders() {
         let state = create_state();
         let mut renderer = Renderer::new(&state).unwrap();
-        let size = [Monitor::WIDTH, Monitor::HEIGHT];
-        renderer.set_picture(Arc::new(ColorImage::filled(size, egui::Color32::WHITE)));
         let window = ScreenDescriptor { size_in_pixels: [800, 600], pixels_per_point: 1.0 };
         let area = Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(720.0, 540.0));
-        for model in Model::ALL {
+        // The textures follow the size of the picture.
+        let tube = Tube { scan_rate: ScanRate::Khz24, ..Tube::pc8043() };
+        for tube in Model::ALL.into_iter().map(Tube::new).chain([tube, Tube::pc8043()]) {
+            let size = [Monitor::WIDTH, tube.scan_rate.height()];
+            renderer.set_picture(Arc::new(ColorImage::filled(size, egui::Color32::WHITE)));
             let mut encoder = state.device.create_command_encoder(&Default::default());
-            renderer.prepare(&mut encoder, &window, area, &Tube::new(model), None);
+            renderer.prepare(&mut encoder, &window, area, &tube, None);
             state.queue.submit([encoder.finish()]);
         }
     }
@@ -891,7 +900,7 @@ mod tests {
             renderer.prepare(&mut encoder, &window, area, &tube, Some(&target));
         });
         assert!(catch_unwind(draw).is_err());
-        let size = [Monitor::WIDTH, Monitor::HEIGHT];
+        let size = [Monitor::WIDTH, ScanRate::Khz15.height()];
         crt.set_picture(Arc::new(ColorImage::filled(size, egui::Color32::WHITE)));
     }
 

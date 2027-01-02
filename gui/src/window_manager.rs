@@ -19,6 +19,7 @@ use egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetupCreateNew};
 use egui_winit::accesskit_winit::{self, WindowEvent as AccessibilityEvent};
 use egui_winit::WindowSettings;
 use gilrs::Button;
+use hacchi::monitor::ScanRate;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::num::NonZeroU32;
@@ -222,7 +223,7 @@ impl WindowManager {
         let max_size = monitor_sizes.reduce(Vec2::max).unwrap_or(Vec2::INFINITY);
         let mut placement = settings.placement;
         let Settings { is_aspect_corrected, has_keycaps, .. } = settings;
-        let layout = Layout { is_aspect_corrected, has_keycaps };
+        let layout = Layout { scan_rate: ScanRate::default(), is_aspect_corrected, has_keycaps };
         let default_size = main_window_size(2.0, layout);
         let min_size = main_window_size(1.0, layout);
         let mut builder = ViewportBuilder::default().with_title(NAME).with_inner_size(default_size);

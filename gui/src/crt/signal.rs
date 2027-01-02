@@ -14,9 +14,6 @@
 //! - 1084P: Commodore, "1084P Service Manual" (1988), p. 2, which gives the bandwidth of its RGB amplifiers and their
 //!   overshoot, "Overshoot/Undershoot 5% max.".
 
-/// The frequency of dots in Hz.
-const DOT_FREQUENCY: f32 = 4.0 * 315e6 / 88.0;
-
 /// The video amplifiers of a monitor, whose response is taken to be that of a second-order system, which rises past
 /// the level of a step and rings around it before it settles. The 1084P overshoots by 5% at most, which is taken for
 /// the amplifiers of all of these monitors, and gives the damping ratio of the system. This is close to the 4.3% of the
@@ -40,24 +37,26 @@ impl Amplifier {
     /// The damping ratio of the system, which overshoots by `exp(-π ζ / √(1 - ζ²))`, or 5%.
     pub const DAMPING: f32 = 0.6901;
 
-    /// Returns the natural frequency of the system, in radians per dot. The gain of a second-order system falls by 3 dB
-    /// at `ωn √(1 - 2ζ² + √(4ζ⁴ - 4ζ² + 2))`.
-    pub fn natural_frequency(&self) -> f32 {
+    /// Returns the natural frequency of the system, in radians per dot, for dots at the given frequency in Hz. The gain
+    /// of a second-order system falls by 3 dB at `ωn √(1 - 2ζ² + √(4ζ⁴ - 4ζ² + 2))`.
+    pub fn natural_frequency(&self, dot_frequency: f32) -> f32 {
         let zeta2 = Self::DAMPING * Self::DAMPING;
         let ratio = (1.0 - 2.0 * zeta2 + (4.0 * zeta2 * zeta2 - 4.0 * zeta2 + 2.0).sqrt()).sqrt();
-        2.0 * std::f32::consts::PI * self.bandwidth / ratio / DOT_FREQUENCY
+        2.0 * std::f32::consts::PI * self.bandwidth / ratio / dot_frequency
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hacchi::monitor::ScanRate;
 
     /// The response to a step overshoots by 5%, and the gain falls by 3 dB at the bandwidth.
     #[test]
     fn amplifiers() {
+        let dot_frequency = ScanRate::Khz15.dot_frequency() as f32;
         for amplifier in [Amplifier::PC8041, Amplifier::PC8042, Amplifier::PC8043] {
-            let (zeta, omega) = (Amplifier::DAMPING, amplifier.natural_frequency());
+            let (zeta, omega) = (Amplifier::DAMPING, amplifier.natural_frequency(dot_frequency));
             // This is `step_response` in `signal.wgsl`.
             let damped = omega * (1.0 - zeta * zeta).sqrt();
             let response = |time: f32| {
@@ -68,7 +67,7 @@ mod tests {
             let peak = (1..4000).map(|step| response(step as f32 * 0.001)).fold(0.0, f32::max);
             assert!((peak - 1.05).abs() < 1e-3, "{peak}");
 
-            let frequency = 2.0 * std::f32::consts::PI * amplifier.bandwidth / DOT_FREQUENCY;
+            let frequency = 2.0 * std::f32::consts::PI * amplifier.bandwidth / dot_frequency;
             let gain = omega * omega
                 / ((omega * omega - frequency * frequency).powi(2)
                     + (2.0 * zeta * omega * frequency).powi(2))

@@ -28,7 +28,7 @@ use egui_wgpu::RenderState;
 use gilrs::Button;
 use hacchi::disk::Disk;
 use hacchi::disk_unit::{Model, MAX_DRIVES};
-use hacchi::monitor::Monitor;
+use hacchi::monitor::{Monitor, ScanRate};
 use hacchi::pc8001::{
     Basic, Mk2Card, Mk2SrBasic, Pc8011ResetMode, PlotterPort, Ram, RamCard, RamCardJumpers,
     SerialRate, PC8012_SLOTS, PC8013_SLOTS, RAM_CARD_BANKS,
@@ -50,9 +50,7 @@ use winit::window::Window;
 /// The height of the menu in points, which is the one that its contents need.
 const MENU_HEIGHT: f32 = 25.0;
 
-/// The size of the picture when each dot is made of 1x2 pixels.
-const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as f32);
-/// The pixel aspect ratio of the picture on a monitor, the width of a dot for a height of 1.
+/// The height of a dot on a monitor of 15 kHz, for a width of 1.
 ///
 /// The PC-8001 outputs dots at 4 times the frequency of the color subcarrier of NTSC, 14.318 MHz. A monitor that shows
 /// an NTSC picture with its standard size has square dots at 12 3/11 MHz. BT.601 samples it at 13.5 MHz, and the usual
@@ -62,12 +60,7 @@ const PICTURE_SIZE: Vec2 = vec2(Monitor::WIDTH as f32, 2.0 * Monitor::HEIGHT as 
 /// 640x200 dots slightly wider than 4:3. The exact ratio that RP 187 gives, 160/177 (table 2), would make the picture
 /// 0.6% higher. The size of a picture also depends on the adjustments of each monitor, which this leaves at the
 /// standard.
-const PIXEL_ASPECT_RATIO: f32 = 3.0 / 7.0;
-/// The ratio by which the picture is stretched vertically to correct its pixel aspect ratio, from that of
-/// [`PICTURE_SIZE`], which keeps the dots sharp but makes the picture flatter.
-const STRETCH: f32 = (PICTURE_SIZE.x / Monitor::WIDTH as f32)
-    / (PICTURE_SIZE.y / Monitor::HEIGHT as f32)
-    / PIXEL_ASPECT_RATIO;
+const DOT_HEIGHT: f32 = 7.0 / 3.0;
 
 const FULL_SCREEN_KEY: Key = Key::F11;
 /// The number of tracks of a blank disk, which is that of 40 cylinders.
@@ -128,10 +121,31 @@ impl SecondaryWindow {
 /// What the main window shows of the machine, which decides its proportions.
 #[derive(Clone, Copy)]
 pub struct Layout {
+    /// The signals that the machine outputs, which determine the height of the picture.
+    pub scan_rate: ScanRate,
     /// Whether the picture is stretched to the pixel aspect ratio of a monitor.
     pub is_aspect_corrected: bool,
     /// Whether the keyboard is shown under the picture.
     pub has_keycaps: bool,
+}
+
+impl Layout {
+    /// Returns the height of a dot for a width of 1. Without the correction, the dots of a monitor of 15 kHz are twice
+    /// as high as they are wide, which keeps them sharp but makes the picture flatter. Those of a monitor of 24 kHz are
+    /// square, as the PC-8853 displays 640x400 dots on 240x150 mm
+    /// (<https://support.nec-lavie.jp/support/product/data/spec/dsp/d051-1.html>).
+    fn dot_height(self) -> f32 {
+        match self.scan_rate {
+            ScanRate::Khz15 if self.is_aspect_corrected => DOT_HEIGHT,
+            ScanRate::Khz15 => 2.0,
+            ScanRate::Khz24 => 1.0,
+        }
+    }
+
+    /// Returns the size of the picture when dots are as wide as pixels.
+    fn picture_size(self) -> Vec2 {
+        vec2(Monitor::WIDTH as f32, self.scan_rate.height() as f32 * self.dot_height())
+    }
 }
 
 /// What to do with the files that the user chooses in a dialog.
@@ -313,7 +327,8 @@ impl App {
         audio: Option<Audio>,
         files: Vec<PathBuf>,
     ) -> Self {
-        let black = ColorImage::filled([Monitor::WIDTH, Monitor::HEIGHT], Color32::BLACK);
+        let scan_rate = ScanRate::default();
+        let black = ColorImage::filled([Monitor::WIDTH, scan_rate.height()], Color32::BLACK);
         crate::keycaps::load_badge_fonts(ctx);
         let mut app = Self {
             emulator: Emulator::new(&settings, library, audio),
@@ -328,6 +343,7 @@ impl App {
             window_sizes: settings.window_sizes,
             texture: ctx.load_texture("picture", black, TextureOptions::NEAREST),
             layout: Layout {
+                scan_rate,
                 is_aspect_corrected: settings.is_aspect_corrected,
                 has_keycaps: settings.has_keycaps,
             },
@@ -822,13 +838,14 @@ impl App {
                 Color32::from_rgb(level(1), level(2), level(0))
             }
         });
-        let picture = machine.pc8001.monitor().picture();
-        let pixels = picture.iter().map(|color| colors[usize::from(color & 0b111)]);
-        let size = [Monitor::WIDTH, Monitor::HEIGHT];
+        let monitor = machine.pc8001.monitor();
+        let pixels = monitor.picture().iter().map(|color| colors[usize::from(color & 0b111)]);
+        let size = [Monitor::WIDTH, monitor.scan_rate().height()];
         let image = Arc::new(ColorImage::new(size, pixels.collect()));
         // Dots cannot all have the same size unless they take up a whole number of pixels, so they are blended with
         // each other otherwise.
-        let is_sharp = !self.layout.is_aspect_corrected && self.picture_scale.fract() == 0.0;
+        let is_sharp =
+            [self.picture_scale, self.layout.dot_height()].iter().all(|size| size.fract() == 0.0);
         let options = if is_sharp { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
         self.crt.set_picture(image.clone());
         self.texture.set(image, options);
@@ -857,7 +874,7 @@ impl App {
                     if ui.button("Hard reset").clicked() {
                         self.emulator.power_off();
                         // The picture goes away until the machine is powered on again.
-                        let size = [Monitor::WIDTH, Monitor::HEIGHT];
+                        let size = [Monitor::WIDTH, self.layout.scan_rate.height()];
                         let black = Arc::new(ColorImage::filled(size, Color32::BLACK));
                         self.crt.set_picture(black.clone());
                         self.texture.set(black, TextureOptions::NEAREST);
@@ -1061,8 +1078,8 @@ impl App {
     fn show_picture(&mut self, ui: &mut Ui) {
         let pixels_per_point = ui.ctx().pixels_per_point();
         let area = ui.available_rect_before_wrap();
-        let size = fit_picture(area.size() * pixels_per_point, self.layout.is_aspect_corrected);
-        let scale = size.x / PICTURE_SIZE.x;
+        let size = fit_picture(area.size() * pixels_per_point, self.layout);
+        let scale = size.x / Monitor::WIDTH as f32;
         if scale != self.picture_scale {
             self.picture_scale = scale;
             // The filter depends on the scale, and a paused machine has no other picture to apply it to.
@@ -1081,7 +1098,7 @@ impl App {
             let is_monochrome = self.crt.monitor.is_some_and(crate::crt::Model::is_monochrome);
             machine.pc8001.set_monochrome_monitor(is_monochrome);
             machine.pc8001.hold_light_pen(pointer.map(|point| {
-                let size = vec2(Monitor::WIDTH as f32, Monitor::HEIGHT as f32);
+                let size = vec2(Monitor::WIDTH as f32, self.layout.scan_rate.height() as f32);
                 let dot = (point - picture.min) / picture.size() * size;
                 (dot.x as usize, dot.y as usize)
             }));
@@ -2563,20 +2580,20 @@ fn window_size(ctx: &Context) -> Option<Vec2> {
 /// Returns the size that the main window needs to show the picture at the given scale, below the menu and above the
 /// keyboard if it is shown. It is in points, which are pixels unless the screen of the host is scaled.
 pub fn main_window_size(scale: f32, layout: Layout) -> Vec2 {
-    let width = PICTURE_SIZE.x * scale;
+    let width = Monitor::WIDTH as f32 * scale;
     vec2(width, width * content_proportions(layout) + MENU_HEIGHT)
 }
 
 /// Returns the height of the picture, and of the keyboard if it is shown, for a width of 1.
 fn content_proportions(layout: Layout) -> f32 {
-    let stretch = if layout.is_aspect_corrected { STRETCH } else { 1.0 };
     let keycaps = if layout.has_keycaps { Keycaps::PROPORTIONS } else { 0.0 };
-    PICTURE_SIZE.y / PICTURE_SIZE.x * stretch + keycaps
+    let picture = layout.picture_size();
+    picture.y / picture.x + keycaps
 }
 
 /// Returns the largest size of the picture that fits in the given one with its proportions, in pixels.
-fn fit_picture(available: Vec2, is_aspect_corrected: bool) -> Vec2 {
-    let size = PICTURE_SIZE * vec2(1.0, if is_aspect_corrected { STRETCH } else { 1.0 });
+fn fit_picture(available: Vec2, layout: Layout) -> Vec2 {
+    let size = layout.picture_size();
     size * (available / size).min_elem()
 }
 
@@ -2677,13 +2694,19 @@ mod tests {
 
     #[test]
     fn picture_size() {
-        assert_eq!(vec2(1440.0, 896.0), fit_picture(vec2(1440.0, 1300.0), false));
-        assert_eq!(vec2(1080.0, 672.0), fit_picture(vec2(3000.0, 672.0), false));
-        assert_eq!(vec2(360.0, 224.0), fit_picture(vec2(360.0, 1000.0), false));
+        let mut layout =
+            Layout { scan_rate: ScanRate::Khz15, is_aspect_corrected: false, has_keycaps: false };
+        assert_eq!(vec2(1440.0, 896.0), fit_picture(vec2(1440.0, 1300.0), layout));
+        assert_eq!(vec2(1080.0, 672.0), fit_picture(vec2(3000.0, 672.0), layout));
+        assert_eq!(vec2(360.0, 224.0), fit_picture(vec2(360.0, 1000.0), layout));
         // Dots are 7/3 as high as they are wide.
-        let stretched = fit_picture(vec2(1080.0, 2000.0), true);
+        layout.is_aspect_corrected = true;
+        let stretched = fit_picture(vec2(1080.0, 2000.0), layout);
         assert_eq!(1080.0, stretched.x);
         assert!((stretched.y - 1080.0 * 224.0 / 720.0 * 7.0 / 3.0).abs() < 0.01);
+        // Those of 24 kHz are square.
+        layout.scan_rate = ScanRate::Khz24;
+        assert_eq!(vec2(1440.0, 848.0), fit_picture(vec2(1440.0, 1300.0), layout));
     }
 
     /// A window opens with the size that it had when it was last open, or with its own otherwise, but never smaller
@@ -3629,7 +3652,7 @@ mod tests {
         assert_eq!(44, column);
         // 80 dots to the right and 16 lines lower
         let scale = window.state().picture_scale;
-        window.hover_at(center + vec2(80.0, 32.0 * STRETCH) * scale);
+        window.hover_at(center + vec2(80.0, 16.0 * DOT_HEIGHT) * scale);
         window.run_steps(5);
         assert_eq!([column + 10, row + 2], read(&window)[1..]);
 

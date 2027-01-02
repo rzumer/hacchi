@@ -172,8 +172,6 @@ impl Default for Monitor {
 impl Monitor {
     /// The width of the picture in dots.
     pub const WIDTH: usize = 720;
-    /// The height of the picture in lines, at 15 kHz.
-    pub const HEIGHT: usize = ScanRate::Khz15.height();
 
     /// The gain of the horizontal loop of the JC-1203DHE: the change of frequency in Hz for a phase error of one
     /// radian. It is typically 6050 when the capacitor of the oscillator is 13.8 nF (AN5411, pp. 199-200), and is
