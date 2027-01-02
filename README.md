@@ -32,7 +32,7 @@ WAIT states and the bus cycles that the display takes through DMA result from th
 
 The implementation follows schematics, data sheets, NEC's manuals and publications of the time, which are cited in code comments. Wherever there is doubt, they are cross-checked against other reliable sources, and any assumption that remains necessary is noted in the comments.
 
-Every chip is emulated separately in a module of its own. They only interact through their pins, as on the real machine:
+Components are implemented as individual chips which communicate via their I/O pins:
 
 | Module | Component |
 |---|---|
@@ -69,11 +69,27 @@ The `gui` directory has a graphical interface for the emulator. To run it from t
 cargo run --release -p hacchi-gui
 ```
 
-It needs images of the ROMs of the machine, N-BASIC (24 KB) and the character generator (2 KB), which can be dropped on the window or imported in the settings. The PC-8001mkII needs its own ROM (32 KB) with N80-BASIC, and the PC-8001mkIISR needs the ROM of N80SR-BASIC (40 KB) and its own character generator (4 KB). Disk units also need their own firmware (2 KB). There can be several versions of each ROM, so it is possible to swap between PC-8001 and PC-8001BE firmware, for example.
+**Requirements:**
 
-Imported files are copied to a library, next to the settings (`%APPDATA%\Hacchi` on Windows). It has the ROM images in the `ROMs` folder, disks as compressed SCP images (`.scp.gz`) in `Disks`, and tapes as CSW images in `Tapes`. Disks and tapes that are dropped on the window are imported and inserted, and the Library window of the Machine menu manages them. The original files are never changed.
+PC-8001:
+- N-BASIC ROM (24 KB)
+- Character generator ROM (2 KB)
 
-Keys are at the same position as on a Japanese keyboard, regardless of the layout of yours. The Keyboard menu shows the keyboard of the machine under the picture, and its keys can be clicked. The layout window of this menu shows which of your keys stand for those of the machine, such as STOP, and can change them. It does the same for the buttons of game controllers while a joystick is connected.
+PC-8001mkII:
+- N80-BASIC ROM (32 KB)
+- Character generator ROM (2 KB)
+
+PC-8001mkIISR:
+- N80SR-BASIC ROM (40 KB)
+- N80-BASIC ROM (32 KB)
+- Character generator ROM (4 KB)
+
+Floppy disk units:
+- Firmware compatible with the selected unit (2 KB)
+
+Imported files are copied to a library in the Hacchi data folder (`%APPDATA%\Hacchi` on Windows). ROM images are stored in `ROMs`, disks are converted to SCP images and compressed (`.scp.gz`) in `Disks`, and tapes are read through the active PC-8001, with all load levels of the data recorder if loaded as a WAV file, then converted to CSW in `Tapes`. It is possible to export tape and disk images again to T88 and D88 respectively.
+
+By default, the keyboard layout is as close as possible to that of the active emulated model, with the exception of some meta keys for semantic reasons. The keyboard layout is freely editable, and a virtual keyboard can be attached underneath the display window for reference or to select keys manually.
 
 The `demos` directory has [programs](demos/README.md) that demonstrate some of its features.
 
