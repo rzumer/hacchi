@@ -318,7 +318,7 @@ impl Upd765a {
             Stage::Ending(clocks) => *clocks -= 1,
             _ => self.follow_drive(&mut execution, drives),
         }
-        if execution.stage == Stage::Ending(0) {
+        if matches!(execution.stage, Stage::Ending(0)) {
             self.end(&execution);
         } else {
             self.phase = Phase::Execution(execution);
@@ -341,7 +341,7 @@ impl Upd765a {
         let index = drives.index(self.unit);
         execution.is_index_due |= index && !execution.was_index;
         execution.was_index = index;
-        if execution.stage == Stage::Index && execution.is_index_due {
+        if matches!(execution.stage, Stage::Index) && execution.is_index_due {
             if execution.command == Command::Format {
                 let bytes = self.track_start_outputs(execution.density);
                 execution.stage = Stage::Writing { bytes, done: 0 };
