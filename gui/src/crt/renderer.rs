@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use egui::epaint::ViewportInPixels;
 use egui::{ColorImage, Rect};
 use egui_wgpu::{RenderState, ScreenDescriptor};
-use hacchi::monitor::Monitor;
+use hacchi::monitor::{Monitor, ScanRate};
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
@@ -50,20 +50,9 @@ pub struct Renderer {
     screen: Program,
     /// The program of the screen in HDR, if it has been needed.
     hdr_screen: Option<Program>,
-    /// The voltage of each gun for each dot.
-    picture: TextureView,
-    /// The picture that the next frame uploads to this texture, if it has changed.
+    textures: Textures,
+    /// The picture that the next frame uploads to its texture, if it has changed.
     next_picture: Option<Arc<ColorImage>>,
-    /// The light of the phosphors when they were last struck, and the time since, as of the last frame.
-    last: [TextureView; 2],
-    /// The same as of the next frame.
-    next: [TextureView; 2],
-    /// The light that the phosphors emit now.
-    emitted: TextureView,
-    /// The light of each line after it is spread horizontally.
-    lines: TextureView,
-    /// The size of the spots that this light comes from, multiplied by it.
-    spots: TextureView,
     /// The targets and the kernel of the halation of the last faceplate.
     halation_targets: Option<Halation>,
     /// Reads textures with linear interpolation.
@@ -85,8 +74,6 @@ impl Renderer {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
 
-        let [width, height] = [Monitor::WIDTH as u32, Monitor::HEIGHT as u32];
-        let target = || create_target(device, [width * SAMPLES as u32, height]);
         let renderer = Self {
             signal: Program::new::<SignalUniforms>(device, SIGNAL_SHADER, &[LIGHT_FORMAT; 3]),
             spot: Program::new::<SpotUniforms>(device, SPOT_SHADER, &[LIGHT_FORMAT; 2]),
@@ -94,18 +81,8 @@ impl Renderer {
             halation: Program::new::<[i32; 2]>(device, HALATION_SHADER, &[LIGHT_FORMAT]),
             screen: Program::new::<ScreenUniforms>(device, SCREEN_SHADER, &[state.target_format]),
             hdr_screen: None,
-            picture: create_texture(
-                device,
-                [width, height],
-                TextureFormat::Rgba8Unorm,
-                TextureUsages::COPY_DST,
-            ),
+            textures: Textures::new(device, [Monitor::WIDTH, ScanRate::default().height()]),
             next_picture: None,
-            last: [target(), target()],
-            next: [target(), target()],
-            emitted: target(),
-            lines: target(),
-            spots: target(),
             halation_targets: None,
             linear: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -141,37 +118,41 @@ impl Renderer {
         target: Option<&PictureTarget>,
     ) {
         if let Some(picture) = self.next_picture.take() {
-            write_texture(&self.queue, &self.picture, picture.as_raw());
+            if picture.resolution() != self.textures.size {
+                self.textures = Textures::new(&self.device, picture.resolution());
+            }
+            write_texture(&self.queue, &self.textures.picture, picture.as_raw());
         }
+        let textures = &mut self.textures;
 
         let now = Instant::now();
         let elapsed = now - std::mem::replace(&mut self.last_time, now);
 
-        let [light, age] = &self.last;
+        let [light, age] = &textures.last;
         let bindings = self.signal.bind(
             &self.device,
             &self.queue,
             &tube.signal_uniforms(elapsed.as_secs_f32()),
             &[
-                BindingResource::TextureView(&self.picture),
+                BindingResource::TextureView(&textures.picture),
                 BindingResource::TextureView(light),
                 BindingResource::TextureView(age),
             ],
         );
-        let [light, age] = &self.next;
-        self.signal.draw(encoder, &bindings, &[light, age, &self.emitted]);
-        std::mem::swap(&mut self.last, &mut self.next);
+        let [light, age] = &textures.next;
+        self.signal.draw(encoder, &bindings, &[light, age, &textures.emitted]);
+        std::mem::swap(&mut textures.last, &mut textures.next);
 
         let bindings = self.spot.bind(
             &self.device,
             &self.queue,
             &tube.spot_uniforms(),
             &[
-                BindingResource::TextureView(&self.last[0]),
-                BindingResource::TextureView(&self.emitted),
+                BindingResource::TextureView(&textures.last[0]),
+                BindingResource::TextureView(&textures.emitted),
             ],
         );
-        self.spot.draw(encoder, &bindings, &[&self.lines, &self.spots]);
+        self.spot.draw(encoder, &bindings, &[&textures.lines, &textures.spots]);
 
         // The targets and the kernel of the halation are prepared again when the faceplate or the screen changes.
         let key = (tube.faceplate, tube.size());
@@ -183,7 +164,7 @@ impl Renderer {
             &self.device,
             &self.queue,
             &halation.count.map(|count| count as f32),
-            &[BindingResource::TextureView(&self.lines)],
+            &[BindingResource::TextureView(&textures.lines)],
         );
         self.cells.draw(encoder, &bindings, &[&halation.cells]);
         let bindings = self.halation.bind(
@@ -208,8 +189,8 @@ impl Renderer {
             &self.queue,
             &tube.screen_uniforms(area * window.pixels_per_point, halation.total),
             &[
-                BindingResource::TextureView(&self.lines),
-                BindingResource::TextureView(&self.spots),
+                BindingResource::TextureView(&textures.lines),
+                BindingResource::TextureView(&textures.spots),
                 BindingResource::TextureView(&halation.returned),
                 BindingResource::Sampler(&self.linear),
             ],
@@ -235,6 +216,46 @@ impl Renderer {
     pub fn paint(&self, pass: &mut wgpu::RenderPass) {
         if let Some(bindings) = &self.screen_bindings {
             self.screen.draw_in(pass, bindings);
+        }
+    }
+}
+
+/// The textures whose size depends on that of the picture.
+struct Textures {
+    /// The size of the picture in dots and lines.
+    size: [usize; 2],
+    /// The voltage of each gun for each dot.
+    picture: TextureView,
+    /// The light of the phosphors when they were last struck, and the time since, as of the last frame.
+    last: [TextureView; 2],
+    /// The same as of the next frame.
+    next: [TextureView; 2],
+    /// The light that the phosphors emit now.
+    emitted: TextureView,
+    /// The light of each line after it is spread horizontally.
+    lines: TextureView,
+    /// The size of the spots that this light comes from, multiplied by it.
+    spots: TextureView,
+}
+
+impl Textures {
+    /// Creates the textures of a picture of the given size, which are black.
+    fn new(device: &wgpu::Device, size: [usize; 2]) -> Self {
+        let [width, height] = size.map(|size| size as u32);
+        let target = || create_target(device, [width * SAMPLES as u32, height]);
+        Self {
+            size,
+            picture: create_texture(
+                device,
+                [width, height],
+                TextureFormat::Rgba8Unorm,
+                TextureUsages::COPY_DST,
+            ),
+            last: [target(), target()],
+            next: [target(), target()],
+            emitted: target(),
+            lines: target(),
+            spots: target(),
         }
     }
 }
