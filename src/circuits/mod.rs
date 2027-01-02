@@ -17,6 +17,7 @@
 pub mod bus;
 pub mod clock;
 pub mod interrupts;
+pub mod keyboard;
 pub mod reset;
 pub mod serial;
 pub mod video;
