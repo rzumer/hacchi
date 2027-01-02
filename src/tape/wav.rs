@@ -77,8 +77,9 @@ impl InputCircuit {
     };
     /// The circuit of the PC-8001mkII, around a µPC311C. The PC-8001mkIISR is assumed to have the same one.
     ///
-    /// Photographs of its board (<https://github.com/pedroskw/NEC-PC8001mkII-Schematic>) show the resistors of the
-    /// PC-8801mkII, whose capacitors it is assumed to have as well (PC-Techknow 8801mkII, p. 315). 0.1 µF with 910 Ω,
+    /// Photographs of its board (<https://github.com/pedroskw/NEC-PC8001mkII-Schematic>) show the resistors of the first
+    /// PC-8801 and of the PC-8801mkII, whose capacitors it is assumed to have as well (川村清, PC-8801 N88-BASIC
+    /// 解析マニュアル, p. 249; PC-Techknow 8801mkII, p. 315). 0.1 µF with 910 Ω,
     /// 22 kΩ and two resistors of 20 kΩ in parallel has a cutoff frequency of 2 kHz. 0.47 µF with the last two has one
     /// of 34 Hz.
     pub const PC8001_MK2: Self = Self {

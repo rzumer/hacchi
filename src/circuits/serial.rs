@@ -163,9 +163,9 @@ impl SerialRate {
     /// The rates of the PC-8001 (schematic, p. 7, CN8) and of the PC-8011 (its manual, p. 3-5).
     pub const PC8001: &[Self] =
         &[Self::Baud300, Self::Baud600, Self::Baud1200, Self::Baud2400, Self::Baud4800];
-    /// The rates of the PC-8001mkII (PC-8001mkII User's Manual, p. 9-4), whose jumper selects any output of the divider
-    /// (PS, IC48).
-    pub const PC8001_MK2: &[Self] = &[
+    /// All the rates, which the PC-8001mkII (PC-8001mkII User's Manual, p. 9-4) and the PC-8801 have, as their jumper
+    /// selects any output of the divider (PS, IC48; 川村清, PC-8801 N88-BASIC 解析マニュアル, p. 248, J1).
+    pub const ALL: &[Self] = &[
         Self::Baud75,
         Self::Baud150,
         Self::Baud300,

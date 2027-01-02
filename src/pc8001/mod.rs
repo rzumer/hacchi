@@ -378,10 +378,11 @@ impl Pc8001 {
     ///
     /// # Panics
     ///
-    /// Panics if the machine does not have this rate. See [`SerialRate::PC8001`] and [`SerialRate::PC8001_MK2`].
+    /// Panics if the machine does not have this rate. The PC-8001 only has
+    /// those of [`SerialRate::PC8001`].
     pub fn set_serial_rate(&mut self, rate: SerialRate) {
         let is_mk2 = self.board.mk2.is_some();
-        let rates = if is_mk2 { SerialRate::PC8001_MK2 } else { SerialRate::PC8001 };
+        let rates = if is_mk2 { SerialRate::ALL } else { SerialRate::PC8001 };
         assert!(rates.contains(&rate), "the machine does not have this rate");
         self.board.serial.connector_rate = rate;
     }
