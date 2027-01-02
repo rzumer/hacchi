@@ -27,6 +27,7 @@ mod plotter;
 mod snapshot;
 #[cfg(feature = "state")]
 mod state;
+mod video;
 
 use crate::calendar::Upd1990;
 pub use crate::circuits::{clock::CPU_FREQUENCY, serial::SerialRate, video::CHARACTER_ROM_SIZE};

@@ -52,7 +52,8 @@
 
 use super::super::graphics::PLANE_SIZE;
 use super::{mode, PLANES};
-use crate::circuits::video::{double_bits, nonzero_bytes, repeat, spread_bits, Text, FIRST_BITS};
+use crate::circuits::video::{double_bits, nonzero_bytes, repeat, spread_bits, FIRST_BITS};
+use crate::pc8001::video::Text;
 
 /// The ports of the circuits.
 mod port {
