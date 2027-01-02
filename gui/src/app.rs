@@ -844,8 +844,8 @@ impl App {
         let image = Arc::new(ColorImage::new(size, pixels.collect()));
         // Dots cannot all have the same size unless they take up a whole number of pixels, so they are blended with
         // each other otherwise.
-        let is_sharp =
-            [self.picture_scale, self.layout.dot_height()].iter().all(|size| size.fract() == 0.0);
+        let dot = [self.picture_scale, self.picture_scale * self.layout.dot_height()];
+        let is_sharp = dot.iter().all(|side| side.fract() == 0.0);
         let options = if is_sharp { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
         self.crt.set_picture(image.clone());
         self.texture.set(image, options);
@@ -2740,18 +2740,24 @@ mod tests {
         assert!(commands.contains(&ViewportCommand::InnerSize(size)), "{commands:?}");
     }
 
-    /// Dots are blended at a fractional scale, even if the window takes its size while the machine is paused.
+    /// Dots are blended unless they take up a whole number of pixels, even if the window takes its size while the
+    /// machine is paused. With the corrected aspect ratio, they are 3x7 pixels at a scale of 3.
     #[test]
     fn paused_picture() {
         let context = Context::default();
         let roms = [rom_image(Kind::NBasic, &[]), rom_image(Kind::Characters, &[])];
         let files = roms.iter().map(|rom| rom.path().into()).collect();
-        let settings = Settings { is_aspect_corrected: false, ..Settings::default() };
         let folder = tempfile::tempdir().unwrap();
         let library = Library::new(folder.path().into());
-        let mut app = App::new(&context, None, settings, library, None, files);
+        let mut app = App::new(&context, None, Settings::default(), library, None, files);
         app.emulator.is_paused = true;
-        for (scale, filter) in [(2.0, TextureOptions::NEAREST), (1.5, TextureOptions::LINEAR)] {
+        for (is_aspect_corrected, scale, filter) in [
+            (false, 2.0, TextureOptions::NEAREST),
+            (false, 1.5, TextureOptions::LINEAR),
+            (true, 3.0, TextureOptions::NEAREST),
+            (true, 2.0, TextureOptions::LINEAR),
+        ] {
+            app.layout.is_aspect_corrected = is_aspect_corrected;
             let show = |app: &mut App| {
                 let size = main_window_size(scale, app.layout);
                 let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, size));
