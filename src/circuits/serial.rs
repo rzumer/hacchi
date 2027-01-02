@@ -7,6 +7,8 @@
 //! abbreviated as in `pc8001::mk2`.
 
 use crate::serial::{Connector, Link, SerialInputs, SerialOutputs};
+use crate::speaker::Speaker;
+use crate::tape::{self, Recorder};
 use crate::usart::{Variant, I8251};
 
 /// The outputs of the divider that are used here (IC87), by the position of their bit in its value. The rates of the
@@ -161,9 +163,9 @@ impl SerialRate {
     /// The rates of the PC-8001 (schematic, p. 7, CN8) and of the PC-8011 (its manual, p. 3-5).
     pub const PC8001: &[Self] =
         &[Self::Baud300, Self::Baud600, Self::Baud1200, Self::Baud2400, Self::Baud4800];
-    /// The rates of the PC-8001mkII (PC-8001mkII User's Manual, p. 9-4), whose jumper selects any output of the divider
-    /// (PS, IC48).
-    pub const PC8001_MK2: &[Self] = &[
+    /// All the rates, which the PC-8001mkII (PC-8001mkII User's Manual, p. 9-4) and the PC-8801 have, as their jumper
+    /// selects any output of the divider (PS, IC48; 川村清, PC-8801 N88-BASIC 解析マニュアル, p. 248, J1).
+    pub const ALL: &[Self] = &[
         Self::Baud75,
         Self::Baud150,
         Self::Baud300,
@@ -197,6 +199,7 @@ pub struct SerialInterface {
     tape_output: bool,
     /// The signal that comes from the cassette recorder, in digital form.
     tape_input: bool,
+    cassette: tape::Connector,
     /// The output of the comparator that makes the signal digital (IC75).
     comparator_output: bool,
     /// The counter that measures the time since the last edge of the comparator, in periods of 76.8 kHz (IC77).
@@ -234,6 +237,7 @@ impl SerialInterface {
             divider: 0,
             tape_output: false,
             tape_input: false,
+            cassette: tape::Connector::default(),
             comparator_output: false,
             interval: 0,
             reset_end: 0,
@@ -283,6 +287,8 @@ impl SerialInterface {
 
     /// Applies the bits of port 30 that control the interface, at the given clock cycle.
     pub fn set_settings(&mut self, settings: u8, time: u64) {
+        // The recorder is updated both before and after, as its motor may stop or start.
+        self.update_recorder(time);
         self.is_carrier_inhibited = settings & 1 << 2 != 0;
         self.is_motor_on = settings & 1 << 3 != 0;
 
@@ -291,10 +297,13 @@ impl SerialInterface {
         self.update_clocks(clocks);
         self.update_modem_inputs();
         self.update_comparator(time);
+        self.update_recorder(time);
     }
 
     /// Advances the divider that makes the clocks of the interface to the given value (IC87), at the given clock cycle.
     pub fn set_divider(&mut self, value: u64, time: u64) {
+        // The signal that the recorder receives may change.
+        self.update_recorder(time);
         // An output only changes when those below it go back to 0. It rises if it is then set.
         let edge = |bit: u32| (value.trailing_zeros() >= bit).then_some(value >> bit & 1 != 0);
 
@@ -334,8 +343,43 @@ impl SerialInterface {
         }
     }
 
+    /// Connects a cassette recorder at the given clock cycle.
+    pub fn connect_recorder(&mut self, recorder: Recorder, time: u64) {
+        self.cassette.connect(recorder, time);
+        self.update_recorder(time);
+    }
+
+    /// Disconnects the cassette recorder, if any, at the given clock cycle.
+    pub fn disconnect_recorder(&mut self, time: u64) -> Option<Recorder> {
+        self.update_recorder(time);
+        self.cassette.disconnect()
+    }
+
+    /// Returns the speaker of the cassette recorder after it has played the sound up to the given clock cycle.
+    pub fn recorder_speaker(&mut self, time: u64) -> &mut Speaker {
+        self.cassette.speaker(time)
+    }
+
+    /// Receives the signal of the tape if it changes at the given clock cycle.
+    #[inline]
+    pub fn follow_tape(&mut self, time: u64) {
+        if time >= self.cassette.next_edge {
+            self.update_recorder(time);
+        }
+    }
+
+    /// Lets the cassette recorder, if any, go through the clock cycles since the last time, and receives the signal of
+    /// its tape. This is only done when the signal of the tape changes, when the motor starts or stops, and before the
+    /// signal that is recorded can change.
+    fn update_recorder(&mut self, time: u64) {
+        // The comparator keeps its state without a signal, as its input then rests between its two references (IC75).
+        if let Some(input) = self.cassette.advance(time, self.is_motor_on, self.tape_output) {
+            self.set_tape_input(input, time);
+        }
+    }
+
     /// Sets the signal that comes from the cassette recorder, at the given clock cycle.
-    pub fn set_tape_input(&mut self, level: bool, time: u64) {
+    fn set_tape_input(&mut self, level: bool, time: u64) {
         self.tape_input = level;
         self.update_comparator(time);
     }
@@ -433,10 +477,6 @@ impl SerialInterface {
             Channel::Connector => self.connector.inputs().cd != self.circuit.has_rs232c_levels,
             Channel::Unused => true,
         }
-    }
-
-    pub fn tape_output(&self) -> bool {
-        self.tape_output
     }
 
     pub fn is_motor_on(&self) -> bool {

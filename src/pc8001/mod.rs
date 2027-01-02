@@ -54,7 +54,6 @@ pub use mk2::{
     Basic, Card as Mk2Card, Configuration as Mk2Configuration, KANJI_ROM_SIZE, SLOTS as MK2_SLOTS,
 };
 pub use plotter::PlotterPort;
-use plotter::PrinterPortDevice;
 pub use snapshot::SnapshotError;
 #[cfg(feature = "state")]
 pub use state::StateError;
@@ -329,25 +328,18 @@ impl Pc8001 {
     /// The BUSY signal reads as active while nothing is connected, and N-BASIC then waits forever when it has something
     /// to print.
     pub fn connect_printer(&mut self, printer: Pc8023) {
-        self.board.printer_port = Some(PrinterPortDevice::Printer(Box::new(printer)));
+        self.board.printer_port.connect_printer(printer);
     }
 
     /// Disconnects the printer, if any, and returns it with what it has yet to print. It can be connected to another
     /// machine, as when this one is turned off, since a printer has a power supply of its own.
     pub fn disconnect_printer(&mut self) -> Option<Pc8023> {
-        self.printer()?;
-        match self.board.printer_port.take() {
-            Some(PrinterPortDevice::Printer(printer)) => Some(printer.unplugged()),
-            _ => None,
-        }
+        self.board.printer_port.disconnect_printer()
     }
 
     /// Returns the printer, if one is connected, in order to take what it has received.
     pub fn printer(&mut self) -> Option<&mut Pc8023> {
-        match &mut self.board.printer_port {
-            Some(PrinterPortDevice::Printer(printer)) => Some(printer),
-            _ => None,
-        }
+        self.board.printer_port.printer()
     }
 
     /// Sets the lines of the serial connector that the machine reads. Until then, they are as when nothing is
@@ -386,10 +378,11 @@ impl Pc8001 {
     ///
     /// # Panics
     ///
-    /// Panics if the machine does not have this rate. See [`SerialRate::PC8001`] and [`SerialRate::PC8001_MK2`].
+    /// Panics if the machine does not have this rate. The PC-8001 only has
+    /// those of [`SerialRate::PC8001`].
     pub fn set_serial_rate(&mut self, rate: SerialRate) {
         let is_mk2 = self.board.mk2.is_some();
-        let rates = if is_mk2 { SerialRate::PC8001_MK2 } else { SerialRate::PC8001 };
+        let rates = if is_mk2 { SerialRate::ALL } else { SerialRate::PC8001 };
         assert!(rates.contains(&rate), "the machine does not have this rate");
         self.board.serial.connector_rate = rate;
     }
@@ -400,20 +393,20 @@ impl Pc8001 {
     /// The machine always sends it a signal, whether or not data is being saved: a tone of 2400 Hz for a 1, and of
     /// 1200 Hz for a 0.
     pub fn connect_recorder(&mut self, recorder: Recorder) {
-        self.board.connect_recorder(recorder);
+        self.board.serial.connect_recorder(recorder, self.elapsed_cycles());
     }
 
     /// Disconnects the cassette recorder, if any, and returns it. This is also how its buttons and its tape are reached
     /// between two frames, as connecting it again goes on from there without any effect on the machine.
     pub fn disconnect_recorder(&mut self) -> Option<Recorder> {
-        self.board.disconnect_recorder()
+        self.board.serial.disconnect_recorder(self.elapsed_cycles())
     }
 
     /// Returns the speaker of the cassette recorder, which plays the sound of the tape, including while it is recorded.
     /// Its audio samples have the same times as those of the speaker of the machine, and are silent while no recorder
     /// is connected.
     pub fn recorder_speaker(&mut self) -> &mut Speaker {
-        self.board.recorder_speaker()
+        self.board.serial.recorder_speaker(self.elapsed_cycles())
     }
 
     /// Returns whether the machine lets the motor of the cassette recorder run, through its remote control plug.

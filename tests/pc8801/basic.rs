@@ -9,6 +9,8 @@ use super::*;
 use hacchi::calendar::Time;
 use hacchi::disk_unit::Model;
 use hacchi::pc8801::{Basic, Switches};
+use hacchi::printer::{Pc8023, Shape};
+use hacchi::tape::{Mode, Recorder, Tape};
 use test_case::test_case;
 
 /// Returns a machine with the given configuration that has run BASIC for a while since it was powered on.
@@ -125,6 +127,60 @@ fn benchmarks(program: &str, seconds: usize) {
     let screen = read_screen(&machine, 0xF3C8);
     let expected = format!("00:00:{seconds:02}");
     assert!(screen.lines().any(|line| line == expected), "unexpected screen:\n{screen}");
+}
+
+/// Presses RETURN to start a cassette command, then runs the machine with a recorder until it switches the motor off,
+/// which is how the command ends.
+fn run_tape(machine: &mut Pc8801, recorder: Recorder) -> Recorder {
+    machine.connect_recorder(recorder);
+    let start = machine.elapsed_cycles();
+    let mut was_motor_on = false;
+    while machine.is_tape_motor_on() || !was_motor_on {
+        let time = machine.elapsed_cycles() - start;
+        was_motor_on |= machine.is_tape_motor_on();
+        machine.keyboard().set_key(1, 7, time < CPU_FREQUENCY / 10);
+        machine.step();
+        let screen = || read_screen(machine, 0xF3C8);
+        assert!(time < 60 * CPU_FREQUENCY, "unexpected screen:\n{}", screen());
+    }
+    machine.disconnect_recorder().unwrap()
+}
+
+/// A program that is saved on a tape can be loaded back on another machine, from the signal alone. N88-BASIC has two
+/// names for the recorder, one for each rate.
+#[test_case("cas1")]
+#[test_case("cas2")]
+#[ignore]
+fn cassette(device: &str) {
+    let mut machine = boot(Configuration::default());
+    type_text(&mut machine, &format!("\n10 print 6*7\nsave \"{device}:t\""));
+    let mut recorder = Recorder::new(Tape::blank(10));
+    recorder.set_mode(Mode::Record);
+    let tape = run_tape(&mut machine, recorder).tape();
+
+    let mut machine = boot(Configuration::default());
+    type_text(&mut machine, &format!("\nload \"{device}:t\""));
+    let mut recorder = Recorder::new(tape);
+    recorder.set_mode(Mode::Play);
+    run_tape(&mut machine, recorder);
+    (0..30).for_each(|_| machine.run_frame());
+    type_text(&mut machine, "run\n");
+    (0..30).for_each(|_| machine.run_frame());
+    let screen = read_screen(&machine, 0xF3C8);
+    assert!(screen.lines().any(|line| line.trim() == "42"), "unexpected screen:\n{screen}");
+}
+
+/// `LPRINT` sends a line to the printer.
+#[test]
+#[ignore]
+fn printer() {
+    let mut machine = boot(Configuration::default());
+    machine.connect_printer(Pc8023::new(Default::default()));
+    type_text(&mut machine, "\nlprint \"ab\"\n");
+    (0..60).for_each(|_| machine.run_frame());
+    let marks = machine.printer().unwrap().take_output().marks;
+    let shapes: Vec<_> = marks.iter().map(|mark| mark.shape).collect();
+    assert_eq!([Shape::Character(b'a'), Shape::Character(b'b')][..], shapes);
 }
 
 /// Each BASIC starts DISK BASIC from its system disk, whose image must be given in the `N88_DISK_IMAGE` and

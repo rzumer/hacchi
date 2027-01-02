@@ -14,12 +14,14 @@
 
 mod check;
 mod cmt;
+mod connector;
 mod csw;
 mod t88;
 mod wav;
 
 use crate::circuits::serial::RESET_DURATION;
 pub use check::Check;
+pub(crate) use connector::Connector;
 pub use csw::CswError;
 use std::f64::consts::PI;
 use std::fmt;

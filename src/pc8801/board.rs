@@ -10,6 +10,7 @@ use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
 use crate::circuits::clock::{Divider, CPU_EDGE};
 use crate::circuits::disk_port::DiskPort;
 use crate::circuits::interrupts::InterruptController;
+use crate::circuits::printer_port::PrinterPort;
 use crate::circuits::reset::ResetCircuit;
 use crate::circuits::serial::{self, SerialInterface};
 use crate::clock::{Domain, Duration, MILLISECOND};
@@ -107,8 +108,9 @@ mod mode {
     pub const ROWS_25: u8 = 1 << 5;
 }
 
-/// The signals controlled by port 40 (IC142). The others go to the printer and to the cassette connector.
+/// The signals controlled by port 40 (IC142). The others go to the cassette connector.
 mod control {
+    pub const PRINTER_STROBE: u8 = 1 << 0; // Active low
     pub const CALENDAR_STROBE: u8 = 1 << 1;
     pub const CALENDAR_CLOCK: u8 = 1 << 2;
     pub const CHARACTER_CLOCK_SYNC: u8 = 1 << 3;
@@ -147,13 +149,14 @@ pub struct Board {
     crtc: Upd3301,
     pub video: Video,
     pub monitor: Monitor,
-    serial: SerialInterface,
+    pub serial: SerialInterface,
     /// The calendar, whose oscillator has its own crystal.
     pub calendar: Domain<Upd1990>,
     pub keyboard: Keyboard,
     pub reset: ResetCircuit,
     interrupts: InterruptController,
     pub disk_port: DiskPort,
+    pub printer_port: PrinterPort,
     divider: Divider,
     speaker: Speaker,
     pub elapsed_edges: u64,
@@ -211,6 +214,7 @@ impl Board {
             reset: ResetCircuit::new(POWER_ON_RESET),
             interrupts: InterruptController::new(1, level::TIMER),
             disk_port: DiskPort::default(),
+            printer_port: PrinterPort::default(),
             divider: Divider::new(true),
             speaker: Speaker::new(SAMPLE_RATE, 1),
             elapsed_edges: 0,
@@ -302,6 +306,10 @@ impl Board {
         }
         self.end_port_write(previous);
 
+        // The printer port has no ACK signal (p. 243).
+        let is_strobe_active = self.control & control::PRINTER_STROBE == 0;
+        self.printer_port.clock_edge(self.printer_data, is_strobe_active);
+
         // The speaker has the same circuit as that of the PC-8001 (p. 247).
         let is_speaker_on = self.control & control::SPEAKER != 0 && self.divider.tone();
         if is_speaker_on != self.is_speaker_on {
@@ -342,6 +350,7 @@ impl Board {
         // makes no difference to the controller, as it ignores HLDA unless it requests the bus.
         self.dmac.falling_edge([false, false, self.crtc.drq(), false], self.bus.cpu.busack);
 
+        self.serial.follow_tape(self.elapsed_edges / 2);
         if let Some(value) = self.divider.falling_edge() {
             self.serial.set_divider(value, self.elapsed_edges / 2);
         }
@@ -520,15 +529,14 @@ impl Board {
         }
     }
 
-    /// Returns the status signals that are read from port 40 (p. 243). Nothing is connected to the printer port, whose
-    /// input is then high.
+    /// Returns the status signals that are read from port 40 (p. 243).
     ///
     /// The connector of the disk unit has an input that tells whether one is connected, EXTON, with a pull-up resistor
     /// (pp. 243 and 246). All the lines of the disk unit other than RESET and those of the 8255 are grounds
     /// (electrelic.com, node 330), so it is taken to be low with any disk unit, even if it is turned off.
     fn status(&mut self) -> u8 {
         let signals = [
-            (status::PRINTER_BUSY, true),
+            (status::PRINTER_BUSY, self.printer_port.is_busy()),
             (status::KHZ_15, self.monitor.scan_rate() == ScanRate::Khz15),
             (status::CARRIER, self.serial.carrier()),
             (status::DISK_UNIT, self.disk_port.disk_unit.is_none()),

@@ -10,8 +10,7 @@
 //! The machine has the same main chips as the PC-8001, the interrupt controller of its expansion units, and circuits
 //! that are close to those of the PC-8001mkII. Those that both series share are in `circuits`.
 //!
-//! The following parts are not emulated yet: the cassette recorder, the printer, the serial connector, the slots and the
-//! kanji ROM.
+//! The slots and the kanji ROM are not emulated yet.
 
 mod board;
 mod graphics;
@@ -20,11 +19,15 @@ mod memory;
 mod video;
 
 use crate::calendar::Upd1990;
-pub use crate::circuits::{clock::CPU_FREQUENCY, video::CHARACTER_ROM_SIZE};
+pub use crate::circuits::{clock::CPU_FREQUENCY, serial::SerialRate, video::CHARACTER_ROM_SIZE};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::monitor::{Monitor, ScanRate};
+use crate::plotter::Wx4671;
+use crate::printer::Pc8023;
+use crate::serial::{Link, SerialInputs, SerialOutputs};
 use crate::speaker::Speaker;
+use crate::tape::Recorder;
 use crate::usart::Parity;
 use board::Board;
 pub use keyboard::Keyboard;
@@ -178,6 +181,98 @@ impl Pc8801 {
     /// Returns the disk unit, if one is connected, for example to insert disks in its drives.
     pub fn disk_unit(&mut self) -> Option<&mut Pc8031> {
         self.board.disk_port.disk_unit()
+    }
+
+    /// Connects a printer to the printer port, in place of the printer or the plotter that is connected to it, if any.
+    /// The BUSY signal reads as active while nothing is connected.
+    pub fn connect_printer(&mut self, printer: Pc8023) {
+        self.board.printer_port.connect_printer(printer);
+    }
+
+    /// Disconnects the printer, if any, and returns it with what it has yet to print.
+    pub fn disconnect_printer(&mut self) -> Option<Pc8023> {
+        self.board.printer_port.disconnect_printer()
+    }
+
+    /// Returns the printer, if one is connected, in order to take what it has received.
+    pub fn printer(&mut self) -> Option<&mut Pc8023> {
+        self.board.printer_port.printer()
+    }
+
+    /// Connects a plotter to the printer port, in place of the printer or the plotter that is connected to it, if any.
+    pub fn connect_plotter(&mut self, plotter: Wx4671) {
+        self.board.printer_port.connect_plotter(plotter);
+    }
+
+    /// Disconnects the plotter, if any, and returns it with what it has yet to draw.
+    pub fn disconnect_plotter(&mut self) -> Option<Wx4671> {
+        self.board.printer_port.disconnect_plotter()
+    }
+
+    /// Returns the plotter, if one is connected, in order to take what it has drawn.
+    pub fn plotter(&mut self) -> Option<&mut Wx4671> {
+        self.board.printer_port.plotter()
+    }
+
+    /// Sets the lines of the serial connector that the machine reads. Until then, they are as when nothing is
+    /// connected: all high, except for RxD. A link drives them instead while it is connected.
+    pub fn set_serial_inputs(&mut self, inputs: SerialInputs) {
+        self.board.serial.set_connector(inputs);
+    }
+
+    /// Connects a link to the serial connector, which exchanges bytes with the host at the rate of the connector.
+    pub fn connect_serial_link(&mut self) {
+        self.board.serial.set_link(Some(Box::default()));
+    }
+
+    /// Disconnects the link, along with the bytes that it has yet to send or that the host has yet to take. The lines
+    /// of the connector go back to those set with [`Self::set_serial_inputs`].
+    pub fn disconnect_serial_link(&mut self) {
+        self.board.serial.set_link(None);
+    }
+
+    /// Returns the link on the serial connector, if one is connected, in order to exchange bytes with the machine.
+    pub fn serial_link(&mut self) -> Option<&mut Link> {
+        self.board.serial.link()
+    }
+
+    /// Returns the lines of the serial connector that the machine drives.
+    pub fn serial_outputs(&self) -> SerialOutputs {
+        self.board.serial.connector_outputs()
+    }
+
+    /// Returns the rate of the serial connector.
+    pub fn serial_rate(&self) -> SerialRate {
+        self.board.serial.connector_rate
+    }
+
+    /// Sets the jumper that selects the rate of the serial connector.
+    pub fn set_serial_rate(&mut self, rate: SerialRate) {
+        self.board.serial.connector_rate = rate;
+    }
+
+    /// Connects a cassette recorder to the cassette interface. It plays or records its tape along with the machine, on
+    /// the same clock, whenever the machine lets its motor run.
+    pub fn connect_recorder(&mut self, recorder: Recorder) {
+        self.board.serial.connect_recorder(recorder, self.elapsed_cycles());
+    }
+
+    /// Disconnects the cassette recorder, if any, and returns it. This is also how its buttons and its tape are reached
+    /// between two frames, as connecting it again goes on from there without any effect on the machine.
+    pub fn disconnect_recorder(&mut self) -> Option<Recorder> {
+        self.board.serial.disconnect_recorder(self.elapsed_cycles())
+    }
+
+    /// Returns the speaker of the cassette recorder, which plays the sound of the tape, including while it is recorded.
+    /// Its audio samples have the same times as those of the speaker of the machine, and are silent while no recorder
+    /// is connected.
+    pub fn recorder_speaker(&mut self) -> &mut Speaker {
+        self.board.serial.recorder_speaker(self.elapsed_cycles())
+    }
+
+    /// Returns whether the machine lets the motor of the cassette recorder run, through its remote control plug.
+    pub fn is_tape_motor_on(&self) -> bool {
+        self.board.serial.is_motor_on()
     }
 
     /// Returns the monitor, whose picture is complete when [`Self::run_frame`] returns.
