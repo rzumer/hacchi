@@ -14,8 +14,9 @@ pub type Duration = u64;
 
 /// A second, in ticks of the global clock. This is the least common multiple of the frequencies of the edges of the
 /// CPU clock of the PC-8001 (7,987,200 Hz) and of that of its disk units (8 MHz), of the dots of its picture
-/// (157.5 / 11 MHz) and of the oscillator of its calendar (32,768 Hz).
-pub const SECOND: Duration = 2_096_640_000_000;
+/// (157.5 / 11 MHz) and of that of the PC-8801 at 24 kHz (400 / 19 MHz), and of the oscillator of their calendar
+/// (32,768 Hz).
+pub const SECOND: Duration = 10_483_200_000_000;
 pub const MILLISECOND: Duration = SECOND / 1000;
 pub const MICROSECOND: Duration = SECOND / 1_000_000;
 
