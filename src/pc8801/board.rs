@@ -10,14 +10,17 @@ use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
 use crate::circuits::clock::{Divider, CPU_EDGE};
 use crate::circuits::disk_port::DiskPort;
 use crate::circuits::interrupts::InterruptController;
+use crate::circuits::kanji_rom::KanjiRom;
 use crate::circuits::printer_port::PrinterPort;
 use crate::circuits::reset::ResetCircuit;
 use crate::circuits::serial::{self, SerialInterface};
+use crate::circuits::slots::{Card, Slots};
 use crate::clock::{Domain, Duration, MILLISECOND};
 use crate::cpu::io::{Outputs, PinSet};
 use crate::crtc::Upd3301;
 use crate::dma::I8257;
 use crate::monitor::{Monitor, ScanRate};
+use crate::pcg::{self, Pcg8100};
 use crate::speaker::{Speaker, SAMPLE_RATE};
 
 /// The duration of the reset when the machine is powered on.
@@ -63,7 +66,8 @@ enum Port {
     InterruptMask,
     /// FC-FF: the 8255 for the disk unit.
     DiskUnit,
-    Unused,
+    /// Those that the board does not decode. The kanji ROM and the cards in the slots can have them.
+    External,
 }
 
 impl Port {
@@ -87,7 +91,7 @@ impl Port {
             0x78..=0x7F => Self::NextWindowPage,
             0xE6 => Self::InterruptMask,
             0xFC..=0xFF => Self::DiskUnit,
-            _ => Self::Unused,
+            _ => Self::External,
         }
     }
 }
@@ -135,7 +139,7 @@ mod interrupt_mask {
     pub const SERIAL: u8 = 1 << 2;
 }
 
-/// The levels of the interrupts, 0 for the highest. The slots have levels 3 to 7 (p. 245).
+/// The levels of the interrupts, 0 for the highest. The slots have the others (p. 245).
 mod level {
     pub const SERIAL: u8 = 0;
     pub const VERTICAL_RETRACE: u8 = 1;
@@ -157,6 +161,9 @@ pub struct Board {
     interrupts: InterruptController,
     pub disk_port: DiskPort,
     pub printer_port: PrinterPort,
+    pub slots: Slots,
+    pub pcg: Option<Box<Pcg8100>>,
+    pub kanji_rom: KanjiRom,
     divider: Divider,
     speaker: Speaker,
     pub elapsed_edges: u64,
@@ -201,7 +208,8 @@ impl Board {
     /// The contents of the RAM and of the output latches that a reset does not clear are unknown until they are first
     /// written to. They are taken to be zeros, as on the PC-8001.
     pub fn new(roms: &Roms, configuration: Configuration) -> Self {
-        let Configuration { scan_rate, switches } = configuration;
+        let Configuration { scan_rate, switches, cards } = configuration;
+        let has_pcg = cards.contains(&Some(Card::Pcg8200));
         let mut board = Self {
             memory: Memory::new(roms),
             dmac: I8257::default(),
@@ -215,6 +223,9 @@ impl Board {
             interrupts: InterruptController::new(1, level::TIMER),
             disk_port: DiskPort::default(),
             printer_port: PrinterPort::default(),
+            slots: Slots::new(cards.into_iter().flatten()),
+            pcg: has_pcg.then(|| Box::new(Pcg8100::new(pcg::Model::Pcg8200))),
+            kanji_rom: KanjiRom::default(),
             divider: Divider::new(true),
             speaker: Speaker::new(SAMPLE_RATE, 1),
             elapsed_edges: 0,
@@ -257,11 +268,14 @@ impl Board {
         if is_transfer_active && !self.dmac.outputs().iow {
             self.transfer_byte();
         }
-        self.video.advance(&mut self.crtc, &self.memory, &mut self.monitor);
+        self.video.advance(&mut self.crtc, &self.memory, self.pcg.as_deref(), &mut self.monitor);
         self.calendar.elapse(CPU_EDGE);
 
         let previous = self.bus;
         self.bus.cpu = pins.into();
+        if let Some(pcg) = &mut self.pcg {
+            pcg.clock_edge(pins, &self.video.characters);
+        }
         self.update_reset(!previous.cpu.m1 && self.bus.cpu.m1);
         self.update_dma();
         // The flip-flop that requests WAIT states is held in reset outside of read cycles.
@@ -271,6 +285,7 @@ impl Board {
         self.bus.sclock = self.divider.sclock();
         let (vector, int) = self.update_interrupts(&previous);
         let disk_unit_data = self.disk_port.clock_edge(&self.bus, &previous);
+        let card_data = self.slots.clock_edge(&self.bus, &previous);
         pins.wait.set(self.wait);
         pins.int.set(int);
         let previous = &previous.cpu;
@@ -279,18 +294,20 @@ impl Board {
             // Neither the address nor the contents of memory change during a read cycle, but the display can take the
             // graphics RAM.
             if !previous.rd || self.memory.plane.is_some() {
-                pins.data.set(if self.is_display_using_plane() {
+                pins.data.set(if self.is_rom_killed() {
+                    card_data.unwrap_or(FLOATING_BUS)
+                } else if self.is_display_using_plane() {
                     FLOATING_BUS
                 } else {
                     self.memory.read(self.bus.cpu.address)
                 });
             }
         } else if self.bus.cpu.mreq && self.bus.cpu.wr {
-            if !self.is_display_using_plane() {
+            if !self.is_display_using_plane() && !self.is_rom_killed() {
                 self.memory.write(self.bus.cpu.address, self.bus.cpu.data);
             }
         } else if self.bus.cpu.is_io_read() {
-            self.read_port(pins, !previous.is_io_read(), disk_unit_data);
+            self.read_port(pins, !previous.is_io_read(), disk_unit_data.or(card_data));
         } else if self.bus.cpu.iorq && self.bus.cpu.m1 {
             pins.data.set(vector.unwrap_or(FLOATING_BUS));
         }
@@ -321,6 +338,12 @@ impl Board {
             self.memory.plane.is_some() && self.video.graphics.is_requesting_bus();
         pins.busrq.set(self.dmac.outputs().hrq || is_display_requesting);
         pins.reset.set(self.bus.reset);
+    }
+
+    /// Returns whether a RAM card in a slot takes the place of the memory of the board at the address of the CPU. Its
+    /// ROMKILL signal disables the ROMs for reads and the main RAM for writes (pp. 238 and 241).
+    fn is_rom_killed(&self) -> bool {
+        self.bus.cpu.address < 0x8000 && self.slots.is_rom_killed()
     }
 
     /// Returns whether the CPU addresses a plane of the graphics RAM whose chips are connected to the display (p. 254,
@@ -406,18 +429,22 @@ impl Board {
 
         let is_serial_enabled = self.interrupt_mask & interrupt_mask::SERIAL != 0;
         let levels = u8::from(is_serial_enabled && self.serial.usart.rxrdy()) << level::SERIAL
-            | u8::from(self.is_retrace_requesting) << level::VERTICAL_RETRACE;
+            | u8::from(self.is_retrace_requesting) << level::VERTICAL_RETRACE
+            | self.slots.interrupts;
         let (vector, int) = self.interrupts.clock_edge(&self.bus, previous, levels);
         if vector == Some(level::VERTICAL_RETRACE << 1) {
             self.is_retrace_requesting = false;
+        }
+        if let Some(vector) = vector {
+            self.slots.acknowledge(vector);
         }
         (vector, int)
     }
 
     /// Drives the data bus for an I/O read cycle. As on the PC-8001, the signals that go through simple buffers can
     /// change during the whole cycle, whereas the registers of chips are read once, at the beginning. The 8255 of the
-    /// disk unit gives its output as `disk_unit_data`.
-    fn read_port(&mut self, pins: &PinSet, is_starting: bool, disk_unit_data: Option<u8>) {
+    /// disk unit and the cards in the slots give their outputs as `external_data`.
+    fn read_port(&mut self, pins: &PinSet, is_starting: bool, external_data: Option<u8>) {
         let address = self.bus.cpu.port();
         pins.data.set(match Port::new(address) {
             Port::Keyboard => self.keyboard.read(address),
@@ -434,14 +461,16 @@ impl Board {
             Port::Crtc if is_starting => self.crtc.start_read(address),
             Port::Dmac if is_starting => self.dmac.start_read(address).unwrap_or(FLOATING_BUS),
             Port::Usart | Port::Crtc | Port::Dmac => return,
-            Port::DiskUnit => disk_unit_data.unwrap_or(FLOATING_BUS),
+            Port::DiskUnit => external_data.unwrap_or(FLOATING_BUS),
+            Port::External => {
+                self.kanji_rom.read_port(address).or(external_data).unwrap_or(FLOATING_BUS)
+            }
             Port::PrinterData
             | Port::Colors
             | Port::Layers
             | Port::Palette
             | Port::NextWindowPage
-            | Port::InterruptMask
-            | Port::Unused => FLOATING_BUS,
+            | Port::InterruptMask => FLOATING_BUS,
         });
     }
 
@@ -519,13 +548,13 @@ impl Board {
                 self.memory.window_page = self.memory.window_page.wrapping_add(1);
             }
             Port::InterruptMask => self.interrupt_mask = data,
+            Port::External => self.kanji_rom.write_port(address, data),
             Port::Mode
             | Port::Control
             | Port::Keyboard
             | Port::Palette
             | Port::Plane
-            | Port::DiskUnit
-            | Port::Unused => {}
+            | Port::DiskUnit => {}
         }
     }
 

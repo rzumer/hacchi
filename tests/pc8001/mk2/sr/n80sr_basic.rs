@@ -9,7 +9,7 @@ use crate::n_basic::{boot_with_configuration, power_on, run_frames, type_text};
 use crate::*;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{Mk2Card, Mk2SrConfiguration};
+use hacchi::pc8001::{Card, Mk2SrConfiguration};
 use hacchi::sound_board::Model::Pc8801_10;
 use hacchi::speaker::SAMPLE_RATE;
 use test_case::test_case;
@@ -173,7 +173,7 @@ fn play(channels: &str, expected_frequency: f64) {
 #[test_case(r#"play #0,"","","","v15l2o5c""#, 523.25; "PLAY with the second chip")]
 #[ignore]
 fn sound_board(statements: &str, expected: f64) {
-    let card = Some(Mk2Card::SoundBoard(Pc8801_10));
+    let card = Some(Card::SoundBoard(Pc8801_10));
     let mut machine =
         boot_with_configuration(&[0; CHARACTER_ROM_SIZE], Mk2SrConfiguration { card, ..MK2SR });
     type_text(&mut machine, &format!("{statements}\n"));
@@ -193,7 +193,7 @@ fn sound_board(statements: &str, expected: f64) {
 #[test_case(r#"play #1,"","z147l8o5a""#, &[147, 0x90, 81, 64, 0x90, 81, 0])]
 #[ignore]
 fn midi_output(statement: &str, expected: &[u8]) {
-    let card = Some(Mk2Card::SoundBoard(Pc8801_10));
+    let card = Some(Card::SoundBoard(Pc8801_10));
     let mut machine =
         boot_with_configuration(&[0; CHARACTER_ROM_SIZE], Mk2SrConfiguration { card, ..MK2SR });
     machine.sound_boards()[0].midi().unwrap().set_connected(true);

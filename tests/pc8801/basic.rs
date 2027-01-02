@@ -69,7 +69,7 @@ fn start(basic: Basic, scan_rate: ScanRate) {
         Basic::N => ("NEC PC-8001 BASIC Ver 1.2", 0xF300),
     };
     let switches = Switches { basic, ..Switches::default() };
-    let mut machine = boot(Configuration { scan_rate, switches });
+    let mut machine = boot(Configuration { scan_rate, switches, ..Default::default() });
     type_text(&mut machine, "\n");
     // N-BASIC starts with 40 columns, which are those at even positions.
     let screen = read_screen(&machine, text_address);

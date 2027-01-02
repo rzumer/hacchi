@@ -18,6 +18,7 @@ use crate::circuits::video::{
 use crate::clock::{self, Clock};
 use crate::crtc::{self, Upd3301};
 use crate::monitor::{Monitor, ScanRate};
+use crate::pcg::Pcg8100;
 
 /// The clock of the video circuits at 24 kHz. Its crystal is of 21.0526 MHz according to the schematic of the
 /// PC-8801mkII (TK2 p. 319), which is 1 / 47.5 ns rounded down. Characters of 8 dots then last for 380 ns, the shortest
@@ -63,7 +64,8 @@ struct Retraces {
 
 /// The video circuits, including the clock of the CRT controller.
 pub struct Video {
-    characters: Box<[u8; CHARACTER_ROM_SIZE]>,
+    /// The contents of the character generator ROM.
+    pub characters: Box<[u8; CHARACTER_ROM_SIZE]>,
     settings: Settings,
     clock: DotClock,
 
@@ -164,7 +166,13 @@ impl Video {
     /// character.
     ///
     /// Dots last twice as long with 40 columns, but always count as narrow ones here.
-    pub fn advance(&mut self, crtc: &mut Upd3301, memory: &Memory, monitor: &mut Monitor) {
+    pub fn advance(
+        &mut self,
+        crtc: &mut Upd3301,
+        memory: &Memory,
+        pcg: Option<&Pcg8100>,
+        monitor: &mut Monitor,
+    ) {
         let dots = match &mut self.clock {
             DotClock::Khz15(clock) => clock.advance(CPU_EDGE),
             DotClock::Khz24(clock) => clock.advance(CPU_EDGE),
@@ -175,7 +183,7 @@ impl Video {
             self.display_characters(8, monitor);
             self.elapsed_dots -= 8;
             self.displayed_dots = 0;
-            self.end_character(crtc, memory, monitor.light_pen.clock());
+            self.end_character(crtc, memory, pcg, monitor.light_pen.clock());
         }
         // The shift register stops along with the counter, which makes the last dot of a wide character last longer.
         let missed_dots = self.missed_dots.min(self.elapsed_dots);
@@ -188,7 +196,7 @@ impl Video {
         if self.elapsed_dots > 0 {
             if let Some(character) = self.next_character.take() {
                 self.display_characters(1, monitor);
-                self.load(&character);
+                self.load(&character, pcg);
             }
         }
     }
@@ -229,7 +237,13 @@ impl Video {
     }
 
     /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
-    fn end_character(&mut self, crtc: &mut Upd3301, memory: &Memory, light_pen: bool) {
+    fn end_character(
+        &mut self,
+        crtc: &mut Upd3301,
+        memory: &Memory,
+        pcg: Option<&Pcg8100>,
+        light_pen: bool,
+    ) {
         let outputs = crtc.outputs();
         let latched = Retraces { hrtc: self.latches.hrtc, vrtc: self.latches.vrtc };
         let is_cpu_allowed = (latched.hrtc || latched.vrtc) && self.dots_before_border == 0;
@@ -239,7 +253,7 @@ impl Video {
             self.load_line(outputs.lc);
         }
         if self.settings.has_80_columns {
-            self.load(outputs);
+            self.load(outputs, pcg);
         } else if self.is_second_half {
             self.next_character = Some(outputs.clone());
         }
@@ -310,7 +324,7 @@ impl Video {
     /// While both HRTC and VSP are active, which begins after the last character, the shift register is no longer
     /// loaded, and only outputs blank dots. Its color, VSP and SL12 attributes stay those of the last character (p.
     /// 253, IC67, IC43 and IC82), so the lines of SL12 go on until the border.
-    fn load(&mut self, crtc: &crtc::Outputs) {
+    fn load(&mut self, crtc: &crtc::Outputs, pcg: Option<&Pcg8100>) {
         // LC0 takes the place of GPA in the color mode.
         let is_semigraphic = if self.settings.has_color { crtc.lc & 1 != 0 } else { crtc.gpa };
         let line = match self.clock {
@@ -323,7 +337,11 @@ impl Video {
         } else if is_semigraphic {
             semigraphic(crtc.cc, line)
         } else {
-            self.characters[usize::from(crtc.cc) << 3 | usize::from(line)]
+            let address = usize::from(crtc.cc) << 3 | usize::from(line);
+            match pcg {
+                Some(pcg) => pcg.read_character(address, &self.characters),
+                None => self.characters[address],
+            }
         });
 
         if crtc.vrtc {

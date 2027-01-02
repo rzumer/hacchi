@@ -24,7 +24,7 @@
 //!
 //! While a card can be read, it drives ROMKILL and answers the reads of 0000-7FFF itself. ROMKILL is a signal of the
 //! slots (UM pp. 13-15 and 13-16), which the expansion bus of the PC-8001 does not have. In a PC-8012, it disables all
-//! the ROM and gives 0000-7FFF to the slots (堀口, pp. 134-135, see [`super::pc8012`]), so this unit and the PC-8013 are
+//! the ROM and gives 0000-7FFF to the slots (堀口, pp. 134-135, see [`crate::pc8001::Pc8012`]), so this unit and the PC-8013 are
 //! taken to drive ROMDS0-3 while it is active.
 //!
 //! The following is assumed of the PC-8801-02:
@@ -37,7 +37,7 @@
 //! - A reset leaves it in the state of a PC-8012-02 in bank 0, which its first bank can be used like (TK2 p. 29). The
 //!   74LS175 has a clear input, and the card has a 74LS74 like the PC-8012-02.
 
-use crate::circuits::bus::BusOutputs;
+use super::bus::BusOutputs;
 
 /// The size of a bank.
 const BANK_SIZE: usize = 0x8000;
@@ -153,7 +153,7 @@ impl Slot {
 
 /// The RAM cards in the slots of a machine or of an expansion unit.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
-pub(in crate::pc8001) struct RamCards(Vec<Slot>);
+pub struct RamCards(Vec<Slot>);
 
 impl RamCards {
     pub fn new(cards: impl IntoIterator<Item = RamCard>) -> Self {

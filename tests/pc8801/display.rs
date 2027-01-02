@@ -2,6 +2,7 @@
 
 use super::*;
 use hacchi::monitor::Monitor;
+use hacchi::pc8801::{Card, SLOTS};
 use test_case::test_case;
 
 /// Bits of port 30.
@@ -49,6 +50,7 @@ pub struct Screen<'a> {
     pub has_cursor: bool,
     /// Parts of the graphics RAM that are filled: a plane, an address, a number of bytes and their value.
     pub graphics: &'a [(u8, u16, u16, u8)],
+    pub cards: [Option<Card>; SLOTS],
     /// What the CPU runs once everything is set.
     pub program: &'a [u8],
 }
@@ -69,6 +71,7 @@ impl Screen<'_> {
             attributes: &[WHITE],
             has_cursor: false,
             graphics: &[],
+            cards: [None; SLOTS],
             program: &[],
         }
     }
@@ -127,7 +130,8 @@ impl Screen<'_> {
         let mut characters = [0; CHARACTER_ROM_SIZE];
         characters[usize::from(PATTERN) * 8..][..8].copy_from_slice(&PATTERN_LINES);
         characters[usize::from(SOLID) * 8..][..8].copy_from_slice(&[0xFF; 8]);
-        let configuration = Configuration { scan_rate: self.scan_rate, ..Default::default() };
+        let Self { scan_rate, cards, .. } = *self;
+        let configuration = Configuration { scan_rate, cards, ..Default::default() };
         let mut machine = machine_with_configuration(&program, &characters, configuration);
         // The display starts at the end of the next frame. The monitor then takes a few frames to lock onto it.
         (0..12).for_each(|_| machine.run_frame());

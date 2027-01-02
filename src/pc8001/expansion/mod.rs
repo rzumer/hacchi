@@ -17,10 +17,10 @@ mod ieee488;
 mod pc8011;
 mod pc8012;
 mod pc8033;
-mod ram_card;
 
 use crate::circuits::bus::BusOutputs;
 use crate::circuits::disk_port::DiskPort;
+use crate::circuits::ram_card::{RamCard, RamCardJumpers};
 pub use ieee488::Ieee488Switches;
 pub use pc8011::{
     ParallelInputs, ParallelOutputs, Pc8011, ResetMode as Pc8011ResetMode,
@@ -29,8 +29,6 @@ pub use pc8011::{
 };
 pub use pc8012::Pc8012;
 pub use pc8033::Pc8033;
-pub(super) use ram_card::RamCards;
-pub use ram_card::{RamCard, RamCardJumpers, BANKS as RAM_CARD_BANKS};
 
 /// The size of a 2716, the PROM that the sockets of the expansion units take.
 pub const PROM_SIZE: usize = 0x800;

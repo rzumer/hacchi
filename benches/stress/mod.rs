@@ -8,7 +8,7 @@ use hacchi::clock::Clocked;
 use hacchi::cpu::register::RegisterPairType;
 use hacchi::disk::{Density, Disk, Id, Sector, Track};
 use hacchi::disk_unit::{Model, Pc8031, ROM_SIZE};
-use hacchi::pc8001::{Mk2Card, Mk2SrConfiguration, Pc8001};
+use hacchi::pc8001::{Card, Mk2SrConfiguration, Pc8001};
 use hacchi::sound_board::Model::Pc8801_10;
 
 /// What the machine does while it displays 80x25 characters and sweeps 8000 to BFFF.
@@ -85,7 +85,7 @@ impl Workload {
 
     /// Returns a machine that runs the program, after checking that it does everything.
     fn machine(self) -> Pc8001 {
-        let card = self.has_midi.then_some(Mk2Card::SoundBoard(Pc8801_10));
+        let card = self.has_midi.then_some(Card::SoundBoard(Pc8801_10));
         let configuration = Mk2SrConfiguration { card, ..Default::default() };
         let mut machine = create_pc8001(configuration, &self.program());
         assert!(machine.is_n80sr_lamp_lit());

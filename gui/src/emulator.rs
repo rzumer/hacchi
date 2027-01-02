@@ -993,7 +993,7 @@ mod tests {
     use hacchi::disk::{Density, Disk, Drive, Id, Sector, Track, TrackByte};
     use hacchi::disk_unit::Model::{Pc8031_2W, Pc80S31};
     use hacchi::pc8001::{
-        Basic, Ieee488Switches, Mk2Card, Mk2Configuration, Mk2SrBasic, PlotterPort, Ram, RamCard,
+        Basic, Card, Ieee488Switches, Mk2Configuration, Mk2SrBasic, PlotterPort, Ram, RamCard,
         SerialRate,
     };
     use hacchi::pcg::{Model::Pcg8100, Model::Pcg8200, Voices};
@@ -1214,7 +1214,7 @@ mod tests {
         let mut other = relaunch(&settings, &directory);
         assert!(other.errors.is_empty());
         assert_eq!(draft, other.settings_draft());
-        let cards = [Mk2Card::Pcg8200, Mk2Card::Ram(RamCard::Pc8801_02 { number: 0 })].map(Some);
+        let cards = [Card::Pcg8200, Card::Ram(RamCard::Pc8801_02 { number: 0 })].map(Some);
         let mk2 = Mk2Configuration { basic: Basic::N, has_memory_wait: true, cards };
         assert_eq!(pc8001::Model::Pc8001Mk2(mk2), model(&other));
         assert_eq!(Some(Pcg8200), other.configuration().pcg());
@@ -1244,7 +1244,7 @@ mod tests {
             basic: Mk2SrBasic::N80,
             has_memory_wait: true,
             has_standard_speed: true,
-            card: Some(Mk2Card::Ram(RamCard::Pc8801_02 { number: 0 })),
+            card: Some(Card::Ram(RamCard::Pc8801_02 { number: 0 })),
         };
         draft.peripherals.serial_rates[SerialPort::Machine.index()] = SerialRate::Baud9600;
         assert_eq!(2, Emulator::drive_count(&draft));

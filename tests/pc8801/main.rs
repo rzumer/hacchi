@@ -1,6 +1,7 @@
 //! Tests of the PC-8801 as a whole, through programs that run in place of N88-BASIC.
 
 mod basic;
+mod cards;
 mod display;
 mod graphics;
 #[path = "../common/images.rs"]
@@ -11,7 +12,7 @@ mod ports;
 mod programs;
 mod timing;
 
-use hacchi::cpu::register::SingleRegisterType;
+use hacchi::cpu::register::{RegisterPairType, SingleRegisterType};
 use hacchi::monitor::ScanRate;
 use hacchi::pc8801::{
     Configuration, Pc8801, Roms, BASIC_ROM_SIZE, CHARACTER_ROM_SIZE, CPU_FREQUENCY, FOURTH_ROM_SIZE,
