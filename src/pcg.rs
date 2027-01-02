@@ -110,9 +110,8 @@
 use crate::circuits::{clock::CPU_EDGE, video::CHARACTER_ROM_SIZE};
 use crate::clock::{Clocked, Domain, Duration};
 use crate::cpu::io::{Outputs, PinSet};
-use crate::pc8001::SAMPLE_RATE;
 use crate::pit::I8253;
-use crate::speaker::Speaker;
+use crate::speaker::{Speaker, SAMPLE_RATE};
 use std::ops::RangeInclusive;
 
 /// The size of a bank of the RAM, which holds half of the characters.

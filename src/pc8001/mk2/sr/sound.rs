@@ -140,7 +140,7 @@ impl Sound {
 mod tests {
     use super::*;
     use crate::cpu::io::Outputs;
-    use crate::pc8001::SAMPLE_RATE;
+    use crate::speaker::SAMPLE_RATE;
 
     /// Leaving the chip behind has no effect on what it drives, which is the same as when it goes through every clock
     /// cycle in turn.

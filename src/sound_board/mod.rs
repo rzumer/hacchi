@@ -39,9 +39,8 @@ mod midi;
 use crate::circuits::clock::CPU_EDGE;
 use crate::clock::{Clocked, Domain, Duration};
 use crate::cpu::io::Outputs;
-use crate::pc8001::SAMPLE_RATE;
 use crate::psg::{Ay38910, Function};
-use crate::speaker::Speaker;
+use crate::speaker::{Speaker, SAMPLE_RATE};
 pub use midi::{Midi, TimedByte};
 
 /// The number of edges of the CPU clock in a period of the clock of the chips.

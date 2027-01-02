@@ -3,6 +3,9 @@
 use crate::clock::{Duration, SECOND};
 use std::collections::VecDeque;
 
+/// The rate of the audio samples of the machines in Hz, until [`Speaker::set_sample_rate`] changes it.
+pub const SAMPLE_RATE: u64 = 48_000;
+
 /// A speaker, which turns its input into audio samples for the host to play. Its input is the sum of one or more
 /// channels, such as the voices of a sound generator. Their levels can change at any time, and are 0 or 1 for digital
 /// signals.

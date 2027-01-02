@@ -20,7 +20,7 @@ use crate::disk_unit::Pc8031;
 use crate::dma;
 use crate::monitor::Monitor;
 use crate::pcg::Pcg8100;
-use crate::speaker::Speaker;
+use crate::speaker::{Speaker, SAMPLE_RATE};
 use crate::tape::{Mode, Recorder};
 
 /// The value read when nothing drives the data bus.
@@ -261,8 +261,8 @@ impl Board {
             video_clock: VideoClock::default(),
             divider: Divider::new(mk2.is_some()),
             // The second channel is for the YM2203.
-            speaker: Speaker::new(super::SAMPLE_RATE, if is_sr { 2 } else { 1 }),
-            recorder_speaker: Speaker::new(super::SAMPLE_RATE, 1),
+            speaker: Speaker::new(SAMPLE_RATE, if is_sr { 2 } else { 1 }),
+            recorder_speaker: Speaker::new(SAMPLE_RATE, 1),
             elapsed_edges: 0,
             is_speaker_on: false,
             is_recorder_speaker_on: false,

@@ -8,8 +8,9 @@ use crate::n_basic::{boot_with_configuration, disk_unit, power_on, run_frames, t
 use crate::*;
 use hacchi::disk_unit::Model;
 use hacchi::monitor::Monitor;
-use hacchi::pc8001::{Mk2Card, Mk2SrConfiguration, SAMPLE_RATE};
+use hacchi::pc8001::{Mk2Card, Mk2SrConfiguration};
 use hacchi::sound_board::Model::Pc8801_10;
+use hacchi::speaker::SAMPLE_RATE;
 use test_case::test_case;
 
 /// Clears the screen and runs statements, which are in graphics mode 0 unless they select another one.
