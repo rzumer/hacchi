@@ -6,7 +6,7 @@
 //! The disk unit has its own CPU, which exchanges commands and data with N-BASIC through the 8255, with a handshake on
 //! port C. The cable also passes the RESET signal of the PC-8001 to it.
 
-use super::BusOutputs;
+use crate::circuits::bus::BusOutputs;
 use crate::circuits::clock::CPU_EDGE;
 use crate::clock::Domain;
 use crate::disk_unit::Pc8031;

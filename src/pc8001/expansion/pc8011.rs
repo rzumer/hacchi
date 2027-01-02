@@ -40,15 +40,15 @@
 //!   reset sets them all high (pp. 4-2 to 4-4).
 //! - Lines 9 and 8 of the parallel connector request interrupts on levels 6 and 7 (table 7-1).
 //!
-//! [`super::ieee488`] describes the IEEE-488 interface, and [`super::interrupts`] the interrupt controller with the
-//! real-time interrupt. The port for a disk unit is the circuit of the PC-8033 (月刊マイコン, May 1981, p. 127; see
-//! [`super::pc8033`]). It grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック,
-//! p. 198).
+//! [`super::ieee488`] describes the IEEE-488 interface, and [`crate::circuits::interrupts`] the interrupt controller
+//! with the real-time interrupt. The port for a disk unit is the circuit of the PC-8033 (月刊マイコン, May 1981, p. 127; see
+//! [`super::pc8033`]). It grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198).
 
 use super::ieee488::{Ieee488, Ieee488Switches};
-use super::interrupts::InterruptController;
-use super::{BusInputs, BusOutputs, Device, DiskPort, PROM_SIZE};
+use super::{BusInputs, Device, DiskPort, PROM_SIZE};
+use crate::circuits::bus::BusOutputs;
 use crate::circuits::clock::CPU_EDGE;
+use crate::circuits::interrupts::InterruptController;
 use crate::circuits::serial::SerialRate;
 use crate::pc8001::ROM_SOCKETS;
 use crate::plotter::Wx4671;

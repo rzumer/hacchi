@@ -86,8 +86,9 @@ mod graphics;
 mod kanji_rom;
 pub mod sr;
 
-use super::board::FLOATING_BUS;
-use super::expansion::{BusInputs, BusOutputs, DiskPort, InterruptController, RamCard, RamCards};
+use super::expansion::{BusInputs, DiskPort, RamCard, RamCards};
+use crate::circuits::bus::{BusOutputs, FLOATING_BUS};
+use crate::circuits::interrupts::InterruptController;
 use crate::cpu::io::Outputs;
 use crate::sound_board::{self, SoundBoard};
 use crate::speaker::Speaker;

@@ -21,15 +21,16 @@
 //!   only. No source says whether it repeats up to 1FFF.
 //!
 //! Of the cards, only those that add RAM are emulated (see [`super::ram_card`]). The interrupt controller is as well
-//! (see [`super::interrupts`]).
+//! (see [`crate::circuits::interrupts`]).
 //!
 //! The port for a disk unit is the circuit of the PC-8033 (月刊マイコン, May 1981, p. 127; see [`super::pc8033`]). It
 //! grounds EXTON, so that N-BASIC looks for a disk unit (PC-8001マシン語活用ハンドブック, p. 198). Both sources name
 //! the PC-8012, and the PC-8013 is taken to be the same.
 
-use super::interrupts::InterruptController;
 use super::ram_card::{RamCard, RamCards};
-use super::{BusInputs, BusOutputs, Device, DiskPort};
+use super::{BusInputs, Device, DiskPort};
+use crate::circuits::bus::BusOutputs;
+use crate::circuits::interrupts::InterruptController;
 use crate::pc8001::ROM_SOCKETS;
 
 /// The port that enables the PROM.

@@ -28,7 +28,7 @@
 //!   PC-8801mkIISR is there (PC-8801mkIISR テクニカルメモ, pp. 166 to 168), but this machine does not have it, and
 //!   BASIC never reads these ports.
 
-use super::super::super::expansion::BusOutputs;
+use crate::circuits::bus::BusOutputs;
 use crate::circuits::clock::CPU_EDGE;
 use crate::clock::Duration;
 use crate::fm::{Ym2203, Ym3014};

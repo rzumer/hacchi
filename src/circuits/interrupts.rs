@@ -1,5 +1,5 @@
-//! The interrupt controller of NEC's expansion units, around one or two µPB8214, with the real-time interrupt. It also
-//! stands for the gate array that controls the interrupts of the PC-8001mkII (see [`crate::pc8001::mk2`]).
+//! The interrupt controller of NEC's expansion units and of the PC-8801, around one or two µPB8214, with the real-time
+//! interrupt. It also stands for the gate array that controls the interrupts of the PC-8001mkII (see `pc8001::mk2`).
 //!
 //! The PC-8011B Expansion Unit Reference Manual (chapter 7) and 月刊マイコン (June 1981, pp. 122-123) document the
 //! following:
@@ -29,8 +29,8 @@
 //! - CLK is the clock of the CPU, INTE is always high, and ELR always active.
 //! - The real-time interrupt sets a flip-flop every 128 periods of SCLOCK, which the interrupt acknowledge cycle of its
 //!   level clears, as the manual has external devices do for their requests (figure 7-2). The PC-8012 also latches
-//!   those of its slots (堀口, pp. 136-137, see [`super::pc8012`]). Without a flip-flop, a request that is still there
-//!   once the handler writes the current status again would be taken again. The flip-flop also stays clear while
+//!   those of its slots (堀口, pp. 136-137, see [`crate::pc8001::Pc8012`]). Without a flip-flop, a request that is still
+//!   there once the handler writes the current status again would be taken again. The flip-flop also stays clear while
 //!   the interrupt is disabled, as it is after a reset. On the PC-8801, its clock is the last output of a divider that
 //!   is never reset, and whose first one has the frequency of SCLOCK (pp. 245 and 248). Here, a counter of the falling
 //!   edges of SCLOCK stands for the other outputs, and sets the flip-flop when the last one rises.
@@ -45,7 +45,7 @@
 //! on level 0 (p. 124). CN3 and CN5 are set that way on the board of a PC-8012A
 //! (<https://forum.vcfed.org/index.php?threads/searching-for-nec-pc-8001a-software-hardware.36037/>, post 16).
 
-use super::BusOutputs;
+use super::bus::BusOutputs;
 use crate::pic::{Inputs, I8214};
 
 /// The port of the current status of the first chip, and the port that enables the real-time interrupt.
@@ -54,7 +54,7 @@ const TIMER_PORT: u8 = 0xE6;
 /// The number of periods of SCLOCK between two real-time interrupts.
 const TIMER_DIVISOR: u8 = 128;
 
-/// The interrupt controller of an expansion unit.
+/// An interrupt controller, with the real-time interrupt.
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct InterruptController {
     /// The chip at port E4, and the one at port E5, which only the PC-8011 has.
@@ -67,8 +67,7 @@ pub struct InterruptController {
     is_requesting: bool,
     /// The vector that the µPB8212 drives during the interrupt acknowledge cycle under way, if it has one.
     acknowledged: Option<u8>,
-    /// The requests of the other parts of the unit, and whether the INT line of the chips was active, after the
-    /// previous edge.
+    /// The requests of the other devices, and whether the INT line of the chips was active, after the previous edge.
     levels: u8,
     was_interrupting: bool,
     /// The real-time interrupt: whether it is enabled, the periods of SCLOCK counted towards it, and its flip-flop.
@@ -96,9 +95,9 @@ impl InterruptController {
         }
     }
 
-    /// Updates the controller after an edge of the clock, given the requests of the other parts of the unit to the
-    /// first chip, bit n for level n. Returns the vector that it drives on the data bus during an interrupt acknowledge
-    /// cycle, if any, and whether it requests an interrupt.
+    /// Updates the controller after an edge of the clock, given the requests of the other devices to the first chip,
+    /// bit n for level n. Returns the vector that it drives on the data bus during an interrupt acknowledge cycle, if
+    /// any, and whether it requests an interrupt.
     #[inline]
     pub fn clock_edge(
         &mut self,

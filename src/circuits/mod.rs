@@ -14,7 +14,9 @@
 //! The numbers of parts and pages are those of the schematic of the PC-8001 (see [`crate::pc8001`]), unless another
 //! source is given.
 
+pub mod bus;
 pub mod clock;
+pub mod interrupts;
 pub mod reset;
 pub mod serial;
 pub mod video;
