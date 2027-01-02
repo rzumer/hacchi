@@ -2,6 +2,7 @@
 
 mod basic;
 mod display;
+mod graphics;
 mod ports;
 #[path = "../common/programs.rs"]
 mod programs;

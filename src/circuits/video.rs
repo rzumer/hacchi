@@ -79,7 +79,7 @@ impl Shifter {
 #[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct Retrace {
     /// The number of character clocks since the beginning of the horizontal retrace (IC66).
-    characters: u8,
+    pub characters: u8,
     /// The number of lines since the beginning of the vertical retrace (IC60).
     pub lines: u8,
     /// The horizontal synchronization signal, which lasts for 8 characters from the 10th one of the retrace (IC59).

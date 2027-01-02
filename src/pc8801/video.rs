@@ -7,10 +7,10 @@
 //! - The text area is surrounded by a border. The background and the border have a color (port 52).
 //! - Black takes the place of all colors from VSYNC to the 40th line of the vertical retrace.
 //! - Port 53 hides the text.
-//!
-//! The graphics are not displayed yet. The background is black in the color mode of the graphics, as on the real
-//! machine while they are off.
+//! - The graphics are combined with the text, or are behind it (see [`super::graphics`]).
 
+use super::graphics::{self, Graphics};
+use super::memory::Memory;
 use crate::circuits::clock::{VideoClock, CPU_EDGE};
 use crate::circuits::video::{
     repeat, semigraphic, Latches, Retrace, Shifter, CHARACTER_ROM_SIZE, FIRST_BITS,
@@ -38,8 +38,6 @@ pub struct Settings {
     pub has_80_columns: bool,
     /// Bit 1 of port 30 (active low), which selects the source of the color and general purpose attributes.
     pub has_color: bool,
-    /// Bit 4 of port 31, which puts color graphics behind the text instead of the background color.
-    pub has_color_graphics: bool,
     /// Bit 5 of port 31, which is set for 25 rows at 24 kHz. It removes the blank lines at the end of rows of 20 lines.
     pub has_25_rows: bool,
     /// Bit 3 of port 40, which lets the character clock synchronize with the CRT controller.
@@ -50,6 +48,17 @@ pub struct Settings {
     pub background_color: u8,
     /// Bit 0 of port 53.
     pub is_text_hidden: bool,
+    /// The state of the ports that control the graphics.
+    pub graphics: graphics::Settings,
+}
+
+/// The retrace signals of the CRT controller.
+#[derive(Clone, Copy, Default)]
+struct Retraces {
+    /// The horizontal retrace.
+    hrtc: bool,
+    /// The vertical retrace.
+    vrtc: bool,
 }
 
 /// The video circuits, including the clock of the CRT controller.
@@ -83,9 +92,11 @@ pub struct Video {
     shifter: Shifter,
     latches: Latches,
     retrace: Retrace,
-    /// Whether the latches held HRTC or VRTC on the last two edges of the character clock, from the last one (IC69).
-    /// This makes up for the two characters by which the CRT controller outputs them early.
-    was_retrace: [bool; 2],
+    /// HRTC and VRTC on the last two edges of the character clock, from the last one (IC69). This makes up for the two
+    /// characters by which the CRT controller outputs them early.
+    delayed: [Retraces; 2],
+    /// The circuits that display the graphics RAM.
+    pub graphics: Graphics,
     /// The number of dots that remain before the border, which ends at once but begins 2 dots late (IC193 and IC190).
     /// It has no meaning until then.
     dots_before_border: u8,
@@ -114,7 +125,8 @@ impl Video {
             shifter: Shifter::default(),
             latches: Latches::default(),
             retrace: Retrace::default(),
-            was_retrace: [false; 2],
+            delayed: Default::default(),
+            graphics: Graphics::new(scan_rate),
             dots_before_border: 0,
             is_blank: false,
         }
@@ -135,17 +147,24 @@ impl Video {
     pub fn set_settings(&mut self, settings: Settings, monitor: &mut Monitor) {
         self.display_characters(self.elapsed_dots, monitor);
         self.settings = settings;
+        self.graphics.set_settings(settings.graphics);
         self.is_synchronized &= settings.is_synchronizing;
         if self.is_blank_line() {
             self.shifter.load(0);
         }
     }
 
+    /// Changes a color of the palette. A register follows it, so this takes effect from the next dot.
+    pub fn set_color(&mut self, number: u8, color: u8, monitor: &mut Monitor) {
+        self.display_characters(self.elapsed_dots + 1, monitor);
+        self.graphics.palette[usize::from(number)] = color;
+    }
+
     /// Advances by the time between two edges of the CPU clock, along with the CRT controller at the end of each
     /// character.
     ///
     /// Dots last twice as long with 40 columns, but always count as narrow ones here.
-    pub fn advance(&mut self, crtc: &mut Upd3301, monitor: &mut Monitor) {
+    pub fn advance(&mut self, crtc: &mut Upd3301, memory: &Memory, monitor: &mut Monitor) {
         let dots = match &mut self.clock {
             DotClock::Khz15(clock) => clock.advance(CPU_EDGE),
             DotClock::Khz24(clock) => clock.advance(CPU_EDGE),
@@ -156,7 +175,7 @@ impl Video {
             self.display_characters(8, monitor);
             self.elapsed_dots -= 8;
             self.displayed_dots = 0;
-            self.end_character(crtc, monitor.light_pen.clock());
+            self.end_character(crtc, memory, monitor.light_pen.clock());
         }
         // The shift register stops along with the counter, which makes the last dot of a wide character last longer.
         let missed_dots = self.missed_dots.min(self.elapsed_dots);
@@ -186,13 +205,17 @@ impl Video {
         let colors = if self.is_blank {
             0
         } else {
-            let (off, on) = (u64::from(self.is_text(false)), u64::from(self.is_text(true)));
-            let text = (off * FIRST_BITS) ^ (dots * (off ^ on));
+            let Latches { vsp, sl12, rvv, csr, .. } = self.latches;
+            // Hiding the text leaves the lines of SL12 (p. 253, IC74).
+            let is_shown = !self.settings.is_text_hidden;
+            let [off, on] =
+                [false, true].map(|dot| u64::from((dot && !vsp || csr) && is_shown || sl12));
+            let text = (off * FIRST_BITS) ^ (dots * (off ^ on)) | self.graphics.text_dots();
+            let text = text ^ (u64::from(rvv && is_shown) * FIRST_BITS);
             let text_color = if self.settings.has_color { self.latches.color } else { 0b111 };
-            // The palette outputs black while the graphics are off.
             let background =
-                if self.settings.has_color_graphics { 0 } else { self.settings.background_color };
-            let colors = repeat(background) ^ (text * u64::from(background ^ text_color));
+                self.graphics.colors().unwrap_or(repeat(self.settings.background_color));
+            let colors = (text * u64::from(text_color)) | (background & !(text * 0xFF));
 
             let border = match self.dots_before_border {
                 0..8 => u64::MAX << (8 * self.dots_before_border),
@@ -202,18 +225,14 @@ impl Video {
         };
         monitor.display(&colors.to_le_bytes()[..count.into()], self.retrace.hsync, self.vsync());
         self.dots_before_border = self.dots_before_border.saturating_sub(count);
+        self.graphics.skip(count);
     }
 
     /// Proceeds to the next character that the CRT controller outputs, on an edge of the character clock.
-    fn end_character(&mut self, crtc: &mut Upd3301, light_pen: bool) {
+    fn end_character(&mut self, crtc: &mut Upd3301, memory: &Memory, light_pen: bool) {
         let outputs = crtc.outputs();
-        let [was_retrace, was_border] = self.was_retrace;
-        self.was_retrace = [self.latches.hrtc || self.latches.vrtc, was_retrace];
-        if !was_retrace {
-            self.dots_before_border = u8::MAX;
-        } else if !was_border {
-            self.dots_before_border = 2;
-        }
+        let latched = Retraces { hrtc: self.latches.hrtc, vrtc: self.latches.vrtc };
+        let is_cpu_allowed = (latched.hrtc || latched.vrtc) && self.dots_before_border == 0;
         // The counter comes first because the latches reach it after its clock. With 40 columns, they only change a dot
         // later, so HSYNC keeps its position.
         if self.latches.hrtc && self.retrace.count_character() {
@@ -225,17 +244,32 @@ impl Video {
             self.next_character = Some(outputs.clone());
         }
 
-        self.is_second_half = !self.is_second_half;
-        self.synchronize(crtc.outputs());
-        crtc.tick(light_pen);
-    }
+        let [first, second] = self.delayed;
+        self.delayed = [latched, first];
+        if !first.hrtc && !first.vrtc {
+            self.dots_before_border = u8::MAX;
+        } else if !second.hrtc && !second.vrtc {
+            self.dots_before_border = 2;
+        }
+        // The character of the horizontal retrace that sets HRESET (p. 261, IC61 and IC79).
+        let reserving_character = match self.clock {
+            DotClock::Khz15(_) => 24,
+            DotClock::Khz24(_) => 16,
+        };
+        let timing = graphics::Timing {
+            is_line_displayed: !first.hrtc,
+            is_line_starting: !first.hrtc && second.hrtc,
+            is_line_ending: first.hrtc && !second.hrtc,
+            is_vertical_retrace: first.vrtc,
+            is_cpu_allowed,
+            is_reserving: !self.latches.vrtc && self.retrace.characters == reserving_character,
+            is_odd_line: self.line & 1 != 0,
+        };
+        self.graphics.end_character(&timing, memory);
 
-    /// Returns whether an output of the shift register becomes a dot of the text, once its attributes are applied.
-    /// Hiding the text leaves the lines of SL12 (p. 253, IC74).
-    fn is_text(&self, dot: bool) -> bool {
-        let Latches { vsp, sl12, rvv, csr, .. } = self.latches;
-        let is_shown = !self.settings.is_text_hidden;
-        ((dot && !vsp || csr) && is_shown || sl12) != (rvv && is_shown)
+        self.is_second_half = !self.is_second_half;
+        self.synchronize(outputs);
+        crtc.tick(light_pen);
     }
 
     /// Returns the vertical synchronization signal, which lasts for 8 lines from the end of the 16th horizontal retrace
