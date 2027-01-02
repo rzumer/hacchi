@@ -8,6 +8,8 @@ mod n_basic;
 mod pcg;
 mod plotter;
 mod ports;
+#[path = "../common/programs.rs"]
+mod programs;
 mod snapshot;
 #[cfg(feature = "state")]
 mod state;
@@ -17,14 +19,13 @@ use hacchi::pc8001::{
     Configuration, Expansion, Keyboard, Model, Pc8001, Ram, CHARACTER_ROM_SIZE, CPU_FREQUENCY,
     N80SR_ROM_SIZE, ROM_SIZE, ROM_SOCKETS,
 };
+use programs::{interrupt_counter, key, out, HALT};
 
 const CRTC_PARAMETER: u8 = 0x50;
 const CRTC_COMMAND: u8 = 0x51;
 const DMAC_CHANNEL_2_ADDRESS: u8 = 0x64;
 const DMAC_CHANNEL_2_COUNT: u8 = 0x65;
 const DMAC_MODE: u8 = 0x68;
-
-const HALT: u8 = 0x76;
 
 /// The parameters of the CRT controller that N-BASIC uses to display 80x25 characters with 20 attributes per row.
 const FORMAT_25_ROWS: [u8; 5] = [0xCE, 0x98, 0x67, 0xDE, 0x13];
@@ -73,11 +74,6 @@ fn run_until_halt(machine: &mut Pc8001) {
     while !machine.cpu().pins.halt.get() {
         machine.step();
     }
-}
-
-/// Returns instructions that write the given value to a port, through register A.
-const fn out(port: u8, value: u8) -> [u8; 4] {
-    [0x3E, value, 0xD3, port] // LD A, value; OUT (port), A
 }
 
 /// Returns a program that displays text in the given format, with 120 bytes per row from address F300, like N-BASIC.
