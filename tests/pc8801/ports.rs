@@ -3,7 +3,6 @@
 use super::programs::interrupt_counter;
 use super::*;
 use hacchi::calendar::Time;
-use hacchi::cpu::register::RegisterPairType;
 use hacchi::pc8801::{Basic, Switches};
 use std::ops::RangeInclusive;
 use test_case::test_case;

@@ -9,8 +9,6 @@
 //!
 //! The machine has the same main chips as the PC-8001, the interrupt controller of its expansion units, and circuits
 //! that are close to those of the PC-8001mkII. Those that both series share are in `circuits`.
-//!
-//! The slots and the kanji ROM are not emulated yet.
 
 mod board;
 mod graphics;
@@ -19,19 +17,32 @@ mod memory;
 mod video;
 
 use crate::calendar::Upd1990;
-pub use crate::circuits::{clock::CPU_FREQUENCY, serial::SerialRate, video::CHARACTER_ROM_SIZE};
+pub use crate::circuits::{
+    clock::CPU_FREQUENCY,
+    kanji_rom::SIZE as KANJI_ROM_SIZE,
+    ram_card::{RamCard, RamCardJumpers, BANKS as RAM_CARD_BANKS},
+    serial::SerialRate,
+    slots::Card,
+    video::CHARACTER_ROM_SIZE,
+};
 use crate::cpu::{Z80Variant, Z80};
 use crate::disk_unit::Pc8031;
 use crate::monitor::{Monitor, ScanRate};
+use crate::pcg::Pcg8100;
 use crate::plotter::Wx4671;
 use crate::printer::Pc8023;
 use crate::serial::{Link, SerialInputs, SerialOutputs};
+use crate::sound_board::SoundBoard;
 use crate::speaker::Speaker;
 use crate::tape::Recorder;
 use crate::usart::Parity;
 use board::Board;
 pub use keyboard::Keyboard;
 pub use memory::{BASIC_ROM_SIZE, FOURTH_ROM_SIZE};
+
+/// The number of slots, which is taken from the interfaces of the disk units that use the DMA controller, as they go in
+/// slots 3 and 4 (山内, PC-8801ディスクN88-BASIC解析マニュアル, 1983, p. 114).
+pub const SLOTS: usize = 4;
 
 /// The contents of the ROMs.
 #[derive(Clone, Copy)]
@@ -110,6 +121,8 @@ pub struct Configuration {
     /// The signals for the monitor, which a jumper selects (K88 p. 263, J3).
     pub scan_rate: ScanRate,
     pub switches: Switches,
+    /// The card in each slot, if any.
+    pub cards: [Option<Card>; SLOTS],
 }
 
 /// A NEC PC-8801.
@@ -166,6 +179,21 @@ impl Pc8801 {
     /// Returns the value that the CPU would read at the given address.
     pub fn peek(&self, address: u16) -> u8 {
         self.board.memory.read(address)
+    }
+
+    /// Connects a kanji ROM board with the given contents.
+    pub fn connect_kanji_rom(&mut self, contents: &[u8; KANJI_ROM_SIZE]) {
+        self.board.kanji_rom.contents = contents.to_vec();
+    }
+
+    /// Returns the sound boards in the slots, for example to take their sound.
+    pub fn sound_boards(&mut self) -> &mut [SoundBoard] {
+        &mut self.board.slots.sound_boards
+    }
+
+    /// Returns the PCG-8800, if the machine has one, for example to take its sound.
+    pub fn pcg(&mut self) -> Option<&mut Pcg8100> {
+        self.board.pcg.as_deref_mut()
     }
 
     /// Connects a disk unit, in place of the one that is connected, if any. N88-BASIC looks for it when it starts.

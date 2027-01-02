@@ -310,7 +310,7 @@ mod tests {
         let mut is_requesting = false;
         for edge in 0.. {
             let was_vertical_retrace = video.is_vertical_retrace();
-            video.advance(&mut crtc, &memory, &mut monitor);
+            video.advance(&mut crtc, &memory, None, &mut monitor);
             if video.is_vertical_retrace() && !was_vertical_retrace {
                 frames += 1;
                 retrace_start = edge;

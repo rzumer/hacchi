@@ -22,7 +22,8 @@ pub enum Card {
     Ram(RamCard),
     /// Two sound boards must not have the same ports.
     SoundBoard(sound_board::Model),
-    /// HAL Laboratory's PCG-8200, which is also connected to the socket of the character generator.
+    /// HAL Laboratory's PCG-8200, which is also connected to the socket of the character generator. The PCG-8800 for
+    /// the PC-8801 is the same board with another cable (see [`crate::pcg`]).
     Pcg8200,
 }
 
